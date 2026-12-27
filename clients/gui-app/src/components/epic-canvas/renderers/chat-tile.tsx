@@ -8357,12 +8357,20 @@ function useChatTileSessionViewModel(
       action.wireContent !== null &&
       (reconnectingQueue ||
         action.resent === true ||
+        action.hashOnlyRetry ||
         unconfirmedIds.has(action.clientActionId)) &&
       !action.spoken &&
       action.restore !== null &&
       !action.messageConfirmedByHost,
   );
-  const waitingForEarlier = earlierPending || earlierSaved;
+  // The computer has refused the hash. Until the bytes are read there
+  // is no pending action. A local hand-back has no submission time.
+  const waitingForEarlier =
+    earlierPending ||
+    earlierSaved ||
+    Object.values(state.hashOnlyRecoveries).some(
+      (recovery) => recovery.submittedAt !== undefined,
+    );
   const captureConnection =
     canHoldHere && (waitingForEarlier || waitingForChatConnection(state));
   const showOrder =

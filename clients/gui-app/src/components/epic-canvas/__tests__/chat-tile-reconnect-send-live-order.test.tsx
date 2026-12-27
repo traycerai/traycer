@@ -1,9 +1,23 @@
 import "./chat-tile-evicted-send-stubs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import * as images from "@/lib/composer/landing-image-store";
+import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
+  CHAT_ADDRESS,
+  acceptMessage,
   FIRST_TEXT,
   SECOND_TEXT,
   TEAM_CREATOR_CHAT_SOURCE,
@@ -16,6 +30,7 @@ import {
   streams,
   teardownEvictedSendFixture,
   textInContent,
+  textOnlyDraftOf,
 } from "./chat-tile-evicted-send-support";
 import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
 
@@ -106,3 +121,111 @@ describe("same-tile send ordering while the first result is unconfirmed", () => 
     },
   );
 });
+
+it.each([
+  "warning",
+  "reading bytes",
+  "inline retry",
+  "refused inline retry",
+] as const)(
+  "holds the next Enter behind a live message during its %s",
+  async (phase) => {
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    const stream = streams[0];
+    const enter = () =>
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+      });
+    const enterSecond = () => {
+      act(() =>
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(CHAT_ADDRESS, textOnlyDraftOf(SECOND_TEXT), null),
+      );
+      enter();
+    };
+    putInComposer(FIRST_TEXT);
+    enter();
+    await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
+    const original = sendFramesOf(stream)[0];
+    if (phase === "warning") {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      await screen.findByText("Couldn't check whether this was sent.");
+      enterSecond();
+    } else {
+      const data = new Uint8Array([1, 2, 3, 4]);
+      const bytes = Promise.withResolvers<Uint8Array<ArrayBuffer>>();
+      const read = vi
+        .spyOn(images, "getImageBytes")
+        .mockReturnValue(bytes.promise);
+      onTestFinished(() => {
+        bytes.resolve(data);
+        read.mockRestore();
+      });
+      act(() =>
+        stream.callbacks.onActionAck({
+          ...CHAT_ADDRESS,
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          clientActionId: original.clientActionId,
+          action: "send",
+          status: "rejected",
+          reason: "Missing image",
+          code: "MISSING_ATTACHMENT_BYTES",
+          cause: "not-on-host",
+          backgroundStopTaskIds: [],
+          token: null,
+        }),
+      );
+      await waitFor(() => expect(read).toHaveBeenCalled());
+      if (phase === "reading bytes") {
+        enterSecond();
+        await settleLegendList();
+        expect(sendFramesOf(stream)).toEqual([original]);
+      }
+      bytes.resolve(data);
+      await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(2));
+      const inline = sendFramesOf(stream)[1];
+      expect(inline.messageId).toBe(original.messageId);
+      expect(inline.clientActionId).not.toBe(original.clientActionId);
+      expect(inline.content.content?.[1]?.content?.[0]?.attrs?.b64content).toBe(
+        btoa(String.fromCharCode(...data)),
+      );
+      if (phase !== "reading bytes") enterSecond();
+    }
+    await settleLegendList();
+    const attempts = () =>
+      sendFramesOf(stream).map((frame) => textInContent(frame.content));
+    const first = phase === "warning" ? [FIRST_TEXT] : [FIRST_TEXT, FIRST_TEXT];
+    expect(attempts()).toEqual(first);
+    expect(screen.getByText("Sends after the message above.")).toBeTruthy();
+    const last = sendFramesOf(stream)[first.length - 1];
+    if (phase === "refused inline retry") {
+      act(() =>
+        stream.callbacks.onActionAck({
+          ...CHAT_ADDRESS,
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          clientActionId: last.clientActionId,
+          action: "send",
+          status: "rejected",
+          reason: "The computer refused the inline retry.",
+          code: null,
+          backgroundStopTaskIds: [],
+          token: null,
+        }),
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId("composer-editor").textContent).toBe(
+          FIRST_TEXT,
+        ),
+      );
+    } else acceptMessage(stream, last);
+    await waitFor(() => expect(attempts()).toEqual([...first, SECOND_TEXT]));
+  },
+);
