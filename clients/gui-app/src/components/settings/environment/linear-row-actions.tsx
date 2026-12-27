@@ -94,6 +94,7 @@ function NewBotButton({
   const navigate = useNavigate();
   return (
     <Button
+      data-connector-add=""
       type="button"
       variant="outline"
       onClick={() => openNewBot(navigate, newBotMessage("linear", workspace))}

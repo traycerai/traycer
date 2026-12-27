@@ -26,31 +26,34 @@ export function linearStatus(
     case "no_teams":
       return {
         text: `${handle} · No Linear team`,
-        tone: "plain",
+        tone: "notice",
       };
     case "full":
       return {
         text: "Traycer can’t add another bot here yet. Try again later.",
-        tone: "plain",
+        tone: "notice",
       };
     case "needs_admin":
-      return { text: COPY.needsLinearAdmin(workspaceName), tone: "plain" };
+      return { text: COPY.needsLinearAdmin(workspaceName), tone: "notice" };
     case "waiting_admin":
-      return { text: COPY.waitingForLinearAdmin(workspaceName), tone: "plain" };
+      return {
+        text: COPY.waitingForLinearAdmin(workspaceName),
+        tone: "notice",
+      };
     case "name_refused":
       return {
         text: handle
           ? `${handle} · new name not accepted`
           : "Linear didn’t accept this name",
-        tone: "plain",
+        tone: "notice",
       };
     case "needs_approval":
       if (handle)
-        return { text: `${handle} · new name needs approval`, tone: "plain" };
-      return { text: "Needs approval again", tone: "plain" };
+        return { text: `${handle} · new name needs approval`, tone: "notice" };
+      return { text: "Needs approval again", tone: "notice" };
     case "service":
     case "reinstall":
-      return { text: "Needs approval again", tone: "plain" };
+      return { text: "Needs approval again", tone: "notice" };
     case "naming":
     case "waiting":
       return waiting(row, live);
@@ -69,6 +72,6 @@ function waiting(
       number === null
         ? "Waiting for Linear"
         : `Waiting for Linear · Traycer bot ${number}`,
-    tone: "plain",
+    tone: "notice",
   };
 }

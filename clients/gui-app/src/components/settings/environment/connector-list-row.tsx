@@ -25,9 +25,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -114,7 +111,7 @@ export function ConnectorRowHead(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5",
+        "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 @max-[560px]:has-data-connector-count:gap-x-1.5",
         HEAD_CORNER,
       )}
     >
@@ -155,7 +152,7 @@ export function ConnectorActions(props: {
   return (
     <div
       className={cn(
-        "ml-auto flex items-center justify-end gap-1.5 empty:hidden",
+        "connector-actions ml-auto flex items-center justify-end gap-1.5 empty:hidden",
         props.wraps
           ? "flex-wrap"
           : "shrink-0 @max-[560px]:shrink @max-[560px]:flex-wrap",
@@ -268,15 +265,6 @@ export interface ConnectorMenuItem {
   readonly onSelect: (menu: HTMLButtonElement) => void;
 }
 
-/** An entry of a row's "⋯" that opens a list of its own. */
-export interface ConnectorMenuList {
-  readonly label: string;
-  /** The list's menu items. */
-  readonly list: ReactNode;
-}
-
-export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuList;
-
 /** A row's "⋯" itself, for whichever menu it opens. */
 export function ConnectorMenuButton({
   name,
@@ -310,7 +298,7 @@ export function ConnectorMenuButton({
 /** A row's "⋯", absent where it would hold nothing. */
 export function ConnectorMenu(props: {
   readonly name: string;
-  readonly items: readonly ConnectorMenuEntry[];
+  readonly items: readonly ConnectorMenuItem[];
   /** A write of this row's own is on its way. */
   readonly pending: boolean;
   /** Something else holds the row's actions for now. */
@@ -347,43 +335,32 @@ export function ConnectorMenu(props: {
           panel.focus();
         }}
       >
-        {props.items.map((item, index) => {
-          if ("list" in item)
-            return (
-              <DropdownMenuSub key={item.label}>
-                <DropdownMenuSubTrigger disabled={inert}>
-                  {item.label}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>{item.list}</DropdownMenuSubContent>
-              </DropdownMenuSub>
-            );
-          return (
-            <Fragment key={item.label}>
-              {item.apart === true && index > 0 ? (
-                <DropdownMenuSeparator />
-              ) : null}
-              <DropdownMenuItem
-                variant={item.destructive ? "destructive" : "default"}
-                disabled={inert || item.disabled === true}
-                onSelect={() => {
-                  openedPanel.current = item.opensPanel;
-                  if (trigger.current !== null) item.onSelect(trigger.current);
-                }}
-              >
-                <span className="flex min-w-0 flex-1 flex-col">
-                  {/* A person's name can be longer than a phone is wide. */}
-                  <span className="min-w-0 wrap-anywhere">{item.label}</span>
-                  {item.detail ? (
-                    <span className="text-ui-xs text-muted-foreground">
-                      {item.detail}
-                    </span>
-                  ) : null}
-                </span>
-                {item.external === true ? <ArrowUpRight aria-hidden /> : null}
-              </DropdownMenuItem>
-            </Fragment>
-          );
-        })}
+        {props.items.map((item, index) => (
+          <Fragment key={item.label}>
+            {item.apart === true && index > 0 ? (
+              <DropdownMenuSeparator />
+            ) : null}
+            <DropdownMenuItem
+              variant={item.destructive ? "destructive" : "default"}
+              disabled={inert || item.disabled === true}
+              onSelect={() => {
+                openedPanel.current = item.opensPanel;
+                if (trigger.current !== null) item.onSelect(trigger.current);
+              }}
+            >
+              <span className="flex min-w-0 flex-1 flex-col">
+                {/* A person's name can be longer than a phone is wide. */}
+                <span className="min-w-0 wrap-anywhere">{item.label}</span>
+                {item.detail ? (
+                  <span className="text-ui-xs text-muted-foreground">
+                    {item.detail}
+                  </span>
+                ) : null}
+              </span>
+              {item.external === true ? <ArrowUpRight aria-hidden /> : null}
+            </DropdownMenuItem>
+          </Fragment>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

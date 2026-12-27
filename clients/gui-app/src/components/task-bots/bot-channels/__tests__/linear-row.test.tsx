@@ -56,6 +56,7 @@ import {
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
+import { placesPage } from "./bot-places-fixtures";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
@@ -117,6 +118,36 @@ function rowsOf(panel: HTMLElement): readonly string[] {
 }
 
 describe("Linear's row", () => {
+  it("keeps the approval request on a paused bot and offers Resume in its menu", async () => {
+    const server = linearServer({
+      ...ADDED,
+      app: {
+        linearApp: rowWith("needs_approval", "Reviewer", [
+          "approve",
+          "disconnect",
+        ]),
+      },
+    });
+    server.state.places = placesPage({
+      paused: { at: "2026-12-20T10:00:00.000Z", byName: "Ana" },
+      canEdit: true,
+    });
+    mountReviewer(server, EDITABLE);
+    await screen.findByRole("button", { name: "Linear settings" });
+    expect(
+      screen.getByText("@Reviewer · new name needs approval"),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Resume in Linear" }));
+    await waitFor(() =>
+      expect(opsOf(server, "places.pause")[0]?.write).toMatchObject({
+        provider: "linear",
+        paused: false,
+      }),
+    );
+  });
+
   it("reads the bot’s Linear app again when Retry is pressed", async () => {
     const server = linearServer({
       ...ADDED,

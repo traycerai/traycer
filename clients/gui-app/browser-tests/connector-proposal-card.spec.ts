@@ -169,7 +169,7 @@ async function expectCardLayout(
   }
 }
 
-/** Asserts "Not now" precedes Connect, aligned to the card's right end. */
+/** Asserts "Not now" precedes Connect, each filling its row. */
 async function expectPromptActionsOrder(
   page: Page,
   scene: ProposalScene,
@@ -186,23 +186,18 @@ async function expectPromptActionsOrder(
     frame.getByRole("button", { name: "Connect", exact: true }),
   );
 
-  expect(
-    notNowBox.x + notNowBox.width,
-    `${scene} Not now before Connect`,
-  ).toBeLessThanOrEqual(connectBox.x + 0.5);
-  expect(
-    Math.abs(
-      notNowBox.y +
-        notNowBox.height / 2 -
-        (connectBox.y + connectBox.height / 2),
-    ),
-    `${scene} actions share row`,
-  ).toBeLessThanOrEqual(1);
+  // The frame is capped at 400 px even in a wide desktop column.
+  expect(notNowBox.y + notNowBox.height).toBeLessThanOrEqual(connectBox.y);
+  expect(notNowBox.x).toBeCloseTo(connectBox.x, 0);
+  expect(notNowBox.width).toBeCloseTo(connectBox.width, 0);
   const rightInset =
     cardBox.x + cardBox.width - (connectBox.x + connectBox.width);
   expect(rightInset, `${scene} right end`).toBeGreaterThanOrEqual(14);
   expect(rightInset, `${scene} right end`).toBeLessThanOrEqual(18);
-  expect(notNowBox.x - cardBox.x, `${scene} right-aligned`).toBeGreaterThan(40);
+  expect(notNowBox.x - cardBox.x, `${scene} left end`).toBeCloseTo(
+    rightInset,
+    0,
+  );
 }
 
 async function saveShot(

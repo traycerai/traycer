@@ -68,9 +68,7 @@ import {
 
 export const OPEN_TASK = "open-task";
 /** The row's own button. */
-export const ADD = "Add to a bot";
-/** The same step's entry in "⋯". */
-export const ADD_ENTRY = "Add a bot to Slack";
+export const ADD = "Add a bot";
 
 export function usageBot(
   botChatId: string,
@@ -334,30 +332,12 @@ export function itemNames(): string[] {
   return screen.getAllByRole("menuitem").map((item) => item.textContent);
 }
 
-/** The bots that "Add to a bot" lists, from the row's own button. */
+/** The bots that "Add a bot" lists from the row. */
 export async function openPick(): Promise<string[]> {
   await userEvent.click(
     await within(slack()).findByRole("button", { name: ADD }),
   );
   return itemNames();
-}
-
-/** The same list, from the entry in "⋯". */
-export async function openPickFromMenu(): Promise<string[]> {
-  await userEvent.click(
-    within(slack()).getByRole("button", { name: "More for Slack" }),
-  );
-  const entry = screen.getByRole("menuitem", { name: ADD_ENTRY });
-  act(() => entry.focus());
-  await userEvent.keyboard("{ArrowRight}");
-  const list = await waitFor(() => {
-    const menus = screen.getAllByRole("menu");
-    expect(menus).toHaveLength(2);
-    return menus[1];
-  });
-  return within(list)
-    .getAllByRole("menuitem")
-    .map((item) => item.textContent);
 }
 
 /** Undoes what `mountPage` and `openTask` leave behind. */

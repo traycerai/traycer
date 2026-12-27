@@ -72,7 +72,7 @@ import { authnHostRowFixture } from "@/hooks/environment/__tests__/own-environme
 import type { HostPlacement } from "@/hooks/environment/use-host-own-environment";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { BotOverSettings } from "../bot-over-settings";
-import { ConnectorBotList } from "../connector-bots";
+import { AddConnectorBotButton, ConnectorBotList } from "../connector-bots";
 import { EnvironmentMcpServersPage } from "../environment-mcp-servers";
 import { SlackPickItems } from "../slack-bot-pick";
 import { connectorNamed } from "./connector-list-test-support";
@@ -499,6 +499,20 @@ export async function openBot(
   };
   readChats();
 
+  const sentryBots = {
+    usedBy: {
+      environmentId: "env-a",
+      installKey: "S1",
+      connected: true,
+      connectedBy: null,
+      bots: [RELEASE_BOT],
+      more: 0,
+    },
+    catalogueId: "sentry",
+    canEdit: true,
+    adding: null,
+  } as const;
+
   function App(): ReactNode {
     const open = settings((state) => state.open);
     return (
@@ -507,19 +521,10 @@ export async function openBot(
           <TooltipProvider>
             {open ? <EnvironmentMcpServersPage /> : null}
             {open && page.listsBot ? (
-              <ConnectorBotList
-                usedBy={{
-                  environmentId: "env-a",
-                  installKey: "S1",
-                  connected: true,
-                  connectedBy: null,
-                  bots: [RELEASE_BOT],
-                  more: 0,
-                }}
-                catalogueId="sentry"
-                canEdit
-                adding={null}
-              />
+              <>
+                <AddConnectorBotButton {...sentryBots} held={false} />
+                <ConnectorBotList {...sentryBots} />
+              </>
             ) : null}
             {open && page.offersSlack ? (
               <DropdownMenu>

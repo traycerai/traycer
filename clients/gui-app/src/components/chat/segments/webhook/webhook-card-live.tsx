@@ -1,3 +1,4 @@
+import { REQUEST_TARGET } from "../request-look";
 import { setupApprovalLabel } from "../setup-approval-label";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
@@ -316,7 +317,7 @@ function Answers(props: {
       offer={choice.offer}
       size={variant === "outline" ? "two-line" : "default-touch"}
       variant={variant}
-      className="max-w-full whitespace-normal"
+      className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
       disabled={choice.press === null}
       aria-disabled={answer.sending === null ? undefined : true}
       onClick={() => {
