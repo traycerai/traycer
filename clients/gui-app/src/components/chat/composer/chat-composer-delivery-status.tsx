@@ -24,7 +24,14 @@ export function ChatComposerDeliveryStatus(props: {
   readonly hideReconnecting: boolean;
 }): ReactNode {
   const stages = use(QueuedMessageStagesContext);
-  if (stages.streamReconnecting && !props.hideReconnecting) {
+  // A lease can drop before the stream closes. Keep any delivery warning
+  // and avoid saying that sending is paused while the stream is still open.
+  const computerNotice =
+    stages.waitingForComputer && stages.unconfirmedSendActionIds.size === 0;
+  if (
+    (stages.streamReconnecting || computerNotice) &&
+    !props.hideReconnecting
+  ) {
     return (
       <div
         role="status"
@@ -36,7 +43,11 @@ export function ChatComposerDeliveryStatus(props: {
           testId="chat-composer-reconnecting-spinner"
           variant={undefined}
         />
-        <span className="min-w-0 flex-1">{CHAT_STREAM_RECONNECTING_COPY}</span>
+        <span className="min-w-0 flex-1">
+          {stages.streamReconnecting
+            ? CHAT_STREAM_RECONNECTING_COPY
+            : "Reconnecting to your computer."}
+        </span>
       </div>
     );
   }
