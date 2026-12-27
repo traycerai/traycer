@@ -6,7 +6,9 @@ import {
   within,
 } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
+import { toast } from "sonner";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   recordNegotiatedStreamMethodVersions,
@@ -485,6 +487,16 @@ describe("a webhook's text", () => {
   });
 });
 
+/** The clipboard takes nothing until the test ends. */
+function refuseClipboard(): void {
+  const refused = () => Promise.reject(new Error("refused"));
+  const spies = [
+    vi.spyOn(navigator.clipboard, "writeText").mockImplementation(refused),
+    vi.spyOn(navigator.clipboard, "write").mockImplementation(refused),
+  ];
+  onTestFinished(() => spies.forEach((spy) => spy.mockRestore()));
+}
+
 describe("copying", () => {
   it("copies the address without asking the server", async () => {
     const server = serverWith([ALERTS]);
@@ -519,13 +531,78 @@ describe("copying", () => {
   it("says Couldn’t copy when the clipboard refuses", async () => {
     const user = open(serverWith([ALERTS]));
     const row = await openRow(user, "Alerts");
-    const refused = () => Promise.reject(new Error("refused"));
-    vi.spyOn(navigator.clipboard, "writeText").mockImplementation(refused);
-    vi.spyOn(navigator.clipboard, "write").mockImplementation(refused);
+    refuseClipboard();
 
     await user.click(within(row).getByRole("button", { name: "Copy address" }));
 
     await waitFor(() => expect(announced(row)).toBe("Couldn’t copy"));
+  });
+});
+
+describe("copying an example request", () => {
+  async function menuOf(webhook: ConnectorWebhook): Promise<UserEvent> {
+    const user = open(serverWith([webhook]));
+    await user.click(
+      await screen.findByRole("button", { name: "More for Alerts" }),
+    );
+    return user;
+  }
+
+  it.each<{
+    when: string;
+    changes: Partial<ConnectorWebhook>;
+    lines: readonly string[];
+  }>([
+    {
+      when: "with a placeholder for the key",
+      changes: {},
+      lines: ["  -H 'Authorization: Bearer YOUR_KEY' \\"],
+    },
+    {
+      when: "without the key's header where the address is enough",
+      changes: { keyKind: "none", keyHint: null },
+      lines: [],
+    },
+  ])("copies the webhook's address $when", async ({ changes, lines }) => {
+    const success = vi.spyOn(toast, "success");
+    const user = await menuOf({ ...ALERTS, ...changes });
+
+    await user.click(
+      screen.getByRole("menuitem", { name: "Copy example request" }),
+    );
+
+    await waitFor(() =>
+      expect(success).toHaveBeenCalledWith("Example request copied"),
+    );
+    expect(await navigator.clipboard.readText()).toBe(
+      [
+        `curl -X POST '${ALERTS.address}' \\`,
+        ...lines,
+        "  -H 'Content-Type: application/json' \\",
+        `  -d '{"text": "Build failed"}'`,
+      ].join("\n"),
+    );
+  });
+
+  it("says Couldn’t copy when the clipboard refuses", async () => {
+    const user = await menuOf(ALERTS);
+    refuseClipboard();
+
+    await user.click(
+      screen.getByRole("menuitem", { name: "Copy example request" }),
+    );
+
+    const row = await rowNamed("Alerts");
+    await waitFor(() => expect(announced(row)).toBe("Couldn’t copy"));
+  });
+
+  it("offers none where only the tool can sign", async () => {
+    await menuOf({ ...ALERTS, keyKind: "tool", keyHint: null });
+
+    expect(screen.getByRole("menuitem", { name: "Key" })).toBeTruthy();
+    expect(
+      screen.queryByRole("menuitem", { name: "Copy example request" }),
+    ).toBeNull();
   });
 });
 
