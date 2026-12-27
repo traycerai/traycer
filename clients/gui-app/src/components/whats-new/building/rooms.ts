@@ -113,6 +113,45 @@ const DRAW_ROOMS: ReadonlyArray<(g: Surface, random: () => number) => void> = [
     fill(g, [200, 96, 4, 8], "#6b4630");
     fill(g, [264, 96, 4, 8], "#6b4630");
   },
+  function phones(g: Surface): void {
+    wall(g, ["#1f3a5f", "#2c4d78", "#182d4b", "#7a563c"]);
+    fill(g, [20, 14, 56, 86], "#8e2f2a");
+    fill(g, [22, 16, 52, 82], "#c4463c");
+    fill(g, [18, 12, 60, 4], "#d9685c");
+    fill(g, [28, 18, 40, 7], "#fff6da");
+    for (let i = 0; i < 5; i++) fill(g, [33 + i * 6, 20, 4, 3], "#8e2f2a");
+    fill(g, [27, 28, 42, 70], "#5a1f1b");
+    fill(g, [29, 30, 38, 66], "#ffe2a3");
+    fill(g, [29, 30, 38, 20], "#fff0c8");
+    fill(g, [47, 30, 2, 36], "#c4463c");
+    for (const y of [46, 62]) fill(g, [29, y, 38, 2], "#c4463c");
+    fill(g, [106, 82, 88, 4], "#a06c48");
+    fill(g, [106, 82, 88, 1], "#d9a066");
+    fill(g, [112, 86, 4, 18], "#6b4630");
+    fill(g, [184, 86, 4, 18], "#6b4630");
+    fill(g, [122, 62, 56, 20], "#c4463c");
+    fill(g, [126, 56, 48, 8], "#c4463c");
+    fill(g, [122, 62, 56, 1], "#ee8375");
+    fill(g, [126, 80, 48, 2], "#7d2822");
+    fill(g, [140, 62, 20, 16], "#fff6da");
+    fill(g, [143, 65, 14, 10], "#31424a");
+    fill(g, [147, 68, 6, 4], "#fff6da");
+    fill(g, [88, 22, 14, 26], "#e9e2cf");
+    for (let i = 0; i < 5; i++)
+      fill(g, [90, 26 + i * 4, 6 + (i % 3) * 2, 1], "#6b7a80");
+    fill(g, [214, 14, 46, 36], "#7d5236");
+    fill(g, [216, 16, 42, 32], "#0e2233");
+    fill(g, [236, 16, 2, 32], "#7d5236");
+    fill(g, [246, 20, 7, 7], "#fff6da");
+    fill(g, [244, 19, 6, 6], "#0e2233");
+    for (const [x, y] of [
+      [222, 22],
+      [230, 34],
+      [224, 42],
+      [252, 38],
+    ])
+      fill(g, [x, y, 1, 1], "#cfe3e6");
+  },
   function switchboard(g: Surface): void {
     wall(g, ["#12404a", "#1d5661", "#0e323b", "#7a563c"]);
     fill(g, [98, 8, 168, 66], "#573726");
@@ -133,11 +172,16 @@ const DRAW_ROOMS: ReadonlyArray<(g: Surface, random: () => number) => void> = [
     fill(g, [66, 70, 20, 12], "#2b3b42");
     fill(g, [68, 72, 16, 7], "#0d1a1e");
     fill(g, [72, 80, 8, 2], "#93a6ad");
-    fill(g, [40, 22, 18, 18], "#e9e2cf");
-    fill(g, [38, 24, 22, 14], "#e9e2cf");
-    fill(g, [40, 24, 18, 14], "#fffdf2");
-    fill(g, [48, 26, 1, 6], "#24363c");
-    fill(g, [48, 31, 5, 1], "#24363c");
+    fill(g, [45, 22, 8, 18], "#7a563c");
+    fill(g, [42, 23, 14, 16], "#7a563c");
+    fill(g, [41, 25, 16, 12], "#7a563c");
+    fill(g, [40, 27, 18, 8], "#7a563c");
+    fill(g, [45, 23, 8, 16], "#93a39c");
+    fill(g, [43, 24, 12, 14], "#93a39c");
+    fill(g, [42, 26, 14, 10], "#93a39c");
+    fill(g, [41, 28, 16, 6], "#93a39c");
+    fill(g, [48, 25, 1, 7], "#1c2b30");
+    fill(g, [49, 31, 4, 1], "#1c2b30");
     fill(g, [8, 78, 12, 20], "#c4693f");
     fill(g, [6, 76, 16, 3], "#db8455");
     fill(g, [8, 54, 3, 22], "#3f9a63");
@@ -182,58 +226,6 @@ const DRAW_ROOMS: ReadonlyArray<(g: Surface, random: () => number) => void> = [
     fill(g, [14, 78, 262, 8], "#2b3338");
     fill(g, [14, 78, 262, 1], "#5d6b73");
     for (let x = 24; x < 276; x += 34) fill(g, [x, 86, 4, 12], "#3c474d");
-  },
-  function library(g: Surface, random: () => number): void {
-    wall(g, ["#1f4437", "#2b5848", "#18362c", "#8a5f3e"]);
-    fill(g, [94, 8, 180, 84], "#5a3a26");
-    fill(g, [94, 8, 180, 2], "#a87449");
-    for (let s = 0; s < 4; s++) {
-      const y = 12 + s * 20;
-      fill(g, [97, y, 174, 17], "#2b1a11");
-      let x = 99;
-      while (x < 266) {
-        const bw = 2 + Math.floor(random() * 4),
-          bh = 10 + Math.floor(random() * 6);
-        if (random() < 0.12) {
-          x += 6;
-          continue;
-        }
-        const c = pickFrom(random, [
-          "#c4526a",
-          "#e3ad55",
-          "#4fc3c8",
-          "#6aa7f5",
-          "#a78bf0",
-          "#63c58e",
-          "#e9dfc6",
-          "#b86b3f",
-        ]);
-        fill(g, [x, y + 17 - bh, bw, bh], c);
-        fill(g, [x, y + 17 - bh + 2, bw, 1], "#0004");
-        x += bw + 1;
-      }
-      fill(g, [95, y + 17, 178, 3], "#7d5236");
-      fill(g, [95, y + 17, 178, 1], "#a87449");
-    }
-    for (let i = 0; i < 18; i++) {
-      fill(g, [214 + i * 0.4, 92 - i * 5, 2, 5], "#d9a066");
-      fill(g, [226 + i * 0.4, 92 - i * 5, 2, 5], "#d9a066");
-      if (i % 2) fill(g, [215 + i * 0.4, 92 - i * 5, 13, 2], "#f0bd82");
-    }
-    fill(g, [30, 18, 30, 30], "#7d5236");
-    fill(g, [32, 20, 26, 26], "#1c4652");
-    fill(g, [44, 20, 2, 26], "#7d5236");
-    fill(g, [32, 32, 26, 2], "#7d5236");
-    fill(g, [50, 23, 4, 4], "#e9f7f8");
-    fill(g, [18, 82, 66, 4], "#a06c48");
-    fill(g, [18, 82, 66, 1], "#d9a066");
-    fill(g, [22, 86, 4, 18], "#6b4630");
-    fill(g, [76, 86, 4, 18], "#6b4630");
-    fill(g, [25, 72, 2, 10], "#d9b45a");
-    fill(g, [19, 68, 15, 5], "#2f8f62");
-    fill(g, [19, 68, 15, 1], "#5cc48f");
-    fill(g, [40, 100, 220, 3], "#8e3348");
-    fill(g, [44, 101, 212, 1], "#e8b865");
   },
   function environment(g: Surface): void {
     fill(g, [0, 98, ROOM_WIDTH, 6], "#6f4c3a");
@@ -307,9 +299,9 @@ export function drawWalls(): readonly (Surface | null)[] {
     fill(striped, [x, 0, 1, WALL_HEIGHT], "#574a80");
   return [
     papered("#4a2f58", "#5d3f6d"),
+    papered("#1f3a5f", "#2c4d78"),
     papered("#12404a", "#1d5661"),
     bricks,
-    papered("#1f4437", "#2b5848"),
     striped,
     null,
   ];
