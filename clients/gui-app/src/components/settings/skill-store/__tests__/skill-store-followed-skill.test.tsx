@@ -354,8 +354,17 @@ async function expectRepositoryDecides(
   expect(screen.queryByRole("dialog", { name: "Delete deploy?" })).toBeNull();
 }
 
+/** Why the greyed "Restore this version" is off. */
+async function restoreReason(dialog: HTMLElement): Promise<string> {
+  const restore = await within(dialog).findByRole("button", {
+    name: "Restore this version",
+  });
+  expect(restore.getAttribute("aria-disabled")).toBe("true");
+  return tooltipOf(restore);
+}
+
 describe("what an admin and a member may do with a followed skill", () => {
-  it("lets an admin set who gets it, with its switch and its bin off, saying why, and no Restore this version", async () => {
+  it("lets an admin set who gets it, with its switch and its bin off, saying why, and Restore this version greyed with why", async () => {
     mountSkillsPage(
       shellFollowing(followedSkill({}), MAY_PROPOSE),
       "team",
@@ -374,12 +383,12 @@ describe("what an admin and a member may do with a followed skill", () => {
     await user.keyboard("{Escape}");
 
     await chooseOlderVersion(user, dialog);
-    expect(
-      within(dialog).queryByRole("button", { name: "Restore this version" }),
-    ).toBeNull();
+    expect(await restoreReason(dialog)).toBe(
+      `Its text comes from ${REPOSITORY}. Restore it there.`,
+    );
   });
 
-  it("shows a member the setting and Who gets it off, saying only admins change them, the switch and the bin too, with no Restore this version, and asks nothing about pull requests", async () => {
+  it("shows a member the setting and Who gets it off, saying only admins change them, the switch and the bin too, with Restore this version greyed, and asks nothing about pull requests", async () => {
     const shell = shellFollowing(
       followedSkill({ reviewer: false }),
       MAY_PROPOSE,
@@ -401,9 +410,7 @@ describe("what an admin and a member may do with a followed skill", () => {
     await expectRepositoryDecides(user, dialog);
 
     await chooseOlderVersion(user, dialog);
-    expect(
-      within(dialog).queryByRole("button", { name: "Restore this version" }),
-    ).toBeNull();
+    expect(await restoreReason(dialog)).toBe(MEMBER_TOOLTIP);
     expect(shell.callsTo("repository/list")).toEqual([]);
     expect(shell.writes()).toEqual([]);
   });

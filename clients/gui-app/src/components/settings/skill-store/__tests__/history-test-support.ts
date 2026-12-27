@@ -1,11 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { type UserEvent } from "@testing-library/user-event";
 import { expect } from "vitest";
-import {
-  said,
-  type LogLine,
-  type Owner,
-} from "./skill-store-test-support";
+import { said, type LogLine, type Owner } from "./skill-store-test-support";
 
 export type Happened = Extract<
   LogLine,

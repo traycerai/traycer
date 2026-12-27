@@ -32,6 +32,7 @@ import {
   mountSkillsPage,
   noticeIsShown,
   signInAsPerson,
+  tooltipOf,
   unmountSkillsPage,
   type Place,
   type SkillDerivation,
@@ -216,7 +217,8 @@ describe("who made each entry", () => {
     const worker = entryNamed(dialog, "A worker's save");
     expect(within(worker).getByText("Release bot")).toBeTruthy();
     expect(worker.textContent).toContain("5m");
-    expect(worker.querySelector("svg.lucide-bot")).not.toBeNull();
+    // A bot that can be opened has its own picture.
+    expect(within(worker).getByTestId("bot-mascot-chat-release")).toBeTruthy();
     const loose = entryNamed(dialog, "A save by a worker with no known bot");
     expect(within(loose).getByText("Release 2.1")).toBeTruthy();
     expect(loose.querySelector("svg.lucide-layers")).not.toBeNull();
@@ -282,7 +284,7 @@ describe("who made each entry", () => {
 
     const accepted = entryNamed(dialog, "Tightened the steps.");
     expect(within(accepted).getByText("Scribe")).toBeTruthy();
-    expect(accepted.querySelector("svg.lucide-bot")).not.toBeNull();
+    expect(within(accepted).getByTestId("bot-mascot-chat-scribe")).toBeTruthy();
     expect(accepted.textContent).toContain("Approved by Dana");
     expect(
       within(accepted).getByRole("button", { name: "Open in chat" }),
@@ -401,7 +403,7 @@ describe("what a chosen version shows", () => {
     const dialog = await openHistory(user);
 
     const moved = await within(dialog).findByText(
-      "Moves it from All of Acme to Acme and Personal.",
+      "Moves it from All of Acme to Acme and everyone's Personal.",
     );
     expect(isAbove(moved, within(dialog).getByText("SKILL.md"))).toBe(true);
     await waitFor(() => {
@@ -720,8 +722,8 @@ describe("Restore this version", () => {
   });
 });
 
-describe("Restore this version for a member on a supervised skill", () => {
-  it("sends the restore, says Sent for approval and not Restored, and leaves the current version as it was", async () => {
+describe("Restore this version for a member", () => {
+  it("is greyed with its reason, and a press sends nothing", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillInUse("v2", { reviewer: false, mode: "supervised" })];
     shell.histories.set("notes", [
@@ -730,8 +732,6 @@ describe("Restore this version for a member on a supervised skill", () => {
     ]);
     shell.addVersion("v1", { "SKILL.md": "first line\n" }, {});
     shell.addVersion("v2", { "SKILL.md": "second line\n" }, {});
-    shell.onWrite = () =>
-      answered({ outcome: "waiting", skillId: "notes", version: "w1" });
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
     const dialog = await openHistory(user);
@@ -739,24 +739,14 @@ describe("Restore this version for a member on a supervised skill", () => {
     await user.click(
       await within(dialog).findByRole("button", { name: /First draft/ }),
     );
-    await user.click(
-      await within(dialog).findByRole("button", {
-        name: "Restore this version",
-      }),
-    );
+    const restore = await within(dialog).findByRole("button", {
+      name: "Restore this version",
+    });
 
-    await findNotice("Sent for approval");
-    expect(noticeIsShown("Restored")).toBe(false);
-    expect(shell.writes()).toEqual([
-      {
-        kind: "restore",
-        skillId: "notes",
-        base: "v2",
-        version: "v1",
-        reason: "Restored",
-      },
-    ]);
-    expect(entryNamed(dialog, "Second draft").textContent).toContain("Current");
+    expect(restore.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(restore)).toBe("Only admins change this.");
+    await user.click(restore);
+    expect(shell.writes()).toEqual([]);
   });
 });
 

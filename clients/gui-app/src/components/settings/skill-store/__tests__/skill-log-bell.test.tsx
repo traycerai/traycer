@@ -408,17 +408,15 @@ describe("while a changed-without-approval line's read is on its way", () => {
 
 /** What a line says, by the environment it is in. */
 function lineTexts(): string[] {
-  return screen
-    .getAllByTestId("skill-change-line")
-    .map((line) =>
-      within(line)
-        .getAllByRole("button")
-        .filter(
-          (button) => button.dataset.testid !== "skill-change-line-mark-read",
-        )
-        .map((button) => button.textContent)
-        .join(" "),
-    );
+  return screen.getAllByTestId("skill-change-line").map((line) =>
+    within(line)
+      .getAllByRole("button")
+      .filter(
+        (button) => button.dataset.testid !== "skill-change-line-mark-read",
+      )
+      .map((button) => button.textContent)
+      .join(" "),
+  );
 }
 
 const created: Happened = {
@@ -465,7 +463,9 @@ describe("the bell's Changed without approval line", () => {
     });
     const { shell } = shellWithOneLine();
     const readAt = Date.now();
-    shell.skills = [skillOn(TEAM_OWNER, "migrations", [{ kind: "environment" }])];
+    shell.skills = [
+      skillOn(TEAM_OWNER, "migrations", [{ kind: "environment" }]),
+    ];
     knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI]);
     const user = userEvent.setup();

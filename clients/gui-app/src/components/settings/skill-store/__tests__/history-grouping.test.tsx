@@ -99,7 +99,10 @@ function presses(): readonly LogEntry[] {
       }),
     ]),
     entry(5 * DAY, dana, [
-      { about: "setting", change: { setting: "agents_change_skills", on: true } },
+      {
+        about: "setting",
+        change: { setting: "agents_change_skills", on: true },
+      },
     ]),
   ];
 }

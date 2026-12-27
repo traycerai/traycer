@@ -235,9 +235,7 @@ describe("History's rows", () => {
     ).toBeNull();
     expect(tab.textContent).toBe("History");
     expect(
-      screen.getByText(
-        "Shows 30 days. Deleted skills can still be restored.",
-      ),
+      screen.getByText("Shows 30 days. Deleted skills can still be restored."),
     ).toBeTruthy();
     expect(shell.callsTo("log").map((call) => call.body.view)).toContain(
       "history",
@@ -331,11 +329,7 @@ describe("History's rows", () => {
       ],
       ["undone", deletion("v1", { state: "done" }), "Deleted"],
       ["theirs", deletion("v1", { state: "in_repository" }), "Deleted"],
-      [
-        "back",
-        { kind: "restored", before: "v1", version: "v2" },
-        "Restored",
-      ],
+      ["back", { kind: "restored", before: "v1", version: "v2" }, "Restored"],
       [
         "came-off",
         {
@@ -467,9 +461,7 @@ describe("History's rows", () => {
             `Pull request #41 ${{ raised: "opened", added_to: "edited", merged: "merged", closed: "closed", reopened: "reopened" }[did]}`,
           ] as const,
       ),
-      ...settings.map(
-        ([line, words]) => [line, "Sources", words] as const,
-      ),
+      ...settings.map(([line, words]) => [line, "Sources", words] as const),
       // A repository with no skills of its own.
       [
         { about: "followed", repository: "acme/empty" },
@@ -517,18 +509,24 @@ describe("History's rows", () => {
       decide(6, accepted("f", "restore", scribe)),
       decide(7, accepted("g", "update", bySource("acme/playbook"))),
       decide(8, declined("h", "update", bySource("acme/playbook"))),
-      decide(9, skillLine("i", {
-        ...deletion("v1", { state: "done" }),
-        askedBy: scribe,
-      })),
+      decide(
+        9,
+        skillLine("i", {
+          ...deletion("v1", { state: "done" }),
+          askedBy: scribe,
+        }),
+      ),
       decide(10, accepted("j", "new", scribe), accepted("k", "change", ada)),
       decide(11, declined("l", "change", scribe), declined("m", "change", ada)),
-      decide(12, skillLine("n", {
-        kind: "declined",
-        asked: "removal",
-        askedBy: scribe,
-        before: "v1",
-      })),
+      decide(
+        12,
+        skillLine("n", {
+          kind: "declined",
+          asked: "removal",
+          askedBy: scribe,
+          before: "v1",
+        }),
+      ),
     ]);
 
     expect(toldIn(table)).toEqual([
@@ -729,11 +727,7 @@ describe("edits of one skill in a row", () => {
       ["one-picture", alex("one"), alex("one")],
       ["two-pictures", alex("one"), alex("two")],
       ["hidden-bot", byBot(null), byBot(null)],
-      [
-        "hidden-worker",
-        byAgent({ botName: null }),
-        byAgent({ botName: null }),
-      ],
+      ["hidden-worker", byAgent({ botName: null }), byAgent({ botName: null })],
       [
         "hidden-task",
         byAgent({ botChatId: null, botName: null, taskName: null }),

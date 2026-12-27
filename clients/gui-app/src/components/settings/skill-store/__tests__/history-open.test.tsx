@@ -423,9 +423,7 @@ describe("what a press on a row of History opens", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual(["ask-firstOn", "figmaOff"]);
-    await user.click(
-      within(followed).getByRole("button", { name: "figma" }),
-    );
+    await user.click(within(followed).getByRole("button", { name: "figma" }));
     await expectDiff(followed, ["Before", "After"], {
       removed: [],
       added: ["the text"],
@@ -441,9 +439,7 @@ describe("what a press on a row of History opens", () => {
     const deploy = within(off).getByRole("button", { name: "deploy" });
     expect(deploy.hasAttribute("aria-expanded")).toBe(false);
     await user.click(deploy);
-    expect(
-      await screen.findByRole("dialog", { name: "deploy" }),
-    ).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "deploy" })).toBeTruthy();
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
   });
 

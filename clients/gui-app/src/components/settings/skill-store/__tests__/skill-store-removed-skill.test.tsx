@@ -21,6 +21,7 @@ import {
   mountSkillsPage,
   tooltipOf,
   unmountSkillsPage,
+  waitingChange,
 } from "./skill-store-test-support";
 import { deletion, openRow, rowsOf, skillLine } from "./history-test-support";
 
@@ -123,6 +124,26 @@ describe("a deleted skill opened from a chat's skill card", () => {
         "Deleted by Dana · 3h. Agents no longer use it.",
       ),
     ).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("button", { name: "Restore" }),
+    ).toBeNull();
+  });
+
+  it("says that a restore needs approval in Restore's place once one waits", async () => {
+    const shell = shellWithNotesDeleted(null);
+    shell.skills = [
+      ...shell.skills,
+      // Listed with nothing in use, its deletion shared: it is still deleted.
+      listedSkill({
+        skillId: "notes",
+        shared: "notes-gone",
+        inUse: null,
+        waiting: [waitingChange({ version: "w1", reason: "Restored" })],
+      }),
+    ];
+    const dialog = await openDeletedNotes(shell, "admin");
+
+    expect(within(dialog).getByText("A restore needs approval.")).toBeTruthy();
     expect(
       within(dialog).queryByRole("button", { name: "Restore" }),
     ).toBeNull();
@@ -236,7 +257,11 @@ describe("restoring a deleted skill whose name is here again", () => {
         lines: [
           skillLine(
             "notes",
-            deletion("v1", { state: "open", base: "notes-gone", version: "v1" }),
+            deletion("v1", {
+              state: "open",
+              base: "notes-gone",
+              version: "v1",
+            }),
           ),
         ],
       }),
