@@ -10,7 +10,6 @@ import {
   useSkillBulkSettle,
   type SkillBulkSettleInput,
 } from "@/hooks/skill-store/use-skill-store-writes";
-import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
   type NewSkillsMode,
@@ -24,6 +23,7 @@ import {
   WHO_GETS_IT,
   REVIEW_ATTACHED_PROMPT,
   skillsToReview,
+  waitingAction,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { authorValue } from "./author-value";
@@ -41,6 +41,7 @@ import {
   type BulkConfirmState,
 } from "./needs-approval-model";
 import { PlacesCell } from "./places-cell";
+import { RowAge } from "./row-age";
 import { CUSTOMIZED, customizedMark } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { placeValue } from "./skill-table-model";
@@ -52,7 +53,6 @@ import {
   TickableTable,
   type TableColumns,
 } from "./skill-table-parts";
-import { SkillValueMark } from "./skill-value-mark";
 import { TableRowsBody, TableRowsTools } from "./table-rows";
 import {
   A_TO_Z,
@@ -63,6 +63,7 @@ import {
 import { TableSortHead } from "./table-sort-head";
 import { unavailableAria } from "./unavailable-aria";
 import { useTableRows, type RowColumn } from "./use-table-rows";
+import { WaitingAuthors } from "./waiting-authors";
 
 const COLUMNS: TableColumns = {
   grid: "@xl/skills:grid-cols-[1rem_minmax(0,1.9fr)_minmax(0,0.8fr)_minmax(0,1.1fr)_minmax(0,1fr)_3.5rem]",
@@ -604,11 +605,14 @@ function WaitingTableRow(props: {
           role="cell"
           className="shrink-0 @xl/skills:col-start-3 @xl/skills:row-start-1 @xl/skills:min-w-0 @xl/skills:truncate"
         >
-          {changes.length > 1
-            ? `${String(changes.length)} changes`
-            : kindOf(row)}
+          {waitingAction(skill, changes)}
         </span>
-        <AuthorsCell row={row} />
+        <span
+          role="cell"
+          className="flex min-w-0 @xl/skills:col-start-4 @xl/skills:row-start-1"
+        >
+          <WaitingAuthors changes={changes} />
+        </span>
         {places.length === 0 ? (
           <span
             role="cell"
@@ -629,7 +633,7 @@ function WaitingTableRow(props: {
         role="cell"
         className="col-start-3 row-start-1 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @xl/skills:col-start-6"
       >
-        <Age at={row.latestAt} />
+        <RowAge at={row.latestAt} />
       </span>
     </TableRow>
   );
@@ -651,38 +655,4 @@ function EditedHere(props: { readonly row: WaitingRow }): ReactNode {
       </Badge>
     </TooltipWrapper>
   );
-}
-
-/** Who asked: the first by name, and how many more; all of them on hover. */
-function AuthorsCell(props: { readonly row: WaitingRow }): ReactNode {
-  const { changes } = props.row;
-  const names = changes.map(({ by }) => authorName(by));
-  const { mark } = authorValue(changes[0].by);
-  return (
-    <span
-      role="cell"
-      className="flex min-w-0 @xl/skills:col-start-4 @xl/skills:row-start-1"
-    >
-      <TooltipWrapper
-        label={<span className="whitespace-pre-line">{names.join("\n")}</span>}
-        side="top"
-        sideOffset={undefined}
-        align="start"
-      >
-        <span aria-hidden className="flex min-w-0 items-center gap-1">
-          {mark === null ? null : <SkillValueMark mark={mark} />}
-          <span className="min-w-0 truncate">{names[0]}</span>
-          {names.length > 1 ? (
-            <span className="shrink-0">+{names.length - 1}</span>
-          ) : null}
-        </span>
-      </TooltipWrapper>
-      <span className="sr-only">{names.join(", ")}</span>
-    </span>
-  );
-}
-
-/** Apart from its row, so that each minute draws only the ages again. */
-function Age(props: { readonly at: number }): ReactNode {
-  return useCompactRelativeTime(props.at);
 }
