@@ -155,7 +155,7 @@ export function LinearChannelRow(
         )}
         <ServiceRowButton
           quiet={false}
-          onClick={(event) => void openLink(url, "app", event)}
+          onClick={(event) => void openLink(url, "service", event)}
         >
           Open in Linear
           <ArrowUpRight aria-hidden />
