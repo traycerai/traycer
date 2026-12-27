@@ -19,33 +19,43 @@ import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-s
 import {
   PERSONAL,
   TRAYCERAI,
+  answerLog,
   clock,
   environmentNamed,
-  environmentOf,
   knownEmptyFeed,
   mountBell,
   recentActivitySection,
   seenUpTo,
 } from "./skill-bell-surface";
-import { TEAM_OWNER, skillOn, withWaiting } from "./skill-list-world";
+import { TEAM_OWNER, skillOn } from "./skill-list-world";
 import {
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
-  WHOLE_ENVIRONMENT,
-  activityChange,
-  activitySkill,
-  byPerson,
+  byBot,
+  bySource,
   findNotice,
+  logEntry,
   unmountSkillsPage,
+  type Author,
+  type LogEntry,
+  type LogLine,
 } from "./skill-store-test-support";
 import {
   LINE_DOTS,
   holdSeenWrites,
   lineOf,
 } from "./skill-log-bell-test-support";
-import { openRow, readRow, rowsOf } from "./history-test-support";
+import {
+  deletion,
+  openRow,
+  readRow,
+  rowsOf,
+  skillLine,
+  textEdit,
+  type Happened,
+} from "./history-test-support";
 
 let hasFocus: MockInstance<typeof document.hasFocus> | null = null;
 
@@ -65,29 +75,34 @@ afterEach(() => {
   });
 });
 
-function postedSeen(shell: SkillStoreShell, environmentId: string): boolean {
-  return shell
-    .callsTo("seen")
-    .some((call) => environmentOf(call) === environmentId);
+const HEAD = byBot("Integration head");
+
+/** One press by a bot, about one skill. */
+function change(
+  name: string,
+  at: number,
+  by: Author,
+  happened: Happened,
+): LogEntry {
+  return logEntry({ at, by, lines: [skillLine(name, happened)] });
 }
 
-/**
- * One answer for every read until this environment's seen moment moves, and
- * none after it for the bell. The tab keeps the rows, now seen.
- */
+function edit(name: string, at: number): LogEntry {
+  return change(name, at, HEAD, textEdit("before", "after"));
+}
+
+/** Each environment's changes, newest first, until the person has seen them. */
 function showChanges(
   shell: SkillStoreShell,
   readAt: number,
-  byEnvironment: ReadonlyMap<string, readonly unknown[]>,
+  byEnvironment: ReadonlyMap<string, readonly LogEntry[]>,
 ): void {
-  shell.activityAnswer = (environmentId, since) => {
-    const skills = byEnvironment.get(environmentId) ?? [];
-    const seen = postedSeen(shell, environmentId);
-    if (since.kind === "seen" && seen) {
-      return { readAt, seenUpTo: readAt, skills: [] };
-    }
-    return { readAt, seenUpTo: seen ? readAt : null, skills };
-  };
+  answerLog(
+    shell,
+    readAt,
+    (environmentId) => byEnvironment.get(environmentId) ?? [],
+    new Map(),
+  );
 }
 
 function historyTable(): HTMLElement {
@@ -107,24 +122,8 @@ function shellWithLinesInBothEnvironments(): {
     shell,
     readAt,
     new Map([
-      [
-        PERSONAL_ENVIRONMENT_ID,
-        [
-          activitySkill({
-            skillId: "notes",
-            changes: [activityChange({ at: at(3) })],
-          }),
-        ],
-      ],
-      [
-        ENVIRONMENT_ID,
-        [
-          activitySkill({
-            skillId: "checks",
-            changes: [activityChange({ at: at(2) })],
-          }),
-        ],
-      ],
+      [PERSONAL_ENVIRONMENT_ID, [edit("notes", at(3))]],
+      [ENVIRONMENT_ID, [edit("checks", at(2))]],
     ]),
   );
   return { shell, at };
@@ -149,17 +148,7 @@ function shellWithOneLine(): {
   showChanges(
     shell,
     readAt,
-    new Map([
-      [
-        ENVIRONMENT_ID,
-        [
-          activitySkill({
-            skillId: "migrations",
-            changes: [activityChange({ at: at(2) })],
-          }),
-        ],
-      ],
-    ]),
+    new Map([[ENVIRONMENT_ID, [edit("migrations", at(2))]]]),
   );
   return { shell, at };
 }
@@ -240,7 +229,7 @@ describe("while a changed-without-approval line's read is on its way", () => {
     await waitFor(() =>
       expect(
         screen.queryByRole("button", {
-          name: "Integration head updated notes",
+          name: "Integration head edited notes",
         }),
       ).toBeNull(),
     );
@@ -293,7 +282,7 @@ describe("while a changed-without-approval line's read is on its way", () => {
       await waitFor(() =>
         expect(
           screen.queryByRole("button", {
-            name: "Integration head updated notes",
+            name: "Integration head edited notes",
           }),
         ).toBeNull(),
       );
@@ -347,17 +336,7 @@ describe("while a changed-without-approval line's read is on its way", () => {
   it("shows each header action as pending only for its own reads, when a second line arrives while the first is being read", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
-    const changes = new Map<string, readonly unknown[]>([
-      [
-        ENVIRONMENT_ID,
-        [
-          activitySkill({
-            skillId: "checks",
-            changes: [activityChange({ at: at(2) })],
-          }),
-        ],
-      ],
-    ]);
+    const changes = new Map([[ENVIRONMENT_ID, [edit("checks", at(2))]]]);
     showChanges(shell, readAt, changes);
     const writes = holdSeenWrites(shell);
     const teamRead = writes.holdNext(ENVIRONMENT_ID);
@@ -368,19 +347,14 @@ describe("while a changed-without-approval line's read is on its way", () => {
     await user.click(screen.getByTestId("notifications-mark-all-read"));
     // Personal's change arrives while the team's line is being read: the
     // reader's next round, which a write on a skill also starts at once.
-    changes.set(PERSONAL_ENVIRONMENT_ID, [
-      activitySkill({
-        skillId: "notes",
-        changes: [activityChange({ at: at(3) })],
-      }),
-    ]);
+    changes.set(PERSONAL_ENVIRONMENT_ID, [edit("notes", at(3))]);
     await act(async () => {
       await harness.queryClient.invalidateQueries({
         queryKey: skillStoreQueryKeys.reviewRounds(SIGNED_IN_USER),
       });
     });
     await screen.findByRole("button", {
-      name: "Integration head updated notes",
+      name: "Integration head edited notes",
     });
 
     await user.click(screen.getByTestId("notifications-clear-all"));
@@ -432,6 +406,44 @@ describe("while a changed-without-approval line's read is on its way", () => {
   });
 });
 
+/** What a line says, by the environment it is in. */
+function lineTexts(): string[] {
+  return screen
+    .getAllByTestId("skill-change-line")
+    .map((line) =>
+      within(line)
+        .getAllByRole("button")
+        .filter(
+          (button) => button.dataset.testid !== "skill-change-line-mark-read",
+        )
+        .map((button) => button.textContent)
+        .join(" "),
+    );
+}
+
+const created: Happened = {
+  kind: "created",
+  version: "v1",
+  on: true,
+  mode: { mode: "self_evolving" },
+  from: null,
+};
+
+const moved: Happened = {
+  kind: "changed",
+  before: "v1",
+  version: "v2",
+  what: "places",
+  places: [],
+  restored: false,
+};
+
+const TRAYCER_OFF: LogLine = {
+  about: "traycer_skill",
+  name: "traycer-notes",
+  on: false,
+};
+
 describe("the bell's Changed without approval line", () => {
   it("lists a line and gives the bell no dot while Info is switched off", async () => {
     const { shell } = shellWithLinesInBothEnvironments();
@@ -440,7 +452,7 @@ describe("the bell's Changed without approval line", () => {
 
     expect(
       await screen.findByRole("button", {
-        name: "Integration head updated checks",
+        name: "Integration head edited checks",
       }),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
@@ -451,34 +463,19 @@ describe("the bell's Changed without approval line", () => {
     useSettingsStore.setState({
       notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
     });
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    showChanges(
-      shell,
-      readAt,
-      new Map([
-        [
-          ENVIRONMENT_ID,
-          [
-            activitySkill({
-              skillId: "migrations",
-              changes: [activityChange({ at: at(2) })],
-            }),
-          ],
-        ],
-      ]),
-    );
-    shell.skills = [skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT])];
+    const { shell } = shellWithOneLine();
+    const readAt = Date.now();
+    shell.skills = [skillOn(TEAM_OWNER, "migrations", [{ kind: "environment" }])];
     knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI]);
     const user = userEvent.setup();
 
     const line = await screen.findByRole("button", {
-      name: "Integration head updated migrations",
+      name: "Integration head edited migrations",
     });
     expect(
       within(recentActivitySection()).getAllByRole("button", {
-        name: "Integration head updated migrations",
+        name: "Integration head edited migrations",
       }),
     ).toEqual([line]);
     // An unread line is unread activity: the bell's quiet dot, in no number.
@@ -504,7 +501,7 @@ describe("the bell's Changed without approval line", () => {
     await waitFor(() => {
       expect(
         screen.queryByRole("button", {
-          name: "Integration head updated migrations",
+          name: "Integration head edited migrations",
         }),
       ).toBeNull();
       expect(rowsOf(historyTable()).map(readRow)).toEqual([
@@ -516,13 +513,10 @@ describe("the bell's Changed without approval line", () => {
         },
       ]);
     });
-    expect(
-      shell.callsTo("seen").some((call) => {
-        return (
-          environmentOf(call) === ENVIRONMENT_ID && call.body.upTo === readAt
-        );
-      }),
-    ).toBe(true);
+    // Up to the moment History was read, which is after what it cleared.
+    const upTo = seenUpTo(shell, ENVIRONMENT_ID);
+    expect(upTo).toHaveLength(1);
+    expect(Number(upTo[0])).toBeGreaterThanOrEqual(readAt - 1000);
     // With nothing else in the feed, the panel says the person is caught up.
     expect(
       within(await screen.findByTestId("notifications-empty")).getByText(
@@ -533,12 +527,16 @@ describe("the bell's Changed without approval line", () => {
     expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
   });
 
-  it("draws two skills as one line, and leaves out a change that does not count", async () => {
+  it("says how many skills, as edited where each was, and counts neither edits nor what is no skill", async () => {
     useSettingsStore.setState({
       notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
     });
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
+    const places = environmentNamed("env-places", "Places", false);
+    const quiet = environmentNamed("env-quiet", "Quiet", false);
+    const line = (minutes: number, only: LogLine) =>
+      logEntry({ at: at(minutes), by: HEAD, lines: [only] });
     showChanges(
       shell,
       readAt,
@@ -546,75 +544,147 @@ describe("the bell's Changed without approval line", () => {
         [
           ENVIRONMENT_ID,
           [
-            activitySkill({
-              skillId: "migrations",
-              changes: [
-                activityChange({ at: at(2) }),
-                activityChange({ at: at(10), by: byPerson("Scribe") }),
-                activityChange({ at: at(20), by: byPerson("Scribe") }),
-              ],
+            line(1, TRAYCER_OFF),
+            edit("migrations", at(2)),
+            line(3, {
+              about: "setting",
+              change: { setting: "agents_change_skills", on: false },
             }),
-            activitySkill({
-              skillId: "checks",
-              changes: [
-                activityChange({ at: at(4), kind: "created", before: null }),
-              ],
+            edit("checks", at(4)),
+            line(5, {
+              about: "pull_request",
+              skillId: null,
+              name: "new-runbook",
+              did: "raised",
+              repository: "acme/skills",
+              number: 9,
+              url: "https://github.com/acme/skills/pull/9",
             }),
-            activitySkill({
-              skillId: "handbook",
-              changes: [
-                activityChange({
-                  at: at(6),
-                  told: false,
-                  by: byPerson("Dana"),
-                }),
-              ],
-            }),
-            activitySkill({
-              skillId: "notes",
-              changes: [activityChange({ at: at(8), told: false })],
-            }),
+            edit("migrations", at(10)),
           ],
         ],
+        [
+          PERSONAL_ENVIRONMENT_ID,
+          [edit("notes", at(2)), change("draft", at(3), HEAD, created)],
+        ],
+        [
+          places.environmentId,
+          [
+            change("deploys", at(2), HEAD, moved),
+            change("triage", at(3), HEAD, moved),
+          ],
+        ],
+        [quiet.environmentId, [line(1, TRAYCER_OFF)]],
       ]),
     );
     knownEmptyFeed();
-    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    mountBell(shell, [PERSONAL, TRAYCERAI, places, quiet]);
 
-    expect(
-      await screen.findByRole("button", {
-        name: "2 skills changed in traycerai",
-      }),
-    ).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: /updated migrations/ }),
-    ).toBeNull();
-    expect(screen.getAllByTestId("skill-change-line")).toHaveLength(1);
+    await waitFor(() =>
+      expect(screen.getAllByTestId("skill-change-line")).toHaveLength(3),
+    );
+    expect(lineTexts().toSorted()).toEqual([
+      "2 skills changed in Personal",
+      "2 skills changed in Places",
+      "2 skills edited in traycerai",
+    ]);
     expect(
       screen.getByRole("button", { name: "Notifications, unread activity" }),
     ).toBeTruthy();
   });
 
-  it("reads a line with its tick up to its newest counted change, keeps the focus the tick held on the row while it reads, and hands it to the heading once it is read", async () => {
+  it("names one skill and what was done to it last", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    const cases: readonly (readonly [
+      string,
+      Author,
+      readonly Happened[],
+      string,
+    ])[] = [
+      ["a", HEAD, [created], "Integration head created a"],
+      [
+        "b",
+        HEAD,
+        [{ ...created, from: "acme/skills" }],
+        "Integration head added b",
+      ],
+      [
+        "c",
+        bySource("acme/skills"),
+        [{ kind: "updated", before: "v1", version: "v2", pullRequest: null }],
+        "acme/skills updated c",
+      ],
+      // Deleted after it was edited: the deletion tells of it.
+      [
+        "d",
+        HEAD,
+        [deletion("v1", { state: "done" }), textEdit("v0", "v1")],
+        "Integration head deleted d",
+      ],
+      [
+        "e",
+        HEAD,
+        [{ kind: "restored", before: "v1", version: "v2" }],
+        "Integration head restored e",
+      ],
+      [
+        "f",
+        HEAD,
+        [{ kind: "turned", on: false }],
+        "Integration head turned off f",
+      ],
+      [
+        "g",
+        HEAD,
+        [{ kind: "turned", on: true }],
+        "Integration head turned on g",
+      ],
+      ["h", HEAD, [moved], "Integration head changed who gets h"],
+      [
+        "i",
+        HEAD,
+        [{ ...moved, what: "both", places: [{ kind: "environment" }] }],
+        "Integration head edited i",
+      ],
+    ];
+    const environmentOfCase = (name: string): string => `env-line-${name}`;
+    const environments = cases.map(([name]) =>
+      environmentNamed(environmentOfCase(name), name, false),
+    );
+    showChanges(
+      shell,
+      readAt,
+      new Map(
+        cases.map(([name, by, done]) => [
+          environmentOfCase(name),
+          done.map((happened, index) =>
+            change(name, at(2 + index), by, happened),
+          ),
+        ]),
+      ),
+    );
+    knownEmptyFeed();
+    mountBell(shell, [PERSONAL, TRAYCERAI, ...environments]);
+
+    await waitFor(() =>
+      expect(screen.getAllByTestId("skill-change-line")).toHaveLength(
+        cases.length,
+      ),
+    );
+    expect(lineTexts().toSorted()).toEqual(
+      cases.map(([, , , text]) => text).toSorted(),
+    );
+  });
+
+  it("reads a line with its tick up to its newest change, keeps the focus the tick held on the row while it reads, and hands it to the heading once it is read", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     showChanges(
       shell,
       readAt,
       new Map([
-        [
-          ENVIRONMENT_ID,
-          [
-            activitySkill({
-              skillId: "migrations",
-              changes: [activityChange({ at: at(7) })],
-            }),
-            activitySkill({
-              skillId: "checks",
-              changes: [activityChange({ at: at(2) })],
-            }),
-          ],
-        ],
+        [ENVIRONMENT_ID, [edit("checks", at(2)), edit("migrations", at(7))]],
       ]),
     );
     const writes = holdSeenWrites(shell);
@@ -672,202 +742,48 @@ describe("the bell's Changed without approval line", () => {
     });
   });
 
-  it("names a creation, a removal, a restore, and where a skill applies, one line each", async () => {
-    useSettingsStore.setState({
-      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
-    });
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    const restored = environmentNamed("env-restored", "Restored", false);
-    const places = environmentNamed("env-places", "Places", false);
-    showChanges(
-      shell,
-      readAt,
-      new Map([
-        [
-          PERSONAL_ENVIRONMENT_ID,
-          [
-            activitySkill({
-              skillId: "notes",
-              changes: [
-                activityChange({ at: at(2), kind: "created", before: null }),
-              ],
-            }),
-          ],
-        ],
-        [
-          ENVIRONMENT_ID,
-          [
-            activitySkill({
-              skillId: "migrations",
-              now: null,
-              changes: [
-                activityChange({ at: at(3), kind: "removed", before: "lived" }),
-              ],
-            }),
-          ],
-        ],
-        [
-          restored.environmentId,
-          [
-            activitySkill({
-              skillId: "checks",
-              changes: [
-                activityChange({
-                  at: at(4),
-                  kind: "restored",
-                  before: "gone",
-                }),
-              ],
-            }),
-          ],
-        ],
-        [
-          places.environmentId,
-          [
-            activitySkill({
-              skillId: "deploys",
-              changes: [
-                activityChange({
-                  at: at(5),
-                  kind: "changed",
-                  text: false,
-                  places: true,
-                }),
-              ],
-            }),
-          ],
-        ],
-      ]),
-    );
-    knownEmptyFeed();
-    mountBell(shell, [PERSONAL, TRAYCERAI, restored, places]);
-
-    expect(
-      await screen.findByRole("button", {
-        name: "Integration head created notes",
-      }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", {
-        name: "Integration head removed migrations",
-      }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", {
-        name: "Integration head restored checks",
-      }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", {
-        name: "Integration head changed where deploys applies",
-      }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Notifications, unread activity" }),
-    ).toBeTruthy();
-    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
-  });
-
-  it("shows the waiting decision as an unread row among Recent activity's, with no Needs attention section and no changed-without-approval line", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    shell.skillsIn.set(ENVIRONMENT_ID, [
-      withWaiting(
-        skillOn(TEAM_OWNER, "pending", [WHOLE_ENVIRONMENT]),
-        "pending-w",
-        4,
-      ),
-    ]);
-    showChanges(
-      shell,
-      readAt,
-      new Map([
-        [
-          ENVIRONMENT_ID,
-          [
-            activitySkill({
-              skillId: "migrations",
-              changes: [activityChange({ at: at(5), told: false })],
-            }),
-          ],
-        ],
-      ]),
-    );
-    mountBell(shell, [PERSONAL, TRAYCERAI]);
-
-    await screen.findByTestId("skill-review-item");
-    // The waiting skill is also on the Skills page, so the name is read from the bell's section.
-    expect(within(recentActivitySection()).getByText("pending")).toBeTruthy();
-    expect(screen.queryByText("Needs attention")).toBeNull();
-    expect(screen.queryByTestId("needs-you-group")).toBeNull();
-    expect(screen.queryByTestId("skill-change-line")).toBeNull();
-  });
-
   it("reads History again when its line is pressed while History is open, and closes the skill open over it", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
-    const migrations = activitySkill({
-      skillId: "migrations",
-      changes: [activityChange({ at: at(2) })],
-    });
-    const checks = activitySkill({
-      skillId: "checks",
-      changes: [activityChange({ at: at(1), kind: "created", before: null })],
-    });
-    // The open tab keeps its first answer until a press mounts it again.
-    let revealChecks = false;
-    shell.activityAnswer = (environmentId, since) => {
-      if (environmentId !== ENVIRONMENT_ID) {
-        return { readAt, seenUpTo: null, skills: [] };
-      }
-      const seen = postedSeen(shell, environmentId);
-      if (since.kind === "seen") {
-        return {
-          readAt,
-          seenUpTo: seen ? readAt : null,
-          skills: seen ? [checks] : [migrations],
-        };
-      }
-      return {
-        readAt,
-        seenUpTo: seen ? readAt : null,
-        skills: revealChecks ? [checks] : [migrations],
-      };
-    };
-    shell.skills = [
-      skillOn(TEAM_OWNER, "migrations", [WHOLE_ENVIRONMENT]),
-      skillOn(TEAM_OWNER, "checks", [WHOLE_ENVIRONMENT]),
+    const changes = [
+      change("migrations", at(2), HEAD, { kind: "turned", on: false }),
     ];
-    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    showChanges(shell, readAt, new Map([[ENVIRONMENT_ID, changes]]));
+    shell.skills = [
+      skillOn(TEAM_OWNER, "migrations", [{ kind: "environment" }]),
+      skillOn(TEAM_OWNER, "checks", [{ kind: "environment" }]),
+    ];
+    const harness = mountBell(shell, [PERSONAL, TRAYCERAI]);
     const user = userEvent.setup({ pointerEventsCheck: 0 });
 
     await user.click(
       await screen.findByRole("button", {
-        name: "Integration head updated migrations",
+        name: "Integration head turned off migrations",
       }),
     );
     await screen.findByRole("tab", { name: /^History/, selected: true });
     await screen.findByRole("button", { name: /^migrations/ });
-    await screen.findByRole("button", {
+    // A change after that read, which the reader's next round finds.
+    changes.unshift(change("checks", readAt + 60_000, HEAD, created));
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.reviewRounds(SIGNED_IN_USER),
+      });
+    });
+    const line = await screen.findByRole("button", {
       name: "Integration head created checks",
     });
-    expect(historyTable().textContent).toContain("migrations");
     expect(historyTable().textContent).not.toContain("checks");
 
-    const box = await openRow(user, rowsOf(historyTable())[0]);
-    await user.click(within(box).getByRole("button", { name: "Open skill" }));
-    expect(
-      await screen.findByRole("dialog", { name: "migrations" }),
-    ).toBeTruthy();
-
-    revealChecks = true;
+    const skill = await openRow(user, rowsOf(historyTable())[0]);
+    expect(skill).toBe(screen.getByRole("dialog", { name: "migrations" }));
     await user.click(
       screen.getByRole("button", {
         name: "Integration head created checks",
         hidden: true,
       }),
     );
+    expect(line).toBeTruthy();
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "migrations" })).toBeNull();
       expect(historyTable().textContent).toContain("checks");

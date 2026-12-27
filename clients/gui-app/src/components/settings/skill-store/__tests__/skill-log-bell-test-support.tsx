@@ -56,7 +56,7 @@ export function holdSeenWrites(shell: SkillStoreShell): {
 /** The line that names `skillId`. */
 export function lineOf(skillId: string): HTMLElement {
   const text = screen.getByRole("button", {
-    name: `Integration head updated ${skillId}`,
+    name: `Integration head edited ${skillId}`,
   });
   const line = text.closest('[data-testid="skill-change-line"]');
   if (!(line instanceof HTMLElement)) throw new Error(`No line for ${skillId}`);

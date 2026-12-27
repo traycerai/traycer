@@ -623,10 +623,10 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     const user = userEvent.setup();
     await waitingRowIn("unread", REQUEST_ROW);
     await screen.findByRole("button", {
-      name: "Integration head updated checks",
+      name: "Integration head edited checks",
     });
     await screen.findByRole("button", {
-      name: "Integration head updated notes",
+      name: "Integration head edited notes",
     });
 
     await user.click(
@@ -645,7 +645,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     await waitFor(() =>
       expect(
         screen.queryByRole("button", {
-          name: "Integration head updated checks",
+          name: "Integration head edited checks",
         }),
       ).toBeNull(),
     );
