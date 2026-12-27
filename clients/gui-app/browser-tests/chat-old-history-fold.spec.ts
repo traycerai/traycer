@@ -362,17 +362,26 @@ async function openFoldAmongNewReplies(page: Page): Promise<void> {
   await expect(oldAnswer(page).first()).toBeVisible();
 }
 
+/** Wheel up to the top of the chat, `frames` painted frames a wheel. */
+async function scrollToTop(page: Page, frames: number): Promise<void> {
+  await wheelUntil(
+    page,
+    { delta: -320, frames },
+    async () => (await scrollTopOf(page)) <= 1,
+  );
+}
+
 /**
  * Down past the cut into the new replies, up through the old rows to the top
- * of the chat, and back down across the cut again. Each leg stops where the
- * list does: a wheel there moves nothing and shows nothing new.
+ * of the chat, and back down across the cut again, a wheel every frame, as a
+ * reader flings it. Each leg stops where the list does: a wheel there moves
+ * nothing and shows nothing new.
  */
-async function scrollAcrossTheCut(page: Page, frames: number): Promise<void> {
+async function scrollAcrossTheCut(page: Page): Promise<void> {
   const atEnd = async () => (await distanceFromEnd(page)) <= 1;
-  const atTop = async () => (await scrollTopOf(page)) <= 1;
-  await wheelUntil(page, { delta: 320, frames }, atEnd);
-  await wheelUntil(page, { delta: -320, frames }, atTop);
-  await wheelUntil(page, { delta: 320, frames }, atEnd);
+  await wheelUntil(page, { delta: 320, frames: 1 }, atEnd);
+  await scrollToTop(page, 1);
+  await wheelUntil(page, { delta: 320, frames: 1 }, atEnd);
   await nextFrames(page, 6);
 }
 
@@ -509,8 +518,11 @@ test("scrolling across the opened old rows and the cut draws every row clear of 
 }) => {
   await openFoldAmongNewReplies(page);
   const watched = await watchRowOverlaps(page);
-  // Four frames a step: more than the 200 readings asked for below.
-  await scrollAcrossTheCut(page, 4);
+  await scrollAcrossTheCut(page);
+  // Up once more, slowly enough for each place to be seen coming to rest, and
+  // for more than the 200 readings asked for below.
+  await scrollToTop(page, 5);
+  await nextFrames(page, 6);
   const { samples, overlaps } = await watched.evaluate((watch) =>
     watch.finish(),
   );
@@ -570,7 +582,7 @@ test("an old row and a bubble never share a measured height in the list", async 
   page,
 }) => {
   await openFoldAmongNewReplies(page);
-  await scrollAcrossTheCut(page, 1);
+  await scrollAcrossTheCut(page);
   const counts = await measuredRowsByType(page);
 
   // The new conversation is fifteen questions and fifteen replies. The old
