@@ -22,7 +22,10 @@ import {
   type OpenRequestsShownSlot,
 } from "@/components/chat/open-requests-shown";
 import type { OpenRequestEntry } from "@/components/chat/open-requests-text";
-import { useRequestJump } from "@/components/chat/use-open-chat-requests";
+import {
+  useRequestJump,
+  type TakeBackJump,
+} from "@/components/chat/use-open-chat-requests";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -53,11 +56,11 @@ const CARD_DRAWN_WAIT_MS = 2_000;
 function useGoToRequest(): (
   entries: ReadonlyArray<OpenRequestEntry>,
   at: number,
-) => void {
+) => TakeBackJump {
   const slot = useContext(OpenRequestsShownContext);
   const jumpToBlock = useRequestJump();
   return (entries, at) => {
-    if (slot === null) return;
+    if (slot === null) return () => false;
     const entry = entries[at];
     slot.store.setState(({ place }) => ({
       place: {
@@ -68,9 +71,12 @@ function useGoToRequest(): (
         phase: "open",
         answer: null,
         scrolled: false,
+        takeBack: null,
       },
     }));
-    if (entry.child === null) jumpToBlock(entry.request.blockId);
+    return entry.child === null
+      ? jumpToBlock(entry.request.blockId)
+      : () => false;
   };
 }
 
@@ -242,6 +248,7 @@ export function useRequestPlaceUpkeep(
    *  where to go on from, unless it was the last. */
   const end = (): void => {
     if (slot === null || place === null) return;
+    place.takeBack?.();
     const after = place.among.slice(place.at + 1);
     if (placeIndex(entries, place) !== -1 || firstOpen(entries, after) === -1) {
       leaveRequests(slot);
@@ -286,22 +293,41 @@ export function useRequestPlaceUpkeep(
       const sent = existingRequestActionId(state, requestId) !== null;
       if (sent === (existingRequestActionId(before, requestId) !== null))
         return;
-      updatePlace(slot, ({ among, at }) => ({
-        answer: sent ? { next: among.slice(at + 1), stay: false } : null,
-      }));
+      // A scroll before it no longer decides anything: the answered card
+      // folds up, which can carry it out of view.
+      updatePlace(slot, ({ among, at }) =>
+        sent
+          ? {
+              answer: { next: among.slice(at + 1), stay: false },
+              scrolled: false,
+            }
+          : { answer: null },
+      );
     });
   }, [slot, session, requestId]);
 
   // Whether the keyboard gave the person's last input.
   const byKeyboard = useRef(false);
   const goOn = useEffectEvent((): void => {
-    if (slot === null) return;
+    if (slot === null || place === null) return;
     const next = nextByItself(slot, session, entries);
     if (next === -1) {
       end();
       return;
     }
-    goTo(entries, next);
+    const from = {
+      ...place,
+      phase: "past" as const,
+      answer: null,
+      takeBack: null,
+    };
+    const takeBackJump = goTo(entries, next);
+    updatePlace(slot, () => ({
+      takeBack: () => {
+        if (takeBackJump())
+          updatePlace(slot, ({ landing }) => ({ ...from, landing }));
+      },
+    }));
     // The answered card took its pressed button with it, and focus.
     const pane = paneOf(mark.current);
     const lost = document.activeElement === document.body;
@@ -317,7 +343,7 @@ export function useRequestPlaceUpkeep(
   }, [phase]);
 
   // Whatever the person does after they sent their answer keeps the chat
-  // here, wherever in the window they do it.
+  // here, wherever in the window they do it, and so does leaving the window.
   useLayoutEffect(() => {
     if (slot !== null && listOpen) stayAfterAnswer(slot);
   }, [slot, listOpen]);
@@ -329,13 +355,19 @@ export function useRequestPlaceUpkeep(
       byKeyboard.current = event.type === "keydown";
       stayAfterAnswer(slot);
     };
+    const onLeave = (): void => stayAfterAnswer(slot);
     const inputs = ["wheel", "pointerdown", "keydown"];
     const listening = { capture: true, passive: true };
     for (const type of inputs)
       window.addEventListener(type, onInput, listening);
+    // Not captured: a field's own blur must not count as the window's.
+    window.addEventListener("blur", onLeave);
+    document.addEventListener("visibilitychange", onLeave);
     return () => {
       for (const type of inputs)
         window.removeEventListener(type, onInput, listening);
+      window.removeEventListener("blur", onLeave);
+      document.removeEventListener("visibilitychange", onLeave);
     };
   }, [slot, current]);
 

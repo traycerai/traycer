@@ -4496,6 +4496,11 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   // present; `view.messages` changing re-runs this, which is the retry.
   useEffect(() => {
     if (transcriptJump === undefined || transcriptJumpTarget === null) return;
+    if (transcriptJump.dropped === true) {
+      consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
+      requestTranscriptOrdinal(null);
+      return;
+    }
     if (!view.ownRowsLoaded) return;
     const located = checkedLocateAnswer(locateAnswer, poolStream);
     const locatedOrdinal = located.status === "found" ? located.ordinal : null;

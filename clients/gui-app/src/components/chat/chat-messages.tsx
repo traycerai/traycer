@@ -5581,13 +5581,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (pendingHydrationRestoreAnchorIdRef.current !== null) {
       resolveSuppressedEndLanding();
     }
-    if (pendingHydrationRestoreAnchorIdRef.current !== null) {
+    // Nor does a reader at an open request follow: a wheel or Page Down at the
+    // very end moves nothing, and the next reply would carry the card away.
+    if (pendingHydrationRestoreAnchorIdRef.current !== null || isAtRequest()) {
       setTimelineMode("free-scrolling", false);
       setShowScrollToBottom(true);
       return;
     }
     setTimelineMode("following-end", true);
-  }, [resolveSuppressedEndLanding, setTimelineMode]);
+  }, [isAtRequest, resolveSuppressedEndLanding, setTimelineMode]);
 
   // Find's hand-off after it navigated to an older index hit: the landed row
   // is hydrated, so the client scan can take the exact highlight from there.
@@ -5917,7 +5919,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       cancelUnissuedScrollRequest();
       // The reader asked for the newest message, so they are done with the
       // request they were at.
-      if (cause === "pill" || cause === "end-key") leaveRequests(openRequests);
+      if (cause === "pill" || cause === "end-request")
+        leaveRequests(openRequests);
       const placement = revealChatEnd(
         "tail",
         () => {
@@ -6021,6 +6024,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       endGlideForReaderRef.current?.();
       event.preventDefault();
       event.stopPropagation();
+      // The reader asked for the newest message, as with its arrow.
+      if (scrollAction === "bottom") leaveRequests(openRequests);
       // End is the chat's last row and Home its first, which a slice seated
       // elsewhere does not hold.
       if (
@@ -6078,6 +6083,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [
       cancelTimelineLiveFollowForUserNavigation,
       checkRowSlice,
+      openRequests,
       revealChatEnd,
       scrollToEnd,
     ],

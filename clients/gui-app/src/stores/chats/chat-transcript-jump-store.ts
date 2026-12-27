@@ -113,24 +113,27 @@ export interface ChatTranscriptJumpRequest {
    * landing expands. Such a jump gives way to the next navigation in the tile.
    */
   readonly card?: ChatScrollCardKind;
+  /** Taken back before it landed: its tile lets go of the row it waited for. */
+  readonly dropped?: true;
 }
 
 interface ChatTranscriptJumpStore {
   readonly requestsByChatId: Readonly<
     Record<string, ChatTranscriptJumpRequest | undefined>
   >;
+  /** Returns the request's id, for {@link dropJump}. */
   readonly requestJump: (
     hostId: string,
     chatId: string,
     target: ChatTranscriptJumpTarget,
-  ) => void;
+  ) => number;
   /** {@link requestJump}, for one tile of the chat only. */
   readonly requestTileJump: (
     hostId: string,
     chatId: string,
     tileInstanceId: string,
     target: ChatTranscriptJumpTarget,
-  ) => void;
+  ) => number;
   /** {@link requestTileJump}, landed with a visible scroll (`glide`). */
   readonly requestTileGlideJump: (
     hostId: string,
@@ -153,6 +156,12 @@ interface ChatTranscriptJumpStore {
     chatId: string,
     requestId: number,
   ) => void;
+  /** Takes back a jump that still waits for its row. False once it landed. */
+  readonly dropJump: (
+    hostId: string,
+    chatId: string,
+    requestId: number,
+  ) => boolean;
 }
 
 export function chatTranscriptJumpKey(hostId: string, chatId: string): string {
@@ -179,12 +188,12 @@ export { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-tra
 let nextRequestId = 0;
 
 export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
-  (set) => {
+  (set, get) => {
     const park = (
       hostId: string,
       chatId: string,
       fields: Omit<ChatTranscriptJumpRequest, "requestId">,
-    ): void => {
+    ): number => {
       nextRequestId += 1;
       const request: ChatTranscriptJumpRequest = {
         ...fields,
@@ -194,15 +203,14 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
       set((state) => ({
         requestsByChatId: { ...state.requestsByChatId, [key]: request },
       }));
+      return request.requestId;
     };
     return {
       requestsByChatId: {},
-      requestJump: (hostId, chatId, target) => {
-        park(hostId, chatId, { target, tileInstanceId: null });
-      },
-      requestTileJump: (hostId, chatId, tileInstanceId, target) => {
-        park(hostId, chatId, { target, tileInstanceId });
-      },
+      requestJump: (hostId, chatId, target) =>
+        park(hostId, chatId, { target, tileInstanceId: null }),
+      requestTileJump: (hostId, chatId, tileInstanceId, target) =>
+        park(hostId, chatId, { target, tileInstanceId }),
       requestTileGlideJump: (hostId, chatId, tileInstanceId, pressed) => {
         park(hostId, chatId, {
           target: pressed.target,
@@ -234,6 +242,18 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
             ),
           };
         }),
+      dropJump: (hostId, chatId, requestId) => {
+        const key = chatTranscriptJumpKey(hostId, chatId);
+        const parked = get().requestsByChatId[key];
+        if (parked?.requestId !== requestId) return false;
+        set((state) => ({
+          requestsByChatId: {
+            ...state.requestsByChatId,
+            [key]: { ...parked, dropped: true },
+          },
+        }));
+        return true;
+      },
     };
   },
 );

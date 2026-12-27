@@ -35,8 +35,12 @@ export interface OpenRequestPlace {
   readonly phase: "open" | "answered" | "past";
   /** The person's own answer to it, from the moment they send it. */
   readonly answer: OwnAnswer | null;
-  /** The person has moved the conversation themselves since landing here. */
+  /** The person has moved the conversation themselves since landing here, or
+   *  since they sent their answer. */
   readonly scrolled: boolean;
+  /** Goes back to the settled request the chat came from by itself, unless it
+   *  has already arrived here. */
+  readonly takeBack: (() => void) | null;
 }
 
 interface OwnAnswer {
@@ -179,8 +183,10 @@ export function updatePlace(
   );
 }
 
-/** The person turned to something else after their answer: the chat stays. */
+/** The person turned to something else after their answer: the chat stays,
+ *  also when it is already on its way to a request that is not loaded yet. */
 export function stayAfterAnswer(slot: OpenRequestsShownSlot): void {
+  slot.store.getState().place?.takeBack?.();
   const answer = slot.store.getState().place?.answer ?? null;
   if (answer === null || answer.stay) return;
   updatePlace(slot, () => ({ answer: { ...answer, stay: true } }));

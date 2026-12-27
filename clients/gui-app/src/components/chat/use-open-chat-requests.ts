@@ -65,10 +65,14 @@ export function useScopedChatSession() {
  * Scrolls this tile's transcript to a request's card. Only this tile's: the
  * chat may be open in another tile too.
  */
-export function useRequestJump(): (blockId: string) => void {
+export function useRequestJump(): (blockId: string) => TakeBackJump {
   const jump = useTranscriptJump();
   return (blockId) => jump({ kind: "block", blockId });
 }
+
+/** Takes a jump back while its row is still on the way in. False once the
+ *  transcript has gone there. */
+export type TakeBackJump = () => boolean;
 
 /**
  * Scrolls this tile's transcript to `target`, through the tile's own jump: a
@@ -77,20 +81,22 @@ export function useRequestJump(): (blockId: string) => void {
  */
 export function useTranscriptJump(): (
   target: ChatTranscriptJumpTarget,
-) => void {
+) => TakeBackJump {
   const scope = useChatAttachmentScope();
   const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
   const requestTileJump = useChatTranscriptJumpStore(
     (state) => state.requestTileJump,
   );
+  const dropJump = useChatTranscriptJumpStore((state) => state.dropJump);
   const tileInstanceId = use(TileMinimapContext);
   return (target) => {
-    if (scope === null) return;
-    if (tileInstanceId === null) {
-      requestJump(scope.hostId, scope.chatId, target);
-    } else {
-      requestTileJump(scope.hostId, scope.chatId, tileInstanceId, target);
-    }
+    if (scope === null) return () => false;
+    const { chatId, hostId } = scope;
+    const requestId =
+      tileInstanceId === null
+        ? requestJump(hostId, chatId, target)
+        : requestTileJump(hostId, chatId, tileInstanceId, target);
+    return () => dropJump(hostId, chatId, requestId);
   };
 }
 
