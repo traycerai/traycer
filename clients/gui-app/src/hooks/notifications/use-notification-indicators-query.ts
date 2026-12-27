@@ -1,3 +1,6 @@
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { canServePersonalNotifications } from "@/lib/notifications/notification-computer";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useEffect, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -8,7 +11,7 @@ import {
   useHostNotificationIndicators,
   type IndicatorFreshnessMode,
 } from "@/hooks/notifications/use-host-notification-indicators-query";
-import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
+import { useNotificationsServingHost } from "@/hooks/host/use-notifications-serving-host-entry";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useCloudIndicatorRows } from "@/stores/notifications/host-copy-delta";
 import { forgetNotificationIndicators } from "@/lib/notifications/notification-indicator-cache";
@@ -237,14 +240,24 @@ function useIndicatorHostAsked({
   cloudFresh: boolean;
   deltaHostIds: ReadonlySet<string>;
 }): boolean {
-  const servingHostId = useNotificationsServingHostId();
+  const serving = useNotificationsServingHost();
+  const servingHostId = serving.entry?.hostId ?? null;
   const targetHostId = hostId ?? servingHostId;
-  const hostAsked =
-    !isMixed ||
-    (targetHostId !== null &&
+  // While the pool is negotiating, the mode can still be local. A chat
+  // may name its computer directly, bypassing the bell's host selection.
+  const explicitHost = useHostDirectoryEntry(
+    !isMixed && readProcessHostRpcTierPlan().pool !== null ? hostId : null,
+  );
+  const localHostAsked =
+    hostId === null
+      ? !serving.cloudOnly
+      : canServePersonalNotifications(explicitHost);
+  const hostAsked = isMixed
+    ? targetHostId !== null &&
       targetHostId === servingHostId &&
       !cloudFresh &&
-      !servesDeltaTo(deltaHostIds, targetHostId));
+      !servesDeltaTo(deltaHostIds, targetHostId)
+    : localHostAsked;
   const queryClient = useQueryClient();
   const unaskedHostId = hostAsked ? null : targetHostId;
   useEffect(() => {
