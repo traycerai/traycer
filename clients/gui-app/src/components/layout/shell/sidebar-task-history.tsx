@@ -889,7 +889,9 @@ function TaskRowName(props: { readonly item: HistoryItem }): ReactNode {
       data-testid="mobile-nav-task-name"
       data-unread={unread ? "" : undefined}
       className={cn(
-        "min-w-0 grow basis-[min(6rem,40%)] truncate text-left",
+        // `relative` holds the unread word, which is laid out after the whole
+        // title: outside this box it would widen the list by what is cut off.
+        "relative min-w-0 grow basis-[min(6rem,40%)] truncate text-left",
         unread ? UNREAD_NAME_CLASS : "font-normal",
       )}
     >

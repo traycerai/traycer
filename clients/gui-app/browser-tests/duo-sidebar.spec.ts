@@ -162,6 +162,43 @@ test("a finger that lands on the rows' side of the edge's middle still drags it"
   await expect.poll(() => stripWidth(page)).toBe(320);
 });
 
+test("a finger held on the edge has no text to select", async ({ page }) => {
+  await showButton(page).tap();
+  await expect.poll(() => stripWidth(page)).toBe(240);
+  const selectable = await page
+    .getByTestId("phone-strip-resize-handle")
+    .evaluate((handle) =>
+      [handle, ...handle.children].map(
+        (node) => getComputedStyle(node).userSelect,
+      ),
+    );
+  expect(selectable).toEqual(["none", "none"]);
+});
+
+test("a long unread name leaves the task list nothing to scroll sideways", async ({
+  page,
+}) => {
+  await page.goto(
+    `${fixture("side-tab-strip")}?edge=left&shell=duo&viewer=1&tasks=marks&names=1&unread=1`,
+  );
+  await showButton(page).tap();
+  const name = strip(page).locator(
+    '[data-testid="mobile-nav-task-name"][data-unread]',
+  );
+  await expect(name).toBeVisible();
+  // Longer than the sidebar is wide.
+  await name.evaluate((node) => {
+    node.prepend("A task name that runs on past the sidebar's far edge, ");
+  });
+  const moved = await page
+    .getByTestId("mobile-nav-task-scroller")
+    .evaluate((scroller) => {
+      scroller.scrollLeft = 200;
+      return scroller.scrollLeft;
+    });
+  expect(moved).toBe(0);
+});
+
 test("a swipe carries the sidebar over the content and a task pick closes it", async ({
   page,
 }, testInfo) => {
