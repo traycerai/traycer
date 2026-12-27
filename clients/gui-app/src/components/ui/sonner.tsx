@@ -16,6 +16,10 @@ import {
   TriangleAlertIcon,
   OctagonXIcon,
 } from "lucide-react";
+import {
+  noticeLift,
+  subscribeNoticeLift,
+} from "@/components/ui/notice-clearance";
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
 import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
@@ -141,6 +145,17 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // Read at render, not at module load: the phone entry sets it before the
   // first render, which is after this module has been imported.
   const mobileApp = isMobileApp();
+  const lift = useSyncExternalStore(
+    subscribeNoticeLift,
+    noticeLift,
+    () => null,
+  );
+  // The phone app's stand at the top, clear of any foot.
+  const offset = mobileApp
+    ? MOBILE_APP_TOASTER_OFFSET
+    : lift === null
+      ? undefined
+      : { bottom: lift };
 
   const recomputeAnchor = useCallback(() => {
     if (toastVisibleRef.current) return;
@@ -222,13 +237,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
         position={
           props.position ?? (mobileApp ? MOBILE_APP_TOASTER_ANCHOR : anchor)
         }
-        offset={
-          props.offset ?? (mobileApp ? MOBILE_APP_TOASTER_OFFSET : undefined)
-        }
-        mobileOffset={
-          props.mobileOffset ??
-          (mobileApp ? MOBILE_APP_TOASTER_OFFSET : undefined)
-        }
+        offset={props.offset ?? offset}
+        mobileOffset={props.mobileOffset ?? offset}
       />
     </DismissableLayer.Branch>
   );

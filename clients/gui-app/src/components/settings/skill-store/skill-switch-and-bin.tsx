@@ -354,7 +354,7 @@ function SkillBin(props: {
         title={question.title}
         description={question.description}
         cascadeSummary={null}
-        actionLabel="Delete"
+        actionLabel={question.actionLabel}
         isPending={writing}
         blockedReason={null}
         onConfirm={() => {

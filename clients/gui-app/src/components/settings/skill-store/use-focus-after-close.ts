@@ -12,7 +12,7 @@ import { focusOpenTab } from "./focus-open-tab";
 export function useFocusAfterClose(
   opener: HTMLElement | null,
 ): (event: Event) => void {
-  const [openedBy] = useState(() => opener ?? document.activeElement);
+  const [openedBy] = useState(() => opener ?? pressed(document.activeElement));
   const [page] = useState(() => openedBy?.closest("[data-slot=tabs]") ?? null);
   return (event) => {
     if (page === null || !(openedBy instanceof HTMLElement)) return;
@@ -20,4 +20,12 @@ export function useFocusAfterClose(
     if (openedBy.isConnected) openedBy.focus();
     else focusOpenTab(page);
   };
+}
+
+/** `focused`, or the select whose list it was picked from: the list is gone when the window closes. */
+function pressed(focused: Element | null): Element | null {
+  const list = focused?.closest("[role=listbox]") ?? null;
+  return list === null
+    ? focused
+    : document.querySelector(`[aria-controls="${CSS.escape(list.id)}"]`);
 }

@@ -40,8 +40,6 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
-import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
-import { readErrorMessage } from "@/lib/read-error-message";
 import {
   newSkillAppliesTo,
   reachesBot,
@@ -92,6 +90,7 @@ import {
   notASkillLine,
   skillModeOptions,
 } from "./skill-dialog-words";
+import { refusalWords } from "./refusal-words";
 import { SkillFilePreview } from "./skill-files-tab";
 import { followedRepository, followedRepositoryName } from "./skill-repository";
 
@@ -449,14 +448,6 @@ function useAddWrites(props: {
       });
     },
   };
-}
-
-/** What failed and why, as the dialog shows it; null where nobody is left to tell. */
-function refusalWords(error: Error, said: string): string | null {
-  const reported = reportedSaveFailure(error, said);
-  if (reported === null) return null;
-  const cause = readErrorMessage(reported);
-  return cause === null || cause === said ? said : `${said} ${cause}`;
 }
 
 /** The repository a link names, looked up when asked. */

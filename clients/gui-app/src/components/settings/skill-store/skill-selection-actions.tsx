@@ -192,7 +192,6 @@ export function SkillSelectionActions(props: {
           }}
           {...deletionQuestionOf(environment, asksToDelete)}
           cascadeSummary={null}
-          actionLabel="Delete"
           isPending={change.isPending}
           blockedReason={null}
           onConfirm={() =>

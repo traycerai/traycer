@@ -17,6 +17,7 @@ import {
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Checkbox } from "@/components/ui/checkbox";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { headerCheckboxState } from "./header-checkbox-state";
@@ -161,6 +162,10 @@ function TickedBar(props: {
         return true;
       }),
     [table],
+  );
+  useLayoutEffect(
+    () => (bar.current === null ? undefined : keepNoticesAbove(bar.current)),
+    [],
   );
   // It goes with the last tick, and the button that has the keyboard with it.
   // Nothing has it just after a menu of the bar closed.

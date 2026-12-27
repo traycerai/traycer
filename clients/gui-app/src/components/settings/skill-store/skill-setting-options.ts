@@ -98,10 +98,13 @@ export function settingOptions(
       ? whileInUse(options, skill.waiting, skill.owner)
       : whileWaiting(options, skill.waiting, onReview);
   }
-  const mayPropose = repositories.some(
-    (repository) =>
-      repository.mayPropose &&
-      repository.skills.some(({ skillId }) => skillId === skill.skillId),
+  const from = repositories.find((repository) =>
+    repository.skills.some(({ skillId }) => skillId === skill.skillId),
   );
-  return followedSkillOptions(mayPropose || skill.agentsPropose);
+  // One that has the setting keeps it, also once Traycer may no longer propose.
+  if (from?.mayPropose === true || skill.agentsPropose)
+    return followedSkillOptions("offered");
+  return followedSkillOptions(
+    from === undefined ? null : { off: source.label },
+  );
 }
