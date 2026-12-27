@@ -1,4 +1,4 @@
-import { bindReconnectOwner } from "./chat-tile-queue-edit-stubs";
+import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
@@ -267,8 +267,7 @@ describe("ChatTile T5 access & publication verdicts", () => {
     cleanUpQueueEditTileTest();
   });
 
-  it("keeps Send usable without a Checking access bar and waits for the new grant", async () => {
-    await bindReconnectOwner();
+  it("keeps Send usable across a reconnect, with no Checking access bar, and sends on the reconnected stream", async () => {
     const stream = installTrackedStream({
       autoOpen: true,
       accessPublicationSupported: true,
@@ -295,7 +294,7 @@ describe("ChatTile T5 access & publication verdicts", () => {
     });
 
     // Reconnect opens generation 2 before its snapshot arrives: the last
-    // confirmed verdict and role keep the composer open while the message waits.
+    // confirmed verdict and role stay in force, so nothing waits.
     act(() => {
       stream
         .latestCallbacks()
@@ -313,17 +312,7 @@ describe("ChatTile T5 access & publication verdicts", () => {
     const send = screen.getByRole("button", { name: "Send" });
     expect(send.getAttribute("aria-disabled")).toBeNull();
     expect(await saveEdit(submitCapture.onSubmitMessage)).toBe(true);
-    expect(await screen.findByText("Sends when reconnected")).toBeTruthy();
-    expect(stream.sent).toEqual([]);
-    stream.emitSnapshotVerdict({
-      access: "owner",
-      chatRole: { kind: "bot" },
-      accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
-    });
-    await waitFor(() =>
-      expect(stream.sent.map((frame) => frame.kind)).toEqual(["send"]),
-    );
+    expect(stream.sent.map((frame) => frame.kind)).toEqual(["send"]);
   });
 
   it("keeps the last verdict on a < 1.63 reconnect, hides older-host Update/Clone from viewers, shows older-host for acting owners, and honors 1.52-1.62 personWrite", async () => {
