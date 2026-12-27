@@ -1,0 +1,184 @@
+import { useEffect, useState } from "react";
+import { create } from "zustand";
+import {
+  NOTHING_LIT_OR_OPEN,
+  type BeforeNowState,
+} from "@/components/migration-lesson/before-now-state";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import {
+  useMaybeOpenEpicHandle,
+  useOpenEpicHandle,
+} from "@/providers/use-open-epic-handle";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+
+/** How long another window waits for a lesson that does not open. */
+const WAIT_FOR_LESSON_MS = 30_000;
+
+/**
+ * What the person did with the window of one migration. It is kept while the
+ * app runs, so it outlives the task leaving the screen.
+ */
+export interface LessonVisit {
+  /** The person, the computer and the task. */
+  readonly place: string;
+  readonly migratedAt: number;
+  /** The session of the task that shows it, `null` once it was closed. */
+  readonly openIn: number | null;
+  /** The box "Don't show for other migrated tasks". */
+  readonly hideForOthers: boolean;
+  readonly view: BeforeNowState;
+  /** The press of Continue that is on its way, or how the last one ended. */
+  readonly save: AbortController | "failed" | null;
+}
+
+const useVisits = create<ReadonlyMap<string, LessonVisit>>(() => new Map());
+
+function keyOf(visit: Pick<LessonVisit, "place" | "migratedAt">): string {
+  return `${visit.place}@${String(visit.migratedAt)}`;
+}
+
+/** Names the person, the computer and the task around, `null` without a task. */
+export function useLessonPlace(): string | null {
+  const personId = useCloudChatViewerId();
+  const hostId = useEpicSessionHostId();
+  const epicId = useMaybeOpenEpicHandle()?.epicId ?? null;
+  return epicId === null ? null : JSON.stringify([personId, hostId, epicId]);
+}
+
+/** The visit at `place` that is not closed. There is at most one. */
+export function useOpenLessonVisit(place: string | null): LessonVisit | null {
+  return useVisits((visits) => {
+    for (const visit of visits.values()) {
+      if (visit.place === place && visit.openIn !== null) return visit;
+    }
+    return null;
+  });
+}
+
+/** Whether the task around has the lesson open, seen or not at this moment. */
+export function useHasOpenLesson(): boolean {
+  return useOpenLessonVisit(useLessonPlace()) !== null;
+}
+
+/** Whether the person closed it at `place`, with `null` for any migration. */
+export function useLessonWasClosed(
+  place: string | null,
+  migratedAt: number | null,
+): boolean {
+  return useVisits((visits) =>
+    [...visits.values()].some(
+      (visit) =>
+        visit.place === place &&
+        visit.openIn === null &&
+        (migratedAt === null || visit.migratedAt === migratedAt),
+    ),
+  );
+}
+
+/** Since when another window of each session waits for its lesson. */
+const waitingSince = new WeakMap<OpenEpicStoreHandle, number>();
+
+/**
+ * Whether another window about the migration waits for the lesson: it is open,
+ * or the host has a word on it and the person did not close it yet. A lesson
+ * that does not open holds the other back for `WAIT_FOR_LESSON_MS` at most,
+ * from the moment that one `wantsToShow`.
+ */
+export function useLessonComesFirst(wantsToShow: boolean): boolean {
+  const place = useLessonPlace();
+  const session = useEpicStore((state) => state.ingestFenceIdentity);
+  const visit = useOpenLessonVisit(place);
+  const word = useEpicStore((state) => state.lesson);
+  const wasClosed = useLessonWasClosed(
+    place,
+    word?.state === "due" ? word.migratedAt : null,
+  );
+  const isOpenHere = visit?.openIn === session;
+  const isExpected = visit !== null || (word !== null && !wasClosed);
+  const waitIsOver = useWaitIsOver(wantsToShow && isExpected && !isOpenHere);
+  return isOpenHere || (isExpected && !waitIsOver);
+}
+
+/** The time runs on while another task is in front. */
+function useWaitIsOver(waits: boolean): boolean {
+  const handle = useOpenEpicHandle();
+  const [isOver, setIsOver] = useState(false);
+  useEffect(() => {
+    if (!waits) {
+      waitingSince.delete(handle);
+      return;
+    }
+    const since = waitingSince.get(handle) ?? Date.now();
+    waitingSince.set(handle, since);
+    const timer = setTimeout(
+      () => setIsOver(true),
+      since + WAIT_FOR_LESSON_MS - Date.now(),
+    );
+    return () => {
+      clearTimeout(timer);
+      setIsOver(false);
+    };
+  }, [handle, waits]);
+  return isOver;
+}
+
+/** Opens the window, with what the person already did in it, if anything. */
+export function openLesson(
+  first: Pick<LessonVisit, "place" | "migratedAt" | "hideForOthers">,
+  session: number,
+): void {
+  useVisits.setState((visits) => {
+    const visit = visits.get(keyOf(first)) ?? {
+      ...first,
+      view: NOTHING_LIT_OR_OPEN,
+      save: null,
+    };
+    return new Map(visits).set(keyOf(first), { ...visit, openIn: session });
+  }, true);
+}
+
+export function changeLesson(
+  visit: LessonVisit,
+  change: Partial<Omit<LessonVisit, "place" | "migratedAt">>,
+): void {
+  useVisits.setState((visits) => {
+    const held = visits.get(keyOf(visit));
+    return held === undefined
+      ? visits
+      : new Map(visits).set(keyOf(visit), { ...held, ...change });
+  }, true);
+}
+
+/** Forgets the visit and its save: the host has to ask for the window again. */
+export function dropLesson(visit: LessonVisit): void {
+  if (visit.save instanceof AbortController) visit.save.abort();
+  useVisits.setState((visits) => {
+    const rest = new Map(visits);
+    rest.delete(keyOf(visit));
+    return rest;
+  }, true);
+}
+
+/** Starts a save, `null` while one is on its way. */
+export function startLessonSave(visit: LessonVisit): AbortController | null {
+  const held = useVisits.getState().get(keyOf(visit));
+  if (held === undefined || held.save instanceof AbortController) return null;
+  const press = new AbortController();
+  changeLesson(visit, { save: press });
+  return press;
+}
+
+/** How a save ended. A press that no longer stands changes nothing. */
+export function settleLessonSave(
+  visit: LessonVisit,
+  press: AbortController,
+  saved: boolean,
+): void {
+  if (useVisits.getState().get(keyOf(visit))?.save !== press) return;
+  changeLesson(
+    visit,
+    saved ? { save: null, openIn: null } : { save: "failed" },
+  );
+}

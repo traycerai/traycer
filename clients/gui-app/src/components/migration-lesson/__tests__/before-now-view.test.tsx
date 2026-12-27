@@ -22,6 +22,8 @@ import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 function View(props: {
   readonly pairs: readonly BeforeNowPair[];
   readonly nowSlot: string | null;
+  readonly showsNumbers?: boolean;
+  readonly archived?: { readonly before: number; readonly now: number } | null;
 }) {
   const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
   return (
@@ -30,6 +32,9 @@ function View(props: {
       state={state}
       onStateChange={setState}
       nowSlot={props.nowSlot}
+      showsNumbers={props.showsNumbers ?? true}
+      archived={props.archived ?? null}
+      notKnownLine={null}
     />
   );
 }
@@ -47,6 +52,8 @@ function chat(
     kind,
     isUnder: upper,
     threadOf: kind === "thread" ? "bot" : null,
+    isNew: false,
+    isArchived: false,
   };
 }
 
@@ -113,6 +120,43 @@ describe("<BeforeNowView />", () => {
     );
   });
 
+  it("keeps rows visible without chat counts or archived lines while numbers are hidden", () => {
+    render(
+      <View
+        pairs={EXAMPLE_PAIRS}
+        nowSlot={null}
+        showsNumbers={false}
+        archived={{ before: 1, now: 2 }}
+      />,
+    );
+
+    expect(screen.queryByText("9 chats")).toBeNull();
+    expect(screen.queryByText("5 bots, 4 workers")).toBeNull();
+    expect(screen.queryByText(/archived/i)).toBeNull();
+    expect(
+      screen.getAllByRole("button", { name: "Plan the Stripe move" }),
+    ).toHaveLength(2);
+    expect(
+      screen.getAllByRole("button", { name: "Checkout page redesign" }),
+    ).toHaveLength(2);
+    const [fold] = screen.getAllByRole("button", { name: "Workers" });
+    expect(screen.queryByText("3 workers")).toBeNull();
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      screen.getAllByRole("button", { name: "Webhook handler" }),
+    ).toHaveLength(1);
+    fireEvent.click(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      screen.getAllByRole("button", { name: "Webhook handler" }),
+    ).toHaveLength(2);
+    fireEvent.click(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      screen.getAllByRole("button", { name: "Webhook handler" }),
+    ).toHaveLength(1);
+  });
+
   it("folds two actual workers when a thread stands between a worker and its worker", () => {
     const pairs = beforeNowPairs([
       chat("bot", "bot", null),
@@ -125,7 +169,35 @@ describe("<BeforeNowView />", () => {
     ]);
     render(<View pairs={pairs} nowSlot={null} />);
     expect(screen.getByText("1 bot, 1 thread, 2 workers")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "2 workers" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "1 thread, 2 workers" }),
+    ).toBeTruthy();
+  });
+
+  it("folds an archived worker with its thread under the bot", () => {
+    const pairs = beforeNowPairs([
+      chat("bot", "bot", null),
+      { ...chat("old-worker", "worker", "bot"), isArchived: true },
+      {
+        ...chat("thread", "thread", "old-worker"),
+        wasUnder: "old-worker",
+        isUnder: "old-worker",
+        threadOf: "bot",
+      },
+    ]);
+    render(<View pairs={pairs} nowSlot={null} />);
+    expect(screen.getByText("1 bot, 1 thread")).toBeTruthy();
+    const fold = screen.getByRole("button", { name: "1 thread" });
+    expect(screen.queryByText("0 workers")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "old-worker" })).toHaveLength(
+      1,
+    );
+    expect(screen.getAllByRole("button", { name: "thread" })).toHaveLength(1);
+    fireEvent.click(fold);
+    expect(screen.getAllByRole("button", { name: "old-worker" })).toHaveLength(
+      2,
+    );
+    expect(screen.getAllByRole("button", { name: "thread" })).toHaveLength(2);
   });
 
   it("shows one moved line for a pair with no chats left on Now", () => {

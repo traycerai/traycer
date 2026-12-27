@@ -18,6 +18,8 @@ import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-
 import { absentLaneUnaries } from "./absent-lane-unaries";
 import { openLaneRigOverStatusStream } from "./lane-arm-rig";
 
+const DEFAULT_EPIC_ID = "epic-lane-authority-replacement";
+
 export const EXPECTED_LESSON: EpicMigrationLesson = { state: "expected" };
 export const PENDING_LESSON: EpicMigrationLesson = { state: "pending" };
 export const DUE_LESSON: EpicMigrationLesson = {
@@ -116,6 +118,11 @@ function streamHarness(minor: number) {
       if (stream === null) throw new Error("status stream was not created");
       stream.notifyStatus("open", null, null);
     },
+    reopen: () => {
+      if (stream === null) throw new Error("status stream was not created");
+      stream.updateSchemaVersion({ major: 1, minor: 6 });
+      stream.notifyStatus("open", null, null);
+    },
     reconnect: (nextMinor: number, frame: StreamFrameEnvelope) => {
       if (stream === null) throw new Error("status stream was not created");
       stream.notifyStatus("reconnecting", null, null);
@@ -138,10 +145,15 @@ function streamHarness(minor: number) {
 }
 
 export async function openRigWithoutRecords(minor: number) {
+  return openRigWithoutRecordsOfTask(minor, DEFAULT_EPIC_ID);
+}
+
+async function openRigWithoutRecordsOfTask(minor: number, epicId: string) {
   const transport = streamHarness(minor);
   const rig = openLaneRigOverStatusStream(
     { unaries: absentLaneUnaries() },
     transport.factory,
+    epicId,
   );
   onTestFinished(() => rig.handle.dispose());
   rig.openStateLaneSocket();
@@ -151,7 +163,11 @@ export async function openRigWithoutRecords(minor: number) {
 }
 
 export async function makeRig(minor: number) {
-  const opened = await openRigWithoutRecords(minor);
+  return makeRigOfTask(minor, DEFAULT_EPIC_ID);
+}
+
+export async function makeRigOfTask(minor: number, epicId: string) {
+  const opened = await openRigWithoutRecordsOfTask(minor, epicId);
   const { rig, transport } = opened;
   transport.send(lessonSnapshot(undefined, "lesson-epoch-1", null));
   rig.deliverStateSnapshot("lesson-epoch-1", "cold", 1);

@@ -140,6 +140,11 @@ for (const opening of ["from-v1", "new"] as const) {
         }),
       ).toBeVisible();
       await nextFrames(page, 3);
+      await page
+        .locator(".whats-new-copy")
+        .evaluate((copy) =>
+          Promise.all(copy.getAnimations().map((each) => each.finished)),
+        );
       await expectFits(page);
       await picture(page, info, "end");
       if (opening === "new") return;

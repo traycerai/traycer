@@ -1,3 +1,4 @@
+import { installFrameReader } from "./support/painted-frames";
 import { expect, test, type Page } from "@playwright/test";
 import { centreOf, fixture, nextFrames, type Point } from "./support/fixtures";
 import { settle } from "./support/chat-scroll-oracle";
@@ -394,6 +395,69 @@ test.describe("answer field stays in view while the chat grows", () => {
     }
   }
 
+  for (const contact of ["without touch", "under a resting finger"] as const) {
+    test(`a bot question stays put from its first paint as older rows load ${contact}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await open(page, "view=bots&botSends=12&botSendLines=2&question=text");
+      await installFrameReader(page);
+      const capture = await page.locator(SCROLL).evaluateHandle((node) => {
+        window.__chatScrollProbe.holdRanges();
+        const tops: (number | null)[] = [];
+        const stop = window.__inEveryFrame((frame) => {
+          const field = node.querySelector('[role="textbox"]');
+          tops[frame - 1] = field?.getBoundingClientRect().top ?? null;
+        });
+        return () => {
+          stop();
+          return tops.slice(tops.findIndex((top) => top !== null));
+        };
+      });
+      await ask(page, "q1");
+      await expect(page.locator(`${SCROLL} [role="textbox"]`)).toBeInViewport();
+      await nextFrames(page, 2);
+      const height = await page
+        .locator(SCROLL)
+        .evaluate((node) => node.scrollHeight);
+      const release = async (): Promise<void> => {
+        // A second page can grow the range again before the first shrink
+        // can be observed. Deliver just the first batch under the finger.
+        await page.waitForFunction(() =>
+          window.__chatScrollProbe
+            .frameLog()
+            .some((entry) => entry.includes("loadRange ")),
+        );
+        await page.evaluate(() => window.__chatScrollProbe.releaseRangeBatch());
+        await page.waitForFunction(
+          () =>
+            (window.__chatScrollProbe.hydratedRange()?.spans.length ?? 0) > 0,
+        );
+        const view = await settle(page, 4);
+        if (contact === "under a resting finger")
+          expect(view.scrollHeight).toBe(height);
+      };
+      if (contact === "under a resting finger") {
+        await withFingerDown(page, { x: 400, y: 180 }, release);
+      } else {
+        await release();
+      }
+      // Under a finger the shorter range takes effect only after lift.
+      await page.waitForFunction((before) => {
+        const view = window.__chatScrollProbe.geometry();
+        return view !== null && view.scrollHeight < before;
+      }, height);
+      await settle(page, 4);
+      const frames = await capture.evaluate((finish) => finish());
+      expect(frames.length).toBeGreaterThan(2);
+      const tops = frames.map((top) => {
+        if (top === null) throw new Error("question disappeared");
+        return top;
+      });
+      expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
+    });
+  }
+
   test("bots view answer stays in place while bot messages arrive", async ({
     page,
   }) => {
@@ -700,8 +764,9 @@ test.describe("answer field stays in view while the chat grows", () => {
     await streamUntilGrowth(page);
     await expectHeld(page, "reader scroll then send");
     await page.evaluate(() => window.__chatScrollProbe.stopStream());
-    const node = page.locator(SCROLL);
-    const beforeScroll = await node.evaluate((element) => element.scrollTop);
+    // Measuring older rows can change scrollTop without moving the answer.
+    // Take both sides of the wheel gesture from a settled view.
+    const { scrollTop: beforeScroll } = await settle(page, 12);
     await page.mouse.move(400, 500);
     await page.mouse.wheel(0, -180);
     const moved = await settle(page, 12);
@@ -821,7 +886,7 @@ test.describe("answer field stays in view while the chat grows", () => {
     await open(page, "view=detailed&question=text");
     await ask(page, "q1");
     const node = page.locator(SCROLL);
-    const initialTop = await node.evaluate((element) => element.scrollTop);
+    const initialTop = (await settle(page, 12)).scrollTop;
     await page.mouse.move(400, 500);
     await page.mouse.wheel(0, -40);
     const view = await settle(page, 12);

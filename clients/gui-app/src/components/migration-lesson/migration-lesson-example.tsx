@@ -1,26 +1,19 @@
-import { useId, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { EXAMPLE_PAIRS } from "@/components/migration-lesson/before-now-example";
 import { NOTHING_LIT_OR_OPEN } from "@/components/migration-lesson/before-now-state";
 import { BeforeNowView } from "@/components/migration-lesson/before-now-view";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import { LessonBottomLine } from "@/components/migration-lesson/lesson-bottom-line";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
 import {
   useSaveMigrationLessonTick,
   type MigrationLessonTick,
 } from "@/hooks/epic/use-epic-migration-lesson-settings";
-import { useOpenLink } from "@/lib/links/open-link";
-
-const LEARN_MORE_URL = "https://docs.traycer.ai/panels/agents";
 
 /**
  * What changed in old tasks, shown on an example. Only the box in its bottom
@@ -69,6 +62,9 @@ function ExampleList(): ReactNode {
       state={state}
       onStateChange={setState}
       nowSlot="An example task"
+      showsNumbers
+      archived={null}
+      notKnownLine={null}
     />
   );
 }
@@ -82,8 +78,6 @@ function BottomLine(props: {
   const [changedTo, setChangedTo] = useState<boolean | null>(null);
   const hide = changedTo ?? savedTick !== "off";
   const save = useSaveMigrationLessonTick();
-  const openLink = useOpenLink();
-  const boxId = useId();
   const done = (): void => {
     // Held as pressed: an earlier save can change what is saved meanwhile.
     setChangedTo(hide);
@@ -94,46 +88,15 @@ function BottomLine(props: {
     });
   };
   return (
-    <DialogFooter className="flex-row flex-wrap items-center justify-end">
-      <div className="mr-auto flex flex-wrap items-center gap-x-4 gap-y-1 max-sm:basis-full">
-        <Label htmlFor={boxId} variant="option">
-          <Checkbox
-            id={boxId}
-            checked={hide}
-            disabled={save.isPending}
-            onCheckedChange={(checked) => {
-              setChangedTo(checked === true);
-            }}
-          />
-          Don't show for migrated tasks
-        </Label>
-        {save.isError || save.data?.outcome === "refused" ? (
-          <p role="alert" className="text-destructive">
-            Couldn't save. Try again.
-          </p>
-        ) : null}
-      </div>
-      <Button variant="ghost" asChild>
-        <a
-          href={LEARN_MORE_URL}
-          onClick={(event) => {
-            event.preventDefault();
-            void openLink(LEARN_MORE_URL, "docs", null);
-          }}
-        >
-          Learn more
-        </a>
-      </Button>
-      <Button disabled={save.isPending} onClick={done}>
-        {save.isPending ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-        Done
-      </Button>
-    </DialogFooter>
+    <LessonBottomLine
+      boxLabel="Don't show for migrated tasks"
+      checked={hide}
+      onCheckedChange={setChangedTo}
+      saving={save.isPending}
+      failed={save.isError || save.data?.outcome === "refused"}
+      buttonLabel="Done"
+      onPress={done}
+      onClose={null}
+    />
   );
 }

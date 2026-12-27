@@ -30,6 +30,8 @@ function bot(
     kind: "bot",
     isUnder: null,
     threadOf: null,
+    isNew: false,
+    isArchived: false,
   };
 }
 
@@ -42,6 +44,8 @@ function worker(id: string, name: string, under: string): BeforeNowChat {
     kind: "worker",
     isUnder: under,
     threadOf: null,
+    isNew: false,
+    isArchived: false,
   };
 }
 
