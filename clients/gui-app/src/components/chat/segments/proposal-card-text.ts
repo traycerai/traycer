@@ -14,11 +14,13 @@ import {
   ALL_SCOPE,
   shownLabel,
   unnamedPlace,
+  type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   placeId,
   placeLabel,
 } from "@/hooks/bot-triggers/shared-trigger-places";
+import { traycerPlace } from "@/hooks/bot-triggers/traycer-trigger-words";
 import { proposedFilterWords } from "@/hooks/bot-triggers/trigger-words";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import {
@@ -58,10 +60,10 @@ function deferredScope(proposal: DeferredTriggerProposalStamp): string {
 
 /**
  * What each service calls all its places, which the server names only "all". A
- * webhook has none, and a card of its own.
+ * webhook has none, and a card of its own. A Traycer trigger's are its tasks.
  */
 const EVERY_PLACE: Readonly<
-  Record<Exclude<ConnectorProviderId, "webhook">, string>
+  Record<Exclude<ConnectorProviderId, "webhook" | "traycer">, string>
 > = {
   slack: "All channels",
   github: "All repositories",
@@ -73,10 +75,14 @@ const EVERY_PLACE: Readonly<
   teams: "All channels",
   gitlab: "All connected projects",
   jira: "All projects",
-  traycer: "All notifications",
 };
 
-function everyPlace(provider: ConnectorProviderId | null): string {
+function everyPlace(
+  provider: ConnectorProviderId | null,
+  parameters: TriggerDraft["parameters"],
+  names: string | null | undefined,
+): string {
+  if (provider === "traycer") return traycerPlace(parameters, names);
   return provider === null || provider === "webhook"
     ? unnamedPlace("", ALL_SCOPE)
     : EVERY_PLACE[provider];
@@ -86,14 +92,12 @@ function placeText(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
   provider: ConnectorProviderId | null,
 ): string {
-  if (proposal.scopeKey === ALL_SCOPE) return everyPlace(provider);
+  const label = "state" in proposal ? undefined : proposal.scopeLabel;
+  if (proposal.scopeKey === ALL_SCOPE)
+    return everyPlace(provider, proposal.filters, label);
   const id = placeId(proposal.scopeKey);
   if (provider === "pagerduty" && id !== null)
-    return placeLabel(
-      "service",
-      id,
-      "state" in proposal ? undefined : proposal.scopeLabel,
-    );
+    return placeLabel("service", id, label);
   return "state" in proposal ? deferredScope(proposal) : proposal.scopeLabel;
 }
 
@@ -124,7 +128,10 @@ export function editedTriggerText(
   const place = unnamed ? unnamedPlace("", scopeKey) : label;
   return {
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
-    scope: scopeKey === ALL_SCOPE ? everyPlace(provider) : place,
+    scope:
+      scopeKey === ALL_SCOPE
+        ? everyPlace(provider, triggers.at(0)?.parameters ?? {}, scopeName)
+        : place,
     findEvent: true,
     chips: triggers.flatMap((trigger) => {
       const event = definitions?.find(({ kind }) => kind === trigger.kind);

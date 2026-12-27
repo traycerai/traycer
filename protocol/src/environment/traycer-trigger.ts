@@ -25,10 +25,11 @@ const milliseconds = lazySchema(() =>
 );
 
 /**
- * What the trigger is narrowed to, and how its notifications are grouped. A
- * list left out or empty takes every value, and a time left out its default.
- * With neither `startedByMe` nor `taskIds` it is for every notification, also
- * one about no task.
+ * What the trigger is narrowed to, and how its notifications are grouped.
+ * `kinds` or `categories` left out or empty takes every value, and a time left
+ * out its default. With neither `startedByMe` nor `taskIds` it is for every
+ * notification, also one about no task. An empty `taskIds` is refused, or
+ * taking the last task out would let every notification in.
  */
 export const traycerTriggerParametersSchema = lazySchema(() =>
   z
@@ -47,6 +48,9 @@ export const traycerTriggerParametersSchema = lazySchema(() =>
     })
     .refine(({ startedByMe, taskIds }) => !startedByMe || !taskIds?.length, {
       message: "Use two triggers, one with startedByMe and one with taskIds.",
+    })
+    .refine(({ taskIds }) => taskIds?.length !== 0, {
+      message: "Remove the trigger, or leave taskIds out to follow everything.",
     }),
 );
 export type TraycerTriggerParameters = z.infer<

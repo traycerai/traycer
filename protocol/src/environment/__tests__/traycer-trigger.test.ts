@@ -16,12 +16,13 @@ describe("traycerTriggerParametersSchema", () => {
         throttleMs: 300000,
       },
     ],
-    ["the tasks it started", { startedByMe: true, taskIds: [] }],
+    ["the tasks it started", { startedByMe: true }],
   ])("accepts %s", (_name, value) => {
     expect(traycerTriggerParametersSchema.parse(value)).toEqual(value);
   });
 
   it.each([
+    ["an empty list of tasks", { taskIds: [] }],
     ["a task without an id", { taskIds: [""] }],
     ["more than 64 tasks", { taskIds: Array(65).fill("task-1") }],
     [
