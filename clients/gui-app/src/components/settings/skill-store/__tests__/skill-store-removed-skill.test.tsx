@@ -16,12 +16,13 @@ import {
   findNotice,
   historyVersion,
   listedSkill,
+  logEntry,
   minutesAgo,
   mountSkillsPage,
-  rowAround,
+  tooltipOf,
   unmountSkillsPage,
 } from "./skill-store-test-support";
-import { openRow } from "./history-test-support";
+import { deletion, openRow, rowsOf, skillLine } from "./history-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -81,8 +82,11 @@ function shellWithNotesDeleted(restore: string | null): SkillStoreShell {
   return shell;
 }
 
-async function openDeletedNotes(shell: SkillStoreShell): Promise<HTMLElement> {
-  mountSkillsPage(shell, "team", "admin");
+async function openDeletedNotes(
+  shell: SkillStoreShell,
+  role: "admin" | "editor",
+): Promise<HTMLElement> {
+  mountSkillsPage(shell, "team", role);
   await screen.findByRole("searchbox", { name: "Search skills" });
   act(() =>
     armSkillReviewOpenIntent({
@@ -96,7 +100,7 @@ async function openDeletedNotes(shell: SkillStoreShell): Promise<HTMLElement> {
 
 describe("a deleted skill opened from a chat's skill card", () => {
   it("says who deleted it and when, offers Restore, and has no lock and no ⋯ menu to act on a skill that is not in use", async () => {
-    const dialog = await openDeletedNotes(shellWithNotesDeleted("v1"));
+    const dialog = await openDeletedNotes(shellWithNotesDeleted("v1"), "admin");
 
     expect(
       within(dialog).getByText(
@@ -112,7 +116,7 @@ describe("a deleted skill opened from a chat's skill card", () => {
   });
 
   it("offers no Restore where nothing can be brought back, and says the same of its deletion", async () => {
-    const dialog = await openDeletedNotes(shellWithNotesDeleted(null));
+    const dialog = await openDeletedNotes(shellWithNotesDeleted(null), "admin");
 
     expect(
       within(dialog).getByText(
@@ -124,10 +128,23 @@ describe("a deleted skill opened from a chat's skill card", () => {
     ).toBeNull();
   });
 
+  it("greys its Restore for a member, saying why, and sends nothing at a press", async () => {
+    const shell = shellWithNotesDeleted("v1");
+    shell.reviewer = false;
+    const user = userEvent.setup();
+    const dialog = await openDeletedNotes(shell, "editor");
+    const restore = within(dialog).getByRole("button", { name: "Restore" });
+
+    expect(restore.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(restore)).toBe("Only admins change this.");
+    await user.click(restore);
+    expect(shell.writes()).toEqual([]);
+  });
+
   it("brings the skill back from its Restore, on top of the deletion", async () => {
     const shell = shellWithNotesDeleted("v1");
     const user = userEvent.setup();
-    const dialog = await openDeletedNotes(shell);
+    const dialog = await openDeletedNotes(shell, "admin");
 
     await user.click(within(dialog).getByRole("button", { name: "Restore" }));
 
@@ -145,7 +162,7 @@ describe("a deleted skill opened from a chat's skill card", () => {
 
   it("shows the files of the version the deletion kept on its Skill tab", async () => {
     const user = userEvent.setup();
-    const dialog = await openDeletedNotes(shellWithNotesDeleted("v1"));
+    const dialog = await openDeletedNotes(shellWithNotesDeleted("v1"), "admin");
 
     await user.click(within(dialog).getByRole("tab", { name: "Skill" }));
 
@@ -163,7 +180,7 @@ describe("a deleted skill opened from a chat's skill card", () => {
       { "SKILL.md": "the first draft\n" },
       { name: "notes", gone: true },
     );
-    const dialog = await openDeletedNotes(shell);
+    const dialog = await openDeletedNotes(shell, "admin");
     const restoreThisVersion = (): HTMLElement | null =>
       within(dialog).queryByRole("button", { name: "Restore this version" });
 
@@ -212,6 +229,18 @@ describe("restoring a deleted skill whose name is here again", () => {
       status: 409,
       body: { code: "skill_name_taken", details },
     });
+    shell.log = [
+      logEntry({
+        at: minutesAgo(3 * 60),
+        by: byPerson("Dana"),
+        lines: [
+          skillLine(
+            "notes",
+            deletion("v1", { state: "open", base: "notes-gone", version: "v1" }),
+          ),
+        ],
+      }),
+    ];
     return shell;
   }
 
@@ -222,10 +251,7 @@ describe("restoring a deleted skill whose name is here again", () => {
       const user = userEvent.setup();
       await user.click(await screen.findByRole("tab", { name: "History" }));
       const table = await screen.findByRole("table", { name: "History" });
-      const dialog = await openRow(
-        user,
-        rowAround(await within(table).findByText("notes")),
-      );
+      const dialog = await openRow(user, rowsOf(table)[0]);
 
       await user.click(
         within(dialog).getByRole("button", { name: RESTORE_NAME }),
@@ -246,7 +272,10 @@ describe("restoring a deleted skill whose name is here again", () => {
     "says so from the opened skill and keeps its Restore, when $cause",
     async ({ details, line }) => {
       const user = userEvent.setup();
-      const dialog = await openDeletedNotes(shellRefusingRestore(details));
+      const dialog = await openDeletedNotes(
+        shellRefusingRestore(details),
+        "admin",
+      );
 
       await user.click(within(dialog).getByRole("button", { name: "Restore" }));
 
