@@ -536,6 +536,13 @@ function walkTurn(
     if (drawn?.has(segment) === false) continue;
     run.time = at;
     run.endsOnRequest = isRequestItem(segment);
+    const sentAt = courierReplyTime(segment, message);
+    if (sentAt !== null)
+      markUnread(
+        walk.unseen,
+        { rowKey, send: { blockId: segment.id, at: sentAt, rowKey } },
+        marks,
+      );
     if (!isReplyBubble(segment)) {
       run.endsOnBubble = false;
       continue;
@@ -546,13 +553,6 @@ function walkTurn(
       courierSegmentKey(message.id, segment.id),
       at,
     );
-    const sentAt = courierReplyTime(segment, message);
-    if (sentAt !== null)
-      markUnread(
-        walk.unseen,
-        { rowKey, send: { blockId: segment.id, at: sentAt, rowKey } },
-        marks,
-      );
   }
   run.messageId = message.id;
   run.running = message.runState !== null;

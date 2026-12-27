@@ -93,20 +93,29 @@ describe("keeping an activity line open and the reader in place", () => {
     if (!after) throw new Error("Missing the rekeyed conversation");
     expect(after.line).not.toBe(target.line);
     expect(view.result.current.rows.map((row) => row.key)).toContain(middle.id);
+    const row = {
+      rowId: preview,
+      segmentId: null,
+      screenTop: -13,
+      activity: { key: middle.id, suffix },
+    };
     expect(
       view.placements({
         generation: 2,
-        reading: null,
-        rows: [
-          {
-            rowId: preview,
-            segmentId: null,
-            screenTop: 32,
-            activity: { key: middle.id, suffix },
-          },
-        ],
+        reading: {
+          row,
+          offsetInRow: 45,
+          screenOffset: 32,
+          blockId: null,
+          head: "",
+          element: null,
+          rowWidth: 700,
+        },
+        rows: [row],
       }),
-    ).toMatchObject([{ key: after.line + suffix, screenOffset: 32 }]);
+    ).toMatchObject([
+      { key: after.line + suffix, screenOffset: 32, offsetInRow: 45 },
+    ]);
     act(() => view.setOpen(after.line, false));
     expect(view.result.current.rows.map((row) => row.key)).not.toContain(
       middle.id,
