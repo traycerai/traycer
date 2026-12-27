@@ -2,14 +2,19 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 
 /**
  * Puts the keyboard on the first control of the table: the box over its rows,
- * or the first head where nothing is left to tick. After an action the view
- * stays where it was; after Clear it goes along.
+ * or the first head where nothing is left to tick. The view goes along after
+ * Clear, and after an action where the person works with keys and has to see
+ * where they are. A press with the mouse leaves it where it was.
  */
 export function focusTable(
   table: Element | null,
-  options: { readonly preventScroll: boolean },
+  after: "clear" | "action",
 ): void {
-  table?.querySelector<HTMLElement>("button:enabled")?.focus(options);
+  const first = table?.querySelector<HTMLElement>("button:enabled") ?? null;
+  if (first === null) return;
+  first.focus({ preventScroll: true });
+  if (after === "clear" || first.matches(":focus-visible"))
+    first.scrollIntoView({ block: "nearest" });
 }
 
 /** The `data-slot` of a table with the bar of its ticked rows. */
@@ -17,7 +22,8 @@ export const TICKABLE_TABLE = "tickable-table";
 
 /**
  * For a window that one of the bar's buttons opens (`onCloseAutoFocus`): back
- * to that button, or to the table where the bar went with the last tick. The Settings window behind would otherwise take the keyboard.
+ * to that button, or to the table where the bar went with the last tick. The
+ * Settings window behind would otherwise take the keyboard.
  */
 export function useFocusFromBar(): {
   /** On the button. */
@@ -34,8 +40,7 @@ export function useFocusFromBar(): {
     opener,
     onCloseAutoFocus: (event) => {
       event.preventDefault();
-      if (opener.current === null)
-        focusTable(table.current, { preventScroll: true });
+      if (opener.current === null) focusTable(table.current, "action");
       else opener.current.focus();
     },
   };

@@ -108,7 +108,7 @@ export function TickableTable(props: {
   const ticked = tickAll !== null && tickAll.ticked > 0;
   const clear = () => {
     tickAll?.onPress();
-    focusTable(table.current, { preventScroll: false });
+    focusTable(table.current, "clear");
   };
   // Only once the table is drawn as the bar left it: the last tick can take
   // the box over the rows with it.
@@ -116,7 +116,7 @@ export function TickableTable(props: {
   useLayoutEffect(() => {
     if (!barHadKeyboard.current) return;
     barHadKeyboard.current = false;
-    focusTable(table.current, { preventScroll: true });
+    focusTable(table.current, "action");
   });
   return (
     // Its key is the table's own only while the keyboard is in it.

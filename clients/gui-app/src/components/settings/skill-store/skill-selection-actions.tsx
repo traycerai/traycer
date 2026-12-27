@@ -9,6 +9,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   countOf,
@@ -288,7 +289,11 @@ function SetModeMenu(props: {
             />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-max">
+        <DropdownMenuContent
+          ref={keepNoticesAbove}
+          align="end"
+          className="w-max"
+        >
           {settings.map(({ setting, count }) => (
             <DropdownMenuItem
               key={setting}
