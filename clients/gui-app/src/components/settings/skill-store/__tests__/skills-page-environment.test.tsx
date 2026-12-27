@@ -154,7 +154,9 @@ describe("the page and the sidebar's active Environment", () => {
     expect(await findListRow("acme-notes")).toBeTruthy();
     await openSourcesTab();
     expect(
-      screen.getByRole("combobox", { name: "A new skill starts as" }),
+      screen.getByRole("combobox", {
+        name: "How new skills from agents start",
+      }),
     ).toBeTruthy();
   });
 });
