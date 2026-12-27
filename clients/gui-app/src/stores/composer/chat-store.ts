@@ -955,11 +955,19 @@ export interface ChatMessage {
    */
   slackMessage?: SlackUserMessage;
   /** Attributed vendor sender, present only on an external message. */
+  outsideInputs?: {
+    readonly origins: ReadonlyMap<string, string> | undefined;
+    readonly byRow: ReadonlyMap<
+      string,
+      { outsideOnly: boolean; target?: string }
+    >;
+  };
   externalMessage?: Pick<
     ExternalUserMessage,
     | "sender"
     | "replyable"
     | "late"
+    | "deliveryId"
     | "occurredAt"
     | "fromCreator"
     | "place"

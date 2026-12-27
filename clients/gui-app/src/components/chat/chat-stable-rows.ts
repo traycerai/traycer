@@ -167,6 +167,7 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   // Written once with the row, so carried by reference.
   questionAnswers: (a, b) => a.questionAnswers === b.questionAnswers,
   slackMessage: (a, b) => a.slackMessage === b.slackMessage,
+  outsideInputs: (a, b) => a.outsideInputs === b.outsideInputs,
   externalMessage: (a, b) => a.externalMessage === b.externalMessage,
   finishedInTurn: (a, b) => a.finishedInTurn === b.finishedInTurn,
   announcement: (a, b) => a.announcement === b.announcement,

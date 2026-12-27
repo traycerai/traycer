@@ -9,9 +9,7 @@ import type {
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import {
-  foldOutsideExchanges,
-  waitingOutsideEvents,
-  type DrawnIssues,
+  foldOutsideActivity,
   type FoldedOutsideRows,
 } from "@/components/courier/courier-outside-folds";
 import {
@@ -19,6 +17,7 @@ import {
   type CourierThreadMarks,
 } from "@/components/courier/courier-thread-marks";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
+import type { OutsideTurnEvents } from "@/components/courier/outside-events";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
   useRenderedMessages,
@@ -28,7 +27,6 @@ import {
 import {
   transcriptListRows,
   transcriptRowsForView,
-  type OutsideFoldHead,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -103,25 +101,25 @@ export function priya(id: string, at: number): Outside {
 }
 
 export function outsideRow(input: Outside): UserRow {
+  const message: Extract<UserRow["message"], { kind: "external" }> = {
+    kind: "external",
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: input.id }] },
+      ],
+    },
+    sender: { displayName: input.name, provider: input.provider },
+    replyable: true,
+    late: false,
+    place: { ...input.place, message: input.id },
+    ...(input.note === null ? {} : { note: input.note }),
+  };
   return {
     role: "user",
     messageId: input.id,
     sender: { type: "user", userId: "owner-1" },
-    message: {
-      kind: "external",
-      content: {
-        type: "doc",
-        content: [
-          { type: "paragraph", content: [{ type: "text", text: input.id }] },
-        ],
-      },
-      sender: { displayName: input.name, provider: input.provider },
-      replyable: true,
-      late: false,
-      place: input.place,
-      ...(input.note === null ? {} : { note: input.note }),
-      ...(input.ended ? { ended: true as const } : {}),
-    },
+    message: input.ended ? { ...message, ended: true } : message,
     timestamp: input.at,
     sessionAnchor: null,
   };
@@ -156,6 +154,31 @@ export function ownerRow(id: string, at: number): UserRow {
     role: "user",
     messageId: id,
     sender: { type: "user", userId: "owner-1" },
+    message: {
+      kind: "user",
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: id }] }],
+      },
+      browserAnnotations: [],
+    },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
+export function agentRow(id: string, at: number): UserRow {
+  return {
+    role: "user",
+    messageId: id,
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "parent-agent",
+      displayName: "Parent agent",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
     message: {
       kind: "user",
       content: {
@@ -309,14 +332,9 @@ export interface Run {
 /** What the reader chose and sees, and how the issues were last drawn. */
 export interface Reading {
   readonly open: ReadonlyArray<string>;
-  readonly closed: ReadonlyArray<string>;
-  readonly before: DrawnIssues | null;
-  readonly isOnScreen: (rowKey: string) => boolean;
-  readonly followsEnd: boolean;
 }
 
 export const EVERYTHING = (): boolean => true;
-const NOTHING = (): boolean => false;
 
 export const IDLE: Run = { events: [], activeTurn: null };
 
@@ -333,7 +351,7 @@ export function draw(
 
 /** The draw after `previous`, of `messages` with everything on the screen. */
 export function redraw(
-  previous: Drawn,
+  _previous: Drawn,
   messages: ReadonlyArray<Message>,
 ): Drawn {
   return drawAs(
@@ -341,10 +359,6 @@ export function redraw(
     IDLE,
     {
       open: [],
-      closed: [],
-      before: previous.drawnIssues,
-      isOnScreen: EVERYTHING,
-      followsEnd: true,
     },
     asListed,
   );
@@ -392,10 +406,6 @@ export function drawRun(
     run,
     {
       open,
-      closed: [],
-      before: null,
-      isOnScreen: NOTHING,
-      followsEnd: true,
     },
     withRows,
   );
@@ -429,23 +439,28 @@ export function drawAs(
       null,
     ),
   );
-  const turnEvents = outsideTurnEvents(rendered);
+  return drawWithTurnEvents(
+    rendered,
+    listed,
+    outsideTurnEvents(rendered),
+    reading.open,
+  );
+}
+
+export function drawWithTurnEvents(
+  rendered: ReadonlyArray<ChatMessage>,
+  listed: ReadonlyArray<TranscriptListRow>,
+  turnEvents: OutsideTurnEvents,
+  opened: ReadonlyArray<string>,
+): Drawn {
   return {
     rendered,
     listed,
-    ...foldOutsideExchanges({
+    ...foldOutsideActivity({
       rows: listed,
       turnEvents,
-      waitingEvents: waitingOutsideEvents({
-        messages: rendered,
-        turnEvents,
-        judgingApprovalIds: new Set(),
-      }),
-      openEvents: new Set(reading.open),
-      closedEvents: new Set(reading.closed),
-      before: reading.before,
-      isOnScreen: reading.isOnScreen,
-      followsEnd: reading.followsEnd,
+      skeleton: [],
+      opened: new Set(opened),
     }),
   };
 }
@@ -479,36 +494,6 @@ export function unreadSince(
 ): { readonly from: string | null; readonly count: number } {
   const marks = marksSince(rows, after);
   return { from: marks.unreadFrom, count: marks.unreadCount };
-}
-
-export function dividerWords(head: OutsideFoldHead): string {
-  const label =
-    head.number === null ? head.label : `${head.label} ${head.number}`;
-  const words = `${label} · ${String(head.count)}`;
-  return head.open ? `(${words})` : `[${words}]`;
-}
-
-/**
- * One line per item: the row and part it draws, then what a fold draws around
- * it: `[label · count]` closed, `(label · count)` open, `end`, and
- * `endsAtLine`.
- */
-export function shape(
-  rows: ReadonlyArray<TranscriptListRow>,
-): ReadonlyArray<string> {
-  return rows.map((row) => {
-    if (row.kind !== "hydrated") return row.kind;
-    const id =
-      row.part === null
-        ? row.model.id
-        : `${row.model.id}#${String(row.part.index)}`;
-    const head = row.outsideFold?.head ?? null;
-    const divider = head === null ? "" : ` ${dividerWords(head)}`;
-    const end = row.outsideFold?.end === true ? " end" : "";
-    const endsAtLine =
-      row.outsideFold?.endsAtLine === true ? " endsAtLine" : "";
-    return `${id}${divider}${end}${endsAtLine}`;
-  });
 }
 
 /** The rows the list is handed for `messages`, as `useRenderedMessages` makes them. */
