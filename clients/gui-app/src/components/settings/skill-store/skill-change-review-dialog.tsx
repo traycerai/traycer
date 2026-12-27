@@ -540,7 +540,8 @@ function CompetingReview(props: {
           variant="line"
           size="wrap"
           aria-label="Changes to choose from"
-          className="w-full px-5"
+          inset="dialog"
+          className="w-full"
         >
           {props.changes.map((entry) => (
             <TabsTrigger

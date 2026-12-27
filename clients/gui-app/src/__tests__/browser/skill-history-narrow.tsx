@@ -99,21 +99,22 @@ function edited(name: string, minutes: number) {
   );
 }
 
-function pullRequest(
-  minutes: number,
-  by: object,
-  what: {
-    readonly name: string;
-    readonly did: "raised" | "merged";
-    readonly number: number;
-  },
-) {
+function pullRequest(opened: {
+  readonly minutes: number;
+  readonly by: object;
+  readonly name: string;
+  readonly did: "raised" | "merged";
+  readonly number: number;
+}) {
+  const { minutes, by, name, did, number } = opened;
   return press(minutes, by, {
     about: "pull_request",
     skillId: null,
-    ...what,
+    name,
+    did,
     repository: "acme/skills",
-    url: `https://github.com/acme/skills/pull/${String(what.number)}`,
+    number,
+    url: `https://github.com/acme/skills/pull/${String(number)}`,
   });
 }
 
@@ -142,19 +143,23 @@ const LOG = {
         restored: false,
       }),
     ),
-    pullRequest(60, BOT, {
+    pullRequest({
+      minutes: 60,
+      by: BOT,
       name: "deploy-runbook",
       did: "merged",
       number: 1234,
     }),
-    pullRequest(
-      90,
-      {
+    pullRequest({
+      minutes: 90,
+      by: {
         person: null,
         bot: { chatId: null, name: "Scribe", appearance: null },
       },
-      { name: "triage-steps", did: "raised", number: 7 },
-    ),
+      name: "triage-steps",
+      did: "raised",
+      number: 7,
+    }),
     press(
       100,
       { person: null, bot: null, source: "tinyforge/agent-skills" },
