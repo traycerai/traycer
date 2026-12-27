@@ -67,6 +67,8 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { LANDING_ROUTE, readActiveEpicIdFromPath } from "@/lib/routes";
 import {
@@ -692,7 +694,16 @@ export function EpicAccessCoordinator() {
       }
     };
 
-    const runClose = (epicId: string, reason: DeadEpicReason): void => {
+    const teamVerdict = (
+      epicId: string,
+      verdict: AnnounceEpicLossOptions["poolCheck"],
+    ) => verdict ?? readPoolTaskContexts(queryClient, [epicId], uuidv4());
+
+    const runClose = (
+      epicId: string,
+      reason: DeadEpicReason,
+      verdict: AnnounceEpicLossOptions["poolCheck"],
+    ): void => {
       const ownerUserId = registry.peek(epicId)?.userId ?? null;
       const viewerUserId = useAuthStore.getState().profile?.userId ?? null;
       if (ownerUserId !== null && viewerUserId !== ownerUserId) return;
@@ -705,7 +716,7 @@ export function EpicAccessCoordinator() {
       }
       const teamRevokePoolCheck =
         reason.kind === "revoked" && lost.isTeamComputer
-          ? readPoolTaskContexts(queryClient, [epicId], uuidv4())
+          ? teamVerdict(epicId, verdict)
           : undefined;
       const wasActive = activeEpicIdRef.current === epicId;
       announceEpicLoss(epicId, reason, {
@@ -809,6 +820,74 @@ export function EpicAccessCoordinator() {
       }
     };
 
+    // Only the viewer-scoped pool can distinguish a team refusal from a
+    // revocation. Keep the outgoing handle for the normal edit-carrying swap.
+    const checks = new Map<string, () => void>();
+    const checkTeamRefusal = (
+      handle: OpenEpicStoreHandle | null,
+      reason: DeadEpicReason,
+    ): boolean => {
+      if (reason.kind !== "revoked" || handle === null) return false;
+      const { epicId, userId } = handle;
+      if (
+        queryClient === undefined ||
+        userId === null ||
+        !isServedByTeamComputer(handle)
+      )
+        return false;
+      const controller = getEpicSessionController();
+      if (!controller.redirectTeamRefusal(handle, null)) return false;
+      const pacer = processReconnectEngine().createRebuildPacer();
+      pacer.markBuilt(Date.now(), POOL_HOST_ID);
+      pacer.nextRebuildDelayMs(Date.now());
+      let timer: number | undefined;
+      const stop = () => {
+        window.clearTimeout(timer);
+        checks.delete(epicId);
+      };
+      checks.set(epicId, stop);
+      const current = () =>
+        !disposed &&
+        checks.get(epicId) === stop &&
+        registry.peek(epicId) === handle &&
+        useAuthStore.getState().profile?.userId === userId &&
+        deadEpicReason(handle.store.getState())?.kind === "revoked";
+      const check = async (): Promise<void> => {
+        if (!current()) return;
+        pacer.markBuilt(Date.now(), POOL_HOST_ID);
+        const verdict = readPoolTaskContexts(queryClient, [epicId], uuidv4());
+        const result = (await verdict)?.[epicId];
+        if (!current()) return;
+        if (
+          isDeniedTaskContext(result) ||
+          result?.status === "confirmed-absent"
+        ) {
+          stop();
+          runClose(epicId, { kind: "revoked" }, verdict);
+          return;
+        }
+        if (isFoundTaskContext(result)) {
+          const computers = await readPersonalTaskComputers(
+            queryClient,
+            epicId,
+            userId,
+          );
+          if (!current()) return;
+          if (computers !== null) {
+            stop();
+            controller.redirectTeamRefusal(handle, computers);
+            return;
+          }
+        }
+        timer = window.setTimeout(
+          () => void check(),
+          pacer.nextRebuildDelayMs(Date.now()),
+        );
+      };
+      void check();
+      return true;
+    };
+
     const evaluate = (epicId: string): void => {
       if (handled.has(epicId)) return;
       const handle = registry.peek(epicId);
@@ -902,7 +981,7 @@ export function EpicAccessCoordinator() {
                 // Re-arm the latch the grace dropped, so `runClose` stays
                 // once-per-epic against the emits its own teardown fires.
                 handled.add(epicId);
-                runClose(epicId, liveReason);
+                runClose(epicId, liveReason, undefined);
                 return;
               }
               live.requestFreshSnapshot();
@@ -911,7 +990,8 @@ export function EpicAccessCoordinator() {
             return;
           }
         }
-        runClose(epicId, reason);
+        if (checkTeamRefusal(current, reason)) return;
+        runClose(epicId, reason, undefined);
       });
     };
 
@@ -931,6 +1011,8 @@ export function EpicAccessCoordinator() {
         const watched = watchedSessions.get(epicId);
         if (watched?.handle === handle) continue;
         watched?.unsubscribe();
+        checks.get(epicId)?.();
+        handled.delete(epicId);
         // Claim the notice as soon as the task admits the viewer. A chat can
         // be refused and its notification displayed before the task reports
         // revocation. A fresh link without admission keeps the chat verdict.
@@ -970,6 +1052,10 @@ export function EpicAccessCoordinator() {
           if (!state.accessLost && state.epicDeleted === null) {
             dropPendingPoolCheck(epicId);
           }
+          if (deadEpicReason(state)?.kind !== "revoked") {
+            checks.get(epicId)?.();
+            handled.delete(epicId);
+          }
           syncForbiddenRecovery(epicId, state);
           evaluate(epicId);
         });
@@ -984,6 +1070,7 @@ export function EpicAccessCoordinator() {
         watched.unsubscribe();
         useAppLocalNotificationsStore.getState().stopWatchingEpicAccess(epicId);
         watchedSessions.delete(epicId);
+        checks.get(epicId)?.();
         // Allow a reopened (e.g. re-granted) epic to be evaluated afresh.
         handled.delete(epicId);
         // A departed tab's pending grace retry must not re-dial a session the
@@ -1047,6 +1134,7 @@ export function EpicAccessCoordinator() {
         useAppLocalNotificationsStore.getState().stopWatchingEpicAccess(epicId);
       }
       watchedSessions.clear();
+      for (const stop of checks.values()) stop();
       for (const timer of createGraceTimers.values()) {
         window.clearTimeout(timer);
       }
@@ -1190,6 +1278,44 @@ async function readPoolTaskContexts(
       gcTime: 0,
     });
     return tasks;
+  } catch {
+    return null;
+  }
+}
+
+/** Only ask the person-scoped pool. A collaborator's chat host is not ours. */
+async function readPersonalTaskComputers(
+  queryClient: QueryClient,
+  taskId: string,
+  userId: string,
+): Promise<string[] | null> {
+  const cloud = resolveNamedHostClient(getHostBindingSnapshot(), POOL_HOST_ID);
+  if (cloud === null) return null;
+  try {
+    const { hosts } = await queryClient.fetchQuery({
+      queryKey: [
+        ...hostQueryKeys.scope(POOL_HOST_ID),
+        "operation",
+        "access-notice",
+        uuidv4(),
+        "epic.listTaskHosts",
+        { taskId },
+      ],
+      queryFn: ({ signal }) =>
+        cloud.requestWithSignal("epic.listTaskHosts", { taskId }, signal),
+      networkMode: "always",
+      retry: false,
+      gcTime: 0,
+    });
+    return hosts
+      .filter(
+        ({ principal, sandboxEnd, label }) =>
+          principal.kind === "user" &&
+          principal.id === userId &&
+          sandboxEnd === null &&
+          label === null,
+      )
+      .map((host) => host.hostId);
   } catch {
     return null;
   }

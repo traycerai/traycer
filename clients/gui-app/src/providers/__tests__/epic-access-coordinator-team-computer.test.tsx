@@ -6,9 +6,39 @@
  * Real: the coordinator, the session registry, the host directory and the host
  * client's routing and queueing. Faked: the cloud's answer, the router and `sonner`.
  */
+import {
+  installTabSyncCoordinator,
+  __resetTabSyncCoordinatorForTesting,
+} from "@/lib/tab-sync/tab-sync-coordinator";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
+import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
+import {
+  defaultTestEpicSessionEnvironment,
+  installTestEpicSessionEnvironment,
+  installTestLaneEpicSessions,
+  openTestEpicTab,
+  serveTestLaneEpicTask,
+} from "@/lib/registries/test-support/epic-session-controller-test-support";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
+import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { TaskContextResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
@@ -37,6 +67,7 @@ import type {
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useTabsStore } from "@/stores/tabs/store";
 
+const PERSONAL = "host-personal";
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
 const COMPUTER_ID = "host-a";
@@ -45,7 +76,7 @@ const NOT_SHARED =
 const LOST = 'You no longer have access to "Synthetic task"';
 const TOAST_OPTIONS = { id: `epic-access:${EPIC_ID}`, cancel: null };
 const TEAM: HostOwnerPrincipal = { kind: "team", id: "team-1", name: "Team" };
-const VIEWER: HostOwnerPrincipal = { kind: "user", id: "user-1" };
+const VIEWER = { kind: "user", id: "user-1" } as const;
 
 const FOUND: TaskContextResult = { status: "found", task: { epic: null } };
 
@@ -53,6 +84,7 @@ const mocks = vi.hoisted(() => ({
   toastInfo: vi.fn(),
   navigate: vi.fn(() => Promise.resolve()),
   binding: { current: null as object | null },
+  personal: { current: null as object | null },
   computer: { current: null as object | null },
 }));
 
@@ -75,7 +107,8 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@traycer-clients/shared/host-client/host-connection-registry")
     >()),
-    readHostDirectoryEntry: () => mocks.computer.current,
+    readHostDirectoryEntry: (id: string) =>
+      id === PERSONAL ? mocks.personal.current : mocks.computer.current,
   }),
 );
 
@@ -98,6 +131,18 @@ function installCloud(answer: () => Promise<TaskContextResult>) {
       registry: hostRpcRegistry,
       requestId: () => "team-computer",
       handlers: {
+        "epic.listTaskHosts": () =>
+          Promise.resolve({
+            hosts: [
+              {
+                hostId: PERSONAL,
+                label: null,
+                principal: VIEWER,
+                reach: "same_principal" as const,
+                sandboxEnd: null,
+              },
+            ],
+          }),
         "epic.getTaskContexts": async ({ taskIds }) => {
           asked(taskIds);
           return { tasks: { [EPIC_ID]: await answer() } };
@@ -208,6 +253,99 @@ describe("the notice when a computer closes a task", () => {
     reset();
   });
 
+  it.each(["restored tab", "History"] as const)(
+    "opens a personal task from %s on its own computer after a cold start",
+    async (source) => {
+      const previous = getEpicRuntimeWorkerFactoryOverride();
+      onTestFinished(() => {
+        __setEpicRuntimeWorkerFactoryForTests(previous);
+        __resetEpicParkingForTests();
+        mocks.personal.current = null;
+      });
+      __resetEpicParkingForTests();
+      resetFakeDurableStreamTransports();
+      const sessions: LaneSessionDriver[] = [];
+      const calls: string[] = [];
+      const base = defaultTestEpicSessionEnvironment();
+      installTestEpicSessionEnvironment({
+        ...base,
+        openTransport: (id) => {
+          calls.push(id);
+          return base.openTransport(id);
+        },
+      });
+      installTestLaneEpicSessions(sessions);
+      mocks.computer.current = {
+        ...remoteEntry(COMPUTER_ID, null),
+        owner: TEAM,
+      };
+      mocks.personal.current = {
+        ...remoteEntry(PERSONAL, null),
+        owner: VIEWER,
+      };
+      mountTestSelectionAuthority({
+        accountId: VIEWER.id,
+        localHostId: COMPUTER_ID,
+        hosts: [
+          {
+            hostId: COMPUTER_ID,
+            kind: "local",
+            teamOwned: true,
+            route: "relay",
+          },
+          {
+            hostId: PERSONAL,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
+        readyComputers: [COMPUTER_ID, PERSONAL],
+        pool: "ready",
+      });
+      const asked = installCloud(() => Promise.resolve(FOUND));
+      installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+      onTestFinished(() => {
+        __resetTabSyncCoordinatorForTesting();
+        __resetTabNavigationControllerForTesting();
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      if (source === "History")
+        openEpicFromList(mocks.navigate, EPIC_ID, "/epics", {
+          title: "Synthetic task",
+          source: "direct_ui",
+        });
+      const tabId =
+        source === "History"
+          ? useEpicCanvasStore.getState().openTabOrder[0]
+          : TAB_ID;
+      expect(tabId).toBeDefined();
+      openTestEpicTab(tabId, EPIC_ID, "Synthetic task");
+      const detach = getEpicSessionController().attachSurface(EPIC_ID, tabId);
+      onTestFinished(() => detach());
+      await waitFor(() => expect(sessions).toHaveLength(1));
+      const registry = __getOpenEpicRegistryForTests();
+      const initial = registry.peek(EPIC_ID);
+      if (initial === null) throw new Error("Missing first session");
+      expect(handleHostIds.get(initial)).toBe(COMPUTER_ID);
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicAccessCoordinator />
+        </QueryClientProvider>,
+      );
+      act(() => initial.store.setState({ accessLost: true }));
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      await waitFor(() => expect(calls).toEqual([COMPUTER_ID, PERSONAL]));
+      await waitFor(() => expect(sessions).toHaveLength(2));
+      act(() => serveTestLaneEpicTask(sessions[1]));
+      await waitFor(() =>
+        expect(registry.peek(EPIC_ID)?.hostId).toBe(PERSONAL),
+      );
+      expect(useEpicCanvasStore.getState().openTabOrder).toContain(tabId);
+      expect(mocks.toastInfo).not.toHaveBeenCalled();
+    },
+  );
   it("names the team on a team computer when the person can open the task themselves", async () => {
     const asked = installCloud(() => Promise.resolve(FOUND));
     await computerRefuses(TEAM);
