@@ -78,6 +78,7 @@ import {
   silentLaneFactories,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -343,7 +344,12 @@ for (const task of TASKS) {
   getOpenEpicRegistry().acquire(task.epicId, () => handle);
   // The computer's own records of a task are in at once; who its bots are
   // comes with the cloud's answer.
-  handle.store.setState({ snapshotLoaded: true });
+  handle.store.setState({
+    snapshotLoaded: true,
+    statusAuthorityEpoch: WHOLE_LIST_MODE.authorityEpoch,
+    artifactRecordMode: WHOLE_LIST_MODE,
+    artifactRecordDisplayMode: WHOLE_LIST_MODE,
+  });
   if (task === NEIGHBOUR) listChatRecords(handle, [recordOf(task)]);
   useEpicCanvasStore
     .getState()

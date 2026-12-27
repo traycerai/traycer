@@ -44,6 +44,8 @@ import {
   EMPTY_CHAT_RECORD_REFS,
   type ChatRecordRefs,
 } from "@/stores/epics/open-epic/chat-record-refs";
+import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
+import type { OccupiedWriteFields } from "@/stores/epics/open-epic/write-field-key";
 import type {
   EpicCanvasState,
   EpicCanvasTileRef,
@@ -126,7 +128,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 // task does not hold keeps "Agent"; a test seeds `chats` to place one. Every
 // slice the label and the bar read is here as the real store's empty state has
 // it: the tile's label asks whether a chat is a bot's or a thread, which reads
-// the artifacts, the deleted artifacts and the chat migration's result.
+// the artifacts, the deleted artifacts and the chat migration's result. The title
+// asks whether a rename of its field is already out.
 const taskState = vi.hoisted(
   (): {
     chats: ChatsSlice;
@@ -136,6 +139,8 @@ const taskState = vi.hoisted(
     artifacts: ArtifactsSlice;
     deletedArtifacts: DeletedArtifactsSlice;
     chatMigration: ChatMigrationSlice;
+    occupiedWriteFields: OccupiedWriteFields;
+    artifactRecordMode: ArtifactRecordMode;
   } => ({
     chats: { allIds: [], byId: {} },
     chatRetractions: {},
@@ -151,6 +156,14 @@ const taskState = vi.hoisted(
       result: null,
       lastFinished: null,
       running: null,
+    },
+    occupiedWriteFields: {},
+    // A whole list, which holds every artifact a tab may draw.
+    artifactRecordMode: {
+      pair: "state1",
+      authorityEpoch: "epoch-1",
+      replicaGeneration: 1,
+      cycle: 1,
     },
   }),
 );
@@ -172,9 +185,15 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 vi.mock("@/hooks/epic/use-chat-write-route", () => ({
   useChatWriteRoute: () => "unavailable",
 }));
-vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
-  useRenameCanvasTab: () => () => undefined,
-}));
+vi.mock(
+  "@/components/epic-canvas/canvas/use-rename-canvas-tab",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/canvas/use-rename-canvas-tab")
+    >()),
+    useRenameCanvasTab: () => () => undefined,
+  }),
+);
 vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
   useTerminalRenameFor: () => ({ mutate: () => undefined }),
 }));

@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { RadioGroup } from "@/components/ui/radio-group";
 import { useSkillRepositoryStop } from "@/hooks/skill-store/use-skill-settings-mutations";
 import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
@@ -100,7 +101,7 @@ export function StopFollowingDialog(props: {
             </div>
           </div>
         )}
-        <DialogFooter>
+        <DialogFooter ref={keepNoticesAbove}>
           <Button
             type="button"
             variant="ghost"

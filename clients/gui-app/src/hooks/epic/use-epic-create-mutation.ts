@@ -52,6 +52,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
+import { giveWhatsNewBotToTask } from "@/stores/onboarding/whats-new-progress-store";
 import { cloudEpicTasksQueryKeyMatchesScope } from "@/lib/cloud-epic-tasks-query/cache";
 import {
   hasOrganizationFilters,
@@ -442,7 +443,14 @@ export function useEpicCreateForClient(
         ) {
           return;
         }
-        if (variables.chat) void refreshConnectorUsage(queryClient);
+        if (variables.chat) {
+          void refreshConnectorUsage(queryClient);
+          giveWhatsNewBotToTask(ctx.userId, {
+            epicId: variables.epic.id,
+            chatId: variables.chat.chatId,
+            hostId: variables.chat.hostId,
+          });
+        }
         Analytics.getInstance().track(AnalyticsEvent.TaskCreated, {
           mode: "chat",
         });

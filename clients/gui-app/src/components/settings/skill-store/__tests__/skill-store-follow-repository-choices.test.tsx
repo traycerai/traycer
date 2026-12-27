@@ -405,6 +405,8 @@ describe("AD13: what a member's import from a tag or a commit asks", () => {
     await user.click(importButton(dialog));
 
     expect(await findNotice(row.notice)).toBeTruthy();
-    expect(shell.callsTo("repository/import")).toHaveLength(1);
+    expect(
+      shell.callsTo("repository/import").map(({ body }) => body.appliesTo),
+    ).toEqual([{ kind: row.everyone ? "all_users" : "environment" }]);
   });
 });

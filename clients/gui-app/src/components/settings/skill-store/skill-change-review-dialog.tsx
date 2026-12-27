@@ -159,6 +159,8 @@ export function SkillChangeReviewDialog(props: {
   readonly said: Said | null;
   /** The reviewer's Accept or Decline landed: `said` is what there is to say of it. */
   readonly onDecided: (said: string) => void;
+  /** A decision came too late, or nobody knows whether it landed: the list then shows whether the change still waits. */
+  readonly onUndecided: () => void;
   readonly onClose: () => void;
   /** The person went on to a chat about it. */
   readonly onLeave: () => void;
@@ -261,7 +263,7 @@ export function SkillChangeReviewDialog(props: {
                         newSkillsMode={props.newSkillsMode}
                         onReady={() => onReady(review.key)}
                         onDecided={props.onDecided}
-                        onClose={props.onClose}
+                        onUndecided={props.onUndecided}
                       />
                     </div>
                   ),
@@ -327,7 +329,7 @@ function ReviewBody(props: {
   /** It is drawn, or could not be read and says so. */
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const { skill, change, waiting } = props.review;
   const body = {
@@ -336,7 +338,7 @@ function ReviewBody(props: {
     skill,
     onReady: props.onReady,
     onDecided: props.onDecided,
-    onClose: props.onClose,
+    onUndecided: props.onUndecided,
   };
   if (waiting.length > 1)
     return (
@@ -538,7 +540,7 @@ function CompetingReview(props: {
   readonly newSkillsMode: NewSkillsMode;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const [selectedVersion, setSelectedVersion] = useState(props.initialVersion);
   const [trackedInitial, setTrackedInitial] = useState(props.initialVersion);
@@ -557,6 +559,12 @@ function CompetingReview(props: {
     props.changes.find((entry) => entry.version === selectedVersion) ??
     props.changes[0];
   const isNew = isNewSkill(props.skill);
+  const authors = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    authors.current
+      ?.querySelector("[role=tab][aria-selected=true]")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [activeChange.version]);
 
   return (
     <Tabs
@@ -571,7 +579,11 @@ function CompetingReview(props: {
       }}
       className="flex min-h-0 flex-1 flex-col gap-0"
     >
-      <div className="shrink-0">
+      {/* Many authors scroll here, and in a low window this gives way first. */}
+      <div
+        ref={authors}
+        className="max-h-[20dvh] min-h-9 shrink overflow-y-auto fade-more-below"
+      >
         <TabsList
           variant="line"
           size="wrap"
@@ -584,6 +596,8 @@ function CompetingReview(props: {
               key={entry.version}
               value={entry.version}
               disabled={writing}
+              // Above the dimmed edge.
+              className="scroll-mb-7"
             >
               <CompetingTabLabel change={entry} />
             </TabsTrigger>
@@ -607,7 +621,7 @@ function CompetingReview(props: {
           writing={writing}
           onReady={props.onReady}
           onDecided={props.onDecided}
-          onClose={props.onClose}
+          onUndecided={props.onUndecided}
         />
       ) : (
         <CompetingDiffReview
@@ -620,7 +634,7 @@ function CompetingReview(props: {
           writing={writing}
           onReady={props.onReady}
           onDecided={props.onDecided}
-          onClose={props.onClose}
+          onUndecided={props.onUndecided}
         />
       )}
     </Tabs>
@@ -653,7 +667,7 @@ function CompetingDiffReview(props: {
   readonly writing: boolean;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const versions = useComparedChange({
     environmentId: props.environmentId,
@@ -681,7 +695,7 @@ function CompetingDiffReview(props: {
     <>
       <TabsContent
         value={activeVersion}
-        className="flex min-h-0 flex-1 flex-col px-5 pb-4"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-4"
       >
         <div className="flex shrink-0 flex-col gap-1 pb-3 empty:hidden">
           <ChangeSummary
@@ -692,22 +706,25 @@ function CompetingDiffReview(props: {
             takesBackSaid
           />
         </div>
-        <SkillVersionComparison
-          key={pair}
-          environmentId={props.environmentId}
-          skill={props.skill}
-          compared={versions}
-          headings={competingHeadings(props.skill, props.change)}
-          movedAs="sentence"
-          framed={false}
-          readFailed={READ_CHANGE_FAILED}
-          action={null}
-          entryFileWhole={false}
-          onSettled={(how) => {
-            if (how === "drawn") setDrawnPair(pair);
-            props.onReady();
-          }}
-        />
+        {/* Under many tabs in a low window it scrolls before it gets too low to read. */}
+        <div className="flex min-h-40 flex-1 flex-col">
+          <SkillVersionComparison
+            key={pair}
+            environmentId={props.environmentId}
+            skill={props.skill}
+            compared={versions}
+            headings={competingHeadings(props.skill, props.change)}
+            movedAs="sentence"
+            framed={false}
+            readFailed={READ_CHANGE_FAILED}
+            action={null}
+            entryFileWhole={false}
+            onSettled={(how) => {
+              if (how === "drawn") setDrawnPair(pair);
+              props.onReady();
+            }}
+          />
+        </div>
       </TabsContent>
       <CompetingFooter
         environmentId={props.environmentId}
@@ -720,7 +737,7 @@ function CompetingDiffReview(props: {
         shown={shown}
         gives={NOTHING_CHOSEN}
         onDecided={props.onDecided}
-        onClose={props.onClose}
+        onUndecided={props.onUndecided}
       />
     </>
   );
@@ -737,7 +754,7 @@ function CompetingNewSkillReview(props: {
   readonly writing: boolean;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const review = useNewSkillReview(props);
   useReportSettled(props.onReady, review.loading ? null : "drawn");
@@ -745,7 +762,7 @@ function CompetingNewSkillReview(props: {
     <>
       <TabsContent
         value={props.change.version}
-        className="flex min-h-0 flex-1 flex-col"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto"
       >
         <NewSkillReviewSummary
           environmentId={props.environmentId}
@@ -754,7 +771,7 @@ function CompetingNewSkillReview(props: {
           competes
           review={review}
         />
-        <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
+        <div className="flex min-h-40 flex-1 flex-col border-t border-border/60">
           <SkillFilesTab
             key={props.change.version}
             environmentId={props.environmentId}
@@ -776,7 +793,7 @@ function CompetingNewSkillReview(props: {
         shown={review.shown}
         gives={review.gives}
         onDecided={props.onDecided}
-        onClose={props.onClose}
+        onUndecided={props.onUndecided}
       />
     </>
   );
@@ -793,17 +810,18 @@ function CompetingFooter(props: {
   readonly shown: boolean;
   readonly gives: ReviewerChoice;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const settleSkill: ListedSkill = {
     ...props.skill,
     waiting: [props.reviewedChanges[0], ...props.reviewedChanges.slice(1)],
   };
+  const movesOn = useContext(MovesOn);
   const { choose, pending, failure } = useReviewDecision({
     ...props,
     skill: settleSkill,
+    movesOn,
   });
-  const movesOn = useContext(MovesOn);
   if (!props.skill.reviewer)
     return <MemberFooter environmentName={props.environmentName} />;
   const unavailable = !props.shown || props.writing;
@@ -817,12 +835,15 @@ function CompetingFooter(props: {
   const acceptLabel = `Approve ${possessive(authorNameInLine(props.change.by))}`;
   return (
     <DecisionFooter failure={failure}>
-      {/* Decline goes for all of them, whichever tab is open. */}
-      {takenBackLines(countingAlready(declined)).map((line) => (
-        <p key={line} className="basis-full text-ui-xs text-pretty">
-          {line}
-        </p>
-      ))}
+      {/* Decline goes for all of them, whichever tab is open. One line for each
+          person can be many, which scroll and leave the buttons their place. */}
+      <div className="flex max-h-[12dvh] basis-full flex-col gap-1 overflow-y-auto fade-more-below empty:hidden">
+        {takenBackLines(countingAlready(declined)).map((line) => (
+          <p key={line} className="text-ui-xs text-pretty">
+            {line}
+          </p>
+        ))}
+      </div>
       <Button
         type="button"
         variant="outline"
@@ -872,7 +893,7 @@ function ChangeReview(props: {
   readonly change: WaitingChange;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const [sourceChanges, setSourceChanges] = useState(false);
   const {
@@ -952,7 +973,7 @@ function ChangeReview(props: {
           shown={shown}
           gives={NOTHING_CHOSEN}
           onDecided={props.onDecided}
-          onClose={props.onClose}
+          onUndecided={props.onUndecided}
         />
       ) : (
         <MemberFooter environmentName={props.environmentName} />
@@ -992,7 +1013,7 @@ function NewSkillReview(props: {
   readonly newSkillsMode: NewSkillsMode;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const review = useNewSkillReview(props);
   const { loading, shown } = review;
@@ -1040,7 +1061,7 @@ function NewSkillReview(props: {
           shown={shown}
           gives={review.gives}
           onDecided={props.onDecided}
-          onClose={props.onClose}
+          onUndecided={props.onUndecided}
         />
       ) : (
         <MemberFooter environmentName={props.environmentName} />
@@ -1279,10 +1300,10 @@ function ReviewerFooter(props: {
   readonly shown: boolean;
   readonly gives: ReviewerChoice;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
-  const { choose, pending, failure } = useReviewDecision(props);
   const movesOn = useContext(MovesOn);
+  const { choose, pending, failure } = useReviewDecision({ ...props, movesOn });
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const unavailable = !props.shown || writing;
   const { replacedBy } = props;

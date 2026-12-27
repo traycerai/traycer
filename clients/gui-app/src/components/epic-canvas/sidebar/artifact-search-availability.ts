@@ -9,7 +9,7 @@
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { isEditableRole } from "@/lib/epic-permissions";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactIndexRootTotal } from "@/stores/epics/artifact-index/use-artifact-index-root-total";
 
 /**
@@ -29,7 +29,9 @@ import { useArtifactIndexRootTotal } from "@/stores/epics/artifact-index/use-art
  * offering to search it is a dead end the header should not advertise. A task
  * read through the index lane holds no artifact list: its emptiness is its
  * root level's total, and a total not stated yet counts as empty, as a role
- * not known yet counts as read-only.
+ * not known yet counts as read-only. While the index is withheld the last total
+ * stands: the panel closes an open search and clears its text once this is
+ * false.
  *
  * Read-only access is a dead end of a different kind: the host only runs epic
  * file sync (which writes the on-disk artifact mirror the search RPC greps)
@@ -40,7 +42,7 @@ import { useArtifactIndexRootTotal } from "@/stores/epics/artifact-index/use-art
  * read-only rather than briefly advertising a search that may then vanish).
  */
 export function useArtifactSearchAvailable(): boolean {
-  const indexSession = useArtifactIndexSession();
+  const indexSession = useArtifactIndexDisplaySession();
   const rootTotal = useArtifactIndexRootTotal(indexSession);
   const holdsArtifacts = useEpicStore((s) => s.artifacts.allIds.length > 0);
   const hasArtifacts =

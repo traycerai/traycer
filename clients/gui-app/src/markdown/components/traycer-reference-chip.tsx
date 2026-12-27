@@ -18,6 +18,8 @@ interface TraycerReferenceChipProps {
   readonly onOpen: ((event: MouseEvent<HTMLButtonElement>) => void) | null;
   readonly sameEpicNodeRef: EpicNodeRef | null;
   readonly epicId: string | undefined;
+  /** Drawn from the artifact's last answer: neither opens nor drags now. */
+  readonly withheld?: boolean;
   /** The caller's own drag source, for a reference it resolved itself. */
   readonly drag?: ReferenceChipDragWiring | null;
   readonly onPointerEnter?: () => void;
@@ -55,6 +57,7 @@ export function TraycerReferenceChip(props: TraycerReferenceChipProps) {
       refKind={props.refKind}
       onOpen={props.onOpen}
       drag={props.drag ?? null}
+      withheld={props.withheld === true}
       onPointerEnter={props.onPointerEnter}
     >
       {props.children}
@@ -92,12 +95,13 @@ function DraggableReferenceChip(
   },
 ) {
   const { refKind, sameEpicNodeRef, epicId } = props;
+  const withheld = props.withheld === true;
   const viewTabId = useEpicViewTabId();
   // Build the artifact identity from the resolved same-epic ref, guarding the
   // kind to the artifact-only payload type. `null` when the ref is absent or is
   // not an artifact kind, which disables the drag surface. This component only
   // mounts for spec/ticket candidates (see `isChatArtifactDragCandidate`), so
-  // the shared hook's own gate is `enabled: true`.
+  // the shared hook's own gate is only whether the artifact is withheld.
   const identity: ArtifactDragIdentity | null =
     sameEpicNodeRef === null || !isEpicArtifactKind(sameEpicNodeRef.type)
       ? null
@@ -112,7 +116,7 @@ function DraggableReferenceChip(
       epicId,
       viewTabId,
       identity,
-      enabled: true,
+      enabled: !withheld,
     });
 
   return (
@@ -122,6 +126,7 @@ function DraggableReferenceChip(
       refKind={refKind}
       onOpen={props.onOpen}
       drag={isDraggable ? { ref: setNodeRef, listeners, isDragging } : null}
+      withheld={withheld}
       onPointerEnter={undefined}
     >
       {props.children}
@@ -151,6 +156,7 @@ function ReferenceChipButton(props: {
   readonly refKind: "spec" | "ticket" | "chat" | "epic" | "artifact";
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly drag: ReferenceChipDragWiring | null;
+  readonly withheld: boolean;
   readonly onPointerEnter: (() => void) | undefined;
 }) {
   const drag = props.drag;
@@ -169,6 +175,7 @@ function ReferenceChipButton(props: {
         // listener would make them start a drag instead.
         onKeyDown={undefined}
         type="button"
+        aria-disabled={props.withheld}
         onClick={props.onOpen}
         // Its name is a word of the reply it stands in.
         data-find-include="true"

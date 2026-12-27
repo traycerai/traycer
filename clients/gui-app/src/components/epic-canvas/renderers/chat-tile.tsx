@@ -397,6 +397,7 @@ import {
   useChatTileSessionBinding,
   useOwnerStreamVerdict,
   useRecordTileSession,
+  useComputerReturnPossible,
 } from "@/lib/registries/chat-session-registry";
 import { useAgentChipIdentityMismatch } from "@/components/chat/focus-loading-agent-tile";
 import { useReportChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
@@ -872,6 +873,10 @@ import {
   hostCannotOpenReason,
   publishedChatLockReason,
 } from "./published-chat-lock-reason";
+import {
+  CHAT_COMPUTER_RETURN,
+  useChatComputerReturn,
+} from "./use-chat-computer-return";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import {
@@ -2758,6 +2763,7 @@ function usePoolChatReadOnlyNotice(input: {
     epicId,
   );
   const ownerReportsCurrent = useHostReportsCurrentTraycer(ownerHostId);
+  const returning = useChatComputerReturn(input, ownerRefusesStore);
   if (ownerUserId === undefined) return null;
   if (input.ownerCannotOpen)
     return hostCannotOpenReason({
@@ -2765,6 +2771,7 @@ function usePoolChatReadOnlyNotice(input: {
       hostLabel: ownerLabel ?? "The host",
       chatKind,
     });
+  if (returning) return CHAT_COMPUTER_RETURN;
   if (appHostId === POOL_HOST_ID && !speaksWithNoComputer(copyFacts))
     return null;
   return publishedChatLockReason({
@@ -9016,6 +9023,7 @@ function useChatTileSessionViewModel(
   // Local facts about this client's own unanswered frames, for the queue rows
   // and the line beside the composer. Derived from the pending actions, so
   // they clear on the ack or the reconnect sweep and on nothing else.
+  const mayReturn = useComputerReturnPossible(handle);
   const queueStages = useMemo<QueuedMessageStages>(
     () => ({
       inFlight: queueItemsInFlight(state.pendingActions),
@@ -9030,7 +9038,8 @@ function useChatTileSessionViewModel(
         !isCopy &&
         state.snapshotLoaded &&
         state.connectionStatus !== "open" &&
-        state.fatalClose === null,
+        (state.fatalClose === null ||
+          (mayReturn && state.fatalClose.code === "TEAM_MEMBER_REMOVED")),
       connectionStatus: state.connectionStatus,
     }),
     [
@@ -9038,6 +9047,7 @@ function useChatTileSessionViewModel(
       chatActions.checkSendDelivery,
       state.connectionStatus,
       state.fatalClose,
+      mayReturn,
       state.pendingActions,
       state.snapshotLoaded,
       state.unconfirmedSendActionIds,

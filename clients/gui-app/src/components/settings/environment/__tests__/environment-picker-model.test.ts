@@ -492,6 +492,29 @@ describe("a listed-offline account computer's away row", () => {
     accountHosts: [{ ...awayComputer("m", "M"), connectable: true }],
   };
 
+  it("explains a 1.x computer even though its status cannot be read", () => {
+    const host = hostScopeOptionFixture({
+      hostId: "m",
+      name: "Old Mac",
+      isLocalMachine: false,
+      connectable: false,
+      health: {
+        state: "update-required",
+        label: "Update required",
+        tone: "warn",
+        detail: null,
+      },
+    });
+    const model = environmentPickerModel({
+      ...input,
+      accountHosts: [host],
+      leases: [],
+    });
+    expect(model.localRows).toMatchObject([
+      { hostId: "m", subtitle: "Update required" },
+    ]);
+  });
+
   it("keeps a failed online computer visible without picking it or duplicating a Personal member", () => {
     const host = hostScopeOptionFixture({
       hostId: "m",

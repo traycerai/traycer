@@ -541,6 +541,7 @@ function OpenedOverTabs(props: {
             onStep={openManually}
             said={props.selection.said}
             onDecided={(said) => onDecided({ review: shown, said })}
+            onUndecided={() => onDecided({ review: shown, said: null })}
             onClose={close}
             onLeave={clear}
           />
@@ -680,9 +681,10 @@ function usePageSelection(input: {
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
   if (queue.afterDecision !== null) {
-    const { opens } = queue.afterDecision;
+    const { opens, said: outcome, inWindow, closes } = queue.afterDecision;
     setOpen(opens);
-    tell(queue.afterDecision.said, opens?.kind === "review");
+    if (outcome !== null) tell(outcome, inWindow);
+    if (closes) setAfterReview(onceClosed !== null);
   } else if (
     text.kept === null &&
     goneFromLists(open, list, shown, deletedRead)
@@ -790,26 +792,15 @@ type SkillShown = Extract<ShownOverList, { readonly kind: "skill" }>;
  * the change after it take its place; otherwise, or with none left, the review
  * closes.
  */
-function useReviewQueue(input: {
-  readonly rows: readonly WaitingRow[] | undefined;
-  readonly listStatus: SkillListsStatus;
-  readonly open: OpenOverList | null;
-  readonly shown: ShownOverList | null;
-  /** What closing the review leaves open. */
-  readonly onceClosed: OpenOverList | null;
-  readonly writing: boolean;
-}): {
+function useReviewQueue(input: QueueNow & { readonly writing: boolean }): {
   /**
    * What the list shows for the selection, or the review held for its
    * decision.
    */
   readonly shown: ShownOverList | null;
   readonly steps: ReviewSteps | null;
-  /** Where a decision that has just landed takes the review, and what it came to; null when none has. */
-  readonly afterDecision: {
-    readonly opens: OpenOverList | null;
-    readonly said: string;
-  } | null;
+  /** Null when no decision has just landed. */
+  readonly afterDecision: AfterDecision | null;
   readonly onDecided: (decision: Decision) => void;
 } {
   const { rows } = input;
@@ -838,21 +829,55 @@ function useReviewQueue(input: {
           through,
         )
       : null,
-    afterDecision:
-      decided === null
-        ? null
-        : {
-            opens:
-              reviewAfterDecision(
-                decided.review,
-                input.listStatus,
-                rows,
-                through,
-              ) ?? input.onceClosed,
-            said: decided.said,
-          },
+    afterDecision: decided === null ? null : afterDecision(decided, input),
     onDecided: setDecided,
   };
+}
+
+/** What the queue goes on from. */
+interface QueueNow {
+  readonly rows: readonly WaitingRow[] | undefined;
+  readonly listStatus: SkillListsStatus;
+  readonly open: OpenOverList | null;
+  /** What the list has for `open`. */
+  readonly shown: ShownOverList | null;
+  /** What closing the review leaves open. */
+  readonly onceClosed: OpenOverList | null;
+}
+
+interface AfterDecision {
+  readonly opens: OpenOverList | null;
+  /** What it came to; null where that is told already. */
+  readonly said: string | null;
+  /** The next review's window says so. */
+  readonly inWindow: boolean;
+  /** The review closes as the person would close it. */
+  readonly closes: boolean;
+}
+
+/**
+ * Where the answer to a decision takes the page: it closes or moves on only the
+ * review that was decided. The bell or a chat's card can have opened another
+ * meanwhile, which stays, but for a change that the decision settled too.
+ */
+function afterDecision(
+  { review, said }: Decision,
+  { rows, listStatus, open, shown, onceClosed }: QueueNow,
+): AfterDecision {
+  const reviewed = open?.kind === "review" ? open : null;
+  const stays =
+    reviewed !== null &&
+    !reviewOf(review, reviewed) &&
+    (said === null ||
+      reviewed.skillId !== review.skill.skillId ||
+      shown !== null);
+  if (stays) return { opens: open, said, inWindow: false, closes: false };
+  if (said === null)
+    return { opens: onceClosed, said, inWindow: false, closes: true };
+  const opens =
+    reviewAfterDecision(review, listStatus, rows, reviewed?.through ?? null) ??
+    onceClosed;
+  return { opens, said, inWindow: opens?.kind === "review", closes: false };
 }
 
 /**
@@ -880,7 +905,8 @@ type ReviewShown = Extract<ShownOverList, { readonly kind: "review" }>;
 /** The review on screen as it was decided, and what came of it. */
 interface Decision {
   readonly review: ReviewShown;
-  readonly said: string;
+  /** Null where it came too late, or nobody knows whether it landed. */
+  readonly said: string | null;
 }
 
 /**

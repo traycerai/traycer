@@ -131,8 +131,7 @@ describe("the bridge vocabulary and its version", () => {
     // 36 names, in the activation of a carried prefix, the lane writes whose proof was complete.
     // 37 carries the required state line for a task-authorized declaration.
     // 38 carries whether the page supports task state selection.
-    // 39 carries the chat rows held beside the task's list (`apply-unlisted-chat-rows`).
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(39);
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(40);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -302,6 +301,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: { kind: "noop" },
       attempt: 1,
+      fieldValues: null,
     });
     await pair.flush();
 
@@ -315,6 +315,37 @@ describe("the worker->main calls", () => {
         reason: "keyed attempt went ambiguous",
       },
     });
+    worker.dispose();
+  });
+
+  it("carries what a write's field may show to main", async () => {
+    const pair = createFakeBridgePair("queued");
+    const asked: unknown[] = [];
+    createMainBridgeEndpoint(
+      pair.main,
+      stubMainCallHandlers({
+        "main/write-command": (request) => {
+          asked.push(request);
+          return Promise.resolve({ ok: true, hostId: "host-1", lane: null });
+        },
+      }),
+    );
+    const worker = createWorkerBridgeEndpoint(
+      pair.worker,
+      stubRuntimeWorkerCallHandlers({}),
+    );
+    const request = {
+      commandId: "cmd-1",
+      intent: { kind: "noop" },
+      attempt: 1,
+      fieldValues: ["One", null, 3],
+    };
+
+    const answered = worker.call("main/write-command", request);
+    await pair.flush();
+
+    await answered;
+    expect(asked).toEqual([request]);
     worker.dispose();
   });
 
@@ -339,6 +370,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: { kind: "noop" },
       attempt: 2,
+      fieldValues: null,
     });
     await pair.flush();
 
@@ -348,6 +380,45 @@ describe("the worker->main calls", () => {
     });
     worker.dispose();
   });
+
+  it.each([true, false])(
+    "carries whether a failed write may have run (%s), and whether its attempt did not, to the worker",
+    async (mayHaveRun) => {
+      const pair = createFakeBridgePair("queued");
+      const reply = {
+        ok: false as const,
+        failure: {
+          kind: "queued" as const,
+          reason: "no connection",
+          boundedRetry: true,
+          retryAfterMs: null,
+        },
+        mayHaveRun,
+        attemptDidNotRun: !mayHaveRun,
+      };
+      createMainBridgeEndpoint(
+        pair.main,
+        stubMainCallHandlers({
+          "main/write-command": () => Promise.resolve(reply),
+        }),
+      );
+      const worker = createWorkerBridgeEndpoint(
+        pair.worker,
+        stubRuntimeWorkerCallHandlers({}),
+      );
+
+      const answered = worker.call("main/write-command", {
+        commandId: "cmd-1",
+        intent: { kind: "noop" },
+        attempt: 1,
+        fieldValues: null,
+      });
+      await pair.flush();
+
+      await expect(answered).resolves.toEqual(reply);
+      worker.dispose();
+    },
+  );
 
   it("refuses a queued verdict that lost its retry policy", async () => {
     const pair = createFakeBridgePair("queued");
@@ -385,6 +456,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: null,
       attempt: 1,
+      fieldValues: null,
     });
 
     await expect(pending).rejects.toThrow("The main thread answered");

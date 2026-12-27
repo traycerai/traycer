@@ -143,6 +143,7 @@ function Reading(): ReactNode {
   return (
     <p role="status" className="flex items-center">
       <MutedAgentSpinner />
+      <span className="sr-only">Reading installed skills</span>
     </p>
   );
 }
