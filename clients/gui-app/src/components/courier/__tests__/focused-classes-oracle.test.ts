@@ -405,10 +405,9 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         const appPendingIds = renderedAppRow.segments
           .filter(
             (segment) =>
-              (segment.kind === "interview" &&
-                segment.status === "streaming" &&
-                !segment.forkedWithoutAnswer) ||
-              (segment.kind === "approval" && segment.decision === null),
+              segment.kind === "interview" &&
+              segment.status === "streaming" &&
+              !segment.forkedWithoutAnswer,
           )
           .map((segment) => segment.id);
         const appReactionIds = renderedAppRow.segments
@@ -420,7 +419,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         if (drawnByApp.has(descriptor.rowId)) return;
         if (appPendingIds.length > 0 && cls !== "pending") {
           mismatches.push(
-            `seed=${seed} row=${descriptor.rowId}: app has pending questions or approvals ${JSON.stringify(appPendingIds)} but class=${String(cls)}`,
+            `seed=${seed} row=${descriptor.rowId}: app has pending interviews ${JSON.stringify(appPendingIds)} but class=${String(cls)}`,
           );
         }
         if (

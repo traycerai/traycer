@@ -1,4 +1,4 @@
-import { outsideTurnStopped } from "./outside-activity";
+import { hasOutsideStamp, outsideTurnStopped } from "./outside-activity";
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { codexRetryVisibility } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -197,6 +197,7 @@ export function focusedTurnSlices(
   const anchor = lastWithFailure ?? lastCandidate;
 
   const stopped = outsideTurnStopped(input.events);
+  const retainApproval = input.outside === true || blocks.some(hasOutsideStamp);
   const models = new Map<number, FocusedSliceModel>();
   for (const entry of entries) {
     const segments = sliceSegments.get(entry.chunkIndex) ?? [];
@@ -213,6 +214,7 @@ export function focusedTurnSlices(
         anchorHere ? anchor.id : null,
         routingSettledNoticeId,
         input.outside === true,
+        retainApproval,
         stopped && entry === entries.at(-1),
       ),
     );
@@ -281,6 +283,7 @@ function sliceModelOf(
   manualRungAnchorId: string | null,
   routingSettledNoticeId: string | null,
   outside: boolean,
+  retainApproval: boolean,
   stopped: boolean,
 ): FocusedSliceModel {
   const drawnIds: string[] = [];
@@ -365,7 +368,8 @@ function sliceModelOf(
     focusedClass: sliceClassOf(
       wholeRow,
       drawnIds,
-      pendingInterviewIds.length > 0 || pendingApprovalIds.length > 0,
+      pendingInterviewIds.length > 0 ||
+        (retainApproval && pendingApprovalIds.length > 0),
       decorationIds,
       exchangeIds,
       outside,
