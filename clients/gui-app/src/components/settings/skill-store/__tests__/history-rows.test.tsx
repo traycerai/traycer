@@ -437,9 +437,23 @@ describe("History's rows", () => {
           {
             setting: "later_repository_skills",
             repository: "acme/playbook",
-            to: { set: "applies_to" },
+            to: {
+              set: "applies_to",
+              places: [
+                { kind: "factory", taskId: "t1", name: "Support desk" },
+                { kind: "bot", chatId: "c1", name: "Pixel" },
+              ],
+            },
           },
-          "Who gets new skills from acme/playbook changed",
+          "New skills from acme/playbook reach Support desk, Pixel",
+        ],
+        [
+          {
+            setting: "later_repository_skills",
+            repository: "acme/playbook",
+            to: { set: "applies_to", places: [{ kind: "environment" }] },
+          },
+          "New skills from acme/playbook reach All of Acme",
         ],
       ] as const
     ).map(([change, words]) => [{ about: "setting", change }, words]);
