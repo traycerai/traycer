@@ -31,7 +31,12 @@ import type { RowColumn } from "./use-table-rows";
 /** The two sides of a change; without `after`, only what was there before it. */
 export type ChangeView =
   | { readonly before: string | null; readonly after: string }
-  | { readonly before: string; readonly after: null };
+  | {
+      readonly before: string;
+      readonly after: null;
+      /** The version that deleted it; null for one that only left here. */
+      readonly deletion: string | null;
+    };
 
 /** A pull request, as the row that tells of it links to it. */
 export interface LinkedPullRequest {
@@ -79,7 +84,7 @@ export interface HistoryEntry {
   readonly repository: string | null;
   readonly said: string;
   readonly kinds: readonly Kind[];
-  /** The skills it was about, none for a setting. */
+  /** The skills it was about, by name; none for a setting. */
   readonly items: readonly HistoryItem[];
 }
 
@@ -210,9 +215,9 @@ type RepositoryPress =
 function entryOf(told: Told, environment: string): HistoryEntry {
   const { lines, by } = told;
   const press = pressOf(told);
-  const items = [...Map.groupBy(lines.filter(isAboutASkill), keyOf)].map(
-    ([key, ofSkill]) => itemOf(key, ofSkill, told, press),
-  );
+  const items = [...Map.groupBy(lines.filter(isAboutASkill), keyOf)]
+    .map(([key, ofSkill]) => itemOf(key, ofSkill, told, press))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const settings = lines.flatMap((line) =>
     line.about === "setting" ? [settingWords(line.change, environment)] : [],
   );
@@ -529,12 +534,15 @@ function changeOf(happened: readonly SkillHappened[]): HistoryItem["change"] {
 
 /** What it opens on; null for what changed no text and no place, as a deletion that was declined. */
 function viewOf(happened: SkillHappened): ChangeView | null {
+  if (happened.kind === "deleted")
+    return {
+      before: happened.before,
+      after: null,
+      deletion: happened.version,
+    };
   // Once nobody here gets it any more, the version since is not told here.
-  if (
-    happened.kind === "deleted" ||
-    (happened.kind === "changed" && happened.places?.length === 0)
-  )
-    return { before: happened.before, after: null };
+  if (happened.kind === "changed" && happened.places?.length === 0)
+    return { before: happened.before, after: null, deletion: null };
   if (!("version" in happened)) return null;
   return {
     before: "before" in happened ? happened.before : null,
