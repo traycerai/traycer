@@ -672,6 +672,39 @@ it("consumes the held copy immediately when proof is the first successful write"
   expect(track(send("a"), "w2").kind).toBe("chat-send-taken");
 });
 
+it("keeps the host delete visible when proof arrives during a total write outage", async () => {
+  denied = true;
+  const write = vi
+    .spyOn(nodeDesktopStateFs, "writeFile")
+    .mockRejectedValue(new Error("full"));
+  try {
+    const input = typed();
+    expect(track(input, "w1").kind).toBe("chat-send-retrying");
+    clock.advance(1000);
+    expect(track(input, "w1")).toMatchObject({
+      kind: "chat-draft-send-tracked",
+      memoryHeld: true,
+    });
+    store.documentEnded("w1");
+    confirm();
+    await service.flush();
+    expect(write).toHaveBeenCalled();
+    expect(read()).toEqual([]);
+    expect(store.view()?.deliveries).toMatchObject([
+      { draftId: source.draftId, taken: true },
+    ]);
+    expect(track(input, "w2").kind).toBe("chat-send-taken");
+  } finally {
+    write.mockRestore();
+    denied = false;
+  }
+  store.flushHeldChatSends();
+  await restart();
+  expect(read()).toEqual([]);
+  expect(store.retiredState(source.draftId)).toBe("retired");
+  expect(track(typed(), "w2").kind).toBe("chat-send-taken");
+});
+
 it("retains the order of a held A when B is the first durable press", async () => {
   denied = true;
   track(send("a"), "w1");
