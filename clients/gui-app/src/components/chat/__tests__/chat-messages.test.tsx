@@ -4551,14 +4551,38 @@ describe("ChatMessages scroll policy", () => {
       ).toBeLessThanOrEqual(1);
     });
 
-    it("lands the New line when earlier replies resize under successive commands", async () => {
+    async function startMovingBoundary(
+      offsetAfterWrite: (writes: number) => number,
+    ) {
       const messages = makeCompletedTranscript(30);
       const index = 10;
       const settled = vi.fn();
+      const release = vi.fn();
+      const hold = vi.fn((_ordinal: number) => release);
+      const transcript = completeWindow(messages);
       const { rerenderWith } = renderChatMessages({
         messages,
         scrollStateKey: "moving-unread-boundary",
         onScrollRequestSettled: settled,
+        holdTranscriptOrdinal: hold,
+        transcriptWindow: {
+          ...transcript,
+          spans: [
+            {
+              fromOrdinal: 0,
+              rowIds: messages.map(({ id }) => id),
+              rowContext: {},
+              messageIds: [],
+              eventIds: [],
+              contextBytes: 0,
+            },
+          ],
+          skeleton: transcript.skeleton.map((entry, ordinal) =>
+            entry !== undefined && ordinal === index
+              ? { ...entry, outside: { kind: "mixed", outsideOnly: false } }
+              : entry,
+          ),
+        },
       });
       await settleLegendList();
 
@@ -4566,15 +4590,15 @@ describe("ChatMessages scroll policy", () => {
       const getState = list.getState.bind(list);
       const top = getState().positionAtIndex(index);
       if (top === undefined) throw new Error("Missing boundary");
-      // Each page replaces an estimate above New after the list has taken
-      // the command's offset. Even the fourth write lands on an old target.
-      let remaining = 4;
+      // Earlier replies resize after the list has taken the command's offset.
+      let count = 0;
+      let offset = offsetAfterWrite(count);
       const sizes = vi.spyOn(list, "getState").mockImplementation(() => {
         const state = getState();
         return {
           ...state,
           positionAtIndex: (i) =>
-            i === index ? top + remaining * 11 : state.positionAtIndex(i),
+            i === index ? top + offset : state.positionAtIndex(i),
         };
       });
       const scroll = list.scrollToOffset.bind(list);
@@ -4582,26 +4606,63 @@ describe("ChatMessages scroll policy", () => {
         .spyOn(list, "scrollToOffset")
         .mockImplementation((options) => {
           const done = scroll(options);
-          if (remaining > 0) remaining -= 1;
+          count += 1;
+          offset = offsetAfterWrite(count);
           return done;
         });
-      try {
-        rerenderWith({
-          scrollRequest: {
-            kind: "boundary",
-            rowId: messages[index].id,
-            requestId: 52,
-          },
-        });
-        await waitFor(() => expect(settled).toHaveBeenCalled());
-        expect(top + LEGEND_LIST_HEADER_PX - getScrollNode().scrollTop).toBe(
-          72,
-        );
-        expect(settled).toHaveBeenCalledWith(52, "landed");
-      } finally {
+      onTestFinished(() => {
         writes.mockRestore();
         sizes.mockRestore();
-      }
+      });
+      rerenderWith({
+        scrollRequest: {
+          kind: "boundary",
+          rowId: messages[index].id,
+          requestId: 52,
+        },
+      });
+      expect(hold.mock.calls).toEqual([[index]]);
+      expect(release).not.toHaveBeenCalled();
+      return { settled, release, writes, top };
+    }
+
+    it("lands the New line when earlier replies resize under successive commands", async () => {
+      const { top, settled } = await startMovingBoundary(
+        (writes) => Math.max(0, 4 - writes) * 11,
+      );
+      await waitFor(() => expect(settled.mock.calls).toEqual([[52, "landed"]]));
+      expect(top + LEGEND_LIST_HEADER_PX - getScrollNode().scrollTop).toBe(72);
+    });
+
+    it("finishes and releases the held row when the New line moves on every write", async () => {
+      const clock = vi.spyOn(performance, "now");
+      onTestFinished(() => clock.mockRestore());
+      const { settled, release, writes } = await startMovingBoundary(
+        (count) => {
+          clock.mockReturnValue(
+            10_000 +
+              (count * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS) / 4,
+          );
+          return count % 2 === 0 ? 11 : 0;
+        },
+      );
+      await waitFor(() => expect(settled.mock.calls).toEqual([[52, "landed"]]));
+      // The fourth command reaches the deadline. Only the ordinary three
+      // corrections remain, even though the line keeps moving.
+      expect(writes).toHaveBeenCalledTimes(7);
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it("gives a moving New line back to the reader on input", async () => {
+      const { settled, release, writes } = await startMovingBoundary((count) =>
+        count % 2 === 0 ? 11 : 0,
+      );
+      fireEvent.wheel(getScrollNode(), { deltaY: -70 });
+      await waitFor(() =>
+        expect(settled.mock.calls).toEqual([[52, "cancelled"]]),
+      );
+      expect(writes).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
     });
 
     it("lands a boundary request on the row it names and paints no highlight on it", async () => {

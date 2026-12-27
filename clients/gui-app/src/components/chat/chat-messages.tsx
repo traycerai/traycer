@@ -8081,6 +8081,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX
         );
       };
+      // A streaming reply above New can move it on every write. Give all
+      // moving offsets one shared window before charging ordinary retries.
+      const boundaryDeadline =
+        request.kind === "boundary"
+          ? performance.now() + CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS
+          : null;
       let pendingScrollPromise = glide
         ? issueGlide(initialIndex)
         : issue(initialIndex);
@@ -8147,7 +8153,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // replies were measured. A moving boundary is not a missed command.
         isStillSettling: () => {
           if (
-            request.kind !== "boundary" ||
+            boundaryDeadline === null ||
+            performance.now() >= boundaryDeadline ||
             lastSettleTimedOut ||
             issuedTarget === null
           )
