@@ -1,3 +1,4 @@
+import { computerReturnPossible } from "@/stores/chats/chat-owner-return";
 import {
   hostHandoffPending,
   onHostHandoff,
@@ -15,10 +16,7 @@ import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-co
 import { useChatHydrateMutation } from "@/hooks/chats/use-chat-hydrate-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostBinding } from "@/lib/host";
-import {
-  computerReturnPossible,
-  reopenRefusedChat,
-} from "@/lib/registries/chat-session-registry";
+import { reopenRefusedChat } from "@/lib/registries/chat-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import {

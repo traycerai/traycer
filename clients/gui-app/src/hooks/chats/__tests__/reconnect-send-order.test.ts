@@ -1,10 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import {
   installFakeWebLocks,
   nextFakeWebLocksClient,
   type FakeWebLocks,
 } from "@/lib/persist/test-support/fake-web-locks";
 import {
+  holdLiveSend,
   reserveReconnectTurn,
   type ReconnectTurn,
 } from "../reconnect-send-order";
@@ -113,6 +122,31 @@ describe("reserveReconnectTurn", () => {
     expect(third.active()).toBe(false);
     expect(nextBatch.active()).toBe(true);
     nextBatch.finish("accepted");
+  });
+
+  it("returns only the waiting batch if a live sender loses access with storage full", async () => {
+    const settled = Promise.withResolvers<"return">();
+    holdLiveSend(CHAT, () => settled.promise);
+    nextFakeWebLocksClient();
+    const waiting = readySignal();
+    const turn = reserveReconnectTurn(CHAT, waiting.ready);
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+    onTestFinished(() => {
+      full.mockRestore();
+    });
+    settled.resolve("return");
+    const granted = await waiting.result;
+    full.mockRestore();
+    turn.finish("removed");
+    expect(granted).toBe(false);
+    const again = readySignal();
+    const next = reserveReconnectTurn(CHAT, again.ready);
+    expect(await again.result).toBe(true);
+    next.finish("accepted");
   });
 
   it("allows separate accounts to hold independent turns", async () => {

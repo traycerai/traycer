@@ -1,3 +1,4 @@
+import { computerReturnPossible } from "@/stores/chats/chat-owner-return";
 import { unreadSource } from "@/components/courier/unread-reply";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import {
@@ -400,7 +401,6 @@ import {
   useChatTileSessionBinding,
   useOwnerStreamVerdict,
   useRecordTileSession,
-  computerReturnPossible,
   useComputerReturnPossible,
   retryChatAccess,
   useHeldComputerRead,

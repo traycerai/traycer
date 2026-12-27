@@ -34,6 +34,7 @@ import {
   answerHydrate,
   hydrates,
   clickSend,
+  closeStreamForGood,
   mountOnItsHost,
   openStream,
   putInComposer,
@@ -84,6 +85,44 @@ function otherWindow() {
   nextFakeWebLocksClient();
   return { other, open };
 }
+
+it.each(["present", "missing"] as const)(
+  "returns the waiting draft after the other window loses access with the live send %s from our snapshot",
+  async (evidence) => {
+    const { other } = otherWindow();
+    const source = { callbacks: other.callbacks(), sent: other.sent };
+    const first = sendFramesOf(source)[0];
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    const stream = streams[0];
+    act(() =>
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+    );
+    putInComposer(SECOND_TEXT);
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    await screen.findByText("Sends when reconnected");
+    if (evidence === "present") snapshotMessages.push(asSnapshotMessage(first));
+    openStream(
+      stream,
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await screen.findByText("Sends after the message above.");
+    expect(sendFramesOf(stream)).toEqual([]);
+    closeStreamForGood(source, "EPIC_ACCESS_DENIED");
+    await waitFor(() =>
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        SECOND_TEXT,
+      ),
+    );
+    expect(screen.queryByText("Sends after the message above.")).toBeNull();
+    expect(sendFramesOf(stream)).toEqual([]);
+    expect(sendFramesOf(source)).toEqual([first]);
+  },
+);
 
 it.each(
   ([1, 2] as const).flatMap((windows) =>

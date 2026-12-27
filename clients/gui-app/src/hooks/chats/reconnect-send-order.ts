@@ -12,16 +12,15 @@ interface LocalQueue {
 
 const localQueues = new Map<string, LocalQueue>();
 
-// Reserve room for a refusal before allowing the first send, even when
-// local storage is nearly full. Only the lock holder initializes the slot.
-const initialGeneration = "00000000-0000-0000-0000-000000000000";
-
-function readGeneration(name: string, holding: boolean): string | null {
+// The first parked press reserves a token. A refusal removes it under the
+// lock, even if quota is full. Never reuse a token for a later batch.
+function readGeneration(name: string, reserve: boolean): string | null {
   try {
     const current = window.localStorage.getItem(name);
-    if (current !== null) return current;
-    if (holding) window.localStorage.setItem(name, initialGeneration);
-    return initialGeneration;
+    if (current !== null || !reserve) return current;
+    const generation = crypto.randomUUID();
+    window.localStorage.setItem(name, generation);
+    return generation;
   } catch {
     // Without the generation we cannot rule out a refusal in another window.
     return null;
@@ -46,13 +45,18 @@ function orderName(key: OrderKey): string {
  * copy exists there. A waiting sender re-reads those copies at grant. */
 export function holdLiveSend(
   key: OrderKey,
-  settled: () => Promise<void>,
+  settled: () => Promise<"release" | "return">,
 ): void {
   const browser: { readonly locks?: LockManager } = navigator;
   if (!browser.locks) return;
-  void browser.locks.request(orderName(key), settled).catch(() => {
-    // The session's own pending actions still order sends in this window.
-  });
+  const name = orderName(key);
+  void browser.locks
+    .request(name, async () => {
+      if ((await settled()) === "return") window.localStorage.removeItem(name);
+    })
+    .catch(() => {
+      // The session's own pending actions still order sends in this window.
+    });
 }
 
 /** Request at press time, before any asynchronous preparation can reorder sends. */
@@ -81,7 +85,7 @@ export function reserveReconnectTurn(
         if (locks === undefined) {
           const local = localQueues.get(name);
           if (local !== undefined) local.generation++;
-        } else window.localStorage.setItem(name, crypto.randomUUID());
+        } else window.localStorage.removeItem(name);
       }
     } finally {
       released.resolve();
@@ -120,12 +124,12 @@ export function reserveReconnectTurn(
   } else {
     // Only a refusal advances the generation, before releasing the lock.
     // Presses after it belong to a new batch, even if old tickets remain.
-    const generation = readGeneration(name, false);
+    const generation = readGeneration(name, true);
     try {
       void locks
         .request(name, { signal: request.signal }, () =>
           grant(
-            generation !== null && readGeneration(name, true) === generation,
+            generation !== null && readGeneration(name, false) === generation,
           ),
         )
         .catch(() => grant(false));

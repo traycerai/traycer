@@ -1,3 +1,9 @@
+import {
+  hasReturningOwner,
+  canRetryOwnerRead,
+  computerReturnPossible,
+  markOwnerReadRetried,
+} from "@/stores/chats/chat-owner-return";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -1147,55 +1153,6 @@ function useRememberChatReader(
   ]);
 }
 
-// Repeated refusals, focus events and remounts cannot spend the same
-// snapshot twice. A new ready lease or replacement host can still admit it.
-const retriedBaseline = new WeakMap<ChatSessionStoreHandle, number>();
-
-function hasReturningOwner(
-  handle: ChatSessionStoreHandle,
-  state: ChatSessionState,
-): boolean {
-  if (
-    !state.snapshotLoaded ||
-    state.subscriberMayAct !== true ||
-    state.access?.ownerUserId !== handle.userId
-  )
-    return false;
-  const fatal = state.fatalClose;
-  if (
-    fatal !== null &&
-    (fatal.doorReason !== undefined ||
-      (fatal.code !== TEAM_MEMBER_REMOVED_FATAL_CODE &&
-        fatal.code !== "UNAUTHORIZED" &&
-        fatal.code !== "EPIC_ACCESS_DENIED"))
-  )
-    return false;
-  return true;
-}
-
-function canRetryOwnerRead(
-  handle: ChatSessionStoreHandle,
-  state: ChatSessionState,
-): boolean {
-  return (
-    hasReturningOwner(handle, state) &&
-    (state.connectionStatus !== "closed" ||
-      retriedBaseline.get(handle) !== state.transcriptBaselineEpoch)
-  );
-}
-
-// A new read may recover access to the task. A denied write must already
-// have returned its text, including while the published copy is selected.
-export function computerReturnPossible(
-  handle: ChatSessionStoreHandle,
-  state: ChatSessionState,
-): boolean {
-  return (
-    state.fatalClose?.code !== "EPIC_ACCESS_DENIED" &&
-    canRetryOwnerRead(handle, state)
-  );
-}
-
 export function useComputerReturnPossible(
   handle: ChatSessionStoreHandle | null,
 ): boolean {
@@ -1407,7 +1364,7 @@ function reopenClosedOwnerRead(
     !canRestartOwnerRead(state, "automatic")
   )
     return;
-  retriedBaseline.set(handle, state.transcriptBaselineEpoch);
+  markOwnerReadRetried(handle, state);
   try {
     state.retryAfterComputerReturn();
   } catch (cause) {

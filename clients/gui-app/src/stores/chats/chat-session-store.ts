@@ -1,3 +1,4 @@
+import { computerReturnPossible } from "./chat-owner-return";
 import { holdLiveSend } from "@/hooks/chats/reconnect-send-order";
 import { retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
 import { replaceEqualDeep } from "@tanstack/react-query";
@@ -19844,7 +19845,17 @@ function buildChatSessionStore(
               chatId: options.chatId,
             },
             async () => {
-              await chatSendSettled(store, messageId, "custody");
+              // A terminal refusal can leave the pending action mounted on a
+              // read-only copy. Give later presses back without claiming that
+              // this message reached the computer.
+              const outcome = { denied: false };
+              await chatSendSettled(store, messageId, (state) => {
+                outcome.denied =
+                  state.fatalClose !== null &&
+                  !computerReturnPossible(handle, state);
+                return !outcome.denied;
+              });
+              return outcome.denied ? "return" : "release";
             },
           );
         }
