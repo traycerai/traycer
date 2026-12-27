@@ -69,17 +69,17 @@ export function revealDiffFindMatches(args: {
   clearDiffFindHighlights(args.scrollContainer);
   if (args.activeMatch === null) return "none";
 
-  const matchElements = args.matches.flatMap((match) =>
-    findDiffUnitElements(args.scrollContainer, match.unit),
-  );
-  matchElements.forEach((element) => {
-    element.setAttribute(DIFF_FIND_MATCH_ATTRIBUTE, "");
-  });
-
   const activeElements = findDiffUnitElements(
     args.scrollContainer,
     args.activeMatch.unit,
   );
+  if (args.matches.length === 1 && args.matches[0] === args.activeMatch) {
+    for (const element of activeElements) {
+      element.setAttribute(DIFF_FIND_MATCH_ATTRIBUTE, "");
+    }
+  } else {
+    paintDiffMatches(args.scrollContainer, args.matches);
+  }
   activeElements.forEach((element) => {
     element.setAttribute(DIFF_FIND_ACTIVE_ATTRIBUTE, "");
   });
@@ -115,6 +115,46 @@ export function clearDiffFindHighlights(scrollContainer: HTMLElement): void {
   });
 }
 
+// All sides with a matching index get a highlight. Side preference only
+// determines which active element scrolls into view.
+function paintDiffMatches(
+  scrollContainer: HTMLElement,
+  matches: ReadonlyArray<DiffFindMatch>,
+): void {
+  const lines = new Set<string>();
+  const files = new Set<string>();
+  for (const { unit } of matches) {
+    if (unit.kind === "file") {
+      files.add(unit.filePath ?? "");
+    } else {
+      const index = diffLineIndex(unit);
+      if (index !== null) lines.add(index);
+    }
+  }
+  if (files.size > 0) {
+    paintMatchingElements(scrollContainer, "data-diff-find-file", files);
+  }
+  if (lines.size > 0) {
+    for (const root of diffShadowRoots(scrollContainer)) {
+      paintMatchingElements(root, "data-line-index", lines);
+    }
+  }
+}
+
+function paintMatchingElements(
+  root: ParentNode,
+  attribute: string,
+  values: ReadonlySet<string>,
+): void {
+  for (const element of root.querySelectorAll(`[${attribute}]`)) {
+    if (!(element instanceof HTMLElement)) continue;
+    const value = element.getAttribute(attribute);
+    if (value !== null && values.has(value)) {
+      element.setAttribute(DIFF_FIND_MATCH_ATTRIBUTE, "");
+    }
+  }
+}
+
 function findDiffUnitElements(
   scrollContainer: HTMLElement,
   unit: DiffFindUnit,
@@ -123,8 +163,7 @@ function findDiffUnitElements(
     // File-level (metadata) units have no paintable element today:
     // `data-diff-find-file` lives only on the bundle section root (excluded by
     // `querySelectorAll`) and single-file mode has no such element, so this
-    // resolves nothing in either mode. It is kept so every unit kind flows
-    // through one lookup; the empty result drives an honest `"none"` highlight
+    // resolves nothing in either mode. The empty result drives an honest `"none"` highlight
     // (navigation/scroll for file matches happens in the caller, not here).
     return queryElementsByDataAttribute({
       root: scrollContainer,

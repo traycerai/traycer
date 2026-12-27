@@ -163,6 +163,50 @@ describe("revealDiffFindMatches", () => {
     });
   });
 
+  it("repaints mounted rows on both sides and scrolls the preferred side", () => {
+    const dom = createDiffDom();
+    const duplicate = document.createElement("code");
+    duplicate.setAttribute("data-line-index", "2,1");
+    dom.deletionRow.after(duplicate);
+    const addition = makeMatch(
+      makeRowUnit({
+        id: "add",
+        side: "additions",
+        unifiedLineIndex: 2,
+        splitLineIndex: 1,
+      }),
+    );
+    const deletion = makeMatch(
+      makeRowUnit({
+        id: "del",
+        side: "deletions",
+        unifiedLineIndex: 1,
+        splitLineIndex: 1,
+      }),
+    );
+    const reveal = (activeMatch: DiffFindMatch): void => {
+      revealDiffFindMatches({
+        scrollContainer: dom.scrollContainer,
+        matches: [addition, deletion],
+        activeMatch,
+        scrollActiveIntoView: true,
+      });
+    };
+
+    reveal(deletion);
+    expect(duplicate.hasAttribute(MATCH_ATTR)).toBe(true);
+    expect(dom.additionRow.hasAttribute(MATCH_ATTR)).toBe(true);
+    const replacement = document.createElement("code");
+    replacement.setAttribute("data-line-index", "2,1");
+    dom.additionRow.replaceWith(replacement);
+    reveal(addition);
+    expect(replacement.hasAttribute(MATCH_ATTR)).toBe(true);
+    expect(replacement.hasAttribute(ACTIVE_ATTR)).toBe(true);
+    expect(duplicate.hasAttribute(ACTIVE_ATTR)).toBe(true);
+    expect(dom.deletionRow.hasAttribute(ACTIVE_ATTR)).toBe(false);
+    expect(scrollIntoViewSpy.mock.contexts.at(-1)).toBe(replacement);
+  });
+
   it("paints file-level matches whose paths contain selector syntax", () => {
     const scrollContainer = document.createElement("div");
     const fileElement = document.createElement("section");
