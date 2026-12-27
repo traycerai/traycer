@@ -4,6 +4,7 @@ import type { ConnectorProviderId } from "@traycer/protocol/environment/connecto
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
+import { useCanOpenBotSettings } from "@/components/task-bots/chat-rows";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { sharedValues } from "@/hooks/bot-triggers/shared-trigger-filters";
@@ -267,19 +268,20 @@ function WatchActions(props: {
     binding: { id, paused },
     offer,
   } = props;
+  const canOpen = useCanOpenBotSettings(bot);
   const { applyTriggerChange, pending, failed } = useTriggerChanges(bot);
   return (
     <>
       {failed.has(id) ? (
         <FailedLine text="Couldn't save" className={undefined} />
       ) : null}
-      {paused ? null : (
+      {paused || !canOpen ? null : (
         <OfferedButton
           offer={offer}
           size="sm"
           variant="outline"
           onClick={(press) =>
-            openBotTriggers(bot.taskId, bot.botChatId, press.currentTarget, {
+            openBotTriggers(bot, press.currentTarget, {
               kind: "trigger",
               bindingId: id,
             })

@@ -33,6 +33,8 @@ import {
   stored,
   type Server,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { withTriggerTask } from "@/components/chat/segments/__tests__/trigger-task-fixture";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { computer } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
 import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
@@ -53,6 +55,15 @@ const THREAD_SESSION: TriggerProposalSession = {
   bot: { ...SESSION.bot, botChatId: "thread-chat-1" },
   threadBot: {
     key: SESSION.bot,
+    hostId: "host-1",
+  },
+};
+const PUBLISHED_THREAD_SESSION: TriggerProposalSession = {
+  ...THREAD_SESSION,
+  publishedCopy: true,
+  bot: { ...THREAD_SESSION.bot, botOwnerKey: "teammate-owner" },
+  threadBot: {
+    key: { ...BOT, botOwnerKey: "teammate-owner" },
     hostId: "host-1",
   },
 };
@@ -92,12 +103,14 @@ function draw(
         <CourierConnectorLine segmentId="segment-1" line={line} />
       </TriggerProposalContext.Provider>
     </DetailedBotContext.Provider>,
+    { wrapper: withTriggerTask(BOT) },
   );
 }
 
 afterEach(() => {
   cleanup();
   closeBotSettings();
+  coolAllEpics();
 });
 
 describe.each([
@@ -122,6 +135,7 @@ describe.each([
 
       expect(useBotSettingsDialogStore.getState().target).toMatchObject({
         taskId: BOT.taskId,
+        botOwnerKey: BOT.botOwnerKey,
         botChatId: BOT.botChatId,
         view: "settings",
         initialTab: "triggers",
@@ -132,7 +146,14 @@ describe.each([
   );
 });
 
-describe("a trigger line without a bot", () => {
+describe("a trigger line without a matching bot", () => {
+  it("leaves a published thread's Sentry watching line plain when its parent owner differs from the local fork", () => {
+    draw(WATCHING, PUBLISHED_THREAD_SESSION);
+
+    expect(screen.getByText(WATCHING.line)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("is only its words where there is no bot to open", () => {
     draw(WATCHING, null);
 
@@ -198,7 +219,9 @@ function drawCardsInSession(
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>
   );
-  const { rerender } = render(chat(lines));
+  const { rerender } = render(chat(lines), {
+    wrapper: withTriggerTask(BOT),
+  });
   return (next) => rerender(chat(next));
 }
 
@@ -239,11 +262,21 @@ describe("the line about a PagerDuty trigger", () => {
 
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       taskId: BOT.taskId,
+      botOwnerKey: BOT.botOwnerKey,
       botChatId: BOT.botChatId,
       view: "settings",
       initialTab: "triggers",
       triggersOn: { kind: "trigger", bindingId: "pd-1" },
     });
+  });
+
+  it("omits Edit when a published thread's parent key differs from the local fork", async () => {
+    const server = createServer({ bindings: [PAGERDUTY_TRIGGER] });
+    drawCardsInSession(server, { first: PAGERDUTY }, PUBLISHED_THREAD_SESSION);
+
+    await screen.findByRole("button", { name: "Pause" });
+
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
   });
 
   it("keeps the words it was set with, and no button, once the trigger is gone", () => {

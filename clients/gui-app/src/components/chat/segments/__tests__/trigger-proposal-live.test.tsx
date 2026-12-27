@@ -1,4 +1,6 @@
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { withTriggerTask } from "./trigger-task-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import {
@@ -502,7 +504,7 @@ function mountForBlock(
       </ChatViewerContext>
     </QueryClientProvider>
   );
-  const rendered = render(tree());
+  const rendered = render(tree(), { wrapper: withTriggerTask(BOT) });
   return Object.assign(rendered, {
     queryClient: client,
     updateProposal(next: TriggerProposalStamp): void {
@@ -594,6 +596,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   closeBotSettings();
 });
 
@@ -731,6 +734,7 @@ describe("TriggerProposalLive", () => {
           </ChatViewerContext>
         </ChatExpansionTestProviders>
       </QueryClientProvider>,
+      { wrapper: withTriggerTask(BOT) },
     );
   }
 
@@ -972,6 +976,7 @@ describe("TriggerProposalLive", () => {
       expect(useBotSettingsDialogStore.getState().target).toMatchObject({
         taskId: BOT.taskId,
         botChatId: BOT.botChatId,
+        botOwnerKey: BOT.botOwnerKey,
         initialTab: "triggers",
       });
       const viewer = state.viewer;

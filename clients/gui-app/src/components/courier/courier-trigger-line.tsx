@@ -7,6 +7,7 @@ import {
 import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { useReplyQuoteBot } from "@/components/courier/detailed-bot-context";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
+import { useCanOpenBotSettings } from "@/components/task-bots/chat-rows";
 
 /**
  * What a bot listens to now, or who gets a service's events: a quiet line that
@@ -18,6 +19,7 @@ export function CourierTriggerLine(props: {
 }): ReactNode {
   const { line, findUnitId } = props;
   const bot = useTriggerBot();
+  const canOpen = useCanOpenBotSettings(bot);
   const botName = useReplyQuoteBot()?.botName ?? null;
   return (
     <CourierQuietLine
@@ -25,12 +27,11 @@ export function CourierTriggerLine(props: {
       text={connectorLineText(line, botName)}
       findUnitId={findUnitId}
       onOpen={
-        bot === null
+        bot === null || !canOpen
           ? null
           : (opener) =>
               openBotTriggers(
-                bot.taskId,
-                bot.botChatId,
+                bot,
                 opener,
                 line.kind === "watching"
                   ? { kind: "trigger", bindingId: line.bindingId }
