@@ -1190,11 +1190,13 @@ describe("stepping through open requests", () => {
     },
   );
 
-  it("continues after the focused answer button leaves without treating its blur as input", () => {
+  it("a field losing focus after the answer does not count as leaving the window", () => {
     renderOwn(QUESTIONS.slice(0, 3));
     press("Next request");
-    screen.getByRole("button", { name: "Answer currency" }).focus();
     answerAndSettle(CURRENCY);
+    const message = screen.getByRole("textbox", { name: "Message" });
+    message.focus();
+    message.blur();
     wait(1_200);
 
     expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
