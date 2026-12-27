@@ -9437,7 +9437,7 @@ function buildChatSessionStore(
       readonly sentAt: number;
       readonly connectionEpoch: number;
       readonly viewportRead: boolean;
-      readonly backgroundAnswer: boolean;
+      backgroundAnswer: boolean;
       /**
        * Whether a running turn caused this read. Told when it is sent: the turn
        * can add rows, or end, while the answer is on its way.
@@ -10639,8 +10639,9 @@ function buildChatSessionStore(
       request: HydrationRequest,
       range: OrdinalRange,
     ): boolean =>
-      request.foldedOpening &&
-      visibleTranscriptRange?.openingEpoch === request.epoch
+      request.backgroundAnswer ||
+      (request.foldedOpening &&
+        visibleTranscriptRange?.openingEpoch === request.epoch)
         ? request.range.fromOrdinal <= range.fromOrdinal &&
           request.range.toOrdinal >= range.toOrdinal
         : request.range.fromOrdinal === range.fromOrdinal &&
@@ -10654,11 +10655,12 @@ function buildChatSessionStore(
       // During a live turn a later read can carry writes a previous one
       // missed. Leave the streaming repair sequence in charge of those reads.
       const writing = writingTurnId() !== null;
-      for (const { write, wait } of hydrationRequestMarks.values()) {
+      for (const mark of hydrationRequestMarks.values()) {
+        const { write, wait } = mark;
         if (
           wait !== null &&
-          (!writing || wait.foldedOpening) &&
-          !wait.speculative &&
+          (mark.backgroundAnswer ||
+            ((!writing || wait.foldedOpening) && !wait.speculative)) &&
           wait.epoch === epoch &&
           coversDemand(wait, range) &&
           wait.deadline > now &&
@@ -10669,7 +10671,11 @@ function buildChatSessionStore(
             servedCount: range.toOrdinal - range.fromOrdinal,
           })
         ) {
-          awaitHydration(wait);
+          if (mark.backgroundAnswer) {
+            mark.backgroundAnswer = false;
+            mark.wait = { ...wait, speculative: false };
+          }
+          awaitHydration(mark.wait ?? wait);
           return true;
         }
       }
@@ -11403,6 +11409,15 @@ function buildChatSessionStore(
       });
     };
 
+    const reusableHydrationWait = (
+      request: HydrationRequest,
+    ): HydrationRequest | null =>
+      request.backgroundAnswer ||
+      request.foldedOpening ||
+      writingTurnId() === null
+        ? request
+        : null;
+
     const sendHydrationRequest = (
       client: ChatStreamClientHandle,
       request: HydrationRequest,
@@ -11468,8 +11483,7 @@ function buildChatSessionStore(
       const mark: HydrationRequestMark = {
         ...requestMark,
         chargedTurnRounds,
-        wait:
-          request.foldedOpening || writingTurnId() === null ? request : null,
+        wait: reusableHydrationWait(request),
       };
       hydrationRequestMarks.set(requestId, mark);
       sendLoadRange(client, request, declaration);
@@ -11761,11 +11775,12 @@ function buildChatSessionStore(
         hydrationRequestMarks.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 2
       )
         return;
-      for (const at of replyReads.next(transcriptWindow)) {
+      const range = replyReads.next(transcriptWindow, connectionEpoch);
+      if (range) {
         const request: HydrationRequest = {
           requestId: uuidv4(),
           epoch: transcriptWindow.epoch,
-          range: { fromOrdinal: at, toOrdinal: at + 1 },
+          range,
           deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
           speculative: true,
           backgroundAnswer: true,
@@ -11774,6 +11789,28 @@ function buildChatSessionStore(
         sendHydrationRequest(client, request, null, false);
       }
     });
+
+    // A promoted read follows normal seating and eviction. An idle search
+    // needs only the answer facts, never a second cache of transcript bodies.
+    const takeBackgroundAnswer = (
+      mark: HydrationRequestMark | undefined,
+      current: OpenChatRangeResponse,
+    ): boolean => {
+      if (!mark?.backgroundAnswer) return false;
+      const previous = get().transcriptWindow;
+      const transcriptWindow = replyReads.accept(
+        previous,
+        current,
+        options.chatId,
+      );
+      if (transcriptWindow !== previous) set({ transcriptWindow });
+      retireObservedTurnWrites();
+      settleRangeRecordCache(
+        rangeRecordCache.settle(get().transcriptWindow.records),
+      );
+      requestPlannedHydration();
+      return true;
+    };
 
     const requestPlannedHydration = (): void => {
       if (!readsResting) sendPlannedHydration(true);
@@ -16918,6 +16955,7 @@ function buildChatSessionStore(
             tellRefusedOlderPage(frame.range.requestId);
             return;
           }
+          if (takeBackgroundAnswer(sentUnderMark, current)) return;
           const beforeClock = get().transcriptWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
           if (current !== frame.range) {

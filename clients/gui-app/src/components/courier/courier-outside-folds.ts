@@ -82,6 +82,7 @@ interface Interval {
   complete: boolean;
 }
 interface Inputs {
+  readonly activityReplies?: TranscriptWindow["activityReplies"];
   readonly focused?: boolean;
   readonly rows: readonly TranscriptListRow[];
   readonly turnEvents: OutsideTurnEvents;
@@ -195,6 +196,7 @@ type Decision = (
 };
 
 interface Walk {
+  readonly activityReplies?: TranscriptWindow["activityReplies"];
   readonly index: Delivery;
   readonly pieces: Map<string, readonly Loaded[]>;
   readonly order: (TranscriptListRow | Interval)[];
@@ -245,6 +247,18 @@ function addPart(walk: Walk, part: OutsidePart): void {
   if (part.post) recordDelivery(walk.index, part.post);
 }
 
+function noteMixedGap(
+  walk: Walk,
+  entry: NonNullable<TranscriptWindow["skeleton"][number]>,
+  ordinal: number,
+): void {
+  walk.lastMixedGap = Math.max(walk.lastMixedGap, ordinal);
+  const reply = walk.activityReplies?.get(entry.rowId);
+  if (reply && reply.bodyDigest === entry.bodyDigest) {
+    for (const credit of reply.credits) recordDelivery(walk.index, credit);
+  }
+}
+
 function applyAction(walk: Walk, action: Action): void {
   if (!("kind" in action)) return addPart(walk, action);
   if (action.kind !== "quiet") {
@@ -254,7 +268,7 @@ function applyAction(walk: Walk, action: Action): void {
         action.row.kind === "placeholder" &&
         action.row.entry?.outside?.kind === "mixed"
       )
-        walk.lastMixedGap = Math.max(walk.lastMixedGap, action.row.ordinal);
+        noteMixedGap(walk, action.row.entry, action.row.ordinal);
     }
     // Local sends can move on acknowledgement. They cut the line, but only
     // a stored boundary or the preceding line's last source can name its successor.
@@ -754,6 +768,7 @@ function supersededDrafts(decisions: readonly Decision[]): ReadonlySet<string> {
 
 function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
   const walk: Walk = {
+    activityReplies: input.activityReplies,
     pieces: new Map(),
     index: deliveries(),
     order: [],
@@ -995,6 +1010,7 @@ function patchable(old: Decision, next: Decision): boolean {
 
 function sameLayout(input: Inputs, before: Inputs): boolean {
   return (
+    input.activityReplies === before.activityReplies &&
     input.focused === before.focused &&
     input.rows.length === before.rows.length &&
     input.awaitingIndex === before.awaitingIndex &&

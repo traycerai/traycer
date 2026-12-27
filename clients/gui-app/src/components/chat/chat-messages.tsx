@@ -3806,6 +3806,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     view: activityView,
     rows: unfoldedChatRows,
     turnEvents: outsideEvents,
+    activityReplies: transcriptWindow?.activityReplies,
     skeleton: transcriptWindow?.skeleton,
     carried: transcriptWindow?.carriedSkeleton,
     awaitingIndex:

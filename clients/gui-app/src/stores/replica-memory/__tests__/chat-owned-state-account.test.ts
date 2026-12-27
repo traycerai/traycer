@@ -80,6 +80,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
   turnByMessageId: "temporary message to turn lookup for interview evidence",
   unconfirmedInterviewRows:
     "temporary ordinal set for snapshot proof withholding",
+  openingReads:
+    "opening range IDs retired on answer, adoption, the next opening or store release",
   hydrationRequestMarks: "at most eight outstanding range requests",
   noticesSuppressedAfterDispatch: "short timeout per in-flight refusal notice",
   stickySweptByAction:

@@ -1,3 +1,4 @@
+import type { ActivityReply } from "./activity-reply-reads";
 import { displayedIds } from "./drawn-screen";
 import {
   imageResolutionEntriesEqual,
@@ -315,6 +316,8 @@ export interface TranscriptWindow {
    * index of every row, which is also what a host without one serves.
    */
   readonly focused: FocusedIndexIdentity | null;
+  /** Background delivery evidence is valid only for the matching row and digest. */
+  readonly activityReplies?: ReadonlyMap<string, ActivityReply> | undefined;
   /** Which view opens folded activity from an index that describes it. */
   readonly outsideView?: "worker" | "focused" | undefined;
   /** A named, empty Focused reply between the auxiliary snapshot and its class update. */
@@ -3769,7 +3772,7 @@ function seatWindowSnapshot(
     rebased || missedDeltas
       ? {
           ...emptyTranscriptWindow(),
-          screenScope: scopeForRows(reconciledWindow, input.rowCount),
+          ...scopeForRows(reconciledWindow, input.rowCount),
           focused: window.focused,
           outsideView: window.outsideView,
           exchangePeers: window.exchangePeers,
@@ -5647,7 +5650,12 @@ function heldThroughSplit(
 }
 
 function scopeForRows(window: TranscriptWindow, rowCount: number) {
-  return rowCount ? window.screenScope : {};
+  return rowCount
+    ? {
+        screenScope: window.screenScope,
+        activityReplies: window.activityReplies,
+      }
+    : { screenScope: {} };
 }
 
 function orderBeforeRestream(
@@ -7136,7 +7144,7 @@ function voidedTranscriptWindow(
   const records = retainLedgerForSpans(window.records, carriedStaleSpans);
   return finishIndexTransition(previous, {
     ...emptyTranscriptWindow(),
-    screenScope: scopeForRows(window, input.rowCount),
+    ...scopeForRows(window, input.rowCount),
     focused: window.focused,
     outsideView: window.outsideView,
     exchangePeers: window.exchangePeers,

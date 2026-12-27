@@ -69,7 +69,10 @@ export function deliveries(): Delivery {
   };
 }
 
-export function recordDelivery(index: Delivery, post: OutsidePost): void {
+export function recordDelivery(
+  index: Delivery,
+  post: Pick<OutsidePost, "answers" | "status">,
+): void {
   if (post.answers !== undefined && post.status !== "dismissed")
     index[post.status].add(post.answers);
 }
