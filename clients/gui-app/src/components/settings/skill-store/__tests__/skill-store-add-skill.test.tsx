@@ -42,9 +42,12 @@ import {
   encoder,
   makeFile,
   pickOnly,
+  onceApproved,
+  pickEveryone,
   shownSkill,
   skillMarkdown,
   tooLarge,
+  usedHereFirst,
 } from "./add-skill-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -379,6 +382,7 @@ describe("Add skill dialog", () => {
     readonly newSkillsMode: "supervised" | "self_evolving";
     readonly everyone: boolean;
     readonly label: string;
+    readonly line: string | null;
     readonly answer: object;
     readonly notice: string;
   }>([
@@ -387,6 +391,7 @@ describe("Add skill dialog", () => {
       newSkillsMode: "supervised",
       everyone: false,
       label: "Ask to add",
+      line: onceApproved("it"),
       answer: { outcome: "waiting", skillId: "w-1" },
       notice: "Sent for approval",
     },
@@ -394,21 +399,23 @@ describe("Add skill dialog", () => {
       when: "it is also for everyone's Personal",
       newSkillsMode: "self_evolving",
       everyone: true,
-      label: "Ask to add",
-      answer: { outcome: "waiting", skillId: "w-1" },
-      notice: "Sent for approval",
+      label: "Add",
+      line: usedHereFirst("it"),
+      answer: { outcome: "live_here", skillId: "w-1" },
+      notice: usedHereFirst("it"),
     },
     {
       when: "new skills start Self-evolving",
       newSkillsMode: "self_evolving",
       everyone: false,
       label: "Add",
+      line: null,
       answer: { outcome: "live", skillId: "w-1", version: "v1" },
       notice: "Added",
     },
   ])(
     "has a member press $label where $when, with no mode of theirs to pick",
-    async ({ newSkillsMode, everyone, label, answer, notice }) => {
+    async ({ newSkillsMode, everyone, label, line, answer, notice }) => {
       const shell = new SkillStoreShell();
       shell.reviewer = false;
       shell.newSkillsMode = newSkillsMode;
@@ -423,25 +430,14 @@ describe("Add skill dialog", () => {
         ),
       ]);
       await shownSkill(dialog, "deploy-notes");
-      if (everyone) {
-        await user.click(
-          within(dialog).getByRole("button", {
-            name: new RegExp(`^${PICKER_NAME}`),
-          }),
-        );
-        const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
-        await user.click(
-          within(panel).getByRole("radio", { name: /everyone's Personal/ }),
-        );
-        await user.click(within(panel).getByRole("button", { name: "Apply" }));
-      }
+      if (everyone) await pickEveryone(user, dialog, "Who gets it");
       expect(
         within(dialog).queryByRole("combobox", { name: "Mode" }),
       ).toBeNull();
-      // It waits for an admin, and the window says so before the press.
-      expect(
-        within(dialog).queryByText(/once an admin approves/) !== null,
-      ).toBe(label === "Ask to add");
+      // What waits for an admin, the window says before the press.
+      expect(within(dialog).queryByText(/approve/)?.textContent ?? null).toBe(
+        line,
+      );
 
       await user.click(within(dialog).getByRole("button", { name: label }));
 
@@ -452,6 +448,29 @@ describe("Add skill dialog", () => {
       });
     },
   );
+
+  it("says nothing of approval to an admin who adds for everyone's Personal where new skills start Supervised", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsMode = "supervised";
+    shell.onWrite = () =>
+      answered({ outcome: "live", skillId: "w-1", version: "v1" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    dropFiles(dialog, [
+      makeFile(
+        "SKILL.md",
+        encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
+      ),
+    ]);
+    await shownSkill(dialog, "deploy-notes");
+
+    await pickEveryone(user, dialog, "Who gets it");
+
+    expect(within(dialog).queryByText(/approve/)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    expect(await findNotice("Added")).toBeTruthy();
+  });
 
   it("offers an admin Self-evolving, Supervised and Frozen for a file, starting on Supervised, and sends the one picked", async () => {
     const shell = new SkillStoreShell();
