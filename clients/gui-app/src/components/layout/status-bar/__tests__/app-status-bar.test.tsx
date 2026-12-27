@@ -182,7 +182,7 @@ vi.mock("@/components/resources/resource-monitor-popover", async () => {
 });
 
 // The quick-verb menu the resource segment now carries (L-144) reaches the
-// router for "Customize layout...". Everything else in the module stays real.
+// router for "Customize Layout". Everything else in the module stays real.
 const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),

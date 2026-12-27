@@ -360,7 +360,6 @@ export function useBotChannelsForm(args: {
   const jiraApp = useBotJiraApp({ bot, saved: args.saved, canEdit });
   const teamsApp = useBotTeamsApp({
     bot,
-    botName: args.botName,
     canEdit,
     connectPicture,
   });
@@ -564,6 +563,16 @@ export function useBotChannelsForm(args: {
       if (canEdit) await sendPicture(saved);
     },
   };
+}
+
+export function offersNoChatService(form: BotChannelsForm): boolean {
+  const { channels, slackApp, teamsApp } = form;
+  return (
+    !slackApp.own &&
+    !teamsApp.own &&
+    !channels.data?.failed?.length &&
+    channels.data?.channels.length === 0
+  );
 }
 
 export function chatMembershipUnread(

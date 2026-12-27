@@ -41,9 +41,12 @@ export function useConfigurationName(): string {
 
 /**
  * The providers on the viewing host that take MCP servers, in rail order;
- * every provider when no host answers.
+ * every provider when no host answers, and then none in `known`.
  */
-export function useMcpProviders(): readonly ProviderId[] {
+export function useMcpProviders(): {
+  readonly providers: readonly ProviderId[];
+  readonly known: readonly ProviderId[];
+} {
   const scope = useTeamViewingHost();
   const catalog = useProvidersListForClient(scope.client, {
     enabled: scope.client !== null,
@@ -52,21 +55,26 @@ export function useMcpProviders(): readonly ProviderId[] {
   const capable = catalog.data?.providers
     .filter((state) => state.nativeCapabilities.mcp !== null)
     .map((state) => state.providerId);
-  return ORDERED_PROVIDERS.map((provider) => provider.providerId).filter(
-    (id) => capable === undefined || capable.includes(id),
-  );
+  const providers = ORDERED_PROVIDERS.map(
+    (provider) => provider.providerId,
+  ).filter((id) => capable === undefined || capable.includes(id));
+  return { providers, known: capable === undefined ? [] : providers };
 }
 
-/** The providers a server reaches: none while it is disabled. */
+/** Prefer providers with tool switches. Antigravity can list the shared
+ * environment tools read-only when nobody else uses this server. */
 export function providersUsing(
   server: EnvironmentMcpServer,
   providers: readonly ProviderId[],
 ): readonly ProviderId[] {
   const item = server.item;
   if (item === null) return [];
-  return providers.filter(
+  const enabled = providers.filter(
     (id) => !item.offFor.includes(providerIdToGuiHarnessId(id)),
   );
+  return enabled.length > 1
+    ? enabled.filter((id) => id !== "antigravity")
+    : enabled;
 }
 
 export type McpToolToggles = { [harness: string]: { [tool: string]: boolean } };

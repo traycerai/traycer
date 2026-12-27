@@ -12,6 +12,7 @@ import {
 import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import { silentAuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { HOST_STARTING_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { tabItemId } from "@/stores/tabs/layout";
@@ -105,6 +106,7 @@ interface TaskColumnProbe {
   readonly openSession: () => void;
   readonly failSnapshot: () => void;
   readonly answerSnapshot: (populated: boolean) => void;
+  readonly teamDiscovery: (state: "pending" | "ready" | "failed") => void;
   readonly answerBots: (
     answer: "rows" | "empty" | "failed" | "archived-pending",
   ) => void;
@@ -368,6 +370,20 @@ const CHATS = [
   }),
 ];
 
+if (PAGE_PARAMS.has("teamPending")) {
+  publishEnvironmentArmScope(null, "pending");
+  CHATS.push(
+    chatProjection("task-column-checks", {
+      title: "Check the release notes",
+      hostId: HOST_ID,
+      userId: OWNER_ID,
+      chatKind: "bot",
+      createdAt: NOW - 30_000,
+      updatedAt: NOW - 10_000,
+    }),
+  );
+}
+
 // The Artifacts tree and the Bots panel read the tree index, which the
 // projector derives from the task's documents: the artifacts and the
 // chats, each under its parent.
@@ -601,6 +617,7 @@ export function Column(): ReactNode {
           tree: answeredTree(state.chats.allIds.length > 0, populated),
           ...(populated ? { artifacts: records.artifacts } : {}),
         })),
+      teamDiscovery: (state) => publishEnvironmentArmScope(null, state),
       answerBots: (answer) =>
         SESSION.store.setState((state) => ({
           chatRecordListAuthoritative:

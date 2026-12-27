@@ -23,9 +23,7 @@ export function GettingStartedSettingsPanel() {
         )
       }
     >
-      {allDone ? null : (
-        <GettingStartedCards entries={entries} surface="settings" />
-      )}
+      {allDone ? null : <GettingStartedCards entries={entries} />}
     </SettingsPanelShell>
   );
 }

@@ -2,6 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { useRef, useSyncExternalStore } from "react";
 
 import type { HistoryItem } from "@/components/home/data/home-page.data";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type { HistorySearchState } from "@/lib/history-search";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import type { NotificationBellState } from "@/stores/notifications/merged-notifications";
@@ -16,6 +17,14 @@ import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { cloudRow } from "@/components/layout/tabs/side-strip/__tests__/strip-sections-fixture";
+import {
+  OrganizationContext,
+  type OrganizationContextValue,
+} from "@/hooks/organization/organization-context";
+import {
+  labelsView,
+  organizationContextOf,
+} from "@/__tests__/organization-label-fixtures";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -59,6 +68,7 @@ const testState: {
   fleetListeners: Set<() => void>;
   needsReadingCalls: Record<string, number>;
   needsCountMapCalls: number;
+  organizationContext: OrganizationContextValue | null;
 } = {
   items: [],
   signOut: () => Promise.resolve(true),
@@ -82,6 +92,7 @@ const testState: {
   fleetListeners: new Set<() => void>(),
   needsReadingCalls: {},
   needsCountMapCalls: 0,
+  organizationContext: null,
 };
 
 const UNREAD_DONE: SurfaceNotificationIndicators["epics"][string] = {
@@ -276,6 +287,15 @@ vi.mock("@/stores/use-own-turn-epic-ids", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
+  useEpicGetTaskContextsForClient: () => ({
+    tasksById: new Map(),
+    resolutionsById: new Map(),
+    pendingTaskIds: new Set<string>(),
+    homeAnsweredTaskIds: new Set<string>(),
+    localHomedTaskIds: new Set<string>(),
+    isFetching: false,
+    error: null,
+  }),
   useEpicGetTaskContexts: (taskIds: ReadonlyArray<string>) => {
     testState.backfillIdCalls.push([...taskIds]);
     return {
@@ -306,7 +326,31 @@ vi.mock("@/lib/analytics", () => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => ({ prepareSignOut: () => testState.signOut }),
-  useHostClient: () => null,
+  useHostClient: () => ({
+    getActiveHostId: () => "host-1",
+    onChange: () => () => undefined,
+  }),
+}));
+
+vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
+  useHistoryRowLocalHomePinSupported: () => false,
+}));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => ({
+    getActiveHostId: () => "host-1",
+    onChange: () => () => undefined,
+  }),
+}));
+
+vi.mock("@/components/task-bots/listed-task", () => ({
+  useListedTask: () => ({
+    row: null,
+    reading: false,
+    failed: false,
+    hostId: null,
+  }),
+  useNextFactoryBadgeColor: () => "blue",
 }));
 
 // The Notifications row's mark and open path read the notification center's
@@ -411,7 +455,7 @@ import {
 } from "@/components/layout/shell/mobile-drawer-history-gate";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -525,18 +569,20 @@ const queryClient = new QueryClient({
 function renderDrawerWithFeedMode(feedMode: "local" | "cloud"): HTMLElement {
   const { container } = render(
     <QueryClientProvider client={queryClient}>
-      <NotificationFeedModeContext.Provider value={feedMode}>
-        <MobileDrawerHistoryGateProvider>
-          <LazyMotion features={domMax}>
-            <TestRouterProvider>
-              <TooltipProvider>
-                <MobileNavDrawer />
-              </TooltipProvider>
-              <SignOutConfirmDialog />
-            </TestRouterProvider>
-          </LazyMotion>
-        </MobileDrawerHistoryGateProvider>
-      </NotificationFeedModeContext.Provider>
+      <OrganizationContext value={testState.organizationContext}>
+        <NotificationFeedModeContext.Provider value={feedMode}>
+          <MobileDrawerHistoryGateProvider>
+            <LazyMotion features={domMax}>
+              <TestRouterProvider>
+                <TooltipProvider>
+                  <MobileNavDrawer />
+                </TooltipProvider>
+                <SignOutConfirmDialog />
+              </TestRouterProvider>
+            </LazyMotion>
+          </MobileDrawerHistoryGateProvider>
+        </NotificationFeedModeContext.Provider>
+      </OrganizationContext>
     </QueryClientProvider>,
   );
   return container;
@@ -671,6 +717,7 @@ describe("MobileNavDrawer", () => {
     testState.cloudPagePending = false;
     testState.hostRequiresCloudToList = false;
     testState.hasNextPage = false;
+    testState.organizationContext = null;
     openLink.mockClear();
     refetch.mockClear();
     fetchNextPage.mockClear();
@@ -699,9 +746,15 @@ describe("MobileNavDrawer", () => {
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     vi.useRealTimers();
     useMobileNavStore.setState({ open: false });
-    useAuthStore.setState({ profile: null, shareableTeams: [] });
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+      shareableTeams: [],
+    });
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     setMobileApp(false);
+    setPhoneLayoutOnly(false);
     useDesktopDialogStore.getState().close();
   });
 
@@ -709,7 +762,6 @@ describe("MobileNavDrawer", () => {
     beforeEach(() => {
       useAuthStore.setState({ status: "signed-in" });
       useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
       testState.items = [
         historyItem({ id: "t1", title: "First task", updatedAtMs: NOW_MS }),
       ];
@@ -718,13 +770,12 @@ describe("MobileNavDrawer", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
 
-    it("starts with the header's two buttons, then Home, New task and the task list", async () => {
+    it("starts with the header's two buttons, then New task and the task list", async () => {
       renderDrawer();
 
       const rows = [
         await screen.findByTestId("mobile-nav-close"),
         screen.getByTestId("mobile-notifications-button"),
-        screen.getByTestId("mobile-nav-home"),
         screen.getByTestId("mobile-nav-new-task"),
         await screen.findByTestId("mobile-nav-task-list"),
       ];
@@ -744,7 +795,6 @@ describe("MobileNavDrawer", () => {
         mountTestSelectionAuthority({ hosts: [] });
       });
 
-      expect(screen.getByTestId("mobile-nav-home")).toBeTruthy();
       expect(screen.queryByText(POOL_HOST_LABEL, { exact: true })).toBeNull();
     });
 
@@ -1741,10 +1791,51 @@ describe("MobileNavDrawer", () => {
         [null, false],
       ]);
     });
+
+    it("disables Open in Background with Already open for an inactive task tab", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "a", updatedAtMs: NOW_MS }),
+        historyItem({ id: "b", title: "b", updatedAtMs: NOW_MS }),
+      ];
+      openTwoTaskTabs();
+      renderDrawer();
+      fireEvent.click(await screen.findByTestId("switcher-more-a"));
+
+      const openBackground = await screen.findByTestId(
+        "epics-list-row-open-background",
+      );
+      expect(openBackground.getAttribute("aria-disabled")).toBe("true");
+      expect(screen.getByText("Already open").hasAttribute("hidden")).toBe(
+        false,
+      );
+    });
+
+    it("opens a new task in the background without changing the active task", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "a", updatedAtMs: NOW_MS }),
+        historyItem({ id: "b", title: "b", updatedAtMs: NOW_MS }),
+        historyItem({ id: "c", title: "c", updatedAtMs: NOW_MS }),
+      ];
+      openTwoTaskTabs();
+      const activeBefore = useTabsStore.getState().activeItemId;
+      renderDrawer();
+      fireEvent.click(await screen.findByTestId("switcher-more-c"));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: /Open in Background/u }),
+      );
+
+      expect(useTabsStore.getState().activeItemId).toBe(activeBefore);
+      const canvas = useEpicCanvasStore.getState();
+      expect(
+        Object.values(canvas.tabsById).some(
+          (tab) =>
+            tab?.epicId === "c" && canvas.openTabOrder.includes(tab.tabId),
+        ),
+      ).toBe(true);
+    });
   });
 
-  // The phone's replacement for Home's "In progress" group, which the mobile
-  // shell never mounts. The feed's order is pinned-first then `updatedAt`
+  // The feed's order is pinned-first then `updatedAt`
   // descending, and agent activity never touches `updatedAt` - so without this
   // the one task the user is watching sits wherever it last happened to be.
   describe("in-progress lift", () => {
@@ -2588,6 +2679,229 @@ describe("MobileNavDrawer", () => {
       expect(rowSpies.activateTabIntent.mock.calls.at(0)?.[1]).toMatchObject({
         kind: "open-epic",
         epicId: "a",
+      });
+    });
+
+    it("opens the held task's menu with only the phone drawer actions", async () => {
+      setMobileApp(true);
+      setPhoneLayoutOnly(true);
+      testState.organizationContext = organizationContextOf(labelsView({}));
+      testState.items = [
+        {
+          ...historyItem({
+            id: "ordinary",
+            title: "Ordinary",
+            updatedAtMs: NOW_MS,
+          }),
+          permissionRole: "owner",
+        },
+        {
+          ...historyItem({ id: "a", title: "hello", updatedAtMs: NOW_MS }),
+          permissionRole: "owner",
+        },
+      ];
+      renderDrawer();
+      const trigger = await screen.findByTestId("switcher-more-a");
+
+      fireEvent.click(trigger);
+
+      const menu = screen.getByRole("menu");
+      const orderedEntries = Array.from(
+        menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]'),
+        (item) => {
+          if (
+            item.getAttribute("data-testid") ===
+            "epics-list-row-open-background"
+          ) {
+            return "Open in Background";
+          }
+          if (item.getAttribute("data-testid") === "task-type-option-task-a") {
+            return "Task";
+          }
+          if (
+            item.getAttribute("data-testid") === "task-type-option-factory-a"
+          ) {
+            return "Factory";
+          }
+          return item.textContent.trim();
+        },
+      );
+      expect(orderedEntries).toEqual([
+        "Move to…",
+        "Task",
+        "Factory",
+        "Labels",
+        "Open in Background",
+      ]);
+      expect(
+        screen.getByRole("menuitem", { name: "Open in Background" }),
+      ).toBeTruthy();
+      expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+    });
+
+    it("opens the menu by keyboard and assistive click, then returns focus to its trigger", async () => {
+      testState.items = [
+        historyItem({ id: "a", title: "hello", updatedAtMs: NOW_MS }),
+      ];
+      renderDrawer();
+      const trigger = await screen.findByTestId("switcher-more-a");
+
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      expect(await screen.findByRole("menu")).not.toBeNull();
+      expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+      fireEvent.keyDown(document.activeElement ?? trigger, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(document.activeElement?.getAttribute("data-testid")).toBe(
+        "switcher-more-a",
+      );
+
+      fireEvent.click(screen.getByTestId("switcher-more-a"));
+      expect(await screen.findByRole("menu")).not.toBeNull();
+    });
+
+    it.each([
+      ["local-only", { isLocalHome: true }],
+      ["preserved", { isPreservedOrphan: true }],
+    ] as const)(
+      "omits organization entries on a %s row",
+      async (_name, flags) => {
+        setMobileApp(true);
+        setPhoneLayoutOnly(true);
+        testState.items = [
+          {
+            ...historyItem({
+              id: "ordinary",
+              title: "Ordinary",
+              updatedAtMs: NOW_MS,
+            }),
+            permissionRole: "owner",
+          },
+          {
+            ...historyItem({
+              id: "special",
+              title: "Special",
+              updatedAtMs: NOW_MS,
+            }),
+            permissionRole: "owner",
+            ...flags,
+          },
+        ];
+        testState.organizationContext = organizationContextOf(labelsView({}));
+        renderDrawer();
+        fireEvent.click(await screen.findByTestId("switcher-more-ordinary"));
+        expect(
+          await screen.findByRole("menuitem", { name: "Move to…" }),
+        ).not.toBeNull();
+        expect(screen.queryAllByRole("menuitemradio")).toHaveLength(2);
+        expect(
+          await screen.findByRole("menuitem", { name: "Labels" }),
+        ).not.toBeNull();
+        fireEvent.keyDown(document.activeElement ?? document.body, {
+          key: "Escape",
+        });
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+        fireEvent.click(screen.getByTestId("switcher-more-special"));
+        await screen.findByTestId("epics-list-row-open-background");
+
+        expect(screen.queryByRole("menuitem", { name: "Move to…" })).toBeNull();
+        expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
+        expect(screen.queryByRole("menuitem", { name: "Labels" })).toBeNull();
+      },
+    );
+
+    it("hides Type on an assistant task", async () => {
+      setMobileApp(true);
+      setPhoneLayoutOnly(true);
+      const userId = "u1";
+      const assistantTaskId = assistantTaskIdFor(userId);
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId,
+          userName: "devansh",
+          email: "traycer@example.com",
+          avatarUrl: null,
+        },
+        contextMetadata: { userId, username: "devansh" },
+      });
+      testState.organizationContext = organizationContextOf(labelsView({}));
+      testState.items = [
+        {
+          ...historyItem({
+            id: "ordinary-assistant-test",
+            title: "Ordinary",
+            updatedAtMs: NOW_MS,
+          }),
+          permissionRole: "owner",
+        },
+        {
+          ...historyItem({
+            id: assistantTaskId,
+            title: "Assistant",
+            updatedAtMs: NOW_MS,
+          }),
+          permissionRole: "owner",
+        },
+      ];
+      renderDrawer();
+      fireEvent.click(
+        await screen.findByTestId("switcher-more-ordinary-assistant-test"),
+      );
+      expect(
+        await screen.findByRole("menuitem", { name: "Move to…" }),
+      ).not.toBeNull();
+      expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+      expect(
+        await screen.findByRole("menuitem", { name: "Labels" }),
+      ).not.toBeNull();
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      fireEvent.click(
+        await screen.findByTestId(`switcher-more-${assistantTaskId}`),
+      );
+      await screen.findByTestId("epics-list-row-open-background");
+
+      expect(
+        await screen.findByRole("menuitem", { name: "Move to…" }),
+      ).not.toBeNull();
+      expect(
+        await screen.findByRole("menuitem", { name: "Labels" }),
+      ).not.toBeNull();
+      expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
+    });
+
+    it("does not offer menus for a phase or a task being deleted, and the phase still opens", async () => {
+      testState.items = [
+        historyItem({ id: "ordinary", title: "Ordinary", updatedAtMs: NOW_MS }),
+        {
+          ...historyItem({ id: "phase", title: "Phase", updatedAtMs: NOW_MS }),
+          taskType: "phase",
+        },
+        historyItem({ id: "deleting", title: "Deleting", updatedAtMs: NOW_MS }),
+      ];
+      renderDrawer();
+      fireEvent.click(await screen.findByTestId("switcher-more-ordinary"));
+      expect(await screen.findByRole("menu")).not.toBeNull();
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      const held = holdEpicBatchDelete(queryClient, ["deleting"]);
+      const phase = await screen.findByRole("button", { name: /Phase/ });
+
+      expect(screen.queryByTestId("switcher-more-phase")).toBeNull();
+      expect(screen.queryByTestId("switcher-more-deleting")).toBeNull();
+      fireEvent.click(phase);
+      expect(rowSpies.activateTabIntent.mock.calls.at(0)?.[1]).toMatchObject({
+        kind: "open-phase-migration",
+      });
+
+      await act(async () => {
+        await held.settle();
       });
     });
 

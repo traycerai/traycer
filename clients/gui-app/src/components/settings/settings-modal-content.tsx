@@ -135,7 +135,7 @@ const SETTINGS_PANELS = {
   // (`shownSettingsSection`), as their routes redirect there.
   "browser-agent-access": PermissionsSettingsPanel,
   appearance: AppearanceSettingsPanel,
-  // Retired: a tab of Customization, opened by its route.
+  // Retired: a tab of Appearance, opened by its route.
   layout: AppearanceSettingsPanel,
   "opening-behavior": OpeningBehaviorPanel,
   "app-notifications": AppNotificationsSettingsPanel,

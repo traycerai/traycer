@@ -135,7 +135,7 @@ export function useCurrentTasks(): CurrentTasks {
 }
 
 /**
- * Reads the pinned order again when Home is shown: it is a list of its own,
+ * Reads the pinned order again when the Start Page is shown: it is a list of its own,
  * which the page's re-reads do not refresh. Not once per interval, because it
  * moves only when somebody pins a task.
  */

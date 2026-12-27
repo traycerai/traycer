@@ -1,7 +1,11 @@
 import type { RefetchOptions } from "@tanstack/react-query";
+import { useRef } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { negotiatedVersionMeetsRequirement } from "@traycer-clients/shared/host-transport/host-messenger";
-import { providersListV1023 } from "@traycer/protocol/host/registry";
+import {
+  providersListV1023,
+  providersListV1024,
+} from "@traycer/protocol/host/registry";
 import {
   removedProfilesForProvider,
   resolvedProfileRow,
@@ -21,11 +25,16 @@ const ONLY_PROVIDER_REQUIREMENT = {
   version: providersListV1023.schemaVersion,
 };
 
+const WAITING_PROFILE_REQUIREMENT = {
+  method: providersListV1024.method,
+  version: providersListV1024.schemaVersion,
+};
+
 interface FirstMessageAccountInput extends DeferredDefaultProfileInput {
   readonly client: HostClient<HostRpcRegistry> | null;
 }
 
-function useScopedProvider(input: FirstMessageAccountInput) {
+function useFirstMessageScope(input: FirstMessageAccountInput) {
   const { client, hostId, requestId, harnessId, providers } = input;
   const version = useHostMethodSchemaVersion(hostId, "providers.list");
   const onlyProvider =
@@ -39,6 +48,23 @@ function useScopedProvider(input: FirstMessageAccountInput) {
     )
       ? providerCliIdForHarness(harnessId)
       : null;
+  const waitingProfileId =
+    onlyProvider !== null &&
+    input.profileId !== null &&
+    input.profileId.length > 0 &&
+    negotiatedVersionMeetsRequirement(
+      version ?? undefined,
+      WAITING_PROFILE_REQUIREMENT,
+    )
+      ? input.profileId
+      : null;
+  return { onlyProvider, waitingProfileId };
+}
+
+function useScopedProvider(input: FirstMessageAccountInput) {
+  const { client, requestId } = input;
+  const { onlyProvider, waitingProfileId } = useFirstMessageScope(input);
+  const hintedRequest = useRef<string | null>(null);
   const scoped = useHostQuery<HostRpcRegistry, "providers.list">({
     client: onlyProvider === null ? null : client,
     method: "providers.list",
@@ -48,7 +74,18 @@ function useScopedProvider(input: FirstMessageAccountInput) {
       "first-message",
       onlyProvider === null ? null : requestId,
     ],
-    requiredHostMethodVersion: () => ONLY_PROVIDER_REQUIREMENT,
+    // The hint only changes install priority. Keep it out of the cache key
+    // and off subsequent polls for the same first message.
+    buildRequest: (params) => {
+      if (waitingProfileId === null || hintedRequest.current === requestId)
+        return params;
+      hintedRequest.current = requestId;
+      return { ...params, waitingProfileId };
+    },
+    requiredHostMethodVersion: () =>
+      waitingProfileId === null
+        ? ONLY_PROVIDER_REQUIREMENT
+        : WAITING_PROFILE_REQUIREMENT,
     options: {
       enabled: onlyProvider !== null,
       subscribed: onlyProvider !== null,

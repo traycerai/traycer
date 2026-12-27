@@ -902,10 +902,11 @@ describe("a named body no window shows", () => {
       const paragraph = rig.handle.store
         .getState()
         .getArtifactFragment(S)
-        ?.get(1);
+        ?.get(0);
       const leaf = paragraph instanceof Y.XmlElement ? paragraph.get(0) : null;
       if (!(leaf instanceof Y.XmlText))
         throw new Error("expected the carried paragraph");
+      expect(leaf.toString()).toBe(`replaced body of ${S} first-key`);
       leaf.insert(leaf.length, " final-key");
       await rig.settle();
       release.resolve();
@@ -914,7 +915,7 @@ describe("a named body no window shows", () => {
         expect(submissions).toBe(2);
         const saved = rig.hostCopyAfterWrites(S, guid, host);
         expect(JSON.parse(saved)).toBe(
-          `<paragraph>replaced body of ${S}</paragraph><paragraph>body of ${S} first-key final-key</paragraph>`,
+          `<paragraph>replaced body of ${S} first-key final-key</paragraph>`,
         );
       });
     } finally {

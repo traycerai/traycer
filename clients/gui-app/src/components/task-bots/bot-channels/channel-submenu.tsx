@@ -10,31 +10,20 @@ import { cn } from "@/lib/utils";
 
 const GAP = 8;
 const GUTTER = 12;
+// The row's trailing switch or menu button and its inset.
+const ROW_CONTROLS = 48;
 
-// In a bot's window the menu stands beside the window and follows the row as it
-// scrolls. Anywhere else, `editor` is the pressed control itself.
-function submenuAnchor(row: HTMLElement, editor: HTMLElement) {
+// Leave the first third of the editor free for the service names. The row
+// supplies the height and follows its scroller, even when the panel is portalled.
+function submenuAnchor(row: HTMLElement, editor: HTMLElement | null) {
+  if (editor === null) return { current: row };
   return {
     current: {
       contextElement: row,
       getBoundingClientRect() {
-        const bounds = editor.getBoundingClientRect();
-        const button = row.getBoundingClientRect();
-        const root = row.ownerDocument.documentElement;
-        const minWidth =
-          (parseFloat(getComputedStyle(root).fontSize) || 16) * 19;
-        // On a small tablet neither side fits. Let the left popover
-        // overlap the editor as far as it needs to stay on screen.
-        const left = Math.max(
-          bounds.left,
-          Math.min(root.clientWidth, minWidth + GAP + GUTTER),
-        );
-        return new DOMRect(
-          left,
-          button.top,
-          Math.max(0, bounds.right - left),
-          button.height,
-        );
+        const { left, width } = editor.getBoundingClientRect();
+        const { top, height } = row.getBoundingClientRect();
+        return new DOMRect(left + width / 3, top, 0, height);
       },
     },
   };
@@ -64,13 +53,12 @@ export function ChannelSubmenu(props: {
 }): ReactNode {
   const { anchor, name, onClose } = props;
   const dialog = anchor.closest<HTMLElement>('[data-slot="dialog-content"]');
+  const editor = anchor.closest<HTMLElement>("[data-bot-editor]");
+  // The tab panel itself scrolls with the rows. Its enclosing tabs stay put.
+  const tabs = editor?.querySelector<HTMLElement>('[role="tablist"]');
   const reference = useMemo(
-    () =>
-      submenuAnchor(
-        anchor,
-        anchor.closest<HTMLElement>("[data-bot-editor]") ?? anchor,
-      ),
-    [anchor],
+    () => submenuAnchor(anchor, editor),
+    [anchor, editor],
   );
   const outside = useRef(false);
   const entered = useRef(false);
@@ -91,10 +79,12 @@ export function ChannelSubmenu(props: {
         sideOffset={GAP}
         align="start"
         sticky="always"
-        collisionPadding={GUTTER}
+        collisionBoundary={tabs?.parentElement ?? editor ?? undefined}
+        collisionPadding={
+          tabs ? { top: tabs.offsetHeight + GAP, right: ROW_CONTROLS } : GUTTER
+        }
         className={cn(
-          // What is left beside the editor, which is 38.5rem wide and centred.
-          "w-[clamp(19rem,calc(50dvw-19.25rem-20px),25rem)] max-w-[calc(100dvw-1.5rem)]",
+          "w-84 max-w-(--radix-popover-content-available-width)",
           maxHeightClass(props.tall ?? false),
         )}
         onInteractOutside={(event) => {

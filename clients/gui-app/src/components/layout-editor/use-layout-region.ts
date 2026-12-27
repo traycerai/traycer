@@ -190,11 +190,6 @@ export function useLayoutRegion(input: {
 /**
  * Whether a region the user has HIDDEN should appear anyway, right now (L-14).
  *
- * Separate from {@link useLayoutRegion} because the mount decision and the
- * registration are usually in different components: the strip decides whether
- * the Home item exists, the Home item registers the region. Both ask this, and
- * they cannot disagree.
- *
  * Only for a materialisation that is genuinely passive - a view over data the
  * app already holds. A region whose control fetches, streams or claims a
  * keyboard action stays absent while hidden and appears in the index with its

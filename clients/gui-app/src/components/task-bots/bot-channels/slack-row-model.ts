@@ -1,3 +1,4 @@
+import { ATTEMPT_TONES } from "./attempt-tones";
 import { placeName } from "./listening/listening-names";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type {
@@ -287,7 +288,7 @@ function browserTrip(
       "Waiting for Slack",
     );
     return {
-      ...row(tone === "failed" ? failed(line) : waiting(line), [], "Cancel"),
+      ...row({ tone: ATTEMPT_TONES[tone], text: line }, [], "Cancel"),
       attempt: view,
     };
   }

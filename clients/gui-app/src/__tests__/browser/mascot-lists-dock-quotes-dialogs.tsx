@@ -21,8 +21,6 @@ import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
-import { HomeFocusTaskGroups } from "@/components/home-focus/home-focus-task-groups";
-import type { HomeFocusRowActions } from "@/components/home-focus/home-focus-rows";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { SideTabHoverCardBody } from "@/components/layout/tabs/side-strip/side-tab-hover-card";
 import { StripAgentGroup } from "@/components/layout/tabs/side-strip/strip-agent-group";
@@ -34,8 +32,6 @@ import type {
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { UsageChatBreakdown } from "@/components/usage-analytics/usage-chat-breakdown";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
-import type { FocusAgentRow } from "@/lib/home-focus/focus-model";
-import type { FocusTaskGroup } from "@/lib/home-focus/focus-task-groups";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -73,8 +69,6 @@ import { NO_DRAWN_FAILURES } from "@/components/layout/tabs/side-strip/task-fail
  *   row and the layout editor's sample task (no epic);
  * - `n22-search-results`: chat and message rows of a search, of an open task
  *   and of a task not open here (`closed`);
- * - `n24-home-focus`: Home's task group of an open task, a chat with no stated
- *   surface (`unknown`) and a task not open here (`closed`);
  * - `d3-queued-chip`: the "received from" chip of a queued agent message, from
  *   chats of the task and from one it does not hold (`elsewhere`);
  * - `n32-active-dock`: the dock's active-agent rows;
@@ -573,87 +567,6 @@ function SearchResults(): ReactNode {
   );
 }
 
-function focusAgent(
-  agentId: string,
-  title: string,
-  surface: FocusAgentRow["surface"],
-): FocusAgentRow {
-  return {
-    agentId,
-    title,
-    surface,
-    tier: "turn",
-    parentId: null,
-    hostId: HOST_ID,
-    hostUnattributed: false,
-    stoppable: true,
-  };
-}
-
-function focusGroup(
-  epicId: string,
-  agents: ReadonlyArray<FocusAgentRow>,
-): FocusTaskGroup {
-  return {
-    epicId,
-    taskTitle: "Release",
-    task: {
-      epicId,
-      taskTitle: "Release",
-      mountedHere: true,
-      agents,
-      needsYou: false,
-      stoppable: true,
-    },
-    prompts: [],
-    agents,
-    jobs: [],
-    browsers: [],
-    backgroundVisible: false,
-  };
-}
-
-const HOME_ACTIONS: HomeFocusRowActions = {
-  openPrompt: () => undefined,
-  openAgent: () => undefined,
-  openTask: () => undefined,
-  openBackground: () => undefined,
-  openBrowser: () => undefined,
-  stopAgent: () => undefined,
-  stopManagedCommand: () => undefined,
-  stopping: new Set(),
-};
-
-function HomeFocus(): ReactNode {
-  return (
-    <ul className="m-0 flex w-full list-none flex-col p-0 @container">
-      <HomeFocusTaskGroups
-        entries={[
-          {
-            key: "open",
-            group: focusGroup(EPIC_ID, [
-              focusAgent(BOT_ID, BOT_TITLE, "chat"),
-              focusAgent(THREAD_ID, THREAD_TITLE, "chat"),
-              focusAgent(WORKER_ID, WORKER_TITLE, "chat"),
-              focusAgent("unknown-agent", "Unknown surface", null),
-            ]),
-            stopAllHostLabel: null,
-          },
-          {
-            key: "closed",
-            group: focusGroup(CLOSED_EPIC_ID, [
-              focusAgent(BOT_ID, "Closed task bot", "chat"),
-            ]),
-            stopAllHostLabel: null,
-          },
-        ]}
-        actions={HOME_ACTIONS}
-        disclosure={{ isExpanded: () => true, toggle: () => undefined }}
-      />
-    </ul>
-  );
-}
-
 const QUEUE_SETTINGS: ChatRunSettings = {
   ultracode: false,
   harnessId: "claude",
@@ -859,9 +772,6 @@ function InlineGallery(): ReactNode {
         </Surface>
         <Surface name="n22-search-results">
           <SearchResults />
-        </Surface>
-        <Surface name="n24-home-focus">
-          <HomeFocus />
         </Surface>
         <Surface name="d3-queued-chip">
           {QUEUE_SENDERS.map((sender) => (

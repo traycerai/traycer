@@ -53,7 +53,6 @@ function fromRecord(
       runSettingsSummary,
       chatKind,
       pendingMove: false,
-      ownerEpoch: 0,
     },
     "viewer",
     "viewer",

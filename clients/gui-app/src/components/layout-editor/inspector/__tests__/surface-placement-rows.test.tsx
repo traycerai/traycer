@@ -343,6 +343,7 @@ describe("the Buttons by the task title row", () => {
     const boxes = screen.getAllByRole("checkbox");
     expect(boxes.map((box) => box.closest("label")?.textContent)).toEqual([
       "Dashboard",
+      "Workers",
       "Worker office",
       "Clean up worktrees",
     ]);

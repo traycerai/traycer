@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinTypedText, keepsWordsOf } from "../join-typed-text";
+import { joinTypedText, keepsWordsOf, textChanges } from "../join-typed-text";
 
 function join(base: string, local: string, saved: string): string {
   const ours = Array.from(local);
@@ -348,4 +348,23 @@ it.each([
   ["anything", "", false],
 ])("tells whether %j is an edit of %j: %s", (text, base, edit) => {
   expect(keepsWordsOf(text, base)).toBe(edit);
+});
+
+it("reads each unrelated middle once after cutting common edges", () => {
+  let reads = 0;
+  const counted = (letter: string) =>
+    new Proxy(
+      ["prefix", ...Array.from({ length: 8192 }, () => letter), "end"],
+      {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/u.test(key)) reads++;
+          const value: unknown = Reflect.get(target, key, receiver);
+          return value;
+        },
+      },
+    );
+  expect(textChanges(counted("a"), counted("b"))).toEqual([
+    { baseFrom: 1, baseTo: 8193, from: 1, to: 8193 },
+  ]);
+  expect(reads).toBeLessThan(2 * 8192 + 16);
 });

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { BotStateMarks } from "@/components/task-bots/task-panel/bot-state-marks";
 import {
+  idleIsSaid,
   needsYouAsk,
   type BotActivityParts,
 } from "@/components/task-bots/task-panel/task-thread-state";
@@ -26,8 +27,11 @@ function activityOf(marks: StripAgentMarks): BotActivityParts {
 
 /** The row's marks in words, its accessible name after the title. */
 function marksLabel(marks: StripAgentMarks): string {
+  const otherMark = marks.needsYou !== null || marks.failed;
   return [
-    ACTIVITY_WORD[marks.activity].toLowerCase(),
+    ...(idleIsSaid(activityOf(marks), otherMark)
+      ? []
+      : [ACTIVITY_WORD[marks.activity].toLowerCase()]),
     ...(marks.needsYou === null
       ? []
       : [`needs you: ${needsYouAsk(marks.needsYou)}`]),

@@ -50,7 +50,6 @@ function SurfaceCanvas(): ReactElement {
   return (
     <div ref={setColumn} data-layout-column data-testid="column">
       <div ref={topBarRef} role="tablist" data-testid="tab-strip">
-        <Region regionId="homeTab" instanceId={null} testId="home" />
         <div data-testid="tab-strip-empty">empty</div>
       </div>
       <div data-testid="content-wrap">
@@ -174,13 +173,6 @@ describe("selecting a placement surface from its own space", () => {
 
   it.each([
     {
-      within: "the strip",
-      space: "tab-strip-empty",
-      surface: "topBar",
-      pressed: "home-inner",
-      region: "homeTab",
-    },
-    {
       within: "the sidebar",
       space: "sidebar-empty",
       surface: "sidebar",
@@ -227,9 +219,9 @@ describe("select(region) and selectSurface are mutually exclusive", () => {
     expect(useLayoutEditorStore.getState().selectedSurface).toBe("topBar");
 
     act(() => {
-      useLayoutEditorStore.getState().select("homeTab");
+      useLayoutEditorStore.getState().select("railBots");
     });
-    expect(useLayoutEditorStore.getState().selected).toBe("homeTab");
+    expect(useLayoutEditorStore.getState().selected).toBe("railBots");
     expect(useLayoutEditorStore.getState().selectedSurface).toBeNull();
 
     act(() => {

@@ -125,6 +125,8 @@ export interface ChatScrollProbe {
   /** Ranges requested from now on wait for `releaseRanges`. */
   readonly holdRanges: () => void;
   readonly holdOrdinal: (ordinal: number | null) => void;
+  /** Answer the current batch and keep subsequent requests on hold. */
+  readonly releaseRangeBatch: () => void;
   readonly releaseRangesIn: (ms: number) => void;
   /** Answers every held range at once, and stops holding. */
   readonly releaseRanges: () => void;

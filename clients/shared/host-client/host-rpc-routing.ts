@@ -45,14 +45,13 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`epic.getChatTitle`), a task's deleted chats (`epic.readDeletedChats`),
  *   the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
- *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
- *   `chatAutoArchive.*` (the account's auto-archive policy), a dashboard's
- *   layout in a person's other tasks (`host.factory.dashboard.copyLayout`,
- *   `.layoutDefault`), which a team's computer may not write, a
- *   configuration's own cloud state (its records, secrets, members, host
- *   list, history, plans and skills: what
- *   its Settings pages read and edit, so they work with no host running it; a
- *   member's running work, which only the computer running it can count, is
+ *   `environment.binding.read`, `organization.*`, `autoPolicy.*`, a
+ *   dashboard's layout in a person's other tasks
+ *   (`host.factory.dashboard.copyLayout`, `.layoutDefault`), which a team's
+ *   computer may not write, a configuration's own cloud state (its records,
+ *   secrets, members, host list, history, plans and skills: what its Settings
+ *   pages read and edit, so they work with no host running it; a member's
+ *   running work, which only the computer running it can count, is
  *   the one members read that stays `target-host`). In a build with a pool,
  *   the serving computer answers one when its negotiated manifest has it and
  *   its authority covers the call ({@link accountWideAnswerer}), the pool
@@ -650,8 +649,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.readAccumulatedFileChange": "target-host",
   "chat.find": "target-host-live-pool-at-rest",
   "chat.search": "target-host",
-  "chatAutoArchive.get": "account-wide",
-  "chatAutoArchive.set": "account-wide",
   "comments.listThreads": "target-host",
   "comments.setThreadStatus": "target-host",
   "config.browser.get": "target-host",
@@ -792,6 +789,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.attachEnvironment": "target-host",
   "epic.batchDelete": "addressed-peer",
   "epic.batchUpdateRoles": "addressed-peer",
+  "epic.changeChatRole": "target-host",
   "epic.chatBackupStatus": "target-host",
   "epic.chatPublicationState": "target-host",
   "epic.chatReplicaRead": "target-host",
@@ -802,6 +800,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.createCommentThread": "addressed-peer",
   "epic.deleteArtifact": "addressed-peer",
   "epic.deleteChat": "target-host",
+  "epic.deleteChatGroup": "target-host",
   "epic.deleteComment": "addressed-peer",
   "epic.deleteCommentThread": "addressed-peer",
   "epic.deletedArtifacts.list": "target-host",
@@ -831,6 +830,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.hydrateChat": "target-host",
   "epic.listChatPublicationTargets": "target-host",
   "epic.listChatRecords": "addressed-peer",
+  "epic.listChatsDuringMigration": "target-host",
   "epic.listCloudChatPayloads": "target-host",
   // Task chat lists still name their computer. Only the viewer's personal
   // drafts directory can be read on the pool.
@@ -858,6 +858,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.mentionTickets": "target-host",
   "epic.openAssistant": "target-host",
   "epic.prepareArtifactImage": "addressed-peer",
+  "epic.previewChatRoleChange": "target-host",
   "epic.readArtifactObject": "addressed-peer",
   "epic.readChatAttachment": "target-host-live-pool-at-rest",
   "epic.readChatFile": "target-host-live-pool-at-rest",
@@ -882,6 +883,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.resolveArtifactByPath": "target-host",
   "epic.resolveCloudChatHead": "target-host-live-pool-at-rest",
   "epic.retryChatMigration": "target-host",
+  "epic.closeMigrationLesson": "target-host",
+  "epic.migrationLessonSettings": "target-host",
   "epic.retryMigration": "addressed-peer",
   "epic.revokeCollaborator": "addressed-peer",
   "epic.searchArtifacts": "target-host",
@@ -927,6 +930,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.fileCopy.start": "target-host",
   "host.fileCopy.status": "target-host",
   "host.fileTransfer.close": "target-host",
+  "host.fileTransfer.digest": "target-host",
   "host.fileTransfer.enumerate": "target-host",
   "host.fileTransfer.open": "target-host",
   "host.fileTransfer.read": "target-host",
@@ -1191,6 +1195,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "pr.subscribeDetail": "target-host",
   "pr.subscribeListForEpic": "target-host",
   "providers.changed": "target-host",
+  "providers.mcpRemoteLogin": "target-host",
   "resources.subscribe": "target-host",
   "sandboxSetup.subscribe": "target-host",
   "sessionImport.run": "target-host",

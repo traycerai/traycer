@@ -130,13 +130,11 @@ describe("<StatusBarVisibilityMenu />", () => {
 
   // The old "Status bar settings…" jump is gone: customizing goes through the
   // one door, on the region this menu is anchored on (L-19).
-  it("opens the editor on the usage region from 'Customize layout...'", () => {
+  it("opens the editor on the usage region from 'Customize Layout'", () => {
     renderMenu(PROVIDERS, BOTH_READINGS);
     openMenu();
 
-    fireEvent.click(
-      screen.getByRole("menuitem", { name: "Customize layout..." }),
-    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Customize Layout" }));
 
     expect(openLayoutEditorMock).toHaveBeenCalledWith(
       expect.objectContaining({ entry: "pointer", target: "usageLimits" }),
@@ -205,7 +203,7 @@ describe("<StatusBarVisibilityMenu />", () => {
     ).toBeNull();
     // The gate is on that one item, not on the menu.
     expect(
-      screen.getByRole("menuitem", { name: "Customize layout..." }),
+      screen.getByRole("menuitem", { name: "Customize Layout" }),
     ).not.toBeNull();
   });
 
@@ -280,7 +278,7 @@ describe("<StatusBarVisibilityMenu /> shape", () => {
       "Resource monitor",
       "Move to tab strip",
       "|",
-      "Customize layout...",
+      "Customize Layout",
     ]);
     expect(
       screen
@@ -302,7 +300,7 @@ describe("<StatusBarVisibilityMenu /> shape", () => {
       "Claude Code",
       "Move to tab strip",
       "|",
-      "Customize layout...",
+      "Customize Layout",
     ]);
     expectNoStrayRule(shape);
   });
@@ -318,7 +316,7 @@ describe("<StatusBarVisibilityMenu /> shape", () => {
         "Resource monitor",
         "Move to tab strip",
         "|",
-        "Customize layout...",
+        "Customize Layout",
       ],
     },
     {
@@ -326,28 +324,28 @@ describe("<StatusBarVisibilityMenu /> shape", () => {
       mobile: true,
       providers: PROVIDERS,
       regions: [],
-      expected: ["Codex", "Claude Code", "|", "Customize layout..."],
+      expected: ["Codex", "Claude Code", "|", "Customize Layout"],
     },
     {
       name: "a narrow viewport with no providers and a bar drawing nothing",
       mobile: true,
       providers: [],
       regions: [],
-      expected: ["Customize layout..."],
+      expected: ["Customize Layout"],
     },
     {
       name: "a narrow viewport with one reading and no providers",
       mobile: true,
       providers: [],
       regions: ["resourceMonitor"],
-      expected: ["Resource monitor", "|", "Customize layout..."],
+      expected: ["Resource monitor", "|", "Customize Layout"],
     },
     {
       name: "the desktop layout with nothing else to offer",
       mobile: false,
       providers: [],
       regions: [],
-      expected: ["Move to tab strip", "|", "Customize layout..."],
+      expected: ["Move to tab strip", "|", "Customize Layout"],
     },
   ] satisfies ReadonlyArray<{
     name: string;
@@ -372,12 +370,12 @@ describe("<StatusBarVisibilityMenu /> while another window holds the editor (T6)
     useLayoutEditorStore.setState({ lockedBy: "none" });
   });
 
-  it("disables 'Customize layout...' and describes it with the reason", () => {
+  it("disables 'Customize Layout' and describes it with the reason", () => {
     useLayoutEditorStore.setState({ lockedBy: "other-window" });
     renderMenu(PROVIDERS, BOTH_READINGS);
     openMenu();
 
-    const item = screen.getByRole("menuitem", { name: "Customize layout..." });
+    const item = screen.getByRole("menuitem", { name: "Customize Layout" });
 
     expect(item.getAttribute("aria-disabled")).toBe("true");
     const describedBy = item.getAttribute("aria-describedby");
@@ -396,7 +394,7 @@ describe("<StatusBarVisibilityMenu /> while another window holds the editor (T6)
     renderMenu(PROVIDERS, BOTH_READINGS);
     openMenu();
 
-    const item = screen.getByRole("menuitem", { name: "Customize layout..." });
+    const item = screen.getByRole("menuitem", { name: "Customize Layout" });
 
     expect(item.getAttribute("aria-disabled")).toBeNull();
     expect(item.getAttribute("aria-describedby")).toBeNull();
@@ -429,10 +427,10 @@ describe("<StatusBarVisibilityMenu /> names what the bar holds (L-159)", () => {
     renderMenu(PROVIDERS, BOTH_READINGS);
     openMenu();
 
-    // Two regions, one door: "Customize layout..." names a screen, and a menu
+    // Two regions, one door: "Customize Layout" names a screen, and a menu
     // listing it twice would be the same door under two labels.
     expect(
-      screen.getAllByRole("menuitem", { name: "Customize layout..." }),
+      screen.getAllByRole("menuitem", { name: "Customize Layout" }),
     ).toHaveLength(1);
   });
 });

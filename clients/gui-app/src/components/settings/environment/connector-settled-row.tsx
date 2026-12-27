@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { useGitlabLinkQuery } from "@/hooks/environment/use-gitlab-link";
+import { useOpenLink } from "@/lib/links/open-link";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { useConfigurationIsPersonal } from "./configuration-source";
@@ -34,7 +35,7 @@ import {
   FailureNote,
 } from "./connector-attempt";
 import {
-  AddToFirstBotButton,
+  AddConnectorBotButton,
   ConnectorBotList,
   ConnectorBotsButton,
 } from "./connector-bots";
@@ -69,6 +70,14 @@ import {
   type ConnectorTone,
 } from "./connector-list-row";
 import { connectorShownAccount, jiraBotsOf } from "./connector-selection";
+import { useProvidersAskedAgain } from "@/hooks/providers/use-providers-mcp-discover-mutation";
+import {
+  reachedServer,
+  serverReach,
+  type ServerReach,
+  type ToolListQuery,
+} from "./connector-reach";
+import { McpToolReads } from "./connector-tool-reads";
 import { ConnectorToolsPanel } from "./connector-tools-panel";
 import { DiffersOnLink } from "./environment-host-controls";
 import type {
@@ -80,22 +89,21 @@ import { GitlabProjects } from "./gitlab-projects";
 import { GitlabUnlinkDialog } from "./gitlab-unlink-dialog";
 import { LinearActions } from "./linear-row-actions";
 import { LinearMenu } from "./linear-unnamed-bot";
-import {
-  useConfigurationName,
-  useKnownConfigurationName,
-} from "./mcp-servers-model";
-import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
+import { providersUsing } from "./mcp-servers-model";
+import { useDisconnectLabel, UNLINK_MY_ACCOUNT } from "./connector-row-actions";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { useJiraBotsMenu } from "./use-jira-bots-menu";
 import { useRowBots } from "./use-row-bots";
 import { onlySharedTeams } from "./teams-connection-model";
 import type { TeamsListing } from "./use-teams-listing";
 import type { FirstBotPicker } from "./use-first-bot-picker";
-import { AddBotToSlackButton, SlackPickItems } from "./slack-bot-pick";
+import { AddBotToSlackButton } from "./slack-bot-pick";
 import { focusConnectorMenu } from "./use-connector-focus";
 import { connectorApprovalLine } from "./use-connector-approval";
 import { useLastUsage, useRowPanel } from "./use-row-panel";
 import { useSlackRowBots, type SlackRowBots } from "./use-slack-row-bots";
+import { useSavingConnectorTools } from "./use-connector-tool-saves";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 import { useWebhookSwitch, type WebhookSwitch } from "./use-webhook-switch";
 
@@ -113,8 +121,15 @@ export interface ConnectorRowPage {
 
 /** And what the rows of every connector but GitHub take. */
 export interface ConnectorListPage extends ConnectorRowPage {
+  readonly pageCurrent: () => boolean;
+  readonly onToolIssue: (
+    serverId: string,
+    issue: ConfigurationWriteIssue,
+  ) => void;
   readonly environmentId: string | null;
   readonly rows: RenderedConnectorRows;
+  /** Whose word on a server's reach the rows take: none until they are read. */
+  readonly reachProviders: readonly ProviderId[];
   readonly slack: SlackServiceResponse | null;
   readonly firstBotPicker: FirstBotPicker;
   /** The connector whose disconnect is on its way. */
@@ -282,7 +297,7 @@ function SettledListing(props: SettledRowProps): ReactNode {
 function SettledService(props: SettledRowProps): ReactNode {
   const { listing, page, slackBots } = props;
   const { service } = listing;
-  const disconnectLabel = useDisconnectLabel(listing);
+  const disconnectLabel = useDisconnectLabel();
   return (
     <SettledRow
       {...props}
@@ -294,7 +309,8 @@ function SettledService(props: SettledRowProps): ReactNode {
         page.canEdit && service !== undefined && listing.standing !== "absent"
           ? [
               {
-                label: slackBots?.disconnect ?? disconnectLabel,
+                label: disconnectLabel,
+                apart: true,
                 opensPanel: false,
                 destructive: true,
                 onSelect: (menu) =>
@@ -305,15 +321,6 @@ function SettledService(props: SettledRowProps): ReactNode {
       }
     />
   );
-}
-
-/** Linear's names the team, as one workspace can serve several. */
-function useDisconnectLabel({ service }: ConnectorListing): string {
-  const personal = useConfigurationIsPersonal();
-  const team = useKnownConfigurationName();
-  return service?.catalogueId === "linear" && !personal && team !== null
-    ? COPY.disconnectFor(team)
-    : COPY.disconnect;
 }
 
 /** What a server's row can do with it, as the reads stand. */
@@ -349,6 +356,7 @@ function serverMenu(
     readonly own: boolean;
     readonly disconnects: boolean;
     readonly removes: boolean;
+    readonly savingTools: boolean;
     readonly togglable: boolean;
     readonly enabled: boolean;
     readonly managed: boolean;
@@ -368,6 +376,7 @@ function serverMenu(
   ): ConnectorMenuItem => ({
     label,
     destructive,
+    disabled: can.savingTools,
     opensPanel: false,
     onSelect,
   });
@@ -381,10 +390,19 @@ function serverMenu(
     : [];
   return [
     ...own,
-    ...(can.disconnects
-      ? [item(can.disconnectLabel, can.managed || can.removes, on.disconnect)]
-      : []),
     ...(can.own && !can.removes ? [item(COPY.remove, true, on.remove)] : []),
+    ...(can.disconnects
+      ? [
+          {
+            ...item(
+              can.disconnectLabel,
+              can.managed || can.removes,
+              on.disconnect,
+            ),
+            apart: true,
+          },
+        ]
+      : []),
   ];
 }
 
@@ -398,10 +416,13 @@ function SettledServer(
     fence: renderedFence(listing.service, page.rows),
     onIssue: page.onIssue,
   };
-  const { switching, shown, setServerEnabled } = useServerSwitch(writes);
+  const { switching, shown, toolsServer, setServerEnabled } =
+    useServerSwitch(writes);
   const { removing, removeServer } = useServerRemoval(writes);
-  const rowBusy = switching || removing;
-  const effectiveServer = serverWithEnabled(server, shown);
+  const savingTools = useSavingConnectorTools(toolsServer);
+  const rowBusy =
+    switching || removing || page.disconnectingKey === listing.key;
+  const effectiveServer = serverWithEnabled(toolsServer, shown);
   const effectiveListing = listingWithEnabled(listing, effectiveServer);
   /** The question a press opened, and the "⋯" it came from. */
   const [removal, setRemoval] = useState<{
@@ -417,7 +438,7 @@ function SettledServer(
   // Reads that agree again must not bring back a question they took away.
   if (removal !== null && !can.editable) setRemoval(null);
   const togglable = canToggleConnector(effectiveServer, page.held);
-  const disconnectLabel = useDisconnectLabel(listing);
+  const disconnectLabel = useDisconnectLabel();
   // Slack's bots go with its service, whatever its tools server is called.
   const ending =
     can.ending ?? (slackBots === null ? undefined : effectiveListing.service);
@@ -425,9 +446,10 @@ function SettledServer(
     {
       ...can,
       togglable,
+      savingTools,
       enabled: shown,
       managed: effectiveListing.managed,
-      disconnectLabel: slackBots?.disconnect ?? disconnectLabel,
+      disconnectLabel,
     },
     {
       edit: (menu) => page.onEdit(server, menu),
@@ -452,17 +474,17 @@ function SettledServer(
       <SettledRow
         {...props}
         listing={effectiveListing}
-        toolsServer={server}
+        toolsServer={toolsServer}
         rowBusy={rowBusy}
         turnOn={
           can.turnsOn
             ? {
-                disabled: page.held || !togglable || rowBusy,
+                disabled: page.held || !togglable || rowBusy || savingTools,
                 press: () => setServerEnabled(true),
               }
             : null
         }
-        pending={switching || removing || page.disconnectingKey === listing.key}
+        pending={rowBusy}
         items={items}
       />
       {removal !== null ? (
@@ -630,7 +652,6 @@ function GitlabRow(
   const { listing, page, service, environmentId } = props;
   const { standing } = listing;
   const held = page.held || props.rowBusy;
-  const place = useConfigurationName();
   const link = useGitlabLinkQuery(environmentId).data ?? null;
   const [unlinkFrom, setUnlinkFrom] = useState<HTMLElement | null>(null);
   // The bots hear the projects also while GitLab's tools are off.
@@ -662,13 +683,19 @@ function GitlabRow(
             />
           ) : null
         }
-        items={gitlabMenu(
-          props.items,
-          place,
+        items={
           link !== null && page.canEdit
-            ? { whose: link.username ?? listing.name, onSelect: setUnlinkFrom }
-            : null,
-        )}
+            ? [
+                {
+                  label: UNLINK_MY_ACCOUNT,
+                  opensPanel: false,
+                  destructive: false,
+                  onSelect: setUnlinkFrom,
+                },
+                ...props.items,
+              ]
+            : props.items
+        }
       />
       {unlinkFrom === null ? null : (
         <GitlabUnlinkDialog
@@ -682,39 +709,29 @@ function GitlabRow(
   );
 }
 
-/** GitLab's Disconnect says whom it is for, beside an Unlink that is one's own. */
-function gitlabMenu(
-  items: readonly ConnectorMenuItem[],
-  place: string,
-  unlink: { readonly whose: string; readonly onSelect: MenuPress } | null,
-): readonly ConnectorMenuItem[] {
-  const own =
-    unlink === null
-      ? []
-      : [
-          {
-            label: COPY.unlink(unlink.whose),
-            opensPanel: false,
-            destructive: false,
-            onSelect: unlink.onSelect,
-          },
-        ];
-  const ends = ({ label }: ConnectorMenuItem): boolean =>
-    label === COPY.disconnect;
+function useAddTeamAction(
+  url: string | undefined,
+  page: ConnectorListPage,
+): ConnectorMenuItem[] {
+  const openLink = useOpenLink();
+  if (url === undefined) return [];
   return [
-    ...items.filter((item) => !ends(item)),
-    ...own,
-    ...items.filter(ends).map((item) => ({
-      ...item,
-      label: COPY.disconnectFor(place),
-      apart: true,
-    })),
+    {
+      label: "Add to a team",
+      opensPanel: false,
+      external: true,
+      destructive: false,
+      onSelect: () => {
+        page.onAddToTeam();
+        void openLink(url, "app", null);
+      },
+    },
   ];
 }
 
 function RowFrame(
   props: RowParts & {
-    /** The way to its first bot, where the row has none. */
+    /** A service-specific picker, where it has one. */
     readonly addBot: ReactNode;
     /** What always stands under the row. */
     readonly details: ReactNode;
@@ -729,20 +746,20 @@ function RowFrame(
   const usedBy = useRowBots(service, usage, page.environmentId);
   const [open, setOpen] = useRowPanel(usedBy);
   const adding = useAddedBot(usedBy, () => setOpen("bots"));
-  const { difference, addToTeam } = rowExtras(listing, page);
+  const { difference, addToTeam, teamUrl } = rowExtras(listing, page);
+  const teamAction = useAddTeamAction(teamUrl, page);
   const givesBots = page.canEdit && takesBots(service);
   const webhook = useWebhookSwitch({
     listing,
     environmentId: page.environmentId,
     onIssue: page.onIssue,
   });
-  const firstPick = firstBotPick(usedBy, slackBots);
   const held = rowHeld(page, props.rowBusy);
   const items = useJiraBotsMenu(
     listing,
     page,
     rowMenu(
-      ownItems(props, need, personal),
+      [...teamAction, ...ownItems(props, need, personal)],
       slackBots,
       // A connector that is off still offers Tools; its panel says none are
       // listed.
@@ -781,31 +798,28 @@ function RowFrame(
             )}
             <ConnectorBotsButton
               usedBy={usedBy}
-              whenNone={
-                firstPick !== null ? (
-                  <AddBotToSlackButton pick={firstPick} held={held} />
-                ) : (
-                  <AddToFirstBotButton
-                    usedBy={usedBy}
-                    catalogueId={catalogueId}
-                    canEdit={givesBots}
-                    adding={adding}
-                    held={held}
-                  />
-                )
-              }
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
+            {slackBots === null ? (
+              <AddConnectorBotButton
+                usedBy={usedBy}
+                catalogueId={catalogueId}
+                canEdit={givesBots}
+                adding={adding}
+                held={held}
+                picker={page.firstBotPicker}
+              />
+            ) : (
+              <AddBotToSlackButton pick={slackBots.pick} held={held} />
+            )}
             {props.addBot}
             {addToTeam === undefined ? null : (
               <AddToTeamButton
                 url={addToTeam}
                 disabled={held}
                 size="default"
-                variant={
-                  listing.standing === "connected" ? "outline" : "default"
-                }
+                variant="default"
                 className={undefined}
                 onOpen={page.onAddToTeam}
               />
@@ -892,13 +906,13 @@ function SettledRowPanel(
       )}
       {open === "tools" && toolsServer !== null ? (
         <ConnectorToolsPanel
-          // Another server starts afresh; a re-read of this one keeps the draft.
           key={toolsServer.serverId}
           name={listing.name}
           server={toolsServer}
+          pageCurrent={page.pageCurrent}
           providers={page.providers}
           canEdit={editable}
-          onIssue={page.onIssue}
+          onIssue={(issue) => page.onToolIssue(toolsServer.serverId, issue)}
           onClose={props.onClose}
         />
       ) : null}
@@ -906,20 +920,8 @@ function SettledRowPanel(
   );
 }
 
-/** The bots to pick a connected Slack's first one from, while it has none. */
-function firstBotPick(
-  usedBy: ConnectorBots,
-  slackBots: SlackRowBots | null,
-): SlackRowBots["pick"] {
-  if (slackBots === null || usedBy === null || usedBy === "unread") return null;
-  return usedBy.bots.length === 0 ? slackBots.pick : null;
-}
-
 /** What Slack's "⋯" holds before what every connector's does. */
-function slackMenu({
-  pick,
-  wait,
-}: SlackRowBots): readonly ConnectorMenuEntry[] {
+function slackMenu({ wait }: SlackRowBots): readonly ConnectorMenuEntry[] {
   return [
     ...(wait === null
       ? []
@@ -937,9 +939,6 @@ function slackMenu({
             onSelect: () => wait.end("dismiss"),
           },
         ]),
-    ...(pick === null
-      ? []
-      : [{ label: ADD_BOT_TO_SLACK, list: <SlackPickItems pick={pick} /> }]),
   ];
 }
 
@@ -958,6 +957,71 @@ function rowLine(
       line: COPY.noBots(connectorShownAccount(listing.service)),
     };
   return standingLine(listing, slack, usedBy);
+}
+
+/**
+ * Nothing in the environment tells whether somebody's own server answers, so
+ * its row takes that from this computer's agents.
+ */
+function ReachedStanding(
+  props: ListingProps & {
+    readonly standing: StandingLine;
+    readonly children: (standing: StandingLine) => ReactNode;
+  },
+): ReactNode {
+  const { listing, page, standing, children } = props;
+  const { server } = listing;
+  if (server === undefined) return children(standing);
+  // One that is off asks nobody but keeps its place here: a new reader of the
+  // computers draws the whole list again.
+  const asks = reachedServer(listing) !== null && standing.tone === "plain";
+  const providers = asks ? providersUsing(server, page.reachProviders) : [];
+  return (
+    <TeamViewingHostBinding unavailable={children(standing)}>
+      <McpToolReads providers={providers} lists={[]} polls={false}>
+        {(lists) => (
+          <ReadStanding
+            server={server}
+            providers={providers}
+            lists={lists}
+            standing={standing}
+          >
+            {children}
+          </ReadStanding>
+        )}
+      </McpToolReads>
+    </TeamViewingHostBinding>
+  );
+}
+
+function ReadStanding(props: {
+  readonly server: ConfigurationConnectorServer;
+  readonly providers: readonly ProviderId[];
+  /** One for each of `providers`. */
+  readonly lists: readonly ToolListQuery[];
+  readonly standing: StandingLine;
+  readonly children: (standing: StandingLine) => ReactNode;
+}): ReactNode {
+  const { server, providers, lists, standing, children } = props;
+  const retried = useProvidersAskedAgain(server.item?.key);
+  const reads = lists.map((list, at) => ({
+    list,
+    retried:
+      retried.includes(providers[at]) ||
+      (providers[at] === "antigravity" && list.isFetching),
+  }));
+  return children(reachedLine(serverReach(server, reads), standing));
+}
+
+function reachedLine(reach: ServerReach, standing: StandingLine): StandingLine {
+  switch (reach.kind) {
+    case "connected":
+      return { tone: "done", line: COPY.connected(standing.line) };
+    case "failed":
+      return { tone: "failed", line: `${reach.reason} · ${standing.line}` };
+    case "unknown":
+      return standing;
+  }
 }
 
 function Standing(
@@ -979,9 +1043,13 @@ function Standing(
   return (
     <>
       {standing === null ? null : (
-        <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
-          {null}
-        </ConnectorStatus>
+        <ReachedStanding listing={listing} page={page} standing={standing}>
+          {({ tone, line }) => (
+            <ConnectorStatus name={name} tone={tone} line={line}>
+              {null}
+            </ConnectorStatus>
+          )}
+        </ReachedStanding>
       )}
       {standing !== null && ended ? (
         <ConnectorLine tone="waiting">
@@ -1032,7 +1100,11 @@ function rowExtras(listing: ConnectorListing, page: ConnectorListPage) {
     "teamsAddUrl" in service
       ? service.teamsAddUrl
       : undefined;
-  return { difference, addToTeam };
+  return {
+    difference,
+    addToTeam: listing.standing === "connected" ? undefined : addToTeam,
+    teamUrl: listing.standing === "connected" ? addToTeam : undefined,
+  };
 }
 
 /** The menu without Tools, which only a listed server has. */
@@ -1123,6 +1195,7 @@ function AddJiraBotButton(
     return null;
   return (
     <Button
+      data-connector-add=""
       type="button"
       variant="outline"
       disabled={props.held}

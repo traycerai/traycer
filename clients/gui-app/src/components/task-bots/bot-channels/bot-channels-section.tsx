@@ -34,6 +34,7 @@ import { useBotListening } from "@/components/task-bots/bot-channels/listening/u
 import {
   inChatService,
   chatMembershipUnread,
+  offersNoChatService,
   type BotChannelsForm,
   type SlackChannelRow,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
@@ -81,6 +82,7 @@ import { GitlabRow } from "./gitlab/gitlab-channel";
 import { hasGitlabRow, isGitlabUnsettled } from "./gitlab/gitlab-channel-model";
 import type { GitlabChannel } from "./gitlab/use-gitlab-channel";
 import { ChannelSubmenu } from "./channel-submenu";
+import { LocalBotServices, type LocalBotMove } from "../local-bot-services";
 import { AddServices, type AddableService } from "./add-services";
 import { DiscordServerDialog } from "./discord/discord-choice-dialog";
 import { UnreadServiceRow } from "./unread-service-row";
@@ -538,6 +540,7 @@ interface ChannelSectionProps {
   readonly sandboxRemoved?: boolean;
   /** Whether the bot's computer is known to take connectors. */
   readonly takesConnectors: boolean;
+  readonly localMove?: LocalBotMove | null;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
   /** Opens the bot's name, for a service that can't take the one it has. */
@@ -567,16 +570,6 @@ function ChannelsReadStatus(props: {
       variant={undefined}
     />
   ) : null;
-}
-
-function offersNothing(form: BotChannelsForm): boolean {
-  const { channels, slackApp, teamsApp } = form;
-  return (
-    !slackApp.own &&
-    !teamsApp.own &&
-    !channels.data?.failed?.length &&
-    channels.data?.channels.length === 0
-  );
 }
 
 function jiraAppOutage({ query }: BotChannelsForm["jiraApp"]): boolean {
@@ -642,12 +635,13 @@ function jiraUnreadRow(
   };
 }
 
-/** Whether a read other than the channels one has something to draw. */
+/** Whether the section has something to draw besides the channels read. */
 function drawsOtherChats(
-  { form, discord, gitlab, mentions }: ChannelSectionProps,
+  { form, discord, gitlab, mentions, localMove }: ChannelSectionProps,
   mentionsUnread: boolean,
 ): boolean {
   return (
+    Boolean(localMove) ||
     discord.read.kind === "answered" ||
     discord.read.kind === "failed" ||
     gitlab.view.kind !== "none" ||
@@ -701,7 +695,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     !drawsOtherChats(props, mentionsUnread) &&
     !telegramDraws(telegram) &&
     !keepsTeams &&
-    (chats === null || offersNothing(form))
+    (chats === null || offersNoChatService(form))
   )
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
@@ -955,6 +949,14 @@ function unreadChats({ form, mentions, slack }: ChannelListProps) {
   return { slackUnread, teamsUnread };
 }
 
+function servicesToAdd(
+  { localMove, gitlab }: ChannelListProps,
+  services: readonly (ListedService | AddableService)[],
+): AddableService[] {
+  if (localMove || isGitlabUnsettled(gitlab.view)) return [];
+  return services.filter((service) => "onPress" in service);
+}
+
 function ChannelList(props: ChannelListProps): ReactNode {
   const { form, slack, github, discord, gitlab, telegram } = props;
   const { channels, mentions, chatsRead, mentionsUnread } = props;
@@ -991,6 +993,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
   const teams = useTeamsRow({
     reach,
     teamsApp: form.teamsApp,
+    nameEditorDisabled: props.disabled,
     bot: form.bot,
     named: form.named,
     // Nothing is offered or sent until the server has said this person may.
@@ -1194,6 +1197,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
       provider: "slack",
       row: (
         <SlackServiceRow
+          bot={form.bot}
+          connected={
+            form.slackApp.query.data?.state === "connected"
+              ? form.slackApp.query.data
+              : null
+          }
           slack={slack}
           state={slack.state}
           locked={ownAppLocked}
@@ -1391,17 +1400,20 @@ function ChannelList(props: ChannelListProps): ReactNode {
         />
       )}
       <AddServices
-        services={
-          isGitlabUnsettled(gitlab.view)
-            ? []
-            : services.filter((service) => "onPress" in service)
-        }
+        services={servicesToAdd(props, services)}
         inChatService={inAnyChat(props, ownApps)}
       >
         {rows.map(({ key, row }) => (
           <Fragment key={key}>{row}</Fragment>
         ))}
       </AddServices>
+      {props.localMove ? (
+        <LocalBotServices
+          {...props.localMove}
+          tab="channels"
+          listed={new Set(rows.map(({ provider }) => provider))}
+        />
+      ) : null}
       {mentions.active ? (
         <MentionPanel
           {...mentionProps}

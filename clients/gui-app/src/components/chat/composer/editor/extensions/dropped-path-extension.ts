@@ -230,7 +230,7 @@ export function composerDocumentJson(editor: Editor): JsonContent {
   return withBareCode(isJsonContent(cleared, 0) ? cleared : editor.getJSON());
 }
 
-function withBareCode(node: JsonContent): JsonContent {
+export function withBareCode(node: JsonContent): JsonContent {
   const { content, marks } = node;
   if (content !== undefined) {
     return { ...node, content: content.map(withBareCode) };

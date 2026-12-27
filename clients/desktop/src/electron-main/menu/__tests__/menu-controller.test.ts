@@ -540,7 +540,7 @@ class FakeAppContents {
     electronState.dispatchRendererEvent(channel, payload);
   });
 
-  on(event: string, listener: (...args: unknown[]) => void): this {
+  on(event: string, listener: Parameters<EventEmitter["on"]>[1]): this {
     this.emitter.on(event, listener);
     return this;
   }

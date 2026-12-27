@@ -289,9 +289,6 @@ describe("PaneOpener categorized root", () => {
       screen.getByRole("option", { name: "Threads → Gamma thread" }),
     ).not.toBeNull();
     expect(
-      screen.getByRole("option", { name: "Workers → Delta worker" }),
-    ).not.toBeNull();
-    expect(
       screen.queryByRole("option", { name: "Files → Files leaf" }),
     ).toBeNull();
 

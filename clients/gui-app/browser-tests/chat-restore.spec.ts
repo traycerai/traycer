@@ -7,6 +7,7 @@ declare global {
     __restoreChat?: {
       stop: () => void;
       arrive: () => void;
+      question: () => void;
       directory: () => void;
       folders: () => void;
       models: () => void;
@@ -536,14 +537,356 @@ for (const variant of ["missing", "longLabel"])
     },
   );
 
-test("an explicitly folderless chat has no folder slot", async ({ page }) => {
+test("a restored folderless chat offers Add folder without a folder chip", async ({
+  page,
+}) => {
   await page.goto(fixture("chat-unlabelled-closed") + "?restore&folderless");
   await page.waitForFunction(() => window.__restoreChat !== undefined);
   await page.evaluate(() => window.__restoreChat?.arrive());
   await expect(page.getByText("An earlier message")).toBeVisible();
-  await expect(
-    page
-      .getByTestId("workspace-summary-trigger")
-      .or(page.getByTestId("folder-add")),
-  ).toHaveCount(0, { timeout: 1000 });
+  const add = page.getByRole("button", { name: "Add folder", exact: true });
+  await expect(add).toBeVisible({ timeout: 1000 });
+  await expect(add).toBeEnabled({ timeout: 1000 });
+  await expect(page.getByTestId("workspace-summary-trigger")).toHaveCount(0, {
+    timeout: 1000,
+  });
+});
+
+// Step the shared status clock while the real host and layout waits are held.
+async function openWait(page: Page, extra: string) {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  await page.goto(
+    fixture("chat-unlabelled-closed") +
+      "?restore&typed&holdReads&known" +
+      extra,
+  );
+  await page.clock.runFor(160);
+  await page.evaluate(() => window.__mountTask?.());
+  await page.evaluate(() => document.fonts.ready);
+}
+
+async function waitFrame(page: Page, text: string) {
+  const status = page.getByRole("status").filter({ hasText: text });
+  await expect(status).toHaveCount(1);
+  expect([`- status: ${text}`, `- status:\n  - paragraph: ${text}`]).toContain(
+    await status.ariaSnapshot(),
+  );
+  return status.evaluate((line) => {
+    const spinner = line.querySelector('[aria-hidden="true"]');
+    const glyph = Array.from(spinner?.children ?? [])
+      .filter((node) =>
+        node.checkVisibility({
+          visibilityProperty: true,
+          opacityProperty: true,
+        }),
+      )
+      .map((node) => node.textContent)
+      .join("");
+    const label = line.querySelector("p") ?? line;
+    const shimmer = label.querySelector<HTMLElement>(".working-text-shimmer");
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const rect = range.getBoundingClientRect();
+    const box = spinner?.getBoundingClientRect();
+    return {
+      glyph,
+      sweep: shimmer?.style.backgroundPosition ?? "",
+      gradient: shimmer ? getComputedStyle(shimmer).backgroundImage : "none",
+      position: [Math.round(rect.x + rect.width / 2), rect.y, box?.x, box?.y],
+    };
+  });
+}
+
+test("the first chat cover continues the saved pane's dots on the phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  await openWait(page, "&shell&arm&overflow");
+  const text = "Loading conversation…";
+  const first = await waitFrame(page, text);
+  await page.clock.runFor(240);
+  const next = await waitFrame(page, text);
+  expect(next.glyph).not.toBe(first.glyph);
+  expect(next.gradient).toContain("linear-gradient");
+  expect(next.sweep).not.toBe(first.sweep);
+  await page.evaluate(() => window.__giveHandle?.());
+  await page.evaluate(() => window.__taskReady?.());
+  await expect(page.getByTestId("first-chat-cover")).toBeVisible();
+  expect(await waitFrame(page, text)).toEqual(next);
+  await page.clock.runFor(80);
+  const after = await waitFrame(page, text);
+  expect(after.glyph).not.toBe(next.glyph);
+  expect(after.sweep).not.toBe(next.sweep);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.runFor(400);
+  expect(await waitFrame(page, text)).toEqual(after);
+});
+
+test("the dots keep moving when the transcript starts measuring", async ({
+  page,
+}) => {
+  await openWait(page, "");
+  const before = "Connecting to the host…";
+  const first = await waitFrame(page, before);
+  await page.clock.runFor(240);
+  const next = await waitFrame(page, before);
+  expect(next.glyph).not.toBe(first.glyph);
+  const resume = await holdFrames(page);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  expect(next.gradient).toBe("none");
+  const text = "Loading conversation…";
+  const preparing = await waitFrame(page, text);
+  expect(preparing.position).toEqual(next.position);
+  expect(preparing.glyph).toBe(next.glyph);
+  expect(preparing.gradient).toContain("linear-gradient");
+  await page.clock.runFor(80);
+  const after = await waitFrame(page, text);
+  expect(after.glyph).not.toBe(next.glyph);
+  expect(after.sweep).not.toBe(preparing.sweep);
+  await resume.evaluate((play) => play());
+  await page.clock.runFor(240);
+  await expect(page.getByText("An earlier message")).toBeVisible();
+});
+
+test("the task wait keeps a single still glyph with reduced motion", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  await page.goto(fixture("task-column") + "?hold&recovery");
+  await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
+  const task = page.getByText("Loading task…");
+  await expect(task).toBeVisible();
+  const first = await waitFrame(page, "Loading task…");
+  expect(first.glyph).toHaveLength(1);
+  expect(first.gradient).toBe("none");
+  expect(first.sweep).toBe("");
+  await page.clock.runFor(240);
+  expect(await waitFrame(page, "Loading task…")).toEqual(first);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  // Chromium delivers the media change asynchronously. The shimmer writes
+  // its first position when it rejoins the shared clock, even while paused.
+  await expect(task).toHaveAttribute("style", /background-position:/);
+  const normal = await waitFrame(page, "Loading task…");
+  expect(normal.gradient).toContain("linear-gradient");
+  expect(normal.glyph).toHaveLength(1);
+  await page.clock.runFor(80);
+  const next = await waitFrame(page, "Loading task…");
+  expect(next.glyph).toHaveLength(1);
+  expect(next.glyph).not.toBe(normal.glyph);
+  expect(next.sweep).not.toBe(normal.sweep);
+});
+
+test("split panes show one spinner each on the same frame", async ({
+  page,
+}) => {
+  await openWait(page, "&shell&arm&overflow&split");
+  const lines = page
+    .getByRole("status")
+    .filter({ hasText: "Loading conversation…" });
+  await expect(lines).toHaveCount(2);
+  await page.clock.runFor(240);
+  const glyphs = await lines.evaluateAll((nodes) =>
+    nodes.map(
+      (node) =>
+        node.querySelector<HTMLElement>('[aria-hidden="true"]')?.innerText,
+    ),
+  );
+  expect(glyphs[0]).toHaveLength(1);
+  expect(glyphs[1]).toBe(glyphs[0]);
+});
+
+test("the first switch to a prewarmed bot paints no loading line", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&sibling&long");
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await page.evaluate(() => document.fonts.ready);
+  await nextFrames(page, 15);
+  await installFrameReader(page);
+  const film = await page.evaluateHandle(() => {
+    const frames: {
+      bot: string | undefined;
+      previous: boolean;
+      loading: boolean;
+      covered: boolean;
+      message: number | null;
+      editor: number[] | null;
+    }[] = [];
+    const visible = (selector: string) =>
+      Array.from(document.querySelectorAll(selector)).find((el) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      );
+    const cover = '[data-testid="chat-tile-preparing"]';
+    const waits = [
+      cover + " > *",
+      '[data-testid^="chat-tile-pre-content-"]',
+      '[data-testid="first-chat-cover"]',
+      '[data-testid="chat-transcript-placeholder-row"]',
+      '[data-testid="canvas-skeleton"]',
+    ].join(",");
+    const stop = window.__inEveryFrame((frame) => {
+      const editor = visible(
+        "[data-chat-composer] [contenteditable=true]",
+      )?.getBoundingClientRect();
+      const centre = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      frames[frame - 1] = {
+        bot: document.querySelector<HTMLElement>('[data-testid="chat-tile"]')
+          ?.dataset.nodeId,
+        previous: !!visible('[data-message-id="other-message"]'),
+        loading: !!visible(waits),
+        covered:
+          !!visible(cover) &&
+          !!centre?.closest(".bg-canvas") &&
+          !visible("[data-row-key]"),
+        message:
+          visible('[data-message-id="message-35"]')?.getBoundingClientRect()
+            .top ?? null,
+        editor: editor
+          ? [editor.left, editor.top, editor.width, editor.height]
+          : null,
+      };
+    });
+    return { frames, stop };
+  });
+  await nextFrames(page, 2);
+  await page.getByRole("button", { name: "Switch bot" }).click();
+  await expect(page.getByText("An earlier message")).toBeVisible();
+  await nextFrames(page, 15);
+  const frames = await film.evaluate(({ frames, stop }) => {
+    stop();
+    return frames;
+  });
+  const first = frames.findIndex(
+    (frame) => frame.bot === "chat-unlabelled-closed",
+  );
+  expect(first).toBeGreaterThan(0);
+  expect(frames[first - 1].previous).toBe(true);
+  const arriving = frames.slice(first);
+  const last = arriving.at(-1);
+  expect(last?.editor).toBeTruthy();
+  expect(last?.message).toBeGreaterThan(0);
+  expect(arriving.filter((frame) => frame.previous || frame.loading)).toEqual(
+    [],
+  );
+  // Until the rows are ready only the tile background and the final message
+  // box can show. The first visible message must already be at rest.
+  const seen = arriving.findIndex((frame) => frame.message !== null);
+  for (const [index, frame] of arriving.entries()) {
+    expect(frame.editor).toEqual(last?.editor);
+    if (index < seen) expect(frame.covered).toBe(true);
+    else expect(frame.message).toBe(last?.message);
+  }
+});
+
+test("a message sent while the first rows settle goes to the selected bot", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&sibling&long");
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await nextFrames(page, 15);
+  const resume = await holdFrames(page);
+  await page
+    .getByRole("button", { name: "Switch bot" })
+    .evaluate((button: HTMLElement) => button.click());
+  const input = page.getByTestId("composer-editor");
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  await expect(page.getByText("An earlier message")).toBeHidden();
+  const transcript = page.locator("[data-chat-transcript]");
+  expect(await transcript.evaluate((el) => !!el.closest("[inert]"))).toBe(true);
+  await input.click();
+  await page.keyboard.type("New bot only");
+  await expect(input).toHaveText("New bot only");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__restoreChat?.actions()))
+    .toContain("New bot only");
+  const frames = await page.evaluate(() => window.__restoreChat?.actions());
+  expect(JSON.parse(frames ?? "[]")).toEqual([
+    expect.objectContaining({ kind: "send", chatId: "chat-unlabelled-closed" }),
+  ]);
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  await resume.evaluate((play) => play());
+  await expect(page.getByText("An earlier message")).toBeVisible();
+});
+
+async function freezeBeforeLayout(page: Page) {
+  // A retrying assertion must never wait through the very blank it checks.
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+}
+
+test("a prewarmed interview keeps a line while the card replaces the message box", async ({
+  page,
+}) => {
+  await freezeBeforeLayout(page);
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&sibling&long&interview",
+  );
+  await page.clock.runFor(160);
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await page.clock.runFor(400);
+  await page
+    .getByRole("button", { name: "Switch bot" })
+    .evaluate((button: HTMLElement) => button.click());
+  await expect(page.getByTestId("interview-card")).toBeAttached();
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  expect(await page.getByText("Loading conversation…").isVisible()).toBe(true);
+  await expect(page.getByTestId("interview-card")).toBeHidden();
+  await page.clock.resume();
+  await expect(page.getByTestId("interview-card")).toBeVisible();
+  await expect(page.getByTestId("chat-tile-preparing")).toHaveCount(0);
+});
+
+test("a restore that receives its snapshot off screen keeps a line until the rows are ready", async ({
+  page,
+}) => {
+  await freezeBeforeLayout(page);
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&background&long&saved",
+  );
+  await page.clock.runFor(160);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await page.clock.runFor(400);
+  await page.evaluate(() => window.__restoreChat?.present());
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  expect(await page.getByText("Loading conversation…").isVisible()).toBe(true);
+  await expect(page.getByTestId("composer-editor")).toBeHidden();
+  await page.clock.resume();
+  await expect(page.getByText("Earlier request 10")).toBeVisible();
+});
+
+test("a chat questioned during first layout never shows controls for the withdrawn text", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&sibling&long&ahead",
+  );
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await nextFrames(page, 15);
+  const resume = await holdFrames(page);
+  await page
+    .getByRole("button", { name: "Switch bot" })
+    .evaluate((button: HTMLElement) => button.click());
+  const input = page.getByTestId("composer-editor");
+  await expect(page.getByTestId("chat-tile-preparing")).toContainText(
+    "Loading conversation…",
+  );
+  await expect(page.getByText("An earlier message")).toBeAttached();
+  await expect(input).toBeHidden();
+  await page.evaluate(() => window.__restoreChat?.question());
+  await expect(page.getByText("An earlier message")).toHaveCount(0);
+  await resume.evaluate((play) => play());
+  await nextFrames(page, 4);
+  await expect(input).toBeHidden();
 });

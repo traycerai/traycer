@@ -71,6 +71,7 @@ describe("<OpeningBehaviorPanel /> links", () => {
     choose("Images", "In default browser");
 
     expect(useSettingsStore.getState().linkOpen).toEqual({
+      chosen: true,
       default: "per-kind",
       markdown: "external",
       terminal: "external",

@@ -196,12 +196,12 @@ export function managedGithubServer(account: GithubConnectorAccount) {
   };
 }
 
-/** Chooses "Disconnect from …" in the "⋯" of an account's own line. */
+/** Chooses the row-scoped Disconnect action from its "⋯" menu. */
 export function chooseDisconnect(line: HTMLElement): void {
   fireEvent.keyDown(within(line).getByRole("button", { name: /^More for / }), {
     key: "Enter",
   });
-  fireEvent.click(screen.getByRole("menuitem", { name: /^Disconnect from / }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Disconnect for / }));
 }
 
 /** Answers the open Disconnect question with its own Disconnect. */

@@ -20,7 +20,10 @@ import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schema
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { cn } from "@/lib/utils";
 import { PersonAvatar } from "@/components/identity/person-avatar";
-import { usePersonIdentity } from "@/hooks/identity/use-person-identity";
+import {
+  useIsOutsideTask,
+  usePersonIdentity,
+} from "@/hooks/identity/use-person-identity";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -615,6 +618,7 @@ function CommentEntry(props: CommentEntryProps) {
     author?.displayName ??
     comment.author.fallbackHandle ??
     comment.author.userId;
+  const isOutsideTask = useIsOutsideTask(comment.author.userId);
 
   return (
     <li className="flex flex-col gap-1.5" data-slot="comment-entry">
@@ -626,6 +630,11 @@ function CommentEntry(props: CommentEntryProps) {
           size="sm"
         />
         <span className="truncate text-ui-sm font-medium">{authorLabel}</span>
+        {isOutsideTask ? (
+          <Badge variant="muted" size="xs">
+            Not in this task
+          </Badge>
+        ) : null}
         <time
           className="text-ui-xs text-muted-foreground"
           dateTime={new Date(comment.createdAt).toISOString()}

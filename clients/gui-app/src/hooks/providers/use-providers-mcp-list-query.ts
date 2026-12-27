@@ -25,6 +25,8 @@ export function useProvidersMcpList(args: {
   /** The environment read has no native account, even the Terminal one. */
   readonly account?: ProviderNativeAccountSelector | null | "environment";
   readonly enabled: boolean;
+  /** False leaves asking again while a server is discovered to another reader. */
+  readonly polls?: boolean;
 }): UseQueryResult<McpListData, HostRpcError> {
   const client = useHostClient();
   const listParams = {
@@ -82,6 +84,7 @@ export function useProvidersMcpList(args: {
   const servers = query.data?.servers;
   const needsPoll =
     args.enabled &&
+    args.polls !== false &&
     (servers ?? []).some(
       (server) => server.discoveryPending || server.status === "connecting",
     );

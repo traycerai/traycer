@@ -55,6 +55,62 @@ const gaps = transcriptListRows({
 
 describe("the screen held during a replacement", () => {
   it.each([true, false])(
+    "keeps the next piece and pending send without reviving older changes with the steer present %s",
+    (present) => {
+      const owner = {};
+      const worker = (id: string) => ({
+        ...model("worker-skills:" + id),
+        persistentMessageId: null,
+      });
+      const before = [
+        model("assistant:turn:part:0"),
+        model("steer"),
+        worker("steer"),
+      ];
+      const rows = transcriptListRows({
+        window: null,
+        rendered: before,
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      rememberDrawnScreen({
+        owner,
+        identity,
+        rows,
+        first: 0,
+        last: 2,
+        epoch: 1,
+        atEnd: true,
+        tail: before[2],
+      });
+      const send = {
+        ...model("pending"),
+        role: "user" as const,
+        persistentMessageId: null,
+      };
+      const held = heldPresentation({
+        owner,
+        identity,
+        window: { ...rebuilding, unavailableRowIds: present ? [] : ["steer"] },
+        rows: gaps,
+        rendered: [
+          worker("old"),
+          before[0],
+          ...(present ? [before[1]] : []),
+          model("assistant:turn:part:1"),
+          send,
+        ],
+      });
+      expect(held?.rows.map((row) => row.key)).toEqual([
+        "assistant:turn:part:0",
+        ...(present ? ["steer"] : []),
+        "assistant:turn:part:1",
+        "pending",
+      ]);
+    },
+  );
+
+  it.each([true, false])(
     "keeps two steers ahead of a tall send with the prior body present %s",
     (prior) => {
       const owner = {};

@@ -1,5 +1,5 @@
 /**
- * Everything that can still name the retired Layout page opens Customization on
+ * Everything that can still name the retired Layout page opens Appearance on
  * Layout presets, once: a link, the modal's saved section, and a
  * saved Settings tab, whether it owns the route or sits beside a task. The
  * real tab host draws the page, so a tab the app leaves stays mounted.

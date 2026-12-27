@@ -51,9 +51,7 @@ import { cn } from "@/lib/utils";
  * - `AppShell` mounts the status-bar strip;
  * - `AppStatusBar` decides the usage cluster and the resource segment exist;
  * - `chat-messages` mounts the turn minimap;
- * - the chat tile decides its dock exists;
- * - `top-level-tab-host`, the mobile drawer and the palette gate on the Home
- *   tab's existence.
+ * - the chat tile decides its dock exists.
  *
  * Those read the same values through the same hooks, which is what makes a
  * region's `shown` one answer rather than two - but they are never WRAPPED: an

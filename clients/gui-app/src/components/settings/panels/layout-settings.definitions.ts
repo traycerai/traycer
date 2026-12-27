@@ -81,8 +81,9 @@ export const LAYOUT_MEMBERS = {
     label: surfaceGroupLabel("topBar"),
     description: null,
     breadcrumb: null,
+    // Phones still offer Side tab view when Tracy is off.
     availableWhen: alwaysAvailable,
-    keywords: ["tabs", "home", "top bar", "title bar"],
+    keywords: ["tabs", "top bar", "title bar"],
   },
   /**
    * Where the task tabs sit: a surface-level row, because the tab strip is not

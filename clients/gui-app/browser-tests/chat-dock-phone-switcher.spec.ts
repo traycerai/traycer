@@ -625,6 +625,24 @@ test.describe("phone switcher tabs", () => {
       '[data-testid="chat-dock-attached-panel-resize"]',
     );
     await expect(handle).toBeVisible();
+    // The panel takes its measured height a few frames after it is drawn, and
+    // its handle moves with it: a press before that can miss the handle.
+    const slot = page.locator('[data-testid="chat-dock-attached-panel-slot"]');
+    await expect
+      .poll(() =>
+        slot.evaluate((element) => {
+          const content = element.querySelector(
+            '[data-testid="chat-dock-attached-panel-resize"]',
+          )?.parentElement;
+          return (
+            content instanceof HTMLElement &&
+            element instanceof HTMLElement &&
+            element.style.height.endsWith("px") &&
+            element.offsetHeight === content.offsetHeight
+          );
+        }),
+      )
+      .toBe(true);
     await handle.evaluate((element) => {
       element.addEventListener(
         "pointerdown",

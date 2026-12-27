@@ -53,6 +53,7 @@ import {
   type BotBindingsList,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import {
+  sameChoices,
   sharedValues,
   shownDraft,
   withFiltersShared,
@@ -60,6 +61,7 @@ import {
 import { chosenPlaces } from "@/hooks/bot-triggers/shared-trigger-places";
 import {
   everyListPicked,
+  pagerDutyTriggers,
   triggerServiceForm,
 } from "@/hooks/bot-triggers/trigger-form-services";
 import {
@@ -198,10 +200,13 @@ export type BotTriggersController = {
   ) => void;
   readonly setExisting: (draft: ExistingBindingDraft) => void;
   /**
-   * Saves the trigger a new form starts with, without opening the form. It
-   * opens where that trigger can't be saved, or is there already.
+   * Adds the chosen PagerDuty service or all services. A failure or an
+   * existing trigger opens the form with the same choice.
    */
-  readonly addAtOnce: (picked: PickedTriggerService) => Promise<void>;
+  readonly addAtOnce: (
+    installKey: string,
+    serviceId: string | null,
+  ) => Promise<void>;
   /**
    * Records that `serviceKey`'s options read answered `not_connected`, or
    * cleared that. Write planning treats the card as disconnected.
@@ -442,22 +447,40 @@ export function useBotTriggers(input: {
     if (made) setSaveFailure(null);
     return made;
   };
-  const addAtOnce = async (picked: PickedTriggerService): Promise<void> => {
+  const addAtOnce = async (
+    installKey: string,
+    serviceId: string | null,
+  ): Promise<void> => {
     if (savingRef.current) return;
+    const key = serviceDraftKey("pagerduty", installKey);
+    // A retained draft may carry an earlier proposal's receiver or replacement.
+    // A manual choice always creates its own trigger.
+    const start: NewTriggerDraft = {
+      provider: "pagerduty",
+      installKey,
+      scopeKey: ALL_SCOPE,
+      triggers: pagerDutyTriggers(serviceId),
+      start: pagerDutyTriggers(null),
+    };
+    if (newDraftService(planned, start) === undefined) return;
     setSaveFailure(null);
-    const start = Object.entries(draft.newDrafts).find(
-      ([, { provider, installKey }]) =>
-        provider === picked.provider && installKey === picked.installKey,
-    );
     const landed =
-      start !== undefined &&
-      !hasSameTrigger(read.owned, start[1]) &&
-      (await makeAtOnce(...start));
-    setHeld((current) =>
-      current.stamp === stamp && current.client === viewer.client
-        ? { ...withoutForms(current), adding: landed ? null : picked }
-        : current,
-    );
+      !hasSameTrigger(read.owned, start) && (await makeAtOnce(key, start));
+    setHeld((current) => {
+      if (
+        current.stamp !== stamp ||
+        current.client !== viewer.client ||
+        current.adding !== "choose"
+      )
+        return current;
+      return landed
+        ? withoutForms(current)
+        : {
+            ...current,
+            adding: { provider: "pagerduty", installKey },
+            newDrafts: { ...current.newDrafts, [key]: start },
+          };
+    });
   };
   const reopen = (change: (closed: Held) => Held): void => {
     setSaveFailure(null);
@@ -1436,19 +1459,27 @@ function hasSameTrigger(
   owned: readonly ConnectorBindingDetails[],
   { provider, installKey, scopeKey, triggers }: NewTriggerDraft,
 ): boolean {
+  const { shared } = triggerServiceForm(provider);
+  if (shared === undefined) return false;
+  const wanted = sharedValues(shared, triggers);
   return owned.some(
     (row) =>
       row.provider === provider &&
       row.installKey === installKey &&
-      row.scopeKey === scopeKey &&
-      row.triggers.some(
-        ({ kind, parameters }) =>
-          triggers.some((trigger) => trigger.kind === kind) &&
-          Object.values(parameters).every(
-            (value) =>
-              value === null || (Array.isArray(value) && value.length === 0),
-          ),
-      ),
+      row.triggers.some((trigger) => {
+        if (!triggers.some(({ kind }) => kind === trigger.kind)) return false;
+        const existing = sharedValues(shared, [trigger]);
+        // Older bindings can name their one service in the scope itself.
+        return (
+          sameChoices(
+            chosenPlaces(shared, row.scopeKey, existing),
+            chosenPlaces(shared, scopeKey, wanted),
+          ) &&
+          shared.groups.every(({ parameter }) =>
+            sameChoices(existing[parameter], wanted[parameter]),
+          )
+        );
+      }),
   );
 }
 

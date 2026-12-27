@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { connectorPlacesResponseReaderSchema } from "@traycer/protocol/environment/connector-places";
 import type { TeamsAppState } from "@traycer/protocol/environment/connector-teams-app";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -59,6 +60,10 @@ import {
   signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
+  placeRow,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
   discordPage,
   resetDiscordPage,
 } from "@/components/task-bots/bot-channels/__tests__/discord-page-mock";
@@ -75,6 +80,7 @@ import type { UseCloudChatListArgs } from "@/hooks/chats/use-cloud-chat-queries"
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import { createAppQueryClient } from "@/lib/query-client";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -845,7 +851,9 @@ describe("a request to add the bot to Slack", () => {
       const before = toggles();
       fireEvent.click(button("Open in Slack"));
 
-      expect(openLink.mock.calls).toEqual([[PAGE, "auth", expect.anything()]]);
+      expect(openLink.mock.calls).toEqual([
+        [PAGE, "service", expect.anything()],
+      ]);
       expect(toggles()).toEqual(before);
       expectFoundOnce(segment);
     },
@@ -1075,6 +1083,249 @@ describe("a request to add the bot to a Discord server", () => {
   const asksFor = (server: typeof ACME): ToolSegment =>
     proposal("discord", { ...ASKED, server }, false);
 
+  const general = placeRow({ place: "1", name: "general" });
+  const saved = { state: "added", name: "@QA Pebble", url: null } as const;
+  const fallback = "In a channel it's in, write @QA Pebble and your question.";
+
+  it("shows how to ask on the closed card as soon as the bot joins", async () => {
+    const server = discordServer("known");
+    const gate = Promise.withResolvers<void>();
+    server.base.state.placesGate = gate.promise;
+    server.base.state.places = placesPage({ places: [general] });
+    const segment = asksFor(ACME);
+    mount(server, segment, CONVERSATION);
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+    fireEvent.click(button("Allow"));
+
+    await screen.findByText("Added to Discord");
+    expect(
+      screen.getByText(
+        "In a channel it's in, write @Reviewer and your question.",
+      ),
+    ).not.toBeNull();
+    act(() => gate.resolve());
+    const notice = await screen.findByText(
+      "In #general, write @Reviewer and your question.",
+    );
+    expect(notice.closest("[inert]")).toBeNull();
+    expect(notice.closest("[data-settled]")?.getAttribute("data-open")).toBe(
+      "false",
+    );
+    expectFoundOnce(segment);
+  });
+
+  it("uses the first named channel on the saved card's server, even after scrolling back", async () => {
+    const server = discordServer("on-two");
+    server.base.state.places = placesPage({
+      places: [
+        placeRow({ place: "2", name: "#support", level: "everything" }),
+        general,
+      ],
+    });
+    const segment = proposal("discord", { ...saved, server: COMMUNITY }, false);
+    mount(server, segment, CONVERSATION);
+    const words = "In #support, write @QA Pebble and your question.";
+    await screen.findByText(words);
+    cleanup();
+    coolAllEpics();
+    mount(server, segment, CONVERSATION);
+
+    expect(screen.getByText(words)).not.toBeNull();
+    expect(opsOf(server.base, "places.list")).toMatchObject([
+      {
+        query: {
+          provider: "discord",
+          view: "set",
+          installKey: "55555555-0000-4000-8000-00000000000b",
+        },
+      },
+    ]);
+    expectFoundOnce(segment);
+  });
+
+  it.each([
+    { only: "no places", places: [] },
+    { only: "an Off channel", places: [{ ...general, level: "off" }] },
+    { only: "a thread", places: [{ ...general, thread: "2" }] },
+    { only: "a direct message", places: [{ ...general, kind: "direct" }] },
+  ])("keeps the generic instruction with $only", async ({ places }) => {
+    const server = discordServer("on");
+    server.base.state.places = connectorPlacesResponseReaderSchema.parse({
+      ...placesPage({}),
+      places,
+    });
+    server.base.state.allPlaces = { root: server.base.state.places };
+    mount(server, proposal("discord", saved, false), CONVERSATION);
+
+    await waitFor(() =>
+      expect(
+        opsOf(server.base, "places.list").map(({ query }) => query.view),
+      ).toEqual(["set", "all"]),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText(fallback)).not.toBeNull();
+  });
+
+  it("never suggests a channel from another server", async () => {
+    const server = discordServer("on");
+    server.base.state.places = placesPage({ places: [general] });
+    mount(
+      server,
+      proposal("discord", { ...saved, server: COMMUNITY }, false),
+      CONVERSATION,
+    );
+
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText(fallback)).not.toBeNull();
+    expect(opsOf(server.base, "places.list")).toEqual([]);
+  });
+
+  it("uses the saved Discord link when the person picked the server on Discord", async () => {
+    const server = discordServer("on-two");
+    server.base.state.places = placesPage({ places: [general] });
+    const url = "https://discord.com/channels/1002";
+    mount(server, proposal("discord", { ...saved, url }, false), CONVERSATION);
+    await screen.findByText("In #general, write @QA Pebble and your question.");
+    expect(opsOf(server.base, "places.list")).toMatchObject([
+      { query: { installKey: "55555555-0000-4000-8000-00000000000b" } },
+    ]);
+  });
+
+  it.each([null, "https://discord.com/channels/9999"])(
+    "does not guess between servers for an unresolved link %s",
+    async (url) => {
+      const server = discordServer("on-two");
+      server.base.state.places = placesPage({ places: [general] });
+      mount(
+        server,
+        proposal("discord", { ...saved, url }, false),
+        CONVERSATION,
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.getByText(fallback)).not.toBeNull();
+      expect(opsOf(server.base, "places.list")).toEqual([]);
+    },
+  );
+
+  it("does not name a channel while Discord is paused", async () => {
+    const server = discordServer("on");
+    server.base.state.places = placesPage({
+      places: [general],
+      paused: { at: "2026-12-27T00:00:00Z", byName: null },
+    });
+    mount(server, proposal("discord", saved, false), CONVERSATION);
+    await waitFor(() =>
+      expect(opsOf(server.base, "places.list")).toHaveLength(1),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText(fallback)).not.toBeNull();
+  });
+
+  it("uses only the first page of default channels after no configured channel qualifies", async () => {
+    const server = discordServer("on-two");
+    server.base.state.places = placesPage({
+      places: [{ ...general, kind: "direct" }],
+    });
+    server.base.state.allPlaces = {
+      root: connectorPlacesResponseReaderSchema.parse({
+        ...placesPage({ nextCursor: "more" }),
+        places: [
+          { ...general, place: "2", name: "quiet", level: "off" },
+          { ...general, updatedAt: null },
+          { ...general, place: "3", name: "news" },
+        ],
+      }),
+    };
+    const segment = proposal("discord", { ...saved, server: COMMUNITY }, false);
+    mount(server, segment, CONVERSATION);
+    const words = "In #general, write @QA Pebble and your question.";
+    await screen.findByText(words);
+    cleanup();
+    coolAllEpics();
+    mount(server, segment, CONVERSATION);
+
+    expect(screen.getByText(words)).not.toBeNull();
+    const reads = opsOf(server.base, "places.list").map(({ query }) => query);
+    expect(reads).toMatchObject([
+      { view: "set", installKey: "55555555-0000-4000-8000-00000000000b" },
+      { view: "all", installKey: "55555555-0000-4000-8000-00000000000b" },
+    ]);
+    expect(reads[1].cursor).toBeUndefined();
+  });
+
+  it.each([
+    { other: "none", extra: [], expected: fallback },
+    {
+      other: "news",
+      extra: [placeRow({ place: "2", name: "news" })],
+      expected: "In #news, write @QA Pebble and your question.",
+    },
+  ])(
+    "skips a cached default after a newer Off setting (other channel: $other)",
+    async ({ extra, expected }) => {
+      const server = discordServer("on");
+      server.base.state.places = placesPage({});
+      server.base.state.allPlaces = {
+        root: placesPage({
+          places: [{ ...general, updatedAt: null }, ...extra],
+        }),
+      };
+      mount(server, proposal("discord", saved, false), CONVERSATION);
+      await screen.findByText(
+        "In #general, write @QA Pebble and your question.",
+      );
+
+      // Opening Channels refreshes only "set". The cached "all" still has #general.
+      const key = botConnectorQueryKeys.places(
+        { client: server, signIn: server.signIn() },
+        { taskId: EPIC_ID, botOwnerKey: VIEWER, botChatId: BOT_ID },
+        {
+          provider: "discord",
+          installKey: "55555555-0000-4000-8000-00000000000a",
+        },
+        "set",
+      );
+      act(() => {
+        queryClient.setQueryData(key, {
+          ...placesPage({}),
+          places: [{ ...general, name: "renamed", level: "off" }],
+        });
+      });
+      await screen.findByText(expected);
+      expect(
+        opsOf(server.base, "places.list").map(({ query }) => query.view),
+      ).toEqual(["set", "all"]);
+    },
+  );
+
+  it("drops the channel after a refused refresh", async () => {
+    const server = discordServer("on");
+    server.base.state.places = placesPage({ places: [general] });
+    mount(
+      server,
+      proposal("discord", { ...saved, name: "QA Pebble" }, false),
+      CONVERSATION,
+    );
+    await screen.findByText("In #general, write @QA Pebble and your question.");
+
+    server.base.state.placesFailure = { kind: "forbidden" };
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText(fallback);
+  });
+
+  it("shows how to ask only for Discord and reads nothing for a teammate's saved cards", () => {
+    const server = discordServer("on");
+    mount(server, proposal("discord", saved, false), READER);
+    expect(screen.getByText(fallback)).not.toBeNull();
+    cleanup();
+    coolAllEpics();
+    mount(server, proposal("slack", saved, false), READER);
+
+    expect(screen.getByText("Added to Slack")).not.toBeNull();
+    expect(screen.queryByText(/and your question/)).toBeNull();
+    expect(server.base.requests).toEqual([]);
+  });
+
   it("asks with the server's name, and Allow adds the bot there", async () => {
     const server = discordServer("known");
     const segment = asksFor(ACME);
@@ -1143,7 +1394,7 @@ describe("a request to add the bot to a Discord server", () => {
     await screen.findByText("Added to Discord");
     fireEvent.click(button("Open in Discord"));
     expect(openLink.mock.calls).toEqual([
-      ["https://discord.com/channels/1001", "auth", expect.anything()],
+      ["https://discord.com/channels/1001", "service", expect.anything()],
     ]);
   });
 
@@ -1173,18 +1424,20 @@ describe("a request to add the bot to a Discord server", () => {
     });
   });
 
-  it("adds the bot and lets it join without asking on Always allow", async () => {
+  it("adds the bot and lets it join without asking on its Discord standing permission", async () => {
     const server = discordServer("known");
     mount(server, asksFor(ACME), CONVERSATION);
-    await waitFor(() => expect(button("Always allow").disabled).toBe(false));
+    await waitFor(() =>
+      expect(button(DISCORD_STANDING_LABEL).disabled).toBe(false),
+    );
     expect(
       screen
         .getAllByRole("button")
         .map(({ textContent }) => textContent)
         .slice(-3),
-    ).toEqual(["Allow", "Always allow", "Not now"]);
+    ).toEqual(["Allow", "Not now", DISCORD_STANDING_LABEL]);
 
-    fireEvent.click(button("Always allow"));
+    fireEvent.click(button(DISCORD_STANDING_LABEL));
 
     await screen.findByText("Added to Discord");
     expect(server.saves).toEqual([
@@ -1202,17 +1455,21 @@ describe("a request to add the bot to a Discord server", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("adds the bot all the same when Always allow can't be saved", async () => {
+  it("adds the bot all the same when its Discord standing permission can't be saved", async () => {
     const server = discordServer("known");
     server.refuses = true;
     mount(server, asksFor(ACME), CONVERSATION);
-    await waitFor(() => expect(button("Always allow").disabled).toBe(false));
+    await waitFor(() =>
+      expect(button(DISCORD_STANDING_LABEL).disabled).toBe(false),
+    );
 
-    fireEvent.click(button("Always allow"));
+    fireEvent.click(button(DISCORD_STANDING_LABEL));
 
     await screen.findByText("Added to Discord");
     await waitFor(() =>
-      expect(toastError.mock.calls).toEqual([["Couldn’t save Always allow"]]),
+      expect(toastError.mock.calls).toEqual([
+        [`Couldn’t save “${DISCORD_STANDING_LABEL}”`],
+      ]),
     );
     expect(adds(server)).toHaveLength(1);
   });
@@ -1228,24 +1485,36 @@ describe("a request to add the bot to a Discord server", () => {
     expect(server.saves).toEqual([]);
   });
 
-  it("has no Always allow for a bot that may join already", async () => {
+  it("has no Discord standing permission for a bot that may join already", async () => {
     const server = discordServer("known");
     server.allowed = [MAY_JOIN];
     mount(server, asksFor(ACME), CONVERSATION);
 
     await waitFor(() => expect(server.answered).toBe(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: DISCORD_STANDING_LABEL }),
+    ).toBeNull();
     expect(button("Allow")).toBeDefined();
+    const reserved = screen.getByText(DISCORD_STANDING_LABEL).closest("button");
+    expect(reserved?.disabled).toBe(true);
+    expect(reserved?.getAttribute("aria-hidden")).toBe("true");
+    expect(reserved?.classList.contains("invisible")).toBe(true);
   });
 
-  it("draws no Always allow before it knows whether the bot may join", async () => {
+  it("draws no Discord standing permission before it knows whether the bot may join", async () => {
     const server = discordServer("known");
     server.unread = true;
     mount(server, asksFor(ACME), CONVERSATION);
 
     await waitFor(() => expect(button("Allow").disabled).toBe(false));
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: DISCORD_STANDING_LABEL }),
+    ).toBeNull();
+    const reserved = screen.getByText(DISCORD_STANDING_LABEL).closest("button");
+    expect(reserved?.disabled).toBe(true);
+    expect(reserved?.getAttribute("aria-hidden")).toBe("true");
+    expect(reserved?.classList.contains("invisible")).toBe(true);
   });
 
   it("tells two servers of one name apart", async () => {
@@ -1311,7 +1580,7 @@ describe("a request to add the bot to Teams", () => {
     } else {
       fireEvent.click(button("Open in Teams"));
       expect(openLink.mock.calls).toEqual([
-        [openUrl, "auth", expect.anything()],
+        [openUrl, "service", expect.anything()],
       ]);
     }
   });
@@ -1401,3 +1670,5 @@ describe("a request for somebody the server lets change nothing", () => {
     ).toEqual([]);
   });
 });
+const DISCORD_STANDING_LABEL =
+  "Allow this bot to join other Discord servers without asking";

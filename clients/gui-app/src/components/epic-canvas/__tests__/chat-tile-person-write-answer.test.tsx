@@ -5,6 +5,11 @@ import type {
   ChatAccessVerdict,
   ChatRoleFact,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
+import type {
+  ChatRecordSummaryStreamV112,
+  ChatRecordSummaryV116,
+  ChatRecordSummaryV17,
+} from "@traycer/protocol/host/epic/chat-records";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   recordNegotiatedHostMethods,
@@ -13,6 +18,8 @@ import {
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { submitCapture } from "./chat-tile-queue-edit-captures";
+import { taskPanelChatList } from "@/components/task-bots/chat-rows";
+import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
 import {
   CHAT_ARTIFACT,
   chatHarness,
@@ -42,6 +49,25 @@ const UNCHECKED_NOTICE =
 const AGENT_NOTICE =
   "Workers take their work from their bot. Message the bot instead.";
 const OWNER = "owner-1";
+
+type ListedChat = ChatRecordSummaryV17 &
+  Pick<ChatRecordSummaryStreamV112, "publicId" | "ownerEpoch"> &
+  Partial<
+    Pick<
+      ChatRecordSummaryV116,
+      "chatKind" | "threadOf" | "anchorMessageId" | "anchorAt" | "parentKind"
+    >
+  >;
+
+function listedChat(overrides: Partial<ListedChat>): ListedChat {
+  return {
+    ...chatListRow(CHAT_ARTIFACT.id, "Chat 1", 1),
+    ownerUserId: OWNER,
+    originHostId: CHAT_ARTIFACT.hostId,
+    publicId: null,
+    ...overrides,
+  };
+}
 
 const DONE: ChatMigrationResult = {
   runId: 1,
@@ -121,6 +147,61 @@ async function openChatWithVerdict(): Promise<void> {
 }
 
 describe("host access verdicts on a live tile", () => {
+  it.each(["record-first", "access-first"] as const)(
+    "keeps the task panel and message box on their own frame in %s order",
+    async (order) => {
+      await openChatWithVerdict();
+      const handle = liveHandle();
+      handle.store
+        .getState()
+        .applyChatRecords(
+          [listedChat({ chatKind: "bot", parentKind: "none" })],
+          null,
+        );
+      expect(taskPanelChatList(handle.store.getState(), CHAT_ARTIFACT.id)).toBe(
+        "bots",
+      );
+
+      const applyRoleRow = (): void => {
+        act(() => {
+          handle.store.getState().applyChatRecords(
+            [
+              listedChat({
+                revision: 2,
+                chatKind: "agent",
+                parentChatId: "bot-a",
+                parentKind: "chat",
+              }),
+            ],
+            null,
+          );
+        });
+      };
+      const applyAccess = (): void =>
+        hostSays({ kind: "agent" }, { kind: "refused", code: "agent" });
+
+      if (order === "record-first") {
+        applyRoleRow();
+        expect(
+          taskPanelChatList(handle.store.getState(), CHAT_ARTIFACT.id),
+        ).toBe("agents");
+        expect(sendBox()).not.toBeNull();
+        applyAccess();
+        expect(sendBox()).toBeNull();
+      } else {
+        applyAccess();
+        expect(sendBox()).toBeNull();
+        expect(
+          taskPanelChatList(handle.store.getState(), CHAT_ARTIFACT.id),
+        ).toBe("bots");
+        applyRoleRow();
+        expect(
+          taskPanelChatList(handle.store.getState(), CHAT_ARTIFACT.id),
+        ).toBe("agents");
+      }
+    },
+  );
+
   it("opens on bot/allowed and closes when the host says updating", async () => {
     await openChatWithVerdict();
     expect(sendBox()).not.toBeNull();

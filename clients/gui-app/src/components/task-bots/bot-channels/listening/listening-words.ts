@@ -1,7 +1,7 @@
-import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type { PlaceLevel } from "@traycer/protocol/environment/connector-places";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 
-type LevelNames = Readonly<Record<ListeningLevel, string>>;
+type LevelNames = Readonly<Record<Exclude<PlaceLevel, "off">, string>>;
 
 /** How the app speaks of one chat service: its places, and what a bot hears there. */
 export interface ListeningWords {
@@ -139,8 +139,9 @@ export function listeningWords(provider: string): ListeningWords {
 export function levelLabel(
   provider: string,
   at: { readonly thread: string | null },
-  level: ListeningLevel,
+  level: PlaceLevel,
 ): string {
+  if (level === "off") return "Off";
   const { levels, threadLevels } = listeningWords(provider);
   return (at.thread === null ? levels : threadLevels)[level];
 }

@@ -1649,15 +1649,9 @@ function composeFleetEntries(
 }
 
 export interface DesktopLocalHostOutageSignalOptions {
-  /**
-   * Subscribes to the canonical two-lane status broadcast main already
-   * computes (`onHostControllerStatusBroadcast`), returning an unsubscribe.
-   * Reusing that tick source is deliberate: a second poll loop against
-   * `getStatus()` would re-create the main-thread starvation the broadcast's
-   * serialization exists to prevent.
-   */
+  /** Subscribe to mutation changes without polling the controller. */
   readonly subscribe: (
-    listener: (status: HostControllerStatus) => void,
+    listener: (status: Pick<HostControllerStatus, "mutation">) => void,
   ) => () => void;
   readonly readStatus: () => Promise<HostControllerStatus>;
   readonly log: AuthorityLog;
@@ -1676,32 +1670,24 @@ export interface DesktopLocalHostOutageSignalOptions {
  */
 export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
   private busy = false;
-  /**
-   * Whether a live broadcast tick has landed. The initial `readStatus()` is a
-   * READ racing a SUBSCRIPTION: a mutation that starts while that read is in
-   * flight arrives on the broadcast first, and letting the older read answer
-   * afterwards would clear the exemption for an outage that is genuinely
-   * under way - a false negative at exactly the wrong moment (P1.3 would fail
-   * over off a host the shell itself is restarting).
-   */
-  private observedBroadcast = false;
+  // A mutation update supersedes the initial read even if it reports idle.
+  private observedUpdate = false;
   private readonly listeners = new Set<(inExpectedOutage: boolean) => void>();
   private readonly unsubscribe: () => void;
 
   constructor(options: DesktopLocalHostOutageSignalOptions) {
     this.unsubscribe = options.subscribe((status) => {
-      this.observedBroadcast = true;
+      this.observedUpdate = true;
       this.apply(status.mutation !== null);
     });
     void options
       .readStatus()
       .then((status) => {
-        if (this.observedBroadcast) return;
+        if (this.observedUpdate) return;
         this.apply(status.mutation !== null);
       })
       .catch((error: unknown) => {
-        // A failed read is not evidence of an outage; stay false and let the
-        // next broadcast tick correct it.
+        // A failed read leaves the subscription in charge.
         options.log.debug("[selection-outage] initial status read failed", {
           error: String(error),
         });

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostBusyBreakdownV2 } from "@traycer/protocol/host/status/index";
+import type {
+  HostLifecycleMode,
+  HostLifecycleRunAdmission,
+} from "@traycer-clients/shared/platform/runner-host";
 
 vi.mock("@/lib/keybindings/platform", () => ({
   isMac: vi.fn(() => false),
@@ -131,20 +135,37 @@ describe("hostLifecycleOptionCopy", () => {
   });
 });
 
-describe("hostLifecycleModePromise", () => {
-  it("gives each mode's promise, and null for none", async () => {
-    const { hostLifecycleModePromise } =
-      await import("@/lib/host/host-lifecycle-copy");
+describe("hostStaysOnLine", () => {
+  function line(
+    mode: HostLifecycleMode,
+    admittedAs: HostLifecycleRunAdmission | null,
+  ): Promise<string | null> {
+    return import("@/lib/host/host-lifecycle-copy").then((copy) =>
+      copy.hostStaysOnLine({
+        desired: { mode, rev: 1, updatedBy: null, updatedAt: null },
+        applied: {
+          localHostCapability: "managed",
+          supervisor: "enforcing",
+          admittedAs,
+        },
+        pending: "none",
+      }),
+    );
+  }
 
-    expect(hostLifecycleModePromise("background")).toBe(
-      "keeps running after quit",
+  it("says what quitting does in each mode, and nothing for none", async () => {
+    expect(await line("background", null)).toBe("After you quit Traycer");
+    expect(await line("linked", null)).toBe("Until you quit Traycer");
+    expect(await line("ask", null)).toBe("Asks when you quit Traycer");
+    expect(await line("stop-if-idle", null)).toBe(
+      "Until you quit Traycer, if nothing is running",
     );
-    expect(hostLifecycleModePromise("linked")).toBe("stops with app");
-    expect(hostLifecycleModePromise("ask")).toBe("asks when you quit");
-    expect(hostLifecycleModePromise("stop-if-idle")).toBe(
-      "stops at quit if idle",
-    );
-    expect(hostLifecycleModePromise("none")).toBeNull();
+    expect(await line("none", null)).toBeNull();
+  });
+
+  it("says a host started in a terminal is not governed by the mode", async () => {
+    expect(await line("linked", "foreground")).toBe("Started in a terminal");
+    expect(await line("none", "foreground")).toBe("Started in a terminal");
   });
 });
 

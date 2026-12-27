@@ -787,7 +787,7 @@ export function releaseIndexLevel(
 }
 
 function answerOf(
-  answer: EpicIndexPinAnswer,
+  answer: Exclude<EpicIndexPinAnswer, { state: "held" }>,
   grade: EpicIndexPinGrade,
 ): ArtifactPinAnswer {
   switch (answer.state) {
@@ -915,7 +915,7 @@ export function applyIndexPinAnswer(
   answer: EpicIndexPinAnswer,
 ): ArtifactIndexState {
   const pin = indexPinOf(state, artifactId);
-  if (pin === null) return state;
+  if (pin === null || answer.state === "held") return state;
   const mapped = answerOf(answer, grade);
   return {
     ...state,

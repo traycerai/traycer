@@ -368,10 +368,6 @@ function createBaseRunnerHost(): IRunnerHost {
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
     cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
-    getTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -630,6 +626,8 @@ function createDirtyEpicHandle(
     outboundSyncBlocked: false,
     refusedChanges: [],
     conversionLoss: null,
+    lesson: null,
+    hasCurrentStatusSnapshot: false,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,
@@ -723,6 +721,10 @@ function createDirtyEpicHandle(
       });
       chatRecordListAnswerSequence.setState(answerSequence);
     },
+    chatsAhead: null,
+    aheadTakenBack: null,
+    aloneInTask: false,
+    showChatsAhead: () => undefined,
     applyChatRecordDeltas: () => undefined,
     applyChatRecordRefDeltas: () => undefined,
     refusesChatRow: () => false,
@@ -905,6 +907,32 @@ function resetStores(): void {
 }
 
 describe("<DesktopDialogHost />", () => {
+  it("shows the latest task activity as a compact time in Open task in New Window", async () => {
+    const now = Date.now();
+    const calls: {
+      openInNewWindow: Array<{
+        readonly epicId: string;
+        readonly title: string;
+        readonly tabId: string;
+      }>;
+    } = { openInNewWindow: [] };
+    setDesktopEpicOwnershipBridge(createDesktopWindowsBridgeForTests(calls));
+    cloudEpicTasks.data = [
+      Object.assign(
+        buildEpicTask("e-activity", "Activity task", now - 9 * 60 * 60_000),
+        { recentAt: now - (3 * 60 + 5) * 60_000 },
+      ),
+    ];
+    useDesktopDialogStore.getState().openEpicInNewWindow();
+
+    renderDesktopDialogHost(createRunnerHost([], [], []), "/");
+
+    const row = await screen.findByTestId(
+      "open-epic-new-window-row-e-activity",
+    );
+    expect(row.querySelector("time")?.textContent).toBe("3h");
+  });
+
   beforeEach(() => {
     window.localStorage.clear();
     resetStores();

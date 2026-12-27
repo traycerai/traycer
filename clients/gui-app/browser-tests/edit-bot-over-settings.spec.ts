@@ -100,11 +100,11 @@ test("the window's Close button closes only it, and focus is back on its Edit bu
   await expect(edit).toBeFocused();
 });
 
-test("Add to a bot keeps focus on its button while the bot opens, and gives it back when the bot closes", async ({
+test("Add a bot keeps focus on its button while the bot opens, and gives it back when the bot closes", async ({
   page,
 }) => {
   const row = await openBotList(page);
-  const add = row.getByRole("button", { name: "Add to a bot" });
+  const add = row.getByRole("button", { name: "Add a bot" });
   await add.click();
   await recordFocusOnBody(page);
 
@@ -122,11 +122,11 @@ test("Add to a bot keeps focus on its button while the bot opens, and gives it b
   await expect(add).toBeFocused();
 });
 
-test("Escape closes only the New bot window, and focus is back on Add to a bot", async ({
+test("Escape closes only the New bot window, and focus is back on Add a bot", async ({
   page,
 }) => {
   const row = await openBotList(page);
-  const add = row.getByRole("button", { name: "Add to a bot" });
+  const add = row.getByRole("button", { name: "Add a bot" });
   await add.click();
   await page
     .getByRole("menu", { name: "Add Sentry to a bot" })
@@ -173,12 +173,12 @@ const SIZES = [
   { name: "on a phone", width: 390, height: 844, hasTouch: true },
 ] as const;
 
-/** The app as it is on Home, or on the bot's task, with Settings then opened. */
+/** The app as it is on the Start Page, or on the bot's task, with Settings then opened. */
 async function openSettingsFromApp(
   page: Page,
-  behind: "home" | "task",
+  behind: "landing" | "task",
 ): Promise<Locator> {
-  await page.goto(`${fixture("edit-bot-over-settings")}?start=home`);
+  await page.goto(`${fixture("edit-bot-over-settings")}?start=landing`);
   await page.waitForFunction("window.__editBotOverSettings !== undefined");
   if (behind === "task") {
     await page.evaluate("window.__editBotOverSettings.openTask()");
@@ -219,10 +219,10 @@ for (const size of SIZES) {
       hasTouch: size.hasTouch,
     });
 
-    test("Ask in chat from Home ends on the bot's chat, its request written", async ({
+    test("Ask in chat from the Start Page ends on the bot's chat, its request written", async ({
       page,
     }, testInfo) => {
-      const row = await openSettingsFromApp(page, "home");
+      const row = await openSettingsFromApp(page, "landing");
 
       await askInChat(page, row);
 
@@ -233,10 +233,10 @@ for (const size of SIZES) {
       });
     });
 
-    test("a Listening link from Home ends on that chat in the task", async ({
+    test("a Listening link from the Start Page ends on that chat in the task", async ({
       page,
     }) => {
-      const row = await openSettingsFromApp(page, "home");
+      const row = await openSettingsFromApp(page, "landing");
       await editBot(page, row);
       await botWindow(page).getByRole("tab", { name: "Channels" }).click();
       await botWindow(page)
@@ -282,11 +282,11 @@ test.describe("on a phone", () => {
     await expect(edit).toBeFocused();
   });
 
-  test("Add to a bot opens the picked bot over the Settings page", async ({
+  test("Add a bot opens the picked bot over the Settings page", async ({
     page,
   }) => {
     const row = await openBotList(page);
-    const add = row.getByRole("button", { name: "Add to a bot" });
+    const add = row.getByRole("button", { name: "Add a bot" });
     await add.click();
     await page
       .getByRole("dialog", { name: "Add Sentry to a bot" })
