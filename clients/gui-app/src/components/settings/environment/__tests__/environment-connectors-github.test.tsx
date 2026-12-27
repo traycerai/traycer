@@ -680,6 +680,6 @@ describe("initial Connectors loading", () => {
     expect(
       within(github).queryByText("Couldn't load GitHub accounts. Try again."),
     ).toBeNull();
-    expect(github.querySelector(SPINNER)).toBeNull();
+    await waitFor(() => expect(github.querySelector(SPINNER)).toBeNull());
   });
 });
