@@ -8,7 +8,7 @@ import { BrandMark, PhotoBloom } from "@/components/auth/cinematic-backdrop";
 import { SignInButton } from "@/components/layout/header/sign-in-button";
 import { getClientAppVersionLabel } from "@/lib/app-version";
 import type { ShellAdmissionRefusal } from "@/hooks/auth/use-shell-local-plane-admission";
-import { useHiddenByLaunchCover } from "@/lib/launch/launch-cover";
+import { useLaunchCoverUp } from "@/lib/launch/launch-cover";
 import { cn } from "@/lib/utils";
 
 const SIGN_IN_COLOR_VARS =
@@ -58,7 +58,7 @@ export function AuthLandingPage(props: {
   // on this page to READ something, and an animation in front of that sentence
   // delays the one thing the screen exists to say.
   const covered = useAuthSplashCover() && props.refusal === null;
-  const underLaunchCover = useHiddenByLaunchCover();
+  const underLaunchCover = useLaunchCoverUp();
 
   return (
     // min-h-full, not min-h-svh: the standalone shell owns the viewport

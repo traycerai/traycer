@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   HoldLaunchCover,
   LaunchCoverExit,
-  useHiddenByLaunchCover,
   useHoldLaunchCover,
+  useLaunchCoverUp,
 } from "@/lib/launch/launch-cover";
 
 /** The cover's own animations, and those of the pieces inside it. */
@@ -19,7 +19,7 @@ function BootSurface(): null {
 }
 
 function HiddenProbe(): ReactNode {
-  return <output>{useHiddenByLaunchCover() ? "hidden" : "seen"}</output>;
+  return <output>{useLaunchCoverUp() ? "hidden" : "seen"}</output>;
 }
 
 /**
@@ -90,11 +90,12 @@ describe("the launch cover", () => {
 
     await end(animations);
     expect(cover.dataset.leaving).toBe("app");
-    expect(view.container.textContent).toBe("seen");
     expect(cover.isConnected).toBe(true);
+    expect(view.container.textContent).toBe("hidden");
 
     await end(animations);
     expect(cover.isConnected).toBe(false);
+    expect(view.container.textContent).toBe("seen");
   });
 
   it("waits for a page that is still loading, through a change of holder", async () => {

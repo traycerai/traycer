@@ -1,4 +1,9 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createStore, useStore } from "zustand";
 
 /**
@@ -17,15 +22,21 @@ const HAND_OVER_MS = 1_000;
  */
 type LaunchCoverHolder = "boot" | "page";
 
-interface LaunchCoverState extends Readonly<Record<LaunchCoverHolder, number>> {
-  readonly leaving: boolean;
+const holders = createStore<Readonly<Record<LaunchCoverHolder, number>>>()(
+  () => ({ boot: 0, page: 0 }),
+);
+
+const removalListeners = new Set<() => void>();
+
+function onCoverRemoved(listener: () => void): () => void {
+  removalListeners.add(listener);
+  return () => removalListeners.delete(listener);
 }
 
-const coverState = createStore<LaunchCoverState>()(() => ({
-  boot: 0,
-  page: 0,
-  leaving: false,
-}));
+function removeCover(cover: HTMLElement): void {
+  cover.remove();
+  for (const listener of removalListeners) listener();
+}
 
 function launchCover(): HTMLElement | null {
   return document.getElementById("launch-cover");
@@ -35,11 +46,8 @@ export function launchCoverUp(): boolean {
   return launchCover() !== null;
 }
 
-/** Whether the calling component mounted under a cover that still hides it. */
-export function useHiddenByLaunchCover(): boolean {
-  const [mountedUnder] = useState(launchCoverUp);
-  const leaving = useStore(coverState, (state) => state.leaving);
-  return mountedUnder && !leaving;
+export function useLaunchCoverUp(): boolean {
+  return useSyncExternalStore(onCoverRemoved, launchCoverUp);
 }
 
 /** Resolves when every running animation of the cover has played to its end. */
@@ -54,9 +62,9 @@ async function played(cover: HTMLElement): Promise<void> {
 /** Keeps the launch cover up while the calling component is mounted. */
 export function useHoldLaunchCover(holder: LaunchCoverHolder): void {
   useLayoutEffect(() => {
-    coverState.setState((state) => ({ [holder]: state[holder] + 1 }));
+    holders.setState((state) => ({ [holder]: state[holder] + 1 }));
     return () => {
-      coverState.setState((state) => ({ [holder]: state[holder] - 1 }));
+      holders.setState((state) => ({ [holder]: state[holder] - 1 }));
     };
   }, [holder]);
 }
@@ -68,8 +76,8 @@ export function HoldLaunchCover(): null {
 
 /** Mounted once, above everything that can hold the cover. */
 export function LaunchCoverExit(): null {
-  const booting = useStore(coverState, (state) => state.boot > 0);
-  const held = useStore(coverState, (state) => state.boot + state.page > 0);
+  const booting = useStore(holders, (state) => state.boot > 0);
+  const held = useStore(holders, (state) => state.boot + state.page > 0);
   const [arrived, setArrived] = useState(false);
   const [slow, setSlow] = useState(false);
   useEffect(() => {
@@ -88,12 +96,11 @@ export function LaunchCoverExit(): null {
       if (cover.dataset.leaving !== undefined) {
         // The boot surface gave way in the middle of the crossfade: without
         // its logo underneath, the cover's would show over the app.
-        if (cover.dataset.leaving === "wait" && !booting) cover.remove();
+        if (cover.dataset.leaving === "wait" && !booting) removeCover(cover);
         return;
       }
       cover.dataset.leaving = booting ? "wait" : "app";
-      coverState.setState({ leaving: true });
-      void played(cover).then(() => cover.remove());
+      void played(cover).then(() => removeCover(cover));
     });
     return () => cancelAnimationFrame(frame);
   }, [arrived, booting, held, slow]);
