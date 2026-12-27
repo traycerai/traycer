@@ -176,8 +176,8 @@ export default defineConfig({
   plugins: [
     vitestRunTemp(),
     ...compiledAsShipped([
-      REACT_COMPILER_REGRESSION_FILES,
       /[/\\]use-registered-host-environment-statuses\.ts$/,
+      REACT_COMPILER_REGRESSION_FILES,
       /[/\\](?:use-mention-items|new-bot-window|use-cached-providers-list)\.(?:ts|tsx)$/,
     ]),
     react(),
