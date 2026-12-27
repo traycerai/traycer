@@ -66,6 +66,7 @@ import {
   markOptionalFocusRequest,
   readOptionalFocusRequest,
 } from "@/lib/optional-focus-requests";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   emptyTabStripLayout,
@@ -79,6 +80,8 @@ import {
   warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 
 /**
  * The real-store suite for opening a requested artifact from the route.
@@ -127,6 +130,8 @@ const openEpicHandleState = vi.hoisted(() => ({
   setLastFocusedThreadId: vi.fn(),
   chats: { byId: {}, allIds: [] },
   chatRecordRefs: { byKey: {} },
+  chatRecordHeads: {},
+  evictedChatIds: new Set<string>(),
   chatRetractions: {},
   chatMigration: {
     generation: null,
@@ -159,6 +164,8 @@ const elsewhere = vi.hoisted(
     sessionHostId: string | null;
   } => ({ cloudChats: [], dialableHostIds: new Set(), sessionHostId: null }),
 );
+
+const build = vi.hoisted(() => ({ pool: false }));
 
 // Whether the epic's chat record list has answered; a case starts it unanswered
 // and answers it together with the record it pushes.
@@ -255,6 +262,20 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
     useCloudChatHasCloudAuthorization: () => true,
   };
 });
+
+vi.mock(
+  import("@traycer-clients/shared/host-client/host-rpc-routing"),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        build.pool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.readProcessHostRpcTierPlan(),
+    };
+  },
+);
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => elsewhere.sessionHostId,
@@ -2242,6 +2263,13 @@ describe("a link to a chat whose address another person's tab holds", () => {
     hostId: OTHER_HOST_ID,
     ownerUserId: "owner-b",
   };
+  const A_TAB: EpicCanvasTileRef = {
+    ...B_TAB,
+    instanceId: "inst-a",
+    name: "A's chat",
+    hostId: HOST_ID,
+    ownerUserId: "owner-a",
+  };
 
   beforeEach(() => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -2260,9 +2288,11 @@ describe("a link to a chat whose address another person's tab holds", () => {
     elsewhere.cloudChats = [];
     elsewhere.dialableHostIds = new Set();
     elsewhere.sessionHostId = null;
+    build.pool = false;
     Object.assign(openEpicHandleState, {
       chats: { byId: {}, allIds: [] },
       chatRecordRefs: { byKey: {} },
+      chatRecordHeads: {},
     });
     coolAllEpics();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -2333,6 +2363,82 @@ describe("a link to a chat whose address another person's tab holds", () => {
       ).toBe(held);
     },
   );
+
+  describe("in a build with a pool, which tags a live tile, where the link's id is all it says", () => {
+    /** B's chat is the row the task holds, and it has a published copy. */
+    function openLink(
+      recorded: "both" | "only B",
+      theirs: "in front" | "behind another tab",
+    ): void {
+      const projected = chatProjection(CHAT_ID, {
+        userId: "owner-b",
+        hostId: HOST_ID,
+      });
+      warmEpicAtHost(EPIC_ID, [projected], HOST_ID);
+      if (recorded === "both")
+        holdChatRecordRefs(EPIC_ID, CHAT_ID, HOST_ID, ["owner-a"]);
+      const handle = getOpenEpicRegistry().peek(EPIC_ID);
+      if (handle === null) throw new Error("the task has no session");
+      Object.assign(openEpicHandleState, {
+        chats: { byId: { [CHAT_ID]: projected }, allIds: [CHAT_ID] },
+        chatRecordRefs: handle.store.getState().chatRecordRefs,
+        chatRecordHeads: {
+          [chatRecordKey("owner-b", HOST_ID, CHAT_ID)]: {
+            headSha256: "a".repeat(64),
+            publishedAt: 1,
+            throughRecordSeq: 1,
+          },
+        },
+      });
+      build.pool = true;
+      elsewhere.sessionHostId = HOST_ID;
+      recordsStore.set([
+        record({ id: CHAT_ID, type: "chat" }),
+        record({ id: "artifact-beside" }),
+      ]);
+      const beside = makeOpenableNodeRef({
+        id: "artifact-beside",
+        instanceId: "inst-beside",
+        type: "spec",
+        name: "Beside",
+        hostId: HOST_ID,
+      });
+      const store = useEpicCanvasStore.getState();
+      const tabs = theirs === "in front" ? [beside, A_TAB] : [A_TAB, beside];
+      for (const tab of tabs) store.openTileInTab(TAB_ID, tab);
+      mountHook(baseIntent({ focusArtifactId: CHAT_ID, focusedAt: 1 }));
+    }
+
+    const POSITIONS = ["in front", "behind another tab"] as const;
+
+    it.each(POSITIONS)(
+      "lands on the tab at the address with two owners recorded, %s",
+      async (theirs) => {
+        openLink("both", theirs);
+
+        await waitFor(() => {
+          expect(frontTile()).toMatchObject(A_TAB);
+        });
+        expect(openTiles(TAB_ID)).toHaveLength(2);
+      },
+    );
+
+    it.each(POSITIONS)(
+      "opens the copy of the one owner recorded, with the other person's tab %s",
+      async (theirs) => {
+        openLink("only B", theirs);
+
+        await waitFor(() => {
+          expect(frontTile()).toMatchObject({
+            type: "published-chat",
+            chatId: CHAT_ID,
+            ownerUserId: "owner-b",
+            ownerHostId: HOST_ID,
+          });
+        });
+      },
+    );
+  });
 
   it("opens the copy under the second id a link names", async () => {
     const SECOND_ID = "chat-shared-second";

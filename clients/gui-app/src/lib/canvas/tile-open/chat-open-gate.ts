@@ -4,6 +4,7 @@ import {
 } from "@/lib/chats/known-chat-tile-owner";
 import type { RequestedTile } from "@/lib/canvas/tile-open/intent";
 import {
+  listedChatOwner,
   recordedChatOwner,
   type ChatAddress,
 } from "@/lib/canvas/tile-open/listed-chat-owner";
@@ -128,20 +129,23 @@ export function putChatInItsCopysTab(input: {
 }
 
 /**
- * Whether the chat tab `instanceId` is known to be another owner's than
- * `ownerUserId`, whom `null` leaves open.
+ * Whether the chat tab `instanceId` is known to be another owner's than the one
+ * asked for: `ownerUserId`, or where that is `null` the one owner the task's
+ * records name at the tab's address, as {@link chatTileToOpen} reads it.
  */
 export function isAnotherOwnersTab(
   tabId: string,
   instanceId: string,
   ownerUserId: string | null,
 ): boolean {
-  const { canvasByTabId } = useEpicCanvasStore.getState();
+  const { canvasByTabId, tabsById } = useEpicCanvasStore.getState();
   const tile = canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+  const taskId = tabsById[tabId]?.epicId;
+  if (tile?.type !== "chat" || taskId === undefined) return false;
+  const asked = ownerUserId ?? listedChatOwner(taskId, tile);
   return (
-    tile?.type === "chat" &&
-    ownerUserId !== null &&
-    tabsAt(tabId, tile, ownerUserId).some(
+    asked !== null &&
+    tabsAt(tabId, tile, asked).some(
       (tab) => tab.tile.instanceId === instanceId && tab.standing === "other",
     )
   );
