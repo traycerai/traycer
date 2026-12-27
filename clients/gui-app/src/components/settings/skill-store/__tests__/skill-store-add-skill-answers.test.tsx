@@ -25,6 +25,7 @@ import {
   NAME_IN_USE,
   encoder,
   makeFile,
+  opensPullRequest,
   pickOnly,
   shownSkill,
   skillMarkdown,
@@ -117,7 +118,7 @@ describe("Add skill while new skills become pull requests", () => {
       releaseRepositories();
       expect(
         await within(dialog).findByText(
-          "Becomes a pull request in acme/skills.",
+          opensPullRequest("acme/skills", false),
         ),
       ).toBeTruthy();
       const button = await openPullRequestButton(dialog);
@@ -266,17 +267,17 @@ describe("Add skill while new skills become pull requests", () => {
     {
       said: "is public",
       repository: { isPublic: true },
-      line: "Becomes a pull request in acme/skills, which is public.",
+      line: opensPullRequest("acme/skills", true),
     },
     {
       said: "is not known to be either",
       repository: { isPublic: null },
-      line: "Becomes a pull request in acme/skills.",
+      line: opensPullRequest("acme/skills", false),
     },
     {
       said: "comes from a server that does not say",
       repository: {},
-      line: "Becomes a pull request in acme/skills.",
+      line: opensPullRequest("acme/skills", false),
     },
   ])(
     "names the repository a pull request goes to, which $said",
@@ -302,7 +303,7 @@ describe("Add skill while new skills become pull requests", () => {
       where: "another branch of it is followed too",
       goesTo: { ref: "dev" },
       other: { sourceId: "source-2", ref: "main", follow: {}, skills: [] },
-      line: "Becomes a pull request in acme/skills · dev.",
+      line: opensPullRequest("acme/skills · dev", false),
     },
     {
       where: "another folder of it is followed too",
@@ -314,13 +315,13 @@ describe("Add skill while new skills become pull requests", () => {
         follow: {},
         skills: [],
       },
-      line: "Becomes a pull request in acme/skills/docs.",
+      line: opensPullRequest("acme/skills/docs", false),
     },
     {
       where: "another branch of it was only imported from",
       goesTo: {},
       other: { sourceId: "source-2", ref: "next", follow: null, skills: [] },
-      line: "Becomes a pull request in acme/skills.",
+      line: opensPullRequest("acme/skills", false),
     },
   ])(
     "names the repository so it is told apart, where $where",
