@@ -265,6 +265,36 @@ describe("AnsweredAbove", () => {
     },
   );
 
+  it("follows the bot's chat when the task tells of the bot only later", () => {
+    warm([worker("w", "bot")]);
+    seedRows([approvalRow("w")]);
+    const bot = holdSession("bot", "host-a", []);
+    renderCardIn("w", true);
+    expect(approve()).not.toBeNull();
+
+    act(() => {
+      __getOpenEpicRegistryForTests()
+        .peek(EPIC)
+        ?.store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            allIds: ["bot", ...state.chats.allIds],
+            byId: { ...state.chats.byId, bot: BOT },
+          },
+        }));
+    });
+    expect(line()).not.toBeNull();
+
+    act(() => {
+      bot.store.setState({
+        accessVerdict: { kind: "refused", code: "conflict" },
+        accessVerdictEpoch: 1,
+      });
+    });
+    expect(approve()).not.toBeNull();
+    expect(line()).toBeNull();
+  });
+
   it("keeps under the line what nobody answers", () => {
     warm([BOT, worker("w", "bot")]);
     seedRows([approvalRow("w")]);

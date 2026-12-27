@@ -157,10 +157,16 @@ export function useAnsweringChat(
       subscribeToRegisteredEpics(getOpenEpicRegistry(), [taskId], listener),
     [taskId],
   );
-  // The chat above, whether or not it can answer now: its computer decides.
+  // The chat above, whether or not it can answer now, and its computer: each
+  // can arrive or change after this mounts, and both decide what to follow.
+  const ownerId = useSyncExternalStore(
+    subscribeTask,
+    () => workerOwnerForTask(taskId, chatId),
+    () => chatId,
+  );
   const ownerHostId = useSyncExternalStore(
     subscribeTask,
-    () => ownerHost(taskId, chatId),
+    () => chatHost(taskId, ownerId),
     () => null,
   );
   const subscribe = useCallback(
@@ -177,29 +183,22 @@ export function useAnsweringChat(
           subscribeNegotiatedManifests(listener),
           subscribeRemoteSessionReadiness(listener),
           useSelectionAuthorityStore.subscribe(listener),
-          subscribeChatAccess(
-            taskId,
-            workerOwnerForTask(taskId, chatId),
-            ownerHostId,
-            listener,
-          ),
+          subscribeChatAccess(taskId, ownerId, ownerHostId, listener),
         );
       }
       return () => {
         for (const stop of stops) stop();
       };
     },
-    [chatId, ownerHostId, subscribeTask, taskId],
+    [ownerHostId, ownerId, subscribeTask, taskId],
   );
   return useSyncExternalStore(subscribe, read, read);
 }
 
-function ownerHost(taskId: string, chatId: string): string | null {
+/** The computer the chat runs on, as far as the open task knows. */
+function chatHost(taskId: string, chatId: string): string | null {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return null;
-  const owner = chatRow(
-    handle.store.getState().chats.byId,
-    workerOwnerForTask(taskId, chatId),
-  );
-  return owner?.hostId ?? getEpicSessionHandleHostId(handle);
+  const chat = chatRow(handle.store.getState().chats.byId, chatId);
+  return chat?.hostId ?? getEpicSessionHandleHostId(handle);
 }
