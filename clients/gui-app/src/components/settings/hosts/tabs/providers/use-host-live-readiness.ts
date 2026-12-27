@@ -162,6 +162,7 @@ export interface HostTabMeta {
   readonly hostDisplayName: string;
   readonly hostOs: HostOs | null;
   readonly environmentName: string;
+  readonly isPersonalEnvironment: boolean;
 }
 
 const PERSONAL_MEMBERSHIP_TARGET = { kind: "personal" } as const;
@@ -212,6 +213,7 @@ function buildContextOrLocalTabMeta(args: {
   readonly fallbackName: string;
   readonly hostOs: HostOs | null;
   readonly envLabel: string | null;
+  readonly isPersonalEnvironment: boolean;
   readonly pageContext: HostOverviewPageContextValue | null;
   readonly scopeHosts: readonly HostScopeOption[];
 }): HostTabMeta {
@@ -237,6 +239,7 @@ function buildContextOrLocalTabMeta(args: {
     hostOs: args.hostOs,
     environmentName:
       args.envLabel ?? pageContext?.environmentName ?? "Personal",
+    isPersonalEnvironment: args.isPersonalEnvironment,
   };
 }
 
@@ -276,6 +279,7 @@ function buildStandaloneTabMeta(args: {
     // Named as `useConfigurationName` names it until the list answers.
     environmentName:
       args.envLabel ?? (args.isPersonalEnvironment ? "Personal" : "this team"),
+    isPersonalEnvironment: args.isPersonalEnvironment,
   };
 }
 
@@ -343,6 +347,7 @@ export function useHostTabMeta(args: {
         fallbackName,
         hostOs,
         envLabel,
+        isPersonalEnvironment,
         pageContext,
         scopeHosts: globalScope.hosts,
       });
