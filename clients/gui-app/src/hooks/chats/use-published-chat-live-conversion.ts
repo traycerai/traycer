@@ -122,6 +122,7 @@ export function usePublishedChatLiveConversion(input: {
       tabId: viewTabId,
       copyInstanceId: node.instanceId,
       chat,
+      chatOwnerUserId: node.ownerUserId,
     });
   }, [
     converts,

@@ -394,6 +394,7 @@ function beginMoveHere(): void {
   act(() => {
     beginChatLiveMove({
       ...MOVE_HERE,
+      ownerUserId: "viewer-1",
       carriedMessages: null,
       carriedTranscriptWindow: null,
       retry: null,

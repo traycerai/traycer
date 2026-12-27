@@ -1,6 +1,14 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   chatProjection,
   coolAllEpics,
@@ -16,6 +24,12 @@ import {
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { useOpenCloudTaskChat } from "@/components/task-bots/task-panel/use-open-cloud-task-chat";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
+import {
+  cachePublicationTargets,
+  signInViewer,
+} from "@/lib/chats/__tests__/publication-lookup-fixture";
+import { queryClient } from "@/lib/query-client";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   TEST_HOST_ID,
@@ -34,6 +48,7 @@ const PICKED_BOT_ID = "picked-bot";
 const PICKED_THREAD_ID = "picked-thread";
 const PICKED_AGENT_ID = "picked-agent";
 const CLOUD_BOT_ID = "cloud-bot";
+const SECOND_ID = "cloud-bot-carried-on";
 const PUBLISHED_BOT_ID = `published-chat:${TASK_ID}:viewer:${CLOUD_BOT_ID}`;
 
 vi.mock("@/hooks/ui/use-mobile-layout-form", async (importOriginal) => {
@@ -290,9 +305,36 @@ describe("task chat openers on a two-tile phone", () => {
 
 describe("a copy opened into the slot another owner's chat holds for now", () => {
   it.each([
-    { held: "another owner's tab at the chat's address", id: CLOUD_BOT_ID },
-    { held: "a tab of another chat", id: "elsewhere" },
-  ])("keeps on the canvas only what it must: $held", ({ id }) => {
+    {
+      held: "another owner's tab at the chat's address",
+      id: CLOUD_BOT_ID,
+      publishedAs: CLOUD_BOT_ID,
+    },
+    {
+      held: "that tab, where the chat is published under a second id",
+      id: CLOUD_BOT_ID,
+      publishedAs: SECOND_ID,
+    },
+    {
+      held: "a tab of another chat",
+      id: "elsewhere",
+      publishedAs: CLOUD_BOT_ID,
+    },
+  ])("keeps on the canvas only what it must: $held", ({ id, publishedAs }) => {
+    if (publishedAs !== CLOUD_BOT_ID) {
+      onTestFinished(() => {
+        queryClient.clear();
+        useAuthStore.setState(useAuthStore.getInitialState(), true);
+      });
+      signInViewer("viewer");
+      cachePublicationTargets({
+        hostId: HOST_ID,
+        epicId: TASK_ID,
+        chatIds: [CLOUD_BOT_ID],
+        viewerUserId: "viewer",
+        redirected: [{ chatId: CLOUD_BOT_ID, publicationChatId: publishedAs }],
+      });
+    }
     const tabId = setupTask(true);
     const theirs: EpicCanvasTileRef = {
       id,
@@ -321,7 +363,9 @@ describe("a copy opened into the slot another owner's chat holds for now", () =>
 
     act(() => result.current(cloudBot, "Cloud bot", "bots"));
 
-    expect(slotsOf(tabId)[1]).toBe(PUBLISHED_BOT_ID);
+    expect(slotsOf(tabId)[1]).toBe(
+      `published-chat:${TASK_ID}:viewer:${publishedAs}`,
+    );
     expect(
       useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
         theirs.instanceId

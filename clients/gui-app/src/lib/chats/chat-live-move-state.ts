@@ -48,6 +48,8 @@ export function clearMovedChatStreamFailures(
 export interface ChatLiveMoveState {
   readonly epicId: string;
   readonly chatId: string;
+  /** Whose chat moves: another person's can bear the same id on either computer. */
+  readonly ownerUserId: string | null;
   readonly operationId: string | null;
   readonly sourceHostId: string;
   readonly targetHostId: string;
@@ -78,8 +80,30 @@ const entries = new Map<string, StoredLiveMoveEntry>();
  * from the fenced source host stays silent even if the cloud list is mid-fetch.
  */
 const settledOwners = new Map<string, string>();
-/** Where a move this window saw finish took a chat, by the computer it left. */
+/** Where the latest move this window saw finish took a chat. */
 const finishedMoves = new Map<string, string>();
+
+/** A move of a person's chat that has finished. */
+export interface FinishedChatMove {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly ownerUserId: string;
+  readonly sourceHostId: string;
+  readonly targetHostId: string;
+}
+
+let followFinishedMove: (move: FinishedChatMove) => void = () => undefined;
+
+/**
+ * Wired by `chat-open-gate.ts` at module load, which puts the open copies of
+ * the chat on its new computer: the canvas it writes to imports this module.
+ */
+export function followFinishedChatMovesWith(
+  follow: (move: FinishedChatMove) => void,
+): void {
+  followFinishedMove = follow;
+}
+
 const listeners = new Set<() => void>();
 
 function keyOf(epicId: string, chatId: string): string {
@@ -108,6 +132,7 @@ export function subscribeChatLiveMoves(listener: () => void): () => void {
 export function beginChatLiveMove(input: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly ownerUserId: string | null;
   readonly operationId?: string | null;
   readonly sourceHostId: string;
   readonly targetHostId: string;
@@ -134,6 +159,7 @@ export function beginChatLiveMove(input: {
     state: {
       epicId: input.epicId,
       chatId: input.chatId,
+      ownerUserId: input.ownerUserId,
       operationId: input.operationId ?? null,
       sourceHostId: input.sourceHostId,
       targetHostId: input.targetHostId,
@@ -173,6 +199,10 @@ function matchesOperation(
   return existing !== undefined && existing.state.operationId === operationId;
 }
 
+function moveOwnerOf(entry: StoredLiveMoveEntry | undefined): string | null {
+  return entry?.state.ownerUserId ?? null;
+}
+
 /**
  * Updates an in-flight live move once `chat.continueHere` names the
  * authoritative destination `ownerHostId`. Holds `ownerHostId` on its own
@@ -193,10 +223,8 @@ export function completeChatLiveMoveRequest(input: {
   const existing = entries.get(key);
   if (!matchesOperation(existing, input.operationId)) return;
   settledOwners.set(key, input.ownerHostId);
-  finishedMoves.set(
-    moveKeyOf(input.epicId, input.chatId, input.sourceHostId),
-    input.ownerHostId,
-  );
+  const ownerUserId = moveOwnerOf(existing);
+  noteFinishedMove(input, ownerUserId);
   clearMovedChatStreamFailures({
     epicId: input.epicId,
     chatId: input.chatId,
@@ -217,6 +245,7 @@ export function completeChatLiveMoveRequest(input: {
     state: {
       epicId: input.epicId,
       chatId: input.chatId,
+      ownerUserId,
       operationId: prior?.operationId ?? input.operationId ?? null,
       sourceHostId: input.sourceHostId,
       targetHostId: input.ownerHostId,
@@ -258,6 +287,7 @@ export function failChatLiveMove(input: {
     state: {
       epicId: input.epicId,
       chatId: input.chatId,
+      ownerUserId: moveOwnerOf(existing),
       operationId: existing?.state.operationId ?? input.operationId ?? null,
       sourceHostId: existing?.state.sourceHostId ?? input.sourceHostId,
       targetHostId: existing?.state.targetHostId ?? input.targetHostId,
@@ -365,21 +395,42 @@ export function useChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
   return useSyncExternalStore(subscribe, read, read);
 }
 
-function moveKeyOf(epicId: string, chatId: string, fromHostId: string): string {
-  return JSON.stringify([epicId, chatId, fromHostId]);
+function ownedChatKeyOf(chat: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly ownerUserId: string;
+}): string {
+  return JSON.stringify([chat.epicId, chat.ownerUserId, chat.chatId]);
+}
+
+function noteFinishedMove(
+  answer: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly sourceHostId: string;
+    readonly ownerHostId: string;
+  },
+  ownerUserId: string | null,
+): void {
+  const { epicId, chatId, sourceHostId, ownerHostId } = answer;
+  if (ownerUserId === null) return;
+  const chat = { epicId, chatId, ownerUserId };
+  finishedMoves.set(ownedChatKeyOf(chat), ownerHostId);
+  if (ownerHostId !== sourceHostId)
+    followFinishedMove({ ...chat, sourceHostId, targetHostId: ownerHostId });
 }
 
 /**
- * The computer the person's own chat was moved to from `fromHostId`, as the
- * move itself answered in this window; `null` for none. Unlike the owner
- * {@link recordChatMovedOwner} records, it is never read off a list.
+ * The computer the latest move this window saw finish took the chat to; `null`
+ * for none. Unlike the owner {@link recordChatMovedOwner} records, it is never
+ * read off a list.
  */
-export function finishedChatMoveHost(
-  epicId: string,
-  chatId: string,
-  fromHostId: string,
-): string | null {
-  return finishedMoves.get(moveKeyOf(epicId, chatId, fromHostId)) ?? null;
+export function finishedChatMoveHost(chat: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly ownerUserId: string;
+}): string | null {
+  return finishedMoves.get(ownedChatKeyOf(chat)) ?? null;
 }
 
 /** Records a confirmed owner host after a move or redirect settles. */

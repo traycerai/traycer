@@ -723,6 +723,11 @@ export interface PublishedChatTileRef {
   readonly ownerUserId: string;
   /** The host that owns the chat. Row metadata; nothing is bound to it. */
   readonly ownerHostId: string;
+  /**
+   * The id the chat's live tab is under, where `chatId` is the second one its
+   * copy is published under.
+   */
+  readonly firstChatId?: string | undefined;
   /** The mark the copy's tab last wore. Only its icon reads it. */
   readonly chatMark?: ChatTileMark | undefined;
 }

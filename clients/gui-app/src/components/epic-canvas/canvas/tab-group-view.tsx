@@ -2529,6 +2529,7 @@ function resolveNotVisibleMovedHost(input: {
   const movedHostId = resolveMovedChatOwnerHostId({
     epicId: input.epicId,
     chatId: input.activeTab.id,
+    tileInstanceId: input.activeTab.instanceId,
     tileHostId: input.activeTab.hostId,
     tileOwnerUserId: openedChatOwnerUserId(input.activeTab) ?? undefined,
     viewerUserId: input.viewerUserId,

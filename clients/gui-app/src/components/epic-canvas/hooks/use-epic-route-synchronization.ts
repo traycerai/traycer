@@ -43,7 +43,6 @@ import {
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import { queryClient } from "@/lib/query-client";
-import { subscribeChatLiveMoves } from "@/lib/chats/chat-live-move-state";
 import { publishedUnderAnotherId } from "@/lib/chats/chat-publication-answers";
 import { chatFactClosesTab, chatGoneFact } from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -244,7 +243,7 @@ import {
   giveCopysTab,
   taskChatPlaceNow,
 } from "@/lib/canvas/tile-open/chat-open-gate";
-import { movedCopy } from "@/lib/canvas/tile-open/chat-placement";
+import { copyMovedByRecords } from "@/lib/canvas/tile-open/chat-placement";
 import { recordedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   classifiableChat,
@@ -1717,33 +1716,24 @@ function useReconcileMovedChatTabs(input: {
         armChats,
         refetchedMoveRef,
       });
-      followCopies();
-    };
-    const followCopies = (): void => {
-      const latestCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-      if (latestCanvas === undefined) return;
-      followMovedCopiesInCanvas({
+      followMovedCopies({
         tabId,
-        canvas: latestCanvas,
-        epicState: handle.store.getState(),
+        epicState,
         viewerUserId,
+        rows: [...(cloudChats ?? []), ...armChats],
       });
     };
     reconcile(handle.store.getState());
-    const stopRecords = handle.store.subscribe((state, previous) => {
+    return handle.store.subscribe((state, previous) => {
       if (
         state.chats !== previous.chats ||
-        state.chatRecordRefs !== previous.chatRecordRefs
+        state.chatRecordRefs !== previous.chatRecordRefs ||
+        state.chatRecordListAuthoritative !==
+          previous.chatRecordListAuthoritative
       ) {
         reconcile(state);
       }
     });
-    // A move can finish with the records of it already in.
-    const stopMoves = subscribeChatLiveMoves(followCopies);
-    return () => {
-      stopRecords();
-      stopMoves();
-    };
   }, [
     epicId,
     tabId,
@@ -1803,6 +1793,7 @@ function reconcileMovedChatTabsInCanvas(input: {
       const movedHostId = resolveMovedChatOwnerHostId({
         epicId,
         chatId: tile.id,
+        tileInstanceId: tile.instanceId,
         tileHostId: tile.hostId,
         tileOwnerUserId: tile.ownerUserId,
         viewerUserId,
@@ -1853,27 +1844,36 @@ function reconcileMovedChatTabsInCanvas(input: {
   }
 }
 
-/** Puts the copies whose chat is recorded as moved on the computer it is on now. */
-function followMovedCopiesInCanvas(input: {
+/**
+ * Puts the copies whose chat the task's records have on another computer there.
+ * Until the list of them is in, a record that is missing says nothing.
+ */
+function followMovedCopies(input: {
   readonly tabId: string;
-  readonly canvas: EpicCanvasState;
   readonly epicState: OpenEpicState;
   readonly viewerUserId: string | null;
+  readonly rows: readonly CloudChatSummary[];
 }): void {
-  const { tabId, canvas, epicState, viewerUserId } = input;
+  const { tabId, epicState, viewerUserId, rows } = input;
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (canvas === undefined || !epicState.chatRecordListAuthoritative) return;
   for (const tile of Object.values(canvas.tilesByInstanceId)) {
     if (tile === undefined || !isPublishedChatTileRef(tile)) continue;
     const { taskId, chatId, ownerUserId, ownerHostId } = tile;
-    const moved = movedCopy(tile, {
-      refs: epicState.chatRecordRefs.byKey,
-      viewerUserId,
-      publishedUnderAnotherId: publishedUnderAnotherId(
-        queryClient,
-        ownerHostId,
-        taskId,
-        { chatId, ownerUserId, viewerUserId },
-      ),
-    });
+    // What bears the copy's id on another computer is then another chat.
+    if (
+      publishedUnderAnotherId(queryClient, ownerHostId, taskId, {
+        chatId,
+        ownerUserId,
+        viewerUserId,
+      })
+    )
+      continue;
+    const moved = copyMovedByRecords(
+      tile,
+      epicState.chatRecordRefs.byKey,
+      rows,
+    );
     if (moved !== null) giveCopysTab(tabId, moved);
   }
 }

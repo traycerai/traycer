@@ -225,6 +225,7 @@ describe("a moved chat's old host closing it CHAT_NOT_VISIBLE", () => {
     beginChatLiveMove({
       ...move,
       targetHostId: "host-2",
+      ownerUserId: "user-1",
       carriedMessages: null,
       carriedTranscriptWindow: null,
       retry: null,

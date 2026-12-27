@@ -26,6 +26,8 @@ import {
   serializeTileNode,
 } from "@/stores/epics/canvas/migrate-canvas";
 import { serializeTileRef } from "@/stores/epics/canvas/tile-schema";
+import { openTile } from "@/stores/epics/canvas/actions";
+import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import type {
@@ -76,6 +78,24 @@ const FULL_BOT_MARK: DesktopJsonValue = {
     createdColor: "#30a46c",
   },
 };
+
+describe("a published chat's tab, saved and loaded", () => {
+  it.each([
+    { named: "none", tile: PUBLISHED_COPY },
+    {
+      named: "the id its live tab is under",
+      tile: { ...PUBLISHED_COPY, firstChatId: "chat-first" },
+    },
+  ])("keeps what it names, which is $named", ({ tile }) => {
+    const saved = serializeEpicCanvasState(
+      openTile(createEmptyCanvas(), tile, false, null),
+    );
+
+    expect(
+      requireParse(saved).tilesByInstanceId[tile.instanceId],
+    ).toStrictEqual(tile);
+  });
+});
 
 describe("a chat tile's remembered mark", () => {
   it.each<{

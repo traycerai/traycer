@@ -11,7 +11,15 @@ import {
   waitFor,
   type RenderHookResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
@@ -26,8 +34,11 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { showChatTabAs } from "@/lib/canvas/tile-open/__tests__/chat-tab-shown-as";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   getChatLiveMove,
   resetChatLiveMovesForTests,
@@ -985,6 +996,95 @@ describe("in-place tab replacement", () => {
       hostId: SOURCE_HOST_ID,
     });
   });
+
+  it.each<{
+    readonly unnamed: string;
+    readonly shows: string | null;
+    readonly left: ReadonlyArray<ReadonlyArray<string>>;
+  }>([
+    {
+      unnamed: "one that shows another owner's chat, which stays",
+      shows: "owner-b",
+      left: [
+        ["Agent", TARGET_HOST_ID],
+        ["Theirs", SOURCE_HOST_ID],
+      ],
+    },
+    {
+      unnamed: "one of which nothing is known, which goes along into it",
+      shows: null,
+      left: [["Agent", TARGET_HOST_ID]],
+    },
+  ])(
+    "moves the mover's tab, and of tabs naming nobody $unnamed",
+    async ({ shows, left }) => {
+      onTestFinished(() => {
+        useAuthStore.setState(useAuthStore.getInitialState(), true);
+      });
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("epic-1", "Epic");
+      const unnamed: EpicCanvasTileRef = {
+        id: "chat-1",
+        instanceId: "unnamed-tab",
+        type: "chat",
+        name: "Theirs",
+        hostId: SOURCE_HOST_ID,
+      };
+      store.openTileInTab(tabId, {
+        ...unnamed,
+        instanceId: "movers-tab",
+        name: "Agent",
+        ownerUserId: "owner-a",
+      });
+      const canvasNow = () => {
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+        if (canvas === undefined) throw new Error("expected canvas");
+        return canvas;
+      };
+      const [pane] = collectPanes(canvasNow().root);
+      store.openTileInPane(tabId, pane.id, unnamed, {
+        mode: "permanent",
+        index: null,
+      });
+      if (shows !== null) {
+        // The pane opener mints the tab's instance.
+        const placed = Object.values(canvasNow().tilesByInstanceId).find(
+          (tile) => tile?.name === "Theirs",
+        );
+        if (placed === undefined) throw new Error("expected their tab");
+        const shown = showChatTabAs("epic-1", placed, shows);
+        onTestFinished(() => shown.unmount());
+      }
+      harness.client = clientAnswering({
+        kind: "accepted",
+        operationId: OPERATION_ID,
+        ownerHostId: TARGET_HOST_ID,
+      });
+      const { result } = renderHook(
+        () =>
+          useChatMove({
+            epicId: "epic-1",
+            chatId: "chat-1",
+            sourceHostId: SOURCE_HOST_ID,
+            sourceOwnerUserId: "owner-a",
+            name: "Agent",
+            target: TARGET,
+            refusalMessage: refusalWords,
+            onClose: harness.closed,
+          }),
+        { wrapper },
+      );
+
+      act(() => result.current.move());
+
+      await waitFor(() => expect(harness.closed).toHaveBeenCalled());
+      const hosts = Object.values(canvasNow().tilesByInstanceId).map((tile) =>
+        tile?.type === "chat" ? [tile.name, tile.hostId] : null,
+      );
+      expect(hosts).toEqual(expect.arrayContaining([...left]));
+      expect(hosts).toHaveLength(left.length);
+    },
+  );
 
   it("keeps the existing instance when the answer reports the chat is still on sourceHostId", async () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");

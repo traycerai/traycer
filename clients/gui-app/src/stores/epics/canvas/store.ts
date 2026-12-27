@@ -196,6 +196,7 @@ import {
 import {
   isChatOpeningTileRef,
   isPublishedChatTileRef,
+  type PublishedChatTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
@@ -1031,6 +1032,11 @@ export interface EpicCanvasStore {
     paneId: string,
     replacement: CopyReplacement,
   ) => void;
+  /**
+   * Has the open copy `copy` is of say which id its chat's live tab is under,
+   * as `copy` names it: it may have been opened before that was known.
+   */
+  nameCopysFirstChat: (tabId: string, copy: PublishedChatTileRef) => void;
   /**
    * Swap an open artifact tile (for example a file taken over by a page) in
    * place for its live successor without stealing focus from another active
@@ -4018,6 +4024,28 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             get().canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
           if (held !== copy || !isIssuedCopyReplacement(replacement)) return;
           swapTile({ tabId, paneId, instanceId, node });
+        },
+
+        nameCopysFirstChat: (tabId, copy) => {
+          const { instanceId, firstChatId } = copy;
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) => {
+              const held = canvas.tilesByInstanceId[instanceId];
+              if (
+                held === undefined ||
+                !isPublishedChatTileRef(held) ||
+                held.firstChatId === firstChatId
+              )
+                return canvas;
+              return {
+                ...canvas,
+                tilesByInstanceId: {
+                  ...canvas.tilesByInstanceId,
+                  [instanceId]: { ...held, firstChatId },
+                },
+              };
+            }),
+          );
         },
 
         replaceArtifactTileInTab: (

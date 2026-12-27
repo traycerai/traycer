@@ -1091,6 +1091,7 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
         sourceHostId: "host-a",
         targetHostId: "host-b",
         targetLabel: null,
+        ownerUserId: OWNER_ID,
         carriedMessages: null,
         carriedTranscriptWindow: null,
         retry: null,

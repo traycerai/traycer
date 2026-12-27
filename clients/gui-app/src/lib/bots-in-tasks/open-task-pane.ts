@@ -266,9 +266,19 @@ function tileToPlace(
  * only while the URL has no nested focus of its own.
  */
 export function openInSidePane(taskId: string, tile: RequestedTile): void {
+  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(taskId);
+  if (tabId !== null) openInSidePaneOf({ taskId, tabId }, tile);
+}
+
+/** A header tab of a task. An open that waits for an answer keeps the one it began in. */
+interface TaskHeaderTab {
+  readonly taskId: string;
+  readonly tabId: string;
+}
+
+function openInSidePaneOf(header: TaskHeaderTab, tile: RequestedTile): void {
+  const { taskId, tabId } = header;
   const store = useEpicCanvasStore.getState();
-  const tabId = store.resolveTabIdForEpic(taskId);
-  if (tabId === null) return;
   const canvas = store.canvasByTabId[tabId];
   // In side-by-side mode avoid creating a brand-new split pane when none
   // exists yet; an existing threads pane still accepts the tab without
@@ -294,7 +304,7 @@ export function openInSidePane(taskId: string, tile: RequestedTile): void {
   }
   const prepare = (): NestedFocusTarget | null => {
     const placed = tileToPlace(taskId, tabId, tile, (answered) =>
-      openInSidePane(taskId, answered),
+      openInSidePaneOf(header, answered),
     );
     return placed === null
       ? null
@@ -320,9 +330,16 @@ export function openInBotsPaneOnLeft(
   taskId: string,
   tile: RequestedTile,
 ): void {
+  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(taskId);
+  if (tabId !== null) openInBotsPaneOnLeftOf({ taskId, tabId }, tile);
+}
+
+function openInBotsPaneOnLeftOf(
+  header: TaskHeaderTab,
+  tile: RequestedTile,
+): void {
+  const { taskId, tabId } = header;
   const store = useEpicCanvasStore.getState();
-  const tabId = store.resolveTabIdForEpic(taskId);
-  if (tabId === null) return;
   const canvas = store.canvasByTabId[tabId];
   if (
     readEpicTabInTopLevelSplit(tabId) &&
@@ -345,7 +362,7 @@ export function openInBotsPaneOnLeft(
   }
   const prepare = (): NestedFocusTarget | null => {
     const placed = tileToPlace(taskId, tabId, tile, (answered) =>
-      openInBotsPaneOnLeft(taskId, answered),
+      openInBotsPaneOnLeftOf(header, answered),
     );
     return placed === null
       ? null
@@ -373,7 +390,7 @@ export function openInBotsPane(taskId: string, tile: RequestedTile): void {
   const botsPane =
     canvas === undefined ? null : findPaneByRole(canvas.root, "bots");
   if (botsPane === null) {
-    openInBotsPaneOnLeft(taskId, tile);
+    openInBotsPaneOnLeftOf({ taskId, tabId }, tile);
     return;
   }
   openTileWithNavigation(

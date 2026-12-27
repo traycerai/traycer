@@ -38,6 +38,7 @@ import { wakeSandboxOnPickAndReach } from "@/lib/sandboxes/sandbox-wake";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -191,6 +192,11 @@ export function replaceMovedChatTabs(args: {
   return replaced;
 }
 
+/** Whose chat moves. One that nothing names an owner of is moved by its owner alone. */
+function ownerOfMove(chatOwnerUserId: string | null): string | null {
+  return chatOwnerUserId ?? signedInUserId(useAuthStore.getState());
+}
+
 /** The older refusal of a chat with no stated kind, behind a machine prefix. */
 function isKindUnstated(error: HostRpcError): boolean {
   return (
@@ -264,6 +270,7 @@ export function useChatMove(args: {
     mapVariables: (variables: {
       readonly operationId: string;
       readonly chatOwnerUserId: string | null;
+      readonly moverUserId: string | null;
     }) => ({
       epicId,
       chatId,
@@ -326,7 +333,7 @@ export function useChatMove(args: {
             chatId,
             sourceHostId,
             ownerHostId,
-            ownerUserId: undefined,
+            ownerUserId: variables.moverUserId ?? undefined,
             name,
           })
         ) {
@@ -417,9 +424,17 @@ export function useChatMove(args: {
       shownState?.snapshotLoaded === true
         ? shownState
         : (sourceHandle?.store.getState() ?? null);
+    // Read before the move: by its answer the source's tab and row can be
+    // gone, and the destination can hold another person's chat of the same id.
+    const chatOwnerUserId =
+      sourceOwnerUserId === undefined || sourceOwnerUserId === ""
+        ? listedChatOwner(epicId, { id: chatId, hostId: sourceHostId })
+        : sourceOwnerUserId;
+    const moverUserId = ownerOfMove(chatOwnerUserId);
     beginChatLiveMove({
       epicId,
       chatId,
+      ownerUserId: moverUserId,
       operationId,
       sourceHostId,
       targetHostId,
@@ -433,13 +448,7 @@ export function useChatMove(args: {
           : null,
       retry: () => startRef.current?.(),
     });
-    // Read before the move: by its answer the source's tab and row can be
-    // gone, and the destination can hold another person's chat of the same id.
-    const chatOwnerUserId =
-      sourceOwnerUserId === undefined || sourceOwnerUserId === ""
-        ? listedChatOwner(epicId, { id: chatId, hostId: sourceHostId })
-        : sourceOwnerUserId;
-    mutate({ operationId, chatOwnerUserId });
+    mutate({ operationId, chatOwnerUserId, moverUserId });
   }, [
     chatId,
     epicId,

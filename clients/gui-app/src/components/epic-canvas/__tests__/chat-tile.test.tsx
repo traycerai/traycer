@@ -23546,6 +23546,7 @@ describe("<ChatTile />", () => {
       chatHarness.installDeferred();
       beginChatLiveMove({
         ...move("host-source", HOST_ID),
+        ownerUserId: "owner-1",
         carriedMessages: [CARRIED_MESSAGE],
         carriedTranscriptWindow: null,
         retry: null,
@@ -23696,6 +23697,7 @@ describe("<ChatTile />", () => {
       const retry = vi.fn(() => {
         beginChatLiveMove({
           ...move("host-source", HOST_ID),
+          ownerUserId: "owner-1",
           carriedMessages: null,
           carriedTranscriptWindow: null,
           retry,
@@ -23741,6 +23743,7 @@ describe("<ChatTile />", () => {
       const retry = vi.fn(() => {
         beginChatLiveMove({
           ...move("host-source", HOST_ID),
+          ownerUserId: "owner-1",
           carriedMessages: [CARRIED_MESSAGE],
           carriedTranscriptWindow: null,
           retry,
@@ -23928,6 +23931,7 @@ describe("<ChatTile />", () => {
       const retry = vi.fn(() => {
         beginChatLiveMove({
           ...move("host-source", HOST_ID),
+          ownerUserId: "owner-1",
           carriedMessages: null,
           carriedTranscriptWindow: null,
           retry,
@@ -24007,6 +24011,7 @@ describe("<ChatTile />", () => {
       act(() => {
         beginChatLiveMove({
           ...move(HOST_ID, "host-target"),
+          ownerUserId: "owner-1",
           carriedMessages: null,
           carriedTranscriptWindow: null,
           retry: null,

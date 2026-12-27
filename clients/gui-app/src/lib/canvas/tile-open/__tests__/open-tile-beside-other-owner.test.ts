@@ -750,7 +750,10 @@ describe("a single click into a pane whose preview is at the chat's address", ()
     );
   });
 
-  it("gives the live chat the tab of the copy under its second id, once no other tab holds the address", () => {
+  const SECOND_ID = `${CHAT_ID}-carried-on`;
+
+  /** The chat's computer publishes the owner's chat under {@link SECOND_ID}. */
+  function publishUnderASecondId(): void {
     onTestFinished(() => queryClient.clear());
     signInViewer(OWNER_ID);
     cachePublicationTargets({
@@ -758,17 +761,87 @@ describe("a single click into a pane whose preview is at the chat's address", ()
       epicId: TASK_ID,
       chatIds: [CHAT_ID],
       viewerUserId: OWNER_ID,
-      redirected: [
-        { chatId: CHAT_ID, publicationChatId: `${CHAT_ID}-carried-on` },
-      ],
+      redirected: [{ chatId: CHAT_ID, publicationChatId: SECOND_ID }],
     });
+  }
+
+  const COPY_UNDER_SECOND = {
+    ...COPY,
+    chatId: SECOND_ID,
+    firstChatId: CHAT_ID,
+  };
+
+  it.each(PLACEMENTS)(
+    "opens the copy under the chat's second id beside another owner's preview, $way",
+    ({ named }) => {
+      publishUnderASecondId();
+      const tabId = taskPreviewing(THEIR_TAB);
+      const theirs = canvasOf(tabId).tilesByInstanceId[THEIR_TAB.instanceId];
+
+      singleClick(tabId, named);
+
+      expect(frontTile(tabId)).toMatchObject(COPY_UNDER_SECOND);
+      expect(canvasOf(tabId).tilesByInstanceId[THEIR_TAB.instanceId]).toBe(
+        theirs,
+      );
+      expect(paneHolding(tabId, THEIR_TAB.instanceId).previewTabId).toBe(
+        THEIR_TAB.instanceId,
+      );
+    },
+  );
+
+  it("keeps another owner's preview where the copy under the second id is put in as the next preview", () => {
+    publishUnderASecondId();
+    const tabId = taskPreviewing(THEIR_TAB);
+    // The copy the placement answers, taken from another header tab.
+    const elsewhere = useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId("second-header-tab", TASK_ID, "Task");
+    inActivePane(elsewhere, THEIR_TAB);
+    openAsked(elsewhere, ORDINARY);
+    const copy = frontTile(elsewhere);
+    if (copy === undefined) throw new Error("expected the copy");
+    expect(copy).toMatchObject(COPY_UNDER_SECOND);
+
+    useEpicCanvasStore.getState().openTilePreviewInTab(tabId, copy);
+
+    expect(frontTile(tabId)).toEqual(copy);
+    expect(canvasOf(tabId).tilesByInstanceId[THEIR_TAB.instanceId]).toEqual(
+      THEIR_TAB,
+    );
+  });
+
+  it("names the chat's first id on a copy opened before it was known, brought forward by the chat's row", () => {
+    publishUnderASecondId();
+    holdRecord();
+    const tabId = openTaskTab();
+    const early = makePublishedChatTileRef({
+      taskId: TASK_ID,
+      chatId: SECOND_ID,
+      ownerUserId: OWNER_ID,
+      ownerHostId: CHAT_HOST_ID,
+      name: "Published",
+      hostId: SESSION_HOST_ID,
+    });
+    inActivePane(tabId, early);
+    inActivePane(tabId, THEIR_TAB);
+    const before = paneHolding(tabId, early.instanceId).tabInstanceIds;
+
+    openAsked(tabId, ORDINARY);
+
+    expect(frontTile(tabId)).toEqual({ ...early, firstChatId: CHAT_ID });
+    expect(paneHolding(tabId, early.instanceId).tabInstanceIds).toEqual(before);
+  });
+
+  it("gives the live chat the tab of the copy under its second id, once no other tab holds the address", () => {
+    publishUnderASecondId();
     holdRecord();
     const tabId = openTaskTab();
     useEpicCanvasStore.getState().openTileInTab(
       tabId,
       makePublishedChatTileRef({
         taskId: TASK_ID,
-        chatId: `${CHAT_ID}-carried-on`,
+        chatId: SECOND_ID,
         ownerUserId: OWNER_ID,
         ownerHostId: CHAT_HOST_ID,
         name: "Published",

@@ -18436,6 +18436,7 @@ function buildChatSessionStore(
             queryClient,
             epicId: options.epicId,
             chatId: options.chatId,
+            instanceId: null,
             staleHostId: options.hostId,
             ownerUserId: undefined,
           }) !== null);

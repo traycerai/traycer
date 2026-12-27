@@ -151,6 +151,7 @@ export function useReopenContinuedChatTab(tab: {
         tabId: viewTabId,
         copyInstanceId: instanceId,
         chat: requested.node,
+        chatOwnerUserId: chat.ownerUserId,
       });
       return;
     }

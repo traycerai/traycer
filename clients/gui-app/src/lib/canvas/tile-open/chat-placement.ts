@@ -1,10 +1,14 @@
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { v4 as uuidv4 } from "uuid";
 import {
   chatTabStanding,
   type ChatTabStanding,
 } from "@/lib/chats/known-chat-tile-owner";
 import type { ChatPublication } from "@/lib/chats/chat-publication";
-import { finishedChatMoveHost } from "@/lib/chats/chat-live-move-state";
+import {
+  finishedChatMoveHost,
+  type FinishedChatMove,
+} from "@/lib/chats/chat-live-move-state";
 import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
@@ -143,16 +147,19 @@ export function placeChat(
     current !== undefined &&
     (copyDue || (openTabFirst && !question.connected))
   )
-    return { kind: "open-copy", tile: current, takes: [] };
+    return { kind: "open-copy", tile: copyOf(chat, current), takes: [] };
   if (!copyDue) return openLive(opensLive, chat, question);
-  const copy = makePublishedChatTileRef({
-    taskId: chat.taskId,
-    chatId: publishedIdOf(chat),
-    ownerUserId,
-    ownerHostId: chat.hostId,
-    name: live.name,
-    hostId: readingHostId,
-  });
+  const copy = copyOf(
+    chat,
+    makePublishedChatTileRef({
+      taskId: chat.taskId,
+      chatId: publishedIdOf(chat),
+      ownerUserId,
+      ownerHostId: chat.hostId,
+      name: live.name,
+      hostId: readingHostId,
+    }),
+  );
   return {
     kind: "new-copy",
     tile: copy,
@@ -202,60 +209,71 @@ function openLive(
   return { kind, tile, takes: copies.map((copy) => issue(copy, tile)) };
 }
 
-/** What a task and this device know of where a copy's chat has moved to. */
-export interface CopyMoveEvidence {
-  readonly refs: Readonly<Record<string, ChatRecordRef>>;
-  readonly viewerUserId: string | null;
-  /**
-   * The chat is known to be published under another id than the copy's, so
-   * what bears the copy's id is another chat.
-   */
-  readonly publishedUnderAnotherId: boolean;
+/** Which of the open copies `move` takes along: those of its chat on the computer it left. */
+export function copiesOfMovedChat(
+  move: FinishedChatMove,
+  canvas: EpicCanvasState,
+): readonly CopyReplacement[] {
+  return tilesOf(canvas)
+    .filter(isPublishedChatTileRef)
+    .filter(
+      (copy) =>
+        copy.taskId === move.epicId &&
+        copy.chatId === move.chatId &&
+        copy.ownerUserId === move.ownerUserId &&
+        copy.ownerHostId === move.sourceHostId,
+    )
+    .map((copy) => issue(copy, { ...copy, ownerHostId: move.targetHostId }));
 }
 
 /**
- * `copy` on the computer its chat moved to, for the same tab. `null` where
- * nothing records a move: a move this window saw finish, or a record of the
- * chat there with a later transfer than any on the copy's computer. That the
- * same person has a chat of that id on another computer is no sign of one.
+ * `copy` on the computer the task's records `refs` say its chat went to, for
+ * the same tab, or `null`. They say so only where nothing has the chat on the
+ * copy's computer any more, no record and no row of the cloud lists `rows`, and
+ * one other computer has it by a transfer. Until then it is a chat of its own
+ * there, whatever another computer took under the id. A copy that names no
+ * computer is of none of them.
  */
-export function movedCopy(
-  copy: PublishedChatTileRef,
-  evidence: CopyMoveEvidence,
-): CopyReplacement | null {
-  if (evidence.publishedUnderAnotherId) return null;
-  const finished =
-    copy.ownerUserId === evidence.viewerUserId
-      ? finishedChatMoveHost(copy.taskId, copy.chatId, copy.ownerHostId)
-      : null;
-  const ownerHostId = finished ?? laterTransferHost(copy, evidence.refs);
-  return ownerHostId === null || ownerHostId === copy.ownerHostId
-    ? null
-    : issue(copy, { ...copy, ownerHostId });
-}
-
-function laterTransferHost(
+export function copyMovedByRecords(
   copy: PublishedChatTileRef,
   refs: Readonly<Record<string, ChatRecordRef>>,
-): string | null {
+  rows: readonly CloudChatSummary[],
+): CopyReplacement | null {
+  const { chatId, ownerUserId, ownerHostId } = copy;
+  if (ownerHostId === "") return null;
+  // It is where a move just took it. The records can still lack it there.
+  if (
+    finishedChatMoveHost({ epicId: copy.taskId, chatId, ownerUserId }) ===
+    ownerHostId
+  )
+    return null;
   const records = Object.values(refs).filter(
-    (ref) =>
-      ref.chatId === copy.chatId &&
-      ref.ownerUserId === copy.ownerUserId &&
-      !ref.pendingMove,
+    (ref) => ref.chatId === chatId && ref.ownerUserId === ownerUserId,
   );
-  const here = records.filter((ref) => ref.hostId === copy.ownerHostId);
-  // A chat its computer made and never gave away is at 0, so a record there is
-  // no transfer, also where the copy's computer has none left.
-  const least = Math.max(0, ...here.map(transferOf));
-  const later = records
-    .filter((ref) => transferOf(ref) > least)
-    .sort((a, b) => transferOf(b) - transferOf(a));
-  return later.at(0)?.hostId ?? null;
+  const listed = rows.some(
+    ({ identity, ownerHostId: hostId }) =>
+      identity.chatId === chatId &&
+      identity.ownerUserId === ownerUserId &&
+      hostId === ownerHostId,
+  );
+  if (listed || records.some((ref) => ref.hostId === ownerHostId)) return null;
+  const taken = records.filter(
+    (ref) => chatRecordWatermarkRank(ref.ownerEpoch) > 0,
+  );
+  const [ref] = taken;
+  return taken.length !== 1 || ref.pendingMove
+    ? null
+    : issue(copy, { ...copy, ownerHostId: ref.hostId });
 }
 
-function transferOf(ref: ChatRecordRef): number {
-  return chatRecordWatermarkRank(ref.ownerEpoch);
+/** `copy`, naming the id of the chat's live tab where that is another than its own. */
+function copyOf(
+  chat: RequestedChat,
+  copy: PublishedChatTileRef,
+): PublishedChatTileRef {
+  return copy.chatId === chat.chatId || copy.firstChatId === chat.chatId
+    ? copy
+    : { ...copy, firstChatId: chat.chatId };
 }
 
 /** The id a copy of the chat is read under. */

@@ -324,4 +324,23 @@ describe("a tab under a second id, of the chat on this computer", () => {
       ]);
     },
   );
+
+  it("leaves another owner's copy under the second id as it is, where the task's chat is the signed-in owner's", () => {
+    const theirs = makePublishedChatTileRef({
+      taskId: TASK_ID,
+      chatId: SECOND,
+      ownerUserId: OTHER_OWNER,
+      ownerHostId: HOST_ID,
+      name: "Their copy",
+      hostId: HOST_ID,
+    });
+    const tabId = openTask(OWNER);
+    useEpicCanvasStore.getState().openTileInTab(tabId, theirs);
+    const held = canvasOf(tabId).tilesByInstanceId[theirs.instanceId];
+
+    reopen(tabId, theirs);
+
+    expect(tilesOf(tabId)).toEqual([theirs]);
+    expect(canvasOf(tabId).tilesByInstanceId[theirs.instanceId]).toBe(held);
+  });
 });

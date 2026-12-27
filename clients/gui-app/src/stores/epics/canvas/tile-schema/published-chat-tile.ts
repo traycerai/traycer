@@ -80,6 +80,7 @@ function parsePublishedChatTileRef(
   const chatId = readNonEmptyString(value.chatId);
   const ownerUserId = readNonEmptyString(value.ownerUserId);
   if (taskId === null || chatId === null || ownerUserId === null) return null;
+  const firstChatId = readNonEmptyString(value.firstChatId);
   return {
     id: publishedChatTileId({ taskId, ownerUserId, chatId }),
     instanceId: readTileInstanceId(value.instanceId),
@@ -92,6 +93,7 @@ function parsePublishedChatTileRef(
     // A tab saved before copies named their computer. It stays open, and says
     // it has no copy: whose text it would show cannot be told.
     ownerHostId: readNonEmptyString(value.ownerHostId) ?? "",
+    ...(firstChatId === null ? {} : { firstChatId }),
     ...parseChatMarkField(value.chatMark),
   };
 }
@@ -109,6 +111,7 @@ function serializePublishedChatTileRef(
     chatId: ref.chatId,
     ownerUserId: ref.ownerUserId,
     ownerHostId: ref.ownerHostId,
+    ...(ref.firstChatId === undefined ? {} : { firstChatId: ref.firstChatId }),
     ...serializeChatMarkField(ref),
   };
 }

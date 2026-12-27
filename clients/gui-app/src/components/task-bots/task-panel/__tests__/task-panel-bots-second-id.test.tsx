@@ -53,7 +53,8 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import { openInBotsPane } from "@/lib/bots-in-tasks/open-task-pane";
+import { openInBotsPane, openThread } from "@/lib/bots-in-tasks/open-task-pane";
+import { openBotTab } from "@/components/task-bots/task-panel/task-panel-open";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { useOpenTaskBots } from "../use-task-bots";
 
@@ -473,6 +474,92 @@ describe("a bot's row with its open still waiting", () => {
     expect(allTiles()).toHaveLength(2);
     expect(canvas().tilesByInstanceId[theirs.instanceId]).toBe(theirs);
   });
+});
+
+describe("a chat's open still waiting when another header tab of the task comes to the front", () => {
+  const SECOND_TAB_ID = "second-header-tab";
+  const ROW = {
+    id: BOT_ID,
+    title: "Needle helper",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+  };
+  const OPENS = [
+    {
+      pane: "threads",
+      open: () => openThread(EPIC_ID, ROW, null),
+    },
+    {
+      pane: "bots",
+      open: () =>
+        openBotTab(
+          EPIC_ID,
+          { ...ROW, pendingMove: false },
+          sessionHostOfCopies(),
+          null,
+        ),
+    },
+  ];
+
+  /** Starts the open with the first header tab in front, then shows the second. */
+  function openThenShowTheSecondTab(open: () => void): void {
+    openAnotherOwnersTab();
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(SECOND_TAB_ID, EPIC_ID, "Task");
+    store.setActiveTab(tabId);
+    act(() => {
+      open();
+    });
+    store.setActiveTab(SECOND_TAB_ID);
+  }
+
+  const NAMED = [{ chatId: BOT_ID, publicationChatId: SECOND_ID }];
+
+  async function settle(answer: () => void): Promise<void> {
+    await act(async () => {
+      answer();
+      await Promise.resolve();
+    });
+  }
+
+  it.each(OPENS)(
+    "opens the copy in the tab it was asked in, in its $pane pane",
+    async ({ pane, open }) => {
+      const lookup = holdPublicationLookup(EPIC_ID, HOST_ID);
+      openThenShowTheSecondTab(open);
+      const second = useEpicCanvasStore.getState().canvasByTabId[SECOND_TAB_ID];
+
+      await settle(() => lookup.answer(NAMED));
+
+      await waitFor(() => {
+        const holding = collectPanes(canvas().root).find(
+          (candidate) => candidate.role === pane,
+        );
+        expect(
+          canvas().tilesByInstanceId[holding?.activeTabId ?? ""],
+        ).toMatchObject({ type: "published-chat", chatId: SECOND_ID });
+      });
+      expect(useEpicCanvasStore.getState().canvasByTabId[SECOND_TAB_ID]).toBe(
+        second,
+      );
+    },
+  );
+
+  it.each(OPENS)(
+    "opens nothing in another tab once the one asked in has closed, from the $pane pane's open",
+    async ({ open }) => {
+      const lookup = holdPublicationLookup(EPIC_ID, HOST_ID);
+      openThenShowTheSecondTab(open);
+      useEpicCanvasStore.getState().closeTab(tabId);
+      const second = useEpicCanvasStore.getState().canvasByTabId[SECOND_TAB_ID];
+
+      await settle(() => lookup.answer(NAMED));
+
+      expect(useEpicCanvasStore.getState().canvasByTabId[SECOND_TAB_ID]).toBe(
+        second,
+      );
+    },
+  );
 });
 
 describe("a bot's row dragged to the canvas before the second id is known", () => {

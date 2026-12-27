@@ -18,6 +18,10 @@ import {
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
+import {
+  chatTabStanding,
+  type ChatTabIdentity,
+} from "@/lib/chats/known-chat-tile-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -225,6 +229,8 @@ function highestWatermarkRefHost(
 export interface ResolveMovedChatOwnerInput {
   readonly epicId: string;
   readonly chatId: string;
+  /** The tab asked for, or `null` where the question is of no tab. */
+  readonly tileInstanceId: string | null;
   readonly tileHostId: string;
   readonly tileOwnerUserId: string | undefined;
   readonly viewerUserId: string | null;
@@ -283,16 +289,44 @@ function resolveAuthoritativeOwnerHost(
   return candidate;
 }
 
-function tileOwnedByViewerForLiveMove(
-  tileOwnerUserId: string | undefined,
-  viewerUserId: string | null,
+/**
+ * Whether the tab can be of the person `ownerUserId`, whose chat moves: another
+ * person's can bear the same id on the same computer.
+ */
+function canBeTabOf(
+  ownerUserId: string | null,
+  tab: Omit<ChatTabIdentity, "instanceId"> & {
+    readonly instanceId: string | null;
+  },
 ): boolean {
-  if (tileOwnerUserId === undefined) return true;
-  return (
-    viewerUserId !== null &&
-    viewerUserId.length > 0 &&
-    tileOwnerUserId === viewerUserId
-  );
+  if (ownerUserId === null) return false;
+  const { instanceId } = tab;
+  return instanceId === null
+    ? tab.ownerUserId === undefined || tab.ownerUserId === ownerUserId
+    : chatTabStanding({ ...tab, instanceId }, ownerUserId) !== "other";
+}
+
+/**
+ * Where a move under way has the tab: the computer it goes to, for a tab of the
+ * chat on the computer it leaves or goes to, and `null` for any other.
+ */
+function liveMoveHost(input: ResolveMovedChatOwnerInput): string | null {
+  const { epicId, chatId, tileHostId } = input;
+  const move = getChatLiveMove(epicId, chatId);
+  if (
+    move?.phase !== "moving" ||
+    !isConcreteChatHostId(move.targetHostId) ||
+    (tileHostId !== move.sourceHostId && tileHostId !== move.targetHostId)
+  )
+    return null;
+  const tab = {
+    epicId,
+    chatId,
+    hostId: tileHostId,
+    instanceId: input.tileInstanceId,
+    ownerUserId: input.tileOwnerUserId,
+  };
+  return canBeTabOf(move.ownerUserId, tab) ? move.targetHostId : null;
 }
 
 /**
@@ -309,20 +343,11 @@ function tileOwnedByViewerForLiveMove(
 export function resolveMovedChatOwnerHostId(
   input: ResolveMovedChatOwnerInput,
 ): string | null {
-  const { epicId, chatId, tileHostId, tileOwnerUserId, viewerUserId } = input;
+  const { chatId, tileHostId, tileOwnerUserId, viewerUserId } = input;
   if (!isConcreteChatHostId(tileHostId)) return null;
 
-  if (tileOwnedByViewerForLiveMove(tileOwnerUserId, viewerUserId)) {
-    const liveMove = getChatLiveMove(epicId, chatId);
-    if (
-      liveMove?.phase === "moving" &&
-      isConcreteChatHostId(liveMove.targetHostId)
-    ) {
-      return liveMove.targetHostId === tileHostId
-        ? null
-        : liveMove.targetHostId;
-    }
-  }
+  const movesTo = liveMoveHost(input);
+  if (movesTo !== null) return movesTo === tileHostId ? null : movesTo;
   if (isConcreteChatHostId(input.witnessOwnerHostId)) {
     return input.witnessOwnerHostId === tileHostId
       ? null
@@ -552,6 +577,8 @@ export function resolveCurrentChatOwnerHostId(input: {
   readonly queryClient: QueryClient;
   readonly epicId: string;
   readonly chatId: string;
+  /** The tab asked for, open or closed, or `null` where there is none. */
+  readonly instanceId: string | null;
   readonly staleHostId: string;
   readonly ownerUserId: string | undefined;
 }): string | null {
@@ -574,6 +601,7 @@ export function resolveCurrentChatOwnerHostId(input: {
   return resolveMovedChatOwnerHostId({
     epicId,
     chatId,
+    tileInstanceId: input.instanceId,
     tileHostId: staleHostId,
     tileOwnerUserId: ownerUserId,
     viewerUserId: viewer.length > 0 ? viewer : null,
@@ -615,6 +643,7 @@ export function buildRelocatedChatNode(
 function matchesStaleMovedChatTile(
   tile: EpicCanvasTileRef | undefined,
   args: {
+    readonly epicId: string;
     readonly chatId: string;
     readonly ownerHostId: string;
     readonly sourceHostId: string | null;
@@ -631,10 +660,17 @@ function matchesStaleMovedChatTile(
   if (args.sourceHostId !== null && tile.hostId !== args.sourceHostId) {
     return false;
   }
+  const { epicId, chatId, ownerUserId } = args;
+  const { hostId, instanceId } = tile;
   return (
-    args.ownerUserId === undefined ||
-    tile.ownerUserId === undefined ||
-    tile.ownerUserId === args.ownerUserId
+    ownerUserId === undefined ||
+    canBeTabOf(ownerUserId, {
+      epicId,
+      chatId,
+      hostId,
+      instanceId,
+      ownerUserId: tile.ownerUserId,
+    })
   );
 }
 
@@ -681,6 +717,9 @@ export function replaceMovedChatTabsInEpic(args: {
       for (const instanceId of pane.tabInstanceIds) {
         const tile = canvas.tilesByInstanceId[instanceId];
         if (!matchesStaleMovedChatTile(tile, args)) continue;
+        // Learnt of a tab that names nobody, it says nothing of a named one's.
+        if (args.ownerUserId === undefined && tile.ownerUserId !== undefined)
+          continue;
         state.replaceTileInTab(
           tab.tabId,
           pane.id,
@@ -740,6 +779,7 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
       const tile = canvas.tilesByInstanceId[instanceId];
       if (
         !matchesStaleMovedChatTile(tile, {
+          epicId,
           chatId: node.id,
           ownerHostId: node.hostId,
           sourceHostId: null,
@@ -749,6 +789,7 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
           queryClient,
           epicId,
           chatId: tile.id,
+          instanceId: tile.instanceId,
           staleHostId: tile.hostId,
           ownerUserId: tile.ownerUserId ?? node.ownerUserId,
         }) !== node.hostId
@@ -1008,6 +1049,7 @@ export function relocateMovedChatsInCanvas(
       queryClient,
       epicId,
       chatId: tile.id,
+      instanceId: tile.instanceId,
       staleHostId: tile.hostId,
       ownerUserId: tile.ownerUserId,
     });

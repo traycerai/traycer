@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { waitForPublication } from "@/lib/canvas/tile-open/chat-open-wait";
 import {
+  copiesOfMovedChat,
   liveTabsOf,
   placeChat,
   type ChatPlacement,
@@ -14,6 +15,10 @@ import {
   listedChatOwner,
   type ChatAddress,
 } from "@/lib/canvas/tile-open/listed-chat-owner";
+import {
+  followFinishedChatMovesWith,
+  type FinishedChatMove,
+} from "@/lib/chats/chat-live-move-state";
 import {
   canAskChatPublication,
   readChatPublication,
@@ -65,8 +70,10 @@ export function placeChatTile(
     waitForPublication(tabId, chat, reopen);
     return null;
   }
-  if (placement.kind === "open-copy")
+  if (placement.kind === "open-copy") {
     noteCopyOpenedAgain(placement.tile.instanceId);
+    useEpicCanvasStore.getState().nameCopysFirstChat(tabId, placement.tile);
+  }
   for (const replacement of placement.takes) giveCopysTab(tabId, replacement);
   return placement.tile;
 }
@@ -136,22 +143,24 @@ export function chatOpensOnTab(
 
 /**
  * Puts `chat` where its published copy stands, in the tab `copyInstanceId`. The
- * copy names the chat's owner, whom `chat` itself may not name, and stays where
- * {@link placeChat} does not give its tab to the chat: another owner's tab
- * holds the address.
+ * copy stays where {@link placeChat} does not give its tab to the chat: it is
+ * of another owner's chat, or another computer's, under the same id, or another
+ * owner's tab holds the address.
  */
 export function putChatInItsCopysTab(input: {
   readonly tabId: string;
   readonly copyInstanceId: string;
   readonly chat: EpicArtifactRef;
+  /** Whose `chat` is, which the tile itself may not say. */
+  readonly chatOwnerUserId: string;
 }): void {
-  const { tabId, copyInstanceId, chat } = input;
+  const { tabId, copyInstanceId, chat, chatOwnerUserId } = input;
   const { canvasByTabId } = useEpicCanvasStore.getState();
   const copy = canvasByTabId[tabId]?.tilesByInstanceId[copyInstanceId];
   if (copy === undefined || !isPublishedChatTileRef(copy)) return;
   const placement = chatPlaceNow({
     node: chat,
-    chatOwnerUserId: copy.ownerUserId,
+    chatOwnerUserId,
     takesCopysTab: true,
     publication: { kind: "known", chatId: copy.chatId },
     tabId,
@@ -175,6 +184,31 @@ export function giveCopysTab(
   if (pane !== undefined)
     store.replacePublishedChatTileInTab(tabId, pane.id, replacement);
 }
+
+/**
+ * Puts the open copies of a chat this window just saw move on its new computer,
+ * in every header tab of the task. One opened later is of the computer whose
+ * row it was opened from. A copy whose chat is published under another id stays:
+ * what bears its own id is another chat.
+ */
+function giveMovedCopies(move: FinishedChatMove): void {
+  const { epicId, chatId, ownerUserId, sourceHostId } = move;
+  const publication = readChatPublication({
+    taskId: epicId,
+    ownerUserId,
+    hostId: sourceHostId,
+    chatId,
+  });
+  if (publication.kind === "known" && publication.chatId !== chatId) return;
+  const { canvasByTabId } = useEpicCanvasStore.getState();
+  for (const [tabId, canvas] of Object.entries(canvasByTabId)) {
+    if (canvas === undefined) continue;
+    for (const replacement of copiesOfMovedChat(move, canvas))
+      giveCopysTab(tabId, replacement);
+  }
+}
+
+followFinishedChatMovesWith(giveMovedCopies);
 
 /** Whether a tab at the address is another owner's. */
 export function otherOwnersTabAt(

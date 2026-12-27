@@ -161,6 +161,7 @@ async function renderMidMove(carried: PagedChat): Promise<void> {
       sourceHostId: "host-source",
       targetHostId: CHAT_ARTIFACT.hostId,
       targetLabel: "Studio",
+      ownerUserId: "owner-1",
       carriedMessages: carried.messages,
       carriedTranscriptWindow: windowOf(carried),
       retry: null,

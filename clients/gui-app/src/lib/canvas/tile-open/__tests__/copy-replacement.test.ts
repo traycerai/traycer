@@ -63,6 +63,7 @@ function replacementOfOpenCopy(): {
   putChatInItsCopysTab({
     tabId,
     copyInstanceId: COPY.instanceId,
+    chatOwnerUserId: "owner-a",
     chat: LIVE,
   });
   useEpicCanvasStore.setState({ replacePublishedChatTileInTab: replace });
@@ -126,4 +127,37 @@ describe("replacing a published copy's tab with its live chat", () => {
 
     expect(tilesOf(target.tabId)).toBe(before);
   });
+});
+
+describe("putting a chat in its copy's tab", () => {
+  it.each([
+    {
+      chatOf: "another owner",
+      chatOwnerUserId: "owner-b",
+      // As a row's live tile can, it names no owner itself.
+      chat: { ...LIVE, ownerUserId: undefined },
+    },
+    {
+      chatOf: "another computer",
+      chatOwnerUserId: "owner-a",
+      chat: { ...LIVE, hostId: "other-host" },
+    },
+  ])(
+    "changes nothing for a chat of $chatOf under the copy's id",
+    ({ chatOwnerUserId, chat }) => {
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab(TASK_ID, "Task");
+      store.openTileInTab(tabId, COPY);
+      const before = tilesOf(tabId);
+
+      putChatInItsCopysTab({
+        tabId,
+        copyInstanceId: COPY.instanceId,
+        chatOwnerUserId,
+        chat,
+      });
+
+      expect(tilesOf(tabId)).toBe(before);
+    },
+  );
 });

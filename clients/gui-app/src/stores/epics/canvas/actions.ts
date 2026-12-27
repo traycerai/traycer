@@ -519,9 +519,10 @@ function insertTabInstance(
 }
 
 /**
- * Whether `node` is the published copy of a chat at the address of the live
- * tab `held`. Such a copy opens because that tab is another owner's, so it
- * opens beside it: no placement gives it that tab's place.
+ * Whether `node` is the copy of a chat whose own live tab would be at the
+ * address of `held`, under whatever id the copy is published. Such a copy opens
+ * because that tab is another owner's, so it opens beside it: no placement
+ * gives it that tab's place.
  */
 export function opensBesideTab(
   node: EpicCanvasTileRef | undefined,
@@ -531,7 +532,7 @@ export function opensBesideTab(
     node !== undefined &&
     isPublishedChatTileRef(node) &&
     held?.type === "chat" &&
-    held.id === node.chatId &&
+    held.id === (node.firstChatId ?? node.chatId) &&
     held.hostId === node.ownerHostId
   );
 }

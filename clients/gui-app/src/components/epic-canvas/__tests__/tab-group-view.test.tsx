@@ -3748,6 +3748,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
         sourceHostId: CHAT.hostId,
         targetHostId: NEW_HOST,
         targetLabel: null,
+        ownerUserId: "user-1",
         carriedMessages: null,
         carriedTranscriptWindow: null,
         retry: null,

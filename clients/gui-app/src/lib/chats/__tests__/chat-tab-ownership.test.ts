@@ -118,6 +118,7 @@ function ownerFor(
   return resolveMovedChatOwnerHostId({
     epicId: EPIC_ID,
     chatId: CHAT_ID,
+    tileInstanceId: null,
     tileHostId,
     tileOwnerUserId: undefined,
     viewerUserId: VIEWER_ID,
@@ -300,6 +301,7 @@ describe("resolveMovedChatOwnerHostId", () => {
       sourceHostId: OLD_HOST,
       targetHostId: "host-target",
       targetLabel: null,
+      ownerUserId: VIEWER_ID,
       carriedMessages: null,
       carriedTranscriptWindow: null,
       retry: null,
@@ -307,6 +309,26 @@ describe("resolveMovedChatOwnerHostId", () => {
 
     expect(ownerFor(OLD_HOST, sources)).toBe("host-target");
     expect(ownerFor("host-target", sources)).toBeNull();
+    // A computer the move neither leaves nor goes to.
+    expect(ownerFor("host-third", sources)).toBe("host-witness");
+  });
+
+  it("takes no tab with a move whose owner is not known", () => {
+    beginChatLiveMove({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      sourceHostId: OLD_HOST,
+      targetHostId: "host-target",
+      targetLabel: null,
+      ownerUserId: null,
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      retry: null,
+    });
+
+    expect(ownerFor(OLD_HOST, { witnessOwnerHostId: "host-witness" })).toBe(
+      "host-witness",
+    );
   });
 });
 
@@ -335,6 +357,7 @@ describe("resolveCurrentChatOwnerHostId", () => {
         queryClient,
         epicId: EPIC_ID,
         chatId: CHAT_ID,
+        instanceId: null,
         staleHostId: OLD_HOST,
         ownerUserId: undefined,
       }),
