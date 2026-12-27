@@ -13,6 +13,7 @@ import type {
   SkillPlace,
   SkillVersion,
 } from "@/lib/skill-store/skill-store-answers";
+import { SkillNotHereError } from "@/lib/skill-store/skill-store-call";
 import { reachWords } from "@/lib/skill-store/skill-store-words";
 import { REMOVES_SKILL, movesBetween, renamesTo } from "./skill-dialog-words";
 import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
@@ -46,7 +47,12 @@ export interface VersionChange {
 /** Two versions being read for a comparison, or what the later one changes once both are read. */
 export type ComparedChange =
   | { readonly kind: "reading" }
-  | { readonly kind: "failed"; readonly retry: () => void }
+  | {
+      readonly kind: "failed";
+      /** The store says that this environment does not have the later version. */
+      readonly notHere: boolean;
+      readonly retry: () => void;
+    }
   | { readonly kind: "read"; readonly change: VersionChange };
 
 /**
@@ -71,9 +77,14 @@ export function useComparedChange(input: {
     input.skillId,
     input.afterVersion,
   );
-  if (before.isError || after.isError)
+  // The version before one that brought the skill here is not told here, once
+  // the skill has left again. For who reads it, that one is the first.
+  const beganHere =
+    before.error instanceof SkillNotHereError && after.data !== undefined;
+  if ((before.isError && !beganHere) || after.isError)
     return {
       kind: "failed",
+      notHere: after.error instanceof SkillNotHereError,
       retry: () => {
         if (before.isError) void before.refetch();
         if (after.isError) void after.refetch();
@@ -81,12 +92,16 @@ export function useComparedChange(input: {
     };
   if (
     after.data === undefined ||
-    (input.beforeVersion !== null && before.data === undefined)
+    (input.beforeVersion !== null && before.data === undefined && !beganHere)
   )
     return { kind: "reading" };
   return {
     kind: "read",
-    change: changeBetween(before.data ?? null, after.data, input.keepPlaces),
+    change: changeBetween(
+      beganHere ? null : (before.data ?? null),
+      after.data,
+      input.keepPlaces,
+    ),
   };
 }
 

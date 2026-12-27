@@ -4,6 +4,7 @@ import {
   modeOnceAccepted,
   skillIsCustomized,
   type NewSkillsMode,
+  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import { sourceUpdateName } from "@/lib/skill-store/skill-store-words";
 import type { WaitingRow } from "./skill-list-model";
@@ -26,6 +27,23 @@ export function confirmRowsSignature(rows: readonly WaitingRow[]): string {
     .join("\0");
 }
 
+/**
+ * The changes that count already where they were made and wait only for the
+ * other places. A move waits whole, and a repository's update is only filed.
+ */
+export function countingAlready({
+  skill,
+  changes,
+}: WaitingRow): readonly WaitingChange[] {
+  return skill.mode === "self_evolving"
+    ? changes.filter(
+        (change) =>
+          sourceUpdateName(change) === null &&
+          (isNewSkill(skill) || change.gone || change.changes.text),
+      )
+    : [];
+}
+
 export function confirmWarranted(
   kind: BulkConfirmKind,
   rows: readonly WaitingRow[],
@@ -34,7 +52,8 @@ export function confirmWarranted(
   const parts = partitionWaitingRows(rows);
   return kind === "accept"
     ? parts.competing.length > 0 || parts.customizedUpdates.length > 0
-    : parts.competing.length > 0;
+    : parts.competing.length > 0 ||
+        rows.some((row) => countingAlready(row).length > 0);
 }
 
 export function pruneSelected(

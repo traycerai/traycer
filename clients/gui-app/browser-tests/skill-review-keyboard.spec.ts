@@ -134,16 +134,14 @@ for (const change of [
   {
     way: "wider",
     ticks: (panel: Locator) => [choiceOf(panel, "all_users")],
-    asks: false,
     says: "Acme and everyone's Personal",
   },
   {
-    way: "narrower, through the question",
+    way: "narrower",
     ticks: (panel: Locator) => [
       choiceOf(panel, "only"),
       panel.getByRole("checkbox", { name: "Release bot" }),
     ],
-    asks: true,
     says: "Only Release bot",
   },
 ]) {
@@ -157,11 +155,6 @@ for (const change of [
     const panel = page.getByRole("dialog", { name: PICKER_NAME });
     for (const control of change.ticks(panel)) await tick(page, control);
     await press(page, panel.getByRole("button", { name: "Apply" }));
-    if (change.asks) {
-      const question = page.getByRole("dialog", { name: "Narrow runbook?" });
-      await press(page, question.getByRole("button", { name: "Narrow" }));
-      await expect(question).toHaveCount(0);
-    }
 
     await expect(panel).toHaveCount(0);
     await expect(appliesTo).toBeDisabled();
@@ -260,6 +253,29 @@ async function pressWhereDrawn(page: Page, control: Locator): Promise<void> {
   const at = await centreOf(control);
   await page.mouse.click(at.x, at.y);
 }
+
+test('goes round to Apply, or to Cancel while Apply is off, on Shift+Tab from the choices of "Who gets it", which stays open', async ({
+  page,
+}) => {
+  await press(page, await openAppliesTo(page));
+  const panel = page.getByRole("dialog", { name: PICKER_NAME });
+  const apply = panel.getByRole("button", { name: "Apply" });
+  await expect(apply).toBeDisabled();
+  await choiceOf(panel, "environment").focus();
+
+  await page.keyboard.press("Shift+Tab");
+
+  await expect(panel.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await tick(page, choiceOf(panel, "only"));
+  const bot = panel.getByRole("checkbox", { name: "Release bot" });
+  await tick(page, bot);
+  await choiceOf(panel, "only").focus();
+
+  await page.keyboard.press("Shift+Tab");
+
+  await expect(apply).toBeFocused();
+  await expect(bot).toBeChecked();
+});
 
 test("goes from the search to Cancel while its answer is on its way, past the rows of the search before", async ({
   page,

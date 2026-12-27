@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ChevronRight, XIcon } from "lucide-react";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -9,8 +10,14 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
-import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
-import type { SkillOwner } from "@/lib/skill-store/skill-store-answers";
+import {
+  useSkillHistoryQuery,
+  useSkillVersionQuery,
+} from "@/hooks/skill-store/use-skill-store-reads";
+import type {
+  SkillHistory,
+  SkillOwner,
+} from "@/lib/skill-store/skill-store-answers";
 import { cn } from "@/lib/utils";
 import {
   isAlone,
@@ -22,7 +29,11 @@ import {
 import { DoneBy, OpenPullRequest } from "./history-row";
 import { RowAge } from "./row-age";
 import { RestoreAll, RestoreDeleted, type Restorable } from "./restore-skill";
-import { READ_CHANGE_FAILED, type DiffHeadings } from "./skill-dialog-words";
+import {
+  READ_CHANGE_FAILED,
+  whyLine,
+  type DiffHeadings,
+} from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
 import {
   useComparedChange,
@@ -262,24 +273,30 @@ function Change(props: {
   readonly environmentId: string;
   readonly item: HistoryItem;
 }): ReactNode {
-  const { skill, change } = props.item;
+  const { skill, change, decided } = props.item;
   if (skill === null || change === null) return null;
   const { view, headings } = change;
-  return view.after === null ? (
-    <WasHere
-      environmentId={props.environmentId}
-      skill={skill}
-      version={view.before}
-      heading={headings.before}
-    />
+  if (view.after !== null)
+    return (
+      <ChangeComparison
+        environmentId={props.environmentId}
+        skill={skill}
+        before={view.before}
+        after={view.after}
+        headings={headings}
+        declined={decided === "declined"}
+      />
+    );
+  const was = {
+    environmentId: props.environmentId,
+    skill,
+    version: view.before,
+    heading: headings.before,
+  };
+  return view.deletion === null ? (
+    <WasHere {...was} why={null} />
   ) : (
-    <ChangeComparison
-      environmentId={props.environmentId}
-      skill={skill}
-      before={view.before}
-      after={view.after}
-      headings={headings}
-    />
+    <WasDeleted {...was} deletion={view.deletion} />
   );
 }
 
@@ -295,6 +312,8 @@ function ChangeComparison(props: {
   readonly before: string | null;
   readonly after: string;
   readonly headings: DiffHeadings;
+  /** `after` never came into use. */
+  readonly declined: boolean;
 }): ReactNode {
   const compared = useComparedChange({
     environmentId: props.environmentId,
@@ -303,6 +322,23 @@ function ChangeComparison(props: {
     afterVersion: props.after,
     keepPlaces: false,
   });
+  // An approved change can take the skill away from here, which its line does
+  // not say.
+  if (
+    compared.kind === "failed" &&
+    compared.notHere &&
+    !props.declined &&
+    props.before !== null
+  )
+    return (
+      <WasHere
+        environmentId={props.environmentId}
+        skill={props.skill}
+        version={props.before}
+        heading={props.headings.before}
+        why={null}
+      />
+    );
   return (
     <SkillVersionComparison
       environmentId={props.environmentId}
@@ -319,13 +355,43 @@ function ChangeComparison(props: {
   );
 }
 
-/** A skill removed or moved away: where it applied, and its text as it was. */
-function WasHere(props: {
+interface WasHereProps {
   readonly environmentId: string;
   readonly skill: ChangedSkill;
   readonly version: string;
   readonly heading: string;
-}): ReactNode {
+}
+
+/** A deleted skill, with why, which whoever restores it wants to know. */
+function WasDeleted({
+  deletion,
+  ...was
+}: WasHereProps & { readonly deletion: string }): ReactNode {
+  const history = useSkillHistoryQuery(was.environmentId, was.skill.skillId);
+  // Why stands over the rest, and would push it down.
+  if (history.isPending) return <MutedAgentSpinner />;
+  return <WasHere {...was} why={whyDeleted(history.data ?? null, deletion)} />;
+}
+
+/** What the agent said that deleted it or asked to. A person's press gives no reason of its own. */
+function whyDeleted(
+  history: SkillHistory | null,
+  deletion: string,
+): string | null {
+  const removal = history?.versions.find(({ version }) => version === deletion);
+  if (removal === undefined) return null;
+  const { by, reason } =
+    removal.settled?.took === "request" ? removal.settled : removal;
+  return by.agent === null ? null : reason;
+}
+
+/** A skill removed or moved away: where it applied, and its text as it was. */
+function WasHere(
+  props: WasHereProps & {
+    /** Why it is gone; null where nobody said. */
+    readonly why: string | null;
+  },
+): ReactNode {
   const version = useSkillVersionQuery(
     props.environmentId,
     props.skill.skillId,
@@ -345,6 +411,11 @@ function WasHere(props: {
   if (version.data === undefined) return files;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {props.why === null ? null : (
+        <p className="max-h-[20dvh] shrink-0 overflow-y-auto wrap-anywhere whitespace-pre-wrap">
+          {whyLine(props.why)}
+        </p>
+      )}
       <MovedChips
         from={version.data.places}
         to={[]}

@@ -5,13 +5,13 @@ import { useOpenLink } from "@/lib/links/open-link";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { HistoryChangeDialog } from "./history-change-dialog";
 import {
-  BY_DAY,
   BY_SKILL,
   HISTORY_FILTERS,
   entriesBySkill,
   historyEntries,
   historyGroupings,
   isAlone,
+  withNothingGone,
   wordsOf,
   type HistoryEntry,
   type HistoryItem,
@@ -28,7 +28,7 @@ import {
 } from "./skill-table-parts";
 import { TableRowsBody, TableRowsTools } from "./table-rows";
 import { underHeadings } from "./under-headings";
-import { useTableRows } from "./use-table-rows";
+import { useTableRows, type KeptRowsView } from "./use-table-rows";
 
 /**
  * The History tab: a row for each press that did something to the environment's
@@ -43,6 +43,7 @@ export function HistoryTab(props: {
   readonly rows: readonly ListRow[] | undefined;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onSources: () => void;
+  readonly kept: KeptRowsView;
 }): ReactNode {
   const { rows, onOpen } = props;
   const { environmentId, name } = props.environment;
@@ -57,11 +58,14 @@ export function HistoryTab(props: {
   const openLink = useOpenLink();
   const [pressed, setPressed] = useState<HistoryEntry | null>(null);
   const entries = historyEntries(shown?.entries ?? [], name);
-  // As it is by now: one that was restored has no Restore any more.
+  // As it is by now: one that was restored has no Restore any more. A deletion
+  // older than the 30 days is no longer listed then.
   const opened =
-    [...entries, ...entriesBySkill(entries)].find(
-      ({ key }) => key === pressed?.key,
-    ) ?? pressed;
+    pressed === null
+      ? null
+      : ([...entries, ...entriesBySkill(entries)].find(
+          ({ key }) => key === pressed.key,
+        ) ?? withNothingGone(pressed));
   const openerOf = (item: HistoryItem): (() => void) | null => {
     const opens = rows?.find(({ skill, name: listed }) =>
       item.skill === null
@@ -91,7 +95,12 @@ export function HistoryTab(props: {
     >
       {shown === null ? null : (
         <>
-          <HistoryTable now={shown.readAt} entries={entries} opens={opens} />
+          <HistoryTable
+            now={shown.readAt}
+            entries={entries}
+            opens={opens}
+            kept={props.kept}
+          />
           {opened === null ? null : (
             <HistoryChangeDialog
               environmentId={environmentId}
@@ -119,6 +128,7 @@ function HistoryTable(props: {
   readonly entries: readonly HistoryEntry[];
   /** What a press on the row does; null where there is nothing to open. */
   readonly opens: (entry: HistoryEntry) => OpenRow | null;
+  readonly kept: KeptRowsView;
 }): ReactNode {
   const { entries } = props;
   const table = useTableRows({
@@ -127,7 +137,7 @@ function HistoryTable(props: {
     wordsOf,
     filterBy: HISTORY_FILTERS,
     groupings: historyGroupings(props.now),
-    opensGroupedBy: BY_DAY,
+    kept: props.kept,
   });
   const columns = table.groupBy === null ? COLUMNS : underHeadings(COLUMNS);
   if (table.all === 0)

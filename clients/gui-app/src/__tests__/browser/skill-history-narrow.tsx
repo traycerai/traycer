@@ -7,6 +7,7 @@ import type {
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { HistoryTab } from "@/components/settings/skill-store/history-tab";
+import { useKeptTables } from "@/components/settings/skill-store/use-kept-tables";
 import { useHostBinding } from "@/lib/host";
 import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import { TestRouterProvider } from "../with-test-router";
@@ -271,6 +272,7 @@ function noop(): void {
 
 function SignedInHistory(): ReactNode {
   const auth = useHostBinding()?.auth ?? null;
+  const kept = useKeptTables();
   const started = useRef(false);
   useEffect(() => {
     if (auth === null || started.current) return;
@@ -300,6 +302,7 @@ function SignedInHistory(): ReactNode {
       className="bg-background text-foreground"
     >
       <HistoryTab
+        kept={kept.history}
         environment={ENVIRONMENT}
         rows={[]}
         onOpen={noop}

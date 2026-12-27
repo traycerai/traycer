@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { toast } from "sonner";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
   SkillsRequestResult,
@@ -8,6 +9,7 @@ import type {
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { SkillsPage } from "@/components/settings/skill-store/skills-page";
+import { Toaster } from "@/components/ui/sonner";
 import { useHostBinding } from "@/lib/host";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { TestRouterProvider } from "../with-test-router";
@@ -40,11 +42,16 @@ import { createPageQueryClient } from "./page-query-client";
  * `answer-places` do the same for a search of those bots, whose words, as last
  * asked, stand on `<body data-places-asked>`.
  *
+ * With `?notices` the app's `Toaster` is on the page, and the window event
+ * `raise-notice` shows a notice that stays, as somebody else's `toast` would.
+ * Skills can be added then, and `acme/skills` is found to hold one.
+ *
  * SIGN-IN IS FAKED: the window's real `AuthService` is signed in with a token
  * the fixture's runner host accepts, and the runner host answers the store.
  */
 
 const NOW = Date.now();
+const NOTICES = new URLSearchParams(window.location.search).has("notices");
 const MINUTE = 60_000;
 const SIGN_IN_TOKEN = "skill-review-keyboard-token";
 const VIEWER_ID = "user-viewer";
@@ -214,6 +221,42 @@ function place(appliesTo: unknown): object {
   return { outcome: "live", skillId: "runbook", version: runbookVersion };
 }
 
+/** What a scan of `acme/skills` finds. */
+const FOUND = {
+  outcome: "ok",
+  source: {
+    label: "acme/skills",
+    owner: "acme",
+    repo: "skills",
+    refKind: "branch",
+    ref: "main",
+    commitSha: "4f2a9c1000000000000000000000000000000000",
+    subpath: "",
+  },
+  truncated: false,
+  mayPropose: true,
+  skills: [
+    {
+      name: "deploy",
+      description: "Instructions for deploy.",
+      path: "skills/deploy",
+      alreadyHere: false,
+      reserved: false,
+    },
+  ],
+  unreadable: [],
+};
+
+/** What the routes that nothing on the page changes answer. */
+const FIXED: Partial<Record<SkillsRoute, object>> = {
+  history: { versions: [] },
+  deleted: { skills: [] },
+  log: { readAt: NOW, seenUpTo: NOW, entries: [] },
+  seen: { seenUpTo: NOW },
+  "repository/list": { repositories: [] },
+  "repository/scan": FOUND,
+};
+
 function answerTo(route: SkillsRoute, body: object): object {
   if (route === "list")
     return {
@@ -236,10 +279,8 @@ function answerTo(route: SkillsRoute, body: object): object {
       })),
     };
   if (route === "write" && "operation" in body) return settle(body.operation);
-  if (route === "history") return { versions: [] };
-  if (route === "deleted") return { skills: [] };
-  if (route === "log") return { readAt: NOW, seenUpTo: NOW, entries: [] };
-  if (route === "seen") return { seenUpTo: NOW };
+  const fixed = FIXED[route];
+  if (fixed !== undefined) return fixed;
   throw new Error(`The page does not ask for ${route}.`);
 }
 
@@ -332,7 +373,7 @@ function SignedInSettings(): ReactNode {
         <DialogPrimitive.Title>Settings</DialogPrimitive.Title>
         <SkillsPage
           environment={ENVIRONMENT}
-          canAdd={false}
+          canAdd={NOTICES}
           viewsOnly={false}
         />
       </DialogPrimitive.Content>
@@ -356,10 +397,15 @@ export function Page(): ReactNode {
       >
         <ThemeProvider>
           <SignedInSettings />
+          {NOTICES ? <Toaster /> : null}
         </ThemeProvider>
       </FixtureProviders>
     </TestRouterProvider>
   );
 }
+
+window.addEventListener("raise-notice", () => {
+  toast("Something else happened.", { duration: Infinity });
+});
 
 mountFixturePage(Page);

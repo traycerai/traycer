@@ -5,12 +5,16 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenLink } from "@/lib/links/open-link";
 import type { Author } from "@/lib/skill-store/skill-store-answers";
-import { authorName, authorWhere } from "@/lib/skill-store/skill-store-words";
+import {
+  authorWhere,
+  workerName,
+  workerWhere,
+} from "@/lib/skill-store/skill-store-words";
 import { cn } from "@/lib/utils";
-import { authorValue } from "./author-value";
+import { makerValue } from "./author-value";
 import {
   canBeRestored,
-  nameOf,
+  nameParts,
   type HistoryEntry,
   type LinkedPullRequest,
 } from "./history-entries";
@@ -37,11 +41,21 @@ export function HistoryRow(props: {
 }): ReactNode {
   const { entry, onOpen } = props;
   const { items, repository } = entry;
-  const name = (
-    <TruncatedTextWithTooltip
-      text={nameOf(entry, props.search)}
-      className="block min-w-0 truncate"
-    />
+  const { name, others } = nameParts(entry, props.search);
+  const named = (
+    <span className="flex min-w-0 flex-wrap gap-x-1">
+      <TruncatedTextWithTooltip
+        text={name}
+        className="block min-w-0 truncate"
+      />
+      {/* Whole, on a line of its own where the two do not fit one. */}
+      {others === null ? null : (
+        <>
+          {" "}
+          <span className="whitespace-nowrap">{others}</span>
+        </>
+      )}
+    </span>
   );
   const pullRequest = items.length === 1 ? items[0].pullRequest : null;
   return (
@@ -64,7 +78,13 @@ export function HistoryRow(props: {
         {repository === null ? null : (
           <SkillValueMark mark={{ kind: "repository" }} />
         )}
-        {onOpen === null ? name : <RowOpener className="">{name}</RowOpener>}
+        {onOpen === null ? (
+          named
+        ) : (
+          <RowOpener rowKey={entry.key} className="">
+            {named}
+          </RowOpener>
+        )}
       </span>
       <span
         role="cell"
@@ -131,9 +151,9 @@ export function OpenPullRequest(props: {
 /** Who did it, on one line, and on hover also where. */
 export function DoneBy(props: { readonly author: Author }): ReactNode {
   const { author } = props;
-  const { mark } = authorValue(author);
-  const name = authorName(author);
-  const where = authorWhere(author);
+  const { mark, label: name } = makerValue(author);
+  const where =
+    workerName(author) === null ? authorWhere(author) : workerWhere(author);
   return (
     <TooltipWrapper
       label={where === null ? name : `${name}. ${where}`}

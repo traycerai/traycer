@@ -19,7 +19,7 @@ import {
 } from "@/lib/left-panel-ids";
 
 export const COMMENTS_AUTO_HINT =
-  "Auto: appears after you open or start a comment on the active artifact.";
+  "Auto: appears when the active artifact has an open thread, or after you open or start one.";
 
 export const SIMULATORS_AUTO_HINT =
   "Auto: appears when this machine can run simulators or this task has one open.";
@@ -29,6 +29,8 @@ export interface LeftPanelAvailabilityContext {
   readonly assistantTask: boolean;
   readonly commentsPanelRevealed: boolean;
   readonly hasActiveCommentableArtifact: boolean;
+  /** The active artifact has a thread nobody has resolved. */
+  readonly hasOpenCommentThread: boolean;
   /** At least one PR was discovered from this epic's chats. */
   readonly hasPullRequests: boolean;
   /** This machine's host reports a simulator platform it can run. */
@@ -161,7 +163,8 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
       title: "Comments",
       icon: MessageSquareText,
       isAutoVisible: (context) =>
-        context.commentsPanelRevealed && context.hasActiveCommentableArtifact,
+        context.hasOpenCommentThread ||
+        (context.commentsPanelRevealed && context.hasActiveCommentableArtifact),
       forcedOnHint: "Needs an open artifact",
       supportsHeaderSearch: false,
     },

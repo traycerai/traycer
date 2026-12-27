@@ -20,7 +20,7 @@ import {
   taskOrBotName,
   WHO_GETS_IT,
 } from "@/lib/skill-store/skill-store-words";
-import { authorValue } from "./author-value";
+import { makerValue } from "./author-value";
 import {
   DECLINED_DIFF_HEADINGS,
   type DiffHeadings,
@@ -31,7 +31,12 @@ import type { RowColumn } from "./use-table-rows";
 /** The two sides of a change; without `after`, only what was there before it. */
 export type ChangeView =
   | { readonly before: string | null; readonly after: string }
-  | { readonly before: string; readonly after: null };
+  | {
+      readonly before: string;
+      readonly after: null;
+      /** The version that deleted it; null for one that only left here. */
+      readonly deletion: string | null;
+    };
 
 /** A pull request, as the row that tells of it links to it. */
 export interface LinkedPullRequest {
@@ -79,7 +84,7 @@ export interface HistoryEntry {
   readonly repository: string | null;
   readonly said: string;
   readonly kinds: readonly Kind[];
-  /** The skills it was about, none for a setting. */
+  /** The skills it was about, by name; none for a setting. */
   readonly items: readonly HistoryItem[];
 }
 
@@ -115,7 +120,7 @@ interface Told extends SkillLogEntry {
 }
 
 /**
- * The log with the edits that one bot or person made of one skill on one day,
+ * The log with the edits that one agent or person made of one skill on one day,
  * with nothing else done to it between them, as one: from before the first to
  * after the last. It goes by the first one's id, which stays when another edit
  * follows.
@@ -134,7 +139,7 @@ function editsInARow(log: readonly SkillLogEntry[]): readonly Told[] {
       at !== undefined &&
       run !== undefined &&
       later !== null &&
-      isSameMakersDay(run, entry)
+      isSameAuthorsDay(run, entry)
     ) {
       const { before } = edit.happened;
       told[at] = {
@@ -169,16 +174,28 @@ function editOf({ lines }: SkillLogEntry): Edit | null {
     : null;
 }
 
-function isSameMakersDay(
+function isSameAuthorsDay(
   later: SkillLogEntry,
   earlier: SkillLogEntry,
 ): boolean {
-  const maker = knownMaker(later.by);
+  const author = authorKey(later.by);
   return (
-    maker !== null &&
-    maker === knownMaker(earlier.by) &&
+    author !== null &&
+    author === authorKey(earlier.by) &&
     new Date(later.at).toDateString() === new Date(earlier.at).toDateString()
   );
+}
+
+/**
+ * The very author, where {@link knownMaker} is whom they are shown as: a bot's
+ * workers all go by its name. Null for a person without a picture too, whom
+ * nothing tells from another of the same name.
+ */
+function authorKey(by: Author): string | null {
+  const maker = knownMaker(by);
+  if (maker === null) return null;
+  if (by.agent !== null) return by.agent.chatId;
+  return by.bot === null && by.avatarUrl === null ? null : maker;
 }
 
 /** A press on a repository, which words what became of each skill; null for any other. */
@@ -198,9 +215,9 @@ type RepositoryPress =
 function entryOf(told: Told, environment: string): HistoryEntry {
   const { lines, by } = told;
   const press = pressOf(told);
-  const items = [...Map.groupBy(lines.filter(isAboutASkill), keyOf)].map(
-    ([key, ofSkill]) => itemOf(key, ofSkill, told, press),
-  );
+  const items = [...Map.groupBy(lines.filter(isAboutASkill), keyOf)]
+    .map(([key, ofSkill]) => itemOf(key, ofSkill, told, press))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const settings = lines.flatMap((line) =>
     line.about === "setting" ? [settingWords(line.change, environment)] : [],
   );
@@ -518,7 +535,14 @@ function changeOf(happened: readonly SkillHappened[]): HistoryItem["change"] {
 /** What it opens on; null for what changed no text and no place, as a deletion that was declined. */
 function viewOf(happened: SkillHappened): ChangeView | null {
   if (happened.kind === "deleted")
-    return { before: happened.before, after: null };
+    return {
+      before: happened.before,
+      after: null,
+      deletion: happened.version,
+    };
+  // Once nobody here gets it any more, the version since is not told here.
+  if (happened.kind === "changed" && happened.places?.length === 0)
+    return { before: happened.before, after: null, deletion: null };
   if (!("version" in happened)) return null;
   return {
     before: "before" in happened ? happened.before : null,
@@ -640,6 +664,16 @@ export function canBeRestored({ items }: HistoryEntry): boolean {
   return items.some(isGone);
 }
 
+/** `entry` once History no longer lists it: what it deleted is back. */
+export function withNothingGone(entry: HistoryEntry): HistoryEntry {
+  return {
+    ...entry,
+    items: entry.items.map((item) =>
+      isGone(item) ? { ...item, undo: { state: "done" } } : item,
+    ),
+  };
+}
+
 /** The skill is still deleted, and not by its repository. */
 export function isGone({ undo }: HistoryItem): boolean {
   return undo?.state === "open" || undo?.state === "admins_only";
@@ -649,29 +683,36 @@ export function isGone({ undo }: HistoryItem): boolean {
  * What a row is called: its repository, its skill, or how many it was about,
  * with one that `search` looks for by its name.
  */
-export function nameOf(
+export function nameOf(entry: HistoryEntry, search: string): string {
+  const { name, others } = nameParts(entry, search);
+  return others === null ? name : `${name} ${others}`;
+}
+
+/** `others`: "and 2 more", beside the one that `search` looks for; null otherwise. */
+export function nameParts(
   { repository, items }: HistoryEntry,
   search: string,
-): string {
-  if (repository !== null) return repository;
-  if (items.length === 0) return SOURCES.label;
-  if (items.length === 1) return items[0].name;
+): { readonly name: string; readonly others: string | null } {
+  if (repository !== null) return { name: repository, others: null };
+  if (items.length === 0) return { name: SOURCES.label, others: null };
+  if (items.length === 1) return { name: items[0].name, others: null };
   const needle = search.trim().toLowerCase();
   const hit =
     needle === ""
       ? undefined
       : items.find(({ name }) => name.toLowerCase().includes(needle));
   return hit === undefined
-    ? skillCount(items.length)
-    : `${hit.name} and ${String(items.length - 1)} more`;
+    ? { name: skillCount(items.length), others: null }
+    : { name: hit.name, others: `and ${String(items.length - 1)} more` };
 }
 
-/** What the search looks in: the skills, what happened to them and who did it. */
+/** What the search looks in: the skills, what happened to them and who did it, a worker's bot too. */
 export function wordsOf(entry: HistoryEntry): string {
   return [
     nameOf(entry, ""),
     entry.said,
     ...entry.items.flatMap(({ name, said }) => [name, said]),
+    makerValue(entry.by).label,
     authorName(entry.by),
   ].join("\n");
 }
@@ -686,7 +727,7 @@ const WHAT: RowColumn<HistoryEntry> = {
 const WHO: RowColumn<HistoryEntry> = {
   id: "who",
   label: "Who",
-  valuesOf: ({ by }) => [authorValue(by)],
+  valuesOf: ({ by }) => [makerValue(by)],
   inOrder: null,
 };
 

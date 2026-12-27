@@ -58,7 +58,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 export type SavedByAgent = {
   readonly taskId: string;
   readonly chatId: string;
-  readonly kind: "bot" | "worker" | "agent";
+  /** Left out by a server from before it was sent. */
+  readonly kind?: "bot" | "worker" | "agent";
   readonly botChatId: string | null;
   readonly blockId: string;
   readonly name: string | null;
@@ -253,6 +254,8 @@ export type ListedSkill = {
   readonly owner: Owner;
   readonly mode: SkillMode;
   readonly agentsPropose?: boolean;
+  /** Something waits that `waiting` leaves out; a server from before it was sent leaves it out. */
+  readonly moreWaits?: boolean;
   /** Whose switch keeps agents from changing it now; a server from before the switch leaves it out. */
   readonly agentsStoppedBy?: "environment" | "owner" | null;
   readonly pullRequests?: readonly PullRequest[];
@@ -446,7 +449,9 @@ export function byBotChat(
 }
 
 /** One press as `log` sends it, newest line's time first. */
-export type LogEntry = z.input<typeof skillLogSchema>["entries"][number];
+export type LogEntry = NonNullable<
+  z.input<typeof skillLogSchema>["entries"][number]
+>;
 export type LogLine = LogEntry["lines"][number];
 
 /** One press of the log. Its id goes by its time and its lines' skills, so the same press read again keeps it. */
@@ -683,6 +688,8 @@ export class SkillStoreShell {
    * does; the bytes; or null, where the server could not read them.
    */
   entryFile: "unsent" | "sent" | "unread" = "unsent";
+  /** Routes whose change arrives and whose answer is lost on the way back. */
+  losing = new Set<SkillsRoute>();
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
   /** The entries `log` answers for History, and for the bell, as the server sends them. */
@@ -801,6 +808,7 @@ export class SkillStoreShell {
         : undefined);
     if (failing !== undefined) return failing;
     const answer = this.answerTo(route, fields);
+    if (this.losing.has(route)) return { kind: "no_response" };
     return {
       kind: "answered",
       status: answer.status,

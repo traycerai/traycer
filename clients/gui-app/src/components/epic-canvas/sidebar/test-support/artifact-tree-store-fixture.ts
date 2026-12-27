@@ -36,6 +36,7 @@ const seededSessions = new WeakMap<
 function artifactRecord(
   artifact: SeededArtifact,
   revision: number,
+  mediaType: string,
 ): EpicArtifactRecord {
   const base = {
     ...artifact,
@@ -52,7 +53,7 @@ function artifactRecord(
       object: {
         sha256: "a".repeat(64),
         byteLength: 12,
-        mediaType: "text/plain",
+        mediaType,
         status: "published",
       },
     });
@@ -117,7 +118,9 @@ export function openSeededArtifactStore(
   lanes.serve(
     laneTask({
       title: "Artifact tree",
-      artifactRecords: artifacts.map((artifact) => artifactRecord(artifact, 0)),
+      artifactRecords: artifacts.map((artifact) =>
+        artifactRecord(artifact, 0, "text/plain"),
+      ),
     }),
   );
   seededSessions.set(handle, { lanes, revision: 0 });
@@ -133,6 +136,21 @@ export function stampSeededArtifact(
   addSeededArtifacts(handle, [{ ...artifact, updatedAt }]);
 }
 
+/** A file whose object says it is `mediaType`, whatever its name says. */
+export function addSeededFileOfType(
+  handle: OpenedStoreForTest,
+  file: SeededArtifact,
+  mediaType: string,
+): void {
+  const session = seededSessions.get(handle);
+  if (session === undefined) throw new Error("expected a seeded session");
+  session.revision += 1;
+  session.lanes.deliverStateDelta({
+    ...NO_LANE_STATE_CHANGES,
+    artifactUpserts: [artifactRecord(file, session.revision, mediaType)],
+  });
+}
+
 /** Publish created or updated rows through the records lane. */
 export function addSeededArtifacts(
   handle: OpenedStoreForTest,
@@ -144,7 +162,7 @@ export function addSeededArtifacts(
   session.lanes.deliverStateDelta({
     ...NO_LANE_STATE_CHANGES,
     artifactUpserts: added.map((artifact) =>
-      artifactRecord(artifact, session.revision),
+      artifactRecord(artifact, session.revision, "text/plain"),
     ),
   });
 }

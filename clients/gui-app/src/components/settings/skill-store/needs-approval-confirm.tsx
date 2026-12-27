@@ -20,11 +20,13 @@ import {
   waitingSkillSummary,
 } from "@/lib/skill-store/skill-store-words";
 import {
+  countingAlready,
   partitionWaitingRows,
   type BulkConfirmKind,
   type CustomizedUpdate,
   type PartitionedRows,
 } from "./needs-approval-model";
+import { takenBackLines } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { unavailableAria } from "./unavailable-aria";
 import { useFocusAfterClose } from "./use-focus-after-close";
@@ -35,6 +37,8 @@ interface BulkConfirmSpec {
   readonly primaryTargets: readonly WaitingRow[];
   readonly competing: readonly WaitingRow[];
   readonly customizedCallouts: readonly CustomizedUpdate[];
+  /** What declining takes back where it counts already, a line for each place. */
+  readonly takesBack: readonly string[];
   readonly summaryLead: string | null;
   readonly summaryRows: readonly WaitingRow[];
 }
@@ -68,6 +72,7 @@ function acceptConfirmPrimary(
 
 function declineConfirmPrimary(rows: readonly WaitingRow[]): string {
   const count = rows.flatMap(({ changes }) => changes).length;
+  if (count === 1) return "Decline";
   return count === 2 ? "Decline both" : `Decline all ${String(count)}`;
 }
 
@@ -79,9 +84,11 @@ function bulkConfirmSummary(
   readonly rows: readonly WaitingRow[];
 } {
   if (kind === "decline") {
-    return parts.unambiguous.length > 0
-      ? { lead: "Also declining:", rows: parts.unambiguous }
-      : { lead: null, rows: [] };
+    if (parts.unambiguous.length === 0) return { lead: null, rows: [] };
+    return {
+      lead: parts.competing.length > 0 ? "Also declining:" : "Declining:",
+      rows: parts.unambiguous,
+    };
   }
   if (parts.competing.length > 0 && parts.unambiguous.length > 0) {
     return { lead: "Ready to approve now:", rows: parts.unambiguous };
@@ -105,6 +112,7 @@ function bulkConfirmSpec(
       primaryTargets: rows,
       competing: parts.competing,
       customizedCallouts: [],
+      takesBack: takenBackLines(rows.flatMap(countingAlready)),
       summaryLead: summary.lead,
       summaryRows: summary.rows,
     };
@@ -123,6 +131,7 @@ function bulkConfirmSpec(
     primaryTargets: primary.targets,
     competing: parts.competing,
     customizedCallouts: parts.customizedUpdates,
+    takesBack: [],
     summaryLead: summary.lead,
     summaryRows: summary.rows,
   };
@@ -145,7 +154,7 @@ export function BulkSettleConfirmDialog(props: {
     !props.pending && !props.agentAvailable
       ? NO_OWN_HOST_FOR_AGENT_REVIEW
       : null;
-  const focusAfterClose = useFocusAfterClose(null);
+  const focusAfterClose = useFocusAfterClose(null, null);
 
   return (
     <Dialog
@@ -193,6 +202,11 @@ export function BulkSettleConfirmDialog(props: {
                   : `Approving replaces your team's edits with ${possessive(source)} version.`
               }
             />
+          ))}
+          {spec.takesBack.map((line) => (
+            <p key={line} className="text-ui-sm text-pretty">
+              {line}
+            </p>
           ))}
           {spec.summaryLead === null ? null : (
             <p className="text-ui-sm text-muted-foreground">

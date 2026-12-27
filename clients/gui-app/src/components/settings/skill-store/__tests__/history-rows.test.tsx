@@ -19,6 +19,7 @@ import {
   diffLines,
   logEntry,
   mountSkillsPage,
+  tooltipOf,
   unmountSkillsPage,
   type Author,
   type LogEntry,
@@ -566,32 +567,53 @@ describe("History's rows", () => {
     ]);
   });
 
-  it("draws who did it beside their name: a person, a bot, the bot of a worker, the task of one with no bot, a bot the reader can't open, a repository", async () => {
+  it("draws who did it beside their name: a person, a bot, a worker by its own name in its bot's picture, the bot for its thread and for a worker the reader can't name, a task's sign where no bot is known, a hidden bot, a repository", async () => {
+    const release = byBotChat("chat-release", "Release bot", null);
     const table = await openHistoryOf([
       press(1, byPerson("Dana"), skillLine("a", textEdit("v1", "v2"))),
       press(2, scribe, skillLine("b", textEdit("v1", "v2"))),
       press(
         3,
-        byWorkerOf(byBotChat("chat-release", "Release bot", null), {}),
+        byWorkerOf(release, { name: "Sorter" }),
         skillLine("c", textEdit("v1", "v2")),
       ),
       press(
         4,
+        byWorkerOf(release, { kind: "agent", name: "Side thread" }),
+        skillLine("d", textEdit("v1", "v2")),
+      ),
+      // One the reader can't open, then one from a server that sends no kind.
+      press(
+        5,
+        byWorkerOf(release, { name: null }),
+        skillLine("e", textEdit("v1", "v2")),
+      ),
+      press(
+        6,
+        byWorkerOf(release, { kind: undefined, name: "Older" }),
+        skillLine("f", textEdit("v1", "v2")),
+      ),
+      press(
+        7,
         byAgent({
           botChatId: null,
           botName: null,
           taskName: "Release 2.1",
+          name: null,
         }),
-        skillLine("d", textEdit("v1", "v2")),
+        skillLine("g", textEdit("v1", "v2")),
       ),
-      press(5, byBot(null), skillLine("e", textEdit("v1", "v2"))),
-      press(6, bySource("acme/skills"), updated("f")),
+      press(8, byBot(null), skillLine("h", textEdit("v1", "v2"))),
+      press(9, bySource("acme/skills"), updated("i")),
     ]);
 
     const rows = rowsOf(table);
     expect(rows.map((row) => readRow(row).who)).toEqual([
       "Dana",
       "Scribe",
+      "Sorter",
+      "Release bot",
+      "Release bot",
       "Release bot",
       "Release 2.1",
       "A bot",
@@ -610,10 +632,36 @@ describe("History's rows", () => {
       "user",
       "bot-mascot-chat-scribe",
       "bot-mascot-chat-release",
+      "bot-mascot-chat-release",
+      "bot-mascot-chat-release",
+      "bot-mascot-chat-release",
       "layers",
       "bot",
       "git-branch",
     ]);
+  });
+
+  it("says on hover whose worker did it and where, and names it in the opened change", async () => {
+    const sorter = byWorkerOf(byBotChat("chat-rows", "Row counter", null), {
+      name: "Sorter",
+      taskName: "Website",
+    });
+    const shell = new SkillStoreShell();
+    shell.addVersion("v1", { "SKILL.md": "one\n" }, {});
+    shell.addVersion("v2", { "SKILL.md": "two\n" }, {});
+    shell.log = [press(5, sorter, skillLine("notes", textEdit("v1", "v2")))];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const table = await openHistory(user);
+    const [row] = rowsOf(table);
+
+    expect(await tooltipOf(within(partsOf(row)[2]).getByText("Sorter"))).toBe(
+      "Sorter. A worker of Row counter, in Website.",
+    );
+    const dialog = await openRow(user, row);
+
+    expect(dialog.textContent).toContain("Sorter");
+    expect(dialog.textContent).not.toContain("Row counter");
   });
 });
 
@@ -639,24 +687,25 @@ describe("edits of one skill in a row", () => {
       ["v4", "three steps"],
     ])
       shell.addVersion(version, { "SKILL.md": `${text}\n` }, {});
-    const worker = (chatId: string) => byWorkerOf(scribe, { chatId });
+    // One worker's own edits, which join.
+    const worker = byWorkerOf(scribe, { chatId: "chat-a", name: "Sorter" });
     shell.log = [
-      edit("notes", today(11, 30), worker("chat-a"), ["v3", "v4"]),
+      edit("notes", today(11, 30), worker, ["v3", "v4"]),
       edit("guide", today(11, 25), scribe, ["v1", "v2"]),
-      edit("notes", today(11, 20), scribe, ["v2", "v3"]),
+      edit("notes", today(11, 20), worker, ["v2", "v3"]),
       logEntry({
         at: today(11, 15),
         by: ada,
         lines: [skillLine("guide", { kind: "turned", on: false })],
       }),
-      edit("notes", today(11, 10), worker("chat-b"), ["v1", "v2"]),
+      edit("notes", today(11, 10), worker, ["v1", "v2"]),
     ];
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const table = await openHistory(user);
 
     expect(toldIn(table)).toEqual([
-      ["notes", "Edited 3 times", "Scribe"],
+      ["notes", "Edited 3 times", "Sorter"],
       ["guide", "Edited", "Scribe"],
       ["guide", "Turned off", "Ada"],
     ]);
@@ -724,7 +773,7 @@ describe("edits of one skill in a row", () => {
     );
   });
 
-  it("join by the bot, or by the task where no bot is known, and by the person only with their picture, and never across a day or where the reader can't tell who", async () => {
+  it("join only the very same author's: one agent by its chat, a person by their picture, and never across a day or where the reader can't tell who", async () => {
     // Away from UTC, where the two saves of a new day fall on one.
     vi.stubEnv("TZ", "Asia/Kolkata");
     vi.setSystemTime(new Date(2026, 11, 20, 12));
@@ -736,17 +785,23 @@ describe("edits of one skill in a row", () => {
         taskId,
         chatId,
       });
+    const worker = (chatId: string) => byWorkerOf(scribe, { chatId });
     const alex = (picture: string) => ({
       ...byPerson("Alex"),
       avatarUrl: `https://example.invalid/${picture}.png`,
     });
     const pairs: readonly (readonly [string, Author, Author])[] = [
-      // One task's workers with no known bot are one.
-      ["tasks", loose("task-1", "a"), loose("task-1", "b")],
-      // Two tasks of one title are two.
+      // One worker, or one agent of a task, again.
+      ["one-worker", worker("a"), worker("a")],
+      ["one-agent", loose("task-1", "a"), loose("task-1", "a")],
+      // Two of one bot, or of one task, though both go by its name.
+      ["workers", worker("a"), worker("b")],
+      ["worker-and-bot", worker("a"), scribe],
+      ["agents", loose("task-1", "a"), loose("task-1", "b")],
       ["other-tasks", loose("task-1", "a"), loose("task-2", "b")],
       ["one-picture", alex("one"), alex("one")],
       ["two-pictures", alex("one"), alex("two")],
+      ["no-picture", byPerson("Alex"), byPerson("Alex")],
       ["hidden-bot", byBot(null), byBot(null)],
       ["hidden-worker", byAgent({ botName: null }), byAgent({ botName: null })],
       [
@@ -755,6 +810,7 @@ describe("edits of one skill in a row", () => {
         byAgent({ botChatId: null, botName: null, taskName: null }),
       ],
     ];
+    const joined = new Set(["one-worker", "one-agent", "one-picture"]);
     const table = await openHistoryOf([
       edit("night", today(0, 1), scribe, ["v2", "v3"]),
       edit("night", today(-1, 59), scribe, ["v1", "v2"]),
@@ -767,18 +823,14 @@ describe("edits of one skill in a row", () => {
     expect(toldIn(table).map(([name, happened]) => [name, happened])).toEqual([
       ["night", "Edited"],
       ["night", "Edited"],
-      ["tasks", "Edited 2 times"],
-      ["other-tasks", "Edited"],
-      ["other-tasks", "Edited"],
-      ["one-picture", "Edited 2 times"],
-      ["two-pictures", "Edited"],
-      ["two-pictures", "Edited"],
-      ["hidden-bot", "Edited"],
-      ["hidden-bot", "Edited"],
-      ["hidden-worker", "Edited"],
-      ["hidden-worker", "Edited"],
-      ["hidden-task", "Edited"],
-      ["hidden-task", "Edited"],
+      ...pairs.flatMap(([name]) =>
+        joined.has(name)
+          ? [[name, "Edited 2 times"]]
+          : [
+              [name, "Edited"],
+              [name, "Edited"],
+            ],
+      ),
     ]);
     vi.unstubAllEnvs();
   });

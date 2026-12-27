@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -136,6 +137,9 @@ function EpicRouteTabSync(props: {
     authorizesCloudCapability(state.status),
   );
   const matchingOpen = routeTab?.epicId === epicId && routeTabIsOpen;
+  const [shownTab, setShownTab] = useState({ epicId: "", tabId: "" });
+  const wasShown = shownTab.epicId === epicId && shownTab.tabId === tabId;
+  if (matchingOpen && !wasShown) setShownTab({ epicId, tabId });
   const recency = useRef<{
     readonly epicId: string;
     readonly tabId: string;
@@ -215,12 +219,15 @@ function EpicRouteTabSync(props: {
     tabId,
   ]);
 
-  if (resolutionFailed) return <RootLandingPage />;
+  // A tab that was open here and has closed is being left: the page its close
+  // leads to is drawn already, not a shell of the closed one over it.
+  if (resolutionFailed || (wasShown && !matchingOpen))
+    return <RootLandingPage />;
 
   // Until the tab record exists the host has no pane to show; render a themed
   // skeleton (never a blank/black frame). Once it exists the host's pane paints
   // over this and the route contributes nothing.
-  if (routeTab?.epicId !== epicId || !routeTabIsOpen) {
+  if (!matchingOpen) {
     return <RouteEpicShell epicId={epicId} tabId={tabId} />;
   }
   return null;

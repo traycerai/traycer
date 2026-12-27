@@ -22,6 +22,10 @@ import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { displayTitle } from "@/lib/display-title";
 import { BotEditorOverlay } from "../../bot-editor-overlay";
+import {
+  usePlaceLevelLines,
+  type PlaceLevelLines,
+} from "../listening/place-level-lines";
 import { ChannelTitle } from "../channel-row";
 import { ChannelSubmenu } from "../channel-submenu";
 import {
@@ -107,6 +111,18 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
   const { channel, connection, bot, name, triggers } = props;
   const { writes, editable } = channel;
   const locked = !editable || writes.holder !== null;
+  const shown = new Set(bot.missing.map(({ projectId }) => projectId));
+  if (bot.names.length > 1) {
+    for (const name of bot.names) {
+      if (name.scope === "project") shown.add(name.scopeId);
+    }
+  }
+  const { lines, failure, others } = usePlaceLevelLines(
+    channel.bot,
+    "gitlab",
+    locked,
+    shown,
+  );
   const save = (write: GitlabWrite): void => {
     void writes.write(write).then((failure) => {
       if (failure !== null) toast.error("Couldn't save");
@@ -162,7 +178,9 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
               onChoose={(scopes) => save({ op: "mentions", scopes })}
             />
           </PanelRow>
-          <Names names={bot.names} />
+          <Names names={bot.names} lines={lines} />
+          {failure}
+          <ul className="divide-y empty:hidden">{others}</ul>
         </div>
         {bot.missing.map(({ projectId, label, reason }) => (
           <PanelRow
@@ -176,6 +194,7 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
               </Receiver>
             }
           >
+            {lines.get(projectId)?.select}
             <Button
               type="button"
               variant="outline"
@@ -197,7 +216,10 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
 }
 
 /** The bot's name in each place, once it has more than one. */
-function Names(props: { readonly names: GitlabBot["names"] }): ReactNode {
+function Names(props: {
+  readonly names: GitlabBot["names"];
+  readonly lines: PlaceLevelLines;
+}): ReactNode {
   if (props.names.length < 2) return null;
   return (
     <>
@@ -208,9 +230,10 @@ function Names(props: { readonly names: GitlabBot["names"] }): ReactNode {
         {props.names.map(({ scope, scopeId, scopeLabel, username }) => (
           <div
             key={`${scope}:${scopeId}`}
-            className="flex min-w-0 items-center gap-2.5 px-3.5 py-2.5 text-ui-sm"
+            className="flex min-w-0 flex-wrap items-center gap-2.5 px-3.5 py-2.5 text-ui-sm"
           >
             <span className="min-w-0 flex-1 truncate">{scopeLabel}</span>
+            {scope === "project" ? props.lines.get(scopeId)?.select : null}
             <CopyName handle={`@${username}`} />
           </div>
         ))}
@@ -239,7 +262,7 @@ function PanelRow(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 items-center gap-2.5 px-3.5 py-2.5">
+    <div className="flex min-w-0 flex-wrap items-center gap-2.5 px-3.5 py-2.5">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-ui-sm font-medium">{props.title}</span>
         {props.detail}

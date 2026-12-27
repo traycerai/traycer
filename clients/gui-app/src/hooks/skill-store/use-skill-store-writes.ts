@@ -43,6 +43,7 @@ import {
   skillSettingFields,
   type ListedSkill,
   type SkillInUse,
+  type SkillList,
   type SkillMode,
   type SkillRepositoryFollowAnswer,
   type SkillRepositoryImportAnswer,
@@ -57,21 +58,31 @@ import {
   followSkillRepository,
   importSkillRepository,
   scanSkillRepository,
-  writeSkillStore,
   type FollowedSkillsStart,
   type SkillStoreCaller,
 } from "@/lib/skill-store/skill-store-call";
+import {
+  answerOrSeen,
+  failedLine,
+  readList,
+  readRepositories,
+  writeSkill,
+  type SkillOperation,
+  type SkillOperationOf,
+} from "@/lib/skill-store/skill-write";
 import {
   DECIDES_FOR_THE_REST,
   addedOutsideTable,
   sayChangedWhileLooking,
   skillModeLabel,
+  usedHereFirst,
   whereShown,
   whyNotRaised,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
-import { sendEachSkillWrite } from "./send-each-skill-write";
+import { followedRepository } from "@/components/settings/skill-store/skill-repository";
+import { notSavedWords, sendEachSkillWrite } from "./send-each-skill-write";
 import {
   changeSkillListsLocally,
   useSkillStoreViewer,
@@ -96,17 +107,10 @@ export type SkillWriteResult =
 /** A skill of the environment's list as a change left it. */
 type LeavesSkill = (skill: ListedSkill) => ListedSkill;
 
-/** One of the store's, with the fields that its kind has. */
-interface StoreOperation {
-  readonly kind: string;
-  readonly [field: string]: unknown;
-}
-
 interface SkillWrite {
   /** Sent as the store's operation, with the fixed reason it records; what makes it, where the store has to be read first. */
   readonly operation:
-    | StoreOperation
-    | ((caller: SkillStoreCaller) => Promise<StoreOperation>);
+    SkillOperation | ((caller: SkillStoreCaller) => Promise<SkillOperation>);
   /**
    * What the app says once it is written; null for an answer this write cannot
    * give. It throws for an answer that says why nothing was written.
@@ -135,9 +139,8 @@ type ShowWriteFailure = (error: Error, said: string) => void;
  * next is the server's: a skill of another environment that a write takes off
  * this page's list goes while the write is pending, not as someone else's
  * change. Only a write whose answer says all of that itself (`leaves`) ends
- * before the read. One that got no answer may still have been delivered, so it
- * is read again too and is not sent a second time. A transport failure of
- * that read leaves what was already shown.
+ * before the read. One whose answer was lost is told by what the store holds
+ * since (`writeSkill`), and is not sent a second time.
  */
 function useSkillStoreWrite<TVariables>(
   environmentId: string,
@@ -186,7 +189,7 @@ function useSkillStoreWrite<TVariables>(
             "skills.write",
             null,
             async () =>
-              writeSkillStore(
+              writeSkill(
                 caller,
                 typeof operation === "function"
                   ? await operation(caller)
@@ -215,7 +218,7 @@ function useSkillStoreWrite<TVariables>(
       // The account changed before an answer. Nothing here is this write's
       // failure, and the write is not sent again.
       if (error instanceof SupersededAuthEraError) return;
-      showFailure(error, failure(variables));
+      showFailure(error, failedLine(error, failure(variables)));
     },
     onSettled: async (result) => {
       const settled = result?.kind === "written" ? result.settles : null;
@@ -420,7 +423,7 @@ export function useSkillTurn(
   );
 }
 
-export function turnOperation(skillId: string, on: boolean): StoreOperation {
+export function turnOperation(skillId: string, on: boolean): SkillOperation {
   return {
     kind: "turn",
     skillId,
@@ -608,7 +611,7 @@ function settleWrite(
 function settleOperation(
   skill: ListedSkill,
   settlement: SkillSettlement,
-): StoreOperation {
+): SkillOperationOf<"reconcile"> {
   const accept = settlement.choice === "accept";
   return {
     kind: "reconcile",
@@ -636,7 +639,7 @@ function settledNotice(
 function settledResult(
   skill: ListedSkill,
   settlement: SkillSettlement,
-): object {
+): SkillOperationOf<"reconcile">["result"] {
   if (settlement.choice === "accept")
     return { version: settlement.change.version };
   return skill.shared === null ? { gone: true } : { version: skill.shared };
@@ -647,7 +650,7 @@ async function movedResult(
   caller: SkillStoreCaller,
   { skillId, owner }: ListedSkill,
   { version, appliesTo }: MovedNewSkill,
-): Promise<object> {
+): Promise<SkillOperationOf<"reconcile">["result"]> {
   return {
     gone: false,
     places: createPlaces(
@@ -683,6 +686,7 @@ export interface SkillBulkSettleResult {
   }[];
   readonly stale: number;
   readonly failed: number;
+  readonly unknown: boolean;
   readonly firstError: Error | null;
 }
 
@@ -736,7 +740,7 @@ export function useSkillBulkSettle(
             write,
             items,
             async ({ skill, settlement }, press) => {
-              const result = await writeSkillStore(
+              const result = await writeSkill(
                 caller,
                 settleOperation(skill, settlement),
                 press,
@@ -778,22 +782,22 @@ export function useSkillBulkSettle(
           choice === "accept"
             ? "Couldn't approve the selected changes."
             : "Couldn't decline the selected changes.";
-        if (firstError !== null) toastFromAuthError(firstError, fallback);
+        if (firstError !== null)
+          toastFromAuthError(firstError, failedLine(firstError, fallback));
         else toast.error(fallback);
         return;
       }
       toast.info(
-        `${verb} ${String(changes)} of ${String(total)}. The rest changed or couldn't be saved.`,
+        `${verb} ${String(changes)} of ${String(total)}. The rest changed or ${notSavedWords(result)}.`,
       );
     },
     onError: (error, input) => {
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(
-        error,
+      const fallback =
         input.choice === "accept"
           ? "Couldn't approve the selected changes."
-          : "Couldn't decline the selected changes.",
-      );
+          : "Couldn't decline the selected changes.";
+      toastFromAuthError(error, failedLine(error, fallback));
     },
     onSettled: async (result) => {
       const { reread } = await changeAndReread(
@@ -981,6 +985,7 @@ export interface SkillAdd {
   readonly becomesPullRequest: boolean;
   /** The bot whose table shows no row for it, since it does not reach that bot; null otherwise. */
   readonly missedBot: BotPlace | null;
+  readonly environmentName: string;
 }
 
 /**
@@ -1004,7 +1009,13 @@ export function useSkillAdd(
           ? "Couldn't open the pull request."
           : `Couldn't add ${skill.name}.`,
       showFailure,
-      prepare: ({ skill, appliesTo, mode, missedBot }: SkillAdd) => ({
+      prepare: ({
+        skill,
+        appliesTo,
+        mode,
+        missedBot,
+        environmentName,
+      }: SkillAdd) => ({
         operation: {
           kind: "create",
           places: createPlaces(appliesTo, environmentId),
@@ -1024,6 +1035,8 @@ export function useSkillAdd(
           }
           if (answer.outcome === "not_raised")
             throw new Error(whyNotRaised(answer, skill.name));
+          if (answer.outcome === "live_here")
+            return usedHereFirst(environmentName, 1);
           return liveOrSentNotice(
             missedBot === null
               ? "Added"
@@ -1070,6 +1083,8 @@ export interface SkillRepositoryImportInput {
   readonly mode: SkillMode;
   /** The bot whose table shows no row for them, since they do not reach that bot; null otherwise. */
   readonly missedBot: BotPlace | null;
+  /** The environment whose agents use them at once, while the rest waits for an admin; null where nothing does. */
+  readonly usedHereFirstIn: string | null;
 }
 
 /** Imports selected skills from a scanned GitHub repository commit. */
@@ -1100,19 +1115,21 @@ export function useSkillRepositoryImport(
           throw pressEndedError(write, "skills.repository.import", null, null);
         if (auth === null || userId === null) throw new Error("Sign in again.");
         const { owner, repo, refKind, ref, commitSha, subpath } = input.source;
+        const caller = { auth, environmentId, userId };
         return sendOnPress(write, "skills.repository.import", null, () =>
-          importSkillRepository(
-            { auth, environmentId, userId },
-            {
-              source: { owner, repo, refKind, ref, commitSha, subpath },
-              skillNames: input.skillNames,
-              appliesTo: appliesToWire(input.appliesTo),
-              mode: input.mode,
-            },
+          answerOrSeen(
+            () =>
+              importSkillRepository(caller, {
+                source: { owner, repo, refKind, ref, commitSha, subpath },
+                skillNames: input.skillNames,
+                appliesTo: appliesToWire(input.appliesTo),
+                mode: input.mode,
+              }),
+            async () => importedOf(await readList(caller), input.skillNames),
           ),
         );
       }),
-    onSuccess: ({ skills, tooLarge }, { missedBot }) => {
+    onSuccess: ({ skills, tooLarge }, { missedBot, usedHereFirstIn }) => {
       const leftOut = {
         description:
           tooLarge.length === 0
@@ -1132,6 +1149,8 @@ export function useSkillRepositoryImport(
       const anyWaiting = skills.some((s) => s.status === "waiting");
       if (anyWaiting) {
         toast.success("Sent for approval", leftOut);
+      } else if (usedHereFirstIn !== null) {
+        toast.success(usedHereFirst(usedHereFirstIn, count), leftOut);
       } else {
         const added = count === 1 ? "1 skill" : `${String(count)} skills`;
         toast.success(
@@ -1144,10 +1163,27 @@ export function useSkillRepositoryImport(
     },
     onError: (error) => {
       if (error instanceof SupersededAuthEraError) return;
-      showFailure(error, "Couldn't import these skills.");
+      showFailure(error, failedLine(error, "Couldn't import these skills."));
     },
     onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
   });
+}
+
+/** What an import left, by the list since: the skills chosen that are in it, none of which was before. Null where none is. */
+function importedOf(
+  list: SkillList,
+  skillNames: readonly string[],
+): SkillRepositoryImportAnswer | null {
+  const skills = list.skills.flatMap((skill) => {
+    const name = skillName(skill);
+    const version = skill.inUse?.version ?? skill.waiting.at(0)?.version;
+    if (version === undefined || !skillNames.includes(name)) return [];
+    const status = skill.inUse === null ? "waiting" : "live";
+    return [{ skillId: skill.skillId, name, version, status } as const];
+  });
+  return skills.length === 0
+    ? null
+    : { outcome: "imported", skills, skipped: [], tooLarge: [] };
 }
 
 export interface SkillRepositoryFollowInput extends FollowedSkillsStart {
@@ -1186,13 +1222,25 @@ export function useSkillRepositoryFollow(
       const caller = { auth, environmentId, userId };
       const { owner, repo, ref, subpath } = input.source;
       return onWritePress(write, "skills.repository.follow", null, () =>
-        followSkillRepository(caller, {
-          source: { owner, repo, ref, subpath },
-          appliesTo: appliesToWire(input.appliesTo),
-          agentsPropose: input.agentsPropose,
-          startsOff: input.startsOff,
-          laterOn: input.laterOn,
-        }),
+        answerOrSeen(
+          () =>
+            followSkillRepository(caller, {
+              source: { owner, repo, ref, subpath },
+              appliesTo: appliesToWire(input.appliesTo),
+              agentsPropose: input.agentsPropose,
+              startsOff: input.startsOff,
+              laterOn: input.laterOn,
+            }),
+          async () => {
+            const followed = followedRepository(
+              input.source,
+              await readRepositories(caller),
+            );
+            if (followed === null) return null;
+            const { sourceId, skills } = followed;
+            return { added: skills.length, sourceId };
+          },
+        ),
       );
     },
     onSuccess: ({ added }, { name, bringsSkills }) => {
@@ -1211,7 +1259,7 @@ export function useSkillRepositoryFollow(
     },
     onError: (error, { name }) => {
       if (error instanceof SupersededAuthEraError) return;
-      showFailure(error, `Couldn't follow ${name}.`);
+      showFailure(error, failedLine(error, `Couldn't follow ${name}.`));
     },
     onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
   });

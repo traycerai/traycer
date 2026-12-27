@@ -2436,7 +2436,6 @@ async function renderOverviewLinks(
       scope={minimalHostScope(hostId, "Studio")}
       hostId={hostId}
       hostName="Studio"
-      hostHealthState="online"
       usable={false}
       connecting={false}
       shownFromRow
@@ -2448,9 +2447,10 @@ async function renderOverviewLinks(
       isLocalSettingsHost={isLocalSettingsHost}
       retryInventory={null}
       sandbox={sandbox}
-      sessions={null}
-      inventoryBinding={null}
-      about={null}
+      overrides={null}
+      running={{ kind: "offline" }}
+      onOpenRunning={() => undefined}
+      createdAt={null}
       installInfoDegrade={null}
       record={null}
       recordLoading={false}
@@ -2462,13 +2462,13 @@ async function renderOverviewLinks(
 }
 
 describe("Hosts overview settings links", () => {
-  it("ends each settings row with Manage for the host and omits the Differs section", async () => {
+  it("opens a host's own settings from a row that claims nothing while its differences aren't known", async () => {
     await renderOverviewLinks(false, null);
     const providers = screen.getByTestId("host-settings-link-providers");
     const variables = screen.getByTestId("host-settings-link-variables");
-    expect(providers.textContent).toContain("Manage for Studio");
-    expect(variables.textContent).toContain("Manage for Studio");
-    expect(screen.queryByText(/Differs from/)).toBeNull();
+    expect(screen.getByText("Settings for Studio")).toBeTruthy();
+    expect(providers.textContent).toBe("Providers");
+    expect(variables.textContent).toBe("Variables & shells");
 
     await userEvent.click(providers);
     expect(useHostsPageStore.getState().tab).toBe("providers");

@@ -1,7 +1,7 @@
 import { withRouter } from "@/__tests__/connector-router";
 import {
   BROWSER_SIGN_IN_UNAVAILABLE,
-  REVISION_CONFLICT_LINE,
+  revisionConflictLine,
   UNAVAILABLE_LINE,
   verifierShape,
   type ToolsSnapshot,
@@ -280,7 +280,7 @@ describe("Guarded catalogue writes from the combined list", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await screen.findByText("Linear", { exact: true });
-    choose(serverRow("Work Linear custom"), "Disconnect");
+    choose(serverRow("Work Linear custom"), "Disconnect for Acme");
     confirmDisconnect();
 
     await waitFor(() => expect(postsTo(harness, customPath)).toHaveLength(1));
@@ -314,7 +314,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     await waitForOffer(() => expectTile("Linear"));
     choose(serverRow("Linear"), "Connect");
 
-    expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+    expect(
+      await screen.findByText(revisionConflictLine("Linear")),
+    ).toBeTruthy();
     expect(combinedReadFollows(harness, "POST", prepareMcpPath)).toBe(true);
     expect(wire.prepares()).toHaveLength(1);
     expect(wire.starts()).toEqual([]);
@@ -371,7 +373,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     });
     expect(started?.body.verifier).not.toBe(prepared?.body.challenge);
     expect(
-      within(serverRow("Linear")).getByText("Waiting for Linear"),
+      within(serverRow("Linear")).getByText(
+        "Finish connecting in your browser",
+      ),
     ).toBeTruthy();
     fireEvent.keyDown(
       within(serverRow("Linear")).getByRole("button", {
@@ -471,7 +475,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await waitForOffer(() => expectTile("Linear"));
     choose(serverRow("Linear"), "Connect");
-    expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+    expect(
+      await screen.findByText(revisionConflictLine("Linear")),
+    ).toBeTruthy();
     await renderedConnectorsCache(harness, FRESH.tools.updatedAt);
 
     await waitForOffer(() =>
@@ -490,7 +496,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByText("Linear", { exact: true })).toBeNull();
-    expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
+    expect(screen.queryByText(revisionConflictLine("Linear"))).toBeNull();
 
     // After a successful read only the row keeps the line.
     reload.readable = true;
@@ -502,7 +508,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(
       within(serverRow("Linear")).getByText(UNAVAILABLE_LINE),
     ).toBeTruthy();
-    expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
+    expect(screen.queryByText(revisionConflictLine("Linear"))).toBeNull();
     expect(screen.queryByText(/Couldn't read .*connectors\./u)).toBeNull();
     expect(wire.prepares()).toHaveLength(2);
     expect(preparedSelections(wire)).toMatchObject([
@@ -601,21 +607,25 @@ describe("Guarded catalogue writes from the combined list", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await waitForOffer(() => expectTile("Linear"));
     choose(serverRow("Linear"), "Connect");
-    expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+    expect(
+      await screen.findByText(revisionConflictLine("Linear")),
+    ).toBeTruthy();
     const slack = await rowFor("Slack");
     choose(slack, "Connect");
     expect(await screen.findByText("Slack is already connected")).toBeTruthy();
     // The unrelated connector's failure is still on its own row.
-    expect(screen.getByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+    expect(screen.getByText(revisionConflictLine("Linear"))).toBeTruthy();
 
     choose(serverRow("Linear"), "Try again");
     await waitFor(() => expect(wire.prepares()).toHaveLength(3));
     // A new press owns its row: the old line is gone while it is in flight.
-    expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
+    expect(screen.queryByText(revisionConflictLine("Linear"))).toBeNull();
     expect(screen.getByText("Slack is already connected")).toBeTruthy();
     secondPrepare.resolve(wireRefusal(409, "revision_conflict", null));
     // The held press settles on its own row before the test ends.
-    expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+    expect(
+      await screen.findByText(revisionConflictLine("Linear")),
+    ).toBeTruthy();
   });
 
   it("clears an earlier refusal when the current Connect opens the token fallback", async () => {
@@ -640,7 +650,9 @@ describe("Guarded catalogue writes from the combined list", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await waitForOffer(() => expectTile("Linear"));
     choose(serverRow("Linear"), "Connect");
-    expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+    expect(
+      await screen.findByText(revisionConflictLine("Linear")),
+    ).toBeTruthy();
 
     await renderedConnectorsCache(harness, FRESH.tools.updatedAt);
 
@@ -649,7 +661,7 @@ describe("Guarded catalogue writes from the combined list", () => {
     expect(within(dialog).getByText(BROWSER_SIGN_IN_UNAVAILABLE)).toBeTruthy();
     // The editor carries the guidance: the row no longer repeats it.
     expect(screen.queryAllByText(BROWSER_SIGN_IN_UNAVAILABLE)).toHaveLength(1);
-    expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull();
+    expect(screen.queryByText(revisionConflictLine("Linear"))).toBeNull();
     expect(preparedSelections(wire)).toMatchObject([
       { actionSnapshot: FIRST },
       { actionSnapshot: FRESH },
@@ -739,7 +751,9 @@ describe("Guarded catalogue writes from the combined list", () => {
 
     // The refused press spent the answer it carried, not the one that replaced
     // it: the newer answer is unspent, so the row stays readable.
-    expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+    expect(
+      await screen.findByText(revisionConflictLine("Linear")),
+    ).toBeTruthy();
     expect(screen.queryByText(/Couldn't read .*connectors\./u)).toBeNull();
     expect(wire.prepares()).toHaveLength(1);
 

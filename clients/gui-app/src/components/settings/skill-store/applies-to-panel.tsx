@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode, type RefObject } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import type { UseInfiniteQueryResult } from "@tanstack/react-query";
 import { ChevronDown, Search } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
@@ -66,17 +66,13 @@ const NEXT_PAGE_MARGIN_PX = 36;
  * skills not here yet as a field or a word of a sentence, named by its label. The caller holds whether
  * it is open. The panel starts from `appliesTo`. `appliesNow` is where the
  * skill applies now, from which the panel says who loses it; null for a
- * skill not added yet, which nobody has. `trigger` names the button, where a
- * question asked after the panel closes returns the keyboard. `disabled`, while
+ * skill not added yet, which nobody has. `disabled`, while
  * a write is on its way, and `unavailable`, which also says why
  * (`unavailableAria`), draw the button off with `aria-disabled` and it opens
  * nothing: the button gets the focus back from the panel whose choice was
  * sent, and a native `disabled` would drop it to the dialog behind.
  */
-export function AppliesToPopover({
-  trigger,
-  ...props
-}: {
+export function AppliesToPopover(props: {
   readonly environment: SkillsPickEnvironment;
   readonly appliesTo: AppliesTo;
   readonly appliesNow: AppliesTo | null;
@@ -87,7 +83,6 @@ export function AppliesToPopover({
         /** A `field` of a form, a `word` of running text, or a button of its own (`outline`). */
         readonly look: "field" | "word" | "outline";
       };
-  readonly trigger: RefObject<HTMLButtonElement | null> | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly disabled: boolean;
@@ -146,7 +141,6 @@ export function AppliesToPopover({
           {place === "header" ? (
             <PopoverTrigger asChild>
               <Button
-                ref={trigger}
                 type="button"
                 variant="outline"
                 size="xs"
@@ -166,7 +160,6 @@ export function AppliesToPopover({
             </PopoverTrigger>
           ) : (
             <SelectTrigger
-              ref={trigger}
               popup="dialog"
               size="sm"
               variant={place.look}
@@ -217,7 +210,6 @@ export function NewSkillAppliesTo(props: {
       appliesTo={props.appliesTo}
       appliesNow={null}
       place={{ labelledBy: props.labelledBy, look: props.look }}
-      trigger={null}
       open={open}
       onOpenChange={setOpen}
       disabled={props.disabled}
@@ -247,6 +239,7 @@ function AppliesToPanel(props: {
 }): ReactNode {
   const { environment, start } = props;
   const all = reachWords([{ kind: "environment" }], environment.name);
+  const buttons = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState(start.kind);
   const [picked, setPicked] = useState(() => pickedAtFirst(start));
   const choice = kind === "only" ? onlyOf(picked) : { kind };
@@ -270,6 +263,15 @@ function AppliesToPanel(props: {
               value === "only"
             )
               setKind(value);
+          }}
+          onKeyDown={(press) => {
+            if (press.key !== "Tab" || !press.shiftKey) return;
+            // The first stop: round to the last, as Tab goes the other way. The
+            // group steps aside for this key, so the popover's own round misses it.
+            press.preventDefault();
+            const enabled =
+              buttons.current?.querySelectorAll<HTMLElement>("button:enabled");
+            enabled?.item(enabled.length - 1).focus();
           }}
         >
           <div className="flex flex-col gap-px">
@@ -306,7 +308,7 @@ function AppliesToPanel(props: {
           {line}
         </p>
       )}
-      <div className="flex items-center justify-end gap-2">
+      <div ref={buttons} className="flex items-center justify-end gap-2">
         {kind === "only" ? (
           <span className="me-auto ps-2 text-ui-xs text-muted-foreground tabular-nums">
             {picked.length} chosen

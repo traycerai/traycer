@@ -691,6 +691,7 @@ describe("Save and next queue", () => {
         onExpandSuspended={() => undefined}
         onShowMoreOffline={() => undefined}
         onShowLocalOffline={() => undefined}
+        onFoldGroup={() => undefined}
         onOpenRemoveOffline={() => undefined}
       />
     );

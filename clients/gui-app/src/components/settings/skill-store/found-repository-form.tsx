@@ -39,7 +39,11 @@ import {
 import { ChoiceSelect } from "./choice-select";
 import { headerCheckboxState } from "./header-checkbox-state";
 import { skillCount } from "./skill-count";
-import { skillModeOptions } from "./skill-dialog-words";
+import {
+  skillModeOptions,
+  addedForLine,
+  type AddedFor,
+} from "./skill-dialog-words";
 import { repositoryName, skillsHereFrom } from "./skill-repository";
 import {
   followedStarts,
@@ -92,8 +96,7 @@ export function FoundRepositoryForm(props: {
   /** The bot whose table Add skill was opened from; null from anywhere else. */
   readonly bot: BotPlace | null;
   readonly reviewer: boolean;
-  /** What this person adds for `appliesTo` waits for an admin. */
-  readonly waits: (appliesTo: AppliesTo) => boolean;
+  readonly addedFor: (appliesTo: AppliesTo) => AddedFor;
   readonly pending: boolean;
   readonly refusal: AddRefusal | null;
   readonly onForgetRefusal: () => void;
@@ -118,7 +121,9 @@ export function FoundRepositoryForm(props: {
     // One taken at a commit or tag has no update to wait for.
     mode: source.refKind === "pinned" ? "frozen" : "supervised",
   });
-  const waits = !follows && props.waits(appliesTo);
+  const addedFor = follows ? "at_once" : props.addedFor(appliesTo);
+  // Several, also while one or none is picked, so that the line stays as it is.
+  const waitsLine = addedForLine(addedFor, environment.name, 2);
   const shared = { skills, disabled: pending };
   return (
     <>
@@ -195,11 +200,11 @@ export function FoundRepositoryForm(props: {
             onLater={(later) => setToFollow({ ...toFollow, later })}
           />
         </Fields>
-        {waits ? (
-          <p className="text-ui-sm text-muted-foreground">
-            Agents use them once an admin approves them.
+        {waitsLine === null ? null : (
+          <p className="text-ui-sm text-muted-foreground wrap-anywhere">
+            {waitsLine}
           </p>
-        ) : null}
+        )}
       </div>
       {follows ? (
         <AddSkillFooter
@@ -220,7 +225,7 @@ export function FoundRepositoryForm(props: {
       ) : (
         <AddSkillFooter
           refusal={refusalBeside(props.refusal, false, reviewer)}
-          label={importWords(waits, toImport.names.size)}
+          label={importWords(addedFor, toImport.names.size)}
           ready={toImport.names.size > 0}
           pending={pending}
           onCancel={props.onCancel}
@@ -342,7 +347,7 @@ export function FollowedRepositoryView(props: {
           {repositoryName(found.source)}. Turn its skills on or off in Shared.
         </p>
         <SkillsList skills={followed.skills} unreadable={found.unreadable}>
-          <ul className={ROWS}>
+          <ul aria-label="Skills found" className={ROWS}>
             {followed.skills.map(({ skillId, name, on }) => (
               <li key={skillId} className={ROW}>
                 <SkillWords
@@ -398,8 +403,8 @@ function whyNotFollow(
     : null;
 }
 
-function importWords(waits: boolean, picked: number): string {
-  const words = waits ? "Ask to add" : "Import";
+function importWords(addedFor: AddedFor, picked: number): string {
+  const words = addedFor === "once_approved" ? "Ask to add" : "Import";
   return picked === 0 ? words : `${words} ${String(picked)}`;
 }
 
@@ -653,7 +658,7 @@ function SkillsToFollow(props: {
           </Button>
         </div>
       )}
-      <ul className={ROWS}>
+      <ul aria-label="Skills found" className={ROWS}>
         {skills.map((skill) => {
           const { name, description, whyNot } = skill;
           const on = comes(skill) && !off.has(name);
@@ -710,7 +715,7 @@ function SkillsToImport(props: {
         />
         <span role="status">{pickedWords(skills, picked.size)}</span>
       </label>
-      <ul className={ROWS}>
+      <ul aria-label="Skills found" className={ROWS}>
         {skills.map((skill) => {
           const { name, description, whyNot } = skill;
           const ticked = picked.has(name);

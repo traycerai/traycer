@@ -18,8 +18,8 @@ import {
   type ListedSkill,
   PICKER_NAME,
   whoGetsItButtonName,
-  whoChoice,
 } from "./skill-store-test-support";
+import { ADMINS_ONLY } from "./skill-settings-test-support";
 import {
   aChangeWaiting,
   notes,
@@ -84,7 +84,7 @@ describe("a change that waits on an opened skill", () => {
 
   it.each([
     { ...WHO[0], reason: UNAVAILABLE_WHILE_WAITING },
-    { ...WHO[1], reason: "Only admins change this." },
+    { ...WHO[1], reason: ADMINS_ONLY },
   ])(
     "draws Who gets it off for $who, saying why by focus and by hover, and a press opens no panel",
     async ({ reviewer, role, reason }) => {
@@ -305,26 +305,6 @@ describe("a change that starts waiting while the person is answering something",
       expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
     });
     expect(isOffForWaiting(appliesToOf(dialog))).toBe(true);
-    expect(shell.writes()).toEqual([]);
-  });
-
-  it("closes the question Narrow notes? and sends nothing", async () => {
-    const user = userEvent.setup();
-    const { shell, harness, panel } = await openPanel(user);
-    await user.click(whoChoice(panel, "only"));
-    await user.click(
-      await within(panel).findByRole("checkbox", { name: "Release bot" }),
-    );
-    await user.click(within(panel).getByRole("button", { name: "Apply" }));
-    await screen.findByRole("dialog", { name: "Narrow notes?" });
-
-    await serverMovesOnTo(shell, harness, waitingNotes());
-
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("dialog", { name: "Narrow notes?" }),
-      ).toBeNull();
-    });
     expect(shell.writes()).toEqual([]);
   });
 

@@ -29,6 +29,7 @@ import {
   pickOnly,
   shownSkill,
   skillMarkdown,
+  usedHereFirst,
 } from "./add-skill-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -400,17 +401,18 @@ describe("Add skill, whatever the store answers to Add", () => {
     );
   });
 
-  it("says Sent for approval, closes and marks a skill that is live here only", async () => {
+  it("says who has it now, closes and marks a member's skill that is live here only", async () => {
     const shell = new SkillStoreShell();
+    shell.reviewer = false;
     shell.onWrite = () =>
       answered({ outcome: "live_here", skillId: "here-1", version: "v1" });
-    mountSkillsPage(shell, "team", "admin");
+    mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
     const dialog = await giveDeployNotes(user);
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
-    expect(await findNotice("Sent for approval")).toBeTruthy();
+    expect(await findNotice(usedHereFirst("it"))).toBeTruthy();
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });

@@ -208,18 +208,18 @@ describe("who made each entry", () => {
     return shell;
   }
 
-  it("starts each entry with the picture and name of who made it: a bot's picture for its worker's, the plain bot mark where the bot is hidden or was not recorded, the task's sign where no bot is known, a person's initials, and the Git mark for a repository", async () => {
+  it("starts each entry with the picture and name of who made it: a worker's own name in its bot's picture, the plain bot mark where the bot is hidden or was not recorded, the task's sign where no bot is known, a person's initials, and the Git mark for a repository", async () => {
     mountSkillsPage(shellWithEntriesBy(), "team", "admin");
     const user = userEvent.setup();
 
     const dialog = await openHistory(user);
 
     const worker = entryNamed(dialog, "A worker's save");
-    expect(within(worker).getByText("Release bot")).toBeTruthy();
+    expect(within(worker).getByText("Reword steps")).toBeTruthy();
     expect(worker.textContent).toContain("5m");
     expect(botPictureIn(worker, "chat-release")).not.toBeNull();
     const loose = entryNamed(dialog, "A save by a worker with no known bot");
-    expect(within(loose).getByText("Release 2.1")).toBeTruthy();
+    expect(within(loose).getByText("Reword steps")).toBeTruthy();
     expect(loose.querySelector("svg.lucide-layers")).not.toBeNull();
     expect(loose.querySelector("svg.lucide-bot")).toBeNull();
     const unopenable = entryNamed(dialog, "A save the viewer cannot trace");
@@ -259,7 +259,7 @@ describe("who made each entry", () => {
       ).toBeTruthy();
   });
 
-  it("says Approved by the admin on a worker's change they accepted, beside its bot's name and picture", async () => {
+  it("says Approved by the admin on a worker's change they accepted, beside the worker's name and its bot's picture", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillInUse("v2", { shared: "v2" })];
     shell.histories.set("notes", [
@@ -283,7 +283,7 @@ describe("who made each entry", () => {
     const dialog = await openHistory(user);
 
     const accepted = entryNamed(dialog, "Tightened the steps.");
-    expect(within(accepted).getByText("Scribe")).toBeTruthy();
+    expect(within(accepted).getByText("Reword steps")).toBeTruthy();
     expect(botPictureIn(accepted, "chat-scribe")).not.toBeNull();
     expect(accepted.textContent).toContain("Approved by Dana");
     expect(

@@ -14,8 +14,8 @@ import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
  * One environment's changed-without-approval line, as one of Recent
  * activity's rows: drawn as an unread notification is, in the same words as
  * the line. Only changes after the person's seen moment make a line, so it is
- * always unread, and reading it removes it: pressing it opens that
- * environment's History tab, which reads every change there, and its tick
+ * always unread, and reading it removes it: pressing it opens the skill it
+ * names, or that environment's History tab for several, and its tick only
  * reads the changes the line counts. Removed while it holds focus, it hands
  * focus to the center's heading.
  *

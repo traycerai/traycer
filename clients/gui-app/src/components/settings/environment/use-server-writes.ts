@@ -34,6 +34,7 @@ import {
   typedWriteIssue,
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
+import { dismissToolUndo } from "./connector-tool-undo";
 import { useConfigurationName } from "./mcp-servers-model";
 import { serverSwitchFailed, serverSwitchRefusal } from "./mcp-skills-copy";
 
@@ -79,6 +80,7 @@ export function useServerWriteSlot(kind: "switch" | "remove" | "disconnect") {
   const take = (serverId: string | null): (() => void) | null => {
     const release = slot.take(kind);
     if (!release || environmentId === null || serverId === null) return release;
+    dismissToolUndo(serverId);
     const write = { queries, environmentId, serverId };
     serverWrites.setState((writes) => [...writes, write], true);
     const done = (): void => {

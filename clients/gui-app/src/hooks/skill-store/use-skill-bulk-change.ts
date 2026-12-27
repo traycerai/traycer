@@ -19,17 +19,22 @@ import {
   skillSettingFields,
   type SkillSetting,
 } from "@/lib/skill-store/skill-store-answers";
+import type { SkillStoreCaller } from "@/lib/skill-store/skill-store-call";
 import {
-  writeSkillStore,
-  writeTraycerSkillSetting,
-  type SkillStoreCaller,
-} from "@/lib/skill-store/skill-store-call";
+  failedLine,
+  turnTraycerSkill,
+  writeSkill,
+} from "@/lib/skill-store/skill-write";
 import {
   DECIDES_FOR_THE_REST,
   sayChangedWhileLooking,
   skillModeLabel,
 } from "@/lib/skill-store/skill-store-words";
-import { sendEachSkillWrite, type SentEach } from "./send-each-skill-write";
+import {
+  notSavedWords,
+  sendEachSkillWrite,
+  type SentEach,
+} from "./send-each-skill-write";
 import { useSkillStoreViewer } from "./use-skill-store-reads";
 import {
   rereadSkillLists,
@@ -104,16 +109,19 @@ export function useSkillBulkChange(environmentId: string): SkillBulkWrite {
       }
       if (done.length > 0) {
         toast.info(
-          `${doneWords(change, changed)} ${String(total - done.length)} changed meanwhile or couldn't be saved.`,
+          `${doneWords(change, changed)} ${String(total - done.length)} changed meanwhile or ${notSavedWords(changed)}.`,
         );
         return;
       }
       if (failed === 0 && stale > 0) sayChangedWhileLooking();
-      else toastFromAuthError(firstError ?? new Error(), failureWords(change));
+      else {
+        const error = firstError ?? new Error();
+        toastFromAuthError(error, failedLine(error, failureWords(change)));
+      }
     },
     onError: (error, change) => {
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, failureWords(change));
+      toastFromAuthError(error, failedLine(error, failureWords(change)));
     },
     onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
   });
@@ -138,7 +146,7 @@ async function sendChange(
         write,
         change.skillIds,
         async (skillId, press) => {
-          const result = await writeSkillStore(
+          const result = await writeSkill(
             caller,
             {
               kind: "set_mode",
@@ -161,7 +169,7 @@ async function sendChange(
         write,
         change.skills,
         async ({ skillId, base }, press) => {
-          const result = await writeSkillStore(
+          const result = await writeSkill(
             caller,
             { kind: "delete", skillId, base, reason: "Deleted" },
             press,
@@ -186,7 +194,7 @@ async function sendChange(
         write,
         change.skills,
         async ({ skillId, base, version }, press) => {
-          const result = await writeSkillStore(
+          const result = await writeSkill(
             caller,
             { kind: "restore", skillId, base, version, reason: "Restored" },
             press,
@@ -211,10 +219,10 @@ async function sendChange(
         ],
         async ({ id, traycers }, press) => {
           if (traycers) {
-            await writeTraycerSkillSetting(caller, id, change.on, press);
+            await turnTraycerSkill(caller, id, change.on, press);
             return "done";
           }
-          const result = await writeSkillStore(
+          const result = await writeSkill(
             caller,
             turnOperation(id, change.on),
             press,

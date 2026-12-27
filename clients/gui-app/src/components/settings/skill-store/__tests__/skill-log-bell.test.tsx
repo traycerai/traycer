@@ -35,7 +35,9 @@ import {
   SkillStoreShell,
   byBot,
   bySource,
+  deletedSkill,
   findNotice,
+  historyVersion,
   logEntry,
   unmountSkillsPage,
   type Author,
@@ -50,12 +52,20 @@ import {
 import {
   deletion,
   openRow,
-  readRow,
   rowsOf,
   skillLine,
   textEdit,
   type Happened,
 } from "./history-test-support";
+
+// A skill opened on its History draws a change.
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
 
 let hasFocus: MockInstance<typeof document.hasFocus> | null = null;
 
@@ -457,15 +467,22 @@ describe("the bell's Changed without approval line", () => {
     expect(screen.queryByTestId("mobile-notifications-quiet-dot")).toBeNull();
   });
 
-  it("names one skill, gives the bell its quiet dot and no number while Info is on, opens History, and then the line is gone", async () => {
+  it("names one skill, gives the bell its quiet dot and no number while Info is on, and opens that skill at the change; the line is gone, also after a reload", async () => {
     useSettingsStore.setState({
       notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
     });
-    const { shell } = shellWithOneLine();
-    const readAt = Date.now();
+    const { shell, at } = shellWithOneLine();
     shell.skills = [
       skillOn(TEAM_OWNER, "migrations", [{ kind: "environment" }]),
     ];
+    // The change the line tells of is not the newest of its History.
+    shell.histories.set("migrations", [
+      historyVersion({ version: "before", reason: "First draft" }),
+      historyVersion({ version: "after", reason: "The change told of" }),
+      historyVersion({ version: "later", reason: "A later save" }),
+    ]);
+    for (const version of ["before", "after", "later"])
+      shell.addVersion(version, { "SKILL.md": `# ${version}\n` }, {});
     knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI]);
     const user = userEvent.setup();
@@ -495,36 +512,176 @@ describe("the bell's Changed without approval line", () => {
 
     await user.click(line);
 
+    const skill = await screen.findByRole("dialog", { name: "migrations" });
     expect(
-      await screen.findByRole("tab", { name: /^History/, selected: true }),
+      within(skill).getByRole("tab", { name: "History", selected: true }),
     ).toBeTruthy();
+    expect(
+      (
+        await within(skill).findByRole("button", {
+          name: /The change told of/,
+        })
+      ).getAttribute("aria-pressed"),
+    ).toBe("true");
     await waitFor(() => {
-      expect(
-        screen.queryByRole("button", {
-          name: "Integration head edited migrations",
-        }),
-      ).toBeNull();
-      expect(rowsOf(historyTable()).map(readRow)).toEqual([
-        {
-          name: "migrations",
-          happened: "Edited",
-          who: "Integration head",
-          when: "2m",
-        },
-      ]);
+      expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+      // Behind the open skill, so asked for also where it is hidden.
+      expect(screen.queryByText("Integration head edited migrations")).toBeNull();
     });
-    // Up to the moment History was read, which is after what it cleared.
-    const upTo = seenUpTo(shell, ENVIRONMENT_ID);
-    expect(upTo).toHaveLength(1);
-    expect(Number(upTo[0])).toBeGreaterThanOrEqual(readAt - 1000);
     // With nothing else in the feed, the panel says the person is caught up.
     expect(
       within(await screen.findByTestId("notifications-empty")).getByText(
         "You're all caught up",
       ),
     ).toBeTruthy();
-    // Still on the page, and named without the dot.
-    expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
+
+    // As after a reload: the app starts again on the same store.
+    unmountSkillsPage();
+    useSkillChangeLinesStore.setState({ userId: null, lines: [] });
+    useSettingsOpenIntentStore.setState({ intent: null, lastId: 0 });
+    const reads = shell.callsTo("log").length;
+    const harness = mountBell(shell, [PERSONAL, TRAYCERAI]);
+    await waitFor(() => {
+      expect(shell.callsTo("log").length).toBeGreaterThan(reads);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+    expect(screen.queryByTestId("skill-change-line")).toBeNull();
+    expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+  });
+
+  it.each([
+    { on: false, words: "Integration head turned off migrations" },
+    { on: true, words: "Integration head turned on migrations" },
+  ])(
+    "opens the skill from a line saying it was turned $on, and reads the line with one write",
+    async ({ on, words }) => {
+      const shell = new SkillStoreShell();
+      const { readAt, at } = clock();
+      showChanges(
+        shell,
+        readAt,
+        new Map([
+          [
+            ENVIRONMENT_ID,
+            [change("migrations", at(2), HEAD, { kind: "turned", on })],
+          ],
+        ]),
+      );
+      shell.skills = [
+        skillOn(TEAM_OWNER, "migrations", [{ kind: "environment" }]),
+      ];
+      mountBell(shell, [PERSONAL, TRAYCERAI]);
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: words }));
+
+      const skill = await screen.findByRole("dialog", { name: "migrations" });
+      expect(
+        within(skill).getByRole("tab", { name: "Skill", selected: true }),
+      ).toBeTruthy();
+      await waitFor(() => {
+        expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+        expect(screen.queryByText(words)).toBeNull();
+      });
+    },
+  );
+
+  it("opens a deleted skill with its History", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    showChanges(
+      shell,
+      readAt,
+      new Map([
+        [
+          ENVIRONMENT_ID,
+          [
+            change(
+              "migrations",
+              at(2),
+              HEAD,
+              deletion("v1", { state: "done" }),
+            ),
+          ],
+        ],
+      ]),
+    );
+    shell.deleted = [deletedSkill({ skillId: "migrations" })];
+    shell.histories.set("migrations", [
+      historyVersion({ version: "v1", reason: "First draft" }),
+      historyVersion({ version: "v1-gone", reason: "Not needed", gone: true }),
+    ]);
+    shell.addVersion("v1", { "SKILL.md": "# v1\n" }, {});
+    shell.addVersion("v1-gone", {}, { gone: true });
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Integration head deleted migrations",
+      }),
+    );
+
+    const skill = await screen.findByRole("dialog", { name: "migrations" });
+    expect(
+      within(skill).getByRole("tab", { name: "History", selected: true }),
+    ).toBeTruthy();
+    expect(
+      (
+        await within(skill).findByRole("button", { name: /Not needed/ })
+      ).getAttribute("aria-pressed"),
+    ).toBe("true");
+    await waitFor(() => {
+      expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
+    });
+  });
+
+  it.each<{
+    readonly what: string;
+    readonly lines: readonly (readonly [string, Happened])[];
+    readonly words: string;
+  }>([
+    {
+      what: "a skill that reaches nobody here any more",
+      lines: [["migrations", moved]],
+      words: "Integration head changed who gets migrations",
+    },
+    {
+      what: "several skills",
+      lines: [
+        ["migrations", { kind: "turned", on: false }],
+        ["checks", { kind: "turned", on: false }],
+      ],
+      words: "2 skills turned off in traycerai",
+    },
+  ])("opens History from a line about $what", async ({ lines, words }) => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    showChanges(
+      shell,
+      readAt,
+      new Map([
+        [
+          ENVIRONMENT_ID,
+          lines.map(([name, happened], index) =>
+            change(name, at(2 + index), HEAD, happened),
+          ),
+        ],
+      ]),
+    );
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: words }));
+
+    expect(
+      await screen.findByRole("tab", { name: /^History/, selected: true }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: words })).toBeNull();
+      expect(rowsOf(historyTable())).toHaveLength(lines.length);
+    });
   });
 
   it("says how many skills, as edited where each was, and counts neither edits nor what is no skill", async () => {
@@ -745,33 +902,37 @@ describe("the bell's Changed without approval line", () => {
   it("reads History again when its line is pressed while History is open, and closes the skill open over it", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
+    const off = { kind: "turned", on: false } as const;
     const changes = [
-      change("migrations", at(2), HEAD, { kind: "turned", on: false }),
+      change("migrations", at(2), HEAD, off),
+      change("runbook", at(3), HEAD, off),
     ];
     showChanges(shell, readAt, new Map([[ENVIRONMENT_ID, changes]]));
-    shell.skills = [
-      skillOn(TEAM_OWNER, "migrations", [{ kind: "environment" }]),
-      skillOn(TEAM_OWNER, "checks", [{ kind: "environment" }]),
-    ];
+    shell.skills = ["migrations", "runbook", "checks", "drafts"].map((name) =>
+      skillOn(TEAM_OWNER, name, [{ kind: "environment" }]),
+    );
     const harness = mountBell(shell, [PERSONAL, TRAYCERAI]);
     const user = userEvent.setup({ pointerEventsCheck: 0 });
 
     await user.click(
       await screen.findByRole("button", {
-        name: "Integration head turned off migrations",
+        name: "2 skills turned off in traycerai",
       }),
     );
     await screen.findByRole("tab", { name: /^History/, selected: true });
     await screen.findByRole("button", { name: /^migrations/ });
-    // A change after that read, which the reader's next round finds.
-    changes.unshift(change("checks", readAt + 60_000, HEAD, created));
+    // Changes after that read, which the reader's next round finds.
+    changes.unshift(
+      change("checks", readAt + 60_000, HEAD, created),
+      change("drafts", readAt + 50_000, HEAD, created),
+    );
     await act(async () => {
       await harness.queryClient.invalidateQueries({
         queryKey: skillStoreQueryKeys.reviewRounds(SIGNED_IN_USER),
       });
     });
     const line = await screen.findByRole("button", {
-      name: "Integration head created checks",
+      name: "2 skills created in traycerai",
     });
     expect(historyTable().textContent).not.toContain("checks");
 
@@ -779,7 +940,7 @@ describe("the bell's Changed without approval line", () => {
     expect(skill).toBe(screen.getByRole("dialog", { name: "migrations" }));
     await user.click(
       screen.getByRole("button", {
-        name: "Integration head created checks",
+        name: "2 skills created in traycerai",
         hidden: true,
       }),
     );

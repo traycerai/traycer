@@ -1,7 +1,6 @@
 import {
   CHANGED_LINE,
   MOVED_SELECTION_VERSION,
-  accountItem,
   answerEnvironmentB,
   environmentARead,
   json,
@@ -116,7 +115,9 @@ describe("Connect on one service while another one's change is reread", () => {
           held.release(null);
         }
 
-        expect(await screen.findByText(`Waiting for ${row}`)).toBeTruthy();
+        expect(
+          await screen.findByText("Finish connecting in your browser"),
+        ).toBeTruthy();
         await settled(harness);
         expect(runtime.opened).toHaveLength(2);
         expect(
@@ -247,7 +248,7 @@ describe("a GitHub removal on a list that was replaced", () => {
 
     await withHeldConnectorNotifications(async () => {
       await landReread(harness, reread);
-      chooseDisconnect(accountItem(scope, "octo-1"));
+      chooseDisconnect(scope);
       confirmDisconnect();
     });
 

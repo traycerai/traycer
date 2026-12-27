@@ -368,7 +368,7 @@ describe("the review of a change", () => {
     expect(
       await within(review).findByText("Renames it to renamed."),
     ).toBeTruthy();
-    expect(within(review).queryByText(/Already in use/)).toBeNull();
+    expect(within(review).queryByText(/already use/)).toBeNull();
   });
 });
 
@@ -376,7 +376,7 @@ describe("the notes before a decision", () => {
   it.each([
     {
       change: CHANGE,
-      line: "Already in use on Acme's computers. Declining removes it there.",
+      line: "Agents in Acme already use this change. Declining takes it back there.",
     },
     {
       change: {
@@ -384,14 +384,14 @@ describe("the notes before a decision", () => {
         environment: { kind: "user", name: "Dana" } as const,
         by: byPerson("Dana"),
       },
-      line: "Already in use on Dana's own computers. Declining removes it there.",
+      line: "Agents in Dana's Personal already use this change. Declining takes it back there.",
     },
     {
       change: {
         ...CHANGE,
         environment: { kind: "team", name: null } as const,
       },
-      line: "Already in use on other computers. Declining removes it there.",
+      line: "Agents elsewhere already use this change. Declining takes it back there.",
     },
   ])(
     "says where a change not held back is already in use: $line",
@@ -414,21 +414,21 @@ describe("the notes before a decision", () => {
     const review = await openReview(user);
 
     await expectDecidable(review);
-    expect(within(review).queryByText(/Already in use/)).toBeNull();
+    expect(within(review).queryByText(/already use/)).toBeNull();
   });
 
   it.each([
     {
       made: { kind: "team", name: "Acme" } as const,
-      line: "Deleted on Acme's computers. Declining restores it there.",
+      line: "Deleted in Acme. Declining restores it there.",
     },
     {
       made: { kind: "user", name: "Dana" } as const,
-      line: "Deleted on Dana's own computers. Declining restores it there.",
+      line: "Deleted in Dana's Personal. Declining restores it there.",
     },
     {
       made: { kind: "team", name: null } as const,
-      line: "Deleted on other computers. Declining restores it there.",
+      line: "Deleted elsewhere. Declining restores it there.",
     },
   ])(
     "says where a deletion not held back already took the skill away: $line",
@@ -450,7 +450,7 @@ describe("the notes before a decision", () => {
       const review = await openReview(user);
 
       expect(await within(review).findByText(line)).toBeTruthy();
-      expect(within(review).queryByText(/Already in use/)).toBeNull();
+      expect(within(review).queryByText(/already use/)).toBeNull();
     },
   );
 
@@ -465,8 +465,8 @@ describe("the notes before a decision", () => {
     const review = await openReview(user);
 
     expect(await within(review).findByText("Deletes this skill.")).toBeTruthy();
-    expect(within(review).queryByText(/Deleted on/)).toBeNull();
-    expect(within(review).queryByText(/Already in use/)).toBeNull();
+    expect(within(review).queryByText(/^Deleted /)).toBeNull();
+    expect(within(review).queryByText(/already use/)).toBeNull();
   });
 
   it.each([
@@ -1172,6 +1172,6 @@ describe("an update from the repository a skill was imported from", () => {
     await user.click(needsApprovalRowButton(table, "notes", false));
 
     await screen.findByText(/^Update from acme\/skills/);
-    expect(screen.queryByText(/Already in use/)).toBeNull();
+    expect(screen.queryByText(/already use/)).toBeNull();
   });
 });

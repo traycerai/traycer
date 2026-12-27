@@ -375,8 +375,9 @@ describe("the page keeps itself true", () => {
 
     await user.click(within(review).getByRole("button", { name: "Approve" }));
 
-    expect((await within(review).findByRole("alert")).textContent).toMatch(
-      /^Couldn't approve the change\./,
+    // Nothing can tell whether it was made.
+    expect((await within(review).findByRole("alert")).textContent).toBe(
+      "Couldn't reach Traycer. The change may have been made.",
     );
     await act(async () => {
       await listReadFailed;

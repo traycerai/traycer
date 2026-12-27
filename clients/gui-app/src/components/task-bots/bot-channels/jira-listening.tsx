@@ -53,6 +53,7 @@ import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { usePlaceLevelLines } from "./listening/place-level-lines";
 import { useMentionReads } from "./use-bot-mentions";
 
 const EVENT_TITLES: ReadonlyMap<string, string> = new Map([
@@ -198,7 +199,8 @@ function issueRows(
   rows: readonly ConnectorPlaceRow[],
 ): readonly ConnectorPlaceRow[] {
   return rows.filter(
-    ({ thread, receiverChatId }) => thread !== null || receiverChatId !== null,
+    ({ thread, receiverChatId, level }) =>
+      level !== "off" && (thread !== null || receiverChatId !== null),
   );
 }
 
@@ -268,46 +270,59 @@ function Hears(props: {
   const issues = issueRows(
     read.data ? [...read.data.places, ...read.data.threads] : [],
   );
+  const shown = new Set(
+    issues.filter((row) => row.thread === null).map((row) => row.place),
+  );
+  const { lines, failure, others } = usePlaceLevelLines(
+    bot,
+    "jira",
+    props.locked || read.data?.canEdit === false,
+    read.data === undefined ? null : shown,
+  );
   return (
-    <ul
-      aria-label="What it hears"
-      className="flex min-w-0 flex-col divide-y divide-border/60 [&>li]:px-3.5"
-    >
-      {bindings.map((binding) => (
-        <TriggerLine
-          key={binding.bindingId}
+    <>
+      <ul
+        aria-label="What it hears"
+        className="flex min-w-0 flex-col divide-y divide-border/60 [&>li]:px-3.5"
+      >
+        {bindings.map((binding) => (
+          <TriggerLine
+            key={binding.bindingId}
+            bot={bot}
+            binding={binding}
+            pausable={triggers.supportsPause}
+            locked={props.locked || serviceUnread(descriptors.data, "jira")}
+          />
+        ))}
+        {issues.map((row) => (
+          <ListeningRow
+            key={JSON.stringify([row.place, row.thread])}
+            bot={bot}
+            row={row}
+            dense={false}
+            provider="jira"
+          >
+            {row.thread === null ? lines.get(row.place)?.select : null}
+          </ListeningRow>
+        ))}
+        <HearsEnd
           bot={bot}
-          binding={binding}
-          pausable={triggers.supportsPause}
-          locked={props.locked || serviceUnread(descriptors.data, "jira")}
+          others={bindings.length > 0 || issues.length > 0}
+          places={{
+            answered: read.data !== undefined,
+            failed:
+              read.data === undefined &&
+              read.isError &&
+              isBotConnectorOutage(read.error),
+            fetching: read.isFetching,
+            retry: () => void read.refetch(),
+          }}
+          triggers={triggers}
         />
-      ))}
-      {issues.map((row) => (
-        <ListeningRow
-          key={JSON.stringify([row.place, row.thread])}
-          bot={bot}
-          row={row}
-          dense={false}
-          provider="jira"
-        >
-          {null}
-        </ListeningRow>
-      ))}
-      <HearsEnd
-        bot={bot}
-        others={bindings.length > 0 || issues.length > 0}
-        places={{
-          answered: read.data !== undefined,
-          failed:
-            read.data === undefined &&
-            read.isError &&
-            isBotConnectorOutage(read.error),
-          fetching: read.isFetching,
-          retry: () => void read.refetch(),
-        }}
-        triggers={triggers}
-      />
-    </ul>
+      </ul>
+      {failure}
+      <ul className="divide-y divide-border/60 empty:hidden">{others}</ul>
+    </>
   );
 }
 

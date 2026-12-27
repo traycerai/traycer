@@ -3,6 +3,13 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  connectorServiceNameQuerySchema,
+  connectorServiceNameRefusalSchema,
+  connectorServiceNameResponseReaderSchema,
+  connectorServiceNameUpdateSchema,
+  type ConnectorServiceName,
+} from "@traycer/protocol/environment/connector-service-name";
+import {
   CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY,
   CONNECTOR_FAILED_SERVICES_CAPABILITY,
   CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
@@ -126,10 +133,13 @@ import {
 import {
   connectorPlaceAnswerReaderSchema,
   connectorPlaceRefusalBodySchema,
+  connectorPlacesPauseAnswerReaderSchema,
+  connectorPlacesPauseWriteSchema,
   connectorPlacesQuerySchema,
   connectorPlacesResponseReaderSchema,
   connectorPlaceWriteSchema,
   type ConnectorPlaceRow,
+  type ConnectorPlacesPauseAnswer,
   type ConnectorPlacesResponse,
 } from "@traycer/protocol/environment/connector-places";
 import {
@@ -245,6 +255,27 @@ const mentionNameTarget = z.preprocess((value) => {
   }
   return value;
 }, connectorMentionNameQuerySchema);
+
+// A Discord channel without a configured level hears mentions. Normalize the
+// explicit null before the general reader discards rows with unknown levels.
+const discordChannelPage = z
+  .looseObject({
+    places: z.array(
+      z
+        .unknown()
+        .transform((row) =>
+          row !== null &&
+          typeof row === "object" &&
+          "thread" in row &&
+          row.thread === null &&
+          "level" in row &&
+          row.level === null
+            ? { ...row, level: "mentions" }
+            : row,
+        ),
+    ),
+  })
+  .pipe(connectorPlacesResponseReaderSchema);
 
 const mentionAnswer = z.object({
   mention: z.union([connectorMentionChoiceSchema, connectorChatMentionSchema]),
@@ -438,6 +469,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     query: connectorPlacesQuerySchema,
   }),
   z.strictObject({
+    op: z.literal("places.pause"),
+    write: connectorPlacesPauseWriteSchema,
+  }),
+  z.strictObject({
     op: z.literal("places.update"),
     write: connectorPlaceWriteSchema,
   }),
@@ -452,6 +487,14 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("github.remove"),
     bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("service-name.get"),
+    query: connectorServiceNameQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("service-name.update"),
+    write: connectorServiceNameUpdateSchema,
   }),
   z.strictObject({
     op: z.literal("mention-name.get"),
@@ -768,6 +811,10 @@ export type BotConnectorSettingsAnswer =
       readonly page: ConnectorPlacesResponse | null;
     }
   | {
+      readonly op: "places.pause";
+      readonly paused: ConnectorPlacesPauseAnswer["paused"];
+    }
+  | {
       readonly op: "places.update";
       readonly place: ConnectorPlaceRow;
     }
@@ -788,6 +835,11 @@ export type BotConnectorSettingsAnswer =
       readonly op: "mentions.update";
       readonly mention: ConnectorMentionChoice | ConnectorChatMention;
     }
+  | {
+      readonly op: "service-name.get";
+      readonly name: ConnectorServiceName | null;
+    }
+  | { readonly op: "service-name.update"; readonly name: ConnectorServiceName }
   | {
       readonly op: "mention-name.get";
       readonly name: ConnectorMentionNameResponse;
@@ -916,6 +968,13 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "stale" }
   | { readonly kind: "duplicate" }
   | { readonly kind: "mention_taken" }
+  | {
+      readonly kind: "service_name_refused";
+      readonly code: z.infer<typeof connectorServiceNameRefusalSchema>["code"];
+      readonly targetIndex?: number | undefined;
+      readonly retryAfterSeconds?: number | undefined;
+      readonly partial?: true | undefined;
+    }
   | { readonly kind: "binding_limit" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "place_refused"; readonly message: string }
@@ -1351,6 +1410,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: { environmentId: request.environmentId },
         body: null,
       };
+    case "places.pause":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: "places/pause",
+        query: null,
+        body: request.write,
+      };
     case "chat-services.update":
     case "places.update":
       return {
@@ -1377,6 +1444,15 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         path: "mentions",
         query: botQuery(request.bot),
         body: null,
+      };
+    case "service-name.get":
+    case "service-name.update":
+      return {
+        root: "connector-bindings",
+        method: request.op === "service-name.get" ? "GET" : "PUT",
+        path: "service-name",
+        query: request.op === "service-name.get" ? request.query : null,
+        body: request.op === "service-name.update" ? request.write : null,
       };
     case "mention-name.get": {
       const { scopeKey, ...query } = request.query;
@@ -1863,8 +1939,19 @@ function answerOf(
         : null;
     }
     case "places.list": {
-      const parsed = connectorPlacesResponseReaderSchema.safeParse(body);
+      const reader =
+        request.query.provider === "discord" && request.query.view === "all"
+          ? discordChannelPage
+          : connectorPlacesResponseReaderSchema;
+      const parsed = reader.safeParse(body);
       return parsed.success ? { op: request.op, page: parsed.data } : null;
+    }
+    case "places.pause": {
+      const parsed = connectorPlacesPauseAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        (parsed.data.paused !== null) === request.write.paused
+        ? { op: request.op, ...parsed.data }
+        : null;
     }
     case "places.update": {
       const parsed = connectorPlaceAnswerReaderSchema.safeParse(body);
@@ -1898,6 +1985,11 @@ function answerOf(
       return parsed.success && savedMention(request.write, parsed.data.mention)
         ? { op: request.op, mention: parsed.data.mention }
         : null;
+    }
+    case "service-name.get":
+    case "service-name.update": {
+      const parsed = connectorServiceNameResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, name: parsed.data } : null;
     }
     case "mention-name.get":
     case "mention-name.update": {
@@ -2191,6 +2283,19 @@ function failureOf(
   status: number,
   body: unknown,
 ): BotConnectorSettingsFailure {
+  if (
+    request.op === "service-name.update" &&
+    status !== 401 &&
+    status !== 403
+  ) {
+    const refusal = connectorServiceNameRefusalSchema.safeParse(body);
+    if (refusal.success)
+      return {
+        kind: "service_name_refused",
+        code: refusal.data.code,
+        ...refusal.data.details,
+      };
+  }
   if ((status === 400 || status === 413) && isPictureCall(request)) {
     return { kind: "invalid" };
   }
@@ -2238,6 +2343,8 @@ function notOfferedAnswer(
     return { op: request.op, bots: null };
   if (status !== 404) return null;
   switch (request.op) {
+    case "service-name.get":
+      return { op: request.op, name: null };
     case "slack-app.get":
       return { op: request.op, slackApp: { state: "unavailable" } };
     case "jira-app.get":

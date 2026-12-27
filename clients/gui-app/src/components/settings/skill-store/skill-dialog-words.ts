@@ -1,3 +1,5 @@
+import { SKILL_NAME_PATTERN } from "@/components/settings/panels/provider-skill-composer-model";
+import { SKILL_MAX_MEGABYTES } from "@/lib/skill-store/skill-drop";
 import {
   isNewSkill,
   isRestore,
@@ -21,11 +23,13 @@ import {
   DECIDE_FIRST,
   formatNaturalList,
   NAME_ALREADY_HERE,
+  nameFormLine,
   needsApproval,
   ownerEnvironmentName,
   whereShown,
   possessive,
   sourceUpdateName,
+  usedHereFirst,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
@@ -80,14 +84,38 @@ export const NO_CHANGES = "No changes.";
 /** In place of a diff, under a move that changes no file. */
 export const NO_FILE_CHANGES = "No file changes.";
 
-/** The one question before "Who gets it" narrows a skill; the line under it says who loses it. */
-export function narrowTitle(name: string): string {
-  return `Narrow ${name}?`;
+/**
+ * When agents get what a person adds: at once, in the environment at once and
+ * in everyone's Personal once an admin approves, or all of them only then.
+ */
+export type AddedFor = "at_once" | "here_first" | "once_approved";
+
+/** Under the fields of Add skill; null where there is nothing to wait for. */
+export function addedForLine(
+  usedFrom: AddedFor,
+  environment: string,
+  count: number,
+): string | null {
+  switch (usedFrom) {
+    case "at_once":
+      return null;
+    case "here_first":
+      return usedHereFirst(environment, count);
+    case "once_approved":
+      return count === 1
+        ? "Agents use it once an admin approves it."
+        : "Agents use them once an admin approves them.";
+  }
 }
 
 /** Under Add skill's drop area, for anything given that is not one skill. */
 export function notASkillLine(label: string): string {
   return `${label} is not a skill. It needs a SKILL.md with a name and a description.`;
+}
+
+/** In the same place, for a skill that the store would not take. */
+export function tooLargeLine(label: string): string {
+  return `${label} is too large. A skill can have up to ${String(SKILL_MAX_MEGABYTES)} MB.`;
 }
 
 /** Beside the name Add skill read, for a name only Traycer's skills may have. */
@@ -99,6 +127,7 @@ export function whyNameRefused(
   name: string,
   list: { readonly skills: readonly ListedSkill[] } | null,
 ): string | null {
+  if (!SKILL_NAME_PATTERN.test(name)) return nameFormLine(name);
   if (name.startsWith("traycer-")) return NAME_IS_TRAYCERS;
   return list?.skills.some((skill) => skillName(skill) === name) === true
     ? NAME_ALREADY_HERE
@@ -541,6 +570,9 @@ export function deletedInRepository({ label }: SkillSource): string {
   return `Comes from ${label}. Turn it off here, or delete it there.`;
 }
 
+/** Over the mode of one of Traycer's skills, which nobody sets. */
+export const UPDATES_WITH_THE_APP = "Updates with the app.";
+
 export const TRAYCER_SKILLS_STAY = "Comes with Traycer. Turn it off instead.";
 
 /** The settings that let agents change a skill, or propose to. */
@@ -634,8 +666,13 @@ export function waitingLine(waiting: readonly WaitingChange[]): string {
   const [change] = waiting;
   const publisher = sourceUpdateName(change);
   return publisher === null
-    ? `${authorName(change.by)} wants to ${change.gone ? "delete" : "edit"} this.`
+    ? `${authorName(change.by)} wants to ${whatIsWanted(change)}.`
     : `${publisher} has an update.`;
+}
+
+function whatIsWanted({ gone, changes }: WaitingChange): string {
+  if (gone) return "delete this";
+  return changes.places && !changes.text ? "change who gets it" : "edit this";
 }
 
 /** A pull request still open on a followed skill. */
@@ -673,23 +710,35 @@ export function movesBetween(from: string, to: string): string {
   return `Moves it from ${from} to ${to}.`;
 }
 
-/** Where a waiting change was made: a team's computers or a person's own. */
-function computersOf(madeIn: WaitingChange["environment"]): string {
-  if (madeIn.name === null) return "other computers";
-  return madeIn.kind === "team"
-    ? `${madeIn.name}'s computers`
-    : `${madeIn.name}'s own computers`;
+/** Where a waiting change was made: in a team or a person's own environment. */
+function madeWhere({ kind, name }: WaitingChange["environment"]): string {
+  if (name === null) return "elsewhere";
+  return kind === "team" ? `in ${name}` : `in ${possessive(name)} Personal`;
 }
 
-export function alreadyInUseLine(madeIn: WaitingChange["environment"]): string {
-  return `Already in use on ${computersOf(madeIn)}. Declining removes it there.`;
+/** Of several to decline, those that count already where they were made: a line for each place. */
+export function takenBackLines(
+  counting: readonly WaitingChange[],
+): readonly string[] {
+  const places = counting.map(({ environment }) => madeWhere(environment));
+  return [...new Set(places)].map((where) => {
+    const count = places.filter((place) => place === where).length;
+    return count === 1
+      ? `1 of these already counts ${where}. Declining takes it back there.`
+      : `${String(count)} of these already count ${where}. Declining takes them back there.`;
+  });
 }
 
-/** A removal that already took effect where it was made, and waits for the rest. */
-export function alreadyRemovedLine(
-  madeIn: WaitingChange["environment"],
+/** Of a change that counts already where it was made, and waits for the other places: what declining takes back there. */
+export function declinedWhereMade(
+  skill: ListedSkill,
+  { gone, environment }: WaitingChange,
 ): string {
-  return `Deleted on ${computersOf(madeIn)}. Declining restores it there.`;
+  const where = madeWhere(environment);
+  if (gone) return `Deleted ${where}. Declining restores it there.`;
+  return isNewSkill(skill)
+    ? `Agents ${where} already use it. Declining takes it away from them.`
+    : `Agents ${where} already use this change. Declining takes it back there.`;
 }
 
 export const ACCEPTING_RESTORES = "Approving restores this skill.";

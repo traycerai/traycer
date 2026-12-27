@@ -496,6 +496,7 @@ async function restoreRecord(
   );
   spendRetries(key);
   owners.get(key)?.remove();
+  recentInstalls.delete(key);
   owners.set(key, owner);
   await owner.restore(record);
 }
@@ -554,6 +555,65 @@ function savedOrigin(selection: Attempt["selection"]): Origin {
         person: part === "person",
         discord: null,
       };
+}
+
+// A service read ends the waiting row before the query publishes its replacement.
+// Keep just the installation identity across that gap, scoped to the original sign-in.
+interface RecentInstall {
+  readonly installKey: string;
+  readonly ownershipGeneration?: string;
+}
+
+export function serviceInstall(
+  service: EnvironmentConnectorSummary,
+): RecentInstall | null {
+  if ("github" in service) {
+    const { accounts } = service.github;
+    const account = accounts.length === 1 ? accounts[0] : undefined;
+    return account?.status === "connected" && account.installKey
+      ? { installKey: account.installKey }
+      : null;
+  }
+  return service.actionSnapshot.install;
+}
+
+const recentInstalls = new Map<
+  string,
+  RecentInstall & { live: () => boolean }
+>();
+
+function rememberConnection(
+  key: string,
+  service: EnvironmentConnectorSummary,
+  app: ConnectorRuntime,
+  cloud: EnvironmentCloud,
+): void {
+  const install = serviceInstall(service);
+  if (!install) return;
+  const recent = {
+    ...install,
+    live: () => cloud.onOriginSignIn() && app.stillCurrent(cloud),
+  };
+  recentInstalls.set(key, recent);
+  window.setTimeout(() => {
+    if (recentInstalls.get(key) !== recent) return;
+    recentInstalls.delete(key);
+    publish();
+  }, 60_000);
+}
+
+export function justConnected(
+  environmentId: string,
+  service: EnvironmentConnectorSummary,
+): boolean {
+  const key = connectorKey(environmentId, service.catalogueId, null);
+  const recent = recentInstalls.get(key);
+  if (!recent || !recent.live()) return false;
+  const install = serviceInstall(service);
+  return (
+    install?.installKey === recent.installKey &&
+    install.ownershipGeneration === recent.ownershipGeneration
+  );
 }
 
 const listeners = new Set<() => void>();
@@ -1347,18 +1407,24 @@ class Connection {
     )
       return;
 
-    const connected = () => {
+    const connected = (service: EnvironmentConnectorSummary | null) => {
       if (!this.live() || this.cancelling) return;
+      const remember = () => {
+        if (service)
+          rememberConnection(this.key, service, this.app, this.cloud);
+      };
       if (
         this.view.state.kind === "failed" ||
         this.view.state.kind === "rereading"
       ) {
+        remember();
         this.remove();
       } else if (
         this.attempt?.selection === selection &&
         this.view.state.kind === "waiting" &&
         !this.view.busy
       ) {
+        remember();
         this.finishFromRead();
       }
     };
@@ -1373,7 +1439,8 @@ class Connection {
         const row = services.connectors.find(
           (service) => service.catalogueId === catalogueId,
         );
-        if (row && connectorServiceConnection(row) === "connected") connected();
+        if (row && connectorServiceConnection(row) === "connected")
+          connected(row);
       },
     );
     // Teams' own apps have their own read under the services key.
@@ -1392,7 +1459,7 @@ class Connection {
               client.getQueryData<TeamsConnection>(teamsKey)?.state ===
                 "connected"
             )
-              connected();
+              connected(null);
           })
         : undefined;
     this.stopReadingServices = () => {
@@ -3025,6 +3092,7 @@ function beginOwner(
 ): Promise<void> {
   spendRetries(owner.key);
   owners.get(owner.key)?.remove();
+  recentInstalls.delete(owner.key);
   owners.set(owner.key, owner);
   publish();
   return runConnectorOperation(app.client, () => run(owner));

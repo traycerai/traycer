@@ -8,6 +8,7 @@ import {
   SupersededAuthEraError,
   type AuthService,
 } from "@/lib/auth/auth-service";
+import type { AppliesToWire } from "./skill-applies-to";
 import {
   skillRepositoryCheckedSchema,
   skillRepositoryFollowAnswerSchema,
@@ -28,6 +29,7 @@ import {
   type SkillRepositoryFollowAnswer,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
+  type SkillRepositorySource,
   type SkillWritten,
   type WorkerSkillChange,
 } from "./skill-store-answers";
@@ -71,6 +73,14 @@ export class SkillStoreNotAdmittedError extends Error {
   }
 }
 
+/** The store refused a read of a skill or a version that this environment does not have, or has no longer. */
+export class SkillNotHereError extends Error {
+  constructor() {
+    super();
+    this.name = "SkillNotHereError";
+  }
+}
+
 /** The server could not read a repository, and `message` says why. */
 export class SkillRepositoryUnreadableError extends Error {
   constructor(cause: string) {
@@ -83,6 +93,11 @@ export class SkillRepositoryUnreadableError extends Error {
 const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
   "environment_not_found",
   "environment_action_forbidden",
+]);
+
+const NOT_HERE_CODES: ReadonlySet<string> = new Set([
+  "skill_not_in_environment",
+  "skill_version_not_found",
 ]);
 
 /** The refusals explained by their code alone, each with the line its notice shows under the first. */
@@ -226,11 +241,11 @@ export async function readSkillStore<T>(
     route,
     requestInEnvironment(caller, fields),
   );
-  if (
-    answer.status !== 200 &&
-    NOT_ADMITTED_CODES.has(errorBodyCode(answer.body) ?? "")
-  )
-    throw new SkillStoreNotAdmittedError();
+  if (answer.status !== 200) {
+    const refusal = errorBodyCode(answer.body) ?? "";
+    if (NOT_ADMITTED_CODES.has(refusal)) throw new SkillStoreNotAdmittedError();
+    if (NOT_HERE_CODES.has(refusal)) throw new SkillNotHereError();
+  }
   return answerAs(answer, schema);
 }
 
@@ -318,7 +333,7 @@ export type SkillSettingChange =
       readonly setting: "later_repository_skills";
       readonly sourceId: string;
       readonly to:
-        | { readonly set: "applies_to"; readonly appliesTo: object }
+        | { readonly set: "applies_to"; readonly appliesTo: AppliesToWire }
         | { readonly set: "agents_propose"; readonly agentsPropose: boolean }
         | { readonly set: "on"; readonly on: boolean };
     };
@@ -433,16 +448,9 @@ export async function scanSkillRepository(
 export async function importSkillRepository(
   caller: SkillStoreCaller,
   body: {
-    readonly source: {
-      readonly owner: string;
-      readonly repo: string;
-      readonly refKind: "branch" | "pinned";
-      readonly ref: string;
-      readonly commitSha: string;
-      readonly subpath: string;
-    };
+    readonly source: Omit<SkillRepositorySource, "label">;
     readonly skillNames: readonly string[];
-    readonly appliesTo: object;
+    readonly appliesTo: AppliesToWire;
     readonly mode: SkillMode;
   },
 ): Promise<SkillRepositoryImportAnswer> {
@@ -507,13 +515,11 @@ export interface FollowedSkillsStart {
 export async function followSkillRepository(
   caller: SkillStoreCaller,
   body: {
-    readonly source: {
-      readonly owner: string;
-      readonly repo: string;
-      readonly ref: string;
-      readonly subpath: string;
-    };
-    readonly appliesTo: object;
+    readonly source: Pick<
+      SkillRepositorySource,
+      "owner" | "repo" | "ref" | "subpath"
+    >;
+    readonly appliesTo: AppliesToWire;
   } & FollowedSkillsStart,
 ): Promise<SkillRepositoryFollowAnswer> {
   const answer = await callSkillStore(

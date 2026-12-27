@@ -165,7 +165,15 @@ function ReadComparison(props: {
         />
       )}
       {chosen === undefined ? null : (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div
+          role="region"
+          aria-label={chosen.path}
+          // What the diff is drawn with keeps the browser from making it a stop
+          // by itself, and the keyboard could not scroll it.
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+          tabIndex={0}
+          className="min-h-0 flex-1 overflow-y-auto rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
           <ChosenFile
             key={chosen.path}
             environmentId={props.environmentId}

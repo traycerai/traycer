@@ -140,7 +140,7 @@ export function sandboxStarter(
   input: Pick<SandboxDetailsInput, "summary" | "viewerUserId" | "personal">,
 ): string | null {
   if (input.summary.kind === "automation") return AUTOMATIONS_STARTER;
-  if (input.summary.burst) return "An agent";
+  if (input.summary.burst) return "an agent";
   return creatorName(input);
 }
 

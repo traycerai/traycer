@@ -26,7 +26,12 @@ import {
   scanned,
   shellFinding,
 } from "./follow-repository-test-support";
-import { pickOnly } from "./add-skill-test-support";
+import {
+  onceApproved,
+  pickEveryone,
+  pickOnly,
+  usedHereFirst,
+} from "./add-skill-test-support";
 
 afterEach(unmountSkillsPage);
 
@@ -178,29 +183,73 @@ describe("AD10: who gets them, one for all", () => {
 
 describe("AD13: a member importing", () => {
   it.each<{
+    readonly when: string;
     readonly newSkillsMode: "supervised" | "self_evolving";
+    readonly everyone: boolean;
+    readonly names: readonly string[];
     readonly words: RegExp;
-    readonly waits: boolean;
+    readonly line: string | null;
+    readonly status: "waiting" | "live";
+    readonly notice: string;
   }>([
-    { newSkillsMode: "supervised", words: /^Ask to add 1$/, waits: true },
-    { newSkillsMode: "self_evolving", words: /^Import 1$/, waits: false },
+    {
+      when: "new skills start Supervised",
+      newSkillsMode: "supervised",
+      everyone: false,
+      names: ["deploy"],
+      words: /^Ask to add 1$/,
+      line: onceApproved("them"),
+      status: "waiting",
+      notice: "Sent for approval",
+    },
+    {
+      when: "new skills start Self-evolving",
+      newSkillsMode: "self_evolving",
+      everyone: false,
+      names: ["deploy"],
+      words: /^Import 1$/,
+      line: null,
+      status: "live",
+      notice: "Added 1 skill.",
+    },
+    {
+      when: "one is also for everyone's Personal",
+      newSkillsMode: "self_evolving",
+      everyone: true,
+      names: ["deploy"],
+      words: /^Import 1$/,
+      line: usedHereFirst("them"),
+      status: "live",
+      notice: usedHereFirst("it"),
+    },
+    {
+      when: "two are also for everyone's Personal",
+      newSkillsMode: "self_evolving",
+      everyone: true,
+      names: ["deploy", "rollback"],
+      words: /^Import 2$/,
+      line: usedHereFirst("them"),
+      status: "live",
+      notice: usedHereFirst("them"),
+    },
   ])(
-    "has a member press $words where new skills start $newSkillsMode, with no Follow and no mode",
-    async ({ newSkillsMode, words, waits }) => {
-      const shell = shellFinding([scanned("deploy", {})], true);
+    "has a member press $words where $when, with no Follow and no mode",
+    async (row) => {
+      const shell = shellFinding(
+        row.names.map((name) => scanned(name, {})),
+        true,
+      );
       shell.reviewer = false;
-      shell.newSkillsMode = newSkillsMode;
+      shell.newSkillsMode = row.newSkillsMode;
       shell.onRepositoryImport = () =>
         answered({
           outcome: "imported",
-          skills: [
-            {
-              skillId: "imp",
-              name: "deploy",
-              version: "imp-v1",
-              status: waits ? "waiting" : "live",
-            },
-          ],
+          skills: row.names.map((name) => ({
+            skillId: name,
+            name,
+            version: `${name}-v1`,
+            status: row.status,
+          })),
           skipped: [],
         });
       mountSkillsPage(shell, "team", "editor");
@@ -212,19 +261,21 @@ describe("AD13: a member importing", () => {
       expect(
         within(dialog).queryByRole("combobox", { name: "Mode" }),
       ).toBeNull();
-      await user.click(
-        within(dialog).getByRole("checkbox", { name: "deploy" }),
+      for (const name of row.names)
+        await user.click(within(dialog).getByRole("checkbox", { name }));
+      if (row.everyone) await pickEveryone(user, dialog, "Who gets them");
+      expect(within(dialog).queryByText(/approve/)?.textContent ?? null).toBe(
+        row.line,
       );
       expect(
-        within(dialog).queryByText(/once an admin approves/) !== null,
-      ).toBe(waits);
-      expect(within(dialog).getByRole("button", { name: words })).toBeTruthy();
+        within(dialog).getByRole("button", { name: row.words }),
+      ).toBeTruthy();
 
       await user.click(importButton(dialog));
 
-      await findNotice(waits ? "Sent for approval" : "Added 1 skill.");
+      expect(await findNotice(row.notice)).toBeTruthy();
       expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
-        mode: newSkillsMode,
+        mode: row.newSkillsMode,
       });
     },
   );

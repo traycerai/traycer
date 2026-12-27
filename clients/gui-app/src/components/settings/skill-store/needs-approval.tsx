@@ -62,6 +62,11 @@ import {
 } from "./table-sort";
 import { TableSortHead } from "./table-sort-head";
 import { unavailableAria } from "./unavailable-aria";
+import {
+  NEWEST_FIRST,
+  type KeptWaitingView,
+  type WaitingSort,
+} from "./use-kept-tables";
 import { useTableRows, type RowColumn, type TableRows } from "./use-table-rows";
 import { WaitingAuthors } from "./waiting-authors";
 
@@ -72,13 +77,6 @@ const COLUMNS: TableColumns = {
     "@3xl/skills:gap-x-4 @3xl/skills:grid-cols-[1rem_minmax(0,1.9fr)_minmax(0,0.8fr)_minmax(0,1.1fr)_minmax(0,1fr)_3.5rem]",
   ),
   count: 6,
-};
-
-type WaitingSort = "name" | "what" | "from" | "who" | "when";
-/** How the table opens and a review steps through it, which is how its rows come. */
-const NEWEST_FIRST: TableSort<WaitingSort> = {
-  column: "when",
-  reversed: false,
 };
 
 /**
@@ -98,6 +96,7 @@ export function NeedsApproval(props: {
     row: WaitingRow,
     through: readonly string[] | null,
   ) => void;
+  readonly kept: KeptWaitingView;
 }): ReactNode {
   if (props.rows.length === 0)
     return (
@@ -237,16 +236,17 @@ function WaitingTable(props: {
     row: WaitingRow,
     through: readonly string[] | null,
   ) => void;
+  readonly kept: KeptWaitingView;
 }): ReactNode {
-  const { environment, rows } = props;
-  const [sort, setSort] = useState(NEWEST_FIRST);
+  const { environment, rows, kept } = props;
+  const { sort } = kept;
   const columns = columnsIn(environment);
   const table = useTableRows({
     rows: sortedWaiting(environment, rows, sort),
     wordsOf,
     filterBy: columns,
     groupings: columns,
-    opensGroupedBy: null,
+    kept,
   });
   const decides = rows.some(({ skill }) => skill.reviewer);
   const openReview = (row: WaitingRow) =>
@@ -292,7 +292,7 @@ function WaitingTable(props: {
       align={column === "when" ? "end" : "start"}
       className=""
       onSort={(pressed) =>
-        setSort((set) => sortAfterPress(set, pressed, NEWEST_FIRST))
+        kept.onSort(sortAfterPress(sort, pressed, NEWEST_FIRST))
       }
     />
   );
@@ -458,9 +458,9 @@ function useSettling(input: {
   };
   const onDecline = (): void => {
     if (busy) return;
-    if (partitionWaitingRows(chosen).competing.length === 0)
-      send(declineTargetsFor(chosen));
-    else setConfirmState({ kind: "decline", snapshotRows: chosen });
+    if (confirmWarranted("decline", chosen))
+      setConfirmState({ kind: "decline", snapshotRows: chosen });
+    else send(declineTargetsFor(chosen));
   };
   return {
     chosen,
@@ -621,7 +621,9 @@ function WaitingTableRow(props: {
         className="col-start-2 row-start-1 flex min-w-0 flex-col"
       >
         <span className="flex min-w-0 items-center gap-1.5 font-medium">
-          <RowOpener className="">{name}</RowOpener>
+          <RowOpener rowKey={skill.skillId} className="">
+            {name}
+          </RowOpener>
           <EditedHere row={row} />
         </span>
         <span className="truncate text-ui-xs text-muted-foreground">

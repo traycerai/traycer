@@ -7,7 +7,7 @@ import {
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
-import { writeTraycerSkillSetting } from "@/lib/skill-store/skill-store-call";
+import { failedLine, turnTraycerSkill } from "@/lib/skill-store/skill-write";
 import { useSkillStoreViewer } from "./use-skill-store-reads";
 import {
   useSkillWriteOnItsWay,
@@ -38,7 +38,7 @@ export function useTraycerSkillChange(
     mutationKey: skillStoreMutationKeys.write(writeId, "change"),
     mutationFn: async (enabled: boolean) => {
       if (auth === null || userId === null) throw new Error("Sign in again.");
-      await writeTraycerSkillSetting(
+      await turnTraycerSkill(
         { auth, environmentId, userId },
         name,
         enabled,
@@ -55,7 +55,7 @@ export function useTraycerSkillChange(
       if (error instanceof SupersededAuthEraError) return;
       toastFromAuthError(
         error,
-        `Couldn't turn ${name} ${enabled ? "on" : "off"}.`,
+        failedLine(error, `Couldn't turn ${name} ${enabled ? "on" : "off"}.`),
       );
     },
   });
