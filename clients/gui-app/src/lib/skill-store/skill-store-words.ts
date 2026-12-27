@@ -356,7 +356,12 @@ export function skillsToReview(
   };
 }
 
-/** Approved prefill for `Review with an agent` and `Merge with an agent` on one waiting skill, named in it. */
+/** Prefill for `Merge with an agent` on a skill that several changes wait on. */
+export function mergeChangesPrompt(name: string, changes: number): string {
+  return `Merge these ${String(changes)} changes to ${name} into one and show me the result before you save it.`;
+}
+
+/** Approved prefill for `Review with an agent` on one waiting skill, named in it. */
 export function reviewSelectedWaitingPrompt(
   environmentName: string,
   items: readonly {

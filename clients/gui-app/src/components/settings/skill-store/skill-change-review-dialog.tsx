@@ -53,6 +53,7 @@ import {
   authorNameInLine,
   ownerEnvironmentName,
   possessive,
+  mergeChangesPrompt,
   reviewSelectedWaitingPrompt,
   skillsToReview,
   sourceUpdateName,
@@ -775,9 +776,10 @@ function CompetingFooter(props: {
     return <MemberFooter environmentName={props.environmentName} />;
   const unavailable = !props.shown || props.writing;
   const declined = { skill: props.skill, changes: props.reviewedChanges };
-  const mergePrompt = reviewSelectedWaitingPrompt(props.environmentName, [
-    { skill: props.skill, changes: props.changes },
-  ]);
+  const mergePrompt = mergeChangesPrompt(
+    skillName(props.skill),
+    props.changes.length,
+  );
   const declineLabel =
     props.changes.length === 2 ? "Decline both" : "Decline all";
   const acceptLabel = `Approve ${possessive(authorNameInLine(props.change.by))}`;

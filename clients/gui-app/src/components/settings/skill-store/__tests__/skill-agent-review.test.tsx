@@ -876,7 +876,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expectFolderlessDraft(
       "personal-active",
-      "Go through these skill changes in Acme with me: review-rules (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.",
+      "Merge these 2 changes to review-rules into one and show me the result before you save it.",
       attachment("Skills to review in Acme: review-rules (2 changes).", [
         REVIEW_RULES,
       ]),
