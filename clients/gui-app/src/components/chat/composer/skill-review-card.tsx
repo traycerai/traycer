@@ -168,7 +168,11 @@ const OVER_EDGE_PX = 8;
  * height does.
  */
 function listPlaceFor(card: HTMLElement): ListPlace {
-  const box = card.closest<HTMLElement>("[data-composer-shell]") ?? card;
+  // A draft read in the drafts list has no message box, but what holds it.
+  const box =
+    card.closest<HTMLElement>("[data-composer-shell]") ??
+    card.parentElement?.parentElement ??
+    card;
   if (box.getBoundingClientRect().top >= ROOM_OVER_BOX_PX)
     return {
       anchor: box,
