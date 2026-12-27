@@ -11520,6 +11520,29 @@ export function planTranscriptHydration(
     (window.outsideView !== undefined && !window.skeletonComplete)
   )
     return firstRequiredGap(window, required);
+  const tail = tailReadRange(window, visible, tailEnd);
+  if (tail !== null) return tail;
+  const requiredGap = firstRequiredGap(window, required);
+  if (requiredGap !== null) return requiredGap;
+  if (visible === null) return null;
+  // The full index can serve Detailed after opening in Focused. Its
+  // visible rows then ask for bodies that Focused left under a line.
+  const shared = window.focused === null && window.outsideView === "focused";
+  return (
+    firstUnresolvedSetupRange(window, visible) ??
+    (shared
+      ? availableHydrationGaps(window, visible, takesNoPlace)
+      : transcriptHydrationGaps(window, visible)
+    ).at(0) ??
+    null
+  );
+}
+
+function tailReadRange(
+  window: TranscriptWindow,
+  visible: OrdinalRange | null,
+  tailEnd: number,
+): OrdinalRange | null {
   const pendingTail = firstUnresolvedSetupRange(window, {
     fromOrdinal: tailEnd - 1,
     toOrdinal: tailEnd,
@@ -11549,20 +11572,7 @@ export function planTranscriptHydration(
     const lastTailGap = tailGaps.at(-1);
     if (lastTailGap?.toOrdinal === tailEnd) return lastTailGap;
   }
-  const requiredGap = firstRequiredGap(window, required);
-  if (requiredGap !== null) return requiredGap;
-  if (visible === null) return null;
-  // The full index can serve Detailed after opening in Focused. Its
-  // visible rows then ask for bodies that Focused left under a line.
-  const shared = window.focused === null && window.outsideView === "focused";
-  return (
-    firstUnresolvedSetupRange(window, visible) ??
-    (shared
-      ? availableHydrationGaps(window, visible, takesNoPlace)
-      : transcriptHydrationGaps(window, visible)
-    ).at(0) ??
-    null
-  );
+  return null;
 }
 
 /** Ask for one card so a repeated mixed serve cannot keep its membership ambiguous. */
