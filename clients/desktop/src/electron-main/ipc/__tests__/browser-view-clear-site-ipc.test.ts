@@ -881,6 +881,9 @@ describe("clear-site IPC jar targeting", () => {
     await invokeHandler("browserViewForgetLogins", undefined);
 
     expect(fixture.confirmations).toEqual(["Remove all website sessions?"]);
+    expect(fixture.confirmationMessages).toEqual([
+      "Remove your saved website sessions here and on your personal computers and sandboxes?",
+    ]);
     expect(fixture.jarClears).toEqual([]);
     expect(fixture.forgetAllResets).toBe(0);
     expect(fixture.tabRecreations).toBe(0);
