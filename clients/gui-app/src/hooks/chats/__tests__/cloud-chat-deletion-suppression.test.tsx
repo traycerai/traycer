@@ -315,7 +315,7 @@ function createFixture(
           // local delete (the "still stale" case this suite pins) is
           // exactly a refetch that keeps answering with the deleted row.
           const response = () => ({
-            chats: cloudRows.map((row) => ({ ...row })),
+            chats: cloudRows.map((row) => ({ ...row, publicId: null })),
           });
           if (cloudListGate.promise === null)
             return Promise.resolve(response());

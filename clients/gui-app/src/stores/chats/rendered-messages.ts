@@ -4129,13 +4129,15 @@ function activityInputs(
         : hasOutsideStamp(block),
     )
   ) {
-    // A newly opened tail can contain the approval but not the message that started it.
+    // The opening tail may omit the starter. Let the index decide whether
+    // a stop, approval or question belongs to an outside turn.
     if (
       first !== null &&
       !starter &&
-      blocks.some(
-        (block) => block.type === "approval" || block.type === "interview",
-      )
+      (input.stopped !== null ||
+        blocks.some(
+          (block) => block.type === "approval" || block.type === "interview",
+        ))
     )
       return { origins, byRow: new Map(), unloadedStarter: first };
     return origins ? { origins, byRow: new Map() } : undefined;

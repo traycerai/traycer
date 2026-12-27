@@ -10,14 +10,68 @@ import {
   priya,
   turn,
   words,
+  type ContentBlock,
   type Run,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
 import {
   alert,
   event,
+  ran,
   requestRow,
 } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+
+import { unpostedOutsideTexts } from "@/components/courier/outside-events";
+
+describe("a browser shortcut on a completed webhook", () => {
+  const browserSession = {
+    hostId: "studio",
+    sessionId: "trail",
+    tabId: "map",
+    profile: "primary",
+  } as const;
+  const at = DAY_ONE + 1;
+  const card: ContentBlock = {
+    type: "text",
+    blockId: "card",
+    status: "completed",
+    timestamp: at + 1,
+    text: "Browser · Primary",
+    providerNotice: null,
+    browserSession,
+  };
+
+  function handling(blocks: readonly ContentBlock[]) {
+    const request = alert("request", DAY_ONE, "Disk");
+    return drawRun(
+      [requestRow(request), turn("handling", at, blocks)],
+      { events: ran("handling", request.id, at), activeTurn: null },
+      [],
+      asListed,
+    );
+  }
+
+  it("shows the named tab outside the closed activity line", () => {
+    const drawn = handling([card]);
+    expect([...drawn.lines.values()]).toMatchObject([
+      { count: 1, answered: 0 },
+    ]);
+    const segments = drawn.rows.flatMap((row) =>
+      row.kind === "hydrated" ? row.model.segments : [],
+    );
+    expect(segments).toContainEqual(
+      expect.objectContaining({ id: "card", browserSession }),
+    );
+    expect([...unpostedOutsideTexts(drawn.rendered)]).toEqual([]);
+  });
+
+  it("keeps the preceding unposted answer instead of the shortcut", () => {
+    const drawn = handling([words("draft", at, null), card]);
+    expect([...unpostedOutsideTexts(drawn.rendered)]).toMatchObject([
+      { id: "draft" },
+    ]);
+  });
+});
 
 function lineSummaries(
   messages: ReadonlyArray<Message>,

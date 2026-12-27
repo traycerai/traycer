@@ -14,7 +14,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ChatParentKind } from "@traycer/protocol/host/epic/chat-records";
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type {
   HostRpcError,
   ResponseOfMethod,
@@ -87,8 +87,8 @@ function renderBots(epicId: string) {
 
 function chat(
   chatId: string,
-  extra: Partial<CloudChatSummaryV13>,
-): CloudChatSummaryV13 {
+  extra: Partial<CloudChatSummaryV17>,
+): CloudChatSummaryV17 {
   return {
     identity: { taskId: "task-1", chatId, ownerUserId: "teammate" },
     ownerHostId: "their-host",
@@ -104,6 +104,7 @@ function chat(
     publishedAt: null,
     throughRecordSeq: null,
     isOwnedByViewer: false,
+    publicId: null,
     ...extra,
   };
 }

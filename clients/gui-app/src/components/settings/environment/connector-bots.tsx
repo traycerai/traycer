@@ -196,7 +196,7 @@ interface BotListProps {
  */
 export function ConnectorBotList(props: BotListProps): ReactNode {
   const { bots, more } = props.usedBy;
-  if (props.catalogueId === "atlassian" && more > 0)
+  if (props.catalogueId === "atlassian" && bots.length === 0 && more > 0)
     return <JiraBotNames environmentId={props.usedBy.environmentId} />;
   if (bots.length === 0 && more === 0)
     return (

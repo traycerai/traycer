@@ -1,5 +1,6 @@
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { openIntroDraft } from "@/components/task-bots/intro-drafts";
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import {
   activateTabIntent,
@@ -41,6 +42,8 @@ function activeStripTabIsOpenDraft(): boolean {
 }
 
 function openStartPageDraft(navigate: UseNavigateResult<string>): void {
+  // The saved drafts are not here until the tabs are bound, so choose then.
+  if (deferDraftUntilBound(() => openStartPageDraft(navigate))) return;
   const existing = resumableLandingDraftId();
   if (
     existing !== null &&

@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { within } from "@testing-library/react";
 import { expect } from "vitest";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
@@ -325,6 +326,8 @@ export function usageClient(
         });
       if (request.op !== "usage.list")
         return Promise.resolve({ kind: "not_found" });
+      if (request.part === "github")
+        return emptyConnectorUsage(request.environmentId);
       const usage = read();
       return Promise.resolve(
         usage === null

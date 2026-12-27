@@ -194,6 +194,7 @@ export interface OutsideBlock {
   readonly reading?: string;
   readonly externalReply?: { readonly status: string };
   readonly providerNotice?: unknown;
+  readonly browserSession?: unknown;
   readonly answersEvent?: unknown;
   readonly personReaction?: unknown;
 }
@@ -210,7 +211,12 @@ export function outsideBlockDisposition(
   block: OutsideBlock,
   outsideOnly: boolean,
 ): "fold" | "quiet" | "end" {
-  if (block.request != null || block.providerNotice != null) return "end";
+  if (
+    block.request != null ||
+    block.providerNotice != null ||
+    block.browserSession !== undefined
+  )
+    return "end";
   switch (block.type) {
     case "plan":
     case "approval":

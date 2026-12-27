@@ -1,3 +1,4 @@
+import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type {
@@ -93,7 +94,7 @@ export function unpostedOutsideTexts(
     const requests = turnRequests.get(message.id) ?? NO_EVENTS;
     const held = [...rowEvents, ...requests];
     for (const segment of message.segments) {
-      if (segment.kind === "text") {
+      if (segment.kind === "text" && isReplyBubble(segment)) {
         for (const id of answeredBy([segment], held)) {
           lastTexts.set(id, segment);
         }

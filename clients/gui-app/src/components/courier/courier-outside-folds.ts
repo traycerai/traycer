@@ -102,7 +102,11 @@ function textDisposition(
     return only && segment.reading === "skippable" ? "fold" : "end";
   if (isRecoveryReply(segment)) return "end";
   return outsideBlockDisposition(
-    { type: "text", answersEvent: courierAnsweredEvent(segment) },
+    {
+      type: "text",
+      browserSession: segment.browserSession,
+      answersEvent: courierAnsweredEvent(segment),
+    },
     only,
   );
 }

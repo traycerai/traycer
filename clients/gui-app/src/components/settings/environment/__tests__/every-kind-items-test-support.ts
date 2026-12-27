@@ -22,7 +22,6 @@ export const PROVIDERS_PAGE_KINDS: readonly ConfigurationItemRouteKind[] = [
   "provider_auto_judge",
   "provider_options",
   "model_provider_config",
-  "skill_provider_toggle",
 ];
 
 export const COMPUTER_PAGE_KINDS: readonly ConfigurationItemRouteKind[] = [

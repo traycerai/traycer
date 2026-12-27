@@ -78,6 +78,30 @@ function apply(store: RowFoldStore, change: RowFoldChangeInput) {
 }
 
 describe("outside activity through the production skeleton builder", () => {
+  it("ends an outside run at a browser card before the body loads", () => {
+    const store = new RowFoldStore("chat");
+    apply(store, initial);
+    const card = text({
+      blockId: "browser",
+      text: "Browser · Primary",
+      browserSession: {
+        hostId: "studio",
+        sessionId: "trail",
+        tabId: "map",
+        profile: "primary",
+      },
+    });
+    apply(store, {
+      ...settled,
+      upserts: [assistantTurn([card], "turn")],
+      events: [eventOf("turn.completed", { eventId: "done", turnId: "turn" })],
+    });
+    expect(store.skeletonSorted().map((row) => row.outside?.kind)).toEqual([
+      "arrival",
+      "end",
+    ]);
+  });
+
   it.each(["running", "completed"])(
     "leaves an empty %s turn out of outside activity",
     (state) => {

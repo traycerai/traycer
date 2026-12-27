@@ -325,7 +325,7 @@ function RestoredActivity({
     activeTurnId: input.activeTurn?.turnId ?? null,
     courierSkin: courier,
   });
-  const oldHistory = useDrawnOldHistory(chatId, courier);
+  const { oldHistory } = useDrawnOldHistory(chatId, courier);
   const cut = useMemo(
     () => oldHistoryCut({ oldHistory, messages, window }),
     [oldHistory, messages, window],

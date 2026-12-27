@@ -17,7 +17,6 @@ import { ClaudeSessionNameGroup } from "./claude-session-name-group";
 import { ProviderAutoJudgeSection } from "./provider-auto-judge-section";
 import { ProviderCliCandidatesSection } from "./provider-cli-candidates-section";
 import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
-import { ProviderSkillsTab } from "./provider-skills-tab";
 import { ProviderPluginsTab } from "./provider-plugins-tab";
 import { ProviderCatalogTimeoutGroup } from "@/components/settings/panels/provider-catalog-timeout-group";
 import { providerPackPreparingForProvider } from "@/components/providers/provider-pack-readiness";
@@ -202,13 +201,6 @@ export function ComputerProviderSection({
     case "plugins":
       return (
         <ProviderPluginsTab
-          state={state}
-          accountContext={antigravityAccountContext}
-        />
-      );
-    case "skills":
-      return (
-        <ProviderSkillsTab
           state={state}
           accountContext={antigravityAccountContext}
         />

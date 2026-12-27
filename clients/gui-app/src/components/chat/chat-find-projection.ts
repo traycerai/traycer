@@ -1,3 +1,4 @@
+import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
@@ -606,7 +607,7 @@ function chatFindUnitsForMessage(
       const isBotBubble =
         botConversation &&
         item.kind === "segment" &&
-        item.segment.kind === "text";
+        isReplyBubble(item.segment);
       return isBotBubble
         ? [...units, ...threadChipUnits(item.segment.id, rendering)]
         : units;

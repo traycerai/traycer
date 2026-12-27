@@ -7,7 +7,11 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
+import {
+  useNavigate,
+  useRouter,
+  type UseNavigateResult,
+} from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   FLOOR,
@@ -39,11 +43,14 @@ import {
   FLOORS,
   INTRO,
   MAKING,
+  SANDBOX_REPLY,
   type FloorWords,
   type Words,
 } from "@/components/whats-new/whats-new-words";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { openingOnThisDevice } from "@/hooks/whats-new/use-whats-new-claim";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
+import { pickNeighborForClose } from "@/components/layout/tabs/use-neighbor-tab-picker";
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
@@ -58,10 +65,14 @@ import {
 } from "@/stores/onboarding/whats-new-progress-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { isSettingsPath } from "@/stores/tabs/kinds/settings";
+import { tabResolveIntent } from "@/stores/tabs/registry";
+import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import {
   activateTabIntent,
   openExactEpicTabIntent,
 } from "@/lib/tab-navigation";
+import { LANDING_ROUTE } from "@/lib/routes";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 import "@/styles/pixel-font.css";
@@ -116,6 +127,11 @@ interface Visit {
   /** The floor in view is playing again. */
   readonly again: boolean;
   readonly playAgain: () => void;
+  /** Whether the message that wakes the sandbox's bot was sent. */
+  readonly woken: boolean;
+  readonly wake: () => void;
+  /** The way on wakes that bot first. */
+  readonly wakesNext: boolean;
   /** The floor in view still shows version 1. */
   readonly inVersion1: boolean;
   readonly setLamp: (lamp: boolean) => void;
@@ -153,15 +169,24 @@ function useVisit(
   );
   const [round, setRound] = useState(0);
   const [again, setAgain] = useState(false);
+  /** Done for whoever comes back from past that floor, as its light is. */
+  const [woken, setWoken] = useState(() => lit.has(FLOOR.sandboxes));
   const lamp = floor !== null && lit.has(floor);
   const inVersion1 = floor !== null && opening === "from-v1" && !lamp;
+  const wakesNext = floor === FLOOR.sandboxes && !inVersion1 && !woken;
 
   const setLamp = (on: boolean): void => {
     if (floor === null) return;
+    if (floor === FLOOR.sandboxes) setWoken(false);
     const next = new Set(lit);
     if (on) next.add(floor);
     else next.delete(floor);
     setLit(next);
+  };
+  /** The message can be sent before the floor's light has come on by itself. */
+  const wake = (): void => {
+    if (!lamp) setLamp(true);
+    setWoken(true);
   };
   const close = (): void => {
     // Whoever only set up a computer has been on the tour before.
@@ -187,6 +212,10 @@ function useVisit(
   const goOn = (): void => {
     if (inVersion1) {
       setLamp(true);
+      return;
+    }
+    if (wakesNext) {
+      wake();
       return;
     }
     if (at < stops.length - 1) {
@@ -221,6 +250,9 @@ function useVisit(
     lit,
     round,
     again,
+    woken,
+    wake,
+    wakesNext,
     playAgain: () => {
       setLamp(true);
       setAgain(true);
@@ -316,7 +348,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
   const saved = useWhatsNewProgressStore((state) => state.progress);
   const progress = whatsNewProgressFor(saved, userId);
   /** As it is when the tour opens: a late answer never changes one in view. */
-  const [opening] = useState(progress.opening ?? "new");
+  const [opening] = useState(() => progress.opening ?? openingOnThisDevice());
   const { bot } = progress;
   const [calm] = useState(
     () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -402,7 +434,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
 
 /** What the building shows of a visit. */
 function sceneOf(
-  { step, lamp, round }: Visit,
+  { step, lamp, round, woken }: Visit,
   setup: TourSetup | null,
   shown: Pick<TourScene, "opening" | "look" | "friends" | "making">,
 ): TourScene {
@@ -413,6 +445,7 @@ function sceneOf(
     // The agents that are on light the ground floor.
     lamp: isSetupStep(step) ? crew.length > 0 : lamp,
     round,
+    woken,
     crew,
     boxes: setup?.boxes ?? 0,
   };
@@ -439,6 +472,8 @@ function FloorPicture(props: {
       onLamp={opening === "from-v1" ? visit.setLamp : null}
       played={played}
       onReplay={calm ? null : visit.playAgain}
+      woken={visit.woken}
+      onWake={visit.wake}
     />
   );
 }
@@ -457,6 +492,7 @@ function Telling(props: {
   const { visit, opening, bot, own, making } = props;
   const { step, leave } = visit;
   const navigate = useNavigate();
+  const router = useRouter();
   const userId = useAuthStore(accountUserId);
   const dressed = useRef(false);
   const screen = step === "end" && making ? "making" : step;
@@ -495,6 +531,9 @@ function Telling(props: {
               // A bot the person made is kept for their next task.
               if (dressed.current) takeWhatsNewBot(userId);
               leaveForApp();
+              if (isSettingsPath(router.state.location.pathname)) {
+                leaveSettingsPage(navigate);
+              }
             }}
             onStart={() => {
               takeWhatsNewBot(userId);
@@ -549,6 +588,19 @@ function openChat(
     }),
     undefined,
   );
+}
+
+/** On a phone, and as a tab, Settings is a page of its own, not a window over one. */
+function leaveSettingsPage(navigate: UseNavigateResult<string>): void {
+  const settings = getHeaderTabs().find(({ kind }) => kind === "settings");
+  if (settings === undefined) {
+    void navigate(LANDING_ROUTE);
+    return;
+  }
+  // The start route would show the tab that is active: Settings.
+  const last = pickNeighborForClose(settings);
+  if (last === null) startNewTask({ replace: false });
+  else activateTabIntent(navigate, tabResolveIntent(last), undefined);
 }
 
 /** What moves a window without a title bar. */
@@ -640,15 +692,22 @@ function WayUp(props: {
   readonly setsUp: boolean;
 }): ReactNode {
   const { visit, opening, setsUp } = props;
-  const { step, floor } = visit;
+  const { step, floor, inVersion1, wakesNext } = visit;
   return (
     <div className="whats-new-way">
       <WhatsNewGo
-        label={goLabel(step, { inVersion1: visit.inVersion1, setsUp })}
+        label={goLabel(step, { inVersion1, wakesNext, setsUp })}
         passes={false}
         onGo={visit.goOn}
       />
       {floor === null ? null : props.where}
+      {floor === FLOOR.sandboxes ? (
+        <p role="status" className="sr-only">
+          {visit.woken
+            ? `You asked it to test a wrong password. ${SANDBOX_REPLY}`
+            : null}
+        </p>
+      ) : null}
       {step === "intro" && opening === "from-v1" && !setsUp ? (
         <button
           type="button"
@@ -671,11 +730,13 @@ function goLabel(
   step: TourStep,
   way: {
     readonly inVersion1: boolean;
+    readonly wakesNext: boolean;
     readonly setsUp: boolean;
   },
 ): string {
-  const { inVersion1, setsUp } = way;
+  const { inVersion1, wakesNext, setsUp } = way;
   if (inVersion1) return "Turn on the light";
+  if (wakesNext) return "Wake the bot";
   if (step === "intro") return setsUp ? "Come in" : "Show me around";
   return step === FLOOR.sandboxes ? "Light it all up" : "Next floor";
 }
@@ -776,9 +837,13 @@ function Making(props: {
   return (
     <>
       <WhatsNewMaker bot={props.bot} onBot={props.onBot} />
+      <p className="whats-new-asks">
+        <MascotFace look={props.bot.look} />
+        <span>What should I work on first?</span>
+      </p>
       <div className="whats-new-way">
         <button type="button" className="whats-new-go" onClick={props.onStart}>
-          Start its first task
+          Give it a task
         </button>
         <button
           type="button"

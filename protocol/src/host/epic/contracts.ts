@@ -193,6 +193,7 @@ import {
   listCloudChatsResponseV14Schema,
   listCloudChatsResponseV15Schema,
   listCloudChatsResponseV16Schema,
+  listCloudChatsResponseV17Schema,
   resolveCloudChatHeadResponseV13Schema,
   setCloudChatVisibilityResponseV12Schema,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -1791,6 +1792,29 @@ export const epicListCloudChatsUpgradeV15ToV16 = defineUpgradePath<
   to: epicListCloudChatsV16.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+// `@1.7` states each row's `publicId`, a key a `@1.6` peer's schema strips.
+// Request unchanged.
+export const epicListCloudChatsV17 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV17Schema,
+});
+
+/** A `@1.6` peer's rows carry no `publicId`; each upgrades to `null`. */
+export const epicListCloudChatsUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicListCloudChatsV16,
+  typeof epicListCloudChatsV17
+>({
+  from: epicListCloudChatsV16.schemaVersion,
+  to: epicListCloudChatsV17.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    ...response,
+    chats: response.chats.map((row) => ({ ...row, publicId: null })),
+  }),
 });
 
 export const epicResolveCloudChatHeadV12 = defineRpcContract({

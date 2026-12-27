@@ -180,10 +180,11 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
     ).toBe(16);
-    // @1.1 adds optional creator attribution to environment-owned chat rows.
+    // @1.1 adds optional creator attribution to environment-owned chat rows,
+    // @1.2 each row's `publicId`.
     expect(
       hostStreamRpcRegistry["environment.chats.subscribe"][1].latestMinor,
-    ).toBe(1);
+    ).toBe(2);
     // @1.3 carries `chatTier` on failed-frame chat-turn holders.
     expect(hostStreamRpcRegistry["worktree.deleteByPath"][1].latestMinor).toBe(
       3,

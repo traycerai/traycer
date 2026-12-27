@@ -1251,7 +1251,9 @@ export function installPublishedChatTileHooks(
           collaborators: collaboratorList.entries,
           collaboratorsAvailable: true,
         }),
-        "epic.listCloudChats": () => ({ chats: cloudChatList.rows }),
+        "epic.listCloudChats": () => ({
+          chats: cloudChatList.rows.map((row) => ({ ...row, publicId: null })),
+        }),
         "epic.listCloudChatPayloads": () => ({
           outcome: { status: "ok", refs: [] },
         }),

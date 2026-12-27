@@ -1215,7 +1215,7 @@ function projectSegment(
 function triggerLinesUnderMessages(
   segments: ReadonlyArray<MessageSegment>,
 ): ReadonlyArray<MessageSegment> {
-  const lastMessage = segments.findLastIndex(({ kind }) => kind === "text");
+  const lastMessage = segments.findLastIndex(isReplyBubble);
   if (!segments.slice(0, Math.max(lastMessage, 0)).some(waitsForMessage)) {
     return segments;
   }
@@ -1227,7 +1227,7 @@ function triggerLinesUnderMessages(
       return;
     }
     placed.push(segment);
-    if (segment.kind === "text") {
+    if (isReplyBubble(segment)) {
       placed.push(...waiting);
       waiting = [];
     }
@@ -1267,6 +1267,8 @@ function projectText(
   segment: TextSegment,
   unpostedTexts: ReadonlySet<TextSegment>,
 ): ReadonlyArray<MessageSegment> {
+  // A browser shortcut stays at first use, with no reply time of its own.
+  if (segment.browserSession !== undefined) return [segment];
   if (!isRecoveryReply(segment) && !unpostedTexts.has(segment)) {
     return [];
   }

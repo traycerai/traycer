@@ -1,4 +1,5 @@
 import type { ChatFileEditApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
+import { CODEX_TRAYCER_CALL } from "@traycer/protocol/host/agent/gui/codex-traycer-command";
 import type { ToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 
@@ -141,9 +142,6 @@ function singleDetailText(detail: ToolInputDetail | null): string | null {
     ? (detail.entries.at(0)?.value ?? null)
     : null;
 }
-
-/** How Codex names a call of any tool of the Traycer server. */
-const CODEX_TRAYCER_CALL = "mcp:traycer_a2a";
 
 /**
  * The question a host asks before a bot uses a chat service: posts, reads,

@@ -1,6 +1,7 @@
 import { readHeldActivity } from "./held-activity";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
+import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import {
   releaseScreenForJump,
   rememberDrawnScreen,
@@ -173,10 +174,8 @@ import type {
 } from "@/stores/chats/transcript-window";
 import { ChatListHandoff } from "./chat-list-handoff";
 import { needsFreshChatList } from "./chat-pane-transition";
-import {
-  ChatSessionHandleContext,
-  useResolvedChatHistoryFact,
-} from "@/components/courier/chat-history-fact";
+import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
+import { ChatSessionHandleContext } from "@/components/courier/chat-history-fact";
 import {
   useCourierViewPreference,
   subscribeCourierViewPick,
@@ -387,7 +386,7 @@ import {
   IncidentNewsContext,
   sameIncidentNews,
 } from "./segments/incident-news";
-import { isLinesOnly } from "@/components/courier/courier-lines";
+import { isCourierLine } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import { courierRowPlaces } from "@/components/courier/courier-transcript-projection";
 import { courierRowView, useChatDrawing } from "./use-chat-drawing";
@@ -442,6 +441,9 @@ import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 
 interface ChatMessagesProps {
+  /** Only the tile can switch view or draw a history notice above this list. */
+  readonly canSwitchView?: boolean;
+  readonly historyState?: ChatHistoryFact["state"];
   readonly firstMessageHeader?: ReactNode;
   taskTitle: string;
   /** Chat tab identity; keys the composer draft the quote affordance appends to.
@@ -608,8 +610,16 @@ interface LayoutWaiter {
  */
 type RenderedWindow = "unmeasured" | "measured" | "empty";
 
-function isLinesOnlyTurn(message: ChatMessageModel): boolean {
-  return message.role === "assistant" && isLinesOnly(message.segments);
+function isSilentRow(message: ChatMessageModel): boolean {
+  return (
+    message.role === "assistant" &&
+    message.segments.length > 0 &&
+    message.segments.every(
+      (segment) =>
+        isCourierLine(segment) ||
+        (segment.kind === "text" && !isReplyBubble(segment)),
+    )
+  );
 }
 
 function activityTail(
@@ -621,7 +631,7 @@ function activityTail(
 
 /**
  * `rows` without the bot turns that told the person nothing: turns whose
- * every row is nothing but lines. A turn is judged whole, by the turn key
+ * every row is made up of quiet lines and browser shortcuts. A turn is judged whole, by the turn key
  * its rows share, so a turn the person steered keeps its last row, which
  * carries the turn's completion, whatever that row draws.
  */
@@ -632,12 +642,10 @@ function replyRows(
     assistantRowTurnKey(row.id) ?? row.id;
   const replied = new Set(
     rows
-      .filter((row) => row.role === "assistant" && !isLinesOnlyTurn(row))
+      .filter((row) => row.role === "assistant" && !isSilentRow(row))
       .map(turnOf),
   );
-  return rows.filter(
-    (row) => !isLinesOnlyTurn(row) || replied.has(turnOf(row)),
-  );
+  return rows.filter((row) => !isSilentRow(row) || replied.has(turnOf(row)));
 }
 
 /**
@@ -2251,6 +2259,7 @@ function awaitChatTimelineScrollPromiseSettle(
   getPendingScroll: () => Promise<void>,
   onSettle: (timedOut: boolean) => void,
   timeoutMs: number,
+  settleImmediatelyIf: (() => boolean) | null,
 ): () => void {
   let finished = false;
   let cancelDoubleRaf = (): void => {};
@@ -2262,6 +2271,10 @@ function awaitChatTimelineScrollPromiseSettle(
   };
   const settleAfterQuietWindow = (timedOut: boolean): void => {
     if (finished) return;
+    if (!timedOut && settleImmediatelyIf !== null && settleImmediatelyIf()) {
+      finish(false);
+      return;
+    }
     cancelDoubleRaf = scheduleChatTimelineDoubleRaf(() => finish(timedOut));
   };
   void getPendingScroll().then(
@@ -2419,7 +2432,10 @@ export function ChatMessages(props: ChatMessagesProps) {
   );
   const container = useRef<HTMLDivElement>(null);
   const committedPane = useRef(0);
-  const { choice, preference } = useCourierViewPreference(props.taskId);
+  const { choice, preference } = useCourierViewPreference(
+    props.taskId,
+    props.canSwitchView ?? false,
+  );
   const [pane, setPane] = useState({
     focused: courierSkin,
     preference,
@@ -3888,7 +3904,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     committedEndInsetRef.current = endInset;
   }, [endInset]);
   const worker = useChatTitleKind(taskId) === "agent";
-  const historyState = useResolvedChatHistoryFact(taskId)?.state;
+  const { historyState } = props;
   // Only the tile waiting for its own session can hand this list over to
   // a conversation. A standalone transcript already chose its view.
   const session = use(ChatSessionHandleContext);
@@ -6983,18 +6999,113 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const imperativeScrollGeneration = beginImperativeScrollOperation(
         location.animated,
       );
-      const issue = (index: number, animated: boolean): Promise<void> =>
-        list.scrollToIndex({
+      const scrollNode = list.getScrollableNode();
+      const scrollTopBeforeFirstIssue = scrollNode.scrollTop;
+      let maxScrollAtLastIssue: number | null = null;
+      const targetClampsToTail = (
+        index: number | undefined,
+      ): { clamps: boolean; maxScroll: number; mounted: boolean } => {
+        const maxScroll = Math.max(
+          0,
+          scrollNode.scrollHeight - scrollNode.clientHeight,
+        );
+        if (index === undefined || !isLaidOutScrollNode(scrollNode)) {
+          return { clamps: false, maxScroll, mounted: false };
+        }
+        const state = list.getState();
+        const position = state.positionAtIndex(index);
+        if (typeof position !== "number" || !Number.isFinite(position)) {
+          return { clamps: false, maxScroll, mounted: false };
+        }
+        const target =
+          position + listTopOffsetAdjustmentRef.current - location.viewOffset;
+        return {
+          clamps:
+            target >= maxScroll - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
+          maxScroll,
+          mounted: state.elementAtIndex(index) instanceof HTMLElement,
+        };
+      };
+      const landedAtCurrentLocation = (): boolean => {
+        if (!isLaidOutScrollNode(scrollNode)) return false;
+        const index = currentIndex();
+        if (index === undefined) return false;
+        const state = list.getState();
+        const maxScroll = Math.max(
+          0,
+          scrollNode.scrollHeight - scrollNode.clientHeight,
+        );
+        const position = state.positionAtIndex(index);
+        if (typeof position !== "number" || !Number.isFinite(position)) {
+          return false;
+        }
+        const target =
+          position + listTopOffsetAdjustmentRef.current - location.viewOffset;
+        const clampsToTail = target > maxScroll;
+        // A minimap jump off the tail hands the row directly to a detached
+        // reader. Its offset can still change during hydration, before the
+        // latch can take an anchor. Find instead hands off to its own inner
+        // reveal, and a jump clamped to the tail grants follow with no anchor.
+        if (
+          !clampsToTail &&
+          "rowKey" in location &&
+          afterSettle === null &&
+          state.readerAnchorCaptureBlocked
+        )
+          return false;
+        if (
+          chatTimelineNavigationSettledAtLocation(
+            {
+              positionAtIndex: (rowIndex) => state.positionAtIndex(rowIndex),
+              scroll: scrollNode.scrollTop,
+              topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
+            },
+            maxScroll,
+            { index, viewOffset: location.viewOffset },
+            CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
+          )
+        ) {
+          return true;
+        }
+        // When a row in the last screenful clamps to the tail and streaming
+        // grows `maxScroll` before the settle check, reaching the tail that
+        // stood when the command was issued already landed it: the latch's
+        // completion reconciles and catches up to the streaming tail instead
+        // of burning non-animated retries against an active stream.
+        return (
+          clampsToTail &&
+          maxScrollAtLastIssue !== null &&
+          maxScroll >= maxScrollAtLastIssue &&
+          scrollNode.scrollTop >=
+            maxScrollAtLastIssue - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX
+        );
+      };
+      const initialTail = targetClampsToTail(initialIndex);
+      let settledAtClampedTailBeforeIssue =
+        initialTail.clamps &&
+        initialTail.mounted &&
+        scrollNode.scrollTop >=
+          initialTail.maxScroll - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX;
+      const issue = (index: number, animated: boolean): Promise<void> => {
+        const tail = targetClampsToTail(index);
+        maxScrollAtLastIssue = tail.maxScroll;
+        followLatchRef.current?.noteOwnedFreeNavigationTargetEnd(
+          tail.clamps ? tail.maxScroll : null,
+        );
+        if (settledAtClampedTailBeforeIssue) {
+          return list.scrollToEnd({ animated });
+        }
+        return list.scrollToIndex({
           index,
           animated,
           viewPosition: 0,
           viewOffset: location.viewOffset,
         });
+      };
       let pendingScroll = issue(initialIndex, location.animated);
       const releaseSettle = claimNavigationSettle(() => pendingScroll);
       let lastSettleTimedOut = false;
       let cancelled = false;
-      const scrollNode = list.getScrollableNode();
       let completed = false;
       const notifyCancelled = (): void => {
         if (completed) return;
@@ -7035,33 +7146,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // aborted by a pointer preflight that did not move the reader.
         void pendingScroll.then(resumeIfStillOwned, resumeIfStillOwned);
       };
-      const landedAtCurrentLocation = (): boolean => {
-        if (!isLaidOutScrollNode(scrollNode)) return false;
-        const index = currentIndex();
-        const state = list.getState();
-        // A minimap jump hands the row directly to the reader. Its offset
-        // can still change during hydration, before the latch can take an
-        // anchor. Find instead hands off to its own inner reveal.
-        if (
-          "rowKey" in location &&
-          afterSettle === null &&
-          state.readerAnchorCaptureBlocked
-        )
-          return false;
-        return (
-          index !== undefined &&
-          chatTimelineNavigationSettledAtLocation(
-            {
-              positionAtIndex: (index) => state.positionAtIndex(index),
-              scroll: scrollNode.scrollTop,
-              topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
-            },
-            scrollNode.scrollHeight - scrollNode.clientHeight,
-            { index, viewOffset: location.viewOffset },
-            CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
-          )
-        );
-      };
       const cancelSettle = settleChatTimelineNavigation({
         awaitSettle: (onSettle) =>
           awaitChatTimelineScrollPromiseSettle(
@@ -7071,6 +7155,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               onSettle();
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+            () => {
+              const wasSettledAtTail = settledAtClampedTailBeforeIssue;
+              settledAtClampedTailBeforeIssue = false;
+              return (
+                wasSettledAtTail &&
+                scrollNode.scrollTop === scrollTopBeforeFirstIssue &&
+                landedAtCurrentLocation()
+              );
+            },
           ),
         isAborted: () =>
           anchorUserScrollGenerationRef.current !== generationAtIssue,
@@ -7080,6 +7173,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         isStillSettling: () => false,
         validate: () => !lastSettleTimedOut && landedAtCurrentLocation(),
         reissue: () => {
+          settledAtClampedTailBeforeIssue = false;
           const index = currentIndex();
           // A missing row cannot supersede the last command. Keep waiting
           // on its actual promise while the list may still run it.
@@ -7376,6 +7470,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               onSettle();
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+            null,
           ),
         // The caller's own predicate must run FIRST. A scrollbar
         // pointerdown bumps `readerPositionGenerationRef` and can go on to
@@ -7977,6 +8072,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               onSettle();
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+            null,
           ),
         isAborted: () =>
           anchorUserScrollGenerationRef.current !== generationAtIssue,
@@ -10420,8 +10516,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               if (
                 typeof row.checkVisibility === "function" &&
                 !row.checkVisibility({
-                  opacityProperty: true,
-                  visibilityProperty: true,
+                  checkOpacity: true,
+                  checkVisibilityCSS: true,
                 })
               ) {
                 hidden = true;
@@ -10705,13 +10801,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // this view keeps, so a bot turn the bot view hides announces nothing, and
   // before they join: a turn's last row carries its completion even when what
   // it holds is drawn on an earlier row's line.
-  // A bot turn of nothing but lines naming the chats it messaged or the
-  // documents it changed told the person nothing: no reply to announce, mark
-  // as new, run or read aloud.
+  // A turn with only quiet lines and browser shortcuts has no reply to
+  // announce, mark as new or read aloud.
   const replyMessages = useMemo(
     () =>
-      rowsInView.some(isLinesOnlyTurn) ? replyRows(rowsInView) : rowsInView,
-    [rowsInView],
+      courierSkin && rowsInView.some(isSilentRow)
+        ? replyRows(rowsInView)
+        : rowsInView,
+    [courierSkin, rowsInView],
   );
   const announcement = useChatAnnouncements({
     messages: replyMessages,

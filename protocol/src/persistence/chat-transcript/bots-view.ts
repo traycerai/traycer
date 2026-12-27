@@ -54,7 +54,7 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 17;
+export const BOTS_VIEW_RULE_VERSION = 18;
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 
@@ -65,7 +65,9 @@ export function focusedWorkDraws(block: OpenContentBlock): boolean {
       return toolDraws(block);
     case "text":
       return (
-        block.externalReply !== undefined || block.answersEvent !== undefined
+        block.browserSession !== undefined ||
+        block.externalReply !== undefined ||
+        block.answersEvent !== undefined
       );
     case "file_change":
       return block.request != null;

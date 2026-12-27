@@ -7,6 +7,7 @@ import {
   installLaunchGroundMemory,
   installTitleBarOverlayThemeSync,
   installWindowReloadDirtyPublisher,
+  setArtifactSharingDogfoodEnvironment,
 } from "@traycer-clients/gui-app";
 import * as Sentry from "@sentry/electron/renderer";
 import { makeFetchTransport } from "@sentry/browser";
@@ -38,6 +39,7 @@ export function bootstrap(): void {
   }
   initializeWindowLineage(true);
   installLaunchGroundMemory();
+  setArtifactSharingDogfoodEnvironment(config.environment);
 
   const menu = bridge.menu;
   if (typeof menu.setWindowReloadDirty === "function") {

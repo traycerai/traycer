@@ -393,6 +393,9 @@ describe("useProfileUsageComparison", () => {
     // The click's refetch names the list's method and picks the list out of
     // that method's entries; counted by the filters that do and take the list.
     const listMethod = hashKey(listKey.slice(0, 3));
+    const listHash = queryClient.defaultQueryOptions({
+      queryKey: listKey,
+    }).queryHash;
     const listRefetches = (): number =>
       invalidate.mock.calls.filter(
         ([filters]) =>
@@ -401,7 +404,7 @@ describe("useProfileUsageComparison", () => {
           queryClient
             .getQueryCache()
             .findAll(filters)
-            .some((query) => query.queryHash === hashKey(listKey)),
+            .some((query) => query.queryHash === listHash),
       ).length;
     const calls: Array<unknown> = [];
     const { scope } = buildHostScope("default-host", queryClient, (params) => {
