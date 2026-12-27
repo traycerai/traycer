@@ -177,9 +177,9 @@ export function LinearAdminActions(props: {
       .catch(() => onIssue(COPY.cancelFailed))
       .finally(release);
   };
-  const label = need.asked === null ? COPY.copyAdminLink : COPY.copyLink;
+  const label = need.asked === null ? COPY.copyAdminLink : "Copy link again";
   const copies = need.asked === null || need.asked.mine;
-  const ends = endsAdminWait(need, props.personal);
+  const ends = endsAdminWait(need, props.personal) && copies;
   // A card changes while it is read, so each button keeps its place there.
   const keepsPlaces = props.look === "card";
   const offer = (offered: boolean): Offer => (offered ? "ready" : "gone");

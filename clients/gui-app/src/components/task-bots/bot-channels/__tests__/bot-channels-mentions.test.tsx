@@ -340,7 +340,8 @@ describe("one unread service in Channels", () => {
   it("keeps Teams beside two unread providers on the first read and retries both sources of one", async () => {
     const server = createServer({
       channels: [],
-      descriptorsFailed: ["linear", "jira"],
+      linearAppFailure: { kind: "unavailable" },
+      descriptorsFailed: ["jira"],
       mentionsFailed: ["jira"],
       chatMentions: [chatMention("teams")],
     });
@@ -352,7 +353,7 @@ describe("one unread service in Channels", () => {
     expect(screen.queryByRole("button", { name: "Add to Linear" })).toBeNull();
     const descriptors = opsOf(server, "descriptors.list").length;
     const mentions = opsOf(server, "mentions.list").length;
-    server.state.descriptorsFailed = ["linear"];
+    server.state.descriptorsFailed = [];
     server.state.mentionsFailed = [];
     server.state.descriptors = [MENTION_DESCRIPTOR];
     server.state.mentions = [JIRA_CHOICE];

@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   type RefObject,
 } from "react";
+import type { BotLinearApp } from "@/hooks/bot-connectors/use-bot-linear-app";
 import { useJiraTriggerProjects } from "@/hooks/bot-connectors/use-jira-app-triggers";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import {
@@ -19,6 +20,7 @@ import type { DiscordRows } from "./discord/use-discord-rows";
 import type { GithubInChannels } from "./github/use-github-channel";
 import type { GitlabChannel } from "./gitlab/use-gitlab-channel";
 import type { TeamsAppReach } from "./use-teams-row";
+import { linearHandle } from "./linear-row-model";
 import type { TelegramChannel } from "./telegram-channel";
 
 interface Destination {
@@ -32,6 +34,7 @@ export const ChannelDestination = createContext<Destination | undefined>(
 interface Reads {
   readonly form: BotChannelsForm;
   readonly mentions: BotMentionsForm;
+  readonly linearApp: BotLinearApp;
   readonly reach: TeamsAppReach;
   readonly discord: DiscordRows;
   readonly github: GithubInChannels;
@@ -44,10 +47,23 @@ function readStatus(reading: boolean, failed: boolean) {
   return failed ? "failed" : "ready";
 }
 
+/** Slack can finish the shared read before Linear knows whether it needs it. */
+function linearRead(
+  { query }: BotLinearApp,
+  chatWaiting: boolean,
+  chatFailed: boolean,
+) {
+  const live = query.isSuccess && linearHandle(query.data) !== null;
+  return readStatus(
+    query.isFetching || (live && chatWaiting),
+    query.isError || chatFailed,
+  );
+}
+
 /** Only wait for the requested service. A missing row is final once its read settles. */
 function serviceRead(
   provider: ChannelOpening["provider"],
-  { form, mentions, discord, github, gitlab, reach }: Reads,
+  { form, linearApp, discord, github, gitlab, reach }: Reads,
   telegram: TelegramChannel,
 ) {
   const { slackApp, teamsApp, jiraApp } = form;
@@ -76,10 +92,7 @@ function serviceRead(
         slackApp.query.isError || chat.isError,
       );
     case "linear":
-      return readStatus(
-        waiting && mentions.services.some((item) => item.provider === "linear"),
-        chat.isError,
-      );
+      return linearRead(linearApp, waiting, chat.isError);
     default:
       return "failed";
   }

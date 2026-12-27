@@ -15,6 +15,11 @@ declare global {
       readonly finish: (id: string, account: string, bots: number) => void;
       readonly connect: (id: string) => void;
       readonly attempts: () => readonly string[];
+      readonly prepares: () => readonly {
+        provider: string;
+        selection: unknown;
+      }[];
+      readonly toastCount: () => number;
       readonly rereadPage: () => Promise<void>;
       readonly hold: (request: string) => void;
       readonly release: () => void;
@@ -2499,6 +2504,52 @@ for (const after of ["waits", "scrolls"] as const) {
     await nextFrames(page, 4);
     if (after === "waits") await expect(row).toBeInViewport({ ratio: 1 });
     else await expect(row).not.toBeInViewport();
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`Linear offers tools alone before and after sign-in at ${String(width)} px`, async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "linearTools");
+    const linear = connector(page, "linear");
+    await connectByKeyboard(page, "linear", "Linear");
+    const prepares = await page.evaluate(() =>
+      window.__connectorList?.prepares(),
+    );
+    expect(prepares).toMatchObject([
+      {
+        provider: "mcp",
+        selection: {
+          catalogueId: "linear",
+          part: "tools",
+          offer: { events: null },
+        },
+      },
+    ]);
+    expect(prepares?.[0].selection).not.toHaveProperty("continueTo");
+    await page.evaluate(() => {
+      window.__connectorList?.finish("linear", "Acme", 0);
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(linear.getByText("Connected", { exact: true })).toBeVisible();
+    await expect(linear.getByText(/New bot|No bots|Retry|Waiting/)).toHaveCount(
+      0,
+    );
+    await buttonIn(page, "linear", "More for Linear").click();
+    await expect(linear).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("menuitem")).toHaveText([
+      "Tools",
+      "Disconnect for Acme Team",
+    ]);
+    expect(
+      await page.evaluate(() => window.__connectorList?.toastCount()),
+    ).toBe(0);
+    expect(errors).toEqual([]);
   });
 }
 
