@@ -1411,10 +1411,11 @@ switch. The list and switch labels show tool names as words, keeping the
 original names when labels would coincide. Reads and writes use the original
 names. Reading never changes a toggle. Each provider keeps its existing cache
 and discovery polling.
-GitHub's connected row offers **Add a bot** to editors even when the bot count
-is still loading. Pick a bot to add a GitHub trigger, choosing an account when
+With a connected GitHub App account, editors see **Add a bot** even while the
+bot count loads. Pick a bot to add a GitHub trigger, choosing an account when
 several are connected, or **New bot** to write its first message over Settings.
-Only a single connected account is named in that message.
+Only a single connected account is named in that message. When only a
+hand-added server connects GitHub, **New bot** stays in the row's ⋯.
 
 GitHub's row (`github-list-row.tsx`) has a line for each account
 (`github-account-line.tsx`), with **Change repositories**, **Agents** and

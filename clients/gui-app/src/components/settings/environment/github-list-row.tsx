@@ -63,7 +63,7 @@ import {
 import { GithubAgentsDialog } from "./github-agents-dialog";
 import { GithubAvatar } from "./github-avatar";
 import { OnGithub } from "./github-dialog";
-import { UNLINK_MY_ACCOUNT } from "./connector-row-actions";
+import { UNLINK_MY_ACCOUNT, useNewBotItem } from "./connector-row-actions";
 import { GithubUnlinkQuestion } from "./github-questions";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { focusConnectorMenu } from "./use-connector-focus";
@@ -402,6 +402,12 @@ function GithubUserMenu(props: {
 }): ReactNode {
   const { connection, scope, connected } = props;
   const github = connection.row?.github;
+  // A configured hand-added server can connect the row without an App
+  // account. It has no trigger picker, so keep New bot in its menu.
+  const newBot = useNewBotItem("github", null);
+  const hasApp = github?.accounts.some(
+    (account) => account.status === "connected",
+  );
   const signIn = github?.signIn;
   const linked = signIn?.status === "linked" || signIn?.status === "ended";
   const [opener, setOpener] = useState<HTMLElement | null>(null);
@@ -433,6 +439,7 @@ function GithubUserMenu(props: {
     });
   };
   const items = githubMenu({
+    newBot: connected && !hasApp ? newBot : null,
     connection,
     connected,
     signIn,
@@ -461,6 +468,7 @@ function GithubUserMenu(props: {
 }
 
 function githubMenu({
+  newBot,
   connection,
   connected,
   signIn,
@@ -470,6 +478,7 @@ function githubMenu({
   readonly accountItems: readonly ConnectorMenuItem[];
   readonly connection: GithubConnection;
   readonly connected: boolean;
+  readonly newBot: ConnectorMenuItem | null;
   readonly signIn: GithubSignIn | undefined;
   readonly ask: (menu: HTMLElement, version: string) => void;
 }): readonly ConnectorMenuItem[] {
@@ -482,6 +491,7 @@ function githubMenu({
       onSelect: connection.connect,
     });
   items.push(...accountItems.filter((item) => !item.destructive));
+  if (newBot !== null) items.push(newBot);
   if (signIn?.status === "linked" || signIn?.status === "ended") {
     items.push({
       label: COPY.switchUser,
