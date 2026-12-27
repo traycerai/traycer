@@ -434,7 +434,10 @@ const MANY_THREAD_CHATS = Object.fromEntries(
 const THREAD_CHATS = {
   ...(WITH_MANY ? MANY_THREAD_CHATS : {}),
   "task-panel-tabs-thread": chatProjection("task-panel-tabs-thread", {
-    title: "Review thread",
+    title:
+      new URLSearchParams(window.location.search).get("longThreadTitle") === "1"
+        ? "Review thread with a title long enough to truncate in the delete confirmation"
+        : "Review thread",
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "thread",
