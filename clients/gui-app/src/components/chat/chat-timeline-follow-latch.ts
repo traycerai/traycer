@@ -12,6 +12,7 @@ import type {
   LegendListRef,
   LegendListState,
 } from "@legendapp/list/react";
+import { activityPartKey } from "@/components/courier/outside-fold-open";
 import { VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
 import type { AppLogFields } from "@/lib/logger";
 import { LIVE_ASSISTANT_ROW_ID } from "@/stores/chats/rendered-messages";
@@ -542,6 +543,11 @@ export interface ChatTimelineFollowLatch {
  *  the text segment the slice starts at; and its top, down from the
  *  viewport's. */
 interface ChatTimelineReaderAnchorRow {
+  /** A part that survives rekeying a synthetic line or preview on prepend. */
+  readonly activity?: {
+    readonly key: string;
+    readonly suffix: string;
+  };
   readonly rowId: string;
   readonly segmentId: string | null;
   readonly screenTop: number;
@@ -586,9 +592,7 @@ export interface ChatTimelineReaderAnchorSource {
 }
 
 export type ChatTimelineReaderScrollDirection =
-  | "away-from-end"
-  | "toward-end"
-  | "indeterminate";
+  "away-from-end" | "toward-end" | "indeterminate";
 
 export interface ChatTimelineReaderGestureIntent {
   readonly direction: ChatTimelineReaderScrollDirection;
@@ -784,8 +788,7 @@ interface ChatTimelineFollowLatchOptions {
   readonly isPassiveReattachProven?: (anchorKey: string) => boolean;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
   readonly onReaderGesture:
-    | ((gesture: ChatTimelineReaderGesture) => void)
-    | undefined;
+    ((gesture: ChatTimelineReaderGesture) => void) | undefined;
   readonly isCorrectionSuppressed: (() => boolean) | undefined;
   readonly resolveSuppressedEndLanding: (() => boolean) | undefined;
   /**
@@ -1925,6 +1928,12 @@ function readerAnchorRowIdentity(
   // The fold stands for rows, not one of them: nothing can be anchored to it.
   if (item.kind === "fold") return null;
   const rowId = item.model.id;
+  const activity = item.activity;
+  if (activity && activity.content.kind !== "thread") {
+    const key = activityPartKey(activity.line.conversations[0].parts[0]);
+    const suffix = item.key.slice(activity.line.id.length);
+    return { rowId, segmentId: null, activity: { key, suffix } };
+  }
   if (rowId === LIVE_ASSISTANT_ROW_ID) return null;
   if (item.key === rowId) return { rowId, segmentId: null };
   const partPrefix = `${rowId}#`;
@@ -1993,6 +2002,26 @@ function readerAnchorReadingAt(
   };
 }
 
+// The preview grows above an open conversation when another event arrives.
+// If both are visible, keep the first message in place. The preview remains
+// a fallback when the thread closes or leaves the window.
+function readingPointInRow(
+  item: TranscriptListRow,
+  rect: DOMRect,
+  readingY: number,
+  reading: ChatTimelineReaderAnchorReading | null,
+  firstVisible: ChatTimelineReaderAnchorRow,
+): number | null {
+  if (rect.top <= readingY && rect.bottom > readingY) return readingY;
+  const edge = reading?.row ?? firstVisible;
+  if (!edge.activity || item.kind !== "hydrated") return null;
+  const activity = item.activity;
+  if (activity?.content.kind !== "thread") return null;
+  return edge.rowId === activity.line.id + edge.activity.suffix
+    ? rect.top
+    : null;
+}
+
 // Ordinary scrolling keeps the block at the viewport edge, as the list does.
 // A jump or restore keeps the block at the line the app landed it on until
 // the reader moves the view again.
@@ -2031,7 +2060,8 @@ function captureReaderAnchor(
     if (identity === null) continue;
     const row = { ...identity, screenTop: rect.top - viewport.top };
     rows.push(row);
-    if (rect.top <= readingY && rect.bottom > readingY) {
+    const point = readingPointInRow(item, rect, readingY, reading, rows[0]);
+    if (point !== null) {
       // A landing on a named placeholder targets the row itself. Its top
       // survives loading even when the placeholder and every block in it go
       // away. A reader scrolling through the gap still gets the usual fallback.
@@ -2050,7 +2080,7 @@ function captureReaderAnchor(
               rowWidth: rect.width,
             }
           : readerAnchorReadingAt(row, element, rect, {
-              readingY,
+              readingY: point,
               viewportTop: viewport.top,
             });
     }

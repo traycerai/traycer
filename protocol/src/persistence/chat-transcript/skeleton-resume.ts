@@ -1,7 +1,10 @@
 import { z } from "zod";
 
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import type {
+  OutsideRow,
+  RowSkeletonEntry,
+} from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import {
   finishContentFingerprint,
@@ -176,28 +179,66 @@ function canonicalEntry(entry: RowSkeletonEntry): string {
       usage: entry.usage === undefined ? null : canonicalUsage(entry.usage),
       // The same rule as `personReaction`, after it: an entry of a stream
       // without a Focused index digests exactly as it did before 1.72.
+      outside: OMITTED_FROM_DIGEST,
       focusedClass: OMITTED_FROM_DIGEST,
       focusedExchangeAgentIds: OMITTED_FROM_DIGEST,
     };
   const values = Object.values(fields).filter(
     (value) => value !== OMITTED_FROM_DIGEST,
   );
-  const withReaction =
-    entry.personReaction === true ? [...values, "personReaction"] : values;
+  if (entry.personReaction === true) values.push("personReaction");
   if (
-    entry.focusedClass === undefined &&
-    entry.focusedExchangeAgentIds === undefined
+    entry.focusedClass !== undefined ||
+    entry.focusedExchangeAgentIds !== undefined
   ) {
-    return JSON.stringify(withReaction);
-  }
-  return JSON.stringify([
-    ...withReaction,
-    [
+    values.push([
       "focused",
       entry.focusedClass ?? null,
       entry.focusedExchangeAgentIds ?? null,
-    ],
-  ]);
+    ]);
+  }
+  if (entry.outside !== undefined)
+    values.push(["outside", canonicalOutside(entry.outside)]);
+  return JSON.stringify(values);
+}
+
+function canonicalOutside(row: OutsideRow): readonly unknown[] {
+  switch (row.kind) {
+    case "end":
+      return [row.kind];
+    case "arrival":
+      return [
+        row.kind,
+        row.messageId,
+        row.provider,
+        row.placeId,
+        row.name,
+        row.conversation,
+        row.category,
+        row.count,
+        row.replyable,
+        row.activity,
+        row.at,
+        row.incidents?.map((i) => [i.id, i.resolved, i.at]),
+      ];
+    default:
+      return [
+        row.kind,
+        row.outsideOnly,
+        row.target,
+        row.at,
+        row.posts?.map((p) => [
+          p.blockId,
+          p.provider,
+          p.placeId,
+          p.name,
+          p.conversation,
+          p.status,
+          p.answers,
+          p.at,
+        ]),
+      ];
+  }
 }
 
 /**

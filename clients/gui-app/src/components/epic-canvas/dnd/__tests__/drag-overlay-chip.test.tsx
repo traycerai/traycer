@@ -1,3 +1,4 @@
+import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import type { ReactNode } from "react";
 import {
   act,
@@ -321,6 +322,18 @@ describe("<EpicRootDragOverlayContent />", () => {
       }),
       "deleted-artifacts": makeDeletedArtifactsTileRef("epic-1", "host-1"),
       "published-chat": publishedChat,
+      "outside-activity": makeOutsideActivityTileRef({
+        epicId: "epic-1",
+        hostId: "host-1",
+        chatId: "launch",
+        ownerUserId: "viewer",
+        lineId: "line",
+        day: 0,
+        name: "#support",
+        filter: "all",
+        courier: true,
+        place: null,
+      }),
       "agent-conversation": makeAgentConversationTileRef({
         epicId: "epic-1",
         fromChatId: "launch",

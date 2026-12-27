@@ -313,38 +313,41 @@ type FrozenEntry = {
  * records above, per fold-state stamp. An entry is history: never edit one.
  * A change to the derivation adds the entry for the new stamp.
  */
-const FROZEN_BY_VERSION: Readonly<Record<number, FrozenEntry>> = {
-  4: {
-    digests: {
-      "assistant:t-1:part:0": "107in9x0z2j6xz",
-      "assistant:t-1:part:1": "zfy9rv1iupeih",
-      "assistant:t-2": "1yhbaz80dn01c4",
-      "auto-judge-notice:e-notice": "e94oe20hiqc92",
-      "auto-judge-unattended-denial:e-denial": "1sarmah1yf7pmb",
-      "chat-event:e-anchor": "dd3t6h1mgqbep",
-      "forked-chat-link:e-fork": "2suhra0nv7uam",
-      "imported-chat-marker:e-imported": "15z7bxb1jnl5xp",
-      "m-steered": "1gh20su1c6t4bu",
-      "m-user": "tyinuz03mfmr7",
-      "setup-card:chat-1:0:10": "17zlbgw1jj4icc",
-    },
-    recordBytes: {
-      "m-user": 186,
-      "m-assistant": 5476,
-      "m-steered": 189,
-      "e-started": 227,
-      "e-completed": 232,
-      "e-stopped": 254,
-      "e-fork": 257,
-      "e-anchor": 259,
-      "e-imported": 315,
-      "e-denial": 298,
-      "e-notice": 277,
-      "e-setup-1": 250,
-      "e-setup-2": 249,
-      "e-setup-3": 251,
-    },
+const version4: FrozenEntry = {
+  digests: {
+    "assistant:t-1:part:0": "107in9x0z2j6xz",
+    "assistant:t-1:part:1": "zfy9rv1iupeih",
+    "assistant:t-2": "1yhbaz80dn01c4",
+    "auto-judge-notice:e-notice": "e94oe20hiqc92",
+    "auto-judge-unattended-denial:e-denial": "1sarmah1yf7pmb",
+    "chat-event:e-anchor": "dd3t6h1mgqbep",
+    "forked-chat-link:e-fork": "2suhra0nv7uam",
+    "imported-chat-marker:e-imported": "15z7bxb1jnl5xp",
+    "m-steered": "1gh20su1c6t4bu",
+    "m-user": "tyinuz03mfmr7",
+    "setup-card:chat-1:0:10": "17zlbgw1jj4icc",
   },
+  recordBytes: {
+    "m-user": 186,
+    "m-assistant": 5476,
+    "m-steered": 189,
+    "e-started": 227,
+    "e-completed": 232,
+    "e-stopped": 254,
+    "e-fork": 257,
+    "e-anchor": 259,
+    "e-imported": 315,
+    "e-denial": 298,
+    "e-notice": 277,
+    "e-setup-1": 250,
+    "e-setup-2": 249,
+    "e-setup-3": 251,
+  },
+};
+
+const FROZEN_BY_VERSION: Readonly<Record<number, FrozenEntry>> = {
+  4: version4,
+  5: version4,
 };
 
 function derivedEntry(): FrozenEntry {
