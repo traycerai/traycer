@@ -4,6 +4,7 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
@@ -23,14 +24,17 @@ import {
   type RoleChangeNotice,
 } from "@/lib/chat-role-change/role-change-notice";
 import {
+  useChatChange,
   useRoleChangeStore,
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
 import { useComputerIsOff } from "@/lib/chat-role-change/supported-changes";
 import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
 import { displayTitle } from "@/lib/display-title";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 
 const SHOWN_FOR_MS = 10_000;
 const TICK_MS = 200;
@@ -86,10 +90,10 @@ function Refused(
   props: NoticeProps & { readonly change: RefusedChange },
 ): ReactNode {
   const { notice, change, onOver } = props;
-  const { epicId, chat } = notice;
+  const { epicId } = notice;
   const { refusal } = change;
   const computer = useComputerName(refusal.hostId);
-  const tryAgain = useTryAgain(epicId, chat, change);
+  const tryAgain = useTryAgain(notice, change);
   return (
     <>
       <AskWhatCanChange epicId={epicId} hostIds={[refusal.hostId]} />
@@ -103,20 +107,31 @@ function Refused(
   );
 }
 
-/** Makes the refused press again, `null` where that cannot end otherwise. */
+/**
+ * Makes the refused press again, `null` where that cannot end otherwise, once
+ * the refusal is over, and when the task is not open any more.
+ */
 function useTryAgain(
-  epicId: string,
-  was: ChatProjection,
+  { epicId, handle, chat: was }: RoleChangeNotice,
   { refusal, place }: RefusedChange,
 ): (() => void) | null {
   const { hostId } = refusal;
+  const registry = getOpenEpicRegistry();
+  const isOpen = useSyncExternalStore(
+    (listener) => registry.subscribe(listener),
+    () => registry.peek(epicId) === handle,
+  );
   const chat =
     useEpicStore((state) => chatRow(state.chats.byId, was.id)) ?? was;
+  const change = useChatChange(epicId, chat);
   const offered = useOfferedPlaces({ epicId, chat, hostId });
   const isOff = useComputerIsOff(hostId);
   const wayTo = useRoleChangeWay();
   const { id, chatKind } = chat;
   if (
+    !isOpen ||
+    change?.kind !== "refused" ||
+    change.refusal !== refusal ||
     place === null ||
     chatKind === undefined ||
     offered === null ||

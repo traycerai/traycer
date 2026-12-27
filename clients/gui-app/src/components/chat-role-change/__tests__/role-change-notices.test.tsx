@@ -14,6 +14,8 @@ import { queryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
   getOpenEpicRegistry,
   releaseOpenEpicSession,
 } from "@/lib/registries/epic-session-registry";
@@ -89,6 +91,10 @@ const secondBot = roleChangeChat("notice-bot-three", {
   createdAt: 4,
   chatKind: "bot",
 });
+const thirdBot = roleChangeChat("notice-bot-four", {
+  createdAt: 6,
+  chatKind: "bot",
+});
 const mover = roleChangeChat("notice-mover", {
   chatKind: "agent",
   parentChatId: secondBot.chatId,
@@ -151,10 +157,12 @@ async function openNotices(chats: ReadonlyArray<ChatRecordSummaryV116>) {
   rig.host.setSupported(rig.epicId, supported);
   await rig.render();
   render(
-    <>
-      <Toaster />
-      <RoleChangeNotices />
-    </>,
+    <EpicSessionContext.Provider value={null}>
+      <EpicSessionHostClientContext.Provider value={null}>
+        <Toaster />
+        <RoleChangeNotices />
+      </EpicSessionHostClientContext.Provider>
+    </EpicSessionContext.Provider>,
     { wrapper: rig.wrapper },
   );
   await waitFor(() => expect(rig.host.listeners).toBeGreaterThan(0));
@@ -171,6 +179,15 @@ function startAsWorker(
     chats: [{ id: chat.chatId, kind: "agent" }],
     place: { kind: "agent", botChatId: parent.chatId },
   });
+}
+
+function applyTaskList(
+  rig: RoleChangeRig,
+  chats: ReadonlyArray<ChatRecordSummaryV116>,
+): void {
+  const handle = getOpenEpicRegistry().peek(rig.epicId);
+  if (handle === null) throw new Error("expected a live task session");
+  act(() => handle.store.getState().applyChatRecords(chats, null));
 }
 
 async function startAndWaitForChange(
@@ -713,7 +730,7 @@ describe("role change notices", () => {
     expect(toast.getHistory()).toHaveLength(beforeNotices);
   });
 
-  it("keeps a notice when its task closes", async () => {
+  it("keeps a notice without Try again when its task is released", async () => {
     const rig = await openNotices(movingWorkerTask);
     const { changing } = await startAndWaitForChange(rig, mover);
     await closeMigrationWindow();
@@ -731,9 +748,91 @@ describe("role change notices", () => {
     });
     await changing;
     await expectNotice("Couldn't change notice-mover: it is busy.");
+    expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
 
     act(() => useEpicCanvasStore.getState().closeTabsForEpics([rig.epicId]));
+    releaseOpenEpicSession(rig.epicId);
+    expect(getOpenEpicRegistry().peek(rig.epicId)).toBeNull();
     expect(noticeText()).toContain("Couldn't change notice-mover: it is busy.");
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(),
+    );
+    expect(rig.host.changeRequests).toHaveLength(1);
+  });
+
+  it("removes Try again when the refused worker moves somewhere else", async () => {
+    const rig = await openNotices(movingWorkerTask);
+    const { changing } = await startAndWaitForChange(rig, mover);
+    await closeMigrationWindow();
+    rig.host.respondNext({
+      results: [
+        {
+          chatId: mover.chatId,
+          status: "refused",
+          reason: "busy",
+          connections: [],
+        },
+      ],
+      stopped: null,
+      undo: null,
+    });
+    await changing;
+    await expectNotice("Couldn't change notice-mover: it is busy.");
+    expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
+
+    applyTaskList(rig, [
+      asWorkerOf(mover, thirdBot.chatId),
+      secondMover,
+      parent,
+      secondBot,
+      thirdBot,
+    ]);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(),
+    );
+    expect(noticeText()).toContain("Couldn't change notice-mover: it is busy.");
+    expect(rig.host.changeRequests).toHaveLength(1);
+  });
+
+  it("keeps a changed-since-asked retry through one late list move, then removes it on the next move", async () => {
+    const rig = await openNotices(movingWorkerTask);
+    const changing = startAsWorker(rig, mover);
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    await closeMigrationWindow();
+    rig.host.respondNext({
+      ...previewChange(rig.epicId, [mover.chatId]),
+      chats: [
+        {
+          chatId: mover.chatId,
+          status: "refused",
+          reason: "changed-since-asked",
+          connections: [],
+        },
+      ],
+    });
+    await changing;
+    await expectNotice(
+      "Couldn't change notice-mover: it was changed somewhere else.",
+    );
+    expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
+    expect(rig.chatRecord(mover.chatId)?.parentId).toBe(secondBot.chatId);
+
+    const lateListRow = asWorkerOf(mover, parent.chatId);
+    applyTaskList(rig, [lateListRow, secondMover, parent, secondBot, thirdBot]);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull(),
+    );
+
+    const movedAgain = asWorkerOf(lateListRow, thirdBot.chatId);
+    applyTaskList(rig, [movedAgain, secondMover, parent, secondBot, thirdBot]);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(),
+    );
+    expect(noticeText()).toContain(
+      "Couldn't change notice-mover: it was changed somewhere else.",
+    );
+    expect(rig.host.changeRequests).toHaveLength(0);
   });
 
   it("does not show a result when the task closes before the change ends", async () => {

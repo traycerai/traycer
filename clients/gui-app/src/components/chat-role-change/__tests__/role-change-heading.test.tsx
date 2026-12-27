@@ -144,7 +144,7 @@ describe("the role-change heading", () => {
     expect(querySentence("older works for target now")).toBeNull();
   });
 
-  it("leaves a change that ends after Continue to the notice of the app", async () => {
+  it("says nothing of a change that ends after Continue outside the lesson", async () => {
     const parent = roleChangeChat("parent", { createdAt: 1, chatKind: "bot" });
     const target = roleChangeChat("target", { createdAt: 2, chatKind: "bot" });
     const worker = roleChangeChat("worker", {
