@@ -504,6 +504,9 @@ test.describe("phone drawer task row menu", () => {
         const cdp = await touchStartAt(page, [{ ...ordinaryPoint, id: 1 }]);
         await page.clock.fastForward(700);
         const ordinaryMenu = page.getByRole("menu");
+        await expect(
+          ordinaryMenu.getByTestId("epics-list-row-open-background"),
+        ).toHaveCount(0);
         const separators = ordinaryMenu.getByRole("separator");
         const divider = separators.last();
         await expect(divider).toBeVisible();
