@@ -512,6 +512,7 @@ describe("OutsideActivityView", () => {
     );
 
     await settleLegendList();
+    expect(onDemand).toHaveBeenCalledExactlyOnceWith([9, 4]);
     expect(screen.getByRole("button", { name: "All 5" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Answered 2" })).toBeTruthy();
     const unansweredFilter = screen.getByRole("button", {

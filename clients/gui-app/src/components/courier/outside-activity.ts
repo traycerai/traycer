@@ -547,3 +547,33 @@ export function conversationDemand(
     ),
   ];
 }
+
+type HoldRows = (ordinals: readonly number[]) => () => void;
+
+/** Legend mounts and recycles several conversations in one commit. Publish
+ * their union once, so no intermediate subset starts a required read. */
+export function activityTabDemand(hold: HoldRows): HoldRows {
+  const mounted = new Set<readonly number[]>();
+  let release: (() => void) | undefined;
+  let scheduled = false;
+  function schedule() {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      release?.();
+      const rows = new Set<number>();
+      for (const ordinals of mounted)
+        for (const ordinal of ordinals) rows.add(ordinal);
+      release = rows.size ? hold([...rows]) : undefined;
+    });
+  }
+  return (ordinals) => {
+    mounted.add(ordinals);
+    schedule();
+    return () => {
+      mounted.delete(ordinals);
+      schedule();
+    };
+  };
+}

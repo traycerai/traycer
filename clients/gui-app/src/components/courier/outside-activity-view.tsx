@@ -18,6 +18,7 @@ import type {
 } from "@/stores/epics/canvas/types";
 import { useConversationTabTitle } from "@/components/epic-canvas/canvas/use-conversation-tab-title";
 import {
+  activityTabDemand,
   conversationDemand,
   orderedConversations,
   type ActivityLine,
@@ -167,6 +168,7 @@ export function OutsideActivityView(props: {
   readonly onDemand: HoldRows;
 }): ReactNode {
   const { node, onFilter, onDemand } = props;
+  const hold = useMemo(() => activityTabDemand(onDemand), [onDemand]);
   const line = useMemo(
     () => atPlace(props.line, node.place),
     [props.line, node.place],
@@ -256,7 +258,7 @@ export function OutsideActivityView(props: {
                             .getState()
                             .setOpen(item.id, !opened.has(item.id))
                         }
-                        onDemand={onDemand}
+                        onDemand={hold}
                       />
                     );
                   }}
