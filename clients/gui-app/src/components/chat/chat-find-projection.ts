@@ -227,6 +227,7 @@ interface ChatFindRendering extends Omit<
   ChatFindUnitReading,
   "tileInstanceId"
 > {
+  readonly outsideBotName?: string;
   readonly hideReasoning: boolean;
   readonly queuePauseReasonProtocolSupported: boolean | null;
   /**
@@ -1033,16 +1034,12 @@ function personMessageSearchUnits(
   // `text` segments mirror that content, so also projecting them would
   // double-count every match with a phantom unit that has no anchor to paint.
   // Project the content unit alone so the count matches what actually renders.
-  // A note's line draws who did it and no message of theirs.
-  if (isExternalNoteLine(message)) {
-    return compactUnits([
-      chatFindUnit({
-        unitId: chatFindMessageSenderUnitId(message.id),
-        text: messageSenderText(message),
-        owningChain: [],
-      }),
-    ]);
-  }
+  const sender = chatFindUnit({
+    unitId: chatFindMessageSenderUnitId(message.id),
+    text: messageSenderText(message, rendering),
+    owningChain: [],
+  });
+  if (isExternalNoteLine(message)) return compactUnits([sender]);
   // A reply's quote is drawn apart, one line of it: the rest of what it quotes
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
@@ -1090,11 +1087,7 @@ function personMessageSearchUnits(
     ];
   }
   return compactUnits([
-    chatFindUnit({
-      unitId: chatFindMessageSenderUnitId(message.id),
-      text: messageSenderText(message),
-      owningChain: [],
-    }),
+    sender,
     chatFindUnit({
       unitId: chatFindAnnotationsUnitId(message.id),
       text: (message.browserAnnotations ?? []).map(annotationText).join("\n"),
@@ -1133,23 +1126,25 @@ function personMessageSearchUnits(
   ]);
 }
 
-function messageSenderText(message: ChatMessageModel): string {
-  const external = message.externalMessage;
-  if (external !== undefined) return externalSenderText(external);
-  return message.slackMessage === undefined
-    ? ""
-    : slackSenderName(message.slackMessage);
-}
-
-/** The head of an outside message; of a note, only who did it. */
-function externalSenderText(
-  external: NonNullable<ChatMessageModel["externalMessage"]>,
+function messageSenderText(
+  message: ChatMessageModel,
+  rendering: ChatFindReading,
 ): string {
+  const external = message.externalMessage;
+  if (external === undefined)
+    return message.slackMessage === undefined
+      ? ""
+      : slackSenderName(message.slackMessage);
   const { note, webhook } = external;
   if (webhook !== undefined) return webhookRequestParts(webhook).name;
-  return note === undefined
-    ? externalHeadText(external)
-    : (externalNoteSentence(external, note, "", "").who ?? "");
+  if (note === undefined) return externalHeadText(external);
+  const { who, words } = externalNoteSentence(
+    external,
+    note,
+    rendering.outsideBotName ?? "the bot",
+    message.content,
+  );
+  return who === null ? words : `${who} ${words}`;
 }
 
 /** A note's card: what the person wrote, and on a canvas what it points at. */

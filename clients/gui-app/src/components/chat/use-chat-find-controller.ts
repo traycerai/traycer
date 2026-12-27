@@ -38,6 +38,7 @@ import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-lab
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
 import { useWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
+import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import { useCourierNames } from "@/components/courier/use-courier-names";
 import { useThreadOpening } from "@/components/courier/use-thread-opening";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -270,12 +271,14 @@ export function useChatFindController(
   const queuePauseReasonSupport = useTranscriptQueuePauseReasonSupport();
   const readChipLabels = useReferenceChipLabels();
   const readCourierNames = useCourierNames();
+  const botName = outsideBotName(useOutsideBot());
   const readWebhookWords = useWebhookCardWords();
   const threadOpening = useThreadOpening();
   const session = useScopedChatSession();
   // Read when the adapter asks. Any of them taken in directly would register a
   // new adapter as it changes, and drop the search the old one is holding.
   const latest = {
+    botName,
     drawnReplyQuote,
     getFindPlacement,
     getFirstRowKey,
@@ -784,6 +787,7 @@ export function useChatFindController(
           instanceId,
           backgroundToolBlockIdsRef.current,
           {
+            outsideBotName: latestRef.current.botName,
             hideReasoning: !isThinkingShown(),
             queuePauseReasonProtocolSupported:
               latestRef.current.queuePauseReasonSupport,
