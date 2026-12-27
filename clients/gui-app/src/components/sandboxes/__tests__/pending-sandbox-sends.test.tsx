@@ -6033,6 +6033,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       await waitFor(() => {
         expect(sendFrames()).toHaveLength(1);
       });
+      const first = sendFrames()[0];
       const actionId = onlyPendingActionId();
 
       act(() => session.dropConnection());
@@ -6045,10 +6046,9 @@ describe("a message for an existing chat whose sandbox rests", () => {
         ]);
       });
 
-      act(() => {
-        session.emitConnectionOpen();
-        session.acknowledgeSend(actionId);
-      });
+      act(() => session.emitConnectionOpen());
+      expect(sendFrames()).toEqual([first]);
+      act(() => session.acknowledgeSend(actionId));
       await waitFor(() => {
         const { sends } = usePendingSandboxSendStore.getState();
         expect(
@@ -6058,6 +6058,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       });
       await settleAsyncWork();
       expect(lines()).toHaveLength(1);
+      expect(sendFrames()).toEqual([first]);
     });
 
     it("sends the one message through the chat's own session and keeps the record until the host accepts it", async () => {
@@ -6368,6 +6369,10 @@ describe("a message for an existing chat whose sandbox rests", () => {
       await waitFor(() => {
         expect(sendFrames()).toHaveLength(2);
       });
+      const framesBeforeRefusal = sendFrames();
+      const [ordinaryFrame, boundFrame] = framesBeforeRefusal;
+      expect(ordinaryFrame.clientActionId).toBe(ordinary.clientActionId);
+      expect(boundFrame.messageId).toEqual(expect.any(String));
       const boundActionId = onlyPendingActionId();
       session.rejectSend(boundActionId, "the bound one was refused", null);
 
@@ -6381,7 +6386,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       });
       const state = session.handle.store.getState();
       // The durable record keeps the bound message; nothing retried it.
-      expect(sendFrames()).toHaveLength(2);
+      expect(sendFrames()).toEqual(framesBeforeRefusal);
       expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual([
         SEND_ID,
       ]);
