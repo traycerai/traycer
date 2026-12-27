@@ -34,6 +34,7 @@ function View(props: {
       showsNumbers={props.showsNumbers ?? true}
       archived={null}
       notKnownLine={null}
+      nowRowEnd={null}
     />
   );
 }
@@ -129,6 +130,7 @@ describe("<BeforeNowView />", () => {
         showsNumbers={false}
         archived={{ before: 1, now: 2 }}
         notKnownLine={null}
+        nowRowEnd={null}
       />,
     );
 

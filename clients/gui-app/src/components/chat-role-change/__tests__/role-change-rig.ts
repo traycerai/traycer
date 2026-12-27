@@ -1,0 +1,764 @@
+import { createElement, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
+import { afterEach, expect, vi } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostTransportFailureError,
+  negotiatedVersionMeetsRequirement,
+  type HostRequestOptions,
+  type RequestOfMethod,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  markMayHaveReachedHost,
+  markRequestNotSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
+import { unsupportedHostMethodError } from "@traycer-clients/shared/host-transport/unavailable-method-degrade";
+import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  changeChatRoleResponseSchema,
+  previewChatRoleChangeResponseSchema,
+  type ChangeChatRoleRequest,
+  type ChangeChatRoleResponse,
+  type PreviewChatRoleChangeRequest,
+  type PreviewChatRoleChangeResponse,
+} from "@traycer/protocol/host/epic/chat-role-change";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
+import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
+import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import {
+  lessonSnapshot,
+  makeRig,
+} from "@/stores/epics/open-epic/test-support/migration-lesson-stream-rig";
+import {
+  invalidateEpicChatRecords,
+  useEpicSyncChatRecords,
+} from "@/hooks/chats/use-epic-chat-records";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  getOpenEpicRegistry,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  BRANCH_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  ASK_METHOD,
+  CHANGE_METHOD,
+} from "@/lib/chat-role-change/supported-changes";
+import { useRoleChangeStore } from "@/lib/chat-role-change/role-change-store";
+import { changeChatRole } from "@/lib/chat-role-change/change-chat-role";
+import type { RoleChange } from "@/lib/chat-role-change/role-change-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+
+vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
+  useHostStreamClientFor: () => globalThis.__roleChangeAvailability ?? null,
+}));
+vi.mock("@/lib/host/stream-auth-revalidator", () => ({
+  useStreamAuthRevalidator: () => null,
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () =>
+    globalThis.__roleChangeBinding?.hostClient ?? null,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => globalThis.__roleChangeBinding ?? null,
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string) => ({
+    ...mockLocalHostEntry,
+    hostId,
+    label: hostId === mockLocalHostEntry.hostId ? "Studio Mac" : "Office PC",
+  }),
+}));
+
+export const ROLE_CHANGE_HOST_ID = mockLocalHostEntry.hostId;
+export const ROLE_CHANGE_VIEWER = "role-change-viewer";
+
+export type RoleChangeHostAnswer =
+  | PreviewChatRoleChangeResponse
+  | ChangeChatRoleResponse;
+
+type ChangePreviewRequest = Extract<
+  PreviewChatRoleChangeRequest,
+  { readonly kind: "change" }
+>;
+
+export interface RoleChangeHostDouble {
+  readonly requests: ReadonlyArray<{
+    readonly method: string;
+    readonly params: unknown;
+  }>;
+  readonly previewRequests: ReadonlyArray<PreviewChatRoleChangeRequest>;
+  /** The previews that ask what a change would do. */
+  readonly asked: ReadonlyArray<ChangePreviewRequest>;
+  readonly changeRequests: ReadonlyArray<ChangeChatRoleRequest>;
+  /** The most change requests that were without an answer at one time. */
+  readonly mostChangesAtOnce: number;
+  readonly listRequests: number;
+  readonly respondNext: (answer: RoleChangeHostAnswer) => void;
+  readonly failNext: (kind: "arrived" | "not-sent") => void;
+  readonly setListChats: (chats: readonly ChatRecordSummaryV116[]) => void;
+  readonly holdNextList: () => void;
+  readonly releaseList: (chats: readonly ChatRecordSummaryV116[]) => void;
+  readonly setSupported: (
+    epicId: string,
+    answer: PreviewChatRoleChangeResponse,
+  ) => void;
+  /** Keeps "What can you do?" without an answer until the result is called. */
+  readonly holdSupported: () => () => void;
+}
+
+export interface RoleChangeRig {
+  readonly epicId: string;
+  readonly queryClient: QueryClient;
+  readonly host: RoleChangeHostDouble;
+  readonly render: () => Promise<RenderResult>;
+  readonly reconnect: (hostId: string) => void;
+  readonly startChange: (change: RoleChange) => Promise<void>;
+  /** Another program answers on the computer now, with these methods of the two. */
+  readonly serveOnly: (
+    methods: ReadonlyArray<
+      "epic.previewChatRoleChange" | "epic.changeChatRole"
+    >,
+  ) => void;
+  readonly turnComputerOff: () => void;
+  readonly turnComputerOn: () => void;
+  /** What stands around the window, to render something else in the task. */
+  readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
+  readonly dispose: () => void;
+}
+
+/** Refuses before it sends, as the real ones do, what a computer does not serve. */
+class VersionCheckingMessenger extends MockHostMessenger<HostRpcRegistry> {
+  constructor(
+    private readonly hostId: string,
+    options: ConstructorParameters<
+      typeof MockHostMessenger<HostRpcRegistry>
+    >[0],
+  ) {
+    super(options);
+  }
+
+  override async request<Method extends keyof HostRpcRegistry & string>(
+    method: Method,
+    params: RequestOfMethod<HostRpcRegistry, Method>,
+    options: HostRequestOptions,
+  ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+    const requestId = "role-change-rejected-before-send";
+    const requirement = options.requiredHostMethodVersion;
+    const negotiated =
+      requirement === null
+        ? undefined
+        : (getNegotiatedHostMethodVersion(this.hostId, requirement.method) ??
+          undefined);
+    if (
+      requirement !== null &&
+      !negotiatedVersionMeetsRequirement(negotiated, requirement)
+    )
+      throw new HostMethodVersionUnsatisfiedError({
+        requirement,
+        negotiated,
+        requestId,
+        method,
+        hostId: this.hostId,
+      });
+    if (getNegotiatedHostMethodVersion(this.hostId, method) === null)
+      throw unsupportedHostMethodError(method, requestId);
+    return super.request(method, params, options);
+  }
+}
+
+interface QueuedAnswer {
+  readonly answer: RoleChangeHostAnswer | null;
+  readonly failure: "arrived" | "not-sent" | null;
+}
+
+const openRigs = new Set<RoleChangeRig>();
+let migrations = 0;
+
+/** The window, open over a task with `chats`. */
+export async function openRoleChangeWindow(
+  chats: readonly ChatRecordSummaryV116[],
+): Promise<RoleChangeRig> {
+  const rig = await makeRoleChangeRig(chats);
+  await rig.render();
+  return rig;
+}
+
+export async function makeRoleChangeRig(
+  initialChats: readonly ChatRecordSummaryV116[],
+): Promise<RoleChangeRig> {
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: ROLE_CHANGE_VIEWER,
+      userName: ROLE_CHANGE_VIEWER,
+      email: `${ROLE_CHANGE_VIEWER}@example.test`,
+    },
+    contextMetadata: {
+      userId: ROLE_CHANGE_VIEWER,
+      username: ROLE_CHANGE_VIEWER,
+    },
+  });
+  const { rig, transport } = await makeRig(6);
+  // The app keeps what the person did in the window of one migration.
+  migrations += 1;
+  const lesson: EpicMigrationLesson = {
+    state: "due",
+    migratedAt: 1_000 + migrations,
+    hideForOtherTasks: "off",
+  };
+  const epicId = rig.handle.epicId;
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, retryDelay: 0 },
+      mutations: { retry: false },
+    },
+  });
+  const requests: { method: string; params: unknown }[] = [];
+  const previews: PreviewChatRoleChangeRequest[] = [];
+  const changes: ChangeChatRoleRequest[] = [];
+  let listedChats = [...initialChats];
+  let listRequests = 0;
+  let changesNow = 0;
+  let mostChangesAtOnce = 0;
+  let supportedMayAnswer: Promise<undefined> = Promise.resolve(undefined);
+  const supportedByTask = new Map<string, PreviewChatRoleChangeResponse>();
+  const defaultSupported: PreviewChatRoleChangeResponse = {
+    kind: "supported",
+    changes: [
+      { from: "agent", to: "bot" },
+      { from: "agent", to: "agent" },
+      { from: "bot", to: "agent" },
+    ],
+    undo: true,
+  };
+  const queued: QueuedAnswer[] = [];
+  const waiters: Array<(answer: QueuedAnswer) => void> = [];
+  const availabilityListeners = new Set<(kind: "reconnect") => void>();
+  globalThis.__roleChangeAvailability = {
+    subscribeAvailabilityRecovered: (listener) => {
+      availabilityListeners.add(listener);
+      return () => availabilityListeners.delete(listener);
+    },
+    recover: (kind) => {
+      for (const listener of availabilityListeners) listener(kind);
+    },
+  };
+  let holdList = false;
+  let listWaiter: ((chats: readonly ChatRecordSummaryV116[]) => void) | null =
+    null;
+  let heldListParams: RequestOfMethod<
+    HostRpcRegistry,
+    "epic.listChatRecords"
+  > | null = null;
+  const messenger = new VersionCheckingMessenger(ROLE_CHANGE_HOST_ID, {
+    registry: hostRpcRegistry,
+    requestId: (() => {
+      let next = 0;
+      return () => `role-change-request-${String(++next)}`;
+    })(),
+    handlers: {
+      "epic.previewChatRoleChange": async (params) => {
+        requests.push({ method: "epic.previewChatRoleChange", params });
+        previews.push(params);
+        if (params.kind === "supported") {
+          await supportedMayAnswer;
+          return supportedByTask.get(params.epicId) ?? defaultSupported;
+        }
+        const answer = await takeAnswer();
+        if (answer.failure !== null)
+          throw transportFailure(answer.failure, "epic.previewChatRoleChange");
+        if (answer.answer === null) throw new Error("host answer unavailable");
+        return previewChatRoleChangeResponseSchema.parse(answer.answer);
+      },
+      "epic.changeChatRole": async (params) => {
+        requests.push({ method: "epic.changeChatRole", params });
+        changes.push(params);
+        changesNow += 1;
+        mostChangesAtOnce = Math.max(mostChangesAtOnce, changesNow);
+        const answer = await takeAnswer().finally(() => {
+          changesNow -= 1;
+        });
+        if (answer.failure !== null)
+          throw transportFailure(answer.failure, "epic.changeChatRole");
+        if (answer.answer === null) throw new Error("host answer unavailable");
+        return changeChatRoleResponseSchema.parse(answer.answer);
+      },
+      "epic.closeMigrationLesson": () => ({ outcome: "saved" as const }),
+      "epic.listChatRecords": (params) => {
+        listRequests += 1;
+        requests.push({ method: "epic.listChatRecords", params });
+        if (holdList) {
+          holdList = false;
+          heldListParams = params;
+          return new Promise((resolve) => {
+            listWaiter = (chats) => resolve(answerList(chats, heldListParams));
+          });
+        }
+        return answerList(listedChats, params);
+      },
+    },
+  });
+  function takeAnswer(): Promise<QueuedAnswer> {
+    const next = queued.shift();
+    if (next !== undefined) {
+      return next.answer === null && next.failure === null
+        ? new Promise<QueuedAnswer>((resolve) => waiters.push(resolve))
+        : Promise.resolve(next);
+    }
+    return new Promise((resolve) => waiters.push(resolve));
+  }
+  function transportFailure(
+    kind: "arrived" | "not-sent",
+    method: string,
+  ): HostTransportFailureError {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message:
+        kind === "arrived"
+          ? "connection ended after the call"
+          : "connection ended before the call",
+      requestId: "role-change-transport-failure",
+      method,
+      fatalDetails: null,
+    });
+    if (kind === "arrived") markMayHaveReachedHost(error);
+    else markRequestNotSent(error);
+    return error;
+  }
+  function answerList(
+    chats: readonly ChatRecordSummaryV116[],
+    params: RequestOfMethod<HostRpcRegistry, "epic.listChatRecords"> | null,
+  ) {
+    const select =
+      params !== null && "select" in params ? params.select : undefined;
+    if (select?.kind === "ids") {
+      const selected = new Set(select.ids);
+      const found = chats.filter((chat) => selected.has(chat.chatId));
+      const foundIds = new Set(found.map(({ chatId }) => chatId));
+      return {
+        kind: "rows" as const,
+        chats: found,
+        absent: select.ids.filter((id) => !foundIds.has(id)),
+        notChat: [],
+        undecided: [],
+      };
+    }
+    const withoutAgents = select?.kind === "without-agents";
+    return {
+      kind: "snapshot" as const,
+      publicationRedirectRevision: null,
+      listStamp: null,
+      ...(withoutAgents ? { appliedSelect: "without-agents" as const } : {}),
+      chats: withoutAgents
+        ? chats.filter((chat) => chat.chatKind !== "agent")
+        : [...chats],
+    };
+  }
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) =>
+      hostId === ROLE_CHANGE_HOST_ID ? mockLocalHostEntry : null,
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "role-change-token",
+    }),
+  );
+  const client = spine.createRequester(mockLocalHostEntry);
+  globalThis.__roleChangeBinding = { hostId: null, hostClient: spine };
+  handleHostIds.set(rig.handle, ROLE_CHANGE_HOST_ID);
+  getOpenEpicRegistry().acquire(epicId, () => rig.handle);
+  serveRoleChange(["epic.previewChatRoleChange", "epic.changeChatRole"]);
+  const authority = mountTestSelectionAuthority({
+    accountId: ROLE_CHANGE_VIEWER,
+    hosts: [
+      {
+        hostId: ROLE_CHANGE_HOST_ID,
+        // The app takes its own computer for starting, not for off.
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+    ],
+    localHostId: null,
+    readyComputers: [ROLE_CHANGE_HOST_ID],
+  });
+  const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(
+        EpicSessionContext.Provider,
+        { value: rig.handle },
+        createElement(
+          EpicSessionHostClientContext.Provider,
+          { value: client },
+          props.children,
+        ),
+      ),
+    );
+  async function renderWindow(): Promise<RenderResult> {
+    renderHook(() => useEpicSyncChatRecords(epicId), { wrapper });
+    const view = render(
+      createElement(
+        "div",
+        { "data-testid": "epic-pane" },
+        createElement("div", { "data-epic-shell-root": "true" }),
+        createElement(EpicMigrationModal, { tabId: "role-change-tab" }),
+      ),
+      { wrapper },
+    );
+    await act(async () => {
+      transport.send(lessonSnapshot(lesson, "role-change-window-epoch", null));
+      await opened.handle.flush();
+    });
+    const previousListRequests = listRequests;
+    invalidateEpicChatRecords(queryClient, ROLE_CHANGE_HOST_ID);
+    await waitFor(() =>
+      expect(listRequests).toBeGreaterThan(previousListRequests),
+    );
+    await waitFor(() => {
+      const state = opened.handle.store.getState();
+      expect(state.chatRecordListAuthoritative).toBe(true);
+      expect(state.chatRecordListFailed).toBe(false);
+      expect(state.chatRecordListCycle).toBe(state.statusCycle);
+    });
+    const servesBoth = [ASK_METHOD, CHANGE_METHOD].every(
+      (method) =>
+        getNegotiatedHostMethodVersion(ROLE_CHANGE_HOST_ID, method) !== null,
+    );
+    if (servesBoth) {
+      await waitFor(() =>
+        expect(
+          queryClient
+            .getQueryCache()
+            .getAll()
+            .some(({ state }) => {
+              const answer = previewChatRoleChangeResponseSchema.safeParse(
+                state.data,
+              );
+              return answer.success && answer.data.kind === "supported";
+            }),
+        ).toBe(true),
+      );
+    }
+    await screen.findByRole("heading", { name: "What changed in this task" });
+    act(() =>
+      opened.handle.store.setState({ confirmedPermissionRole: "owner" }),
+    );
+    return view;
+  }
+  const opened = rig;
+  await opened.handle.flush();
+  transport.send(lessonSnapshot(lesson, "role-change-epoch", null));
+  await opened.handle.flush();
+  const roleChangeRig: RoleChangeRig = {
+    epicId,
+    queryClient,
+    host: {
+      get requests() {
+        return requests;
+      },
+      get previewRequests() {
+        return previews;
+      },
+      get asked() {
+        return previews.flatMap((request) =>
+          request.kind === "change" ? [request] : [],
+        );
+      },
+      get changeRequests() {
+        return changes;
+      },
+      get mostChangesAtOnce() {
+        return mostChangesAtOnce;
+      },
+      get listRequests() {
+        return listRequests;
+      },
+      respondNext: (answer) => {
+        const waiter = waiters.shift();
+        const next = { answer, failure: null } as const;
+        if (waiter === undefined) queued.push(next);
+        else waiter(next);
+      },
+      failNext: (kind) => {
+        const waiter = waiters.shift();
+        const next = { answer: null, failure: kind } as const;
+        if (waiter === undefined) queued.push(next);
+        else waiter(next);
+      },
+      setListChats: (chats) => {
+        listedChats = [...chats];
+      },
+      holdNextList: () => {
+        holdList = true;
+      },
+      releaseList: (chats) => {
+        if (listWaiter === null) throw new Error("no list answer is held");
+        const answer = listWaiter;
+        listWaiter = null;
+        listedChats = [...chats];
+        answer(listedChats);
+      },
+      holdSupported: () => {
+        const { promise, resolve } = Promise.withResolvers<undefined>();
+        supportedMayAnswer = promise;
+        return () => {
+          resolve(undefined);
+        };
+      },
+      setSupported: (taskId, answer) => {
+        supportedByTask.set(
+          taskId,
+          previewChatRoleChangeResponseSchema.parse(answer),
+        );
+      },
+    },
+    render: renderWindow,
+    reconnect: (hostId) => {
+      if (hostId !== ROLE_CHANGE_HOST_ID) throw new Error("unknown host");
+      globalThis.__roleChangeAvailability?.recover("reconnect");
+    },
+    startChange: (change) =>
+      changeChatRole(change, {
+        client,
+        queryClient,
+        viewerHostId: ROLE_CHANGE_HOST_ID,
+      }),
+    serveOnly: (methods) => {
+      act(() => serveRoleChange(methods));
+    },
+    turnComputerOff: () => {
+      act(() => {
+        authority.goCold(ROLE_CHANGE_HOST_ID);
+      });
+    },
+    turnComputerOn: () => {
+      act(() => {
+        authority.connectComputer(ROLE_CHANGE_HOST_ID);
+      });
+    },
+    wrapper,
+    dispose: () => {
+      if (!openRigs.delete(roleChangeRig)) return;
+      cleanup();
+      getOpenEpicRegistry().release(epicId, "discard", null);
+      opened.handle.dispose();
+      useRoleChangeStore.setState(useRoleChangeStore.getInitialState(), true);
+      useAuthStore.setState(useAuthStore.getInitialState(), true);
+      window.localStorage.clear();
+      queryClient.clear();
+      resetNegotiatedManifests();
+      useSelectionAuthorityStore.getState().reset();
+      globalThis.__roleChangeAvailability = undefined;
+      globalThis.__roleChangeBinding = undefined;
+    },
+  };
+  openRigs.add(roleChangeRig);
+  return roleChangeRig;
+}
+
+export function roleChangeChat(
+  chatId: string,
+  options: Partial<ChatRecordSummaryV116>,
+): ChatRecordSummaryV116 {
+  const createdAt = 100;
+  return {
+    chatId,
+    ownerUserId: ROLE_CHANGE_VIEWER,
+    originHostId: ROLE_CHANGE_HOST_ID,
+    title: chatId,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    parentKind: "none",
+    createdAt,
+    updatedAt: createdAt + 1,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    publicId: null,
+    pendingMove: false,
+    ownerEpoch: 0,
+    ...options,
+  };
+}
+
+export function previewChange(
+  epicId: string,
+  chatIds: readonly string[],
+  along:
+    | {
+        readonly workers: number;
+        readonly threadsToBots: number;
+        readonly archivedThreadsToBots: number;
+      }
+    | undefined,
+): Extract<PreviewChatRoleChangeResponse, { kind: "change" }> {
+  return {
+    kind: "change",
+    epicId,
+    mark: "role-change-mark",
+    maxChats: 200,
+    stopped: null,
+    chats: chatIds.map((chatId) => ({
+      chatId,
+      status: "can-change",
+      ...(along ?? { workers: 0, threadsToBots: 0, archivedThreadsToBots: 0 }),
+      threadsMovedUp: 0,
+    })),
+  };
+}
+
+export function changedAnswer(
+  chatIds: readonly string[],
+  options: {
+    readonly statuses:
+      | readonly ("changed" | "already-there" | "not-known")[]
+      | undefined;
+    readonly undo: ChangeChatRoleResponse["undo"] | undefined;
+  },
+): ChangeChatRoleResponse {
+  return {
+    results: chatIds.map((chatId, index) => ({
+      chatId,
+      status: options.statuses?.[index] ?? "changed",
+    })),
+    stopped: null,
+    undo:
+      options.undo === undefined
+        ? { undoId: "role-change-undo", until: Date.now() + 60_000 }
+        : options.undo,
+  };
+}
+
+function serveRoleChange(methods: readonly string[]): void {
+  recordNegotiatedHostManifest(
+    ROLE_CHANGE_HOST_ID,
+    manifestOf(
+      [...BRANCH_COMPUTER_METHODS, "epic.closeMigrationLesson", ...methods],
+      {
+        "epic.listChatRecords": { major: 1, minor: 18 },
+      },
+    ),
+  );
+}
+
+/** The chat as its computer lists it once it is a bot of its own. */
+export function asBot(chat: ChatRecordSummaryV116): ChatRecordSummaryV116 {
+  return {
+    ...movedOn(chat),
+    chatKind: "bot",
+    parentChatId: null,
+    parentKind: "none",
+  };
+}
+
+/** The chat as its computer lists it once it is a worker of `botId`. */
+export function asWorkerOf(
+  chat: ChatRecordSummaryV116,
+  botId: string,
+): ChatRecordSummaryV116 {
+  return {
+    ...movedOn(chat),
+    chatKind: "agent",
+    parentChatId: botId,
+    parentKind: "chat",
+  };
+}
+
+function movedOn(chat: ChatRecordSummaryV116): ChatRecordSummaryV116 {
+  return {
+    ...chat,
+    revision: chat.revision + 1,
+    oldHistory: chat.oldHistory ?? {
+      version: 1,
+      state: "unfolded",
+      parentBefore: chat.parentChatId,
+    },
+  };
+}
+
+/** Opens the list of a chat's row, and chooses in it. */
+export async function chooseFor(chat: string, place: string): Promise<void> {
+  fireEvent.click(
+    await screen.findByRole("button", { name: `Change to… ${chat}` }),
+  );
+  fireEvent.click(await screen.findByRole("option", { name: place }));
+}
+
+/** Opens the line the workers of a bot are folded under. */
+export async function openWorkers(count: number): Promise<void> {
+  const name = count === 1 ? "1 worker" : `${String(count)} workers`;
+  fireEvent.click(await screen.findByRole("button", { name }));
+}
+
+/** The heading's sentence, whose names and words are elements of their own. */
+export function querySentence(text: string): HTMLElement | null {
+  return screen.queryByText(
+    (_, element) => element?.tagName === "P" && element.textContent === text,
+  );
+}
+
+export function findSentence(text: string): Promise<HTMLElement> {
+  return screen.findByText(
+    (_, element) => element?.tagName === "P" && element.textContent === text,
+  );
+}
+
+declare global {
+  var __roleChangeAvailability:
+    | {
+        readonly subscribeAvailabilityRecovered: (
+          listener: (kind: "reconnect") => void,
+        ) => () => void;
+        readonly recover: (kind: "reconnect") => void;
+      }
+    | undefined;
+  var __roleChangeBinding:
+    | Pick<HostRuntimeBinding<HostRpcRegistry>, "hostId" | "hostClient">
+    | undefined;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+  for (const rig of openRigs) rig.dispose();
+});

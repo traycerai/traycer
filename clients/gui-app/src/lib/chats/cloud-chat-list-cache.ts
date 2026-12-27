@@ -1,7 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
-import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
   CloudChatSummaryV16,
   ListCloudChatsResponseV16,
@@ -110,20 +109,31 @@ export function invalidateCloudChatList(
 }
 
 /**
- * The cached answer, with the kind a delta last stated for each chat it holds
- * under another one. Only the answer of the read this starts takes these over:
+ * The cached answer, with the place a delta last stated for each chat it holds
+ * in another one. Only the answer of the read this starts takes these over:
  * any other answer drops them, and they go with the cache entry.
  */
 interface CachedCloudChatList extends ListCloudChatsResponseV16 {
-  readonly statedKinds?: Map<string, ChatKind>;
+  readonly statedPlaces?: Map<string, string>;
+}
+
+/** What a chat is, what it stands under, and the bot of a thread. */
+function placeOf(
+  chat: Pick<CloudChatSummaryV16, "chatKind" | "parentChatId" | "threadOf">,
+): string {
+  return JSON.stringify([
+    chat.chatKind ?? null,
+    chat.parentChatId,
+    chat.threadOf ?? null,
+  ]);
 }
 
 /**
  * Reads the viewer's list again when a record delta shows a collaborator's
  * chat other than the cached list holds it: removed, gone private, shared and
- * not yet listed, or once for each difference in kind. Only a mismatch reads it
- * again, and a read never sends a record delta, so a refetch settles it rather
- * than repeating.
+ * not yet listed, or once for each difference in place. Only a mismatch reads
+ * it again, and a read never sends a record delta, so a refetch settles it
+ * rather than repeating.
  */
 export function invalidateCloudChatListOnRecordDelta(
   queryClient: QueryClient,
@@ -149,13 +159,20 @@ export function invalidateCloudChatListOnRecordDelta(
     invalidateCloudChatList(queryClient, args);
     return;
   }
-  const stated = delta.kind === "upsert" ? delta.record.chatKind : undefined;
-  if (row?.chatKind === undefined || stated === undefined) return;
-  const statedKinds = list.statedKinds ?? new Map<string, ChatKind>();
+  if (row === undefined || delta.kind !== "upsert") return;
+  const { record } = delta;
+  // Without a kind, on either side, only the parent is stated.
+  const stated = placeOf(
+    record.chatKind === undefined || row.chatKind === undefined
+      ? { ...row, parentChatId: record.parentChatId }
+      : record,
+  );
+  const statedPlaces = list.statedPlaces ?? new Map<string, string>();
   const rowKey = cloudChatRowKey(row.identity);
-  if (stated === (statedKinds.get(rowKey) ?? row.chatKind)) return;
-  statedKinds.set(rowKey, stated);
-  if (stated !== row.chatKind) readForKinds(queryClient, queryKey, statedKinds);
+  if (stated === (statedPlaces.get(rowKey) ?? placeOf(row))) return;
+  statedPlaces.set(rowKey, stated);
+  if (stated !== placeOf(row))
+    readForPlaces(queryClient, queryKey, statedPlaces);
 }
 
 function rowMissesRecordDelta(
@@ -167,11 +184,11 @@ function rowMissesRecordDelta(
   return row.visibility !== delta.record.visibility;
 }
 
-/** Reads the list again, and keeps with the answer the kinds it still lacks. */
-function readForKinds(
+/** Reads the list again, and keeps with the answer the places it still lacks. */
+function readForPlaces(
   queryClient: QueryClient,
   queryKey: QueryKey,
-  statedKinds: Map<string, ChatKind>,
+  statedPlaces: Map<string, string>,
 ): void {
   // The entry that is read, never one put in its place meanwhile.
   const query = queryClient
@@ -180,15 +197,15 @@ function readForKinds(
   const keep = (): void => {
     const list = query?.state.data;
     if (query === undefined || list === undefined) return;
-    for (const [rowKey, stated] of statedKinds) {
+    for (const [rowKey, stated] of statedPlaces) {
       const row = list.chats.find(
         (chat) => cloudChatRowKey(chat.identity) === rowKey,
       );
-      if (row === undefined || row.chatKind === stated)
-        statedKinds.delete(rowKey);
+      if (row === undefined || placeOf(row) === stated)
+        statedPlaces.delete(rowKey);
     }
-    if (list.statedKinds === undefined && statedKinds.size > 0)
-      query.setState({ data: { ...list, statedKinds } });
+    if (list.statedPlaces === undefined && statedPlaces.size > 0)
+      query.setState({ data: { ...list, statedPlaces } });
   };
   keep();
   void queryClient.invalidateQueries({ queryKey }).then(keep);

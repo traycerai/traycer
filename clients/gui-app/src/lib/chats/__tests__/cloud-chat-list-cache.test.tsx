@@ -43,7 +43,7 @@ const LOCAL_HOST = mockLocalHostEntry.hostId;
 const OTHER_HOST = "host-elsewhere";
 
 type ListedCloudChatSummary = CloudChatSummary &
-  Pick<ChatRecordSummaryStreamV112, "chatKind">;
+  Pick<ChatRecordSummaryStreamV112, "chatKind" | "threadOf">;
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
@@ -406,6 +406,44 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
     };
   }
 
+  async function listWithPlace(
+    chatKind: ChatKind,
+    parentChatId: string | null,
+    threadOf: string | undefined,
+  ): Promise<Harness> {
+    const listed: ListedCloudChatSummary = {
+      ...row("theirs", false, LOCAL_HOST),
+      chatKind,
+      parentChatId,
+      ...(threadOf === undefined ? {} : { threadOf }),
+    };
+    const harness = createHarness(() => [listed]);
+    await mountList(harness);
+    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(harness.listReads()).toBe(1);
+    return harness;
+  }
+
+  function placeUpsert(
+    chatKind: ChatKind,
+    parentChatId: string | null,
+    threadOf: string | undefined,
+    revision: number,
+  ): ChatRecordDelta {
+    const delta = upsert("theirs", "someone-else", "task");
+    if (delta.kind !== "upsert") throw new Error("expected an upsert");
+    return {
+      ...delta,
+      record: {
+        ...delta.record,
+        revision,
+        chatKind,
+        parentChatId,
+        ...(threadOf === undefined ? {} : { threadOf }),
+      },
+    };
+  }
+
   function chatKindInList(
     harness: Harness,
     taskId: string,
@@ -499,6 +537,44 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
         record: { ...delta.record, chatKind: "agent" },
       }),
     ).toBe(true);
+  });
+
+  it("reads again when a worker keeps its role but changes parent", async () => {
+    const harness = await listWithPlace("agent", "old-parent", undefined);
+
+    expect(
+      apply(harness, placeUpsert("agent", "new-parent", undefined, 2)),
+    ).toBe(true);
+    await waitForRead(harness, 2);
+  });
+
+  it("reads again when a worker's parent becomes empty", async () => {
+    const harness = await listWithPlace("agent", "old-parent", undefined);
+
+    expect(apply(harness, placeUpsert("agent", null, undefined, 2))).toBe(true);
+    await waitForRead(harness, 2);
+  });
+
+  it("reads again when a thread keeps its role and parent but changes bot", async () => {
+    const harness = await listWithPlace("thread", "same-parent", "old-bot");
+
+    expect(
+      apply(harness, placeUpsert("thread", "same-parent", "new-bot", 2)),
+    ).toBe(true);
+    await waitForRead(harness, 2);
+  });
+
+  it("reads once for a parent difference while the answer stays stale", async () => {
+    const harness = await listWithPlace("agent", "old-parent", undefined);
+
+    expect(
+      apply(harness, placeUpsert("agent", "new-parent", undefined, 2)),
+    ).toBe(true);
+    await waitForRead(harness, 2);
+    expect(
+      apply(harness, placeUpsert("agent", "new-parent", undefined, 3)),
+    ).toBe(false);
+    expect(harness.listReads()).toBe(2);
   });
 
   it.each([

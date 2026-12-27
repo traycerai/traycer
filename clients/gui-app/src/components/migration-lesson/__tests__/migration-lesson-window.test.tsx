@@ -110,6 +110,10 @@ vi.mock(
   () => ({ useFirstLaunchWindowIsOpen: () => firstLaunch.open }),
 );
 
+vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
+  AskWhatCanChange: () => null,
+}));
+
 vi.mock("@/components/task-bots/task-panel/use-not-updated-words", () => ({
   useNotUpdatedWords: () => ({
     line: "Not updated yet",

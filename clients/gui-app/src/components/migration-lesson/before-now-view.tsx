@@ -24,7 +24,8 @@ import { cn } from "@/lib/utils";
 const LINE = "pointer-events-none absolute border-foreground/18";
 const HALF = "min-w-0 px-1 py-1.5 @2xl:px-3";
 const ROW =
-  "relative flex w-full min-w-0 items-center gap-2 rounded-md pr-2 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+  "relative flex min-w-0 items-center gap-2 rounded-md pr-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+const POINTED_ROW = "hover:bg-foreground/5";
 const TOP_ROW = "min-h-9";
 const LOWER_ROW = "min-h-7";
 
@@ -49,11 +50,14 @@ export function BeforeNowView(props: {
   readonly archived: { readonly before: number; readonly now: number } | null;
   /** What stands under the name of a chat not known yet, on the right. */
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
+  /** What stands at the end of a chat's row, on the right. */
+  readonly nowRowEnd: ((chat: BeforeNowChat) => ReactNode) | null;
 }): ReactNode {
   const { archived, showsNumbers } = props;
   const list: List = {
     ...listActions(props.pairs, props.state, props.onStateChange),
     notKnownLine: props.notKnownLine,
+    nowRowEnd: props.nowRowEnd,
   };
   const chatCount = props.pairs.reduce((n, p) => n + countChats(p.before), 0);
   return (
@@ -125,6 +129,7 @@ interface ListActions extends BeforeNowState {
 
 interface List extends ListActions {
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
+  readonly nowRowEnd: ((chat: BeforeNowChat) => ReactNode) | null;
 }
 
 function listActions(
@@ -206,35 +211,48 @@ function ChatRow(props: {
   const descriptionId = useId();
   const lit = list.lit?.chatId === chat.id;
   return (
-    <button
-      ref={lit && list.lit.from !== side ? scrollIntoSight : undefined}
-      type="button"
-      aria-pressed={lit}
-      aria-describedby={props.description === null ? undefined : descriptionId}
-      onClick={() => {
-        list.press(chat.id, side);
-      }}
-      style={{ paddingLeft: props.paddingLeft }}
+    <div
+      data-lit={lit || undefined}
       className={cn(
-        ROW,
-        props.className,
-        chat.isArchived && "opacity-50 grayscale",
-        lit && "bg-info/14 text-foreground hover:bg-info/14",
+        "group/chat-row relative flex flex-wrap items-center rounded-md",
+        POINTED_ROW,
+        lit && "bg-info/14 hover:bg-info/14",
       )}
     >
-      {props.children}
-      <span className="flex min-w-0 flex-col">
-        <TruncatedTextWithTooltip text={chat.name} className="truncate" />
-        {side === "now" && chat.kind === "not-known"
-          ? list.notKnownLine?.(chat)
-          : null}
-      </span>
-      {props.description === null ? null : (
-        <span id={descriptionId} hidden>
-          {props.description}
+      <button
+        ref={lit && list.lit.from !== side ? scrollIntoSight : undefined}
+        type="button"
+        aria-pressed={lit}
+        aria-describedby={
+          props.description === null ? undefined : descriptionId
+        }
+        onClick={() => {
+          list.press(chat.id, side);
+        }}
+        style={{ paddingLeft: props.paddingLeft }}
+        className={cn(
+          ROW,
+          "grow basis-56",
+          props.className,
+          chat.isArchived && "opacity-50 grayscale",
+          lit && "text-foreground",
+        )}
+      >
+        {props.children}
+        <span className="flex min-w-0 flex-col">
+          <TruncatedTextWithTooltip text={chat.name} className="truncate" />
+          {side === "now" && chat.kind === "not-known"
+            ? list.notKnownLine?.(chat)
+            : null}
         </span>
-      )}
-    </button>
+        {props.description === null ? null : (
+          <span id={descriptionId} hidden>
+            {props.description}
+          </span>
+        )}
+      </button>
+      {side === "now" ? list.nowRowEnd?.(chat) : null}
+    </div>
   );
 }
 
@@ -361,8 +379,9 @@ function GroupRows(props: {
           }}
           className={cn(
             ROW,
+            POINTED_ROW,
             LOWER_ROW,
-            "pl-10.5 text-muted-foreground hover:text-foreground",
+            "w-full pl-10.5 text-muted-foreground hover:text-foreground",
           )}
         >
           <Elbow threads={threads} index={threads.length} depth={0} />
