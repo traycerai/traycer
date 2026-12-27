@@ -27,6 +27,7 @@ import { dashboardTileSchema } from "./dashboard-tile";
 import { deletedArtifactsTileSchema } from "./deleted-artifacts-tile";
 import { publishedChatTileSchema } from "./published-chat-tile";
 import { agentConversationTileSchema } from "./agent-conversation-tile";
+import { outsideActivityTileSchema } from "./outside-activity-tile";
 import { prDetailTileSchema } from "./pr-detail-tile";
 import { prDiffTileSchema } from "./pr-diff-tile";
 import { simulatorTileSchema } from "./simulator-tile";
@@ -88,6 +89,7 @@ const TILE_SCHEMAS: TileSchemaRegistry = {
   "deleted-artifacts": deletedArtifactsTileSchema,
   "published-chat": publishedChatTileSchema,
   "agent-conversation": agentConversationTileSchema,
+  "outside-activity": outsideActivityTileSchema,
   // Drawn from this window's memory, so no copy of the canvas may name one.
   "chat-opening": {
     parse: () => null,

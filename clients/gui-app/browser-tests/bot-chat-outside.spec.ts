@@ -29,7 +29,7 @@ const PICTURES: ReadonlyArray<Picture> = [
   { view: "rows", long: true, press: null, ready: "Try again" },
   shown("fold", "Omar Farouk ·"),
   { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
-  shown("github", "no write access to acme/web"),
+  shown("github", "dan-kim"),
   { view: "github", long: true, press: null, ready: "dan-kim" },
   shown("m-mention", "Sent to"),
   { view: "m-mention", long: true, press: null, ready: "Sent to" },
@@ -153,12 +153,11 @@ async function conversationNumbers(
   });
 }
 
-/** What find lights for `query` in each head line that names conversation #42. */
+/** What Find highlights in the sender lines above outside messages. */
 async function foundInHeadLines(page: Page, query: string): Promise<unknown> {
   return page.evaluate(`(async () => {
     const { drawnTextMatches } = await import("/src/lib/find-engine/drawn-text-lines.ts");
-    return Array.from(document.querySelectorAll("#root [data-chat-find-unit]"))
-      .filter((line) => line.textContent.includes(" #42"))
+    return Array.from(document.querySelectorAll('#root [data-chat-find-unit$=":sender"]'))
       .flatMap((line) => drawnTextMatches(line, ${JSON.stringify(query)}, false).map(String));
   })()`);
 }
@@ -225,8 +224,18 @@ for (const form of FORMS) {
             query,
             query,
           ]);
+          if (!long) {
+            await expect(page.getByText(/write access/i)).toHaveCount(0);
+            const writer = page.getByRole("button", { name: "dan-kim" });
+            if (form.touch) await writer.tap();
+            else await writer.click();
+            await expect(
+              page.getByRole("dialog", { name: "dan-kim" }),
+            ).toHaveText("No write access to acme/web.");
+          }
         }
-        if (view.startsWith("m-mention")) await expectGitlabNumbers(page, view);
+        if (view.startsWith("m-mention"))
+          await expectGitlabNumbers(page, view, long);
 
         if (view === "fold") {
           const dividers = page.getByTestId("outside-fold").getByRole("button");
@@ -284,6 +293,15 @@ for (const form of FORMS) {
       });
     }
 
+    test("Find highlights the Jira writer through the issue key", async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("bot-chat-outside")}?view=rows&provider=jira`);
+      await expect(page.getByText("And the changelog?")).toBeVisible();
+      const query = "Dana Lee · KAN-12";
+      expect(await foundInHeadLines(page, query)).toEqual([query, query]);
+    });
+
     test("Change host stands under the list of what waited", async ({
       page,
     }) => {
@@ -321,11 +339,19 @@ for (const form of FORMS) {
   });
 }
 
-async function expectGitlabNumbers(page: Page, view: string): Promise<void> {
+async function expectGitlabNumbers(
+  page: Page,
+  view: string,
+  long: boolean,
+): Promise<void> {
   // Each number stands whole, however long the project: in the line
   // over a comment and in the one under its answer, or in the one both
   // fold into, before how many it counts.
   const fold = view === "m-mention-fold";
+  if (!fold && !long) {
+    const query = "Sam Rivera · acme/web !42";
+    expect(await foundInHeadLines(page, query)).toEqual([query]);
+  }
   for (const number of ["!42", "#7", ...(fold ? ["· 2"] : [])]) {
     const shownNumbers = page.getByText(number, { exact: true });
     await expect(shownNumbers).toHaveCount(fold ? 1 : 2);

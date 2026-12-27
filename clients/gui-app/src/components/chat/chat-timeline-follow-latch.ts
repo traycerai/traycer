@@ -542,6 +542,11 @@ export interface ChatTimelineFollowLatch {
  *  the text segment the slice starts at; and its top, down from the
  *  viewport's. */
 interface ChatTimelineReaderAnchorRow {
+  /** A part that survives rekeying a synthetic line or preview on prepend. */
+  readonly activity?: {
+    readonly key: string;
+    readonly suffix: string;
+  };
   readonly rowId: string;
   readonly segmentId: string | null;
   readonly screenTop: number;
@@ -586,9 +591,7 @@ export interface ChatTimelineReaderAnchorSource {
 }
 
 export type ChatTimelineReaderScrollDirection =
-  | "away-from-end"
-  | "toward-end"
-  | "indeterminate";
+  "away-from-end" | "toward-end" | "indeterminate";
 
 export interface ChatTimelineReaderGestureIntent {
   readonly direction: ChatTimelineReaderScrollDirection;
@@ -784,8 +787,7 @@ interface ChatTimelineFollowLatchOptions {
   readonly isPassiveReattachProven?: (anchorKey: string) => boolean;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
   readonly onReaderGesture:
-    | ((gesture: ChatTimelineReaderGesture) => void)
-    | undefined;
+    ((gesture: ChatTimelineReaderGesture) => void) | undefined;
   readonly isCorrectionSuppressed: (() => boolean) | undefined;
   readonly resolveSuppressedEndLanding: (() => boolean) | undefined;
   /**
@@ -1925,6 +1927,12 @@ function readerAnchorRowIdentity(
   // The fold stands for rows, not one of them: nothing can be anchored to it.
   if (item.kind === "fold") return null;
   const rowId = item.model.id;
+  const activity = item.activity;
+  if (activity && activity.content.kind !== "thread") {
+    const key = activity.line.conversations[0].parts[0].row.key;
+    const suffix = item.key.slice(activity.line.id.length);
+    return { rowId, segmentId: null, activity: { key, suffix } };
+  }
   if (rowId === LIVE_ASSISTANT_ROW_ID) return null;
   if (item.key === rowId) return { rowId, segmentId: null };
   const partPrefix = `${rowId}#`;

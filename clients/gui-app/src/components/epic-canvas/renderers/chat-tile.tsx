@@ -1,3 +1,4 @@
+import { useFocusedLiveMessage } from "@/components/courier/use-focused-live-message";
 import { unreadSource } from "@/components/courier/unread-reply";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import {
@@ -258,10 +259,7 @@ import {
   ChatPlanActionsContext,
   type ChatPlanActionsContextValue,
 } from "@/components/chat/chat-plan-actions-context";
-import {
-  ChatAttachmentScopeContext,
-  type ChatAttachmentScopeValue,
-} from "@/components/chat/chat-attachment-scope-context";
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import {
   ChatSurfaceAttentionContext,
   createChatSurfaceAttention,
@@ -509,7 +507,6 @@ import { useChatExchangePeers } from "@/components/courier/use-courier-exchange-
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EVICTED_SEND_FAILED_MESSAGE } from "@/lib/chats/evicted-chat-refusal";
-import { useImageWaitsForComputer } from "@/hooks/agent/use-image-waits-for-computer";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
@@ -540,14 +537,11 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
 import { useHostBinding } from "@/lib/host";
-import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import {
   ChatTileSessionContext,
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import { ChatOwnerContext } from "@/components/chat/chat-transcript-context";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -641,6 +635,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRecoversMissingFolders } from "@/hooks/workspace/use-host-recovers-missing-folders";
+import { useChatTileAttachmentScope } from "@/hooks/chats/use-chat-tile-attachment-scope";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useQueuedPromptBlobRepair } from "@/hooks/chats/use-queued-prompt-blob-repair";
 import {
@@ -3434,71 +3429,6 @@ function useScrollRequestForView(args: {
   return leaving || toLoad !== null ? null : (issued?.request ?? null);
 }
 
-/**
- * Chat image and file byte reads are scoped once per tile, rather than per
- * rendered image: resolving the routed client is a directory-query
- * subscription, and a transcript can hold a hundred thumbnails. The scope
- * covers the transcript AND the composer/lower surfaces below it.
- *
- * Its peer is the one serving this session's transcript, so text and
- * attachments come from one peer: the chat's computer while it is live,
- * Traycer cloud while the chat is at rest, its computer is offline or its
- * computer evicted it. Whether the bound host is out of reach is read here
- * once, for every row that would ask the computer itself. Answers stay keyed by
- * the tile's bound host, so a
- * rendered image keeps its bytes when the serving peer changes. The peer's
- * BUILD, not just its id, goes with it: a peer can be upgraded in place under
- * the same id, and the attachment fetcher remembers its "predates
- * `epic.readChatAttachment`" verdict per build so the upgrade re-probes.
- */
-function useChatTileAttachmentScope(input: {
-  readonly attachmentHostId: string | undefined;
-  readonly servingHostId: string | undefined;
-  readonly tabHostId: string;
-  readonly tabHostClient: HostClient<HostRpcRegistry> | null;
-  readonly epicId: string;
-  readonly chatId: string;
-}): ChatAttachmentScopeValue {
-  const { tabHostId, tabHostClient, epicId, chatId } = input;
-  const servingHostId =
-    input.attachmentHostId ?? input.servingHostId ?? tabHostId;
-  const binding = useHostBinding();
-  const client = useMemo(
-    () =>
-      servingHostId === tabHostId
-        ? tabHostClient
-        : resolveNamedHostClient(binding, servingHostId),
-    [binding, servingHostId, tabHostClient, tabHostId],
-  );
-  const hostVersion = useHostDirectoryEntry(servingHostId)?.version ?? null;
-  const tabHostUnreachable =
-    useHostReachability(tabHostId).status === "unreachable";
-  const computerOutOfReach = tabHostId === POOL_HOST_ID || tabHostUnreachable;
-  const imageWaitsFor = useImageWaitsForComputer(tabHostId);
-  return useMemo(
-    () => ({
-      epicId,
-      chatId,
-      hostId: tabHostId,
-      servingHostId,
-      computerOutOfReach,
-      imageWaitsFor,
-      hostVersion,
-      client,
-    }),
-    [
-      chatId,
-      client,
-      computerOutOfReach,
-      epicId,
-      hostVersion,
-      imageWaitsFor,
-      servingHostId,
-      tabHostId,
-    ],
-  );
-}
-
 function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
   return (
     props.ownerUserId ??
@@ -3881,6 +3811,11 @@ function typingStartsSandbox(input: {
   );
 }
 
+function useShowUnreadReplies(courierChat: boolean): boolean {
+  const kind = use(ChatTitleKindContext);
+  return courierChat || kind === "agent";
+}
+
 // Drawn neither when its task leaves nor when it returns: what must follow the
 // screen is in `ChatTileOnScreen` and in the small components that ask for it.
 const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
@@ -3901,6 +3836,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const quoteView = botChatView(courierSkin);
   // The line above the message box says what the bot is doing in both views.
   const { courierChat } = view;
+  const showUnreadReplies = useShowUnreadReplies(courierChat);
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
   // The tile's own owner: the live tile's tab names it, a published copy's
@@ -5148,9 +5084,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                   <ChatModelContext value={view.modelScope}>
                     <ChatUnreadScope
                       chatId={view.node.id}
-                      bot={courierChat}
+                      bot={showUnreadReplies}
                       source={unreadSource({
-                        bot: courierChat,
+                        bot: showUnreadReplies,
                         transcript: view.transcriptWindow,
                         currentSnapshot,
                         canAskHost,
@@ -6686,6 +6622,10 @@ function useChatTileSessionViewModel(
     state.restoringWithdrawnMessageId,
     state.restoringWithdrawnOrigin,
   ]);
+  const liveAssistantMessage = useFocusedLiveMessage(
+    transcript.liveAssistantMessage,
+    props.courierSkin,
+  );
   const renderedMessages = useRenderedMessages(
     {
       messages: transcript.messages,
@@ -6705,7 +6645,7 @@ function useChatTileSessionViewModel(
       restoringWithdrawnDelivery,
       startedMessageId: startedMessageDeliveryId(state.messageDelivery),
       opening: opening?.rows ?? null,
-      liveAssistantMessage: transcript.liveAssistantMessage,
+      liveAssistantMessage,
       activeTurn: state.activeTurn,
       pendingApprovals: state.pendingApprovals,
       pendingFileEditApprovals: state.pendingFileEditApprovals,
