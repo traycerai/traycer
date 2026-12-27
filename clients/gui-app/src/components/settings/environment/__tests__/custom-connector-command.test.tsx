@@ -18,7 +18,8 @@ import {
   type FormAuthn,
 } from "./custom-connector-form-test-support";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { toast } from "sonner";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { responseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -30,6 +31,12 @@ import {
 
 const NOT_STARTED = "Couldn’t start this command. Check it and try again.";
 const COMMAND = "npx -y qa-browser";
+
+const toastError = vi.spyOn(toast, "error");
+
+beforeEach(() => {
+  toastError.mockClear();
+});
 
 type Start = ProviderMcpServer | Promise<ProviderMcpServer>;
 
@@ -104,17 +111,19 @@ function mountCommands(options: {
   };
   fake.create = (body) => save(NEW_ID, body);
   fake.patch = (body, serverId) => save(serverId, body);
-  fake.harness.cloudResponses.set(`DELETE ${BASE}/items/mcp_server`, () =>
-    json(200, {}),
-  );
   for (const id of [NEW_ID, SAVED_ID])
-    fake.harness.cloudResponses.set(`DELETE ${BASE}/mcp-servers/${id}`, () => {
-      fake.servers.splice(
-        fake.servers.findIndex((server) => server.serverId === id),
-        1,
-      );
-      return json(200, { deleted: true });
-    });
+    fake.harness.cloudResponses.set(
+      `DELETE ${BASE}/mcp-servers/${id}`,
+      ({ body }) => {
+        const at = fake.servers.findIndex((server) => server.serverId === id);
+        const item = fake.servers[at]?.item;
+        const seen = { item: { key: item?.key, revision: item?.revision } };
+        if (JSON.stringify(body) !== JSON.stringify(seen))
+          return json(409, { code: "revision_conflict" });
+        fake.servers.splice(at, 1);
+        return json(200, { deleted: true });
+      },
+    );
   return fake;
 }
 
@@ -127,6 +136,10 @@ function saved(): EnvironmentMcpServerDeclaration {
     command: "npx",
     args: ["-y", "browser"],
   });
+}
+
+function failList({ harness }: FormAuthn): void {
+  harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () => json(500, {}));
 }
 
 function sent(fake: FormAuthn): string[] {
@@ -337,7 +350,13 @@ describe("Adding a command", () => {
     expect(sent(fake)).toEqual([CREATE, PATCH_NEW]);
   });
 
-  it("stays when somebody else repaired it before Cancel", async () => {
+  it.each([
+    ["repaired it", { command: "npx", args: ["-y", "browser"], offFor: [] }],
+    [
+      "switched it off for an agent",
+      { command: "npx", args: ["-y", "qa-browser"], offFor: ["codex"] },
+    ],
+  ])("stays when somebody else %s before Cancel", async (_what, change) => {
     const fake = mountCommands({
       servers: [],
       start: () => MISSING,
@@ -346,40 +365,100 @@ describe("Adding a command", () => {
     fake.render();
     await add(COMMAND);
     await screen.findByText(NOT_STARTED);
+    const { offFor, ...runs } = change;
     fake.servers.splice(0, 1, {
       ...saved(),
+      ...runs,
       serverId: NEW_ID,
-      name: "Browser",
+      item: { key: "Browser", revision: 2, toolToggles: {}, offFor },
     });
-    const reads = () =>
-      fake.harness.cloudRequests.filter(
-        ({ method, url }) => method === "GET" && url.endsWith("/mcp-servers"),
-      ).length;
-    const before = reads();
     press("Cancel");
-    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await waitFor(() => expect(sent(fake)).toEqual([CREATE, DELETE_NEW]));
     await settledAnswers(fake);
+    expect(fake.servers).toHaveLength(1);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("is removed as it was saved when the list can't be read after Cancel", async () => {
+    const fake = mountCommands({
+      servers: [],
+      start: () => MISSING,
+      applied: true,
+    });
+    fake.render();
+    await add(COMMAND);
+    await screen.findByText(NOT_STARTED);
+    failList(fake);
+    press("Cancel");
+    await waitFor(() => expect(sent(fake)).toEqual([CREATE, DELETE_NEW]));
+    await waitFor(() => expect(fake.servers).toEqual([]));
+  });
+
+  it("stays, with a word about it, when Cancel can't tell whose it is by now", async () => {
+    const fake = mountCommands({
+      servers: [],
+      start: () => MISSING,
+      applied: true,
+    });
+    const { create } = fake;
+    const gate = held();
+    let body: Record<string, unknown> = {};
+    fake.create = (submitted) => {
+      body = submitted;
+      return gate.answer;
+    };
+    fake.render();
+    await add(COMMAND);
+    await waitFor(() => expect(sent(fake)).toEqual([CREATE]));
+    press("Cancel");
+    failList(fake);
+    gate.release(await create(body));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Couldn't remove this server."),
+    );
     expect(sent(fake)).toEqual([CREATE]);
   });
 
-  it("is removed when the list can't be read after Cancel", async () => {
+  it("isn't called connected when its arguments changed while it started", async () => {
     const fake = mountCommands({
       servers: [],
-      start: () => MISSING,
+      start: () => {
+        fake.servers.splice(0, 1, {
+          ...saved(),
+          serverId: NEW_ID,
+          item: { key: "Browser", revision: 2, toolToggles: {}, offFor: [] },
+        });
+        return row({ tools: hostMcpServer("any", ["open"]).tools });
+      },
       applied: true,
     });
     fake.render();
     await add(COMMAND);
-    await screen.findByText(NOT_STARTED);
-    fake.harness.cloudResponses.set(`GET ${BASE}/mcp-servers`, () =>
-      json(500, {}),
-    );
-    press("Cancel");
-    await waitFor(() => expect(sent(fake)).toEqual([CREATE, DELETE_NEW]));
+    expect(await screen.findByText("Not checked yet")).toBeTruthy();
+    expect(screen.queryByText("Browser connected")).toBeNull();
+  });
+
+  it("isn't called connected by an answer that came after the minute", async () => {
+    let restoreClock = () => {};
+    onTestFinished(() => restoreClock());
+    const fake = mountCommands({
+      servers: [],
+      start: () => {
+        const late = Date.now() + 61_000;
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => late);
+        restoreClock = () => clock.mockRestore();
+        return row({ tools: hostMcpServer("any", ["open"]).tools });
+      },
+      applied: true,
+    });
+    fake.render();
+    await add(COMMAND);
+    expect(await screen.findByText("Not checked yet")).toBeTruthy();
+    expect(screen.queryByText("Browser connected")).toBeNull();
   });
 
   it.each([
-    ["still starts after a minute", failed(null), true],
+    ["is still starting", failed(null), true],
     ["no computer could read it", MISSING, false],
   ])("says it isn't checked yet when it %s", async (_when, start, applied) => {
     const fake = mountCommands({ servers: [], start: () => start, applied });

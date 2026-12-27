@@ -18,7 +18,8 @@ const NOT_CHECKED: CommandStart = { kind: "not-checked" };
 
 /**
  * Answers how a saved command starts, or null for one that can't be started.
- * `readServer` reads the connector as it was saved, null once it is another.
+ * `readServer` reads the connector as it was saved, null once it is another. It
+ * is read again after the answer, which names the program but not what it runs.
  * Nothing more is asked once `isCancelled`, or after `deadline`.
  */
 export type StartCommand = (
@@ -100,8 +101,12 @@ export function useCommandStart(): StartCommand {
       { ...list, serverName: server.item.key },
       isOver,
     );
+    if (answered === null || isOver()) return NOT_CHECKED;
+    const now = await readServer();
     // Another one under this name, such as an earlier version of it, says nothing.
-    return answered !== null && isServer(answered, server)
+    return now?.item?.revision === server.item.revision &&
+      isServer(answered, server) &&
+      !isOver()
       ? commandStart(answered)
       : NOT_CHECKED;
   };

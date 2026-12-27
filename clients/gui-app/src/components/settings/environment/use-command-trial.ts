@@ -4,15 +4,19 @@ import type {
   CommandStart,
   CustomConnectorDefinition,
 } from "@traycer/protocol/environment/custom-connector-form-body";
-import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
+import type {
+  ConfigurationConnectorServer,
+  SeenMcpServerItem,
+} from "@traycer-clients/shared/environment/configuration-settings";
 import {
   useCustomConnectorSave,
   type CustomConnectorSubmission,
 } from "@/hooks/environment/team/use-custom-connector";
 import {
+  REMOVE_FAILED,
   SAVE_FAILED,
-  useConfigurationMcpServerMutations,
   useConfigurationMcpServersQuery,
+  useSeenMcpServerRemove,
 } from "@/hooks/environment/team/use-mcp-servers";
 import { useCloudSavePress } from "@/hooks/environment/use-environment-cloud";
 import { useCanEditConfigurationNow } from "./configuration-source";
@@ -104,7 +108,7 @@ export function useCommandTrial(
 ): CommandTrial {
   const startCommand = useCommandStart();
   const listed = useConfigurationMcpServersQuery(false);
-  const { remove } = useConfigurationMcpServerMutations();
+  const remove = useSeenMcpServerRemove();
   const pressNow = useCloudSavePress();
   const canEdit = useCanEditConfigurationNow();
   // The form is closed by the time this is sent, so nothing clears it then.
@@ -120,6 +124,8 @@ export function useCommandTrial(
   );
   const cancelled = useRef(false);
   const unanswered = useRef<SavedCommand | null>(null);
+  /** The item of `unanswered` as it was first read, before anybody else's change. */
+  const firstSeen = useRef<SeenMcpServerItem | null>(null);
   /** What closing the form goes back to, null for no connector at all. */
   const kept = useRef(saved === null ? null : definitionOf(saved));
 
@@ -129,6 +135,20 @@ export function useCommandTrial(
   ): Promise<ConfigurationConnectorServer | null> => {
     const { data } = await listed.refetch({ throwOnError: true });
     return data?.find((server) => isStill(server, command)) ?? null;
+  };
+
+  /** False when the new connector could not be removed. */
+  const removeNew = async (command: SavedCommand): Promise<boolean> => {
+    const pressed = pressNow(null);
+    const item = firstSeen.current ?? (await readBack(command))?.item ?? null;
+    if (item === null) return true;
+    const { outcome, reason } = await remove.mutateAsync({
+      environmentId,
+      serverId: command.serverId,
+      item,
+      pressed,
+    });
+    return outcome === "saved" || reason === "revision_conflict";
   };
 
   /** False when the earlier version could not be brought back. */
@@ -159,21 +179,14 @@ export function useCommandTrial(
     const command = unanswered.current;
     unanswered.current = null;
     if (command === null) return;
-    if (kept.current !== null) {
-      void bringBack(command, kept.current)
-        .catch(() => false)
-        .then((back) => {
-          if (!back) toast.error(SAVE_FAILED);
-        });
-      return;
-    }
-    const { serverId } = command;
-    // A list that can't be read is no sign that somebody else changed it.
-    void readBack(command)
-      .then((server) => server !== null)
-      .catch(() => true)
-      .then((ours) => {
-        if (ours) remove.mutate({ environmentId, serverId });
+    const [taken, failure] =
+      kept.current === null
+        ? [removeNew(command), REMOVE_FAILED]
+        : [bringBack(command, kept.current), SAVE_FAILED];
+    void taken
+      .catch(() => false)
+      .then((done) => {
+        if (!done) toast.error(failure);
       });
   };
 
@@ -181,13 +194,18 @@ export function useCommandTrial(
   return {
     start: async (command, pressedAt) => {
       unanswered.current = command;
+      firstSeen.current = null;
       if (isCancelled()) {
         takeBack();
         return { kind: "cancelled" };
       }
       const start = await startCommand(
         environmentId,
-        () => readBack(command),
+        async () => {
+          const server = await readBack(command);
+          firstSeen.current ??= server?.item ?? null;
+          return server;
+        },
         isCancelled,
         pressedAt + START_LIMIT_MS,
       );

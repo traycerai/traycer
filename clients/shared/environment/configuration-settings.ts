@@ -942,6 +942,33 @@ export async function deleteConfigurationMcpServer(
   return outcome;
 }
 
+/** A server's item as a list showed it. */
+export type SeenMcpServerItem = Pick<
+  NonNullable<ConfigurationConnectorServer["item"]>,
+  "key" | "revision"
+>;
+
+/**
+ * Deletes a server only as `item` shows it. Authn checks the revision in the
+ * same commit, so one changed since then is refused and stays.
+ */
+export async function deleteSeenConfigurationMcpServer(
+  cloud: EnvironmentCloud,
+  request: z.infer<typeof environmentConfigurationMcpServerDeleteRequestSchema>,
+  { key, revision }: SeenMcpServerItem,
+): Promise<EnvironmentConfigurationWriteResponse> {
+  const answer = await sendMcpWrite(
+    cloud,
+    "DELETE",
+    `${environmentPath(request.environmentId)}/mcp-servers/${encodeURIComponent(request.serverId)}`,
+    { item: { key, revision } },
+  );
+  const outcome = mutationOutcome(answer);
+  if (outcome.outcome === "saved")
+    parseSettings(answer, authnMcpServerDeleteResponseSchema);
+  return outcome;
+}
+
 /** The write of a server's item that switched it. */
 type McpServerItemWritten =
   | ({ readonly method: "PUT" } & ConfigurationItemWriteProof)
