@@ -173,6 +173,7 @@ export const secondSearch =
   vi.fn<MockMethodHandler<HostRpcRegistry, "chat.search">>();
 export let queryClient: QueryClient;
 export let client: HostClient<HostRpcRegistry>;
+export let remoteClient: HostClient<HostRpcRegistry>;
 export let tabId = "";
 
 export let panel: {
@@ -181,6 +182,7 @@ export let panel: {
   inDrawer: boolean;
   tooltipsSuppressed: boolean;
   sessionHostId: string;
+  sessionClient: HostClient<HostRpcRegistry>;
 };
 
 /** What each `chat.search` request asked, in arrival order. */
@@ -346,6 +348,7 @@ beforeEach(() => {
   });
   second.setRequestContext(viewer);
   const named = second.createRequesterForHostId(OTHER_HOST_ID);
+  remoteClient = named;
   vi.spyOn(clients, "resolveNamedHostClient").mockImplementation(
     (_binding, id) => (id === OTHER_HOST_ID ? named : null),
   );
@@ -363,6 +366,7 @@ beforeEach(() => {
     inDrawer: false,
     tooltipsSuppressed: false,
     sessionHostId: HOST_ID,
+    sessionClient: client,
   };
   navigateSpy.mockReset();
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });

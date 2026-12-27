@@ -8,6 +8,7 @@ import {
   secondSearch,
   remoteHandshake,
   changeRemoteOwner,
+  remoteClient,
   answer,
   panel,
   queryClient,
@@ -115,6 +116,31 @@ it("searches the open computer and opens its hit when the ownership read fails o
       chatTranscriptJumpKey(HOST_ID, BOT_ID)
     ]?.target,
   ).toEqual({ kind: "message", messageId: local.best.messageId });
+});
+
+it("keeps the open computer's answer when its owner is confirmed, and drops it when the computer changes hands", async () => {
+  const queryKey = authQueryKeys.hostOwnership(null, OWNER_ID, HOST_ID);
+  queryClient.removeQueries({ queryKey });
+  panel.searchHandler = () => answer([{ ...local, matchCount: 2 }]);
+  await search();
+  const expand = await screen.findByRole("button", {
+    expanded: false,
+    name: /2/,
+  });
+  const ownedBy = (id: string) =>
+    act(() => {
+      queryClient.setQueryData(queryKey, {
+        hostId: HOST_ID,
+        owner: { kind: "user", id },
+      });
+    });
+  ownedBy(OWNER_ID);
+  expect(expand.isConnected).toBe(true);
+  expect(requests).toHaveLength(1);
+  ownedBy("other-owner");
+  expect(expand.isConnected).toBe(false);
+  await screen.findByText("Message search isn't available right now.");
+  expect(requests).toHaveLength(1);
 });
 
 it("sends nothing through the previous viewer's session when another person signs in", async () => {
@@ -420,22 +446,29 @@ it("drops a queued title click on sign-out even if its viewer signs straight bac
   }
 });
 
-it("drops an expandable result on loss of access and keeps Retry off the excluded computer", async () => {
-  addRemoteBots();
-  secondSearch.mockReturnValue(answer([{ ...far, matchCount: 2 }]));
-  await search();
-  const expand = await screen.findByRole("button", {
-    expanded: false,
-    name: /2/,
-  });
-  act(() => changeRemoteOwner({ kind: "user", id: "other-owner" }));
-  expect(expand.isConnected).toBe(false);
-  fireEvent.click(expand);
-  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-  expect(secondSearch).toHaveBeenCalledTimes(1);
-  expect(remoteHandshake).toHaveBeenCalledTimes(1);
-  expect(screen.queryByText(far.best.snippet.text)).toBeNull();
-});
+it.each(["another computer", "the open task's own computer"])(
+  "drops an expandable result on loss of access to %s and keeps Retry off it",
+  async (computer) => {
+    addRemoteBots();
+    if (computer !== "another computer") {
+      panel.sessionHostId = OTHER_HOST_ID;
+      panel.sessionClient = remoteClient;
+    }
+    secondSearch.mockReturnValue(answer([{ ...far, matchCount: 2 }]));
+    await search();
+    const expand = await screen.findByRole("button", {
+      expanded: false,
+      name: /2/,
+    });
+    act(() => changeRemoteOwner({ kind: "user", id: "other-owner" }));
+    expect(expand.isConnected).toBe(false);
+    fireEvent.click(expand);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(secondSearch).toHaveBeenCalledTimes(1);
+    expect(remoteHandshake).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(far.best.snippet.text)).toBeNull();
+  },
+);
 
 it("waits for discovery before announcing no messages", async () => {
   const { rerender } = render(
