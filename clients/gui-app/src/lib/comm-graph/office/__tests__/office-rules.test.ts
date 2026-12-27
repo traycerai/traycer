@@ -20,6 +20,9 @@
  * Campus, where rule 4 draws no empty desk, the desks drawn follow the people
  * shown; rule 5 holds their size, beds, chairs and civic seats.
  *
+ * On rule 5: Mission control is one hall for all computers: any console is for
+ * anybody, so there the capacity is the hall's.
+ *
  * `office-drawn-kinds.ts` has every kind of thing that is drawn and which rule
  * holds it, and `office-drawn.test.ts` holds them to it.
  */
@@ -29,6 +32,7 @@ import {
   openOffice,
   type DrawnOffice,
 } from "@/lib/comm-graph/office/__tests__/office-drawn";
+import { officeMiscounts } from "@/lib/comm-graph/office/__tests__/office-drawn-checks";
 import { travel } from "@/lib/comm-graph/office/__tests__/office-drawn-trips";
 import {
   INDEXES,
@@ -64,6 +68,7 @@ import type {
 } from "@/lib/comm-graph/office/office-types";
 import { frozenOf } from "@/lib/comm-graph/office/views/mission-control/mission-control-plan";
 import {
+  OFFICE_VIEW_IDS,
   OFFICE_VIEWS,
   type OfficeDeskState,
   type OfficeView,
@@ -1146,6 +1151,42 @@ describe.each(["building", "towers"] as const)("%s view: numbers", (viewId) => {
   });
 });
 
+describe.each(OFFICE_VIEW_IDS)(
+  "%s view: the signs of who is where",
+  (viewId) => {
+    const [first, second, lead] = [1, 2, 3].map((index) =>
+      agent(`root-${index}`, null, 100 * index),
+    );
+    const [one, other] = [1, 2].map((index) =>
+      agent(`member-${index}`, lead.id, 300 + index),
+    );
+
+    it.each([
+      {
+        title: "right above the sign of a sick bay",
+        steps: [
+          [first, second, agent("child", second.id, 201), lead, one, other],
+          [lead, other],
+        ],
+      },
+      {
+        title: "in the room of a lead who has gone to another computer",
+        steps: [
+          [first, lead, one, other],
+          [first, onHost("second", lead), one, other],
+        ],
+      },
+    ])("are all lettered $title", ({ steps }) => {
+      const { office } = travel(
+        viewId,
+        steps.map((people) => inputOfPeople(people, USUAL)),
+      );
+
+      expect(officeMiscounts(office)).toEqual([]);
+    });
+  },
+);
+
 describe("Building view: a place in what is now a team's room", () => {
   const view = OFFICE_VIEWS.building;
   const [, p] = solos("s", 2, 100);
@@ -1162,6 +1203,125 @@ describe("Building view: a place in what is now a team's room", () => {
     const roomOf = (agentId: string): string | null | undefined =>
       layout.seats.get(seatIdIn(layout, agentId))?.roomId;
     expect(roomOf(p.id)).not.toBe(roomOf(member.id));
+  });
+});
+
+describe("City view: the lots of a team", () => {
+  const onOne = (one: OfficeAgentInput) => ({ ...one, hostId: "h1" });
+  const [hq, ...others] = [
+    HQ,
+    ...teamOf("t", 6, 200),
+    ...solos("s", 6, 300),
+  ].map(onOne);
+  const team = others.slice(0, 6);
+  const alone = others.slice(6);
+  const older = onOne(agent("older", null, 1));
+  const roots = alone.map((one) => ({ ...one, parentId: null }));
+  const fourAlone = here(hq, ...alone.slice(0, 4));
+  const fiveAlone = here(hq, ...alone.slice(0, 5));
+
+  /** The lot somebody has after a trip, as its block and its number there. */
+  function lotAfter(steps: ReadonlyArray<Position>, agentId: string): string {
+    const sync = openOffice("city");
+    const [last] = steps.map((step) => sync(inputAt(step, null))).slice(-1);
+    return seatIdIn(last.layout, agentId).replace(
+      /^.*?(?=team|solos|annex)/,
+      "",
+    );
+  }
+
+  it.each([
+    {
+      title: "are not for a newcomer, though only two of the team are left",
+      steps: [
+        here(hq, ...team),
+        here(hq, ...team.slice(0, 2), ...alone.slice(0, 4)),
+        here(hq, ...team.slice(0, 2), ...alone.slice(0, 5)),
+        here(hq, ...team.slice(0, 2), ...alone.slice(0, 6)),
+      ],
+      lots: { s3: "solos/0/3", s4: "annex/0/0", s5: "annex/0/1" },
+    },
+    {
+      title: "are for a newcomer while the team is away, after those of nobody",
+      steps: [here(hq, ...team), fourAlone, fiveAlone],
+      lots: { s3: "solos/0/3", s4: "team/t/0" },
+    },
+    {
+      title: "are for a newcomer only when no lot of nobody is free",
+      steps: [
+        here(hq, ...team),
+        here(hq, team[0], team[1], ...alone.slice(0, 5)),
+        fiveAlone,
+        here(hq, ...alone),
+      ],
+      lots: { s4: "annex/0/0", s5: "annex/0/1" },
+    },
+    {
+      title: "are for nobody still to come once the team is back before them",
+      steps: [
+        here(hq, ...team),
+        fourAlone,
+        { ...fourAlone, ahead: [alone[4]] },
+        here(hq, ...team, ...alone.slice(0, 5)),
+      ],
+      lots: { t: "team/t/0", s4: "annex/0/0" },
+    },
+    {
+      title: "stay with whoever is at one when the team comes back",
+      steps: [
+        here(hq, ...team),
+        fourAlone,
+        fiveAlone,
+        here(hq, ...team, ...alone.slice(0, 5)),
+      ],
+      lots: { s4: "team/t/0", "t-1": "team/t/1" },
+    },
+    {
+      title: "are not given back to somebody else once the team is there again",
+      steps: [
+        here(hq, ...team),
+        fourAlone,
+        here(hq, ...alone),
+        here(hq, team[0], team[2], ...alone.slice(0, 4)),
+        here(hq, team[0], team[2], ...alone.slice(0, 4), alone[5]),
+      ],
+      lots: { "t-2": "team/t/2", s5: "annex/0/0" },
+    },
+    {
+      title: "are given back to its own people, each their own",
+      steps: [
+        here(hq, ...team),
+        here(hq, team[0], team[2]),
+        here(hq, team[0], team[2], team[4]),
+      ],
+      lots: { "t-4": "team/t/4" },
+    },
+    {
+      title: "are anybody's once the team is on another computer",
+      steps: [
+        here(hq, ...team),
+        here(
+          hq,
+          ...team.map((one) => ({ ...one, hostId: "h2" })),
+          ...alone.slice(0, 5),
+        ),
+      ],
+      lots: { s4: "team/t/0" },
+    },
+    {
+      title: "are anybody's once the team is part of the former head's",
+      steps: [
+        here(hq, ...team),
+        here(older, hq, ...team),
+        here(older, hq, ...team, ...roots.slice(0, 4)),
+        here(older, hq, ...team, ...roots.slice(0, 5)),
+      ],
+      lots: { t: "team/t/0", s4: "team/t/6" },
+    },
+  ])("$title", ({ lots, steps }) => {
+    const found = Object.keys(lots).map((id) => [id, lotAfter(steps, id)]);
+
+    expect(Object.fromEntries(found)).toEqual(lots);
   });
 });
 
@@ -1212,6 +1372,112 @@ describe.each(["building", "towers", "city", "mission-control"] as const)(
         strayed: [],
         atIt: [first.id],
       });
+    });
+
+    it("is left for the first desk free of those shown, also if it is kept for somebody still to come", () => {
+      const people = [second, ...others];
+      const seatAfter = (ahead: ReadonlyArray<OfficeAgentInput>): string => {
+        const { office } = travel(
+          viewId,
+          [
+            { ...here(...people), ahead: [...ahead, first] },
+            { ...here(first, ...people), ahead },
+          ].map((step) => inputAt(step, null)),
+        );
+        return seatIdIn(office.layout, second.id);
+      };
+
+      expect(seatAfter([agent("next", null, 300)])).toBe(seatAfter([]));
+    });
+
+    it("is not left for a desk that another team here keeps free", () => {
+      const team = [agent("t", null, 200), agent("t-1", "t", 201)];
+      const alone = ["w", "x", "y", "z"].map((id, index) =>
+        agent(id, null, 300 + index),
+      );
+      // One more alone at a time, until the desks that are nobody's are taken.
+      const before = Array.from({ length: alone.length + 1 }, (_one, count) => [
+        second,
+        ...team,
+        ...alone.slice(0, count),
+      ]);
+
+      expect(
+        roleMoves(viewId, [...before, [first, second, ...team, ...alone]]),
+      ).toEqual({
+        byRole: [`${second.id} is no longer the head`],
+        strayed: [],
+        atIt: [first.id],
+      });
+    });
+  },
+);
+
+describe.each(["building", "towers", "city", "mission-control"] as const)(
+  "%s view: a desk kept for somebody still to come",
+  (viewId) => {
+    const lead = agent("lead", null, 100);
+    const [one, other, second] = [1, 2, 3].map((index) =>
+      agent(`member-${index}`, lead.id, 100 + index),
+    );
+    const last = agent("last", second.id, 104);
+    // Kept in the room of the team, in place of somebody who has left.
+    const kept = [
+      here(HQ, lead, one, other, second),
+      { ...here(HQ, lead, one, second), ahead: [last] },
+    ];
+
+    /** Who comes to a desk that is not theirs, and whether two sit in one room. */
+    function after(steps: ReadonlyArray<Position>) {
+      const { office, strayed } = travel(
+        viewId,
+        steps.map((step) => inputAt(step, null)),
+      );
+      return { office, strayed };
+    }
+
+    it("is theirs when they come in as one of the team", () => {
+      const { office: before } = after(kept);
+      const { office, strayed } = after([
+        ...kept,
+        here(HQ, lead, one, second, last),
+      ]);
+
+      expect(strayed).toEqual([]);
+      expect(seatIdIn(office.layout, last.id)).toBe(
+        seatIdIn(before.layout, last.id),
+      );
+    });
+
+    it("is the team's when they come in as nobody's", () => {
+      const { office: before } = after(kept);
+      const { office, strayed } = after([...kept, here(HQ, lead, one, last)]);
+
+      expect(strayed).toEqual([]);
+      expect(seatIdIn(office.layout, last.id)).not.toBe(
+        seatIdIn(before.layout, last.id),
+      );
+    });
+
+    it("is the team's also when they were not in the task in between", () => {
+      const { strayed } = after([
+        ...kept,
+        here(HQ, lead, one, second),
+        here(HQ, lead, one, last),
+      ]);
+
+      expect(strayed).toEqual([]);
+    });
+
+    it("is the team's also when they are on another computer by then", () => {
+      const first = [HQ, lead, other].map((person) => onHost("first", person));
+
+      const { strayed } = after([
+        { ...here(...first), ahead: [onHost("first", one)] },
+        here(...first, onHost("second", one)),
+      ]);
+
+      expect(strayed).toEqual([]);
     });
   },
 );

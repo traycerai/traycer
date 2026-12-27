@@ -137,13 +137,16 @@ const SIGN_PLATE_HEIGHT_PX = OFFICE_SIGN_FONT_PX + OFFICE_SIGN_PADDING_Y * 2;
 const FLOATING_SIGN_LIFT = { dy: -SIGN_PLATE_HEIGHT_PX, max: 2 } as const;
 
 /**
- * How far the head's board gives way to the counts of the rooms on its storey.
+ * How far a plate and the head's board give way: the count they report stands
+ * nowhere else.
  *
- * It is eight tiles wide and hangs on the wall that their plates and boards
- * hang on. They have no other place, so it goes up. One line is enough: it is on
- * the boards' line, and the plates hang below that.
+ * A plate hangs at the first desk of its people, which can be right above the sign
+ * of a civic room. Its letters are in the lower half of its plaque, and a line
+ * further up they are in the upper half. The head's board is eight tiles wide and
+ * hangs on the wall that the plates and boards of its storey hang on. One line is
+ * enough: it is on the boards' line, and the plates hang below that.
  */
-const HQ_BOARD_LIFT = { dy: -SIGN_PLATE_HEIGHT_PX, max: 1 } as const;
+const WALL_COUNT_LIFT = { dy: -SIGN_PLATE_HEIGHT_PX, max: 1 } as const;
 
 /** The same escape for a storey's name, in the face that name is set in. */
 const FLOOR_SIGN_LIFT = {
@@ -574,8 +577,8 @@ export function drawSignArt(args: {
  * host's building before a civic room before an area before a cabin, and the
  * boards and pod plates - the smallest, most numerous lettering, and the only
  * kind whose subject is also named by a name tag underneath it - after them.
- * The head's board is last because it alone has somewhere else to go
- * ({@link HQ_BOARD_LIFT}).
+ * The head's board is last because the wall above it is free
+ * ({@link WALL_COUNT_LIFT}).
  */
 const SIGN_PLATE_RANK: Readonly<Record<OfficeSignKind, number>> = {
   host: 0,
@@ -590,7 +593,9 @@ const SIGN_PLATE_RANK: Readonly<Record<OfficeSignKind, number>> = {
 
 function signLiftOf({ mount, sign }: OfficeSignToDraw): OfficeLabelShift {
   if (mount.kind === "floating") return FLOATING_SIGN_LIFT;
-  return sign.kind === "hq-board" ? HQ_BOARD_LIFT : OFFICE_LABEL_FIXED;
+  return sign.kind === "hq-board" || sign.kind === "plate"
+    ? WALL_COUNT_LIFT
+    : OFFICE_LABEL_FIXED;
 }
 
 /** Signs in the order their plates claim space, cheapest stable tiebreak last. */
@@ -650,7 +655,8 @@ export function drawSignLabels(args: {
     // hangs in air over its room by construction, which is exactly what
     // `OfficeSignMount` distinguishes - and a WALL plate may not, because the
     // board sprite it sits on went down in the world pass and cannot follow.
-    // The head's board has no such sprite, and gives way like a floating one.
+    // Plates and the head's board go up a line all the same
+    // ({@link WALL_COUNT_LIFT}).
     // Either way a plate with nowhere to go is dropped rather than painted
     // over the one already there.
     ctx.save();

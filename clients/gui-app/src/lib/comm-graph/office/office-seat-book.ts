@@ -403,7 +403,7 @@ export class OfficeSeatBook {
     if (seat === null || seat.manager || seat.civicRoomId !== null) return;
     const { seatId } = seat;
     if (this.hadBySeat.get(seatId)?.at(-1) === agentId) return;
-    const had = seat.kind === "cubby" ? this.cubbyHad : this.deskHad;
+    const had = this.hadLike(seat);
     const before = this.hadBySeat.get(had.get(agentId) ?? seatId);
     if (before?.includes(agentId) === true) {
       before.splice(before.indexOf(agentId), 1);
@@ -440,16 +440,32 @@ export class OfficeSeatBook {
    * none of them is at that one.
    */
   isAnybodyMisplaced(agentIds: ReadonlySet<string>): boolean {
-    for (const agentId of agentIds) {
-      const seat = this.assignedSeat(agentId);
-      if (seat === null || seat.manager) continue;
-      const had = seat.kind === "cubby" ? this.cubbyHad : this.deskHad;
-      const place = had.get(agentId);
-      if (place === undefined || place === seat.seatId) continue;
+    for (const [agentId, seat] of this.seatsNotBeenAt(agentIds)) {
+      const place = this.hadLike(seat).get(agentId);
+      if (place === undefined) continue;
       const holder = this.assignee(place) ?? this.occupantBySeat.get(place);
       if (holder === undefined || !agentIds.has(holder)) return true;
     }
     return false;
+  }
+
+  /** The seat of each of these agents who has not been at it, a head's aside. */
+  seatsNotBeenAt(
+    agentIds: ReadonlySet<string>,
+  ): ReadonlyMap<string, OfficeSeat> {
+    const seats = new Map<string, OfficeSeat>();
+    for (const agentId of agentIds) {
+      const seat = this.assignedSeat(agentId);
+      if (seat === null || seat.manager) continue;
+      if (this.hadLike(seat).get(agentId) === seat.seatId) continue;
+      seats.set(agentId, seat);
+    }
+    return seats;
+  }
+
+  /** The last seat of this kind that each agent was at. */
+  private hadLike(seat: OfficeSeat): Map<string, string> {
+    return seat.kind === "cubby" ? this.cubbyHad : this.deskHad;
   }
 
   /** The desks that somebody who woke has, or has not walked out of yet. */

@@ -197,7 +197,7 @@ export const lettersAt = readOnce((office, zoom: number): OfficeLetters => {
 });
 
 /** A canvas that notes each text it is given, and where, and paints nothing. */
-function notingCanvas(note: (text: string, x: number) => void) {
+function notingCanvas(note: (text: string, x: number, y: number) => void) {
   const blank = {} as CanvasRenderingContext2D;
   const face = { isBold: false };
   return new Proxy(blank, {
@@ -217,39 +217,45 @@ function notingCanvas(note: (text: string, x: number) => void) {
   });
 }
 
+/** A text on the canvas: the middle of it, and the line its letters stand on. */
+export interface WrittenText {
+  readonly text: string;
+  readonly x: number;
+  readonly y: number;
+}
+
 /**
- * The texts that the canvas really letters, each with the middle of it and how
- * many times: two signs that want the same pixels do not both get them.
+ * What the canvas really letters of the signs, in a view from the office's own
+ * corner: two that want the same pixels do not both get them. The names of the
+ * floors come first and take theirs, and are no signs.
  */
-export const writtenAt = readOnce((office, zoom: number): Tally => {
-  const written = new Map<string, number>();
-  const ctx = notingCanvas((text, x) => {
-    const key = `${text} at ${x.toFixed(1)}`;
-    written.set(key, (written.get(key) ?? 0) + 1);
-  });
-  const { floors, signs } = lettersAt(office, zoom);
-  const camera = { x: 0, y: 0, zoom };
-  const space = createLabelSpace();
-  const palette = officePalette("dark");
-  drawFloorSigns({
-    ctx,
-    camera,
-    signs: floors,
-    color: palette.text,
-    backing: palette.background,
-    space,
-  });
-  drawSignLabels({
-    ctx,
-    camera,
-    signs,
-    palette,
-    lod: officeLodForZoom(zoom),
-    theme: "dark",
-    space,
-  });
-  return written;
-});
+export const signsWrittenAt = readOnce(
+  (office, zoom: number): ReadonlyArray<WrittenText> => {
+    const written: WrittenText[] = [];
+    const { floors, signs } = lettersAt(office, zoom);
+    const camera = { x: 0, y: 0, zoom };
+    const space = createLabelSpace();
+    const palette = officePalette("dark");
+    drawFloorSigns({
+      ctx: notingCanvas(() => undefined),
+      camera,
+      signs: floors,
+      color: palette.text,
+      backing: palette.background,
+      space,
+    });
+    drawSignLabels({
+      ctx: notingCanvas((text, x, y) => written.push({ text, x, y })),
+      camera,
+      signs,
+      palette,
+      lod: officeLodForZoom(zoom),
+      theme: "dark",
+      space,
+    });
+    return written;
+  },
+);
 
 export type Tally = ReadonlyMap<string, number>;
 export type OfficeDrawing = ReadonlyMap<OfficeDrawnKind, Tally>;

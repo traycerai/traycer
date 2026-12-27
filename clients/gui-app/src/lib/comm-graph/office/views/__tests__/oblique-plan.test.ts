@@ -2834,24 +2834,13 @@ describe("oblique plans: whoever comes back", () => {
 
     it("still counts the one given a desk when whoever had been there moves on", () => {
       const rest = [...team("b", 3, 20), ...team("e", 3, 40)];
-      const there = [HQ, ...a, ...rest, ...c, s1, s2, s3];
-      const [first] = planned(planBuilding, [all(...there)]);
-      // The team's room, and two of its desks.
-      const low = deskOf(first, one).seatId;
-      const beside = deskOf(first, two).seatId;
-      // Somebody without a team was given the one, and somebody the other.
-      const before = regrown(
-        first,
-        there,
-        [
-          [low, [s1.id]],
-          [beside, [s2.id]],
-        ],
-        [],
-      );
-      expect(seatsOf(before, [s1, s2])).toEqual([low, beside]);
+      const there = [HQ, ...a, ...rest, ...c, s3];
+      const [before] = planned(planBuilding, [all(...there)]);
+      // Two desks of the team's room, given to two of its people.
+      const low = deskOf(before, two).seatId;
+      const beside = deskOf(before, lead).seatId;
       const high = deskOf(before, c[2]);
-      expect(high.floorIndex).toBeGreaterThan(deskOf(before, s1).floorIndex);
+      expect(high.floorIndex).toBeGreaterThan(deskOf(before, two).floorIndex);
       const own = deskOf(before, c[1]).seatId;
       const ids = new Set(idsOf(there));
 
@@ -2867,8 +2856,8 @@ describe("oblique plans: whoever comes back", () => {
         needsCapacity: [],
         placesHad: new Map([
           [low, [one.id]],
-          [high.seatId, [s1.id]],
-          [own, [s2.id]],
+          [high.seatId, [two.id]],
+          [own, [lead.id]],
           [beside, [s3.id]],
         ]),
         atWork: new Set(),
@@ -2878,7 +2867,7 @@ describe("oblique plans: whoever comes back", () => {
         draft: null,
       });
 
-      expect(seatsOf(after, [one, s1, s2])).toEqual([low, high.seatId, own]);
+      expect(seatsOf(after, [one, two, lead])).toEqual([low, high.seatId, own]);
       expect(deskOf(after, s3).seatId).toBe(deskOf(before, s3).seatId);
     });
 

@@ -19,6 +19,7 @@ import {
 } from "@/lib/comm-graph/office/office-population";
 import {
   officeAgentIsShown,
+  officeGroupOf,
   withOfficeLettering,
 } from "@/lib/comm-graph/office/office-room-plates";
 import {
@@ -756,6 +757,16 @@ function reserveOwners(
   return owners;
 }
 
+/** Whether a console is kept free for a team that the agent is not in. */
+function isAnothers(
+  owners: ReadonlyMap<string, string>,
+  [seatId, agentId]: OfficeSeatClaim,
+  { partition }: OfficeFacts,
+): boolean {
+  const owner = owners.get(seatId);
+  return owner !== undefined && owner !== officeGroupOf(partition, agentId);
+}
+
 /** The consoles as they are being given out, and who has one or the podium. */
 interface Pinning {
   readonly input: OfficePlanInput;
@@ -789,11 +800,10 @@ function pinConsoles(
     const member = input.partition.members.get(agentId);
     if (member === undefined) continue;
     const { hostId, teamId } = member;
-    const owner = owners.get(seatId) ?? teamId;
     const stays =
       input.placesHad.get(seatId)?.at(0) === agentId &&
       input.occupancy.get(seatId) === agentId;
-    if (waiting.has(agentId) || (owner !== teamId && !stays)) {
+    if (waiting.has(agentId) || (isAnothers(owners, pin, input) && !stays)) {
       keptFree.push(pin);
       waiting.add(agentId);
       continue;
@@ -2501,13 +2511,27 @@ export function planMissionControl(input: OfficePlanInput): OfficeLayout {
   return redressMissionControl(layout, input);
 }
 
-/** Whether the podium is now somebody else's than whoever stands on it. */
+/**
+ * Whether the podium is now somebody else's than whoever stands on it, or somebody
+ * would come to the console that another team keeps free.
+ */
 export function missionControlOwesPlan(
   layout: OfficeLayout,
   facts: OfficeFacts,
+  comingTo: ReadonlyMap<string, OfficeSeat>,
 ): boolean {
-  const hqId = podiumAgentId(facts.partition, agentsById(facts.agents));
-  return hqId !== null && layout.desks.get(hqId)?.seatId !== podiumSeatId();
+  const { agents, partition } = facts;
+  const hqId = podiumAgentId(partition, agentsById(agents));
+  if (hqId !== null && layout.desks.get(hqId)?.seatId !== podiumSeatId()) {
+    return true;
+  }
+  const owners = reserveOwners(
+    frozenOf(layout)?.teamReserveSeatIds ?? [],
+    partition,
+  );
+  return [...comingTo].some(([agentId, { seatId }]) =>
+    isAnothers(owners, [seatId, agentId], facts),
+  );
 }
 
 /**

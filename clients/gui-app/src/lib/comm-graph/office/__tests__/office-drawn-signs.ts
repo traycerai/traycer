@@ -10,7 +10,7 @@ import { z } from "zod";
 import {
   LETTERED_ZOOMS,
   lettersAt,
-  writtenAt,
+  signsWrittenAt,
   type DrawnOffice,
 } from "@/lib/comm-graph/office/__tests__/office-drawn";
 import { officeLodForZoom } from "@/lib/comm-graph/office/office-lod";
@@ -20,9 +20,10 @@ import {
 } from "@/lib/comm-graph/office/office-room-plates";
 import {
   compareHeat,
+  OFFICE_SIGN_FONT_PX,
+  OFFICE_SIGN_PADDING_Y,
   OFFICE_SIGN_PLATE_MAX_CHARS,
   officePlateRungs,
-  officeSignCenterX,
   type OfficeSignToDraw,
 } from "@/lib/comm-graph/office/office-signs";
 import type {
@@ -31,6 +32,8 @@ import type {
   OfficeSignKind,
   OfficeTilePos,
 } from "@/lib/comm-graph/office/office-types";
+import { OFFICE_TILE } from "@/lib/comm-graph/office/office-types";
+import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 
 /** One sign that has to be there. */
 interface DueSign {
@@ -128,7 +131,7 @@ const CITY_RECORD = z.object({
 });
 
 /** Whom each room was laid out for, which nobody but the plan can say. */
-function laidOutFor({
+export function laidOutFor({
   layout,
   viewId,
 }: DrawnOffice): ReadonlyMap<string, OfficeGroupId> {
@@ -464,18 +467,46 @@ function misplaced(
   ];
 }
 
-/** Whether the canvas has the text of a sign where the sign is. */
+/**
+ * How far under the top of its tile the letters of a sign stand, in the office's
+ * own pixels: a board's on the wall, and a plate's in the lower half of the tile.
+ */
+function lettersUnder(kind: OfficeSignKind): number {
+  return kind === "plate" ? 19 : 11;
+}
+
+/** The backing of one line of a sign, on the screen. */
+const SIGN_LINE_PX = OFFICE_SIGN_FONT_PX + OFFICE_SIGN_PADDING_Y * 2;
+
+/**
+ * Whether the canvas has the text of a sign over the tiles the sign hangs on. The
+ * head's board and Campus's count of the solos may stand one line higher, out of the
+ * way of the others.
+ */
 function isWritten(
   office: DrawnOffice,
   zoom: number,
 ): (entry: OfficeSignToDraw) => boolean {
-  const left = new Map(writtenAt(office, zoom));
-  return (entry) => {
-    const x = officeSignCenterX(entry) * zoom - entry.shiftLeftPx;
-    const key = `${entry.text.toUpperCase()} at ${x.toFixed(1)}`;
-    const count = left.get(key) ?? 0;
-    left.set(key, count - 1);
-    return count > 0;
+  const { layout, viewId } = office;
+  const projector = OFFICE_VIEWS[viewId].painter.projector(layout);
+  const left = [...signsWrittenAt(office, zoom)];
+  const givesWay = ({ kind, ownerAgentId }: OfficeSign): boolean =>
+    kind === "hq-board" || (viewId === "campus" && ownerAgentId === null);
+  return ({ shiftLeftPx, sign, text }) => {
+    const corner = projector.project(sign.tile.col, sign.tile.row);
+    const middle = (sign.widthTiles * OFFICE_TILE) / 2;
+    const x = (corner.x + middle) * zoom - shiftLeftPx;
+    const y = (corner.y + lettersUnder(sign.kind)) * zoom;
+    const lines = givesWay(sign) ? [y, y - SIGN_LINE_PX] : [y];
+    const index = left.findIndex(
+      (one) =>
+        one.text === text.toUpperCase() &&
+        Math.abs(one.x - x) < 0.5 &&
+        lines.some((line) => Math.abs(one.y - line) < 0.5),
+    );
+    if (index < 0) return false;
+    left.splice(index, 1);
+    return true;
   };
 }
 

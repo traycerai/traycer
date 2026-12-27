@@ -3533,14 +3533,18 @@ export class OfficeScene {
   private seatEverybody(input: OfficeSceneInput, settling: boolean): void {
     const { agents, partition } = input;
     const arrivals = this.arrivalsAmong(agents);
+    if (arrivals.length === 0 && this.layoutOrNull !== null) {
+      this.seatWhoIsHere(agents);
+    }
+    const isOwed = this.isAnybodyElsewhere(agents);
     const isHere = ({ id }: OfficeAgentInput): boolean =>
       this.visibleAgentIds.has(id);
     const hereFirst =
       this.view.owesPlan !== null &&
-      (settling || arrivals.some(isHere)) &&
+      (settling || isOwed || arrivals.some(isHere)) &&
       !agents.every(isHere);
     if (!hereFirst) {
-      this.adoptLayout(agents, arrivals.length > 0, settling);
+      this.adoptLayout(agents, isOwed || arrivals.length > 0, settling);
       return;
     }
     const isFirst = this.layoutOrNull === null;
@@ -3552,27 +3556,38 @@ export class OfficeScene {
     if (isFirst) this.pendingShift = null;
   }
 
+  /** Whether the view says that somebody belongs elsewhere than it has them. */
+  private isAnybodyElsewhere(agents: ReadonlyArray<OfficeAgentInput>): boolean {
+    const inForce = this.layoutOrNull;
+    if (inForce === null || this.view.owesPlan === null) return false;
+    return this.view.owesPlan(
+      inForce,
+      this.factsAbout(agents),
+      this.seats.seatsNotBeenAt(this.visibleAgentIds),
+    );
+  }
+
   /**
-   * Re-plans the floor when somebody ARRIVED, when a seat could not be found,
-   * when the view says somebody no longer belongs where it put them, or when the
-   * feed has just settled under a provisional plan. Otherwise nobody moves, and
-   * the plan in force only says what is true now.
+   * Re-plans the floor when somebody ARRIVED or belongs elsewhere, which is
+   * `isOwed`, when a seat could not be found, or when the feed has just settled
+   * under a provisional plan. Otherwise nobody moves, and the plan in force only
+   * says what is true now.
    *
    * A DEPARTURE is none of those. The desk stays, empty, until the next plan,
    * so nobody who stayed is moved for somebody who left. A rename is not either.
    */
   private adoptLayout(
     agents: ReadonlyArray<OfficeAgentInput>,
-    arrived: boolean,
+    isOwed: boolean,
     settling: boolean,
   ): void {
     const inForce = this.layoutOrNull;
-    if (!arrived && inForce !== null) this.seatWhoIsHere(agents);
     // SEVEN triggers and no others. No plan at all; an ARRIVAL; a non-empty
     // shortfall, because an agent the book could not seat is a question only
     // the next plan can answer; somebody who came to another seat than the one
-    // that is still theirs; a view that says somebody belongs elsewhere, a new HQ
-    // or a team that is now named; fewer desks than there should be to spare,
+    // that is still theirs; a view that says somebody belongs elsewhere, a new HQ,
+    // a team that is now named, or whoever would come to a desk that is another
+    // team's by now; fewer desks than there should be to spare,
     // which a wider window can ask for too; and the feed settling under a
     // provisional floor, once per scene, because that floor was planned from
     // messages that were still arriving and nothing else would ever replace it.
@@ -3584,10 +3599,11 @@ export class OfficeScene {
     const facts = this.factsAbout(agents);
     const replan =
       inForce === null ||
-      arrived ||
+      isOwed ||
       settling ||
       shortfall.length > 0 ||
-      this.owesPlan(inForce, facts);
+      this.seats.isAnybodyMisplaced(this.visibleAgentIds) ||
+      this.countSpareDesks(facts).isShort;
     if (!replan) {
       this.redressLayout(facts);
       return;
@@ -3657,15 +3673,6 @@ export class OfficeScene {
     // moved set is empty by construction and this walks nobody.
     this.rehomeCharacters(
       this.movedBeyondShift(moved, chairsBefore, planned.shiftFromPrevious),
-    );
-  }
-
-  /** Whether the layout in force has the wrong places, or too few desks. */
-  private owesPlan(inForce: OfficeLayout, facts: OfficeFacts): boolean {
-    return (
-      this.seats.isAnybodyMisplaced(this.visibleAgentIds) ||
-      (this.view.owesPlan?.(inForce, facts) ?? false) ||
-      this.countSpareDesks(facts).isShort
     );
   }
 

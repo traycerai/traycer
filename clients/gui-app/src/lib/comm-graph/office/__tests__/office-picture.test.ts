@@ -1927,6 +1927,17 @@ describe.each(OFFICE_VIEW_IDS)(
       },
     );
 
+    it("arranges nothing anew when a member of a shown team is reached", () => {
+      const newcomer = agent("a3", "a", 41);
+      const { scene, plans } = sceneCounting(view);
+      scene.sync(inputAhead(newcomer, false));
+      const planned = plans();
+
+      scene.sync(inputAhead(newcomer, true));
+
+      expect(plans()).toBe(planned);
+    });
+
     it("keeps the very same layout for a newer message naming nobody new", () => {
       const ahead = inputAhead(agent("a3", "a", 41), false);
       const { scene } = sceneCounting(view);
@@ -2120,28 +2131,19 @@ describe("Mission control: a team's spare console that somebody has", () => {
       how: "shown, then another plan",
       arrivesShown: true,
       newcomers: [loner],
-      planned: 3,
       pods: [6],
     },
-    // Nobody was ever shown at it, so the next plan seats `x` elsewhere and
-    // the team keeps the console.
+    // Nobody was ever shown at it, so `x` comes to another one and the team
+    // keeps the console.
     {
-      how: "still to come, then another plan",
-      arrivesShown: false,
-      newcomers: [loner],
-      planned: 3,
-      pods: [6, 2],
-    },
-    {
-      how: "still to come, and no other plan",
+      how: "still to come",
       arrivesShown: false,
       newcomers: [],
-      planned: 2,
-      pods: [6],
+      pods: [6, 2],
     },
   ])(
     "outlines the team by who has its console once its holder left the team, having arrived $how",
-    ({ arrivesShown, newcomers, planned, pods }) => {
+    ({ arrivesShown, newcomers, pods }) => {
       const p = agent("p", "a", 30);
       const x = agent("x", "p", 31);
       const before = [...everyoneShown, "p"];
@@ -2157,7 +2159,7 @@ describe("Mission control: a team's spare console that somebody has", () => {
       const without = [...EVERYONE, x, ...newcomers];
       scene.sync(inputShowing(without, idsOf(without)));
 
-      expect(plans()).toBe(planned);
+      expect(plans()).toBe(3);
       expect(teamAOf(scene)).toEqual({ ...THREE_MEMBERS, pods });
     },
   );

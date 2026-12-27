@@ -5032,7 +5032,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     if (cubby === undefined) throw new Error("expected a cubby assignment");
     expect(cubby.kind).toBe("cubby");
     const requiredTeamRoom = coldLayout.desks.get("team-0-lead")?.roomId;
-    expect(requiredTeamRoom).toBe("team-0-lead/room/0");
+    expect(requiredTeamRoom).toBe("unattributed/team-0-lead/room/0");
     const seatBookContext: unknown = occupancySpy.mock.contexts.at(-1);
     const currentOccupancy = (): ReadonlyMap<string, string> => {
       if (!(seatBookContext instanceof OfficeSeatBook)) {

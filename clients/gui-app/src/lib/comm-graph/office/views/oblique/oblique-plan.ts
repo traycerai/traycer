@@ -224,7 +224,7 @@ function initialRooms(
       roomSize(mode),
     ).entries()) {
       rooms.push({
-        id: `${team.teamId}/room/${i}`,
+        id: `${hostKey(host.hostId)}/${team.teamId}/room/${i}`,
         group: team.teamId,
         agents: ids,
         capacity: ids.length + roomReserve(mode),
@@ -920,7 +920,39 @@ function releaseSeats(
   for (const [agentId, seatId] of packing.assignment) {
     if (!keeps(agentId, seatId)) giveUp(packing, spokenFor, agentId);
   }
+  const isNew = (agentId: string, seatId: string): boolean =>
+    input.placesHad.get(seatId)?.includes(agentId) !== true;
+  for (const agentId of newInAnothersRoom(packing, input.partition, isNew)) {
+    giveUp(packing, spokenFor, agentId);
+  }
   return spokenFor;
+}
+/**
+ * Whoever was given a desk in a room that is another team's now, and has not been
+ * at it.
+ */
+function newInAnothersRoom(
+  packing: ObliquePacking,
+  partition: OfficePopulation,
+  isNew: (agentId: string, seatId: string) => boolean,
+): ReadonlyArray<string> {
+  const holders = holdersOf(packing);
+  const given = packing.storeys
+    .flatMap(({ slots }) => slots)
+    .flatMap(({ id, room }) => {
+      const agentId = holders.get(id);
+      return agentId !== undefined && isNew(agentId, id)
+        ? [{ agentId, room }]
+        : [];
+    });
+  if (given.length === 0) return [];
+  const plates = roomPlates(packing, partition, holders);
+  return given
+    .filter(
+      ({ agentId, room }) =>
+        !officeRoomAdmits(plates, room, officeGroupOf(partition, agentId)),
+    )
+    .map(({ agentId }) => agentId);
 }
 /** Leaves an agent standing. */
 function giveUp(
@@ -2444,29 +2476,40 @@ function materialize(
   };
   return redressOblique(layout, input);
 }
-/** Whether a building's HQ now belongs in its corner office. */
-function towersOwePlan(layout: OfficeLayout, facts: OfficeFacts): boolean {
-  const packing = layout.frozen;
-  return (
-    packing instanceof ObliquePacking &&
-    hqStandsElsewhere(packing, facts.partition)
-  );
-}
 /**
- * The same, or whether a team or a solo now belongs on the other side of the
- * quiet stack.
+ * Whether a building's HQ now belongs in its corner office, or somebody would come
+ * to a desk in the room of another team.
  */
-function buildingOwesPlan(layout: OfficeLayout, facts: OfficeFacts): boolean {
-  const { partition } = facts;
+function towersOwePlan(
+  layout: OfficeLayout,
+  { partition }: OfficeFacts,
+  comingTo: ReadonlyMap<string, OfficeSeat>,
+): boolean {
   const packing = layout.frozen;
   if (!(packing instanceof ObliquePacking)) return false;
   if (hqStandsElsewhere(packing, partition)) return true;
+  const isNew = (agentId: string): boolean => comingTo.has(agentId);
+  return newInAnothersRoom(packing, partition, isNew).length > 0;
+}
+/**
+ * The same, or whether a team or a solo now belongs on the other side of the
+ * quiet stack from the seat they have.
+ */
+function buildingOwesPlan(
+  layout: OfficeLayout,
+  facts: OfficeFacts,
+  comingTo: ReadonlyMap<string, OfficeSeat>,
+): boolean {
+  const { partition } = facts;
+  const packing = layout.frozen;
+  if (!(packing instanceof ObliquePacking)) return false;
+  if (towersOwePlan(layout, facts, comingTo)) return true;
   return partition.hosts.some((host) => {
     const quiet = new Set(quietIds(host, packing.mode));
     return [
       ...host.teams.flatMap((team) => team.memberAgentIds),
       ...host.solos.map((member) => member.agentId),
-    ].some((agentId) => packing.cubby.get(agentId) !== quiet.has(agentId));
+    ].some((agentId) => packing.cubby.get(agentId) === !quiet.has(agentId));
   });
 }
 /** The same offices with every room saying who is in it now. */

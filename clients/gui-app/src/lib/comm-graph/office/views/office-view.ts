@@ -269,11 +269,17 @@ export interface OfficeView {
   readonly plan: OfficePlanFn;
   /**
    * Whether this layout still has somebody where the facts no longer put them,
-   * so that a plan is owed although nobody arrived. `null` for a view that
-   * waits for an arrival, because its plan moves everybody.
+   * so that a plan is owed although nobody arrived. `comingTo` is the seat of
+   * each who is there and has not been at it yet: one that a team who is there has
+   * by now is not theirs. `null` for a view that waits for an arrival, because its
+   * plan moves everybody.
    */
   readonly owesPlan:
-    | ((layout: OfficeLayout, facts: OfficeFacts) => boolean)
+    | ((
+        layout: OfficeLayout,
+        facts: OfficeFacts,
+        comingTo: ReadonlyMap<string, OfficeSeat>,
+      ) => boolean)
     | null;
   /**
    * The same layout brought up to date with the facts, moving nobody and no
