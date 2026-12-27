@@ -270,16 +270,17 @@ function userMessage(
   text: string,
   timestamp: number,
 ): Chat["messages"][number] {
+  const worker = PARAMS.has("worker") && messageId === "message-new-extra-1";
   return {
     role: "user",
     messageId,
     sender:
-      CARD && messageId === NEW_MESSAGE_ID
+      worker || (CARD && messageId === NEW_MESSAGE_ID)
         ? {
             type: "agent",
             harnessId: "claude",
-            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
-            displayName: "Traycer",
+            agentId: worker ? "reader" : TRAYCER_SYSTEM_SENDER_AGENT_ID,
+            displayName: worker ? "Release reader" : "Traycer",
             reply: { expectsReply: false },
             inReplyTo: null,
           }
@@ -693,7 +694,7 @@ function pagedChat(callbacks: ChatStreamCallbacks): PagedChat {
   const skeleton = rowSkeletonOf(CHAT_ID, transcript);
   if (asked === null || savedPage)
     return { messages: transcript, skeleton, epoch: 1, focused: false };
-  const { classes } = focusedRowClasses(
+  const { classes, exchangeAgentIds } = focusedRowClasses(
     projectTranscriptRows({
       messages: transcript,
       events: [],
@@ -709,6 +710,7 @@ function pagedChat(callbacks: ChatStreamCallbacks): PagedChat {
     skeleton: skeleton.map((entry, at) => ({
       ...entry,
       focusedClass: classes[at],
+      focusedExchangeAgentIds: exchangeAgentIds[at]?.slice(),
     })),
     epoch: 7,
     focused: true,

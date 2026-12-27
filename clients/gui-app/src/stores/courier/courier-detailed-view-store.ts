@@ -1,5 +1,5 @@
 import { useStoreWhen } from "@/hooks/use-store-when";
-import { use, useState } from "react";
+import { use, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
@@ -240,6 +240,50 @@ export function setCourierDetailedView(
     ...withChoice(fresh, chatId, choice),
     pick: { chatId, choice },
   });
+}
+
+/** Watch only the switch we start, until a later pick takes it over. */
+function beginLinkedSwitch(
+  chatId: string,
+  onPick: () => void,
+): (() => void) | null {
+  const current = useCourierDetailedViewStore.getState();
+  if (viewChoiceOf(current, chatId) === "detailed") return null;
+  setCourierDetailedView(chatId, true);
+  return useCourierDetailedViewStore.subscribe((state, before) => {
+    if (
+      (state.pick !== before.pick && state.pick?.chatId === chatId) ||
+      viewChoiceOf(state, chatId) !== "detailed"
+    )
+      onPick();
+  });
+}
+
+/**
+ * Until Detailed reaches the screen, reader movement can withdraw a switch
+ * started by a link. Replacing the landing leaves the switch alone. An
+ * explicit pick for this chat takes over even if it picks Detailed again.
+ */
+export function useDetailedViewForLink(chatId: string, focused: boolean) {
+  const pending = useRef<(() => void) | null>(null);
+  const release = useCallback(() => {
+    pending.current?.();
+    pending.current = null;
+  }, []);
+  useLayoutEffect(() => release, [chatId, focused, release]);
+
+  const open = useCallback(() => {
+    if (pending.current === null) {
+      pending.current = beginLinkedSwitch(chatId, release);
+    }
+  }, [chatId, release]);
+
+  const cancel = useCallback(() => {
+    if (pending.current === null) return;
+    release();
+    setCourierDetailedView(chatId, false);
+  }, [chatId, release]);
+  return { open, cancel };
 }
 
 /**
