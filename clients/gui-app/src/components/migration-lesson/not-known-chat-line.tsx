@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
+import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
 import { useNotUpdatedWords } from "@/components/task-bots/task-panel/use-not-updated-words";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { CHAT_POWERS_ROW_LINE } from "@/lib/bots-in-tasks/chat-powers";
+import { NOT_UPDATED_ROW_LINE } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -10,7 +12,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 export function NotKnownChatLine(props: {
   readonly chatId: string;
 }): ReactNode {
-  const chat = useEpicStore((state) => state.chats.byId[props.chatId]);
+  const chat = useLessonRows().rows.byId[props.chatId];
   const taskHostId = useEpicSessionHostId();
   return chat.hostId === null || chat.hostId === taskHostId ? (
     <OwnComputerLine chatId={chat.id} hostId={taskHostId} />
@@ -25,7 +27,7 @@ function OwnComputerLine(props: {
 }): ReactNode {
   const powers = useChatRowPowers(props.chatId, props.hostId);
   return powers === "full" ? null : (
-    <span className="truncate font-normal">{CHAT_POWERS_ROW_LINE[powers]}</span>
+    <span className="font-normal">{CHAT_POWERS_ROW_LINE[powers]}</span>
   );
 }
 
@@ -44,10 +46,11 @@ function OtherComputerLines(props: {
     },
     true,
   );
-  return words === null ? null : (
+  const openThere = words?.openThere ?? null;
+  return (
     <>
-      <span className="truncate">{words.line}</span>
-      {words.openThere === null ? null : <span>{words.openThere}</span>}
+      <span>{NOT_UPDATED_ROW_LINE}</span>
+      {openThere === null ? null : <span>{openThere}</span>}
     </>
   );
 }

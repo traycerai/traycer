@@ -59,6 +59,7 @@ function ExampleList(): ReactNode {
       state={state}
       onStateChange={setState}
       nowSlot="An example task"
+      showsNumbers
       archived={null}
       notKnownLine={null}
     />

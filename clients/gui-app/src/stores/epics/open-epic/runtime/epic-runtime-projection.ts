@@ -183,8 +183,8 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   readonly chatRecordListAuthoritative: boolean;
   /**
    * The {@link EpicControlProjection.statusCycle} the last applied list answer
-   * was asked under, `null` before the first. The list is whole now only while
-   * the two are equal.
+   * was asked under. `null` before the first, and after one the table held a
+   * row back from. The list is whole now only while the two are equal.
    */
   readonly chatRecordListCycle: number | null;
   /**

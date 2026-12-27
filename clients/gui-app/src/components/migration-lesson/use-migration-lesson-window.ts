@@ -14,6 +14,11 @@ import {
 } from "@/components/migration-lesson/lesson-visits";
 import { useFirstLaunchWindowIsOpen } from "@/components/migration-lesson/use-first-launch-window-is-open";
 import {
+  forgetLessonRows,
+  keepLessonRows,
+  wholeChatList,
+} from "@/components/migration-lesson/use-lesson-rows";
+import {
   openDialogSurfaces,
   subscribeDialogSurfaces,
 } from "@/components/ui/dialog-surfaces";
@@ -46,7 +51,8 @@ export interface MigrationLessonWindow {
 export function useMigrationLessonWindow(
   waiting: boolean,
 ): MigrationLessonWindow | null {
-  const { epicId } = useOpenEpicHandle();
+  const handle = useOpenEpicHandle();
+  const { epicId } = handle;
   const session = useEpicStore((state) => state.ingestFenceIdentity);
   const visit = useOpenLessonVisit(useLessonPlace());
   const failed = useFailureIsShown();
@@ -55,8 +61,10 @@ export function useMigrationLessonWindow(
 
   const isOver = useLessonIsOver(visit);
   useEffect(() => {
-    if (visit !== null && isOver) dropLesson(visit);
-  }, [visit, isOver]);
+    if (visit === null || !isOver) return;
+    dropLesson(visit);
+    forgetLessonRows(handle);
+  }, [visit, isOver, handle]);
   useOpenWhenDue(session, covered || visit?.openIn === session);
 
   if (visit === null || visit.openIn !== session) return null;
@@ -123,22 +131,25 @@ function useLessonIsOver(visit: LessonVisit | null): boolean {
 
 /** Opens the lesson in this session, once nothing speaks against it. */
 function useOpenWhenDue(session: number, held: boolean): void {
-  const { epicId } = useOpenEpicHandle();
+  const handle = useOpenEpicHandle();
   const place = useLessonPlace();
   const due = useDueLesson();
   const migratedAt = due?.migratedAt ?? null;
   const hideForOthers = due?.hideForOtherTasks === "unset";
   const wasClosed = useLessonWasClosed(place, migratedAt);
-  const listIsWhole = useEpicStore(chatListIsWhole);
+  const listIsWhole = useEpicStore((state) => wholeChatList(state) !== null);
   const gone = useEpicStore(taskIsGone);
-  const writing = useIsWritingInTask(epicId);
+  const writing = useIsWritingInTask(handle.epicId);
   const windowIsOpen = useOtherWindowIsOpen();
   const mayOpen =
     listIsWhole && !(held || gone || wasClosed || writing || windowIsOpen);
   useEffect(() => {
     if (!mayOpen || place === null || migratedAt === null) return;
+    const rows = wholeChatList(handle.store.getState());
+    if (rows === null) return;
+    keepLessonRows(handle, rows);
     openLesson({ place, migratedAt, hideForOthers }, session);
-  }, [mayOpen, place, migratedAt, hideForOthers, session]);
+  }, [mayOpen, place, migratedAt, hideForOthers, session, handle]);
 }
 
 function useOtherWindowIsOpen(): boolean {
@@ -150,19 +161,12 @@ function useOtherWindowIsOpen(): boolean {
   return firstLaunch || dialog;
 }
 
-/** The last answer succeeded, and was asked for under the task's state now. */
-function chatListIsWhole(state: OpenEpicState): boolean {
-  return (
-    state.chatRecordListAuthoritative &&
-    state.chatRecordListCycle === state.statusCycle &&
-    !state.chatRecordListFailed
-  );
-}
-
+/** The person cannot see the task any more, or another session takes over. */
 function taskIsGone(state: OpenEpicState): boolean {
   return (
     state.accessLost ||
     state.epicDeleted !== null ||
+    state.poolTaskStatus === "replace" ||
     (state.snapshotFetchError !== null &&
       isUnavailableEpicCode(state.snapshotFetchError.code))
   );

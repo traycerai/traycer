@@ -617,8 +617,8 @@ export interface OpenEpicState {
   readonly chatRecordListAuthoritative: boolean;
   /**
    * The {@link OpenEpicState.statusCycle} the last applied list answer was
-   * asked under, `null` before the first. The list is whole now only while the
-   * two are equal.
+   * asked under. `null` before the first, and after one the table held a row
+   * back from. The list is whole now only while the two are equal.
    */
   readonly chatRecordListCycle: number | null;
   /** Tabs reading this session's list, including answers awaiting projection. */

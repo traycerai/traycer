@@ -4,8 +4,9 @@ import { useEffect, useSyncExternalStore } from "react";
  * Whether somebody is writing in the task in front, for a window that must not
  * open over them: the focus is in a text field they have typed, pasted or
  * dictated in since the task came in front, or a dictation runs for a box of
- * the task, wherever the focus is. Focus alone says nothing: the message box
- * takes it by itself when a task opens.
+ * the task, wherever the focus is. A press that leaves the field counts until
+ * its click is done. Focus alone says nothing: the message box takes it by
+ * itself when a task opens.
  */
 
 const TEXT_FIELD =
@@ -19,7 +20,15 @@ const WRITING_EVENTS = [
   "keydown",
 ] as const;
 
+const PRESS_ENDS = ["pointerup", "mouseup", "pointercancel"] as const;
+
 let writtenIn = new WeakSet<Element>();
+/**
+ * A press that began while somebody was writing. It takes the focus from their
+ * field before its click arrives, and that click may be the one on Send.
+ */
+let pressWhileWriting = false;
+let pressEnd: number | undefined;
 /** How many dictations run, by task. */
 const dictations = new Map<string, number>();
 const listeners = new Set<() => void>();
@@ -34,9 +43,9 @@ export function noteWritten(field: Element): void {
   notify();
 }
 
-/** The message was sent: nothing is being written any more. */
-export function noteMessageSent(): void {
-  writtenIn = new WeakSet();
+/** What was written in `field` was sent or replaced. */
+export function noteWritingGone(field: Element): void {
+  writtenIn.delete(field);
   notify();
 }
 
@@ -77,11 +86,37 @@ function onWritingEvent(event: Event): void {
   if (target.closest(TEXT_FIELD) !== null) noteWritten(focused);
 }
 
+function onPointerDown(): void {
+  window.clearTimeout(pressEnd);
+  pressWhileWriting = isFocusWrittenIn();
+}
+
+/** A finger moves the focus here, after its `pointerup`. */
+function onMouseDown(): void {
+  window.clearTimeout(pressEnd);
+  pressWhileWriting ||= isFocusWrittenIn();
+}
+
+/** The click follows within the same task. */
+function onPressEnd(): void {
+  window.clearTimeout(pressEnd);
+  pressEnd = window.setTimeout(() => {
+    pressWhileWriting = false;
+    notify();
+  }, 0);
+}
+
 function subscribe(listener: () => void): () => void {
   if (listeners.size === 0) {
     writtenIn = new WeakSet();
+    pressWhileWriting = false;
     for (const name of WRITING_EVENTS) {
       document.addEventListener(name, onWritingEvent, true);
+    }
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("mousedown", onMouseDown, true);
+    for (const name of PRESS_ENDS) {
+      document.addEventListener(name, onPressEnd, true);
     }
     document.addEventListener("focusin", notify);
     document.addEventListener("focusout", notify);
@@ -93,14 +128,23 @@ function subscribe(listener: () => void): () => void {
     for (const name of WRITING_EVENTS) {
       document.removeEventListener(name, onWritingEvent, true);
     }
+    document.removeEventListener("pointerdown", onPointerDown, true);
+    document.removeEventListener("mousedown", onMouseDown, true);
+    for (const name of PRESS_ENDS) {
+      document.removeEventListener(name, onPressEnd, true);
+    }
     document.removeEventListener("focusin", notify);
     document.removeEventListener("focusout", notify);
   };
 }
 
-function isWriting(epicId: string): boolean {
+function isFocusWrittenIn(): boolean {
   const focused = document.activeElement;
-  return dictations.has(epicId) || (focused !== null && writtenIn.has(focused));
+  return focused !== null && writtenIn.has(focused);
+}
+
+function isWriting(epicId: string): boolean {
+  return dictations.has(epicId) || pressWhileWriting || isFocusWrittenIn();
 }
 
 /** Listens while mounted: mount it with the task that is in front. */

@@ -44,7 +44,7 @@ import type {
   ComposerFileAttachmentAttrs,
   FileNodeSettlement,
 } from "@/lib/composer/file-attachments";
-import { noteWritten } from "@/lib/epics/writing-in-task";
+import { noteWritingGone, noteWritten } from "@/lib/epics/writing-in-task";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
@@ -1041,6 +1041,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     withEditorGuard(applyingContentRef, () => {
       editor.commands.clearContent();
     });
+    noteWritingGone(editor.view.dom);
     if (canFocusEditor(editor)) {
       focusComposerAtEnd(editor, "reveal-caret");
     }
@@ -1061,6 +1062,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       withEditorGuard(applyingContentRef, () =>
         editor.commands.setContent(normalized.content, { emitUpdate }),
       );
+      noteWritingGone(editor.view.dom);
       caretPlacedRef.current = true;
       if (normalized.selection !== null) {
         editor.commands.setTextSelection({

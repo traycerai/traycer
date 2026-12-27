@@ -9,25 +9,25 @@ import { LessonBottomLine } from "@/components/migration-lesson/lesson-bottom-li
 import { lessonChats } from "@/components/migration-lesson/lesson-chats";
 import { changeLesson } from "@/components/migration-lesson/lesson-visits";
 import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-line";
+import { useLessonRows } from "@/components/migration-lesson/use-lesson-rows";
 import type { MigrationLessonWindow } from "@/components/migration-lesson/use-migration-lesson-window";
 import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useEpicStore } from "@/hooks/use-epic-store";
 
 /** What the migration made of the person's own chats of the task around. */
 export function MigrationLessonContent(props: {
   readonly lesson: MigrationLessonWindow;
 }): ReactNode {
   const { visit, proceed, close } = props.lesson;
-  const chats = useEpicStore((state) => state.chats);
+  const { rows, areWhole } = useLessonRows();
   const { pairs, archived } = useMemo(() => {
-    const list = lessonChats(chats, visit.migratedAt);
+    const list = lessonChats(rows, visit.migratedAt);
     const sides = beforeNowPairs(list);
     return { pairs: sides, archived: archivedChats(list, sides) };
-  }, [chats, visit.migratedAt]);
+  }, [rows, visit.migratedAt]);
   const failed = visit.save === "failed";
   return (
     <>
@@ -45,6 +45,7 @@ export function MigrationLessonContent(props: {
           changeLesson(visit, { view });
         }}
         nowSlot={null}
+        showsNumbers={areWhole}
         archived={archived}
         notKnownLine={notKnownLine}
       />

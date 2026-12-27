@@ -43,12 +43,14 @@ export function BeforeNowView(props: {
   readonly onStateChange: (state: BeforeNowState) => void;
   /** What stands at the end of the heading of Now. */
   readonly nowSlot: ReactNode;
+  /** Whether every chat is there, so that they can be counted. */
+  readonly showsNumbers: boolean;
   /** How many archived chats each side leaves out. */
   readonly archived: { readonly before: number; readonly now: number } | null;
   /** What stands under the name of a chat not known yet, on the right. */
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
 }): ReactNode {
-  const { archived } = props;
+  const { archived, showsNumbers } = props;
   const list: List = {
     ...listActions(props.pairs, props.state, props.onStateChange),
     notKnownLine: props.notKnownLine,
@@ -68,8 +70,14 @@ export function BeforeNowView(props: {
           className="absolute inset-y-0 left-0 w-1/2 border-r border-border/60 bg-foreground/3"
         />
         <div className="relative grid shrink-0 grid-cols-2 border-b border-border/60">
-          <Heading title="Before" count={countOf(chatCount, "chat")} />
-          <Heading title="Now" count={nowCounts(props.pairs)}>
+          <Heading
+            title="Before"
+            count={showsNumbers ? countOf(chatCount, "chat") : null}
+          />
+          <Heading
+            title="Now"
+            count={showsNumbers ? nowCounts(props.pairs) : null}
+          >
             <div className="min-w-0 text-muted-foreground @2xl:ml-auto">
               {props.nowSlot}
             </div>
@@ -96,7 +104,9 @@ export function BeforeNowView(props: {
               </div>
             </div>
           ))}
-          {archived !== null && archived.before + archived.now > 0 ? (
+          {showsNumbers &&
+          archived !== null &&
+          archived.before + archived.now > 0 ? (
             <div className="grid grid-cols-[50cqw_minmax(0,1fr)] border-border/60 not-first:border-t">
               <ArchivedLine count={archived.before} />
               <ArchivedLine count={archived.now} />
@@ -452,7 +462,7 @@ function ArchivedLine(props: { readonly count: number }): ReactNode {
 
 function Heading(props: {
   readonly title: string;
-  readonly count: string;
+  readonly count: string | null;
   readonly children?: ReactNode;
 }): ReactNode {
   return (

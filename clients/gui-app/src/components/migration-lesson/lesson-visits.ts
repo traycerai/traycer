@@ -5,6 +5,7 @@ import {
 } from "@/components/migration-lesson/before-now-state";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /**
@@ -53,16 +54,34 @@ export function useHasOpenLesson(): boolean {
   return useOpenLessonVisit(useLessonPlace()) !== null;
 }
 
+/** Whether the person closed it at `place`, with `null` for any migration. */
 export function useLessonWasClosed(
   place: string | null,
   migratedAt: number | null,
 ): boolean {
-  return useVisits(
-    (visits) =>
-      place !== null &&
-      migratedAt !== null &&
-      visits.get(keyOf({ place, migratedAt }))?.openIn === null,
+  return useVisits((visits) =>
+    [...visits.values()].some(
+      (visit) =>
+        visit.place === place &&
+        visit.openIn === null &&
+        (migratedAt === null || visit.migratedAt === migratedAt),
+    ),
   );
+}
+
+/**
+ * Whether another window about the migration waits for the lesson: it is open,
+ * or the host has a word on it and the person did not close it yet.
+ */
+export function useLessonComesFirst(): boolean {
+  const place = useLessonPlace();
+  const isOpen = useOpenLessonVisit(place) !== null;
+  const word = useEpicStore((state) => state.lesson);
+  const wasClosed = useLessonWasClosed(
+    place,
+    word?.state === "due" ? word.migratedAt : null,
+  );
+  return isOpen || (word !== null && !wasClosed);
 }
 
 /** Opens the window, with what the person already did in it, if anything. */
@@ -92,8 +111,9 @@ export function changeLesson(
   }, true);
 }
 
-/** Forgets the visit: the host has to ask for the window again. */
+/** Forgets the visit and its save: the host has to ask for the window again. */
 export function dropLesson(visit: LessonVisit): void {
+  if (visit.save instanceof AbortController) visit.save.abort();
   useVisits.setState((visits) => {
     const rest = new Map(visits);
     rest.delete(keyOf(visit));
