@@ -76,7 +76,10 @@ import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  laneStatusSnapshot,
+  silentLaneFactories,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -141,9 +144,10 @@ function signIn(userId: string): void {
 /** Traycer cloud, answering the read of the task with `answer`. */
 function installCloud(
   answer: () => Promise<TaskContextResult>,
-  forbidden: boolean,
+  refuseFirstList: boolean,
 ) {
   const asked = vi.fn();
+  let refuseList = refuseFirstList;
   const hostClient = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     messenger: new MockHostMessenger({
@@ -151,7 +155,8 @@ function installCloud(
       requestId: () => "team-computer",
       handlers: {
         "epic.listTaskHosts": () => {
-          if (forbidden)
+          if (refuseList) {
+            refuseList = false;
             throw new HostRpcError({
               code: "FORBIDDEN",
               message: "No longer available",
@@ -159,6 +164,7 @@ function installCloud(
               method: "epic.listTaskHosts",
               fatalDetails: null,
             });
+          }
           return Promise.resolve({
             hosts: [
               {
@@ -664,6 +670,17 @@ describe("the notice when a computer closes a task", () => {
     status: "unknown",
     reason: "not-found-or-not-permitted",
   } as const;
+  it.each(["restored tab", "History"] as const)(
+    "retries a refused host list before choosing a computer from %s",
+    async (source) => {
+      const task = await coldOpen(source, "forbidden", found);
+      await waitFor(() => expect(task.asked).toHaveBeenCalledTimes(2), {
+        timeout: 3000,
+      });
+      await task.opensPersonal();
+      expect(task.calls).toEqual([COMPUTER_ID, PERSONAL]);
+    },
+  );
   it.each(["ready", "away", "forbidden"] as const)(
     "closes a stale History task during a pending redirect after host lookup (%s)",
     async (state) => {
@@ -682,10 +699,11 @@ describe("the notice when a computer closes a task", () => {
         first.resolve(FOUND);
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(task.calls).toEqual([
-        COMPUTER_ID,
-        state === "ready" ? PERSONAL : poolEntry.hostId,
-      ]);
+      expect(task.calls).toEqual(
+        state === "forbidden"
+          ? [COMPUTER_ID]
+          : [COMPUTER_ID, state === "ready" ? PERSONAL : poolEntry.hostId],
+      );
       expect(task.registry.peek(EPIC_ID)).toBe(task.initial);
       expect(task.snapshot().handle).toBeNull();
       await act(async () => vi.advanceTimersByTimeAsync(120_000));
@@ -838,6 +856,62 @@ describe("the notice when a computer closes a task", () => {
     expect(task.asked).toHaveBeenCalledTimes(1);
     expect(mocks.toastInfo).toHaveBeenCalledWith(LOST, TOAST_OPTIONS);
   });
+  it.each(["missing", "served"] as const)(
+    "keeps the cloud check through a second refusal before the task arrives (%s)",
+    async (outcome) => {
+      const first = Promise.withResolvers<TaskContextResult>();
+      const task = await coldOpen(
+        "History",
+        "ready",
+        vi
+          .fn((): Promise<TaskContextResult> =>
+            Promise.resolve(outcome === "missing" ? missingOrDenied : FOUND),
+          )
+          .mockReturnValueOnce(first.promise),
+      );
+      vi.useFakeTimers();
+      await act(async () => {
+        first.resolve(FOUND);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      act(() => {
+        const lane = task.sessions[1].statusCallbacks();
+        lane.onConnectionStatus("open", null, null, null);
+        lane.onPairSupport?.(true);
+        lane.onSnapshot(
+          {
+            ...laneStatusSnapshot({
+              authorityEpoch: "epoch-2",
+              permissionRole: null,
+              chatMigrationGeneration: null,
+              deletion: { state: "none" },
+            }),
+            artifactPair: "none",
+          },
+          true,
+        );
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(task.calls).toEqual([COMPUTER_ID, PERSONAL, poolEntry.hostId]);
+      expect(task.asked).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      if (outcome === "served")
+        act(() => serveTestLaneEpicTask(task.sessions[2]));
+      await act(async () => vi.advanceTimersByTimeAsync(125_000));
+      expect(task.asked).toHaveBeenCalledTimes(2);
+      expect(task.calls).toEqual([COMPUTER_ID, PERSONAL, poolEntry.hostId]);
+      if (outcome === "missing") {
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+        expect(mocks.toastInfo).toHaveBeenCalledWith(LOST, TOAST_OPTIONS);
+      } else {
+        expect(task.presentation().kind).toBe("ready");
+        expect(task.registry.peek(EPIC_ID)?.hostId).toBe(poolEntry.hostId);
+        expect(useEpicCanvasStore.getState().openTabOrder).toContain(
+          task.tabId,
+        );
+      }
+    },
+  );
   it("a later refusal on the personal computer goes only to the pool", async () => {
     const task = await coldOpen("History", "ready", found);
     await task.opensPersonal();

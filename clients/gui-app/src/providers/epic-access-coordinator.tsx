@@ -14,7 +14,6 @@ import {
   isFoundTaskContext,
   type TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -789,12 +788,17 @@ export function EpicAccessCoordinator() {
         checks.delete(epicId);
       };
       checks.set(epicId, stop);
-      const current = () =>
-        !disposed &&
-        checks.get(epicId) === stop &&
-        registry.peek(epicId) === handle &&
-        useAuthStore.getState().profile?.userId === userId &&
-        deadEpicReason(handle.store.getState())?.kind === "revoked";
+      const current = () => {
+        const active = watchedSessions.get(epicId)?.handle;
+        return (
+          !disposed &&
+          checks.get(epicId) === stop &&
+          active?.userId === userId &&
+          registry.peek(epicId) === active &&
+          useAuthStore.getState().profile?.userId === userId &&
+          deadEpicReason(active.store.getState())?.kind === "revoked"
+        );
+      };
       const check = async (): Promise<void> => {
         if (!current()) return;
         timer = undefined;
@@ -951,6 +955,23 @@ export function EpicAccessCoordinator() {
       });
     };
 
+    // The controller also installs refused candidates. Keep the same read
+    // and backoff through a second refusal while the pool opens.
+    const settleCheckOnReplacement = (
+      handle: OpenEpicStoreHandle,
+      state: OpenEpicState,
+    ): void => {
+      const { epicId } = handle;
+      if (
+        handle.hostId !== POOL_HOST_ID &&
+        handle.userId === watchedSessions.get(epicId)?.handle.userId &&
+        !state.snapshotLoaded &&
+        deadEpicReason(state)?.kind === "revoked"
+      )
+        return;
+      checks.get(epicId)?.();
+    };
+
     const reconcile = (): void => {
       const openEpicIds = collectOpenEpicIds();
       const openSet = new Set(openEpicIds);
@@ -967,7 +988,7 @@ export function EpicAccessCoordinator() {
         const watched = watchedSessions.get(epicId);
         if (watched?.handle === handle) continue;
         watched?.unsubscribe();
-        checks.get(epicId)?.();
+        settleCheckOnReplacement(handle, initialState);
         handled.delete(epicId);
         // Claim the notice as soon as the task admits the viewer. A chat can
         // be refused and its notification displayed before the task reports
@@ -1270,12 +1291,10 @@ async function readPersonalTaskComputers(
           label === null,
       )
       .map((host) => host.hostId);
-  } catch (error) {
-    // Refusing the host list says nothing about the viewer's task access.
-    // Try the pool and let the next context read settle that question.
-    return error instanceof HostRpcError && error.code === "FORBIDDEN"
-      ? []
-      : null;
+  } catch {
+    // A refused list is not an empty list. Ask again after the next
+    // viewer-scoped verdict, so a temporary refusal cannot pin us to the pool.
+    return null;
   }
 }
 
