@@ -41,7 +41,7 @@ installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 
 const EMPTY_WAIT_LIST: WaitList = {
   beganIn: 1,
-  rows: null,
+  rows: [],
   view: NOTHING_LIT_OR_OPEN,
   onViewChange: () => undefined,
 };
