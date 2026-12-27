@@ -597,7 +597,9 @@ describe("Atlassian with no bot in Jira yet", () => {
     await waitFor(() => expect(newBot.style.pointerEvents).toBe("auto"));
     expect(screen.queryByText(PICKER)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Ship the release" }));
-    expect(screen.getByDisplayValue("Add yourself to Jira")).toBeTruthy();
+    expect(
+      screen.getByDisplayValue("Add yourself to Jira, in Acme."),
+    ).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(add);
