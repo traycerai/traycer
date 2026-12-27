@@ -62,7 +62,7 @@ export function useConnectorSearchEntries(
   const { listings, githubServers } = connectorPageListings(
     environmentId,
     services,
-    servers,
+    servers.data,
   );
   return searchEntries(
     ownAppsListings(listings, connection ?? "unread"),

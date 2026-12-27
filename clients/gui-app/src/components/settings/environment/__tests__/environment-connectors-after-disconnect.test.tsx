@@ -1,3 +1,4 @@
+import { connectorHandOver } from "./environment-mcp-servers-test-support";
 import { render, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -110,7 +111,15 @@ describe("a connector right after its Disconnect", () => {
       await press(name, disconnect);
       const late = holdNext(harness, SERVERS_READ);
 
+      const applied = Promise.withResolvers<void>();
+      connectorHandOver.mockReturnValueOnce(applied.promise);
       confirmDisconnect();
+      await waitFor(() =>
+        expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+      );
+      expect(standingOf(connectorNamed(name))).toContain("Connected");
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0);
+      applied.resolve();
       await late.asked();
 
       await waitFor(() => expectTile(name));

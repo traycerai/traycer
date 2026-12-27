@@ -190,7 +190,11 @@ import {
 } from "./teams-connection-model";
 import { TeamsVisitStanding } from "./teams-connection-row";
 import { useDropLinkOnClose, useFirstBotPicker } from "./use-first-bot-picker";
-import { DISCONNECT_FAILED, useServerWriteSlot } from "./use-server-writes";
+import {
+  DISCONNECT_FAILED,
+  useServersDuringRemoval,
+  useServerWriteSlot,
+} from "./use-server-writes";
 import {
   useTeamsListing,
   type TeamsListing,
@@ -1230,12 +1234,13 @@ function EnvironmentMcpServers({
     "settings",
     setJustConnected,
   );
+  const listed = useServersDuringRemoval(query);
   const {
     rows,
     genericServers,
     githubServers,
     listings: allListings,
-  } = connectorPageListings(environmentId, services, query);
+  } = connectorPageListings(environmentId, services, listed);
   const members = firstByHostId(overrideHosts);
   const differences = connectorDifferencesByServer(
     overrideSummary.data,
@@ -1955,7 +1960,7 @@ function EnvironmentMcpServers({
           />
           <EmptyConnectorHostLine
             empty={
-              query.data.length ===
+              listed.length ===
               listings.filter(({ folded }) => folded !== undefined).length
             }
             providers={providers}

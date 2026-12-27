@@ -3,6 +3,7 @@ import {
   ConnectorRevisionConflictError,
   disconnectConfigurationGithubAccount,
 } from "@traycer-clients/shared/environment/configuration-connectors";
+import { useHandOverAwaitingBoth } from "@/hooks/environment/use-environment-cloud";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   GITHUB_CONNECT_COPY as COPY,
@@ -175,6 +176,7 @@ export function useGithubConnect(
   scope: string,
   connected: (choice: GithubChoice) => void,
 ): GithubConnection {
+  const handOver = useHandOverAwaitingBoth();
   const rendered = useRenderedConnectorServicesRead(services.answer);
   const viewAllowed = services.isViewAllowed();
   const row =
@@ -494,6 +496,7 @@ export function useGithubConnect(
           read.environmentId,
           account,
         );
+        await handOver(read.environmentId);
         givenUp.current = account.linkId;
         // The write outlives the view. Only its original sign-in owns the refresh.
         if (!read.cloud.onOriginSignIn()) return;

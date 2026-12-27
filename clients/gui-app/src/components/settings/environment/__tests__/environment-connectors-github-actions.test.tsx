@@ -1,3 +1,4 @@
+import { connectorHandOver } from "./environment-mcp-servers-test-support";
 import {
   spinningButtons,
   spinners,
@@ -330,6 +331,32 @@ describe("GitHub's per-account actions", () => {
           .filter((query) => query.state.isInvalidated),
       ).toEqual([]);
     });
+  });
+
+  it("shows the last account disconnecting until the computer answers", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    const harness = mountGithub(world, "editor", [], []);
+    harness.cloudResponses.set(
+      `POST ${GITHUB_PATHS.disconnect(world.accounts[0].linkId)}`,
+      () => {
+        world.accounts = [];
+        return json(200, { status: "disconnected" });
+      },
+    );
+    renderPage(harness);
+    const github = await githubItem();
+    choose(accountItem(github, "octo-1"), "Disconnect from Acme");
+    const applied = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(applied.promise);
+    confirmDisconnect();
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    expect(accountItem(github, "octo-1").textContent).toContain(
+      "Disconnecting",
+    );
+    applied.resolve();
+    await waitFor(() => expect(screen.queryByText(/octo-1/u)).toBeNull());
   });
 
   it.each([

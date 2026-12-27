@@ -3,10 +3,14 @@ import {
   useQueryClient,
   type QueryClient,
   type QueryFilters,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentConfigurationWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
+import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
+import { useShallow } from "zustand/react/shallow";
+import { useSignInLifetime } from "@/hooks/auth/use-verified-session";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { refreshReadsAfterItemWrite } from "@/hooks/environment/revision-rereads";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
@@ -51,6 +55,12 @@ interface ServerWrite {
   readonly queries: QueryClient;
   readonly environmentId: string;
   readonly serverId: string;
+  readonly removal: {
+    readonly viewerId: string;
+    readonly signIn: string | null;
+    readonly server: ConfigurationConnectorServer;
+    readonly index: number;
+  } | null;
 }
 
 // The menu belongs to a row. Its write can outlive the row and its mutation
@@ -72,16 +82,69 @@ export function useServerWritePending(
   );
 }
 
+/** A revision poll can see a deletion while the computer is still applying it.
+ * Keep only that row on screen, without putting it back in the query cache.
+ */
+export function useServersDuringRemoval(
+  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
+) {
+  const queries = useQueryClient();
+  const environmentId = useConfigurationEnvironmentId();
+  const viewerId = useCloudChatViewerId();
+  const signIn = useSignInLifetime();
+  return useStore(
+    serverWrites,
+    useShallow((writes) => {
+      if (!query.isSuccess) return [];
+      let shown = query.data;
+      for (const { queries: client, environmentId: id, removal } of writes) {
+        if (
+          client !== queries ||
+          id !== environmentId ||
+          removal === null ||
+          removal.viewerId !== viewerId ||
+          removal.signIn !== signIn ||
+          shown.some((row) => row.serverId === removal.server.serverId)
+        )
+          continue;
+        shown = shown.toSpliced(
+          Math.min(removal.index, shown.length),
+          0,
+          removal.server,
+        );
+      }
+      return shown;
+    }),
+  );
+}
+
 export function useServerWriteSlot(kind: "switch" | "remove" | "disconnect") {
   const queries = useQueryClient();
   const environmentId = useConfigurationEnvironmentId();
   const viewerId = useCloudChatViewerId();
+  const signIn = useSignInLifetime();
   const slot = useWriteSlot<typeof kind>();
   const take = (serverId: string | null): (() => void) | null => {
     const release = slot.take(kind);
     if (!release || environmentId === null || serverId === null) return release;
     dismissToolUndo(serverId);
-    const write = { queries, environmentId, serverId };
+    const rows =
+      kind === "switch"
+        ? undefined
+        : queries.getQueryData<readonly ConfigurationConnectorServer[]>(
+            configurationMcpServersKey(environmentId, viewerId),
+          );
+    const index =
+      rows?.findIndex((server) => server.serverId === serverId) ?? -1;
+    const write: ServerWrite = {
+      queries,
+      environmentId,
+      serverId,
+      removal:
+        rows && index >= 0
+          ? { server: rows[index], index, viewerId, signIn }
+          : null,
+    };
     serverWrites.setState((writes) => [...writes, write], true);
     const done = (): void => {
       // A closed page has no active reread to join. Do not let reopening
@@ -115,7 +178,6 @@ export function useServerWriteSlot(kind: "switch" | "remove" | "disconnect") {
 interface PressedSwitch {
   readonly environmentId: string;
   readonly viewerId: string;
-  readonly enabled: boolean;
 }
 
 type SwitchWriteOutcome =
@@ -209,8 +271,8 @@ async function settleSwitchReads(input: {
 }
 
 /**
- * A server's switch: shows the pressed state at once and holds the row until
- * the write and the list rereads after it are drawn.
+ * Turn on shows immediately. Turn off keeps showing On through the hand-over
+ * and reread, even if a revision poll has already removed the item.
  */
 export function useServerSwitch(row: ServerWrites) {
   const source = useConfigurationSource();
@@ -228,12 +290,12 @@ export function useServerSwitch(row: ServerWrites) {
     pressed.environmentId === environmentId &&
     pressed.viewerId === viewerId;
   if (pressed !== null && !sameScope) setPressed(null);
-  const shown = sameScope ? pressed.enabled : row.server.item !== null;
+  const shown = sameScope || row.server.item !== null;
   const setServerEnabled = (next: boolean): void => {
     if (environmentId === null) return;
     const release = slot.take(row.server.serverId);
     if (release === null) return;
-    const press: PressedSwitch = { environmentId, viewerId, enabled: next };
+    const press: PressedSwitch = { environmentId, viewerId };
     setPressed(press);
     const clearPressed = (): void =>
       setPressed((current) => (current === press ? null : current));
@@ -254,7 +316,7 @@ export function useServerSwitch(row: ServerWrites) {
           (error: HostRpcError) => ({ ok: false as const, error }),
         );
         const stored = outcome.ok && outcome.result.outcome === "saved";
-        if (!stored) clearPressed();
+        if (!stored && next) clearPressed();
         if (outcome.ok) {
           // A switch answers a configuration write, not an item write: it has no
           // conflict to show.

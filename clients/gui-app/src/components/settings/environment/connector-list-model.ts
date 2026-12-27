@@ -1,5 +1,3 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
@@ -303,13 +301,10 @@ function foldedConnectorEntry(
 export function connectorPageListings(
   environmentId: string | null,
   services: ConnectorServicesResult,
-  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
+  listed: readonly ConfigurationConnectorServer[],
 ) {
   const rows = services.data?.connectors ?? [];
-  const { listed, genericServers, githubServers } = githubServerRows(
-    rows,
-    query,
-  );
+  const { genericServers, githubServers } = githubServerRows(rows, listed);
   const listings = connectorListings({
     servers: genericServers,
     listed,
@@ -323,9 +318,8 @@ export function connectorPageListings(
 
 export function githubServerRows(
   rows: RenderedConnectorRows["rows"],
-  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
+  listed: readonly ConfigurationConnectorServer[],
 ) {
-  const listed = query.isSuccess ? query.data : [];
   const githubService = rows.find((row) => row.catalogueId === "github");
   const githubIds = new Set(
     githubService && "github" in githubService

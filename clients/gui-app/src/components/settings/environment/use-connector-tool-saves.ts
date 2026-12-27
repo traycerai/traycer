@@ -15,6 +15,7 @@ import {
   useMcpServerItemPut,
   type EnvironmentMcpServer,
 } from "@/hooks/environment/team/use-mcp-servers";
+import { useHandOverAwaitingBoth } from "@/hooks/environment/use-environment-cloud";
 import { toastFromHostError, toastSaveFailure } from "@/lib/host-error-toast";
 import { useHostBinding } from "@/lib/host";
 import {
@@ -121,7 +122,14 @@ export function useConnectorToolSaves(
   const serverBusy = useServerWritePending(environmentId, server.serverId);
   const canEdit = row.canEdit && !serverBusy;
   const origin = useRef<EnvironmentCloud | null>(null);
+  const handOver = useHandOverAwaitingBoth();
+  const lastRead = useRef<Promise<void> | null>(null);
   const put = useMcpServerItemPut({
+    // Start each read on acceptance. Only settle waits, so another press
+    // can send the next revision while the computer is still applying it.
+    handOver: (id) => {
+      lastRead.current = handOver(id);
+    },
     errorMessage: null,
     takeOrigin: () => origin.current,
   });
@@ -150,8 +158,12 @@ export function useConnectorToolSaves(
       writing: false,
     };
     set(settling);
+    const applied = lastRead.current;
     await queries.cancelQueries({ queryKey, exact: true, type: "inactive" });
-    await joinActiveConnectorReads(queries, environmentId, viewerId, false);
+    await Promise.all([
+      applied,
+      joinActiveConnectorReads(queries, environmentId, viewerId, false),
+    ]);
     if (saves.getState().get(key) !== settling) return;
     if (origin.onOriginSignIn()) {
       // An inactive list, or a late older answer, may still predate our
@@ -293,5 +305,5 @@ export function useConnectorToolSaves(
     pending && server.item && preferPending(pending, server.item)
       ? { ...server, item: { ...pending.saved, toolToggles: pending.desired } }
       : server;
-  return { shown, change, canEdit };
+  return { shown, change, canEdit, saving: pending !== undefined };
 }

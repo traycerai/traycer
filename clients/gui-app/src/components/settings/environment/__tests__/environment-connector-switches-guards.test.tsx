@@ -1,4 +1,7 @@
-import { authnWritesSince } from "./environment-mcp-servers-test-support";
+import {
+  authnWritesSince,
+  connectorHandOver,
+} from "./environment-mcp-servers-test-support";
 import {
   act,
   fireEvent,
@@ -19,6 +22,7 @@ import {
 } from "./connector-switch-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { EnvironmentMcpServersPage } from "../environment-mcp-servers";
+import { answersShown } from "@/lib/query/answers-shown";
 import { configurationMcpServersKey } from "@/hooks/environment/team/use-mcp-servers";
 import {
   controlTeamSignIn,
@@ -61,15 +65,17 @@ const CUSTOM_URL = "https://tools.example.com/mcp";
 
 function mountFencedSwitchedOff(options: {
   readonly id: string;
+  readonly initiallyOn?: boolean;
   /** What it reports beside its connected tools, or instead of them. */
   readonly service: Partial<EnvironmentConnectorSummary>;
 }) {
   const entry = catalogueEntryById(options.id);
-  let enabled = false;
+  const name = options.initiallyOn ? "My Square" : options.id;
+  let enabled = options.initiallyOn ?? false;
   const makeServer = (): EnvironmentMcpServerDeclaration =>
     serverDeclaration(
       SELECTED_TOOLS_SERVER_ID,
-      options.id,
+      name,
       entry.url,
       enabled
         ? { key: options.id, revision: 1, toolToggles: {}, offFor: [] }
@@ -93,7 +99,15 @@ function mountFencedSwitchedOff(options: {
     enabled = true;
     return json(200, { item: null, replayed: false, revision: 1 });
   });
-  return { harness, name: entry.name };
+  harness.cloudResponses.set(
+    `PATCH ${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}`,
+    () => json(200, { server: pastedTokenServer(makeServer()) }),
+  );
+  harness.cloudResponses.set(`DELETE ${ITEMS_PATH}`, () => {
+    enabled = false;
+    return { status: 204, text: "" };
+  });
+  return { harness, name: options.initiallyOn ? name : entry.name };
 }
 
 function mountTeamsWithAddLink() {
@@ -181,6 +195,62 @@ function mountCustomWithTools(signedOutOAuth: boolean) {
 }
 
 describe("connector switch guards, ordering, and sibling controls", () => {
+  it("keeps a catalogue row connected through the hand-over and an early reread", async () => {
+    const { harness, name } = mountFencedSwitchedOff({
+      id: "square",
+      service: {},
+      initiallyOn: true,
+    });
+    await openConnectors(harness, () => connectorNamed(name));
+    const applied = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(applied.promise);
+    choose(connectorNamed(name), "Turn off");
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: configurationMcpServersKey("env-a", TEAM_TEST_VIEWER),
+      });
+    });
+    expect(rowSnapshot(name)).toMatch(/^[^|]+\|no-btn\|held\/spin$/u);
+    expect(rowSnapshot(name)).not.toContain("Off");
+    applied.resolve();
+    await waitFor(() =>
+      expect(rowSnapshot(name)).toMatch(/^Off.*\|btn-enabled\|free\/idle$/u),
+    );
+  });
+
+  it("sends another tool press during the hand-over and spins until the latest answer", async () => {
+    const harness = mountCustomWithTools(false);
+    await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
+    choose(connectorNamed(CUSTOM_NAME), "Tools");
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    connectorHandOver
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    fireEvent.click(
+      await screen.findByRole("switch", { name: `${CUSTOM_NAME} List issues` }),
+    );
+    await waitFor(() => expect(connectorHandOver).toHaveBeenCalledTimes(1));
+    const count = screen.getByRole("heading", { name: /Tools.*of/u });
+    const spinner = () =>
+      count.querySelector('[data-testid="muted-agent-spinner"]');
+    expect(spinner()).not.toBeNull();
+    fireEvent.click(
+      screen.getByRole("switch", { name: `${CUSTOM_NAME} Create issue` }),
+    );
+    await waitFor(() => expect(connectorHandOver).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
+    expect(spinner()).not.toBeNull();
+    second.resolve();
+    await waitFor(() => expect(spinner()).toBeNull());
+  });
+
   it.each([
     { first: "services", firstRoute: SERVICES_READ, secondRoute: SERVERS_READ },
     { first: "servers", firstRoute: SERVERS_READ, secondRoute: SERVICES_READ },
@@ -256,9 +326,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
 
     // Must remain held until the replacement GET answers.
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(1));
-    expect(rowSnapshot(CUSTOM_NAME)).toBe(
-      "Off · tools.example.com|btn-disabled|held/spin",
-    );
+    expect(rowSnapshot(CUSTOM_NAME)).toBe("tools.example.com|no-btn|held/spin");
 
     replacement.release(null);
     await waitFor(() =>
@@ -269,7 +337,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     await settled(harness);
     expect(drawn).toEqual([
       "tools.example.com|no-btn|free/idle",
-      "Off · tools.example.com|btn-disabled|held/spin",
+      "tools.example.com|no-btn|held/spin",
       "Off · tools.example.com|btn-enabled|free/idle",
     ]);
   });
@@ -471,7 +539,23 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     const remove = await screen.findByRole("button", { name: "Remove server" });
     await waitFor(() => expect(remove).toHaveProperty("disabled", false));
     const read = holdNext(harness, SERVERS_READ);
+    const applied = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(applied.promise);
     fireEvent.click(remove);
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    await act(async () => {
+      harness.queryClient.setQueryData(
+        configurationMcpServersKey("env-a", TEAM_TEST_VIEWER),
+        [],
+      );
+      await answersShown();
+    });
+    expect(remove.isConnected).toBe(true);
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    expect(tool.isConnected).toBe(true);
+    applied.resolve();
     await read.asked();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(tool).toHaveProperty("disabled", true);
@@ -555,9 +639,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
       CUSTOM_NAME,
       "Turn off",
     );
-    expect(rowSnapshot(CUSTOM_NAME)).toBe(
-      "Off · tools.example.com|btn-disabled|held/spin",
-    );
+    expect(rowSnapshot(CUSTOM_NAME)).toBe("tools.example.com|no-btn|held/spin");
 
     act(() => {
       useAuthStore.setState({ status: "signed-out", contextMetadata: null });
