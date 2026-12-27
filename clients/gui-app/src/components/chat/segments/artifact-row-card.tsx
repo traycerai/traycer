@@ -26,7 +26,7 @@ import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { HtmlArtifactDownloadButton } from "@/components/html-artifact/html-artifact-download-button";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { useHtmlArtifactVersion } from "@/hooks/epic/use-epic-html-artifact-version";
+import type { HtmlArtifactVersionState } from "@/hooks/epic/use-epic-html-artifact-version";
 import type { PagePlacement } from "@/hooks/epic/use-index-artifact-content";
 import type { CardPick } from "./artifact-row-state";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
@@ -95,19 +95,15 @@ export interface CardPageView {
   readonly captureMissing: boolean;
   /** Whether the artifact is an html artifact, whose history is listed. */
   readonly html: boolean;
-  /** The bundle the artifact serves now, `null` where none is known. */
-  readonly live: HtmlArtifactVersionSelection | null;
   /** Where the page is held to be; see `HtmlArtifactLinks`. */
   readonly pagePlacement: PagePlacement | null;
+  /** Whether the card may open the artifact in a tile now. */
+  readonly openable: boolean;
 }
 
 /** A chosen version that cannot be shown, with the picker to choose again. */
 export interface VersionUnavailableView {
   readonly kind: "version-unavailable";
-  /** The version chosen, as the picker reads it: `null` is the current one. */
-  readonly selected: HtmlArtifactVersionSelection | null;
-  readonly html: boolean;
-  readonly live: HtmlArtifactVersionSelection | null;
 }
 
 export type ArtifactRowView =
@@ -137,7 +133,8 @@ export function ArtifactRowBody(props: {
   readonly scope: ChatAttachmentScopeValue;
   readonly view: ArtifactRowView;
   readonly pick: CardPick;
-  readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
+  /** The history around the version on show, which also decided `view`. */
+  readonly version: HtmlArtifactVersionState;
 }) {
   const { view, toolCallId } = props;
   const viewTabId = useEpicViewTabId();
@@ -163,7 +160,11 @@ export function ArtifactRowBody(props: {
       Math.min(MAX_PAGE_HEIGHT_PX, Math.max(MIN_PAGE_HEIGHT_PX, size.height)),
     );
   }, []);
+  // A failed read can outlast the normal height settling delay. Keep the
+  // space the reader saw even if the page eventually turns out to be short.
+  const [retryRoom, setRetryRoom] = useState(0);
   const roomKept = useRoomKept(toolCallId, height, previewHeight);
+  const reserved = Math.max(roomKept, Math.min(retryRoom, previewHeight ?? 0));
 
   let content: ReactNode;
   if (view.kind === "version-unavailable") {
@@ -171,14 +172,7 @@ export function ArtifactRowBody(props: {
       <div className="flex flex-col items-start gap-2 p-4 text-ui-sm text-muted-foreground">
         <span>This version can't be shown here.</span>
         {viewTabId === null ? null : (
-          <CardVersionPicker
-            epicId={props.scope.epicId}
-            artifactId={props.stamp.artifactId}
-            html={view.html}
-            live={view.live}
-            selected={view.selected}
-            onPick={props.onPick}
-          />
+          <HtmlArtifactVersionPicker version={props.version} />
         )}
       </div>
     );
@@ -217,9 +211,10 @@ export function ArtifactRowBody(props: {
         pick={props.pick}
         height={height ?? MIN_PAGE_HEIGHT_PX}
         previewHeight={previewHeight}
+        onPageWaiting={() => setRetryRoom(reserved)}
         onSize={handleSize}
         onStatus={handleStatus}
-        onPick={props.onPick}
+        version={props.version}
       />
     );
   }
@@ -243,7 +238,7 @@ export function ArtifactRowBody(props: {
       )}
       style={
         {
-          "--room-kept": `${String(showsPage ? roomKept : 0)}px`,
+          "--room-kept": `${String(showsPage ? reserved : 0)}px`,
           "--preview-height": `${String(previewHeight ?? 0)}px`,
         } as CSSProperties
       }
@@ -253,12 +248,7 @@ export function ArtifactRowBody(props: {
   );
 }
 
-/**
- * The page on show with the card's controls. In a task view the card carries
- * the tile's version picker; outside one there is no version history and
- * nowhere for a comment to go, so it is the plain page with its actions.
- */
-function CardPage(props: {
+interface CardPageProps {
   readonly toolCallId: string;
   readonly stamp: ToolCallArtifactStamp;
   readonly scope: ChatAttachmentScopeValue;
@@ -268,10 +258,18 @@ function CardPage(props: {
   readonly height: number;
   /** Where a phone's chat cuts a longer page; `null` shows all of it. */
   readonly previewHeight: number | null;
+  readonly onPageWaiting: () => void;
   readonly onSize: (size: SandboxSize) => void;
   readonly onStatus: (status: SandboxStatus) => void;
-  readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
-}) {
+  readonly version: HtmlArtifactVersionState;
+}
+
+/**
+ * The page on show with the card's controls. In a task view the card carries
+ * the tile's version picker; outside one there is no version history and
+ * nowhere for a comment to go, so it is the plain page with its actions.
+ */
+function CardPage(props: CardPageProps) {
   const { stamp, scope, viewTabId, view, previewHeight } = props;
   const { source, selected } = view;
   const tileInstanceId = useChatCollapsibleTileInstanceId();
@@ -288,7 +286,10 @@ function CardPage(props: {
     name: stamp.title,
     hostId: scope.hostId,
   };
-  const open = useOpenCardArtifact(scope.epicId, artifact, selected);
+  const openInTile = useOpenCardArtifact(scope.epicId, artifact, selected);
+  const open = (): void => {
+    if (view.openable) openInTile();
+  };
   const cut = previewHeight !== null && props.height > previewHeight;
   const height = cut ? previewHeight : props.height;
   const openArtifact = (
@@ -296,6 +297,7 @@ function CardPage(props: {
       epicId={scope.epicId}
       artifact={artifact}
       htmlVersion={selected}
+      openable={view.openable}
       onOpen={open}
     />
   );
@@ -340,6 +342,7 @@ function CardPage(props: {
           height={height}
           onCutPress={cut ? open : undefined}
           className="w-full"
+          onPageWaiting={props.onPageWaiting}
           onSize={props.onSize}
           onStatus={props.onStatus}
           toolbarControls={
@@ -348,8 +351,7 @@ function CardPage(props: {
                 <CardVersionActions
                   scope={scope}
                   stamp={stamp}
-                  view={view}
-                  onPick={props.onPick}
+                  version={props.version}
                 />
               )}
               {actions}
@@ -378,6 +380,7 @@ function CardPage(props: {
           onCutPress={cut ? open : undefined}
           commenting={false}
           onCommentPage={null}
+          onPageWaiting={props.onPageWaiting}
           onSize={props.onSize}
           onStatus={props.onStatus}
           onBridge={null}
@@ -392,33 +395,12 @@ function CardPage(props: {
   );
 }
 
-/** The tile's version picker, over the version this card holds. */
-function CardVersionPicker(props: {
-  readonly epicId: string;
-  readonly artifactId: string;
-  readonly html: boolean;
-  readonly live: HtmlArtifactVersionSelection | null;
-  readonly selected: HtmlArtifactVersionSelection | null;
-  readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
-}) {
-  const version = useHtmlArtifactVersion({
-    epicId: props.epicId,
-    artifactId: props.artifactId,
-    html: props.html,
-    live: props.live,
-    pinned: props.selected,
-    onSelect: props.onPick,
-  });
-  return <HtmlArtifactVersionPicker version={version} />;
-}
-
 function CardVersionActions(props: {
   readonly scope: ChatAttachmentScopeValue;
   readonly stamp: ToolCallArtifactStamp;
-  readonly view: CardPageView;
-  readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
+  readonly version: HtmlArtifactVersionState;
 }) {
-  const { scope, stamp, view } = props;
+  const { scope, stamp } = props;
   const expansion = useArtifactExpansion();
   const coarsePointer = useCoarsePointer();
   function quoteInChat(): void {
@@ -436,14 +418,7 @@ function CardVersionActions(props: {
   }
   return (
     <>
-      <CardVersionPicker
-        epicId={scope.epicId}
-        artifactId={stamp.artifactId}
-        html={view.html}
-        live={view.live}
-        selected={view.selected}
-        onPick={props.onPick}
-      />
+      <HtmlArtifactVersionPicker version={props.version} />
       <TooltipWrapper
         label="Quote in chat"
         side="top"
@@ -512,6 +487,7 @@ function OpenArtifactButton(props: {
   readonly artifact: CardArtifact;
   /** The version the tile opens on when the button is dragged to a pane. */
   readonly htmlVersion: HtmlArtifactVersionSelection | null;
+  readonly openable: boolean;
   readonly onOpen: () => void;
 }) {
   const { artifact } = props;
@@ -524,7 +500,7 @@ function OpenArtifactButton(props: {
       epicId: props.epicId,
       viewTabId,
       identity: { ...artifact, shownHtmlVersion: props.htmlVersion },
-      enabled: !expanded,
+      enabled: !expanded && props.openable,
     });
   const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   return (
@@ -545,6 +521,7 @@ function OpenArtifactButton(props: {
         size={look.size}
         className={isDraggable ? grabCursor : undefined}
         aria-label={look.label}
+        disabled={!props.openable}
         onClick={props.onOpen}
       >
         <PanelsTopLeft className="size-4" />

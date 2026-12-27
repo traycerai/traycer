@@ -13,6 +13,7 @@ import {
   deliveryRestoreAckKey,
   epicCanvasKey,
   lastLocalHostIdKey,
+  heldComposerDraftKeyPrefix,
   interviewDraftKey,
   surfaceHostSelectionKey,
   interviewDraftKeyPrefix,
@@ -22,6 +23,7 @@ import {
   openEpicKey,
   persistKey,
   readingPositionKeyPrefix,
+  rememberedHostsKey,
   scopeBucket,
   worktreeActivityCacheKey,
   worktreeIntentMemoryKey,
@@ -139,6 +141,10 @@ describe("persist key builders — output-preserving against current source", ()
     expect(persistKey("verified-profile-cache")).toBe(
       "traycer-gui-app:verified-profile-cache",
     );
+    // Source: src/stores/task-bots/bot-order-memory-store.ts
+    expect(persistKey("bot-order-memory")).toBe(
+      "traycer-gui-app:bot-order-memory",
+    );
     // Source: src/stores/settings/feature-announcements-store.ts
     expect(persistKey("feature-announcements")).toBe(
       "traycer-gui-app:feature-announcements",
@@ -215,6 +221,16 @@ describe("persist key builders — output-preserving against current source", ()
     // family, so the builder intentionally ends in a delimiter.
     expect(readingPositionKeyPrefix("u/1")).toBe(
       "traycer-gui-app:reading-position:u%2F1:",
+    );
+    // Source: src/stores/composer/held-composer-draft.ts. Each window ends the
+    // key with a segment of its own, so the builder ends in a delimiter.
+    expect(
+      heldComposerDraftKeyPrefix("account/1", {
+        epicId: "epic/1",
+        chatId: "chat/1",
+      }),
+    ).toBe(
+      "traycer-gui-app:held-composer-drafts:account%2F1:epic%2F1:chat%2F1:",
     );
     // Source: src/lib/chats/delivery-restore-ack-persistence.ts
     // (`deliveryRestoreAckKey`) - one marker per chat in its task on its host
@@ -326,6 +342,12 @@ describe("persist key builders — output-preserving against current source", ()
 
   it("emits the machine-level last-local-host-id localStorage key", () => {
     expect(lastLocalHostIdKey()).toBe("traycer-gui-app:last-local-host-id");
+  });
+
+  it("emits the account-scoped remembered-hosts key", () => {
+    expect(rememberedHostsKey("synthetic-user")).toBe(
+      "traycer-gui-app:remembered-hosts:synthetic-user",
+    );
   });
 
   it("has no two catalog entries sharing a leaf", () => {

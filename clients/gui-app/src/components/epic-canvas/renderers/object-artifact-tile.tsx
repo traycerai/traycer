@@ -1,3 +1,6 @@
+import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import {
   FileCommentContext,
   useFileCommentScope,
@@ -106,41 +109,31 @@ export function ObjectArtifactTile(props: {
 }) {
   const { node, epicId } = props;
   const indexed = useArtifactIndexDisplaySession() !== null;
-  if (node.type === "file")
-    // Outside the viewer, which starts over with each version of the file.
-    return (
-      <ArtifactShareAction
-        epicId={epicId}
-        artifactId={node.id}
-        appearance="text"
-      >
-        {(shareButton) =>
-          indexed ? (
-            <IndexedFileTile
-              node={node}
-              epicId={epicId}
-              shareButton={shareButton}
-            />
-          ) : (
-            <ProjectedObjectArtifactTile
-              node={node}
-              epicId={epicId}
-              shareButton={shareButton}
-            />
-          )
-        }
-      </ArtifactShareAction>
-    );
-  if (indexed && node.type === "html")
-    return <IndexedHtmlTile node={node} epicId={epicId} />;
-  if (indexed && node.type === "canvas")
+  const phone = useIsMobileViewport();
+  if (node.type === "canvas" && indexed)
     return <IndexedCanvasTile node={node} epicId={epicId} />;
+  if (node.type !== "file" && node.type !== "html")
+    return (
+      <ProjectedObjectArtifactTile
+        node={node}
+        epicId={epicId}
+        shareButton={null}
+      />
+    );
+  const IndexedTile = node.type === "file" ? IndexedFileTile : IndexedHtmlTile;
+  const Tile = indexed ? IndexedTile : ProjectedObjectArtifactTile;
+  // Outside the viewer, which starts over with each version of a file.
   return (
-    <ProjectedObjectArtifactTile
-      node={node}
+    <ArtifactShareAction
       epicId={epicId}
-      shareButton={null}
-    />
+      artifactId={node.id}
+      // An HTML artifact's controls sit in the phone's own bar.
+      appearance={phone && node.type === "html" ? "icon" : "text"}
+    >
+      {(shareButton) => (
+        <Tile node={node} epicId={epicId} shareButton={shareButton} />
+      )}
+    </ArtifactShareAction>
   );
 }
 
@@ -181,11 +174,13 @@ function ProjectedObjectArtifactTile(props: {
   const viewTabId = useEpicViewTabId();
   const canvas = useCanvasPlatform();
   const artifact = useArtifactById(props.node.id);
+  const readSpan = useTabHostReadSpan(props.epicId);
   const version = useEpicHtmlArtifactVersion({
     epicId: props.epicId,
     node: props.node,
     html: artifact?.kind === "html",
     live: projectedHtmlArtifactSelection(artifact),
+    readers: { captured: readSpan, live: readSpan },
   });
   const fileVersion = useEpicFileArtifactVersion({
     epicId: props.epicId,
@@ -207,7 +202,6 @@ function ProjectedObjectArtifactTile(props: {
   // A canvas gets layout and presence from its task subscription.
   useEpicArtifactBodyLease(artifact?.kind === "html" ? artifact.id : null);
   const artifacts = useEpicStore((state) => state.artifacts);
-  const readSpan = useTabHostReadSpan(props.epicId);
   const latest = version.selectedVersion === null;
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     artifacts,
@@ -280,12 +274,14 @@ function ProjectedObjectArtifactTile(props: {
   if (source?.kind === "artifact")
     return (
       <HtmlTileBody
+        readerHostId={hostId}
         node={props.node}
         epicId={props.epicId}
         source={source}
         title={artifact.title}
         version={version}
         pagePlacement={null}
+        shareButton={props.shareButton}
       />
     );
   return <ArtifactMetadata artifact={artifact} />;
@@ -297,15 +293,27 @@ function projectedFileObject(
   return artifact?.kind === "file" ? (artifact.object ?? null) : null;
 }
 
+function OpeningPageNotice(props: { readonly hostId: string | null }) {
+  const signIn = useHostNeedsSignIn(props.hostId);
+  if (!signIn) return null;
+  return (
+    <div className="absolute inset-0 z-20 bg-background">
+      <DocumentSignInRequired />
+    </div>
+  );
+}
+
 /** A served html artifact, with its versions, links and comments. */
 function HtmlTileBody(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
   readonly source: ArtifactSource;
+  readonly readerHostId: string | null;
   readonly title: string;
   readonly version: HtmlArtifactVersionState;
   /** Where the page is held to be; see `HtmlArtifactLinks`. */
   readonly pagePlacement: PagePlacement | null;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId, source, title, version, pagePlacement } = props;
   const hostId = useTabHostId();
@@ -321,6 +329,7 @@ function HtmlTileBody(props: {
       {phone && version.selectedVersion === null ? null : (
         <HtmlArtifactVersionPicker version={version} />
       )}
+      {props.shareButton}
     </>
   );
   const versionItem = <HtmlArtifactVersionMenuItem version={version} />;
@@ -355,6 +364,7 @@ function HtmlTileBody(props: {
           }
           menuItems={menuItems}
           versionItem={versionItem}
+          openingNotice={<OpeningPageNotice hostId={props.readerHostId} />}
           keepPlaceFor={keepPlaceFor}
         />
       </HtmlArtifactLinks>
@@ -382,6 +392,7 @@ function HtmlTileBody(props: {
         toolbarControls={toolbarControls}
         menuItems={menuItems}
         versionItem={versionItem}
+        openingNotice={<OpeningPageNotice hostId={props.readerHostId} />}
         keepPlaceFor={keepPlaceFor}
         raiseToComment={false}
         commentable
@@ -422,11 +433,14 @@ function useCapturedVersion(
 function IndexedHtmlTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId } = props;
   useEpicArtifactBodyLease(node.id);
   const content = useDisplayedIndexArtifactContent(node.id);
   const head = shownHeadOf(content);
+  const sessionHostId = useEpicSessionHostId();
+  const tabHostId = useTabHostId();
   const served = useServedHead(content, head);
   const capturedAt = head?.capturedAt ?? null;
   const answered = showsAnswer(content);
@@ -441,7 +455,7 @@ function IndexedHtmlTile(props: {
   const latest = answered || gap.continuing;
   const live = useMemo(
     () =>
-      !latest || served === null || capturedAt === null
+      !latest || served === null
         ? null
         : {
             manifest: { files: served.manifest.files, capturedAt },
@@ -449,11 +463,13 @@ function IndexedHtmlTile(props: {
           },
     [latest, served, capturedAt],
   );
+  const tabReadSpan = useTabHostReadSpan(epicId);
   const version = useEpicHtmlArtifactVersion({
     epicId,
     node,
     html: true,
     live,
+    readers: { captured: tabReadSpan, live: served?.readSpan ?? tabReadSpan },
   });
   const selected = version.selectedVersion;
   gap.settle(selected === null);
@@ -463,11 +479,7 @@ function IndexedHtmlTile(props: {
     outsideLookupFor(selected === null, answered),
   );
   const row = rowOf(content);
-  const captured = useCapturedVersion(
-    selected,
-    row,
-    useTabHostReadSpan(epicId),
-  );
+  const captured = useCapturedVersion(selected, row, tabReadSpan);
   const chosen = selected === null ? served : captured;
   const source = useMemo(
     (): ArtifactSource | null =>
@@ -494,12 +506,14 @@ function IndexedHtmlTile(props: {
     return <IndexedContentAbsent row={row} />;
   return (
     <HtmlTileBody
+      readerHostId={selected === null ? sessionHostId : tabHostId}
       node={node}
       epicId={epicId}
       source={source}
       title={row.artifact.title}
       version={version}
       pagePlacement={pagePlacement}
+      shareButton={props.shareButton}
     />
   );
 }
@@ -751,21 +765,28 @@ function ArtifactUnavailable() {
 function IndexedContentAbsent(props: {
   readonly row: EpicIndexPinnedRow | null;
 }) {
+  const signIn = useHostNeedsSignIn(useEpicSessionHostId());
   if (props.row === null)
-    return (
+    return signIn ? (
+      <DocumentSignInRequired />
+    ) : (
       <div role="status" className="p-4 text-muted-foreground">
         Loading…
       </div>
     );
   const { artifact } = props.row;
   return (
-    <div role="status" className="flex min-w-0 flex-col gap-2 p-4">
+    <div className="flex min-w-0 flex-col gap-2 p-4">
       <div className="truncate">
         {artifact.title || EPIC_NODE_LABELS[artifact.kind]}
       </div>
-      <div className="text-sm text-muted-foreground">
-        Its content can't be shown here yet.
-      </div>
+      {signIn ? (
+        <DocumentSignInRequired />
+      ) : (
+        <div role="status" className="text-sm text-muted-foreground">
+          Its content can't be shown here yet.
+        </div>
+      )}
     </div>
   );
 }

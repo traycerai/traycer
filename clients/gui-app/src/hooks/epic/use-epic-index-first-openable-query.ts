@@ -1,10 +1,8 @@
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { HostRpcRegistry } from "@/lib/host";
-import type { HostQueryResult } from "@/hooks/host/use-host-query";
-import { useEpicIndexQuestion } from "@/hooks/epic/use-epic-index-question";
+import { useEpicIndexQuestionWithRecovery } from "@/hooks/epic/use-epic-index-question";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 
 export interface UseEpicIndexFirstOpenableArgs {
@@ -23,17 +21,13 @@ export interface UseEpicIndexFirstOpenableArgs {
  * tree order, as the serving computer walks its own index (depth first,
  * siblings by `createdAt` then id; chats take no part).
  */
-export function useEpicIndexFirstOpenable(
-  args: UseEpicIndexFirstOpenableArgs,
-): HostQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "epic.index.firstOpenable">
-> {
+export function useEpicIndexFirstOpenable(args: UseEpicIndexFirstOpenableArgs) {
   const { epicId, kinds } = args;
   const params = useMemo(
     () => ({ epicId, kinds: [...kinds] }),
     [epicId, kinds],
   );
-  return useEpicIndexQuestion({
+  return useEpicIndexQuestionWithRecovery({
     session: args.session,
     client: args.client,
     method: "epic.index.firstOpenable",

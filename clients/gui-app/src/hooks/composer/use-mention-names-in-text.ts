@@ -9,6 +9,7 @@ import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-menti
 import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
@@ -49,7 +50,7 @@ export function useMentionNamesInText(
       const bindStores = (): boolean => {
         const handles = epicIds.map((epicId) => registry.peek(epicId));
         const indexSessions = epicIds.map((epicId) =>
-          controller.readArtifactIndexSession(epicId),
+          controller.readArtifactIndexDisplaySession(epicId),
         );
         const next = [...handles, ...indexSessions];
         if (
@@ -143,8 +144,8 @@ function mentionedArtifacts(text: string): ReadonlyArray<ArtifactMention> {
 
 /**
  * An artifact's title from its pin in a task read through the index lane: a
- * live one's, a deleted one's as it was, or while it waits the last one
- * heard; `null` for none.
+ * live one's, a deleted one's as it was, or while it waits or the index is
+ * held the last one heard; `null` for none.
  */
 function pinnedArtifactTitle(
   indexSession: ArtifactIndexSession,
@@ -184,8 +185,10 @@ function artifactTitleIn(
 
 const OPEN_TASK_NAMES: MentionNameLookup = {
   chatTitle: (epicId, chatId) => {
-    const task = openTask(epicId);
-    if (task === null || !Object.hasOwn(task.chats.byId, chatId)) return null;
+    const open = openTask(epicId);
+    if (open === null) return null;
+    const task = taskAsDrawn(open);
+    if (!Object.hasOwn(task.chats.byId, chatId)) return null;
     // An untitled bot or thread by its own untitled name, as its chip has it.
     return displayTitle(
       task.chats.byId[chatId].title,
@@ -196,7 +199,7 @@ const OPEN_TASK_NAMES: MentionNameLookup = {
     const task = openTask(epicId);
     if (task === null) return null;
     const indexSession =
-      getEpicSessionController().readArtifactIndexSession(epicId);
+      getEpicSessionController().readArtifactIndexDisplaySession(epicId);
     return indexSession === null
       ? artifactTitleIn(task, artifactId)
       : pinnedArtifactTitle(indexSession, artifactId);

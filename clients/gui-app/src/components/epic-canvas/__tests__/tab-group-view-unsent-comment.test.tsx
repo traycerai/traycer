@@ -1,6 +1,10 @@
 // The close controls of a pane's tab strip over a tile with a comment half
 // written in it, and the comment box of a tile whose tab is not in front.
 // The real TabGroupView over the real canvas and draft stores.
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   cleanup,
   fireEvent,
@@ -87,12 +91,22 @@ function renderPane(): string {
     retargeted: false,
     content: WORDS,
   });
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: null,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  handle.store.setState({ artifactRecordMode: WHOLE_LIST_MODE });
+  onTestFinished(handle.dispose);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
-        <PaneVisibilityContext.Provider value>
-          <LivePane tabId={tabId} />
-        </PaneVisibilityContext.Provider>
+        <EpicSessionContext.Provider value={handle}>
+          <PaneVisibilityContext.Provider value>
+            <LivePane tabId={tabId} />
+          </PaneVisibilityContext.Provider>
+        </EpicSessionContext.Provider>
       </TooltipProvider>
     </QueryClientProvider>,
   );

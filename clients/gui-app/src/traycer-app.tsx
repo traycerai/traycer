@@ -11,6 +11,7 @@ import { ShareOnXController } from "@/components/share-on-x/share-on-x-controlle
 import { DesktopZoomController } from "@/components/layout/bridges/desktop-zoom-controller";
 import { HostControllerStatusListener } from "@/components/layout/bridges/host-controller-status-listener";
 import { LinkLoginDeepLinkBridge } from "@/components/layout/bridges/link-login-deep-link-bridge";
+import { WebhookLinkBridge } from "@/components/layout/bridges/webhook-link-bridge";
 import { RunnerHostBridges } from "@/components/layout/bridges/runner-host-bridges";
 import { WorktreeDeleteProgressToastBridge } from "@/components/layout/bridges/worktree-delete-progress-toast-bridge";
 import { SessionImportProgressToastBridge } from "@/components/layout/bridges/session-import-progress-toast-bridge";
@@ -86,10 +87,7 @@ import { AppTelemetryBridge } from "@/providers/app-telemetry-bridge";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { createAppRouter, type AppRouter } from "@/router";
 import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
-import {
-  SelectedRestoredChatDraftContext,
-  useShownRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
+import { useStartupDraftProtection } from "@/lib/composer/startup-draft";
 // Side-effect import: installs the WCO → `.wco` class bridge at module
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
@@ -108,7 +106,8 @@ startMainThreadBlockProbe();
 markStartupFirstPaint();
 installNewTaskHostReader(readNewTaskHost);
 import { QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider } from "@tanstack/react-router";
+import { LaunchCoverExit } from "@/lib/launch/launch-cover";
+import { LaunchRouter } from "@/components/host/launch-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { LazyMotion, domMax } from "motion/react";
@@ -244,6 +243,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
 
   return (
     <RunnerHostProvider runnerHost={props.runnerHost}>
+      <LaunchCoverExit />
       <PersistentBrowserGuestHost />
       <LazyMotion features={domMax}>
         <WindowsBridgeProvider>
@@ -287,9 +287,13 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         >
                           <RootErrorBoundary
                             router={router}
+                            hasLocalHost={props.runnerHost.hasLocalHost}
                             crashTelemetry={props.runnerHost.crashTelemetry}
                           >
-                            <TraycerAuthenticatedRuntime router={router} />
+                            <TraycerAuthenticatedRuntime
+                              router={router}
+                              launchSurface={hostRuntimeFallback}
+                            />
                           </RootErrorBoundary>
                         </AppHostReadinessController>
                       </HostCompatibilityProvider>
@@ -322,23 +326,21 @@ function AppHostReadinessController(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const startPageShown = useStartPageShown(props.router);
-  const claimedRestore = useShownRestoredChatDraft(props.router);
+  useStartupDraftProtection(props.router);
   return (
-    <SelectedRestoredChatDraftContext value={claimedRestore}>
-      <HostReadinessControllerProvider
-        onConfigureShell={props.onConfigureShell}
-        onOpenSettings={props.onOpenSettings}
-        startPageShown={startPageShown}
-        restoredChatShown={claimedRestore !== null}
-      >
-        {props.children}
-      </HostReadinessControllerProvider>
-    </SelectedRestoredChatDraftContext>
+    <HostReadinessControllerProvider
+      onConfigureShell={props.onConfigureShell}
+      onOpenSettings={props.onOpenSettings}
+      startPageShown={startPageShown}
+    >
+      {props.children}
+    </HostReadinessControllerProvider>
   );
 }
 
 interface TraycerAuthenticatedRuntimeProps {
   readonly router: AppRouter;
+  readonly launchSurface: ReactNode;
 }
 
 function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
@@ -386,9 +388,9 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                               another computer listens on that computer's
                               own provider changes. */}
                     <ProvidersChangedStreamMount />
-                    {/* Above the shell split on purpose: the onboarding tour
+                    {/* Above the shell split on purpose: the setup
                               renders through `StandaloneShell`, not `AppShell`, so a
-                              mount inside the app shell left the tour's Import button
+                              mount inside the app shell left the setup's Import button
                               with no run handle to call. This is the lowest node both
                               shells share that still has the host stream. */}
                     <SessionImportRunController />
@@ -396,12 +398,15 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                     <UnifiedConnectorConnectMount />
                     <AppLocalNotificationsPersistLifecycleBridge>
                       <ReadingPositionPersistLifecycleBridge>
-                        <AccountPreferencesGate>
+                        <AccountPreferencesGate fallback={props.launchSurface}>
                           <NotificationsSessionProvider
                             navigate={props.router.navigate}
                           >
                             <ChatServingWitnessProvider>
-                              <TraycerAppRuntimeSurface router={props.router} />
+                              <TraycerAppRuntimeSurface
+                                router={props.router}
+                                launchSurface={props.launchSurface}
+                              />
                             </ChatServingWitnessProvider>
                           </NotificationsSessionProvider>
                         </AccountPreferencesGate>
@@ -420,6 +425,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
 
 interface TraycerAppRuntimeSurfaceProps {
   readonly router: AppRouter;
+  readonly launchSurface: ReactNode;
 }
 
 function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
@@ -435,12 +441,13 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
       <SessionImportAnnouncementController />
       <ShareOnXController />
       <LinkLoginDeepLinkBridge />
+      <WebhookLinkBridge />
       <WorktreeDeleteProgressToastBridge />
       <SessionImportProgressToastBridge />
       <HarnessCatalogPrefetcher />
       <RateLimitPollProvider />
       <HistoryPruneProvider router={props.router} />
-      <RouterProvider router={props.router} />
+      <LaunchRouter router={props.router} launchSurface={props.launchSurface} />
       {/*
         Ticket 12's chat cost line: mounted ONCE app-wide (not per-tab) since
         the tab strip's "Usage" context-menu item can target any open chat's

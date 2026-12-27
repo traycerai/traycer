@@ -1,0 +1,368 @@
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+
+// A bot's conversation with people in Slack or Teams or on GitHub, in dark, at
+// 1280 and 390 wide: nothing runs past the column, and on a phone an open
+// request card's buttons are at least 44px tall.
+//
+// Pictures, saved with each test's output path, named after the query:
+// <view>-<width>.png, <view>-long-<width>.png for long names,
+// fold-opened-<width>.png for the fold pressed open, and
+// incidents-opened-<width>.png for a card of resolved incidents pressed open.
+
+interface Picture {
+  readonly view: string;
+  readonly long: boolean;
+  /** What the person presses first, to reach the state. */
+  readonly press: string | null;
+  /** Text that says the state is on screen. */
+  readonly ready: string;
+}
+
+function shown(view: string, ready: string): Picture {
+  return { view, long: false, press: null, ready };
+}
+
+const PICTURES: ReadonlyArray<Picture> = [
+  shown("rows", "Try again"),
+  { view: "rows", long: true, press: null, ready: "Try again" },
+  shown("fold", "Omar Farouk ·"),
+  { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
+  shown("github", "dan-kim"),
+  { view: "github", long: true, press: null, ready: "dan-kim" },
+  shown("m-mention", "Sent to"),
+  { view: "m-mention", long: true, press: null, ready: "Sent to" },
+  shown("m-mention-fold", "Sam Rivera ·"),
+  { view: "m-mention-fold", long: true, press: null, ready: "Sam Rivera ·" },
+  shown("incidents", "Four are still open."),
+  shown("incidents-resolved", "Checkout errors started"),
+  shown("notes", "Added a note on 5 incidents"),
+  shown("waited", "The payments one still needs someone."),
+  shown("ask-asked", "Add to Slack"),
+  {
+    view: "ask-waiting",
+    long: false,
+    press: "Add to Slack",
+    ready: "Adding @Reviewer",
+  },
+  shown("ask-approval", "Waiting for approval"),
+  {
+    view: "ask-failed",
+    long: false,
+    press: "Add to Slack",
+    ready: "Couldn't connect.",
+  },
+  shown("ask-cant", "Dana Reed can connect Slack"),
+  shown("ask-let", "Dana Reed can let you add it to Slack."),
+  shown("ask-added", "Connected"),
+  shown("ask-dismissed", "Dismissed"),
+  shown("lines", "Removed in Slack · comes back with no channels"),
+  shown("lines-permissions", "Needs new permissions in Slack"),
+  shown("lines-teams-removed", "Removed in Teams · comes back with no teams"),
+  shown("lines-teams-pick", "Approved for Teams · not in a team yet"),
+  shown("lines-teams-approved", "Sign in to choose teams"),
+  shown("lines-teams-declined", "Request turned down"),
+  shown(
+    "lines-teams-each-approved",
+    "Approved · Teams can take hours to show it",
+  ),
+  shown("lines-teams-submitted-refused", "A Teams admin turned this down."),
+  shown("raise", "Needs you"),
+  { view: "raise", long: true, press: null, ready: "Needs you" },
+];
+
+const OPEN_CARDS: ReadonlyArray<string> = [
+  "ask-asked",
+  "ask-waiting",
+  "ask-approval",
+  "ask-failed",
+  "ask-cant",
+  "ask-let",
+  "raise",
+];
+
+/**
+ * The `github` view with its fold open: the divider, three head lines and three
+ * "Sent to" lines.
+ */
+const GITHUB_NUMBERS = 7;
+
+const FORMS = [
+  { width: 1280, height: 1000, touch: false },
+  { width: 390, height: 1400, touch: true },
+] as const;
+
+/** The elements drawn past the window's side edges, by their text. */
+async function runsPast(page: Page): Promise<ReadonlyArray<string>> {
+  await nextFrames(page, 2);
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll("#root button, #root p, #root span"))
+      .filter((element) => {
+        const box = element.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0) return false;
+        return box.left < -0.5 || box.right > window.innerWidth + 0.5;
+      })
+      .map((element) => element.textContent.slice(0, 80)),
+  );
+}
+
+/**
+ * Each " #42" the page draws, by the words around it, and whether it is in
+ * sight: within the window and within every ancestor that cuts it off.
+ */
+async function conversationNumbers(
+  page: Page,
+): Promise<ReadonlyArray<{ readonly on: string; readonly inSight: boolean }>> {
+  await nextFrames(page, 2);
+  return page.evaluate(() => {
+    const found: Array<{ on: string; inSight: boolean }> = [];
+    const root = document.querySelector("#root");
+    if (root === null) return found;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (
+      let node = walker.nextNode();
+      node !== null;
+      node = walker.nextNode()
+    ) {
+      const text = node.textContent ?? "";
+      const at = text.indexOf(" #42");
+      if (at === -1) continue;
+      const range = document.createRange();
+      range.setStart(node, at + 1);
+      range.setEnd(node, at + " #42".length);
+      const box = range.getBoundingClientRect();
+      let inSight =
+        box.width > 0 &&
+        box.left >= -0.5 &&
+        box.right <= window.innerWidth + 0.5;
+      for (
+        let element = node.parentElement;
+        element !== null;
+        element = element.parentElement
+      ) {
+        if (getComputedStyle(element).overflowX === "visible") continue;
+        const clip = element.getBoundingClientRect();
+        if (box.left < clip.left - 0.5 || box.right > clip.right + 0.5) {
+          inSight = false;
+        }
+      }
+      found.push({ on: text, inSight });
+    }
+    return found;
+  });
+}
+
+/** What Find highlights in the sender lines above outside messages. */
+async function foundInHeadLines(page: Page, query: string): Promise<unknown> {
+  return page.evaluate(`(async () => {
+    const { drawnTextMatches } = await import("/src/lib/find-engine/drawn-text-lines.ts");
+    return Array.from(document.querySelectorAll('#root [data-chat-find-unit$=":sender"]'))
+      .flatMap((line) => drawnTextMatches(line, ${JSON.stringify(query)}, false).map(String));
+  })()`);
+}
+
+async function picture(
+  page: Page,
+  testInfo: TestInfo,
+  name: string,
+): Promise<void> {
+  // The pointer is left where it hovers nothing.
+  await page.mouse.move(0, 0);
+  await page.screenshot({
+    path: testInfo.outputPath(`${name}.png`),
+    animations: "disabled",
+  });
+}
+
+for (const form of FORMS) {
+  test.describe(`${String(form.width)} wide`, () => {
+    test.use({
+      viewport: { width: form.width, height: form.height },
+      hasTouch: form.touch,
+      isMobile: form.touch,
+      colorScheme: "dark",
+      deviceScaleFactor: 1,
+    });
+
+    for (const { view, long, press, ready } of PICTURES) {
+      const name = `${view}${long ? "-long" : ""}-${String(form.width)}`;
+      test(`${view}${long ? " with long names" : ""} stays in its column`, async ({
+        page,
+      }, testInfo) => {
+        await page.goto(
+          `${fixture("bot-chat-outside")}?view=${view}${long ? "&long=1" : ""}`,
+        );
+        if (press !== null) {
+          const button = page.getByRole("button", { name: press });
+          await expect(button).toBeEnabled();
+          await button.click();
+        }
+        await expect(page.getByText(ready).first()).toBeVisible();
+        if (view.startsWith("lines")) {
+          await expect(page.getByText("Are you there?")).toBeVisible();
+        }
+        if (view === "lines") {
+          await expect(page.getByText("Out of credits")).toBeVisible();
+          await expect(page.getByText(/Sign-in to .* ran out/)).toBeVisible();
+        }
+        await picture(page, testInfo, name);
+        expect(await runsPast(page)).toEqual([]);
+
+        if (view === "github") {
+          await page.getByTestId("outside-fold").getByRole("button").click();
+          await expect(
+            page.getByText("Why does checkout crash?"),
+          ).toBeVisible();
+          const numbers = await conversationNumbers(page);
+          expect(numbers).toHaveLength(GITHUB_NUMBERS);
+          expect(numbers.filter(({ inSight }) => !inSight)).toEqual([]);
+          // A match that runs from the repository's name into the number.
+          const query = `${long ? "kit" : "web"} #42`;
+          expect(await foundInHeadLines(page, query)).toEqual([
+            query,
+            query,
+            query,
+          ]);
+          if (!long) {
+            await expect(page.getByText(/write access/i)).toHaveCount(0);
+            const writer = page.getByRole("button", { name: "dan-kim" });
+            if (form.touch) await writer.tap();
+            else await writer.click();
+            await expect(
+              page.getByRole("dialog", { name: "dan-kim" }),
+            ).toHaveText("No write access to acme/web.");
+          }
+        }
+        if (view.startsWith("m-mention"))
+          await expectGitlabNumbers(page, view, long);
+
+        if (view === "fold") {
+          const dividers = page.getByTestId("outside-fold").getByRole("button");
+          await expect(dividers).toHaveCount(2);
+          await dividers.nth(1).click();
+          await dividers.nth(0).click();
+          await expect(page.getByText("The papaya run passed.")).toBeVisible();
+          await picture(
+            page,
+            testInfo,
+            `fold-opened${long ? "-long" : ""}-${String(form.width)}`,
+          );
+          expect(await runsPast(page)).toEqual([]);
+        }
+
+        if (view === "incidents") {
+          // One of five is resolved: the card stays, with every incident it names.
+          await expect(page.getByTestId("outside-fold")).toHaveCount(0);
+          await expect(page.getByText(/^2 more incidents/)).toBeVisible();
+        }
+        if (view === "incidents-resolved") {
+          const dividers = page.getByTestId("outside-fold").getByRole("button");
+          await expect(dividers).toHaveText([
+            "PagerDuty · search",
+            "PagerDuty · 5 incidents",
+            "PagerDuty · checkout-api · 5",
+          ]);
+          await expect(page.getByText(/more incidents/)).toHaveCount(0);
+          await dividers.nth(1).click();
+          await expect(page.getByText(/^2 more incidents/)).toBeVisible();
+          await picture(
+            page,
+            testInfo,
+            `incidents-opened-${String(form.width)}`,
+          );
+          expect(await runsPast(page)).toEqual([]);
+        }
+
+        if (form.touch && OPEN_CARDS.includes(view)) {
+          // A closed card's line is not measured: only what a card asks with.
+          const card = page
+            .getByRole("region")
+            .filter({ hasText: "Needs you" });
+          const heights = await card
+            .getByRole("button")
+            .evaluateAll((elements) =>
+              elements.map((element) => ({
+                button: element.textContent,
+                height: element.getBoundingClientRect().height,
+              })),
+            );
+          expect(heights.length).toBeGreaterThan(0);
+          expect(heights.filter(({ height }) => height < 44)).toEqual([]);
+        }
+      });
+    }
+
+    test("Find highlights the Jira writer through the issue key", async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("bot-chat-outside")}?view=rows&provider=jira`);
+      await expect(page.getByText("And the changelog?")).toBeVisible();
+      const query = "Dana Lee · KAN-12";
+      expect(await foundInHeadLines(page, query)).toEqual([query, query]);
+    });
+
+    test("Change host stands under the list of what waited", async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("bot-chat-outside")}?view=waited`);
+      const list = page.getByRole("group", {
+        name: "PagerDuty incidents that waited",
+      });
+      const button = page.getByRole("button", { name: "Change host" });
+      await expect(button).toBeVisible();
+      await nextFrames(page, 2);
+
+      const card = await boxOf(list);
+      const box = await boxOf(button);
+      const gap = box.y - (card.y + card.height);
+      expect(Math.abs(box.x - card.x)).toBeLessThanOrEqual(0.5);
+      expect(gap).toBeGreaterThanOrEqual(6);
+      expect(gap).toBeLessThanOrEqual(12);
+
+      // A finger reaches 21px either way from the button's middle.
+      if (form.touch) {
+        const reached = await button.evaluate((element) => {
+          const { left, width, top, height } = element.getBoundingClientRect();
+          return [-21, 21].map((step) =>
+            element.contains(
+              document.elementFromPoint(
+                left + width / 2,
+                top + height / 2 + step,
+              ),
+            ),
+          );
+        });
+        expect(reached).toEqual([true, true]);
+      }
+    });
+  });
+}
+
+async function expectGitlabNumbers(
+  page: Page,
+  view: string,
+  long: boolean,
+): Promise<void> {
+  // Each number stands whole, however long the project: in the line
+  // over a comment and in the one under its answer, or in the one both
+  // fold into, before how many it counts.
+  const fold = view === "m-mention-fold";
+  if (!fold && !long) {
+    const query = "Sam Rivera · acme/web !42";
+    expect(await foundInHeadLines(page, query)).toEqual([query]);
+  }
+  for (const number of ["!42", "#7", ...(fold ? ["· 2"] : [])]) {
+    const shownNumbers = page.getByText(number, { exact: true });
+    await expect(shownNumbers).toHaveCount(fold ? 1 : 2);
+    for (const one of await shownNumbers.all())
+      expect(
+        await one.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return element.contains(
+            document.elementFromPoint(box.right - 2, box.top + box.height / 2),
+          );
+        }),
+      ).toBe(true);
+  }
+}

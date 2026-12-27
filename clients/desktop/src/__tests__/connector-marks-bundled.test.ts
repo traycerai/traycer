@@ -13,10 +13,8 @@ import {
 
 const FALLBACK = '<span data-fallback="true"></span>';
 
-/** Ids the catalogue lists that legitimately carry no mark. */
-const IDS_WITHOUT_MARK: ReadonlySet<string> = new Set(["webhook"]);
-/** Provider ids with no mark. */
-const PROVIDERS_WITHOUT_MARK: ReadonlySet<string> = new Set(["webhook"]);
+/** The ids that are no outside service's, so they have no mark to bundle. */
+const OWN_ICONS: readonly string[] = ["webhook", "traycer"];
 
 function render(id: string): string {
   return renderToStaticMarkup(
@@ -41,30 +39,26 @@ describe("connector marks are bundled under the desktop root", () => {
     ...CONNECTOR_SERVICE_ONLY_CATALOGUE.map((entry) => entry.id),
   ];
 
-  it.each(catalogueIds.filter((id) => !IDS_WITHOUT_MARK.has(id)))(
+  it.each(catalogueIds.filter((id) => !OWN_ICONS.includes(id)))(
     "catalogue id %s renders its bundled image",
     (id) => {
       expectImage(id);
     },
   );
 
-  it.each([...IDS_WITHOUT_MARK])(
-    "catalogue id %s renders the fallback",
+  it.each(CONNECTOR_PROVIDER_IDS.filter((id) => !OWN_ICONS.includes(id)))(
+    "provider id %s renders its bundled image",
     (id) => {
-      expect(render(id)).toBe(FALLBACK);
+      expectImage(id);
     },
   );
 
-  it.each([...CONNECTOR_PROVIDER_IDS])(
-    "provider id %s renders without throwing",
-    (id) => {
-      if (PROVIDERS_WITHOUT_MARK.has(id)) {
-        expect(render(id)).toBe(FALLBACK);
-      } else {
-        expectImage(id);
-      }
-    },
-  );
+  it.each(OWN_ICONS)("draws the %s icon at the size asked for", (id) => {
+    const html = render(id);
+
+    expect(html).toMatch(/^<svg[^>]* class="[^"]*size-6[^"]*"/);
+    expect(html).not.toContain("data-fallback");
+  });
 
   it("renders the fallback for an unknown id", () => {
     expect(render("not-a-real-connector")).toBe(FALLBACK);

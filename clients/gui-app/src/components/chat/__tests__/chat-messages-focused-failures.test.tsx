@@ -1,0 +1,339 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { ChatFindAdapter } from "@/components/chat/chat-find";
+import {
+  FAILED_CLAUDE_TUPLE,
+  TARGET_CODEX_TUPLE,
+  lastFailedAttempt,
+  pendingFallback,
+} from "@/components/chat/fallback/__tests__/fallback-fixtures";
+import {
+  FAILED_AT,
+  RATE_LIMIT_MESSAGE,
+  SECOND,
+  brokenTurn,
+  failedRowAt,
+  rateLimitedRows,
+  settledRow,
+} from "@/components/courier/__tests__/courier-failure-fixtures";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
+import {
+  disposeAllChatSessions,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
+import {
+  OWNER_ACCESS,
+  openRequestSession,
+  seatRequests,
+} from "@/stores/chats/__tests__/request-test-support";
+import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+import {
+  BOT,
+  EPIC_ID,
+  HOST,
+  bubbleRow,
+  cleanUpOldHistoryEnvironment,
+  installOldHistoryEnvironment,
+  mount,
+  mountWithFind,
+  scene,
+  settle,
+  userRow,
+} from "./chat-messages-old-history-helpers";
+
+/**
+ * Turns of a bot that failed one after another, through the real list: one
+ * line or one card in its focused view, one card each in its Detailed view.
+ */
+
+// No computer is connected here: the card's buttons are drawn, not pressed.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/components/chat/fallback/routing-destination-picker", () => ({
+  RoutingDestinationPicker: (props: { readonly triggerLabel: string }) => (
+    <button type="button">{props.triggerLabel}</button>
+  ),
+}));
+
+const FAILED = rateLimitedRows(1, [0, 14, 31, 47, 63, 80, 96, 113]).map(
+  (row, index) => (index === 4 ? settledRow(row, 5) : row),
+);
+const ROWS: ReadonlyArray<ChatMessage> = [
+  userRow(0, "Look for memory leaks", FAILED_AT - 60 * SECOND),
+  ...FAILED,
+];
+const BROKEN = [
+  failedRowAt(1, 0, brokenTurn(1)),
+  failedRowAt(2, 14, brokenTurn(2)),
+];
+
+/** `failed`, and the bot replying again after it. */
+function movedOnFrom(
+  failed: ReadonlyArray<ChatMessage>,
+): ReadonlyArray<ChatMessage> {
+  return [
+    ...failed,
+    bubbleRow(20, "I'm back", FAILED_AT + 300 * SECOND, false),
+  ];
+}
+const MOVED_ON = movedOnFrom(ROWS);
+
+beforeEach(installOldHistoryEnvironment);
+
+afterEach(() => {
+  cleanup();
+  disposeAllChatSessions();
+  evictActivityGroupOpenStores(["instance-fold", "courier:instance-fold"]);
+  cleanUpOldHistoryEnvironment();
+});
+
+/** The chat's host names the last failed turn as the one to recover. */
+function offerRecovery(routing: boolean): void {
+  const opened = openRequestSession(true);
+  getChatSessionRegistry().acquire(
+    { epicId: EPIC_ID, chatId: BOT, hostId: HOST, scopeKey: "failures" },
+    () => opened.handle,
+  );
+  seatRequests(opened, OWNER_ACCESS, []);
+  opened.handle.store.setState({
+    lastFailedAttempt: lastFailedAttempt({
+      userMessageId: "message-0",
+      turnId: "turn-8",
+      failure: { reason: "rate_limit" },
+      eligibleRungs: ["retry", "switch"],
+      waitDisposition: "no_verified_reset",
+      switchDisposition: "eligible",
+      failedTuple: FAILED_CLAUDE_TUPLE,
+    }),
+    pendingFallback: routing
+      ? pendingFallback({
+          state: "waiting",
+          reason: "rate_limit",
+          failedTuple: FAILED_CLAUDE_TUPLE,
+          targetTuple: TARGET_CODEX_TUPLE,
+          impendingAction: null,
+          deadline: Date.now() + 30 * SECOND,
+          attempt: 1,
+          maxAttempts: 3,
+          queuedItemsMoving: 0,
+          siblingSwitching: 0,
+          traversalId: "traversal-1",
+          revision: 1,
+        })
+      : undefined,
+  });
+}
+
+describe("failed turns in a row, in a bot's focused view", () => {
+  it("are one line that opens a row for each, once the bot has moved on", async () => {
+    mount(scene(null, MOVED_ON));
+    await settle();
+
+    expect(screen.queryByTestId("failure-card")).toBeNull();
+    const line = screen.getByRole("button", {
+      name: /^Rate limit reached 8 times/,
+    });
+    expect(line.textContent).toBe(
+      `Rate limit reached 8 times · ${courierClockLabel(FAILED_AT)} to ${courierClockLabel(FAILED_AT + 113 * SECOND)}`,
+    );
+    expect(screen.queryByText(RATE_LIMIT_MESSAGE)).toBeNull();
+    fireEvent.click(line);
+
+    const items = within(screen.getByTestId("failure-list")).getAllByRole(
+      "listitem",
+    );
+    expect(items).toHaveLength(8);
+    fireEvent.click(within(items[0]).getByRole("button"));
+    expect(items[0].textContent).toContain(RATE_LIMIT_MESSAGE);
+    fireEvent.click(
+      within(items[4]).getByRole("button", {
+        name: /routing tried 5 other accounts/,
+      }),
+    );
+    expect(items[4].textContent).toContain(
+      "Switched to Opus 5.6 on Claude 2, Claude 3, Claude 4, Claude 5, and Claude 6. Rate limit reached each time.",
+    );
+  });
+
+  it("are one card with one set of buttons while the bot is stopped on them", async () => {
+    offerRecovery(false);
+    mount(scene(null, ROWS));
+    await settle();
+
+    expect(screen.queryByTestId("failure-line")).toBeNull();
+    const card = within(screen.getByTestId("failure-card"));
+    expect(card.getByText("Rate limit reached 8 times")).toBeDefined();
+    expect(
+      card.getByText(
+        "The bot stopped. Routing tried 5 other accounts, and none could reply.",
+      ),
+    ).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    fireEvent.click(card.getByRole("button", { name: "All 8" }));
+    expect(card.getAllByRole("listitem")).toHaveLength(8);
+  });
+
+  it("keep their buttons when a send fails after them", async () => {
+    offerRecovery(false);
+    const error = brokenTurn(9);
+    mount(
+      scene(null, [
+        ...ROWS,
+        {
+          ...failedRowAt(9, 120, error),
+          id: chatTranscriptEventRowId("failed"),
+          turnId: undefined,
+          manualRungAnchorId: undefined,
+        },
+      ]),
+    );
+    await settle();
+
+    const [run, send] = screen.getAllByTestId("failure-card");
+    expect(within(run).getByText("Rate limit reached 8 times")).toBeDefined();
+    expect(within(run).getByRole("button", { name: "Retry" })).toBeDefined();
+    expect(within(send).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("are one line while the message box's routing card has the say", async () => {
+    offerRecovery(true);
+    mount(scene(null, ROWS));
+    await settle();
+
+    expect(screen.queryByTestId("failure-card")).toBeNull();
+    expect(screen.getByTestId("failure-line")).toBeDefined();
+  });
+
+  it("stay one card each in the Detailed view", async () => {
+    const [first, second, third] = rateLimitedRows(1, [0, 14, 31]);
+    mount({
+      ...scene(null, movedOnFrom([first, second, settledRow(third, 3)])),
+      courierSkin: false,
+    });
+    await settle();
+
+    expect(screen.queryByTestId("failure-line")).toBeNull();
+    expect(screen.queryByTestId("failure-card")).toBeNull();
+    expect(screen.getAllByText(RATE_LIMIT_MESSAGE)).toHaveLength(2);
+    expect(
+      screen.getAllByText("Routing couldn't recover this turn"),
+    ).toHaveLength(1);
+  });
+
+  it("keep the row the reader opened when the list draws them again", async () => {
+    mount(scene(null, movedOnFrom(BROKEN)));
+    await settle();
+    fireEvent.click(
+      screen.getByRole("button", { name: /^The bot couldn't reply 2 times/ }),
+    );
+    fireEvent.click(rowButton(1));
+
+    // What scrolling away and back does to them.
+    cleanup();
+    mount(scene(null, movedOnFrom(BROKEN)));
+    await settle();
+
+    expect(
+      [0, 1].map((at) => rowButton(at).getAttribute("aria-expanded")),
+    ).toEqual(["false", "true"]);
+  });
+
+  it("open straight to the provider's words where only one failed", async () => {
+    mount(scene(null, movedOnFrom(rateLimitedRows(1, [0]))));
+    await settle();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Rate limit reached/ }),
+    );
+    expect(screen.getByText(RATE_LIMIT_MESSAGE)).toBeDefined();
+    fireEvent.click(rowButton(0));
+    expect(screen.queryByText(RATE_LIMIT_MESSAGE)).toBeNull();
+  });
+
+  it("open the row find is on, again after the reader closed it", async () => {
+    const { adapter } = mountWithFind(scene(null, movedOnFrom(BROKEN)));
+    await settle();
+    await search(adapter(), "closed the connection");
+    const expanded = () =>
+      [0, 1].map((at) => rowButton(at).getAttribute("aria-expanded"));
+    expect(expanded()).toEqual(["true", "false"]);
+    act(() => void adapter().next());
+    await settle();
+    expect(expanded()).toEqual(["true", "true"]);
+
+    fireEvent.click(rowButton(1));
+    expect(expanded()).toEqual(["true", "false"]);
+    act(() => void adapter().next());
+    await settle();
+    act(() => void adapter().next());
+    await settle();
+
+    expect(adapter().getSnapshot().current).toBe(2);
+    expect(expanded()).toEqual(["true", "true"]);
+  });
+
+  it.each([
+    {
+      what: "a provider's words",
+      query: "session limit",
+      failed: FAILED,
+      total: 7,
+    },
+    {
+      what: "routing's account of one",
+      query: "couldn't recover",
+      failed: FAILED,
+      total: 1,
+    },
+    {
+      what: "the end of a reason",
+      query: "couldn't reply.",
+      failed: BROKEN,
+      total: 2,
+    },
+  ])(
+    "open for find on $what, once per failure",
+    async ({ query, failed, total }) => {
+      const { adapter } = mountWithFind(scene(null, movedOnFrom(failed)));
+      await settle();
+
+      await search(adapter(), query);
+
+      const { activeUnitId, current, ...found } = adapter().getSnapshot();
+      expect({ current, total: found.total }).toEqual({ current: 1, total });
+      const unit = Array.from(
+        screen
+          .getByTestId("failure-list")
+          .querySelectorAll<HTMLElement>("[data-chat-find-unit]"),
+      ).find((element) => element.dataset.chatFindUnit === activeUnitId);
+      if (unit === undefined)
+        throw new Error("the match's failure is not drawn");
+      expect(drawnTextMatches(unit, query, false)).toHaveLength(1);
+    },
+  );
+});
+
+/** What opens the failure at `at` of the open list. */
+function rowButton(at: number): HTMLElement {
+  const items = within(screen.getByTestId("failure-list")).getAllByRole(
+    "listitem",
+  );
+  return within(items[at]).getAllByRole("button")[0];
+}
+
+async function search(adapter: ChatFindAdapter, query: string): Promise<void> {
+  act(() => {
+    void adapter.search({ requestId: 1, query, matchCase: false });
+  });
+  await settle();
+}

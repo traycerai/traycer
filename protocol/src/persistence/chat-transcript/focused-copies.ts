@@ -3,8 +3,14 @@ import type {
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { shellStillRuns } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
+import type {
+  WebhookRequestDrawing,
+  WebhookStamp,
+} from "@traycer/protocol/environment/connector-webhooks";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
+  drawsRequestCard,
   focusedSandboxCard,
   isRequestAnswerMessageId,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
@@ -14,6 +20,21 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import { queuedPreparationFailureFromEventMetadata } from "@traycer/protocol/persistence/epic/chat-events";
+import type {
+  AnswersEvent,
+  ChatRequestChange,
+  ChatRequestListening,
+  ConnectorLine,
+  ConnectorPostStamp,
+  ConnectorReceiver,
+  ExternalMessageEvent,
+  ExternalMessageNote,
+  ExternalMessagePlace,
+  OutsidePlace,
+  OutsidePostCount,
+  PastEvent,
+  WaitedEvent,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   AgentFailure,
   AgentMessageDelivery,
@@ -47,6 +68,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   approvalCardText,
+  askedPost,
   nameIsWholeInput,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { courierAsksSimply } from "@traycer/protocol/host/agent/gui/courier-question-shape";
@@ -151,6 +173,8 @@ const NEUTRAL_TOOL_NAME = "tool";
  */
 const STRUCTURAL_TOOL_NAMES = new Set([
   "image_generation",
+  "traycer_finish_skill_review",
+  // What older chats, and computers from before the new name, call the same.
   "traycer_reconcile_skill",
 ]);
 
@@ -211,8 +235,12 @@ export function neutralToolCallCopy(
     connectorProposal: undefined,
     triggerProposal: undefined,
     deferredTriggerProposal: undefined,
+    webhook: undefined,
     nextSteps: undefined,
     skillChange: undefined,
+    connectorPost: undefined,
+    connectorLine: undefined,
+    answersEvent: undefined,
   };
   return copy;
 }
@@ -221,14 +249,15 @@ export function neutralToolCallCopy(
  * The one card a tool call draws in the bots view (`projectToolSegment`'s
  * precedence): a request with a form or a secret, else a send to the person
  * (drawn when it completed without error, a failed one drawn as nothing),
- * else a skill change, trigger proposal, connector proposal, sandbox
- * setup proposal, created sandbox, artifact or dashboard preview;
+ * else a skill change, webhook card, trigger proposal, connector proposal,
+ * sandbox setup proposal, created sandbox, artifact or dashboard preview;
  * `null` for a call that draws no card.
  */
 type ToolCallPayload =
   | "request"
   | "send"
   | "failedSend"
+  | "webhook"
   | "trigger"
   | "connector"
   | "sandboxSetup"
@@ -239,14 +268,12 @@ type ToolCallPayload =
   | null;
 
 function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
-  const request = block.request ?? null;
-  if (request !== null && (request.input !== null || request.secret !== null)) {
-    return "request";
-  }
+  if (drawsRequestCard(block)) return "request";
   const message = personMessageOf(block);
   if (message !== null) return message.reached ? "send" : "failedSend";
   if (block.skillChange !== undefined) return "skill";
   if ((block.agentMessageSend ?? null) === null) {
+    if (block.webhook !== undefined) return "webhook";
     if (
       block.triggerProposal !== undefined ||
       block.deferredTriggerProposal !== undefined
@@ -280,6 +307,7 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  * - a proposal: the service and dismissal, plus the trigger's visible
  *   scope, event and filters and the scope and account keys Allow rechecks.
  *   The agent's reason appears on neither card;
+ * - a webhook card: its stamp, all of which the card draws;
  * - a setup proposal: its version, environment and repository labels;
  * - a created sandbox: lookup ids and the name and shape shown when there
  *   is no live row. State, access and actions come from live reads;
@@ -287,7 +315,8 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  * - a skill change: the skill change card's stamp;
  * - a dashboard preview: the request it answers, which the card reads live;
  * - beside any of them, the bot's reaction (the mark and the message it is
- *   on).
+ *   on), the message it posted into a service, its quiet line, and the
+ *   outside message it answers.
  *
  * A stamp a call carries but does not draw is not sent, so nothing hides
  * under the card the app draws: a displaced send to the person leaves an
@@ -357,6 +386,10 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
       payload === "trigger" && block.triggerProposal !== undefined
         ? triggerProposalCopy(block.triggerProposal)
         : undefined,
+    webhook:
+      payload === "webhook" && block.webhook !== undefined
+        ? webhookStampCopy(block.webhook)
+        : undefined,
     connectorProposal:
       payload === "connector" && block.connectorProposal !== undefined
         ? connectorProposalCopy(block.connectorProposal)
@@ -382,6 +415,316 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
           ? skillChangeCopy(skillChange)
           : skillChangeMarker(),
     personReaction: reaction === null ? undefined : reactionCopy(reaction),
+    connectorPost:
+      block.connectorPost === undefined
+        ? undefined
+        : connectorPostCopy(block.connectorPost),
+    connectorLine:
+      block.connectorLine === undefined
+        ? undefined
+        : connectorLineCopy(block.connectorLine),
+    answersEvent: answersEventCopy(block.answersEvent),
+  };
+}
+
+/** The copies below are of what a chat says about a conversation outside Traycer. */
+function outsidePlaceCopy(place: OutsidePlace): Every<OutsidePlace> {
+  return {
+    id: place.id,
+    name: place.name,
+    kind: place.kind,
+    threadKey: place.threadKey,
+  };
+}
+
+function receiverCopy(
+  receiver: ConnectorReceiver | null,
+): Every<ConnectorReceiver> | null {
+  return receiver === null
+    ? null
+    : { chatId: receiver.chatId, name: receiver.name };
+}
+
+function answersEventCopy(
+  answers: AnswersEvent | undefined,
+): Every<AnswersEvent> | undefined {
+  return answers === undefined ? undefined : { messageId: answers.messageId };
+}
+
+function connectorPostCopy(
+  post: ConnectorPostStamp,
+): Every<ConnectorPostStamp> {
+  return {
+    sendId: post.sendId,
+    provider: post.provider,
+    place: outsidePlaceCopy(post.place),
+    thread: post.thread,
+    threadReference: post.threadReference,
+    status: post.status,
+    cause: post.cause,
+    reason: post.reason,
+    text: post.text,
+    files: [...post.files],
+    url: post.url,
+    dismissed: post.dismissed,
+  };
+}
+
+type LineOf<K extends ConnectorLine["kind"]> = Every<
+  Extract<ConnectorLine, { readonly kind: K }>
+>;
+
+function connectorLineCopy(line: ConnectorLine): ConnectorLine {
+  switch (line.kind) {
+    case "watching": {
+      const copy: LineOf<"watching"> = {
+        kind: "watching",
+        provider: line.provider,
+        bindingId: line.bindingId,
+        line: line.line,
+        originRef: line.originRef,
+      };
+      return copy;
+    }
+    case "receiver": {
+      const copy: LineOf<"receiver"> = {
+        kind: "receiver",
+        provider: line.provider,
+        receiver: receiverCopy(line.receiver),
+        gets: Array.isArray(line.gets) ? [...line.gets] : line.gets,
+      };
+      return copy;
+    }
+    case "changed": {
+      const copy: LineOf<"changed"> = {
+        kind: "changed",
+        provider: line.provider,
+        outcome: line.outcome,
+        line: line.line,
+        url: line.url,
+        always: line.always,
+      };
+      return copy;
+    }
+    case "place": {
+      const copy: LineOf<"place"> = {
+        kind: "place",
+        provider: line.provider,
+        place: outsidePlaceCopy(line.place),
+        thread: line.thread,
+        threadTitle: line.threadTitle,
+        level: line.level,
+        receiver: receiverCopy(line.receiver),
+      };
+      return copy;
+    }
+    case "recent": {
+      const copy: LineOf<"recent"> = {
+        kind: "recent",
+        provider: line.provider,
+        events: line.events.map(pastEventCopy),
+      };
+      return copy;
+    }
+    case "waited": {
+      const copy: LineOf<"waited"> = {
+        kind: "waited",
+        provider: line.provider,
+        events: line.events.map(waitedEventCopy),
+      };
+      return copy;
+    }
+  }
+}
+
+function pastEventCopy(event: PastEvent): Every<PastEvent> {
+  return {
+    id: event.id,
+    title: event.title,
+    at: event.at,
+    level: event.level,
+    place: event.place,
+    url: event.url,
+  };
+}
+
+function waitedEventCopy(event: WaitedEvent): Every<WaitedEvent> {
+  return {
+    id: event.id,
+    title: event.title,
+    at: event.at,
+    place: event.place,
+    url: event.url,
+    resolvedAt: event.resolvedAt,
+  };
+}
+
+function requestChangeCopy(
+  change: ChatRequestChange | undefined,
+): Every<ChatRequestChange> | undefined {
+  if (change === undefined) return undefined;
+  const always: Every<NonNullable<ChatRequestChange["always"]>> | null =
+    change.always === null
+      ? null
+      : { action: change.always.action, label: change.always.label };
+  return {
+    provider: change.provider,
+    question: change.question,
+    subject: change.subject,
+    url: change.url,
+    always,
+    acceptsAlways: change.acceptsAlways,
+  };
+}
+
+function requestListeningCopy(
+  listening: ChatRequestListening | undefined,
+): Every<ChatRequestListening> | undefined {
+  if (listening === undefined) return undefined;
+  const posts: Every<OutsidePostCount> | null =
+    listening.posts === null
+      ? null
+      : { count: listening.posts.count, more: listening.posts.more };
+  return {
+    provider: listening.provider,
+    place: outsidePlaceCopy(listening.place),
+    thread: listening.thread,
+    threadTitle: listening.threadTitle,
+    level: listening.level,
+    posts,
+    receiver: receiverCopy(listening.receiver),
+  };
+}
+
+function messagePlaceCopy(
+  place: ExternalMessagePlace,
+): Every<ExternalMessagePlace> {
+  return {
+    ...outsidePlaceCopy(place),
+    shared: place.shared,
+    thread: place.thread,
+    threadTitle: place.threadTitle,
+    threadReference: place.threadReference,
+    answerIn: place.answerIn,
+    message: place.message,
+    asked: place.asked,
+    botsInARow: place.botsInARow,
+    url: place.url,
+  };
+}
+
+type NoteOf<K extends ExternalMessageNote["kind"]> = Every<
+  Extract<ExternalMessageNote, { readonly kind: K }>
+>;
+
+function messageNoteCopy(note: ExternalMessageNote): ExternalMessageNote {
+  switch (note.kind) {
+    case "edited":
+    case "deleted":
+    case "added":
+    case "removed":
+    case "stopped":
+    case "told": {
+      const copy: NoteOf<typeof note.kind> = { kind: note.kind };
+      return copy;
+    }
+    case "reaction": {
+      const copy: NoteOf<"reaction"> = {
+        kind: "reaction",
+        emoji: note.emoji,
+        removed: note.removed,
+      };
+      return copy;
+    }
+    case "press": {
+      const copy: NoteOf<"press"> = { kind: "press", label: note.label };
+      return copy;
+    }
+    case "level":
+    case "given_back": {
+      const copy: NoteOf<typeof note.kind> = {
+        kind: note.kind,
+        level: note.level,
+      };
+      return copy;
+    }
+    case "paused":
+    case "missed": {
+      const copy: NoteOf<typeof note.kind> = {
+        kind: note.kind,
+        from: note.from,
+        to: note.to,
+      };
+      return copy;
+    }
+    case "events_ended": {
+      const copy: NoteOf<"events_ended"> = {
+        kind: "events_ended",
+        reason: note.reason,
+        at: note.at,
+      };
+      return copy;
+    }
+    case "account_changed": {
+      const copy: NoteOf<"account_changed"> = {
+        kind: "account_changed",
+        from: note.from,
+        to: note.to,
+      };
+      return copy;
+    }
+  }
+}
+
+type EventTrigger = ExternalMessageEvent["triggers"][number];
+type EventBatch = NonNullable<ExternalMessageEvent["batch"]>;
+type EventWait = NonNullable<ExternalMessageEvent["waited"]>;
+type EventState = NonNullable<ExternalMessageEvent["state"]>;
+type EventIncident = NonNullable<ExternalMessageEvent["incidents"]>[number];
+
+function messageEventCopy(
+  event: ExternalMessageEvent,
+): Every<ExternalMessageEvent> {
+  const batch: Every<EventBatch> | null =
+    event.batch === null
+      ? null
+      : {
+          count: event.batch.count,
+          open: event.batch.open,
+          firstAt: event.batch.firstAt,
+          lastAt: event.batch.lastAt,
+        };
+  const waited: Every<EventWait> | undefined = event.waited && {
+    computer: event.waited.computer,
+    offAt: event.waited.offAt,
+    onAt: event.waited.onAt,
+  };
+  const state: Every<EventState> | undefined = event.state && {
+    resolved: event.state.resolved,
+    at: event.state.at,
+  };
+  return {
+    title: event.title,
+    url: event.url,
+    reference: event.reference,
+    facts: [...event.facts],
+    triggers: event.triggers.map(
+      ({ bindingId, line }): Every<EventTrigger> => ({ bindingId, line }),
+    ),
+    batch,
+    waited,
+    state,
+    incidents: event.incidents?.map((incident): Every<EventIncident> => ({
+      id: incident.id,
+      title: incident.title,
+      at: incident.at,
+      level: incident.level,
+      place: incident.place,
+      url: incident.url,
+      reference: incident.reference,
+      priority: incident.priority,
+      state: { resolved: incident.state.resolved, at: incident.state.at },
+    })),
   };
 }
 
@@ -420,7 +763,83 @@ function connectorProposalCopy(
     catalogueId: stamp.catalogueId,
     dismissed: stamp.dismissed,
     reason: NEUTRAL_ID,
+    purpose: stamp.purpose,
+    channel:
+      stamp.channel === undefined ? undefined : channelCopy(stamp.channel),
+    place: stamp.place === undefined ? undefined : placeCopy(stamp.place),
+    repository:
+      stamp.repository === undefined
+        ? undefined
+        : repositoryCopy(stamp.repository),
   };
+}
+
+type ProposedChannel = NonNullable<ConnectorProposalStamp["channel"]>;
+
+function channelCopy(channel: ProposedChannel): Every<ProposedChannel> {
+  return {
+    state: channel.state,
+    name: channel.name,
+    url: channel.url,
+    server:
+      channel.server === undefined ? undefined : serverCopy(channel.server),
+  };
+}
+
+type ProposedServer = NonNullable<ProposedChannel["server"]>;
+
+function serverCopy(server: ProposedServer): Every<ProposedServer> {
+  return { id: server.id, name: server.name };
+}
+
+type ProposedRepository = NonNullable<ConnectorProposalStamp["repository"]>;
+
+function repositoryCopy(
+  repository: ProposedRepository,
+): Every<ProposedRepository> {
+  return {
+    state: repository.state,
+    owner: repository.owner,
+    name: repository.name,
+  };
+}
+
+function webhookStampCopy(stamp: WebhookStamp): Every<WebhookStamp> {
+  return {
+    kind: stamp.kind,
+    bindingId: stamp.bindingId,
+    name: stamp.name,
+    instruction: stamp.instruction,
+    receiverChatId: stamp.receiverChatId,
+    state: stamp.state,
+    reason: stamp.reason,
+    forkedWithoutAnswer: stamp.forkedWithoutAnswer,
+  };
+}
+
+function webhookRequestCopy(
+  request: WebhookRequestDrawing,
+): Every<WebhookRequestDrawing> {
+  return {
+    bindingId: request.bindingId,
+    name: request.name,
+    title: request.title,
+    fields: request.fields.map(
+      ({ label, value }): Every<WebhookRequestDrawing["fields"][number]> => ({
+        label,
+        value,
+      }),
+    ),
+    raw: request.raw,
+    cut: request.cut,
+    test: request.test,
+  };
+}
+
+type ProposedPlace = NonNullable<ConnectorProposalStamp["place"]>;
+
+function placeCopy(place: ProposedPlace): Every<ProposedPlace> {
+  return { name: place.name, state: place.state };
 }
 
 type InstallSnapshot = TriggerProposalStamp["installSnapshot"];
@@ -472,6 +891,19 @@ function triggerProposalCopy(
     dismissed: stamp.dismissed,
     scopeLabel: stamp.scopeLabel,
     installSnapshot: installSnapshotCopy(stamp.installSnapshot),
+    to:
+      stamp.to === undefined || stamp.to === "bot"
+        ? stamp.to
+        : (receiverCopy(stamp.to) ?? undefined),
+    heldBecause: stamp.heldBecause,
+    replaces: stamp.replaces,
+    replaced: stamp.replaced && {
+      scopeKey: stamp.replaced.scopeKey,
+      triggers: stamp.replaced.triggers.map(({ kind, parameters }) => ({
+        kind,
+        parameters: structuredClone(parameters),
+      })),
+    },
   };
 }
 
@@ -533,6 +965,32 @@ function sendCopy(receiverAgentId: string, message: string): AgentMessageSend {
     expectReply: false,
   };
   return copy;
+}
+
+/**
+ * A call that keeps a turn open for a request (`focused-outside`): still
+ * running, its shell still running, or a message it sent.
+ */
+export function openCallCopy(block: ToolCallBlock): ToolCallBlock {
+  const send = block.agentMessageSend ?? null;
+  const shell = block.managedCommand;
+  return {
+    ...neutralToolCallCopy(block),
+    error: send !== null && block.error !== null ? SEND_FAILED : null,
+    agentMessageSend: send === null ? null : sendCopy(send.receiverAgentId, ""),
+    managedCommand:
+      shell?.event === "started" && shellStillRuns(block)
+        ? {
+            event: "started",
+            commandId: shell.commandId,
+            description: "",
+            monitoring: false,
+            cwd: null,
+            lastStatus: shell.lastStatus,
+          }
+        : null,
+    answersEvent: answersEventCopy(block.answersEvent),
+  };
 }
 
 /** Where a send to another agent landed: its line opens the conversation there. */
@@ -642,6 +1100,9 @@ function requestStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
       stamp.settlement === null
         ? null
         : requestSettlementCopy(stamp.settlement, secret === null),
+    change: requestChangeCopy(stamp.change),
+    listening: requestListeningCopy(stamp.listening),
+    answersEvent: answersEventCopy(stamp.answersEvent),
   };
   return copy;
 }
@@ -715,6 +1176,8 @@ function requestSettlementCopy(
       return answerCopy;
     }),
     note: settlement.note,
+    byName: settlement.byName,
+    byUserId: settlement.byUserId,
   };
   return copy;
 }
@@ -757,6 +1220,10 @@ export function decidedApprovalCopy(block: ApprovalBlock): ApprovalBlock {
         ? null
         : decisionCopy(block.decision, request === null),
     request: request === null ? null : permissionStampCopy(request),
+    connectorLine:
+      block.connectorLine === undefined
+        ? undefined
+        : connectorLineCopy(block.connectorLine),
   };
   return copy;
 }
@@ -764,7 +1231,11 @@ export function decidedApprovalCopy(block: ApprovalBlock): ApprovalBlock {
 function decidedLineSubject(block: ApprovalBlock): ApprovalSubject {
   return {
     toolName: block.toolName,
-    description: block.toolName === null ? block.description : null,
+    description:
+      block.toolName === null ||
+      askedPost(block.toolName, block.description) !== null
+        ? block.description
+        : null,
     inputSummary: block.inputSummary,
     inputDetail:
       block.inputDetail === null
@@ -798,10 +1269,11 @@ function permissionSubject(block: ApprovalBlock): ApprovalSubject {
     detail,
   );
   // The card draws a call named by its whole input as that name alone
-  // (`nameIsWholeInput`), and otherwise heads with the description only when
-  // `approvalCardText` makes it the headline.
+  // (`nameIsWholeInput`), and otherwise heads with the description for an
+  // asked post or when `approvalCardText` makes it the headline.
   const descriptionDrawn =
-    !nameIsWholeInput(block.toolName, detail) && text.headline !== null;
+    askedPost(block.toolName, block.description) !== null ||
+    (!nameIsWholeInput(block.toolName, detail) && text.headline !== null);
   return {
     toolName: block.toolName,
     description: descriptionDrawn ? block.description : null,
@@ -827,6 +1299,7 @@ export function openApprovalCopy(block: ApprovalBlock): ApprovalBlock {
     inputDetail: null,
     decision: null,
     request: null,
+    connectorLine: undefined,
   };
   return copy;
 }
@@ -889,6 +1362,8 @@ function permissionStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
       by: settlement.by,
       answers: [],
       note: settlement.outcome === "denied" ? settlement.note : null,
+      byName: settlement.byName,
+      byUserId: settlement.byUserId,
     };
     settled = settledCopy;
   }
@@ -897,6 +1372,9 @@ function permissionStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
     input: null,
     secret: null,
     settlement: settled,
+    change: requestChangeCopy(stamp.change),
+    listening: requestListeningCopy(stamp.listening),
+    answersEvent: answersEventCopy(stamp.answersEvent),
   };
   return copy;
 }
@@ -1032,6 +1510,7 @@ function interviewStub(
     diagnostics: [],
     delivery: null,
     settlementExtensions: {},
+    answersEvent: answersEventCopy(block.answersEvent),
   };
   return copy;
 }
@@ -1324,6 +1803,54 @@ export function noticeCopy(
     providerNotice: noticeFields,
     browserSession: undefined,
     externalReply: undefined,
+    answersEvent: undefined,
+  };
+  return copy;
+}
+
+/** Keep the original reference for the viewer’s inventory, without copying prose. */
+export function browserSessionCopy(
+  block: TextBlock,
+  session: NonNullable<TextBlock["browserSession"]>,
+): TextBlock {
+  const reference: Every<typeof session> = {
+    hostId: session.hostId,
+    sessionId: session.sessionId,
+    tabId: session.tabId,
+    profile: session.profile,
+    title: session.title,
+  };
+  const copy: Every<TextBlock> = {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: block.parentBlockId,
+    type: "text",
+    text:
+      session.profile === "primary"
+        ? "Browser · Primary"
+        : "Browser · Isolated",
+    providerNotice: null,
+    browserSession: reference,
+    externalReply: undefined,
+    answersEvent: undefined,
+  };
+  return copy;
+}
+
+/** The bot's own words to an outside message, which it did not post there. */
+export function outsideAnswerCopy(block: TextBlock): TextBlock {
+  const copy: Every<TextBlock> = {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: block.parentBlockId,
+    type: "text",
+    text: block.text,
+    providerNotice: null,
+    browserSession: undefined,
+    externalReply: undefined,
+    answersEvent: answersEventCopy(block.answersEvent),
   };
   return copy;
 }
@@ -1638,11 +2165,15 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
         displayName: payload.sender.displayName,
         provider: payload.sender.provider,
         standing: undefined,
+        detail: payload.sender.detail,
+        accountId: undefined,
       };
       const copy: Every<ExternalPayload> = {
         kind: "external",
         content: richTextCopy(payload.content),
-        // The bubble draws its sender, by name and provider, and its time.
+        // A copy shares what its row shows.
+        before: undefined,
+        // The row draws its sender, place and time, and what happened there.
         sender,
         replyable: false,
         late: false,
@@ -1650,6 +2181,26 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
         // Consent belongs to the source chat's person, never to a copy's.
         fromCreator: undefined,
         textAuthor: undefined,
+        webhook:
+          payload.webhook === undefined
+            ? undefined
+            : webhookRequestCopy(payload.webhook),
+        writer: undefined,
+        deliveryId: payload.deliveryId,
+        place:
+          payload.place === undefined
+            ? undefined
+            : messagePlaceCopy(payload.place),
+        note:
+          payload.note === undefined
+            ? undefined
+            : messageNoteCopy(payload.note),
+        event:
+          payload.event === undefined
+            ? undefined
+            : messageEventCopy(payload.event),
+        happened: undefined,
+        ended: payload.ended,
       };
       return copy;
     }
@@ -1696,16 +2247,27 @@ function neutralPayload(
         displayName: null,
         provider: NEUTRAL_ID,
         standing: undefined,
+        detail: undefined,
+        accountId: undefined,
       };
       const copy: Every<ExternalPayload> = {
         kind: "external",
         content,
+        before: undefined,
         sender,
         replyable: false,
         late: false,
         occurredAt: undefined,
         fromCreator: undefined,
         textAuthor: undefined,
+        webhook: undefined,
+        writer: undefined,
+        deliveryId: undefined,
+        place: undefined,
+        note: undefined,
+        event: undefined,
+        happened: undefined,
+        ended: undefined,
       };
       return copy;
     }

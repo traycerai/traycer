@@ -8,7 +8,21 @@ import type {
   MockHandlerMap,
   MockMethodHandler,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import type {
+  HostRequestOptions,
+  RequestOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { authQueryKeys } from "@/lib/query-keys";
+import * as clients from "@/lib/host/binding-host-client";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   recordNegotiatedHostManifest,
@@ -54,11 +68,65 @@ vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
 }));
 
-// The debounce is the only timing the search adds; passing the value through
-// makes each request follow its keystroke.
-vi.mock("@/hooks/ui/use-debounced-value", () => ({
-  useDebouncedValue: <T>(value: T) => value,
-}));
+const searchTiming = vi.hoisted(() => {
+  const createHold = () => {
+    let heldQuery: string | null = null;
+    let version = 0;
+    const listeners = new Set<() => void>();
+    return {
+      get heldQuery() {
+        return heldQuery;
+      },
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getVersion: () => version,
+      setHeldQuery: (query: string | null) => {
+        heldQuery = query;
+        version += 1;
+        listeners.forEach((listener) => listener());
+      },
+    };
+  };
+  return { deferredSearch: createHold(), debouncedSearch: createHold() };
+});
+export const deferredSearch = searchTiming.deferredSearch;
+export const debouncedSearch = searchTiming.debouncedSearch;
+
+vi.mock("react", async (importOriginal) => {
+  const react = await importOriginal<typeof import("react")>();
+  return {
+    ...react,
+    useDeferredValue: (value: string) => {
+      const deferred = react.useDeferredValue(value);
+      react.useSyncExternalStore(
+        searchTiming.deferredSearch.subscribe,
+        searchTiming.deferredSearch.getVersion,
+        searchTiming.deferredSearch.getVersion,
+      );
+      return searchTiming.deferredSearch.heldQuery ?? deferred;
+    },
+  };
+});
+
+vi.mock("@/hooks/ui/use-debounced-value", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/hooks/ui/use-debounced-value")>();
+  const react = await vi.importActual<typeof import("react")>("react");
+  return {
+    ...original,
+    useDebouncedValue: (value: string, delayMs: number) => {
+      original.useDebouncedValue(value, delayMs);
+      react.useSyncExternalStore(
+        searchTiming.debouncedSearch.subscribe,
+        searchTiming.debouncedSearch.getVersion,
+        searchTiming.debouncedSearch.getVersion,
+      );
+      return searchTiming.debouncedSearch.heldQuery ?? value;
+    },
+  };
+});
 
 export const EPIC_ID = "task-search-component";
 export const HOST_ID = mockLocalHostEntry.hostId;
@@ -68,8 +136,52 @@ export const THREAD_ID = "task-search-thread";
 export const AGENT_ID = "task-search-agent";
 export const STRAY_ID = "task-search-stray";
 
+export const OTHER_HOST_ID = "other-host";
+const defaultRemote = {
+  ...mockRemoteHostEntry,
+  hostId: OTHER_HOST_ID,
+  remoteStatus: { connectivity: "online" },
+  sandbox: null,
+  publicKey: "fixture",
+  owner: { kind: "user" as const, id: OWNER_ID },
+};
+let remote: Omit<typeof defaultRemote, "owner"> & {
+  owner:
+    | typeof defaultRemote.owner
+    | { kind: "team"; id: string; name: string }
+    | null;
+} = defaultRemote;
+let localHost = mockLocalHostEntry;
+let directoryChanged: () => void;
+export function changeLocalOwner(
+  owner: NonNullable<typeof mockLocalHostEntry.owner>,
+) {
+  localHost = { ...mockLocalHostEntry, owner };
+  directoryChanged();
+}
+export function changeRemoteOwner(owner: typeof remote.owner) {
+  remote = { ...defaultRemote, owner };
+  directoryChanged();
+}
+export const remoteHandshake = vi.fn<(signal: AbortSignal) => Promise<void>>();
+class RemoteMessenger extends MockHostMessenger<HostRpcRegistry> {
+  override async request<M extends keyof HostRpcRegistry & string>(
+    method: M,
+    params: RequestOfMethod<HostRpcRegistry, M>,
+    options: HostRequestOptions,
+  ) {
+    const { abortSignal } = options.authority;
+    await remoteHandshake(abortSignal);
+    abortSignal.throwIfAborted();
+    return super.request(method, params, options);
+  }
+}
+
+export const secondSearch =
+  vi.fn<MockMethodHandler<HostRpcRegistry, "chat.search">>();
 export let queryClient: QueryClient;
 export let client: HostClient<HostRpcRegistry>;
+export let remoteClient: HostClient<HostRpcRegistry>;
 export let tabId = "";
 
 export let panel: {
@@ -78,6 +190,7 @@ export let panel: {
   inDrawer: boolean;
   tooltipsSuppressed: boolean;
   sessionHostId: string;
+  sessionClient: HostClient<HostRpcRegistry>;
 };
 
 /** What each `chat.search` request asked, in arrival order. */
@@ -175,6 +288,29 @@ beforeEach(() => {
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
+  });
+  queryClient.setQueryData(
+    authQueryKeys.hostOwnership(null, OWNER_ID, HOST_ID),
+    { hostId: HOST_ID, owner: { kind: "user", id: OWNER_ID } },
+  );
+  localHost = mockLocalHostEntry;
+  remote = defaultRemote;
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: (id) => {
+        if (id === HOST_ID) return localHost;
+        return id === OTHER_HOST_ID ? remote : null;
+      },
+      onDirectoryChanged: (listener) => {
+        directoryChanged = listener;
+        return { dispose: () => undefined };
+      },
+    },
+    leases: null,
+  });
   warmTask();
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "chat.search": (params) => {
@@ -195,15 +331,42 @@ beforeEach(() => {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
+    findHostById: (hostId) => (hostId === HOST_ID ? localHost : null),
     messenger,
   });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
+  const context = createRequestContextFixture({
+    origin: "renderer",
+    bearerToken: "token",
+  });
+  const viewer = createRequestContextFixture({
+    origin: "renderer",
+    identity: { ...context.identity, userId: OWNER_ID },
+  });
+  spine.setRequestContext(viewer);
+  remoteHandshake.mockReset().mockResolvedValue(undefined);
+  secondSearch.mockReset().mockReturnValue(answer([]));
+  const second = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (id) => (id === OTHER_HOST_ID ? remote : null),
+    messenger: new RemoteMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "remote",
+      handlers: { "chat.search": secondSearch },
+    }),
+  });
+  second.setRequestContext(viewer);
+  const named = second.createRequesterForHostId(OTHER_HOST_ID);
+  remoteClient = named;
+  vi.spyOn(clients, "resolveNamedHostClient").mockImplementation(
+    (_binding, id) => (id === OTHER_HOST_ID ? named : null),
   );
+  recordNegotiatedHostManifest(OTHER_HOST_ID, {
+    "chat.search": { major: 1, minor: 3 },
+  });
   client = spine.createRequester(mockLocalHostEntry);
   recordNegotiatedHostManifest(HOST_ID, {
-    "chat.search": { major: 1, minor: 0 },
+    "chat.search": { major: 1, minor: 1 },
   });
   requests = [];
   panel = {
@@ -212,6 +375,7 @@ beforeEach(() => {
     inDrawer: false,
     tooltipsSuppressed: false,
     sessionHostId: HOST_ID,
+    sessionClient: client,
   };
   navigateSpy.mockReset();
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
@@ -227,4 +391,7 @@ afterEach(() => {
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
   resetNegotiatedManifests();
+  resetHostConnectionRegistryForTest();
+  vi.mocked(clients.resolveNamedHostClient).mockRestore();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
 });

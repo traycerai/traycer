@@ -67,6 +67,7 @@ import "@/lib/theme-applier";
 import "@/index.css";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
+import { NotificationsMobileSheet } from "@/components/notifications/notifications-mobile-sheet";
 import { useMobileEdgeSwipes } from "@/components/layout/shell/use-mobile-edge-swipes";
 import { useShellStrip } from "@/components/layout/shell/use-shell-strip";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
@@ -238,9 +239,6 @@ const FACTORY_ID = new URLSearchParams(window.location.search).get("factory");
 /** `?drafts=1`: six stored drafts, plus Settings and History. */
 const DRAFT_TABS =
   new URLSearchParams(window.location.search).get("drafts") === "1";
-/** `?home=1` shows the system row for its `unread={null}` tone check. */
-const HOME_ROW =
-  new URLSearchParams(window.location.search).get("home") === "1";
 
 function TouchShell(): ReactNode {
   const { chrome, strip, drawer } = useShellStrip();
@@ -317,9 +315,6 @@ function seedScene(): void {
       sideTabView: BOTS_UNDER_TASKS ? "bots" : "tabs",
     },
   });
-  if (HOME_ROW) {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-  }
   if (PAIRS) seedSideStripPairs();
   else if (MARKS) seedSideStripMarks(MARK_NAMES, UNREAD_NAME);
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
@@ -491,6 +486,7 @@ export function StripFixture(): ReactNode {
         <ThemeProvider>
           <RootDndProvider>
             <TouchShell />
+            <NotificationsMobileSheet />
           </RootDndProvider>
         </ThemeProvider>
       </FixtureOrganizationContext>

@@ -56,12 +56,15 @@ export interface RoutingSettledNotice {
 export function RoutingSettledCard({
   notice,
   noticeFindUnitId,
+  time,
   reportAction,
   actions,
 }: {
   readonly notice: RoutingSettledNotice;
   /** The notice's own find unit: its headline and message are painted here. */
   readonly noticeFindUnitId: string | null;
+  /** When the turn failed, where no time stands beside the card. */
+  readonly time: ReactNode;
   /**
    * The debug icon, built by the error row that owns the report context - and
    * which puts the error and the routing rows in that context.
@@ -88,6 +91,7 @@ export function RoutingSettledCard({
         >
           <span className="font-medium text-warning-foreground">
             {notice.title}
+            {time}
           </span>
           {notice.message === null || notice.message.length === 0 ? null : (
             <span className="whitespace-pre-wrap break-words text-foreground/90">
@@ -117,7 +121,7 @@ export function RoutingSettledCard({
         </div>
       </div>
       <div className="flex flex-col gap-2 pl-5.5">
-        <SettledReceipt steps={notice.receipt.steps} />
+        <SettledReceipt steps={notice.receipt.steps} brief={false} />
         {actions}
       </div>
     </div>
@@ -134,17 +138,24 @@ export function RoutingSettledCard({
  * Outside a chat the slugs stay slugs - the honest degradation the resolver
  * itself uses for a catalogue it cannot read.
  */
-function SettledReceipt({
+export function SettledReceipt({
   steps,
+  brief,
 }: {
   readonly steps: ReadonlyArray<ProviderNoticeReceiptStep>;
+  /** One sentence where every step can be said in it; see `BriefReceipt`. */
+  readonly brief: boolean;
 }) {
   const transcript = useMaybeChatTranscript();
   const epicId = useMaybeOpenEpicHandle()?.epicId ?? null;
   if (transcript === null || epicId === null) {
-    return <ReceiptList steps={steps} modelLabelFor={RAW_MODEL_LABEL} />;
+    return (
+      <Receipt steps={steps} brief={brief} modelLabelFor={RAW_MODEL_LABEL} />
+    );
   }
-  return <ResolvedReceipt steps={steps} hostId={transcript.hostId} />;
+  return (
+    <ResolvedReceipt steps={steps} brief={brief} hostId={transcript.hostId} />
+  );
 }
 
 const RAW_MODEL_LABEL: FallbackModelLabelResolver = (_harnessId, model) =>
@@ -152,9 +163,11 @@ const RAW_MODEL_LABEL: FallbackModelLabelResolver = (_harnessId, model) =>
 
 function ResolvedReceipt({
   steps,
+  brief,
   hostId,
 }: {
   readonly steps: ReadonlyArray<ProviderNoticeReceiptStep>;
+  readonly brief: boolean;
   readonly hostId: string;
 }) {
   const client = useHostClientForHostId(hostId);
@@ -163,7 +176,66 @@ function ResolvedReceipt({
     steps.map((step) => fallbackHarnessForProviderLabel(step.providerLabel)),
     steps.length > 0,
   );
-  return <ReceiptList steps={steps} modelLabelFor={modelLabelFor} />;
+  return <Receipt steps={steps} brief={brief} modelLabelFor={modelLabelFor} />;
+}
+
+function Receipt({
+  steps,
+  brief,
+  modelLabelFor,
+}: {
+  readonly steps: ReadonlyArray<ProviderNoticeReceiptStep>;
+  readonly brief: boolean;
+  readonly modelLabelFor: FallbackModelLabelResolver;
+}) {
+  return brief && sameSwitchThroughout(steps) ? (
+    <BriefReceipt steps={steps} modelLabelFor={modelLabelFor} />
+  ) : (
+    <ReceiptList steps={steps} modelLabelFor={modelLabelFor} />
+  );
+}
+
+/** Whether the steps only change account: one model, and one ending. */
+function sameSwitchThroughout(
+  steps: ReadonlyArray<ProviderNoticeReceiptStep>,
+): boolean {
+  return (
+    steps.length > 1 &&
+    steps.every(
+      (step) =>
+        step.kind === "switch" &&
+        step.providerLabel === steps[0].providerLabel &&
+        step.modelLabel === steps[0].modelLabel &&
+        step.endedLabel === steps[0].endedLabel,
+    )
+  );
+}
+
+const accountList = new Intl.ListFormat("en", { type: "conjunction" });
+
+/** "Switched to Fable on Surya, Priya, and Ana. Rate limit reached each time." */
+function BriefReceipt({
+  steps,
+  modelLabelFor,
+}: {
+  readonly steps: ReadonlyArray<ProviderNoticeReceiptStep>;
+  readonly modelLabelFor: FallbackModelLabelResolver;
+}) {
+  const [{ providerLabel, modelLabel, endedLabel }] = steps;
+  const harnessId = fallbackHarnessForProviderLabel(providerLabel);
+  const model =
+    harnessId === null ? modelLabel : modelLabelFor(harnessId, modelLabel);
+  const accounts = accountList.format(steps.map((step) => step.profileLabel));
+  return (
+    <p
+      data-testid="routing-receipt"
+      data-find-skip="true"
+      className="m-0 text-ui-xs text-muted-foreground wrap-anywhere"
+    >
+      {`Switched to ${model} on ${accounts}. `}
+      <span className="text-destructive">{`${endedLabel} each time.`}</span>
+    </p>
+  );
 }
 
 /**

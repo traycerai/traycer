@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import {
+  boxOf,
   capsuleOf,
   expectActionsShown,
   groupOf,
@@ -323,52 +324,50 @@ test.describe("focused message widths and top actions", () => {
     page,
   }) => {
     await openWidths(page, 670);
+    const previous = await bubbleOf(page, "btw its better");
     const subject = await bubbleOf(page, "block:w-long-bot");
-    await leaveRoomAboveBubble(subject.bubble);
+    await previous.bubble.evaluate((bubble) =>
+      bubble.scrollIntoView({ block: "center" }),
+    );
     await subject.bubble.hover({ position: { x: 36, y: 20 } });
     await expectActionsShown(subject.line);
-    const points = await page.evaluate(() => {
-      const findBody = (text: string): Element => {
-        const rows = Array.from(
-          document.querySelectorAll("[data-courier-bubble-box]"),
-        );
-        const bubble = rows.find((candidate) =>
-          candidate.textContent.includes(text),
-        );
-        const body = bubble?.querySelector("[data-courier-stamp-body]");
-        if (body === null || body === undefined)
-          throw new Error(`missing ${text}`);
-        return body;
-      };
-      const endOfPrevious = document.createRange();
-      const previousBody = findBody("btw its better");
-      endOfPrevious.selectNodeContents(previousBody);
-      const previousRects = Array.from(endOfPrevious.getClientRects());
-      if (previousRects.length === 0)
-        throw new Error("expected visible previous message text");
-      const previousRect = previousRects[previousRects.length - 1];
-      const startOfCurrent = document.createRange();
-      const currentBody = findBody("Done as a rule:");
-      startOfCurrent.selectNodeContents(currentBody);
-      const currentRects = Array.from(startOfCurrent.getClientRects());
-      if (currentRects.length === 0)
-        throw new Error("expected visible text lines in both messages");
-      const currentRect = currentRects[0];
-      return {
-        start: {
-          x: currentRect.left + 3,
-          y: (currentRect.top + currentRect.bottom) / 2,
-        },
-        end: {
-          x: previousRect.left + 2,
-          y: (previousRect.top + previousRect.bottom) / 2,
-        },
-      };
-    });
-    expect(points.start.y).toBeGreaterThan(points.end.y);
-    await page.mouse.move(points.start.x, points.start.y);
+
+    // A range over the whole bubble can end on Show more instead of text.
+    const firstLine = (bubble: Locator, opening: string) =>
+      bubble.evaluate((element, words) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        for (
+          let node = walker.nextNode();
+          node !== null;
+          node = walker.nextNode()
+        ) {
+          if (!(node instanceof Text) || !node.data.includes(words)) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const line = range.getClientRects().item(0);
+          if (line === null) break;
+          return {
+            x: line.left + line.width / 2,
+            y: line.top + line.height / 2,
+          };
+        }
+        throw new Error(`No text line containing ${words}`);
+      }, opening);
+    const start = await firstLine(subject.bubble, "Done as a rule:");
+    const end = await firstLine(previous.bubble, "btw its better");
+    const pill = await boxOf(subject.line);
+    expect(start.y).toBeGreaterThan(pill.bottom);
+    expect(end.y).toBeLessThan(pill.top);
+    await page.mouse.move(start.x, start.y);
     await page.mouse.down();
-    await page.mouse.move(points.end.x, points.end.y, { steps: 16 });
+    await page.mouse.move(
+      (pill.left + pill.right) / 2,
+      (pill.top + pill.bottom) / 2,
+      {
+        steps: 8,
+      },
+    );
+    await page.mouse.move(end.x, end.y, { steps: 8 });
     await page.mouse.up();
     const selected = await page.evaluate(
       () => window.getSelection()?.toString() ?? "",
@@ -443,7 +442,17 @@ test.describe("focused message widths and top actions", () => {
     test(`${message.name} pill starts 20px in from its far corner and extends outward`, async ({
       page,
     }) => {
+      // Show each message 20 seconds after it was sent so its label stays short.
+      await page.clock.setFixedTime(
+        new Date(Date.UTC(2026, 5, 10, 12, message.bot ? 1 : 7, 20)),
+      );
       await openWidths(page, 390);
+      // Edit makes the action bar wide enough to extend past the short reply.
+      if (!message.bot) {
+        await page.evaluate(() =>
+          window.__courierBubbleLineRoom?.setEditable(true),
+        );
+      }
       const subject = await bubbleOf(page, message.text);
       await subject.bubble.hover({ position: { x: 18, y: 10 } });
       await expectActionsShown(subject.line);

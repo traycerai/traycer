@@ -63,6 +63,7 @@ const windowHost = vi.hoisted(
   (): {
     client: HostClient<HostRpcRegistry> | null;
     auth: {
+      chosenSignIn: () => ChosenSignIn;
       currentAuthEra: () => {
         readonly identity: string | null;
         readonly credentialGeneration: number;
@@ -77,8 +78,11 @@ const windowHost = vi.hoisted(
       getRequestContextProvider: () => {
         onChange: (listener: () => void) => () => void;
         onBearerRotated: (listener: () => void) => () => void;
+        onSessionVerified: (listener: () => void) => () => void;
       };
-      botConnectorSettings: () => Promise<BotConnectorSettingsResult>;
+      botConnectorSettings: (
+        request: BotConnectorSettingsRequest,
+      ) => Promise<BotConnectorSettingsResult>;
     } | null;
     fakeAuthn: FakeEnvironmentAuthn | null;
   } => ({ client: null, auth: null, fakeAuthn: null }),
@@ -161,9 +165,14 @@ import userEvent from "@testing-library/user-event";
 import { act, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
   SkillsRequestResult,
   SkillsRoute,
@@ -442,6 +451,12 @@ function mountSection(options: {
   // The fake authn has no route for this read, so it is answered and recorded here.
   const hostLists: unknown[] = [];
   windowHost.auth = {
+    chosenSignIn: () => ({
+      userId: "user-me",
+      identityGeneration: 0,
+      accountGeneration: 0,
+      sessionFamily: null,
+    }),
     currentAuthEra: () => ({ identity: "user-me", credentialGeneration: 0 }),
     environmentCloud: () => ({
       ...fakeAuthn.cloud,
@@ -477,15 +492,12 @@ function mountSection(options: {
     getRequestContextProvider: () => ({
       onChange: () => () => undefined,
       onBearerRotated: () => () => undefined,
+      onSessionVerified: () => () => undefined,
     }),
-    botConnectorSettings: () =>
-      Promise.resolve({
-        kind: "ok",
-        answer: {
-          op: "usage.list",
-          usage: { environmentId: "env-personal", installs: [] },
-        },
-      }),
+    botConnectorSettings: (request) =>
+      request.op === "usage.list"
+        ? emptyConnectorUsage(request.environmentId)
+        : Promise.resolve({ kind: "not_found" }),
   };
   windowHost.fakeAuthn = fakeAuthn;
   if (options.methods !== null) {
@@ -982,11 +994,15 @@ describe("PersonalPageFrame's source, one per pick", () => {
       expect(screen.queryByTestId("personal-source-loading")).toBeNull();
       expectNoHostReads(mounted);
       if (section === "mcp-servers") {
+        const method = "environment.configuration.mcpServers.list";
         await waitFor(() => {
-          expect(
-            mounted.sent("environment.configuration.mcpServers.list"),
-          ).toEqual([{ environmentId: "env-personal" }]);
+          expect(windowHost.fakeAuthn?.paramsOf(method)).toEqual([
+            { environmentId: "env-personal" },
+          ]);
         });
+        expect(
+          mounted.messenger.calls.some((call) => call.method === method),
+        ).toBe(false);
       } else {
         await waitFor(() => {
           expect(mounted.skillsRequests()).toEqual(

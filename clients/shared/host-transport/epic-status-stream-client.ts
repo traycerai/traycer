@@ -25,13 +25,14 @@
  */
 import {
   epicStatusSubscribeServerFrameSchemaV13,
-  epicStatusSubscribeServerFrameSchemaV15,
+  epicStatusSubscribeServerFrameSchemaV16,
   EPIC_STATUS_ARTIFACT_PAIR_MINOR,
   EPIC_STATUS_CHAT_MIGRATION_MINOR,
   EPIC_STATUS_DURABILITY_LEGS_MINOR,
   type EpicStatusSubscribeServerFrameV13,
   type EpicStatusSubscribeServerFrameV14,
   type EpicStatusSubscribeServerFrameV15,
+  type EpicStatusSubscribeServerFrameV16,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -46,7 +47,8 @@ export const EPIC_STATUS_SUBSCRIBE_METHOD = "epic.status.subscribe";
 export type EpicStatusServerFrame =
   | EpicStatusSubscribeServerFrameV13
   | EpicStatusSubscribeServerFrameV14
-  | EpicStatusSubscribeServerFrameV15;
+  | EpicStatusSubscribeServerFrameV15
+  | EpicStatusSubscribeServerFrameV16;
 
 export type EpicStatusSnapshotFrame = Extract<
   EpicStatusServerFrame,
@@ -195,7 +197,7 @@ export function parseEpicStatusFrame(
   servesArtifactPair: boolean,
 ): EpicStatusServerFrame | null {
   const schema = servesArtifactPair
-    ? epicStatusSubscribeServerFrameSchemaV15
+    ? epicStatusSubscribeServerFrameSchemaV16
     : epicStatusSubscribeServerFrameSchemaV13;
   const parsed = schema.safeParse(envelope);
   return parsed.success ? parsed.data : null;

@@ -1,3 +1,5 @@
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { canServePersonalNotifications } from "@/lib/notifications/notification-computer";
 import {
   useCallback,
   useEffect,
@@ -285,7 +287,35 @@ export function useFleetNotificationIndicators(input: {
 }) {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  const { unaskedHostIds } = input;
+  const active = input.scopes.length > 0;
+  const { entries, loading } = useHostDirectoryReading(active);
+  const entriesByHost = useMemo(() => {
+    const byHost = new Map<string, NonNullable<typeof entries>[number]>();
+    for (const entry of entries ?? []) {
+      if (!byHost.has(entry.hostId)) byHost.set(entry.hostId, entry);
+    }
+    return byHost;
+  }, [entries]);
+  const unaskedHostIds = useMemo(() => {
+    if (input.isCloud || readProcessHostRpcTierPlan().pool === null)
+      return input.unaskedHostIds;
+    const unasked = new Set(input.unaskedHostIds);
+    for (const { hostId } of input.scopes) {
+      // The list query can still be loading when the requester already
+      // knows this computer belongs to a team.
+      const entry =
+        binding?.hostClient.resolveHostById(hostId) ??
+        entriesByHost.get(hostId);
+      if (!canServePersonalNotifications(entry)) unasked.add(hostId);
+    }
+    return unasked;
+  }, [
+    binding,
+    entriesByHost,
+    input.isCloud,
+    input.scopes,
+    input.unaskedHostIds,
+  ]);
   // An unasked host's cached answer is dropped, so a later request starts
   // from nothing instead of folding an answer from before the pause.
   useEffect(() => {
@@ -293,7 +323,6 @@ export function useFleetNotificationIndicators(input: {
       forgetNotificationIndicators(queryClient, hostId);
     }
   }, [queryClient, unaskedHostIds]);
-  const active = input.scopes.length > 0;
   const subscribeAuth = useCallback(
     (notify: () => void) =>
       active ? useAuthStore.subscribe(notify) : () => {},
@@ -333,14 +362,6 @@ export function useFleetNotificationIndicators(input: {
     leasesSnapshot,
     leasesSnapshot,
   );
-  const { entries, loading } = useHostDirectoryReading(active);
-  const entriesByHost = useMemo(() => {
-    const byHost = new Map<string, NonNullable<typeof entries>[number]>();
-    for (const entry of entries ?? []) {
-      if (!byHost.has(entry.hostId)) byHost.set(entry.hostId, entry);
-    }
-    return byHost;
-  }, [entries]);
   const clients = usePerHostMemo(
     input.scopes.map((scope) => ({
       hostId: scope.hostId,
@@ -471,6 +492,8 @@ export function useFleetNotificationIndicators(input: {
           directoryLoading: item.loading,
           hasReadySession: item.session[0] === "1",
           poolRestartExpected: item.session[1] === "1",
+          // Only "reachable" is read here, and this moves no verdict to it.
+          listingUnsettled: false,
         }).status === "reachable"
       );
     },
@@ -506,7 +529,7 @@ export function useFleetNotificationIndicators(input: {
   const requestInputs = useMemo(
     () =>
       input.scopes.map((scope) => {
-        const asked = !input.unaskedHostIds.has(scope.hostId);
+        const asked = !unaskedHostIds.has(scope.hostId);
         if (!asked) {
           return {
             hostId: scope.hostId,
@@ -523,7 +546,7 @@ export function useFleetNotificationIndicators(input: {
           input: ownerSliceOf(scope.chatIds, input.chatEpicIds, input.isCloud),
         };
       }),
-    [input.scopes, input.chatEpicIds, input.isCloud, input.unaskedHostIds],
+    [input.scopes, input.chatEpicIds, input.isCloud, unaskedHostIds],
   );
   const requestsByHost = usePerHostMemo(
     requestInputs,
@@ -534,7 +557,7 @@ export function useFleetNotificationIndicators(input: {
   const specs = usePerHostMemo(
     input.scopes.map((scope, index) => {
       const { readiness, reachable } = hostInputs[index];
-      const asked = !input.unaskedHostIds.has(scope.hostId);
+      const asked = !unaskedHostIds.has(scope.hostId);
       const item: SpecInput = {
         scope: { hostId: scope.hostId, chatIds: requestsByHost[index].chatIds },
         client: clients[index],

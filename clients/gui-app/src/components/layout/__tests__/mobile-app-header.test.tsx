@@ -364,7 +364,7 @@ describe("MobileAppHeader", () => {
     presentSettingsTab("/settings/appearance");
     renderAt("/");
     expect((await screen.findByTestId("mobile-header-title")).textContent).toBe(
-      "SettingsCustomization",
+      "SettingsAppearance",
     );
     expect(screen.getByTestId("mobile-header-settings-crumb")).not.toBeNull();
   });
@@ -463,13 +463,10 @@ describe("MobileAppHeader", () => {
     ).not.toBeNull();
   });
 
-  // Notifications moved out of the hamburger drawer into this cluster; the
-  // drawer no longer carries a bell at all.
-  it("always renders the notifications control", async () => {
+  it("never draws the bell, which the menu holds", async () => {
     renderAt("/");
-    expect(
-      await screen.findByRole("button", { name: "Notifications" }),
-    ).not.toBeNull();
+    await screen.findByRole("button", { name: "Open menu" });
+    expect(screen.queryByRole("button", { name: "Notifications" })).toBeNull();
   });
 
   // The phone header drew the usage glyph whatever the switch said, the
@@ -748,9 +745,6 @@ describe("MobileAppHeader on a draft whose Send is pending", () => {
       true,
     );
     expect(isInert(screen.getByRole("button", { name: "Open menu" }))).toBe(
-      false,
-    );
-    expect(isInert(screen.getByRole("button", { name: "Notifications" }))).toBe(
       false,
     );
   });

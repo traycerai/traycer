@@ -222,6 +222,10 @@ export const hostEffectiveDeclarativeSettingsSchema = lazySchema(() =>
     ),
     shell: hostEffectiveShellSchema.nullable(),
     mcpServers: z.array(hostEffectiveMcpServerSchema),
+    /**
+     * Empty from this build on: a move reads the skills in use from the store.
+     * Kept, because earlier computers list some and the hash covers them.
+     */
     skills: z.array(hostEffectiveSkillSchema),
     modelProviders: z.array(hostEffectiveModelProviderSchema),
   }),

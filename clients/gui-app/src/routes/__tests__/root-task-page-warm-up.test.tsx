@@ -29,6 +29,9 @@ vi.mock("@/components/layout/bridges/host-tray-command-listener", () => ({
 vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
   NotificationEmissionController: () => null,
 }));
+vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
+  useAppIconBadge: () => undefined,
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useRouterState: (options: {
@@ -61,7 +64,6 @@ vi.mock("@/components/diff-worker-pool-provider", () => ({
 }));
 
 // Every warmed module, each recording that it ran.
-vi.mock("@/components/home-focus/home-focus-view", () => ({}));
 vi.mock("@/providers/draft-surface-provider", () => ({
   DraftSurfaceProvider: () => null,
 }));

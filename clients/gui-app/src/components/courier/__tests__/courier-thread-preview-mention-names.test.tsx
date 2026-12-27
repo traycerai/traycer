@@ -1,18 +1,31 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import {
   chatProjection,
   coolAllEpics,
+  rowAhead,
   warmEpic,
+  warmEpicAhead,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
+import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { publishCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const EPIC_ID = "epic-thread-preview";
@@ -71,6 +84,20 @@ function admittedTeamThread(): ChatProjection {
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  useAuthStore.setState({ profile: null });
+});
+
+it("names a mentioned chat that came ahead of the task's list as that will name it", () => {
+  const { listed } = warmEpicAhead(EPIC_ID, [
+    rowAhead(HELPER_ID, { title: "Release helper" }),
+  ]);
+  const text = `ask @chat:${EPIC_ID}/${HELPER_ID} please`;
+  const { result } = renderHook(() => useMentionNamesInText(text, "dropped"));
+  const before = result.current;
+  expect(before).toContain("Release helper");
+
+  listed();
+  expect(result.current).toBe(before);
 });
 
 describe("a thread chip's newest-message preview", () => {
@@ -176,5 +203,105 @@ describe("a thread chip's newest-message preview", () => {
     expect(screen.getAllByTestId("courier-thread-chip")).toHaveLength(1);
     expect(screen.getByText("Viewer thread")).toBeTruthy();
     expect(screen.queryByText("Team thread")).toBeNull();
+  });
+});
+
+describe("a thread chip nobody has written under yet", () => {
+  it.each([
+    ["the reader", VIEWER_ID, false, "Started by you. No replies yet."],
+    [
+      "a colleague",
+      "user-dana",
+      false,
+      "Started by Dana Okafor. No replies yet.",
+    ],
+    ["the system", "system", false, "No replies yet."],
+    [
+      "a person nobody here can name",
+      "user-unlisted",
+      false,
+      "No replies yet.",
+    ],
+    [
+      "no one its record names, and the reader's own",
+      null,
+      false,
+      "Started by you. No replies yet.",
+    ],
+    ["an outside conversation", VIEWER_ID, true, "No replies yet."],
+  ])("started by %s", (_starter, starterUserId, external, words) => {
+    useAuthStore.setState({
+      profile: {
+        userId: VIEWER_ID,
+        userName: "Robin Reader",
+        email: "robin@example.test",
+        avatarUrl: null,
+      },
+    });
+    warmEpic(EPIC_ID, [
+      chatProjection(BOT_ID, {
+        title: "Bot",
+        hostId: HOST_ID,
+        userId: VIEWER_ID,
+        chatKind: "bot",
+      }),
+      chatProjection(THREAD_ID, {
+        title: "Caching",
+        hostId: HOST_ID,
+        userId: VIEWER_ID,
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        anchorMessageId: ANCHOR_ID,
+        ...(external
+          ? {
+              external: {
+                provider: "slack",
+                conversationId: "C-eng",
+                title: "#eng",
+                url: null,
+              },
+            }
+          : {}),
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, HOST_ID);
+    handle.store.setState({
+      chatRecordStarters:
+        starterUserId === null
+          ? {}
+          : { [chatRecordKey(VIEWER_ID, HOST_ID, THREAD_ID)]: starterUserId },
+    });
+    publishCourierThreadSummary(
+      { hostId: HOST_ID, chatId: THREAD_ID },
+      { count: 0, hasHistory: false, newest: null },
+    );
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PersonMembersContext
+          value={(userId) =>
+            userId === "user-dana"
+              ? { displayName: "Dana Okafor", avatarUrl: null }
+              : null
+          }
+        >
+          <EpicSessionContext value={handle}>
+            <CourierThreadChip
+              scope={SCOPE}
+              anchorId={ANCHOR_ID}
+              align="start"
+            />
+          </EpicSessionContext>
+        </PersonMembersContext>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      within(screen.getByTestId("courier-thread-chip")).getByText(
+        /No replies yet/,
+      ).textContent,
+    ).toBe(words);
   });
 });

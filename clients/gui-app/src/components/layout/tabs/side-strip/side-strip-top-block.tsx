@@ -24,7 +24,6 @@ import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { TracyEntry } from "../use-tracy-entry";
 import type { SideFixedRowAlign } from "./side-fixed-row";
-import { SideHomeRow } from "./side-home-row";
 import { SideTracyRow } from "./side-tracy-row";
 import { SideSystemTabRow } from "./side-system-tab-row";
 import { moveFocusByArrow } from "./side-strip-handlers";
@@ -36,16 +35,13 @@ import {
   SIDE_STRIP_RAIL_NAV_CLASS,
 } from "./side-strip-tokens";
 
-export interface SideStripTopBlockProps {
+interface SideStripTopBlockProps {
   readonly edge: EdgeSide;
   readonly variant: SideTabRowVariant;
   /** macOS with the strip at the left: the first row is the title bar. */
   readonly ownsTitleBar: boolean;
   /** The drag-region class for the title row, or `undefined` when not frameless. */
   readonly dragClass: string | undefined;
-  readonly homeTabDrawn: boolean;
-  readonly homeIsActive: boolean;
-  readonly onHomeTab: () => void;
   /** Tracy's fixed row, or `null` while it is not drawn. */
   readonly tracy: TracyEntry | null;
   readonly onNewTab: () => void;
@@ -59,7 +55,7 @@ export interface SideStripTopBlockProps {
   readonly onToggleCollapsed: (() => void) | null;
   /**
    * The phone shell lists its task history under the controls: the top row,
-   * Home and New Task.
+   * New Task.
    */
   readonly taskHistory: boolean;
 }
@@ -67,14 +63,15 @@ export interface SideStripTopBlockProps {
 /**
  * What leads the task list.
  *
- * Expanded: one row of back, forward, the notifications bell, History and the
- * collapse toggle last, at the row's end. On macOS with the strip at the left
- * the row is the title bar: a fixed-height drag row that reserves the traffic
- * lights, whose empty start is where the window is dragged. Home's and Tracy's
- * fixed rows, while they are on, are under that row, above the list.
+ * Expanded: one row, back and forward at its start, then the notifications
+ * bell, History and the collapse toggle last, at its end. On macOS with the
+ * strip at the left the row is the title bar: a fixed-height drag row that
+ * reserves the traffic lights, whose empty middle is where the window is
+ * dragged. Tracy's fixed row, while enabled, is under that
+ * row, above the list.
  *
  * Collapsed, one centred column: the expand toggle, the bell and History,
- * then a divider and the tiles of Home and Tracy while they are on. Task titles are not drawn
+ * then a divider and the Tracy tile when enabled. Task titles are not drawn
  * here. The arrows are not drawn either; their shortcuts still work. Settings
  * stays in the account menu.
  *
@@ -125,7 +122,7 @@ function TaskListTopBlock(props: SideStripTopBlockProps): ReactNode {
         ownsTitleBar={props.ownsTitleBar}
         toggle={toggle}
       />
-      <TaskListHome {...props} />
+      <TaskListSystemTabs {...props} />
     </div>
   );
 }
@@ -157,16 +154,16 @@ function TaskListControls(props: {
       data-testid="side-strip-list-controls"
       className={cn(SIDE_STRIP_INSET_CLASS, "flex items-center pt-2")}
     >
-      <ListEndControls toggle={props.toggle} />
+      <ListControls toggle={props.toggle} />
     </div>
   );
 }
 
 /**
  * What leads the phone shell's task history. The first row is the header's
- * own height and inset, and starts with the header's two buttons, so they stay
- * put as the sidebar opens and closes under them: the toggle and the bell,
- * with the arrows at the row's end. Then Home, Tracy and New Task over the list. On
+ * own height and inset, and starts with the header's button, so it stays put as
+ * the sidebar opens and closes under it: the toggle, then the bell, with the
+ * arrows at the row's end. Then Tracy and New Task over the list. On
  * the open Duo the bell and New Task are on its rail instead.
  */
 function TaskHistoryControls(props: SideStripTopBlockProps): ReactNode {
@@ -209,14 +206,14 @@ function TaskHistoryControls(props: SideStripTopBlockProps): ReactNode {
 }
 
 /**
- * Home and Tracy over the task list, while they are on, then the Settings and
+ * Tracy over the task list, while enabled, then the Settings and
  * History tabs the person has open as tabs, in that order, all above the list's
  * header and outside its groups. Expanded: their fixed rows, inset as the
  * list's rows are, each icon where a task title starts. Collapsed: a divider
  * under the rail's controls, then their tiles first in the rail's 8px rhythm
  * the task tiles continue.
  */
-function TaskListHome(props: SideStripTopBlockProps): ReactNode {
+function TaskListSystemTabs(props: SideStripTopBlockProps): ReactNode {
   const fixedRows = sideFixedRows(props, "task-rows");
   const heldSettings = useTabsStore(
     (state) => fixedSystemTabItemId(state, "settings") !== null,
@@ -239,7 +236,7 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
       onClose={props.onCloseTab}
     />
   ));
-  // Home, Tracy, Settings and History are tabs, so they sit in a tablist of their own, whose
+  // Tracy, Settings and History are tabs, so they sit in a tablist of their own, whose
   // arrow keys move between them as the task list's do between its rows.
   const fixedTabs = (className: string, leadingRows: ReactNode) => (
     <div
@@ -269,8 +266,6 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
         data-testid="side-strip-rail-divider"
         className={cn(SIDE_STRIP_RAIL_DIVIDER_CLASS, "shrink-0 self-center")}
       />
-      {/* The rail's tiles stay children of its column for their spacing; Tracy's
-          keeps the 8px rhythm after Home's. */}
       {fixedTabs(
         "contents",
         <div className="flex flex-col gap-2">{fixedRows}</div>,
@@ -279,48 +274,26 @@ function TaskListHome(props: SideStripTopBlockProps): ReactNode {
   );
 }
 
-/** The fixed rows: Home, then Tracy; `null` when neither is drawn. */
 function sideFixedRows(
   props: SideStripTopBlockProps,
   align: SideFixedRowAlign,
 ): ReactNode {
-  const { homeTabDrawn, tracy, variant } = props;
-  if (!homeTabDrawn && tracy === null) return null;
-  return (
-    <>
-      {homeTabDrawn ? (
-        <SideHomeRow
-          variant={variant}
-          align={align}
-          isActive={props.homeIsActive}
-          onActivate={props.onHomeTab}
-        />
-      ) : null}
-      {tracy === null ? null : (
-        <SideTracyRow variant={variant} align={align} entry={tracy} />
-      )}
-    </>
+  const { tracy, variant } = props;
+  return tracy === null ? null : (
+    <SideTracyRow variant={variant} align={align} entry={tracy} />
   );
 }
-
 /**
- * Back, forward, the bell, History and the collapse toggle, last, at the row's
- * end. Where the row is too narrow for all five (a large interface size in
- * the narrowest list), the arrows keep a line of their own above the rest, so
- * nothing passes the list's edge and the toggle stays last.
+ * Back and forward at the row's start, then the bell, History and the collapse
+ * toggle, last, at its end. Where the row is too narrow for all five (a large
+ * interface size in the narrowest list), the arrows keep a line of their own
+ * above the rest, so nothing passes the list's edge and the toggle stays last.
  */
-function ListEndControls({
-  toggle,
-}: {
-  readonly toggle: ReactNode;
-}): ReactNode {
+function ListControls({ toggle }: { readonly toggle: ReactNode }): ReactNode {
   return (
-    <div
-      data-testid="side-strip-list-controls-end"
-      className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 [-webkit-app-region:no-drag]"
-    >
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 [-webkit-app-region:no-drag]">
       <HistoryNavButtons />
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="ms-auto flex shrink-0 items-center gap-1">
         <BellAndHistory />
         {toggle}
       </div>
@@ -343,9 +316,9 @@ function BellAndHistory(): ReactNode {
 }
 
 /**
- * The list's controls in the title band, which keeps its height: the gap the
- * window is dragged by, then back, forward, the bell, History and the toggle
- * at the end.
+ * The list's controls in the title band, which keeps its height: back and
+ * forward after the traffic lights, the gap the window is dragged by, then the
+ * bell, History and the toggle at the end.
  */
 function TitleBandListControls({
   toggle,
@@ -357,14 +330,12 @@ function TitleBandListControls({
       data-testid="side-strip-title-band-controls"
       className="flex min-w-0 flex-1 items-center gap-1"
     >
+      <HistoryNavButtons />
       <div
         aria-hidden
         data-testid="side-strip-title-band-gap"
         className="min-w-0 flex-1"
       />
-      <div className="flex shrink-0">
-        <HistoryNavButtons />
-      </div>
       <div className="flex shrink-0">
         <BellAndHistory />
       </div>

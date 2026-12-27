@@ -34,7 +34,15 @@ export function composerHonorsPin(
   pinnedHostId: string,
   fleet: SurfacePinFleetView,
 ): boolean {
-  const stage = readStagedSandbox(surfaceKey);
+  return stageHonorsPin(readStagedSandbox(surfaceKey), pinnedHostId, fleet);
+}
+
+/** The same decision for a render that already observes the stage. */
+export function stageHonorsPin(
+  stage: StagedSandbox | null,
+  pinnedHostId: string,
+  fleet: SurfacePinFleetView,
+): boolean {
   if (stage !== null && stage.phase !== "handoff") {
     const { target } = stage;
     if (target.kind === "existing" && target.hostId === pinnedHostId)
@@ -151,4 +159,11 @@ export function readComposerPlacementSnapshot(draftId: string | null): {
     ),
   );
   return { hostId, byRule: tier !== null && tier !== "effective" };
+}
+
+/** Picks `hostId` in this window's composer, as its own host picker does. */
+export function pickComposerHost(hostId: string): void {
+  useSurfaceHostSelectionStore
+    .getState()
+    .setSelection(windowSurfaceKey(), hostId);
 }

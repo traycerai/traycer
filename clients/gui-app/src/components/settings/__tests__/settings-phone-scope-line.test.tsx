@@ -77,7 +77,7 @@ vi.mock("@/stores/settings/settings-environment-pick-store", () => ({
 vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { useQuery } = await import("@tanstack/react-query");
   return {
-    useEnvironmentListQuery: (enabled: boolean) =>
+    useEnvironmentListQuery: (enabled: boolean | "at-once") =>
       useQuery({
         queryKey: ["phone-scope-environment-list"],
         queryFn: () =>
@@ -90,7 +90,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
               },
             ],
           }),
-        enabled,
+        enabled: enabled !== false,
         initialData: {
           environments: [
             {

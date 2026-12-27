@@ -412,3 +412,58 @@ describe("courier detailed view store: a view pick storage refused", () => {
     expect(viewOf(store, "chat-y")).toBe(true);
   });
 });
+
+describe("which change of view actually landed", () => {
+  it("leaves the preference stores idle until a chat can switch views", async () => {
+    const store = await loadStore();
+    const { result, rerender } = renderHook(
+      (enabled: boolean) => ({
+        key: store.useLandedViewPick("c", false, enabled),
+        choice: store.useCourierViewChoiceWhen("c", enabled),
+        detailed: store.useDefaultDetailedViewWhen(enabled),
+      }),
+      { initialProps: false },
+    );
+    const dormant = result.current;
+    act(() => {
+      store.setDefaultDetailedView(true);
+      store.setCourierDetailedView("c", true);
+    });
+    expect(result.current).toBe(dormant);
+    rerender(true);
+    expect(result.current).toEqual({
+      key: 0,
+      choice: "detailed",
+      detailed: true,
+    });
+    act(() => store.setCourierDetailedView("c", false));
+    expect(result.current.choice).toBe("conversation");
+  });
+  it("waits for the chosen rows, forgets a reversed pick, and ignores rehydration", async () => {
+    const store = await loadStore();
+    const { result, rerender } = renderHook(
+      (focused: boolean) => store.useLandedViewPick("c", focused, true),
+      { initialProps: true },
+    );
+    act(() => store.setCourierDetailedView("c", true));
+    expect(result.current).toBe(0);
+    act(() => store.setCourierDetailedView("c", false));
+    rerender(true);
+    expect(result.current).toBe(0);
+    await act(() => anotherWindowWrote({ detailedChatIds: { c: true } }));
+    rerender(false);
+    expect(result.current).toBe(0);
+    act(() => store.setCourierDetailedView("c", false));
+    expect(result.current).toBe(0);
+    rerender(true);
+    expect(result.current).toBe(1);
+    // Further facts can change the drawn view without another pick.
+    rerender(false);
+    rerender(true);
+    expect(result.current).toBe(1);
+    expect(stored()).toEqual({
+      detailedChatIds: {},
+      conversationChatIds: { c: true },
+    });
+  });
+});

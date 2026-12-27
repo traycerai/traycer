@@ -29,13 +29,13 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
+import { useConnectorSearchEntries } from "./environment/use-connector-search-entries";
 import { SettingsSearch } from "@/components/settings/settings-search-box";
 import { isSettingsSearchActive } from "@/lib/settings-search/settings-search";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
 import { HostsSidebarMeta } from "@/components/settings/hosts/hosts-sidebar-meta";
-import { useGettingStartedGuideIsComplete } from "@/components/onboarding/getting-started-checklist";
 import {
   environmentSectionShown,
   type EnvironmentPick,
@@ -96,10 +96,9 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
   const sections = visibleSettingsSections();
   const environmentPick = useEnvironmentPick();
   const canReviewMessages = useCanReviewMessages(environmentPick);
-  const guideComplete = useGettingStartedGuideIsComplete();
-  const groups = guideComplete
-    ? SETTINGS_SECTION_GROUPS.filter((group) => group.id !== "guide")
-    : SETTINGS_SECTION_GROUPS;
+  const connectorEntries = useConnectorSearchEntries(
+    searching ? environmentPick : null,
+  );
   // Keeps account-level host liveness fresh while Settings is open.
   useRegisteredHostsPollLiveness();
   return (
@@ -109,18 +108,19 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
         "flex shrink-0 flex-col gap-1 overflow-y-auto bg-background p-4",
         props.variant === "rail"
           ? "w-[clamp(13rem,20vw,17rem)] border-r border-border/60"
-          : "w-full",
+          : "@container/sections w-full",
       )}
     >
       <SidebarArtwork />
       <SettingsSearch
+        connectorEntries={connectorEntries}
         canReviewMessages={canReviewMessages}
         query={query}
         onQueryChange={setQuery}
       />
       {searching
         ? null
-        : groups.map((group, groupIndex) => (
+        : SETTINGS_SECTION_GROUPS.map((group, groupIndex) => (
             <Fragment key={group.id}>
               {groupIndex === 0 ? null : <SettingsSidebarGroupRule />}
               {renderSidebarGroupHeader(
@@ -209,10 +209,12 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
       : section.label;
   const baseClass = cn(
     "inline-flex items-center gap-3 rounded-md px-3 text-ui-sm transition-colors",
-    variant === "mobile-list" ? "py-3" : "py-2",
+    variant === "mobile-list"
+      ? "py-3 @max-xs/sections:gap-2 @max-xs/sections:px-1"
+      : "py-2",
   );
   const badge = (
-    <span className="flex min-w-5 justify-end">
+    <span className="flex min-w-5 justify-end @max-xs/sections:empty:hidden">
       <AnimatePresence initial={false}>
         {badgeModifier === null ? null : (
           <LeaderDigitBadge
@@ -232,13 +234,21 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
       </AnimatePresence>
     </span>
   );
-  const label = (
-    <>
-      <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
-      {section.id === "host" ? <HostsSidebarMeta /> : null}
-      {section.id === "skills" ? <SkillsSidebarCount /> : null}
-    </>
-  );
+  const label =
+    section.id === "host" && environmentPick.kind === "local" ? (
+      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1">
+        <span>{displayLabel}</span>
+        <HostsSidebarMeta />
+      </span>
+    ) : (
+      <>
+        <span className="min-w-0 flex-1 truncate @max-xs/sections:whitespace-normal @max-xs/sections:wrap-anywhere">
+          {displayLabel}
+        </span>
+        {section.id === "host" ? <HostsSidebarMeta /> : null}
+        {section.id === "skills" ? <SkillsSidebarCount /> : null}
+      </>
+    );
   const active = mode.activeSection === section.id;
   if (mode.kind === "modal") {
     return (

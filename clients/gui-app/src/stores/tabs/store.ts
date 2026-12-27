@@ -44,7 +44,6 @@ import {
   type SystemTabs,
 } from "@/stores/tabs/layout";
 import type { SystemTab, TabRef } from "@/stores/tabs/types";
-import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import { canMutateTabSplits } from "@/stores/tabs/tab-split-compatibility";
 import { isTabStructurallyLocked } from "@/stores/tabs/tab-structural-lock";
 import {
@@ -157,47 +156,11 @@ function itemContainsStructurallyLockedRef(item: StripItem): boolean {
 }
 
 function committedLayout(layout: PersistedTabStripLayout): CommittedTabsLayout {
-  const repaired = withHomeActivePreserved(
-    layout,
-    repairLayout(layout, isRegisteredTabKind),
-  );
+  const repaired = repairLayout(layout, isRegisteredTabKind);
   return {
     ...repaired,
     stripOrder: flattenLayoutRefs(repaired),
   };
-}
-
-/**
- * `true` when this layout's `activeItemId: null` means "the Home tab is
- * active", rather than "the strip is empty and nothing is selected".
- *
- * The two states are the same value and are told apart by the flag alone: with
- * Home off, a populated strip always has an active item and `repairLayout`
- * restores that invariant after every commit. Home is what makes null a
- * selection a populated strip can legitimately hold.
- */
-export function layoutHomeIsActive(layout: PersistedTabStripLayout): boolean {
-  return layout.activeItemId === null && isHomeTabEnabled();
-}
-
-/**
- * Re-applies a deliberate Home selection that `repairLayout` resolved away.
- *
- * `repairLayout` is pure and knows nothing about Home, so it reads a null
- * active id as "unset" and falls back to the first item - correct before Home
- * existed, and still correct for a persisted payload that simply never carried
- * one. Only the source layout can say which of the two it meant, so the
- * distinction is drawn here, at the commit boundary, rather than by teaching
- * the reducer a flag.
- */
-function withHomeActivePreserved(
-  source: PersistedTabStripLayout,
-  repaired: PersistedTabStripLayout,
-): PersistedTabStripLayout {
-  if (repaired.activeItemId === null || !layoutHomeIsActive(source)) {
-    return repaired;
-  }
-  return { ...repaired, activeItemId: null };
 }
 
 function canonicalLayoutFromState(
@@ -252,10 +215,7 @@ function reconcileLayoutRefs(
   const wanted = new Set(nextRefs.map(tabRefKey));
   const withoutMissing = flattenLayoutRefs(layout)
     .filter((ref) => !wanted.has(tabRefKey(ref)))
-    .reduce(
-      (current, ref) => removeLayoutRef(current, ref, isHomeTabEnabled()),
-      layout,
-    );
+    .reduce((current, ref) => removeLayoutRef(current, ref), layout);
   const withAdditions = nextRefs.reduce(
     (current, ref) =>
       findStripItemForRef(current, ref) === null
@@ -294,7 +254,7 @@ function firstRefPosition(
  * snapshot - into the current shape. A ref of a kind no surface opens is
  * dropped with every trace of it: a split it was one side of collapses to the
  * other side (`withRetiredSplitSidesCollapsed`), and a layout whose active
- * item held only such refs opens on its most recent task, else Home
+ * item held only such refs opens on its most recent task, otherwise the first available tab
  * (`withoutRetiredActiveItem`).
  */
 export function migrateTabsPersistedState(
@@ -365,9 +325,7 @@ function parseTabRef(value: unknown): ReadonlyArray<TabRef> {
   if (!isRegisteredTabKind(value.kind)) return [];
   if (value.kind === "history" && value.id !== "history") return [];
   if (value.kind === "settings" && value.id !== "settings") return [];
-  // Home is never persisted as a strip ref; `repairLayout` would drop one
-  // anyway, but refusing it here keeps the parsed layout honest.
-  if (value.kind === "home" || value.kind === "sample-workspace") return [];
+  if (value.kind === "sample-workspace") return [];
   return [{ kind: value.kind, id: value.id }];
 }
 
@@ -521,9 +479,7 @@ export const useTabsStore = create<TabsStoreState>()(
       dropRef: (ref) => {
         if (isTabStructurallyLocked(ref)) return;
         set((state) =>
-          committedLayout(
-            removeLayoutRef(layoutFromState(state), ref, isHomeTabEnabled()),
-          ),
+          committedLayout(removeLayoutRef(layoutFromState(state), ref)),
         );
       },
 
@@ -587,11 +543,7 @@ export const useTabsStore = create<TabsStoreState>()(
       closeSystemTab: (kind) => {
         set((state) =>
           committedLayout({
-            ...removeLayoutRef(
-              layoutFromState(state),
-              { kind, id: kind },
-              isHomeTabEnabled(),
-            ),
+            ...removeLayoutRef(layoutFromState(state), { kind, id: kind }),
             systemTabs: { ...state.systemTabs, [kind]: null },
           }),
         );
@@ -691,9 +643,7 @@ export const useTabsStore = create<TabsStoreState>()(
       version: 2,
       storage: createJSONStorage(() => tabsStorage),
       partialize: (state): PersistedTabsStoreState =>
-        committedLayout(
-          withoutSampleWorkspace(layoutFromState(state), isHomeTabEnabled()),
-        ),
+        committedLayout(withoutSampleWorkspace(layoutFromState(state))),
       migrate: (persisted) => migrateTabsPersistedStorageState(persisted),
       merge: (persisted, current) => ({
         ...current,
@@ -716,8 +666,9 @@ export const useTabsStore = create<TabsStoreState>()(
  * `currentLayout` does the same keyed on transaction depth. Both of those are
  * write-path compatibility concerns; a read-only caller must not inherit them.
  */
-export function readTabStripLayout(): PersistedTabStripLayout {
-  const state = useTabsStore.getState();
+export function selectTabStripLayout(
+  state: TabsStoreState,
+): PersistedTabStripLayout {
   return {
     version: 2,
     items: state.items,
@@ -725,6 +676,10 @@ export function readTabStripLayout(): PersistedTabStripLayout {
     systemTabs: state.systemTabs,
     activationHistory: state.activationHistory,
   };
+}
+
+export function readTabStripLayout(): PersistedTabStripLayout {
+  return selectTabStripLayout(useTabsStore.getState());
 }
 
 // Reconciliation install lives in `WindowsBridgeProvider` so the hydration

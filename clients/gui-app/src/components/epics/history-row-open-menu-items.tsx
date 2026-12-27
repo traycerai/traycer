@@ -4,8 +4,8 @@ import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { openHistoryItemInBackground } from "@/components/epics/open-history-item-in-background";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 
-// The open actions of a task row's right-click menu, shared by History and the
-// start page's Current tasks so a task behaves the same wherever it is listed.
+// The open actions of a task row's menu, shared by History and the start page's
+// Current tasks so a task behaves the same wherever it is listed.
 
 // Phases have no background-open: a phase only opens through its migration
 // route (migrationSource=phase), which a plain canvas tab can't carry, so it

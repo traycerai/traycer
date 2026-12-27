@@ -8,6 +8,7 @@ import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/des
 
 const FINISHED = {
   completedAt: 1_700_000_000_000,
+  completedInVersion2: true,
   setupReminderDismissed: true,
   moveInvitationAnswered: true,
   setupProgress: { agents: 2, appearance: 4, cookies: 1 },
@@ -104,22 +105,4 @@ it("ends the tour in a second window when the first one finishes it", async () =
   });
 
   expect([first.due(), second.due()]).toEqual([false, false]);
-});
-
-it("keeps the tour on its step when another window writes the record", async () => {
-  const touring = await openWindow("window-1");
-  const other = await openWindow("window-2");
-  act(() => {
-    touring.useOnboardingStore.getState().reseat(2);
-  });
-
-  await act(async () => {
-    other.useOnboardingStore.getState().dismissSetupReminder();
-    await main.flush();
-  });
-
-  expect(touring.useOnboardingStore.getState()).toMatchObject({
-    setupReminderDismissed: true,
-    step: 2,
-  });
 });

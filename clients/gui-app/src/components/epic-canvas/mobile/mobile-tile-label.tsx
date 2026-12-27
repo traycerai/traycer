@@ -16,6 +16,7 @@ import {
   useBrowserTabPresentation,
   type BrowserTabPresentation,
 } from "@/components/epic-canvas/canvas/browser-tab-presentation";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { useThreadTabTitle } from "@/components/epic-canvas/canvas/use-thread-tab-title";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -64,6 +65,14 @@ interface MobileTileLabelProps {
  * from its page, and hands them to `children`.
  */
 export function MobileTileLabel(props: MobileTileLabelProps): ReactNode {
+  return (
+    <ChatsAheadScope>
+      <TileLabel {...props} />
+    </ChatsAheadScope>
+  );
+}
+
+function TileLabel(props: MobileTileLabelProps): ReactNode {
   const { tile } = props;
   if (tile.type === "browser-session") {
     return <BrowserTileLabel {...props} tile={tile} />;

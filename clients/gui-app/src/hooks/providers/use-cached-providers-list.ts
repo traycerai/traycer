@@ -1,4 +1,5 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -33,18 +34,14 @@ function activeHostId(
   return client === null ? null : client.getActiveHostId();
 }
 
-/**
- * Read at render, never fetched; no observer, since it would lend the entry its
- * options. The caller observes the list, so this re-renders with it.
- */
+/** Follow cache changes without lending the entry new query options or fetching. */
 export function useCachedProvidersList(
   client: HostClient<HostRpcRegistry> | null,
 ): ProvidersListResponse | undefined {
-  const queryClient = useQueryClient();
-  const hostId = activeHostId(client);
-  return hostId === null
-    ? undefined
-    : queryClient.getQueryData<ProvidersListResponse>(providersListKey(hostId));
+  const { read, subscribe } = useCachedProvidersListSource(
+    useRequesterHostId(client),
+  );
+  return useSyncExternalStore(subscribe, () => read().list);
 }
 
 export interface CachedProvidersListRead {

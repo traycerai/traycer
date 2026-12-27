@@ -18,6 +18,14 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+
+const archiveAuth = vi.hoisted(
+  (): { current: RealSignInBinding["auth"] | null } => ({ current: null }),
+);
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -124,6 +132,7 @@ const {
     clearPendingChatCreation: vi.fn(),
     namedHostClients,
     hostBinding: () => ({
+      auth: archiveAuth.current,
       hostClient: {
         createRequesterForHostId: (hostId: string) =>
           namedHostClients.get(hostId),
@@ -265,6 +274,7 @@ import {
 } from "@/lib/drafts/draft-local-edits";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   EPIC_CREATE_SEED_HOLD_TIMEOUT_MS,
@@ -1531,6 +1541,102 @@ describe("useEpicDeleteChat", () => {
     ).toEqual(sameIdOtherHost);
   });
 
+  it.each(["owner-host", "reader-host"])(
+    "uses only the enacted computer's redirect on an older answer (mapping from %s)",
+    (host) => {
+      signInAs("viewer");
+      const { wrapper, queryClient } = makeWrapperWithClient();
+      const epicId = "epic-1";
+      const chatId = "local";
+      const hostId = "owner-host";
+      const copy = makePublishedChatTileRef({
+        taskId: epicId,
+        hostId: "reader-host",
+        ownerHostId: hostId,
+        chatId: "published",
+        ownerUserId: "viewer",
+        name: "Published",
+      });
+      const store = useEpicCanvasStore.getState();
+      const tab = store.openEpicTab(epicId, "Task");
+      store.openTileInTab(tab, copy);
+      const method = "epic.listChatPublicationTargets";
+      queryClient.setQueryData(
+        [
+          ...hostQueryKeys.method<HostRpcRegistry, typeof method>(
+            host,
+            method,
+            { epicId, chatIds: [chatId] },
+          ),
+          "viewer",
+        ],
+        { redirected: [{ chatId, publicationChatId: copy.chatId }] },
+      );
+      renderHook(() => useEpicDeleteChat(), { wrapper });
+      const opts = getCapturedMutation("epic.deleteChat")
+        .options as DeleteChatMutationOptions;
+      if (!opts.onSuccess) throw new Error("Missing delete handler");
+      opts.onSuccess(
+        { deleted: true, publicationChatId: null, outcome: "applied" },
+        { epicId, chatId, hostId },
+        {
+          hostId,
+          viewerHostId: "reader-host",
+          viewerUserId: "viewer",
+          viewerGeneration: currentViewerGeneration(),
+          ownerUserId: "viewer",
+          servingHostId: hostId,
+          cloudDeletionToken: null,
+        },
+        { client: queryClient, meta: undefined },
+      );
+      const open =
+        useEpicCanvasStore.getState().canvasByTabId[tab]?.tilesByInstanceId[
+          copy.instanceId
+        ];
+      expect(!!open).toBe(host !== hostId);
+    },
+  );
+
+  it("ignores a successful deletion answered after another sign-in, even under the same viewer id", () => {
+    signInAs("viewer");
+    const store = useEpicCanvasStore.getState();
+    const tab = store.openEpicTab("epic-1", "Task");
+    const target: EpicCanvasTileRef = {
+      type: "chat",
+      id: "chat-1",
+      instanceId: "current",
+      name: "Current",
+      hostId: "host-test",
+    };
+    store.openTileInTab(tab, target);
+    renderHook(() => useEpicDeleteChat(), { wrapper: makeWrapper() });
+    const opts = getCapturedMutation("epic.deleteChat")
+      .options as DeleteChatMutationOptions;
+    if (!opts.onSuccess) throw new Error("Missing delete handler");
+    opts.onSuccess(
+      { deleted: true, publicationChatId: "chat-1", outcome: "applied" },
+      { epicId: "epic-1", chatId: "chat-1", hostId: "host-test" },
+      {
+        hostId: "host-test",
+        viewerHostId: "host-test",
+        viewerUserId: "viewer",
+        viewerGeneration: currentViewerGeneration() - 1,
+        ownerUserId: "viewer",
+        servingHostId: "host-test",
+        cloudDeletionToken: null,
+      },
+      { client: new QueryClient(), meta: undefined },
+    );
+    expect(forceReleaseChatSession).not.toHaveBeenCalled();
+    expect(gone).toEqual([]);
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[tab]?.tilesByInstanceId[
+        target.instanceId
+      ],
+    ).toEqual(target);
+  });
+
   it("does not force-release anything when no host was active at mutate time", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("epic-1", "Target");
@@ -1971,6 +2077,138 @@ describe("useEpicArchiveChat", () => {
 });
 
 describe("useEpicArchiveChats", () => {
+  function archiveSelection(size: number) {
+    return {
+      epicId: "epic-1",
+      chats: Array.from({ length: size }, (_, index) => ({
+        chatId: `worker-${index}`,
+        hostId: "host-test",
+        selectedRows: 1,
+        coveredRows: () => 1,
+      })),
+    };
+  }
+
+  it("bounds a large archive to four in flight and finishes all 200 in order", async () => {
+    const selection = archiveSelection(200);
+    const started: string[] = [];
+    const first = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    archiveChatMutateAsync.mockImplementation(
+      async (input: ArchiveChatMutationInput) => {
+        started.push(input.chatId);
+        active++;
+        peak = Math.max(peak, active);
+        first.resolve();
+        await release.promise;
+        active--;
+        return { updated: true, outcome: "applied" };
+      },
+    );
+    const { result } = renderHook(() => useEpicArchiveChats(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      const pending = result.current.mutateAsync(selection);
+      await first.promise;
+      release.resolve();
+      const outcomes = await pending;
+      expect(outcomes).toHaveLength(200);
+      expect(outcomes.every((entry) => entry.status === "fulfilled")).toBe(
+        true,
+      );
+    });
+    expect(started).toEqual(selection.chats.map((chat) => chat.chatId));
+    expect(active).toBe(0);
+    expect(peak).toBe(4);
+  });
+
+  it("keeps the first four successes but sends no later archives on a new sign-in", async () => {
+    const session = await createRealSignInBinding();
+    archiveAuth.current = session.auth;
+    const held = Promise.withResolvers<SetChatArchivedResponse>();
+    try {
+      archiveChatMutateAsync.mockReturnValue(held.promise);
+      const { result } = renderHook(() => useEpicArchiveChats(), {
+        wrapper: makeWrapper(),
+      });
+      const pending = result.current.mutateAsync(archiveSelection(6));
+      await waitFor(() =>
+        expect(archiveChatMutateAsync).toHaveBeenCalledTimes(4),
+      );
+      await act(async () => {
+        await session.switchTo("user-b");
+        held.resolve({ updated: true, outcome: "applied" });
+        const outcomes = await pending;
+        expect(archiveChatMutateAsync).toHaveBeenCalledTimes(4);
+        expect(outcomes.map((entry) => entry.status)).toEqual([
+          "fulfilled",
+          "fulfilled",
+          "fulfilled",
+          "fulfilled",
+          "skipped",
+          "skipped",
+        ]);
+      });
+    } finally {
+      archiveAuth.current = null;
+      session.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("drains the active archives on backend pressure and reports the unsent rows", async () => {
+    const pressure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "BACKEND_PRESSURE",
+      requestId: "archive",
+      method: "epic.setChatArchived",
+      fatalDetails: null,
+    });
+    const first = Promise.withResolvers<SetChatArchivedResponse>();
+    const refused = Promise.withResolvers<void>();
+    archiveChatMutateAsync.mockImplementation(
+      (input: ArchiveChatMutationInput) => {
+        if (input.chatId === "worker-0") return first.promise;
+        if (input.chatId === "worker-1") {
+          refused.resolve();
+          return Promise.reject(pressure);
+        }
+        return Promise.resolve({ updated: true, outcome: "applied" });
+      },
+    );
+    const { result } = renderHook(() => useEpicArchiveChats(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      const pending = result.current.mutateAsync(archiveSelection(6));
+      await refused.promise;
+      first.resolve({ updated: true, outcome: "applied" });
+      const outcomes = await pending;
+      expect(archiveChatMutateAsync).toHaveBeenCalledTimes(4);
+      expect(outcomes.map((entry) => entry.status)).toEqual([
+        "fulfilled",
+        "rejected",
+        "fulfilled",
+        "fulfilled",
+        "skipped",
+        "skipped",
+      ]);
+      expect(outcomes[1]).toEqual({ status: "rejected", reason: pressure });
+    });
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "Couldn't confirm all 6 selected agents were archived.",
+      ),
+      expect.anything(),
+    );
+  });
+
   it("tracks the aggregate archive batch with a Query mutation", async () => {
     let resolveArchive: (value: SetChatArchivedResponse) => void = () => {
       throw new Error("Archive resolver is unavailable");

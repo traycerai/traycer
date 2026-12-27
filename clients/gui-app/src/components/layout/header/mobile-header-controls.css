@@ -1,29 +1,46 @@
 /* The clock and radios end at 96pt on the open Duo and at 167pt on the closed
-   one held upright. Only these controls enter the column. The shell keeps its
-   full inset. */
-[data-mobile-status-rail] {
+   one held upright. Only these controls enter the column, the bell first. The
+   shell keeps its full inset. */
+[data-mobile-rail-bell] {
   top: 112px;
 }
 
-[data-mobile-status-rail="closed-upright"] {
+[data-mobile-status-rail] {
+  top: 160px;
+}
+
+[data-mobile-rail-bell="closed-upright"] {
   top: 180px;
+}
+
+[data-mobile-status-rail="closed-upright"] {
+  top: 228px;
 }
 
 /* On its side the closed Duo shows no clock. Its camera is in the column's top
    corner, down to 67pt, when the column is at the left, and in the bottom
    corner, up from 67pt, when it is at the right. */
-[data-mobile-status-rail="closed-left"] {
+[data-mobile-rail-bell="closed-left"] {
   top: 80px;
 }
 
-[data-mobile-status-rail="closed-right"] {
+[data-mobile-status-rail="closed-left"] {
+  top: 128px;
+}
+
+[data-mobile-rail-bell="closed-right"] {
   top: 16px;
+}
+
+[data-mobile-status-rail="closed-right"] {
+  top: 64px;
 }
 
 [data-mobile-status-rail="closed-right"] [data-mobile-rail-new-task] {
   bottom: 64px;
 }
 
+[data-mobile-rail-bell] button,
 [data-mobile-status-rail] button {
   width: 44px;
   height: 44px;

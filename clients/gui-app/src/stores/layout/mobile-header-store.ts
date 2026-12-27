@@ -44,11 +44,6 @@ interface MobileHeaderState {
    * renders them from inside its own task, so they read that task's state; the
    * header only places them.
    */
-  readonly notificationSlot: HTMLElement | null;
-  readonly setNotificationSlot: (node: HTMLElement | null) => void;
-  /** First on the open Duo's rail, where the sidebar's bell is drawn. */
-  readonly railNotificationSlot: HTMLElement | null;
-  readonly setRailNotificationSlot: (node: HTMLElement | null) => void;
   readonly newTaskSlot: HTMLElement | null;
   readonly setNewTaskSlot: (node: HTMLElement | null) => void;
   readonly railSlot: HTMLElement | null;
@@ -119,11 +114,6 @@ export const useMobileHeaderStore = create<MobileHeaderState>((set) => ({
       return { frontTabTabIds: next };
     });
   },
-  notificationSlot: null,
-  setNotificationSlot: (notificationSlot) => set({ notificationSlot }),
-  railNotificationSlot: null,
-  setRailNotificationSlot: (railNotificationSlot) =>
-    set({ railNotificationSlot }),
   newTaskSlot: null,
   setNewTaskSlot: (newTaskSlot) => set({ newTaskSlot }),
   railSlot: null,

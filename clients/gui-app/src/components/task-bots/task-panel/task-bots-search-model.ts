@@ -66,11 +66,14 @@ export type TaskSearchMessageSource = "own-words";
 export interface TaskSearchMessageHit {
   readonly match: ChatSearchMessageMatch;
   readonly source: TaskSearchMessageSource;
+  readonly hostId: string;
 }
 
 export interface TaskSearchResult {
   readonly key: string;
   readonly subject: TaskSearchSubject;
+  /** Whether the current query matched this chat's title. */
+  readonly titleMatched: boolean;
   /** Its matching messages, when its message text matched. */
   readonly message: TaskSearchMessageHit | null;
 }
@@ -95,6 +98,11 @@ const TITLE_KIND_OF_ROLE: Readonly<Record<TaskChatRole, ChatTitleKind>> = {
  * query's matches where those are all the new query can match.
  */
 export interface TaskSearchIndex {
+  readonly keys: ReadonlyMap<string, string>;
+  readonly unlisted: ReadonlySet<string>;
+  readonly hosts: ReadonlyMap<string, readonly string[]>;
+  readonly excluded: ReadonlySet<string>;
+  readonly incomplete: boolean;
   readonly subjects: ReadonlyMap<string, TaskSearchSubject>;
   /** The listed chats whose title matches `query`, best first. */
   readonly matchTitles: (query: string) => ReadonlyArray<{
@@ -108,7 +116,58 @@ export interface TaskSearchIndex {
  * unless `showArchived`, threads someone has written in, and teammates' bots
  * and threads.
  */
+function identityKey(
+  epicId: string,
+  hostId: string,
+  owner: string,
+  chatId: string,
+) {
+  return JSON.stringify([epicId, hostId, owner, chatId]);
+}
+
+/** The visible rail omits archived bots, their threads and some chats
+ * without a listed parent. Read the same authorized records before that
+ * grouping. Only a stated bot or thread can supply an unlisted target. */
+function unlistedCloudChats(
+  input: {
+    epicId: string;
+    cloudChats: readonly CloudChatSummaryV14[];
+    chats: readonly TaskChatRow[];
+  },
+  known: ReadonlyMap<string, string>,
+  excluded: ReadonlySet<string>,
+) {
+  const records = new Map(input.chats.map((row) => [row.id, row]));
+  const rows = new Map<string, CloudChatSummaryV14>();
+  let incomplete = false;
+  for (const chat of input.cloudChats) {
+    const { identity, ownerHostId, chatKind } = chat;
+    const { chatId, ownerUserId, taskId } = identity;
+    if (taskId !== input.epicId || chatKind === "agent") continue;
+    const key = identityKey(taskId, ownerHostId, ownerUserId, chatId);
+    if (known.has(key) || excluded.has(key)) continue;
+    const held = records.get(chatId);
+    if (held?.pendingMove) continue;
+    // A different computer for this same owner may be a move. A record
+    // on this host under another owner cannot authorize a jump either.
+    if (
+      !chatKind ||
+      held?.userId === ownerUserId ||
+      held?.hostId === ownerHostId
+    ) {
+      incomplete = true;
+      continue;
+    }
+    rows.set(key, chat);
+  }
+  return { rows, incomplete };
+}
+
 export function taskSearchIndex(input: {
+  readonly epicId: string;
+  readonly cloudChats: readonly CloudChatSummaryV14[];
+  readonly viewer: string;
+  readonly sessionHostId: string;
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly bots: ReadonlyArray<TaskBotSummary>;
@@ -118,11 +177,66 @@ export function taskSearchIndex(input: {
 }): TaskSearchIndex {
   const subjects = taskSearchSubjects(input);
   const candidates = titleCandidates(input, subjects);
+  const keys = new Map<string, string>();
+  const hosts = new Map<string, string[]>();
+  const excluded = new Set<string>();
+  let incomplete = false;
+  const add = (key: string, host: string, owner: string, id: string) => {
+    if (
+      !host ||
+      !owner ||
+      host === "pool" ||
+      (owner !== input.viewer && !owner.startsWith("env_"))
+    ) {
+      incomplete = true;
+      return;
+    }
+    const owners = hosts.get(host) ?? [];
+    if (!owners.includes(owner)) owners.push(owner);
+    hosts.set(host, owners);
+    keys.set(identityKey(input.epicId, host, owner, id), key);
+  };
+  for (const chat of input.chats) {
+    const owner = chat.userId ?? (chat.ownedByViewer ? input.viewer : "");
+    const host =
+      chat.hostId ?? (owner === input.viewer ? input.sessionHostId : "");
+    const subject = subjects.get(chat.id);
+    if (chat.pendingMove || !subject || !searchedInOwnWords(subject)) {
+      excluded.add(identityKey(input.epicId, host, owner, chat.id));
+      continue;
+    }
+    add(chat.id, host, owner, chat.id);
+  }
+  for (const [key, subject] of candidates) {
+    if (subject.kind !== "teammate-bot" && subject.kind !== "teammate-thread")
+      continue;
+    const { identity, ownerHostId } = subject.chat;
+    if (identity.taskId !== input.epicId) continue;
+    subjects.set(key, subject);
+    add(key, ownerHostId, identity.ownerUserId, identity.chatId);
+  }
+  const unlisted = new Set<string>();
+  const extra = unlistedCloudChats(input, keys, excluded);
+  if (extra.incomplete) incomplete = true;
+  for (const [key, chat] of extra.rows) {
+    const { identity, ownerHostId } = chat;
+    subjects.set(key, {
+      kind: chat.chatKind === "bot" ? "teammate-bot" : "teammate-thread",
+      chat,
+    });
+    unlisted.add(key);
+    add(key, ownerHostId, identity.ownerUserId, identity.chatId);
+  }
   const match = chatSearchMatcher(
     [...candidates].map(([id, subject]) => ({ id, title: titleOf(subject) })),
   );
   return {
     subjects,
+    keys,
+    hosts,
+    excluded,
+    unlisted,
+    incomplete,
     matchTitles: (query) => {
       return match(query).flatMap((row) => {
         const subject = candidates.get(row.id);
@@ -146,30 +260,51 @@ export function taskSearchResults(
   input: {
     readonly query: string;
     /** Matches in what the bots view draws: the person's words and the bot's replies. */
-    readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
+    readonly ownWords: ReadonlyArray<TaskSearchMessageHit>;
   },
-): TaskSearchResults {
+): TaskSearchResults & { readonly missing: ReadonlySet<string> } {
   const { subjects } = index;
   // The matcher answers a blank query with every row; a blank query matches
   // no title here.
   const titleMatches =
     input.query.trim().length === 0 ? [] : index.matchTitles(input.query);
-  const hits = messageHitsByChat(input, subjects);
+  const hits = new Map<string, TaskSearchMessageHit>();
+  const missing = new Set<string>();
+  for (const hit of input.ownWords) {
+    const { match, hostId } = hit;
+    const identity = identityKey(
+      match.epicId,
+      hostId,
+      match.ownerUserId,
+      match.chatId,
+    );
+    if (index.excluded.has(identity) || match.mark?.chatKind === "agent")
+      continue;
+    const key = index.keys.get(identity);
+    // A chat with no record can have been removed or moved. Its mark alone
+    // cannot restore a tab or disambiguate this task's live destination.
+    if (key === undefined) {
+      missing.add(hostId);
+      continue;
+    }
+    if (!hits.has(key)) hits.set(key, hit);
+  }
   const results: TaskSearchResult[] = [];
   const listed = new Set<string>();
   for (const { key, subject } of titleMatches) {
-    const ownChat = isOwnSubject(subject);
     results.push({
       key,
       subject,
-      message: ownChat ? (hits.get(key) ?? null) : null,
+      titleMatched: true,
+      message: hits.get(key) ?? null,
     });
-    if (ownChat) listed.add(key);
+    listed.add(key);
   }
   for (const [chatId, hit] of hits) {
     if (listed.has(chatId)) continue;
     results.push({
       key: chatId,
+      titleMatched: false,
       subject: subjects.get(chatId) ?? {
         kind: "other",
         chatId,
@@ -181,9 +316,12 @@ export function taskSearchResults(
     });
   }
   const found = results.filter((result) => isSearchable(result.subject));
+  const inOther = (result: TaskSearchResult) =>
+    result.subject.kind === "other" || index.unlisted.has(result.key);
   return {
-    inBots: found.filter((result) => result.subject.kind !== "other"),
-    other: found.filter((result) => result.subject.kind === "other"),
+    missing,
+    inBots: found.filter((result) => !inOther(result)),
+    other: found.filter(inOther),
   };
 }
 
@@ -210,24 +348,6 @@ function isSearchable(subject: TaskSearchSubject): boolean {
         subject.titleKind === "thread"
       );
   }
-}
-
-/**
- * Each bot's and thread's message hit, in the order the host ranked them.
- */
-function messageHitsByChat(
-  input: {
-    readonly ownWords: ReadonlyArray<ChatSearchMessageMatch>;
-  },
-  subjects: ReadonlyMap<string, TaskSearchSubject>,
-): ReadonlyMap<string, TaskSearchMessageHit> {
-  const hits = new Map<string, TaskSearchMessageHit>();
-  for (const match of input.ownWords) {
-    const subject = subjects.get(match.chatId);
-    if (subject === undefined || !searchedInOwnWords(subject)) continue;
-    hits.set(match.chatId, { match, source: "own-words" });
-  }
-  return hits;
 }
 
 /**
@@ -270,11 +390,17 @@ function titleCandidates(
     if (subject.kind === "thread" && !threadWritten(chat)) continue;
     candidates.set(chat.id, subject);
   }
+  const recorded = new Map(input.chats.map((chat) => [chat.id, chat]));
   for (const bot of input.teammates) {
     candidates.set(bot.key, { kind: "teammate-bot", chat: bot.chat });
     for (const thread of bot.threads) {
       // The person's own is among `chats` above once its record has arrived.
-      if (thread.isOwnedByViewer && subjects.has(thread.identity.chatId))
+      const existing = recorded.get(thread.identity.chatId);
+      if (
+        existing &&
+        existing.hostId === thread.ownerHostId &&
+        existing.userId === thread.identity.ownerUserId
+      )
         continue;
       candidates.set(`${bot.key}:${thread.identity.chatId}`, {
         kind: "teammate-thread",
@@ -311,10 +437,6 @@ export function titleOf(subject: TaskSearchSubject): string {
   }
 }
 
-function isOwnSubject(subject: TaskSearchSubject): boolean {
-  return subject.kind !== "teammate-bot" && subject.kind !== "teammate-thread";
-}
-
 /**
  * Where each of the task's chats sits in the Bots panel: a listed bot, a
  * thread of one, an agent under one, or nowhere in it.
@@ -323,16 +445,21 @@ function taskSearchSubjects(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly bots: ReadonlyArray<TaskBotSummary>;
-}): ReadonlyMap<string, TaskSearchSubject> {
+}): Map<string, TaskSearchSubject> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
-  const placed = input.chats.map((chat) => ({
-    chat,
-    role: classifyTaskChat(classifiableChat(chat), census),
-  }));
+  const placed = input.chats.map((chat) => {
+    const record = classifiableChat(chat);
+    // Search waits for the parent kind before treating this chat or its
+    // descendants as part of a bot's group, even when the panel knows the parent.
+    const role = awaitsParentKind(record)
+      ? null
+      : classifyTaskChat(record, census);
+    return { chat, role };
+  });
   const roles = new Map(placed.map(({ chat, role }) => [chat.id, role]));
   const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot]));
   const listedBotOf = (chat: TaskChatRow): TaskBotSummary | null => {
@@ -363,7 +490,7 @@ function taskSearchSubjects(input: {
 
 function subjectOf(
   chat: TaskChatRow,
-  role: TaskChatRole,
+  role: TaskChatRole | null,
   bot: TaskBotSummary | null,
 ): TaskSearchSubject {
   if (bot !== null) {
@@ -382,9 +509,6 @@ function subjectOf(
     chatId: chat.id,
     title: chat.title,
     unstatedNested: role === "agent" && chat.chatKind === null,
-    // A chat whose parent's kind is not confirmed yet is no bot to name.
-    titleKind: awaitsParentKind(classifiableChat(chat))
-      ? "chat"
-      : TITLE_KIND_OF_ROLE[role],
+    titleKind: role === null ? "chat" : TITLE_KIND_OF_ROLE[role],
   };
 }

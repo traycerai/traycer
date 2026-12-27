@@ -1,6 +1,5 @@
 import {
   focusManager,
-  hashKey,
   queryOptions,
   QueryClient,
   QueryClientProvider,
@@ -290,6 +289,15 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     },
     directory: null,
     auth: {
+      currentAuthEra: () => ({
+        identity: "test-user",
+        credentialGeneration: 1,
+      }),
+      getRequestContextProvider: () => ({
+        onChange: () => () => undefined,
+        onBearerRotated: () => () => undefined,
+        onSessionVerified: () => () => undefined,
+      }),
       chosenSignIn: () => ({
         identityGeneration: 1,
         accountGeneration: 1,
@@ -407,9 +415,6 @@ vi.mock("@/components/settings/settings-search-box", () => ({
 vi.mock("@/providers/keybinding-context", () => ({
   singleDigitLeaderDigitFor: () => "1",
   useSettingsLeaderModifierForIndex: () => null,
-}));
-vi.mock("@/components/onboarding/getting-started-checklist", () => ({
-  useGettingStartedGuideIsComplete: () => true,
 }));
 vi.mock(
   "@/components/settings/environment/environment-sidebar-switcher",
@@ -649,6 +654,7 @@ function HostScopePage(): React.ReactNode {
           offlineRetryPending={false}
           computerNeeded={false}
           operation={null}
+          updateFailure={null}
           drainGate={null}
         />
       ) : null}
@@ -701,6 +707,14 @@ function renderPage(queryClient: QueryClient) {
     <QueryClientProvider client={queryClient}>
       <HostScopePage />
     </QueryClientProvider>,
+  );
+}
+
+/** The header's "⋯", which Radix opens on the pointer going down. */
+function openHeaderMenu(hostName: string): void {
+  fireEvent.pointerDown(
+    screen.getByRole("button", { name: `More actions for ${hostName}` }),
+    { button: 0 },
   );
 }
 
@@ -828,8 +842,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       screen.getByText("Status, updates and maintenance for Host X."),
     ).not.toBeNull();
     expect(
-      screen.getByTestId("host-overview-installation-needs-connection")
-        .textContent,
+      screen.getByTestId("host-overview-offline-notice").textContent,
     ).toContain("Host X");
     expect(harness.statusCalls["host-x"] ?? 0).toBe(0);
   });
@@ -865,9 +878,11 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
         "Can't reach Host X. Auto-update settings still apply at its next check-in; everything else here needs a connection.",
       ),
     ).toBeTruthy();
+    openHeaderMenu("Host X");
     expect(
-      screen.getByRole("button", { name: "Remove from account" }),
+      screen.getByRole("menuitem", { name: "Remove from account…" }),
     ).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("traycer login");
     expect(harness.statusCalls["host-x"] ?? 0).toBe(0);
@@ -1024,12 +1039,15 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     queryClient: QueryClient,
     hostId: string,
   ): () => number {
+    const statusHash = queryClient.defaultQueryOptions({
+      queryKey: statusKeyOf(hostId),
+    }).queryHash;
     let started = 0;
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
       if (
         event.type === "updated" &&
         event.action.type === "fetch" &&
-        event.query.queryHash === hashKey(statusKeyOf(hostId))
+        event.query.queryHash === statusHash
       )
         started += 1;
     });
@@ -1614,8 +1632,10 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     });
     renderPage(queryClient);
 
+    await screen.findByRole("button", { name: "More actions for Host A" });
+    openHeaderMenu("Host A");
     fireEvent.click(
-      await screen.findByRole("button", { name: "Remove from account" }),
+      screen.getByRole("menuitem", { name: "Remove from account…" }),
     );
     expect(
       await screen.findByTestId("confirm-destructive-dialog"),
@@ -1627,15 +1647,15 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       expectNamesHostX();
       expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
       expect(
-        screen.getByTestId("host-overview-installation-needs-connection")
-          .textContent,
+        screen.getByTestId("host-overview-offline-notice").textContent,
       ).toContain("Host X");
     });
     expect(hostXMessenger.calls).toEqual([]);
     hostAMessenger.calls.length = 0;
     hostXMessenger.calls.length = 0;
+    openHeaderMenu("Host X");
     fireEvent.click(
-      screen.getByRole("button", { name: "Remove from account" }),
+      screen.getByRole("menuitem", { name: "Remove from account…" }),
     );
     const xDialog = await screen.findByTestId("confirm-destructive-dialog");
     fireEvent.click(
@@ -1912,11 +1932,6 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     expect(
       within(installation).getByTestId("host-scope-connecting"),
     ).not.toBeNull();
-    expect(
-      within(installation).queryByTestId(
-        "host-overview-installation-needs-connection",
-      ),
-    ).toBeNull();
   });
 });
 

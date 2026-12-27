@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
+import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
 interface EpicSelectorsMockState {
@@ -19,15 +21,29 @@ const epicSelectorsMockState = vi.hoisted((): EpicSelectorsMockState => ({
   retryMigration: vi.fn(),
 }));
 
+// The migration's Close action uses the same live strip as the tab header.
+installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+
 const navigateMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigateMock,
+  useRouter: () => ({
+    state: {
+      location: {
+        pathname: `/epics/epic-a/${useEpicCanvasStore.getState().activeTabId}`,
+      },
+    },
+  }),
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicMigrationState: () => epicSelectorsMockState.migration,
   useEpicRetryMigration: () => epicSelectorsMockState.retryMigration,
+}));
+
+vi.mock("@/components/migration-lesson/use-migration-lesson-window", () => ({
+  useMigrationLessonWindow: () => null,
 }));
 
 describe("<EpicMigrationModal />", () => {
@@ -42,6 +58,7 @@ describe("<EpicMigrationModal />", () => {
     };
     epicSelectorsMockState.retryMigration = vi.fn();
     navigateMock.mockReset();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
   });
 
@@ -108,6 +125,50 @@ describe("<EpicMigrationModal />", () => {
     expect(screen.getByText("Prepare")).toBeTruthy();
     expect(screen.queryByText("This usually takes under a minute.")).toBeNull();
     expect(screen.getByTestId("epic-shell").getAttribute("inert")).toBe("");
+  });
+
+  it("gives work a fresh minute after removal and puts a lost connection first", () => {
+    vi.useFakeTimers();
+    const running = {
+      status: "running",
+      phase: "prepare",
+      chunksDone: 0,
+      chunksTotal: 1,
+    } as const;
+    const removal = { ...running, waitingFor: "removal" } as const;
+    const line = "Waiting for old data to be removed.";
+    epicSelectorsMockState.migration = running;
+    const { rerender } = render(<EpicMigrationModal tabId="tab-a" />);
+    const show = (migration: EpicMigrationSlice) => {
+      epicSelectorsMockState.migration = migration;
+      rerender(<EpicMigrationModal tabId="tab-a" />);
+    };
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(screen.getByText(/taking longer than usual/)).toBeTruthy();
+    show(removal);
+    act(() => {
+      vi.advanceTimersByTime(90_000);
+    });
+    expect(screen.getByText(line)).toBeTruthy();
+    expect(screen.getByText("Prepare")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    show({ ...removal, waitingForConnection: true });
+    expect(screen.getByText("Waiting for a connection")).toBeTruthy();
+    expect(screen.queryByText(line)).toBeNull();
+    show(removal);
+    expect(screen.getByText(line)).toBeTruthy();
+    show(running);
+    act(() => {
+      vi.advanceTimersByTime(59_999);
+    });
+    expect(screen.getByText("This usually takes under a minute.")).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.getByText(/taking longer than usual/)).toBeTruthy();
   });
 
   it("says after a minute that it takes longer than usual, across its steps", () => {
@@ -217,10 +278,11 @@ describe("<EpicMigrationModal />", () => {
       chunksTotal: 0,
       failureCode: "TOO_LARGE",
     };
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "Task");
     const tree = () => (
       <div data-testid="epic-pane" className="relative">
         <div data-testid="epic-shell" data-epic-shell-root="true" />
-        <EpicMigrationModal tabId="tab-a" />
+        <EpicMigrationModal tabId={tabId} />
       </div>
     );
     const view = render(tree());

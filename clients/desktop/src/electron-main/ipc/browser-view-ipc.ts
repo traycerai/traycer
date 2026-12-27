@@ -1,3 +1,5 @@
+import { DirectLoginRemovals } from "../browser-sessions/direct-login-removals";
+import { registerRemoteMcpLogin } from "./remote-mcp-login";
 import { showOpenDialog } from "../app/open-dialog";
 import { BrowserDesktopControl } from "../browser-sessions/browser-desktop-control";
 import { createNativeCaptureDrawSignal } from "../browser-view/capture/native-capture-draw-signal";
@@ -609,6 +611,7 @@ export function registerBrowserViewIpc(
     const window = bridge.windowRegistry.getRecordById(windowId)?.window;
     return isElectronBrowserWindow(window) ? window : null;
   };
+  const directRemovals = new DirectLoginRemovals(bridge);
   const manager = new BrowserViewManager({
     attachRendererGuest: (windowId, request) =>
       requestRendererGuestMount(bridge, windowId, request),
@@ -725,6 +728,7 @@ export function registerBrowserViewIpc(
       // the fresh renderer and new state every forget path must keep in step.
       // This reproduces what a renderer-owned socket did.
       sessions.closeWindow(windowId);
+      directRemovals.closeWindow(windowId);
     },
     send: (windowId, channel, payload) =>
       bridge.safeSendToWindow(windowId, channel, payload),
@@ -1207,6 +1211,12 @@ export function registerBrowserViewIpc(
     appVersion: app.getVersion(),
     hostTokens: bridge.hostTokens,
   });
+  registerRemoteMcpLogin(
+    bridge,
+    browserSessionsDirectory,
+    transportDepsFor,
+    () => jarPlanePrincipal()?.userId ?? null,
+  );
   const openBrowserTransport: BrowserSessionsRegistryDeps["openTransport"] = (
     target,
     userId,
@@ -1531,6 +1541,7 @@ export function registerBrowserViewIpc(
   const followAccountForDurableJar = (): void => {
     const accountId = jarPlanePrincipal()?.userId ?? null;
     if (accountId === followedPrimaryAccountId) return;
+    directRemovals.cancelPending();
     followedPrimaryAccountId = accountId;
     const switchAccount = (): void => {
       setBrowserPrimaryAccount(accountId);
@@ -1628,6 +1639,15 @@ export function registerBrowserViewIpc(
   );
 
   bridge.handleInvoke(
+    RunnerHostInvoke.browserViewDirectRemoval,
+    (event, payload) => {
+      const windowId = readSenderWindowId(bridge, event);
+      manager.windows.ensureResetListener(windowId);
+      return directRemovals.handle(windowId, payload, followedPrimaryAccountId);
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.browserViewSessionsOpen,
     (event, payload) => {
       const windowId = readSenderWindowId(bridge, event);
@@ -1691,7 +1711,7 @@ export function registerBrowserViewIpc(
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewGuestViewportResult,
     (event, payload) => {
-      manager.viewport.reportPresentation(
+      return manager.viewport.reportPresentation(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.guestViewportResult.parse(payload),
       );
@@ -2103,15 +2123,18 @@ export function registerBrowserViewIpc(
       // For the account the confirmation was raised under, and nothing once
       // `primary` is another account's or switching to one.
       const accountId = followedPrimaryAccountId;
+      const epoch = primaryJarEpoch;
+      const routes = directRemovals.forAccount(accountId);
+      const sendMain =
+        accountId === null ? null : sessions.prepareForgetLogins(accountId);
       if (!(await confirmDestructiveInMain(FORGET_ALL_LOGINS_CONFIRMATION))) {
         log.info("[browser-view] forget-all was not confirmed");
         return false;
       }
-      if (!primaryJarServes(accountId)) {
+      if (!primaryJarServes(accountId) || epoch !== primaryJarEpoch) {
         log.info("[browser-view] the account changed before forget-all ran");
         return false;
       }
-      const epoch = primaryJarEpoch;
       const revision = await recordForgetAllBrowserLogins();
       // A switch that lands from here on, up to the forget's turn on the jar,
       // leaves the forget pending in this account's ledger, which re-runs it
@@ -2125,14 +2148,25 @@ export function registerBrowserViewIpc(
         // the next launch re-runs it.
         await markBrowserForgetLedgerCleared(revision);
       }
-      // The host frames go out from HERE, not from a renderer: the
-      // stream is main's, and a `forgetLogins` frame shreds the sending
-      // account's whole slice on that host. A cancelled dialog therefore
-      // cannot reach a host at all, rather than relying on a renderer to
-      // honour the verdict it was told.
-      const hosts =
-        accountId === null ? 0 : sessions.forgetLoginsOnEveryHost(accountId);
-      log.info("[browser-view] told the connected hosts to forget", { hosts });
+      // Once recorded, an interrupted removal is a partial failure.
+      if (!primaryJarServes(accountId) || epoch !== primaryJarEpoch) {
+        throw new Error("Could not send Remove all after the account changed");
+      }
+      // Main takes precedence over a window's temporary direct fallback.
+      // One request per computer, even across windows and tasks.
+      const { connected, sent } = await directRemovals.send(
+        routes,
+        sendMain?.() ?? new Map(),
+      );
+      log.info("[browser-view] told the connected hosts to forget", {
+        hosts: sent,
+        connected,
+      });
+      if (sent !== connected) {
+        throw new Error(
+          "Could not send Remove all to every connected computer",
+        );
+      }
       return true;
     },
   );
@@ -2473,7 +2507,8 @@ function toBrowserViewWindow(
 
 const FORGET_ALL_LOGINS_CONFIRMATION: MainConfirmation = {
   title: "Remove all website sessions?",
-  message: "Remove every saved website session?",
+  message:
+    "Remove your saved website sessions here, on your personal computers and sandboxes, and on the team computers you are connected to?",
   detail:
     "Open Traycer browser tabs reload signed out, and agent sessions using them may be interrupted.",
   confirmLabel: "Remove all",

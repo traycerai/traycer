@@ -976,11 +976,18 @@ export const userCollaboratorSchema = lazySchema(() =>
 );
 export type UserCollaborator = z.infer<typeof userCollaboratorSchema>;
 
-export const teamCollaboratorSchema = lazySchema(() =>
+const teamCollaboratorSchemaPre12 = lazySchema(() =>
   z.object({
     teamId: z.string(),
     teamName: z.string(),
     teamMembers: z.array(userCollaboratorSchema),
+  }),
+);
+export const teamCollaboratorSchema = lazySchema(() =>
+  teamCollaboratorSchemaPre12.extend({
+    // An environment host gets no member lookup. Older peers omit the
+    // distinction between a missing lookup and a completed empty list.
+    teamMembersAvailable: z.boolean().optional(),
   }),
 );
 export type TeamCollaborator = z.infer<typeof teamCollaboratorSchema>;
@@ -994,7 +1001,7 @@ export type TeamCollaborator = z.infer<typeof teamCollaboratorSchema>;
  * Owner row from a plain team share - a client never infers it from names
  * or roles.
  */
-export const collaboratorEntrySchema = lazySchema(() =>
+const collaboratorEntrySchemaPre12 = lazySchema(() =>
   z.object({
     role: LatestPermissionRoleSchema,
     accessType: accessTypeSchema,
@@ -1002,6 +1009,11 @@ export const collaboratorEntrySchema = lazySchema(() =>
     grantedAt: z.number(),
     grantedBy: z.string(),
     user: userCollaboratorSchema.nullable().optional(),
+    team: teamCollaboratorSchemaPre12.nullable().optional(),
+  }),
+);
+export const collaboratorEntrySchema = lazySchema(() =>
+  collaboratorEntrySchemaPre12.extend({
     team: teamCollaboratorSchema.nullable().optional(),
   }),
 );
@@ -1020,7 +1032,7 @@ export const collaboratorEntrySchemaPre11 = lazySchema(() =>
     grantedAt: z.number(),
     grantedBy: z.string(),
     user: userCollaboratorSchema.nullable().optional(),
-    team: teamCollaboratorSchema.nullable().optional(),
+    team: teamCollaboratorSchemaPre12.nullable().optional(),
   }),
 );
 export type CollaboratorEntryPre11 = z.infer<
@@ -1035,6 +1047,13 @@ export const listEpicCollaboratorsRequestSchema = lazySchema(() =>
 export type ListEpicCollaboratorsRequest = z.infer<
   typeof listEpicCollaboratorsRequestSchema
 >;
+
+export const listEpicCollaboratorsResponseSchemaPre12 = lazySchema(() =>
+  z.object({
+    collaborators: z.array(collaboratorEntrySchemaPre12),
+    collaboratorsAvailable: z.boolean(),
+  }),
+);
 
 export const listEpicCollaboratorsResponseSchema = lazySchema(() =>
   z.object({
@@ -2470,6 +2489,45 @@ export const deleteChatResponseSchema = lazySchema(() =>
   }),
 );
 export type DeleteChatResponse = z.infer<typeof deleteChatResponseSchema>;
+
+/**
+ * Deletes a chat and every chat under it, at any depth: a bot with its threads
+ * and all their workers, a thread or a worker with the workers under it. A
+ * thread belongs to its bot, not to the thread it was started from.
+ *
+ * The host refuses, and writes nothing, while a chat of the group that it runs
+ * itself is working (the message starts with `AGENT_BUSY:`), and when the
+ * group holds another bot or a chat of another person.
+ */
+export const deleteChatGroupRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string(),
+    chatId: z.string(),
+  }),
+);
+export type DeleteChatGroupRequest = z.infer<
+  typeof deleteChatGroupRequestSchema
+>;
+
+/**
+ * The answer is about the NAMED chat, with the meaning each field has in
+ * `epic.deleteChat@1.2`: on `requested` its cloud row is deleted, and the host
+ * that owns it removes its own copy later. When this request deleted the chat,
+ * the rest of the group is durably owed before the answer, and the answering
+ * host removes it afterwards, across its restarts. For a chat that was already
+ * deleted, the answer says nothing about the chats under it.
+ */
+export const deleteChatGroupResponseSchema = lazySchema(() =>
+  z.object({
+    deleted: z.boolean(),
+    publicationChatId: z.string().nullable(),
+    outcome: agentRecordWriteOutcomeSchema,
+    ownerHostId: agentRecordWriteOwnerHostIdSchema,
+  }),
+);
+export type DeleteChatGroupResponse = z.infer<
+  typeof deleteChatGroupResponseSchema
+>;
 
 // Optional (non-floor) capability: durable host-backed archive toggle. Sets or
 // clears `archivedAt` on a single chat OR terminal-agent record, resolved by

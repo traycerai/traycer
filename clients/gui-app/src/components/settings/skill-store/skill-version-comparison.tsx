@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { GitStatusBadge } from "@/components/epic-canvas/git-diff/git-status-badge";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
@@ -10,6 +10,7 @@ import {
   type SkillFileRef,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { statusBadgeStyle } from "@/lib/git/status-icon";
+import { cn } from "@/lib/utils";
 import type {
   SkillOwner,
   SkillPlace,
@@ -22,7 +23,7 @@ import {
   type DiffHeadings,
 } from "./skill-dialog-words";
 import type { ChangedSkillFile } from "./skill-files";
-import { SkillFileText } from "./skill-files-tab";
+import { SkillFileText, SkillFilesTab } from "./skill-files-tab";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillTextDiff } from "./skill-text-diff";
 import {
@@ -32,6 +33,8 @@ import {
   type ComparedChange,
   type VersionChange,
 } from "./skill-version-change";
+import { useReportSettled, type OnSettled } from "./use-report-settled";
+import { useWholeSkill } from "./use-whole-skill";
 
 /** The skill compared: which one, and whose, for the words its places are said in. */
 interface ComparedSkill {
@@ -42,9 +45,11 @@ interface ComparedSkill {
 /**
  * Two versions of one skill side by side, as History, the review of a change
  * and a row of Activity show them: what the later one does besides its files,
- * and the files that differ, one at a time. A move to other places is said in
- * a sentence, or `movedAs: "chips"` draws the old and new place chips. Null
- * says nothing besides the files: History says it on top of the comparison.
+ * and the files that differ, one at a time. A review says a move to other
+ * places in a sentence, over the whole skill where no file changes, since
+ * whoever approves it may never have read it. `movedAs: "chips"` draws the old
+ * and new place chips. Null says nothing besides the files: History says it on
+ * top of the comparison.
  */
 export function SkillVersionComparison(props: {
   readonly environmentId: string;
@@ -52,6 +57,8 @@ export function SkillVersionComparison(props: {
   readonly compared: ComparedChange;
   readonly headings: DiffHeadings;
   readonly movedAs: "sentence" | "chips" | null;
+  /** It stands among other things, not in a window of its own, so a skill shown whole gets a frame. */
+  readonly framed: boolean;
   readonly readFailed: string;
   /** Beside the file switcher: History's "Restore this version", or null. */
   readonly action: ReactNode;
@@ -65,11 +72,16 @@ export function SkillVersionComparison(props: {
   readonly entryFileWhole: boolean;
   /**
    * Told once the change is on screen: the shown file's diff drawn, its
-   * no-preview line, or, with no file changed, the lines that say what did.
+   * no-preview line, or, with no file changed, the lines that say what did. Or
+   * that it could not be read, which the comparison says in its place.
    */
-  readonly onDrawn: (() => void) | undefined;
+  readonly onSettled: OnSettled;
 }): ReactNode {
   const { compared } = props;
+  useReportSettled(
+    props.onSettled,
+    compared.kind === "failed" ? "failed" : null,
+  );
   if (compared.kind === "failed")
     return (
       <TeamReadFailed message={props.readFailed} onRetry={compared.retry} />
@@ -82,23 +94,13 @@ export function SkillVersionComparison(props: {
       change={compared.change}
       headings={props.headings}
       movedAs={props.movedAs}
+      framed={props.framed}
       readFailed={props.readFailed}
       action={props.action}
       entryFileWhole={props.entryFileWhole}
-      onDrawn={props.onDrawn}
+      onSettled={props.onSettled}
     />
   );
-}
-
-/** Tells `onDrawn` once `drawn` holds. */
-function useReportDrawn(
-  onDrawn: (() => void) | undefined,
-  drawn: boolean,
-): void {
-  const report = useEffectEvent(() => onDrawn?.());
-  useEffect(() => {
-    if (drawn) report();
-  }, [drawn]);
 }
 
 function ReadComparison(props: {
@@ -107,10 +109,11 @@ function ReadComparison(props: {
   readonly change: VersionChange;
   readonly headings: DiffHeadings;
   readonly movedAs: "sentence" | "chips" | null;
+  readonly framed: boolean;
   readonly readFailed: string;
   readonly action: ReactNode;
   readonly entryFileWhole: boolean;
-  readonly onDrawn: (() => void) | undefined;
+  readonly onSettled: OnSettled;
 }): ReactNode {
   const [chosenPath, setChosenPath] = useState<string | null>(null);
   const offered = props.entryFileWhole
@@ -121,7 +124,11 @@ function ReadComparison(props: {
     props.change.files.at(0) ??
     offered.at(0);
   const chosenWhole = props.entryFileWhole && chosen?.path === SKILL_ENTRY_FILE;
-  useReportDrawn(props.onDrawn, chosen === undefined);
+  const moved = shownWhole(props.change, props.movedAs);
+  useReportSettled(
+    props.onSettled,
+    chosen === undefined && moved === null ? "drawn" : null,
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {chosen === undefined && props.action === null ? null : (
@@ -148,8 +155,25 @@ function ReadComparison(props: {
           owner={props.skill.owner}
         />
       )}
+      {moved === null ? null : (
+        <MovedSkill
+          environmentId={props.environmentId}
+          skillId={props.skill.skillId}
+          version={moved.version}
+          framed={props.framed}
+          onSettled={props.onSettled}
+        />
+      )}
       {chosen === undefined ? null : (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div
+          role="region"
+          aria-label={chosen.path}
+          // What the diff is drawn with keeps the browser from making it a stop
+          // by itself, and the keyboard could not scroll it.
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+          tabIndex={0}
+          className="min-h-0 flex-1 overflow-y-auto rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
           <ChosenFile
             key={chosen.path}
             environmentId={props.environmentId}
@@ -158,7 +182,7 @@ function ReadComparison(props: {
             headings={props.headings}
             whole={chosenWhole}
             readFailed={props.readFailed}
-            onDrawn={props.onDrawn}
+            onSettled={props.onSettled}
           />
         </div>
       )}
@@ -166,10 +190,56 @@ function ReadComparison(props: {
   );
 }
 
+/** The version that a review shows whole: it only gives the skill other places. */
+function shownWhole(
+  change: VersionChange,
+  movedAs: "sentence" | "chips" | null,
+): SkillFileRef | null {
+  if (movedAs !== "sentence" || !movesOnly(change)) return null;
+  return change.entryFile?.after ?? null;
+}
+
+/** The files of a skill that only gets other places. */
+function MovedSkill(props: {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly version: string;
+  readonly framed: boolean;
+  readonly onSettled: OnSettled;
+}): ReactNode {
+  const { environmentId, skillId } = props;
+  const { version, loading, shown } = useWholeSkill(
+    environmentId,
+    skillId,
+    props.version,
+  );
+  const settled = shown ? "drawn" : "failed";
+  useReportSettled(props.onSettled, loading ? null : settled);
+  return (
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col border-border/60",
+        // To the window's edges, as a new skill's files stand in its review.
+        props.framed
+          ? "overflow-hidden rounded-md border"
+          : "-mx-5 -mb-4 border-t",
+      )}
+    >
+      <SkillFilesTab
+        environmentId={environmentId}
+        skillId={skillId}
+        version={version}
+        renderText={null}
+        drafted={[]}
+      />
+    </div>
+  );
+}
+
 /**
  * What the later version does besides its files: a move, as chips or a
- * sentence, a rename or a removal; that nothing changed; or, for a move alone,
- * that no file did.
+ * sentence, a rename or a removal; that nothing changed; or, for a move alone
+ * whose files are not shown, that none did.
  */
 function BesidesFiles(props: {
   readonly change: VersionChange;
@@ -197,7 +267,7 @@ function BesidesFiles(props: {
       {change.files.length === 0 && shift === null && movedChips === null ? (
         <p className="text-muted-foreground">{NO_CHANGES}</p>
       ) : null}
-      {movesOnly(change) ? (
+      {movesOnly(change) && props.movedAs === "chips" ? (
         <p className="rounded-md border border-border/60 py-6 text-center text-ui-xs text-muted-foreground">
           {NO_FILE_CHANGES}
         </p>
@@ -311,7 +381,7 @@ interface ChosenFileProps {
   readonly headings: DiffHeadings;
   readonly whole: boolean;
   readonly readFailed: string;
-  readonly onDrawn: (() => void) | undefined;
+  readonly onSettled: OnSettled;
 }
 
 /** Two sides of a file that changed; the text once of one that did not, which only History offers. */
@@ -325,6 +395,8 @@ function ChosenFile(props: ChosenFileProps): ReactNode {
       skillId={props.skillId}
       version={unchanged.version}
       file={{ path, sha256: unchanged.sha256 }}
+      drafted={false}
+      renderText={null}
     />
   );
 }
@@ -341,7 +413,9 @@ function ChangedFileDiff(props: ChosenFileProps): ReactNode {
     props.skillId,
     props.file.after,
   );
-  if (before.isError || after.isError) {
+  const failed = before.isError || after.isError;
+  useReportSettled(props.onSettled, failed ? "failed" : null);
+  if (failed) {
     return (
       <TeamReadFailed
         message={props.readFailed}
@@ -358,7 +432,7 @@ function ChangedFileDiff(props: ChosenFileProps): ReactNode {
     return <MutedAgentSpinner />;
   }
   if (beforeText === null || afterText === null) {
-    return <NoPreview onDrawn={props.onDrawn} />;
+    return <NoPreview onSettled={props.onSettled} />;
   }
   return (
     <SkillTextDiff
@@ -368,15 +442,13 @@ function ChangedFileDiff(props: ChosenFileProps): ReactNode {
       headings={props.headings}
       whole={props.whole}
       cacheScope={`skill-store:${props.file.before?.sha256 ?? "none"}:${props.file.after?.sha256 ?? "none"}`}
-      onDrawn={props.onDrawn}
+      onDrawn={() => props.onSettled?.("drawn")}
     />
   );
 }
 
 /** A file that is not text: this line is all there is to draw. */
-function NoPreview(props: {
-  readonly onDrawn: (() => void) | undefined;
-}): ReactNode {
-  useReportDrawn(props.onDrawn, true);
+function NoPreview(props: { readonly onSettled: OnSettled }): ReactNode {
+  useReportSettled(props.onSettled, "drawn");
   return <p className="text-muted-foreground">{NO_PREVIEW}</p>;
 }

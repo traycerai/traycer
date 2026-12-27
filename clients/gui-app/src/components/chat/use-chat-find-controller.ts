@@ -37,6 +37,7 @@ import { useScopedChatSession } from "@/components/chat/use-open-chat-requests";
 import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
+import { useProposalFindText } from "@/components/chat/segments/use-proposal-find-text";
 import { useCourierNames } from "@/components/courier/use-courier-names";
 import { useThreadOpening } from "@/components/courier/use-thread-opening";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -156,10 +157,10 @@ interface ChatFindControllerArgs {
     onCancel: () => void,
   ) => "revealing" | "blocked" | "unchanged";
   /**
-   * Opens the closed fold over an old conversation when it holds this row, so
-   * the landing that follows finds the row listed.
+   * Opens the closed fold that holds this row, over an old conversation or a
+   * finished outside exchange, so the landing that follows finds it listed.
    */
-  readonly openFoldOverRow: (messageId: string) => void;
+  readonly openFoldOverRow: (messageId: string, rowKey: string) => void;
   readonly getScroller: () => HTMLElement | null;
   /** Calls afterSettle only once row navigation can no longer correct the scroll. */
   readonly scrollToLocation: (
@@ -269,6 +270,12 @@ export function useChatFindController(
   const queuePauseReasonSupport = useTranscriptQueuePauseReasonSupport();
   const readChipLabels = useReferenceChipLabels();
   const readCourierNames = useCourierNames();
+  const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
+  const proposalText = useProposalFindText(
+    useCallback(() => {
+      chatFindAdapterRef.current?.notifyRowsChanged();
+    }, []),
+  );
   const threadOpening = useThreadOpening();
   const session = useScopedChatSession();
   // Read when the adapter asks. Any of them taken in directly would register a
@@ -285,6 +292,7 @@ export function useChatFindController(
     queuePauseReasonSupport,
     readChipLabels,
     readCourierNames,
+    proposalText,
     requestIndexJump,
     requestIndexRead,
     session,
@@ -296,7 +304,6 @@ export function useChatFindController(
     latestRef.current = latest;
   });
 
-  const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
   const activeFindRevealRef = useRef<ChatFindRevealTarget | null>(null);
   const findRevealGenerationRef = useRef(0);
   const findRevealFrameRef = useRef<number | null>(null);
@@ -690,7 +697,7 @@ export function useChatFindController(
       // own `maintainVisibleContentPosition`, unconditionally enabled - no
       // bespoke scroll-preservation wrapper needed here.
       applyFindOpenedTarget(target, true);
-      latestRef.current.openFoldOverRow(target.messageId);
+      latestRef.current.openFoldOverRow(target.messageId, target.rowKey);
       cancelFindRevealFrame();
       findRevealFrameRef.current = window.requestAnimationFrame(() => {
         findRevealFrameRef.current = null;
@@ -767,6 +774,7 @@ export function useChatFindController(
           ),
           shownPath: (path) => shownPath(path, roots),
           courierNames: latestRef.current.readCourierNames(),
+          proposalText: latestRef.current.proposalText,
         };
         const openId = openSubagentIdRef.current;
         if (openId !== null) {

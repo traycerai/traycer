@@ -1,3 +1,4 @@
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -30,6 +31,17 @@ export function chatRow(
 ): ChatProjection | null {
   if (!Object.hasOwn(chats, chatId)) return null;
   return chats[chatId];
+}
+
+/** A local fork can share a published bot's chat id but has another owner. */
+export function useCanOpenBotSettings(bot: ConnectorBotKey | null): boolean {
+  return useMaybeEpicStore(
+    ({ epicId, chats }) =>
+      bot !== null &&
+      epicId === bot.taskId &&
+      chatRow(chats.byId, bot.botChatId)?.userId === bot.botOwnerKey,
+    false,
+  );
 }
 
 /** The bot a thread belongs to, or null for a chat that is not a thread. */

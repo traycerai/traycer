@@ -1,3 +1,4 @@
+import "./task-notices";
 import { signInComposerViewer } from "./composer-viewer";
 import {
   useMemo,
@@ -11,6 +12,7 @@ import {
   type ParkedEvictedSend,
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
+import { Toaster } from "@/components/ui/sonner";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -301,7 +303,19 @@ function earlierTurn(kind: "starting" | "running"): ChatActiveTurn {
   };
 }
 
-const SEED_TURNS = 36;
+const sample = new URLSearchParams(window.location.search).has("notices")
+  ? [
+      [
+        "Can we visit the museum and the market on the same day?",
+        "Saturday looks good. The museum opens at 10 and the river market runs until 4.",
+      ],
+      [
+        "What route would you suggest?",
+        "Start at the museum, walk to the market for lunch, then take the riverside path back to the station.",
+      ],
+    ]
+  : null;
+const SEED_TURNS = sample?.length ?? 36;
 
 function seededMessages(withEarlier: boolean): Chat["messages"] {
   const out: Chat["messages"][number][] = [];
@@ -320,7 +334,10 @@ function seededMessages(withEarlier: boolean): Chat["messages"] {
       sender: { type: "user", userId: OWNER_ID },
       message: {
         kind: "user",
-        content: promptContent(`Seed question ${String(turn)}`, false),
+        content: promptContent(
+          sample?.[turn]?.[0] ?? `Seed question ${String(turn)}`,
+          false,
+        ),
         browserAnnotations: [],
       },
       timestamp: 10 + turn * 2,
@@ -343,7 +360,7 @@ function seededMessages(withEarlier: boolean): Chat["messages"] {
           blockId: `seed-text-${String(turn)}`,
           status: "completed",
           timestamp: 11 + turn * 2,
-          text: replyText,
+          text: sample?.[turn]?.[1] ?? replyText,
           providerNotice: null,
         },
       ],
@@ -1464,6 +1481,7 @@ export function Fixture(): ReactElement {
                 coldRewrittenMessageIds={EMPTY_SET}
                 backgroundItems={state.backgroundItems}
                 scrollRequest={scroll}
+                onEndRequestTaken={sampleNoop}
                 onScrollRequestSettled={sampleNoop}
                 systemOverlayActive={false}
                 getMessageActions={() => null}
@@ -1632,6 +1650,7 @@ const rootRoute = createRootRoute({
                 <EpicSessionContext value={EPIC_SESSION}>
                   <TabHostContext.Provider value={HOST_ID}>
                     <Fixture />
+                    <Toaster />
                   </TabHostContext.Provider>
                 </EpicSessionContext>
               </TooltipProvider>

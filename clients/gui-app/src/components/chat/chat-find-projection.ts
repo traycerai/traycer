@@ -1,3 +1,4 @@
+import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
@@ -31,11 +32,15 @@ import {
   transcriptErrorText,
 } from "@/components/chat/segments/error-row-words";
 import {
-  proposalFindText,
-  proposalFindUnitId,
-} from "@/components/chat/segments/proposal-card-text";
+  pastEventFindUnitId,
+  pastEventsOf,
+} from "@/components/chat/segments/past-events";
+import { proposalFindUnitId } from "@/components/chat/segments/proposal-card-text";
 import {
+  approvalSubject,
+  listeningAsk,
   answeredCallSubject,
+  changeCardFindTexts,
   approvalReasonFindUnitId,
   decidedApprovalCall,
   denialNote,
@@ -48,10 +53,22 @@ import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annot
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
-  externalSenderName,
+  missedIncidentsOf,
+  type MissedIncidents,
+} from "@/components/chat/missed-incidents";
+import {
+  drawnExternalEvent,
+  drawnTriedEvent,
+  externalBatchLine,
+  externalEventLines,
+  externalHeadText,
+  externalNoteSentence,
+  isExternalNoteLine,
   omittedSlackFileNames,
   slackSenderName,
+  userMessageShownSentAt,
 } from "@/components/chat/external-sender-label";
 import { sentMessageParts } from "@/components/chat/sent-message-parts";
 import { mentionChipLabel } from "@/lib/composer/mentions/attachments";
@@ -88,6 +105,7 @@ import {
   namedExchangePeers,
 } from "@/components/courier/courier-bot-exchanges";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
+import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import {
   courierDocumentsLayout,
   documentsNamedIn,
@@ -99,9 +117,24 @@ import {
   THREAD_OPENING_FIND_ID,
 } from "@/components/courier/courier-find-units";
 import { isCourierLine } from "@/components/courier/courier-lines";
+import {
+  connectorLineText,
+  courierConnectorLineOf,
+  drawnConnectorLine,
+  isConnectorLineOnly,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
+import { drawnPlaceLine } from "@/components/courier/courier-places";
 import type { CourierNames } from "@/components/courier/use-courier-names";
 import type { ThreadOpening } from "@/components/courier/use-thread-opening";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
+import {
+  courierFailure,
+  courierFailuresOf,
+  failedRow,
+  rowsFoldedIntoFailure,
+  type CourierFailure,
+} from "@/components/courier/courier-failures";
 import { rowsNamedOn } from "@/components/courier/courier-transcript-projection";
 import {
   questionBodyFindUnitId,
@@ -116,6 +149,11 @@ import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
 import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
 import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import type { ReadProposalFindText } from "@/components/chat/segments/use-proposal-find-text";
+import {
+  webhookRequestFindText,
+  webhookRequestParts,
+} from "@/components/chat/segments/webhook/webhook-request-parts";
 import type {
   ChatRequestInput,
   ChatRequestSettlement,
@@ -174,6 +212,8 @@ export interface ChatFindUnitReading {
   /** A file's path as a permission card shows it, under the chat's folder. */
   readonly shownPath: (path: string) => string;
   readonly courierNames: CourierNames;
+  /** The words the proposal card draws, including edits to a trigger or webhook. */
+  readonly proposalText: ReadProposalFindText;
 }
 
 /**
@@ -246,7 +286,11 @@ export function buildChatFindRows(
       : chatFindUnitsForMessage(message, promotedToolBlockIds, reading);
     return {
       messageId: message.id,
-      recordIds: [message, ...rowsNamedOn(message)].flatMap(
+      recordIds: [
+        message,
+        ...rowsNamedOn(message),
+        ...rowsFoldedIntoFailure(message),
+      ].flatMap(
         (row) => row.turnMessageIds ?? [row.persistentMessageId ?? row.id],
       ),
       units,
@@ -348,6 +392,11 @@ export function chatFindNextStepsUnitId(segmentId: string): string {
 
 export function chatFindSegmentUnitId(segmentId: string): string {
   return `segment:${segmentId}`;
+}
+
+/** The line a call draws about one of the bot's services. */
+export function chatFindConnectorLineUnitId(segmentId: string): string {
+  return `segment:${segmentId}:connector-line`;
 }
 
 /** The command a background command's card folds away. */
@@ -485,18 +534,24 @@ function chatFindUnitsForMessage(
         }
         const proposal =
           item.segment.kind === "tool"
-            ? proposalFindText(item.segment, true)
+            ? rendering.proposalText(item.segment)
             : null;
         if (proposal !== null) {
           const card = proposalCard(item.segment.id, proposal);
           return foldingCardUnits(card, rendering, []);
         }
-        if (item.segment.kind === "error" && settled === null) {
-          const unitId = chatFindSegmentUnitId(item.segment.id);
-          const text = conversationErrorText(item.segment);
-          const card = { cardId: unitId, texts: [{ unitId, text }] };
+        if (item.segment.kind === "error") {
+          const failures = courierFailuresOf(item.segment) ?? [
+            courierFailure(failedRow(message), item.segment),
+          ];
+          const card = {
+            cardId: chatFindSegmentUnitId(item.segment.id),
+            texts: failures.map(failureFindText),
+          };
           return foldingCardUnits(card, rendering, []);
         }
+        // Its failure holds its words.
+        if (item.segment.id === settled?.noticeId) return NO_UNITS;
       }
       const units =
         settled !== null && item.kind === "segment"
@@ -505,7 +560,7 @@ function chatFindUnitsForMessage(
       const isBotBubble =
         botConversation &&
         item.kind === "segment" &&
-        item.segment.kind === "text";
+        isReplyBubble(item.segment);
       return isBotBubble
         ? [...units, ...threadChipUnits(item.segment.id, rendering)]
         : units;
@@ -570,6 +625,27 @@ function chatFindUnitsForMessage(
     : personMessageSearchUnits(message, rendering);
 }
 
+/**
+ * One failed turn of a bot's conversation: what the provider said, under its
+ * reason, or what routing says of the turn it could not save.
+ */
+function failureFindText({ error, settled }: CourierFailure): {
+  readonly unitId: string;
+  readonly text: string;
+} {
+  if (settled !== null) {
+    const { title, message } = settled.notice;
+    return {
+      unitId: chatFindSegmentUnitId(settled.id),
+      text: [title, message ?? ""].join("\n"),
+    };
+  }
+  return {
+    unitId: chatFindSegmentUnitId(error.id),
+    text: conversationErrorText(error),
+  };
+}
+
 /** The names on a quiet line of a bot's conversation. */
 function courierLineUnits(
   item: { readonly id: string },
@@ -605,6 +681,12 @@ function courierLineUnits(
       ...compactUnits([lineUnit(documentsNamedIn(rows).map(ofDocument))]),
       ...foldingCardUnits(card, reading, []),
     ];
+  }
+  const connectorLine = courierConnectorLineOf(item);
+  if (connectorLine !== null) {
+    return compactUnits([
+      connectorLineSearchUnit(item.id, connectorLine, reading, []),
+    ]);
   }
   const skillChanges = courierSkillChangesOf(item);
   return skillChanges === null
@@ -684,11 +766,14 @@ function requestCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.kind === "approval" && segment.request !== undefined) {
-    const { requestId, settlement } = segment.request;
-    const subject = { kind: "tool", segment } as const;
+    const { change, requestId, settlement } = segment.request;
+    const subject = approvalSubject(segment);
     return {
       cardId: requestId,
-      texts: permissionCardFindTexts(requestId, subject, settlement),
+      texts:
+        change === undefined
+          ? permissionCardFindTexts(requestId, subject, settlement)
+          : changeCardFindTexts(requestId, change, subject),
     };
   }
   if (segment.kind === "file_change" && segment.request !== undefined) {
@@ -726,6 +811,16 @@ function textCard(
     const text = uncheckedCommandOf(segment.message ?? null);
     return { cardId: unitId, texts: [{ unitId, text }] };
   }
+  const past = segment.kind === "tool" ? pastEventsOf(segment) : null;
+  if (past !== null) {
+    return {
+      cardId: segment.id,
+      texts: past.events.map((event) => ({
+        unitId: pastEventFindUnitId(segment.id, event.id),
+        text: searchableLine(event.title),
+      })),
+    };
+  }
   if (segment.kind === "tool" && segment.managedCommand !== null) {
     const { inputDetail, managedCommand } = segment;
     const commandUnitId = chatFindBackgroundCommandUnitId(segment.id);
@@ -750,12 +845,19 @@ function toolCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.request === undefined) {
-    const proposal = proposalFindText(segment, false);
+    const proposal = reading.proposalText(segment);
     return proposal === null ? null : proposalCard(segment.id, proposal);
   }
-  const { input, requestId, secret, settlement } = segment.request;
+  const { input, listening, requestId, secret, settlement } = segment.request;
   if (secret !== null) {
     return { cardId: requestId, texts: secretCardFindTexts(requestId, secret) };
+  }
+  if (listening !== undefined) {
+    const subject = { kind: "listening", listening } as const;
+    return {
+      cardId: requestId,
+      texts: permissionCardFindTexts(requestId, subject, settlement),
+    };
   }
   return input === null
     ? null
@@ -834,7 +936,13 @@ function requestAnswerOf(
     return permissionAnswer(segment.request.stamp, segment.filePath);
   }
   if (segment.kind === "approval" && segment.request !== undefined) {
-    return permissionAnswer(segment.request, answeredCallSubject(segment));
+    const { listening } = segment.request;
+    return permissionAnswer(
+      segment.request,
+      listening === undefined
+        ? answeredCallSubject(segment)
+        : listeningAsk(listening),
+    );
   }
   if (segment.kind !== "tool" || segment.request === undefined) return null;
   const { input, requestId, secret, settlement } = segment.request;
@@ -856,6 +964,63 @@ function permissionAnswer(
   ];
 }
 
+/**
+ * The words of the card a message draws in place of its text, one line above
+ * the other: an event's, one the person has the bot try, or many incidents'.
+ */
+function eventCardText(message: ChatMessageModel): string | null {
+  const { externalMessage } = message;
+  // The facts of an event the person has the bot try name its day as seen now.
+  const tried = drawnTriedEvent(message);
+  if (tried !== null) return searchableLine(tried.title);
+  if (externalMessage === undefined) return null;
+  const incidents = courierIncidentsOf(message);
+  if (incidents !== null) {
+    return [
+      ...incidents.shown.flatMap(({ title, facts }) => [title, facts]),
+      incidents.more,
+    ].join("\n");
+  }
+  const event = drawnExternalEvent(message);
+  if (event === null) return null;
+  const { title, facts } = externalEventLines(
+    externalMessage.sender,
+    event,
+    userMessageShownSentAt(message),
+  );
+  return [title, facts].join("\n");
+}
+
+/** The open incidents' titles, the line of the resolved ones, and theirs under it. */
+function missedIncidentsUnits(
+  messageId: string,
+  missed: MissedIncidents,
+  reading: ChatFindReading,
+): ReadonlyArray<ChatFindUnit> {
+  const titles = (incidents: MissedIncidents["open"]) =>
+    incidents.map(({ id, title }) => ({
+      unitId: pastEventFindUnitId(messageId, id),
+      text: searchableLine(title),
+    }));
+  return [
+    ...compactUnits([
+      ...titles(missed.open).map((title) =>
+        chatFindUnit({ ...title, owningChain: [] }),
+      ),
+      chatFindUnit({
+        unitId: chatFindMessageSenderUnitId(messageId),
+        text: missed.resolvedLine ?? "",
+        owningChain: [],
+      }),
+    ]),
+    ...foldingCardUnits(
+      { cardId: messageId, texts: titles(missed.resolved) },
+      reading,
+      [],
+    ),
+  ];
+}
+
 /** A message drawn by `UserMessageBody`: its content, and what stands around it. */
 function personMessageSearchUnits(
   message: ChatMessageModel,
@@ -866,10 +1031,62 @@ function personMessageSearchUnits(
   // `text` segments mirror that content, so also projecting them would
   // double-count every match with a phantom unit that has no anchor to paint.
   // Project the content unit alone so the count matches what actually renders.
+  // A note's line draws who did it and no message of theirs.
+  if (isExternalNoteLine(message)) {
+    return compactUnits([
+      chatFindUnit({
+        unitId: chatFindMessageSenderUnitId(message.id),
+        text: messageSenderText(message),
+        owningChain: [],
+      }),
+    ]);
+  }
   // A reply's quote is drawn apart, one line of it: the rest of what it quotes
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
   const { externalMessage, slackMessage } = message;
+  const cardText = eventCardText(message);
+  if (cardText !== null) {
+    return compactUnits([
+      chatFindUnit({
+        unitId: chatFindMessageContentUnitId(message.id),
+        text: cardText,
+        owningChain: [],
+      }),
+    ]);
+  }
+  const missed = missedIncidentsOf(message);
+  if (missed !== null)
+    return missedIncidentsUnits(message.id, missed, rendering);
+  const batchLine = externalBatchLine(message);
+  if (batchLine !== null) {
+    return [
+      ...compactUnits([
+        chatFindUnit({
+          unitId: chatFindMessageSenderUnitId(message.id),
+          text: batchLine,
+          owningChain: [],
+        }),
+      ]),
+      ...foldingCardUnits(
+        {
+          cardId: message.id,
+          texts: [
+            {
+              unitId: chatFindMessageContentUnitId(message.id),
+              text: personMessageText(
+                message,
+                externalBatchContent(message.structuredContent),
+                rendering,
+              ),
+            },
+          ],
+        },
+        rendering,
+        [],
+      ),
+    ];
+  }
   return compactUnits([
     chatFindUnit({
       unitId: chatFindMessageSenderUnitId(message.id),
@@ -915,11 +1132,22 @@ function personMessageSearchUnits(
 }
 
 function messageSenderText(message: ChatMessageModel): string {
-  if (message.externalMessage !== undefined)
-    return externalSenderName(message.externalMessage.sender);
+  const external = message.externalMessage;
+  if (external !== undefined) return externalSenderText(external);
   return message.slackMessage === undefined
     ? ""
     : slackSenderName(message.slackMessage);
+}
+
+/** The head of an outside message; of a note, only who did it. */
+function externalSenderText(
+  external: NonNullable<ChatMessageModel["externalMessage"]>,
+): string {
+  const { note, webhook } = external;
+  if (webhook !== undefined) return webhookRequestParts(webhook).name;
+  return note === undefined
+    ? externalHeadText(external)
+    : (externalNoteSentence(external, note, "", "").who ?? "");
 }
 
 /** A note's card: what the person wrote, and on a canvas what it points at. */
@@ -934,6 +1162,9 @@ function personMessageText(
   content: JsonContent | null,
   rendering: ChatFindRendering,
 ): string {
+  const webhook = message.externalMessage?.webhook;
+  if (webhook !== undefined)
+    return webhookRequestFindText(webhookRequestParts(webhook));
   // Drawn as sent, on its own lines (`SlackMessageDisplayView`).
   if (message.slackMessage !== undefined) return message.content;
   if (content === null)
@@ -1155,6 +1386,12 @@ function segmentSearchUnits(
               ],
       }),
       nextStepsSearchUnit(segment, parentChain),
+      connectorLineSearchUnit(
+        segment.id,
+        drawnConnectorLine(segment.connectorLine),
+        reading,
+        parentChain,
+      ),
     ]);
   }
   const card = requestCard(segment, reading) ?? textCard(segment, reading);
@@ -1168,14 +1405,7 @@ function segmentSearchUnits(
     );
   }
   if (segment.kind === "tool") {
-    return compactUnits([
-      chatFindUnit({
-        unitId: chatFindSegmentUnitId(segment.id),
-        text: toolSegmentSearchText(segment).join("\n"),
-        owningChain: parentChain,
-      }),
-      genericToolImageGallerySearchUnit(segment, parentChain),
-    ]);
+    return toolSearchUnits(segment, reading, parentChain);
   }
 
   return compactUnits([
@@ -1186,6 +1416,52 @@ function segmentSearchUnits(
     }),
     segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
   ]);
+}
+
+/** A call's own card, or the text of the post it made. */
+function toolSearchUnits(
+  segment: ToolSegment,
+  reading: ChatFindUnitReading,
+  parentChain: ReadonlyArray<ChatCollapsibleKey>,
+): ReadonlyArray<ChatFindUnit> {
+  const post = segment.connectorPost;
+  const text =
+    post === undefined
+      ? toolSegmentSearchText(segment)
+      : textSegmentSearchText(
+          { markdown: post.text ?? "", isStreaming: false },
+          reading,
+        );
+  return compactUnits([
+    chatFindUnit({
+      unitId: chatFindSegmentUnitId(segment.id),
+      text: text.join("\n"),
+      owningChain: parentChain,
+    }),
+    genericToolImageGallerySearchUnit(segment, parentChain),
+    connectorLineSearchUnit(
+      segment.id,
+      drawnConnectorLine(segment.connectorLine),
+      reading,
+      parentChain,
+    ),
+  ]);
+}
+
+/** What a call says about one of the bot's services (`CourierConnectorLine`). */
+function connectorLineSearchUnit(
+  segmentId: string,
+  line: DrawnConnectorLine | null,
+  reading: ChatFindUnitReading,
+  owningChain: ReadonlyArray<ChatCollapsibleKey>,
+): ChatFindUnit | null {
+  return line === null
+    ? null
+    : chatFindUnit({
+        unitId: chatFindConnectorLineUnitId(segmentId),
+        text: connectorLineText(line, reading.courierNames.botName),
+        owningChain,
+      });
 }
 
 /** The goals a turn was started for, which the person wrote. */
@@ -1397,6 +1673,10 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     return [];
   // So does a dashboard preview: what it says is read live.
   if (dashboardPreviewCall(segment) !== null) return [];
+  // A place given to an agent names what others wrote or are called.
+  if (drawnPlaceLine(segment.connectorLine) !== null) return [];
+  // A quiet line the computer wrote draws no tool card of its own; `connectorLineSearchUnit` counts the line.
+  if (isConnectorLineOnly(segment)) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];

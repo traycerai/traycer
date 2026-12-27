@@ -67,6 +67,17 @@ function retire(): void {
 }
 
 /**
+ * An event can carry insets that are not the screen's: iOS lays the page out at
+ * other sizes for the app switcher while the app is away, and puts it back
+ * without an event of its own. So they are read again at the next frame, which
+ * a page that is away draws when it returns.
+ */
+function retireNowAndNextFrame(): void {
+  retire();
+  requestAnimationFrame(retire);
+}
+
+/**
  * Two boxes as large as the insets, so a change to any of them is a resize. The
  * left and right insets can swap with their sum unchanged, hence two.
  */
@@ -96,8 +107,8 @@ function watchViewport(): void {
   // calling it mid-render - which React may do more than once - neither
   // duplicates the listeners nor changes what the read returns.
   if (watching || typeof window === "undefined") return;
-  window.addEventListener("resize", retire);
-  window.addEventListener("orientationchange", retire);
+  window.addEventListener("resize", retireNowAndNextFrame);
+  window.addEventListener("orientationchange", retireNowAndNextFrame);
   watchInsets();
   watching = true;
 }

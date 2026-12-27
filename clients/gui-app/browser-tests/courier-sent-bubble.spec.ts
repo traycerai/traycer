@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { boxOf } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // In a bot's conversation the person's bubble shows its time in the corner
@@ -177,7 +178,8 @@ async function accept(page: Page): Promise<void> {
 }
 
 /** A clock label as the fixture's locale writes it: "10:11 AM" or "10:11". */
-const CLOCK = /^\d{1,2}:\d{2}(\s?[AP]M)?$/u;
+const BUBBLE_TIME =
+  /^(Just now|\d{1,2} minutes? ago|.+ at \d{1,2}:\d{2}(\s?[AP]M)?)$/u;
 
 /** The bot's turn that says one thing and ends on a command card. */
 function cardRow(page: Page): Locator {
@@ -193,6 +195,30 @@ function bar(page: Page): Locator {
 for (const { name, shot, use } of VIEWPORTS) {
   test.describe(name, () => {
     test.use(use);
+
+    test("a long command stays readable inside the person's bubble beside its time", async ({
+      page,
+    }) => {
+      const command = "pr-completion:take-pr-to-completion";
+      await page.goto(`${fixture("courier-bubble-time")}?command=${command}`);
+      const bubble = personBubble(page);
+      const chip = bubble.locator('[data-composer-chip="slash-command"]');
+      const label = chip.locator(
+        ":scope > span:not([data-composer-chip-twin])",
+      );
+      await expect(label).toHaveText(`/${command}`);
+      await page.evaluate(() => document.fonts.ready);
+      await accept(page);
+
+      const body = await boxOf(bubble.locator("[data-courier-stamp-body]"));
+      const box = await boxOf(chip);
+      expect(box.right).toBeLessThanOrEqual(body.right + 0.5);
+      expect(
+        await label.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(1);
+      const time = await boxOf(bubble.locator("time"));
+      expect(box.right <= time.left || box.bottom <= time.top).toBe(true);
+    });
 
     for (const state of STATES) {
       test(`${state.name}: the bubble keeps the same width and height from the first frame with the font drawn to taken, for short and long text`, async ({
@@ -412,7 +438,7 @@ for (const { name, shot, use } of VIEWPORTS) {
       await accept(page);
       const stamp = personBubble(page).getByTestId("courier-bubble-stamp");
       await expect(stamp.locator("time")).toHaveCount(1);
-      await expect(stamp.locator("time")).toHaveText(CLOCK);
+      await expect(stamp.locator("time")).toHaveText(BUBBLE_TIME);
       await expect(bar(page)).toHaveCount(0);
     });
 
@@ -424,12 +450,10 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(row).toHaveCount(1);
       await row.scrollIntoViewIfNeeded();
       const card = await row.evaluate((node, source) => {
-        const spans = [...node.querySelectorAll("span")].filter(
-          (span) =>
-            span.children.length === 0 &&
-            new RegExp(source, "u").test(span.textContent),
+        const times = [...node.querySelectorAll("time")].filter((time) =>
+          new RegExp(source, "u").test(time.textContent),
         );
-        const last = spans.at(-1);
+        const last = times.at(-1);
         const rowBox = node.getBoundingClientRect();
         return {
           found: last !== undefined,
@@ -438,7 +462,7 @@ for (const { name, shot, use } of VIEWPORTS) {
               ? false
               : last.getBoundingClientRect().bottom <= rowBox.bottom + 0.5,
         };
-      }, CLOCK.source);
+      }, BUBBLE_TIME.source);
       expect(card).toEqual({ found: true, bottomInRow: true });
       await page.screenshot({
         path: testInfo.outputPath(`card-run-time-${shot}.png`),
@@ -458,7 +482,7 @@ for (const { name, shot, use } of VIEWPORTS) {
             element.children.length === 0 &&
             new RegExp(source, "u").test(element.textContent),
         ).length;
-      }, CLOCK.source);
+      }, BUBBLE_TIME.source);
       expect(clocks).toBe(0);
       await expect(page.locator("time")).toHaveCount(0);
       await expect(page.getByTestId("courier-bubble-stamp")).toHaveCount(0);

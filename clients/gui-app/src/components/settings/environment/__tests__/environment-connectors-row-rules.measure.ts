@@ -23,9 +23,10 @@ import {
   type ServerState,
   type SummaryVariant,
 } from "./environment-connectors-row-rules-sweep";
-import { screen } from "@testing-library/react";
+import { waitForConnectorList } from "./connector-list-test-support";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { menus } from "./environment-connectors-flat-menus";
+import { connectorOffered } from "@traycer/protocol/environment/connector-catalogue";
 
 // The full row-rules sweep: every accepted state of the services read over every
 // server-list state, each page holding one state for all services. Runs nightly
@@ -43,14 +44,18 @@ beforeEach(() => {
 /** How many services the page has a row for, GitHub aside. */
 function servicesDrawn(server: ServerState, variant: SummaryVariant): number {
   const serviceOnly = variant.events === null ? 0 : SERVICE_ONLY.length;
-  if (server.signIn !== null || variant.tools !== null)
-    return CATALOGUE.length + serviceOnly;
+  if (server.signIn !== null) return CATALOGUE.length + serviceOnly;
+  if (variant.tools !== null) {
+    // One that takes only the apps on its own list has no tile to connect it.
+    const shown =
+      variant.tools.status === "disconnected"
+        ? CATALOGUE.filter(({ id }) => connectorOffered(id))
+        : CATALOGUE;
+    return shown.length + serviceOnly;
+  }
   return variant.events === null ? 0 : WITH_BOTS.length + serviceOnly;
 }
 
-// A page of every catalogue service can take longer to draw on a busy machine
-// than the second a query waits by default.
-const PAGE_WAIT = { timeout: 10_000 };
 const SWEEP_CASE_LIMIT = 90_000;
 
 const CASES = SERVER_STATES.flatMap((server) =>
@@ -93,7 +98,7 @@ describe("connector rows over every service and state", () => {
         () => true,
       );
       renderSweepPage(harness);
-      await screen.findByRole("region", { name: "Connectors" }, PAGE_WAIT);
+      await waitForConnectorList();
 
       const broken: string[] = [];
       for (const [at, nextVariant] of variants.entries()) {
@@ -102,16 +107,15 @@ describe("connector rows over every service and state", () => {
         await rereadServices(harness);
         await settled(harness);
         const state = describeState(variant, server);
-        const reading = readRows((service) =>
-          service === GITHUB_NAME
-            ? `GitHub ${github.name}; ${server.name}`
-            : state,
+        const reading = readRows(
+          (service) =>
+            service === GITHUB_NAME
+              ? `GitHub ${github.name}; ${server.name}`
+              : state,
+          github.accounts,
         );
         expect(reading.services.size, state).toBe(
           servicesDrawn(server, variant) + 1,
-        );
-        expect(reading.accountLines, `GitHub ${github.name}; ${state}`).toBe(
-          github.accounts.length,
         );
         broken.push(...reading.broken);
       }
@@ -124,7 +128,7 @@ describe("connector rows over every service and state", () => {
     "holds the four rules while the services read fails: $name",
     async (server) => {
       const harness = renderWithReadFailed(server);
-      await screen.findByRole("region", { name: "Connectors" }, PAGE_WAIT);
+      await waitForConnectorList();
       await expectRulesWithReadFailed(harness, server);
     },
   );

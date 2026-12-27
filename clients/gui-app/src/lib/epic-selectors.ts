@@ -55,12 +55,14 @@ import type {
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { EpicWriteCommandRow } from "@/lib/epic-write-command-copy";
+import { isRefusedPagedMove } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
@@ -103,6 +105,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   isOpenableEpicNodeKind,
+  type EpicArtifactRef,
   type EpicNodeRef,
 } from "@/stores/epics/canvas/types";
 import type {
@@ -143,8 +146,8 @@ import {
 } from "@/lib/bots-in-tasks/task-chat-census";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 import { drawableIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
@@ -592,8 +595,16 @@ const selectHostDirtyState = createSelector(
  */
 const selectWriteCommandSummary = createSelector(
   (s: OpenEpicState) => s.writeCommands,
-  (writeCommands): EpicWriteCommandSummary =>
-    summarizeEpicWriteCommands(writeCommands),
+  (writeCommands): EpicWriteCommandSummary => {
+    const summary = summarizeEpicWriteCommands(writeCommands);
+    const refusedMoves = writeCommands.filter(isRefusedPagedMove);
+    return refusedMoves.length === 0
+      ? summary
+      : {
+          ...summary,
+          rejectedCount: summary.rejectedCount + refusedMoves.length,
+        };
+  },
 );
 
 /**
@@ -1355,6 +1366,22 @@ export function epicNodeRefForNodeId(
   fallbackHostId: string,
   sessionHostId: string | null,
 ): EpicNodeRef | null {
+  const target = epicNodeTargetForNodeId(
+    state,
+    nodeId,
+    fallbackHostId,
+    sessionHostId,
+  );
+  return target === null ? null : { ...target, instanceId: uuidv4() };
+}
+
+/** Stable fields for a subscribed reference. Allocate a tile id only after selection. */
+export function epicNodeTargetForNodeId(
+  state: OpenEpicState,
+  nodeId: string,
+  fallbackHostId: string,
+  sessionHostId: string | null,
+): Omit<EpicArtifactRef, "instanceId"> | null {
   const record = epicTreeRecordForNodeId(state, nodeId, fallbackHostId);
   if (record === null || !isOpenableEpicNodeKind(record.type)) return null;
   const chat = record.type === "chat" ? state.chats.byId[nodeId] : null;
@@ -1368,7 +1395,6 @@ export function epicNodeRefForNodeId(
         });
   return {
     id: record.id,
-    instanceId: uuidv4(),
     type: record.type,
     name: record.name,
     hostId: record.hostId,
@@ -1736,8 +1762,10 @@ function resolveEpicAgentReference(
 }
 
 /**
- * `null` without an open-epic session: a bot's transcript renders the same
- * agent-message cards and has no task agents to match.
+ * For a card that names the agent, so as the task draws its chats
+ * ({@link taskAsDrawn}). `null` without an open-epic session: a bot's
+ * transcript renders the same agent-message cards and has no task agents to
+ * match.
  */
 export function useEpicAgentReference(
   referenceId: string,
@@ -1748,7 +1776,10 @@ export function useEpicAgentReference(
     () =>
       handle === null
         ? null
-        : resolveEpicAgentReference(handle.store.getState(), referenceId),
+        : resolveEpicAgentReference(
+            taskAsDrawn(handle.store.getState()),
+            referenceId,
+          ),
     () => null,
   );
 }
@@ -1827,6 +1858,27 @@ export interface RegisteredEpicLiveAgent {
 export function useRegisteredEpicLiveAgents(
   refs: readonly RegisteredEpicAgentRef[],
 ): readonly (RegisteredEpicLiveAgent | null)[] {
+  return useRegisteredAgentsIn(asTheTaskIs, refs);
+}
+
+/**
+ * {@link useRegisteredEpicLiveAgents} for what draws the agents where their
+ * task's lists are drawn, as those draw them ({@link taskAsDrawn}).
+ */
+export function useRegisteredEpicDrawnAgents(
+  refs: readonly RegisteredEpicAgentRef[],
+): readonly (RegisteredEpicLiveAgent | null)[] {
+  return useRegisteredAgentsIn(taskAsDrawn, refs);
+}
+
+type TaskView = (state: OpenEpicState) => OpenEpicState;
+
+const asTheTaskIs: TaskView = (state) => state;
+
+function useRegisteredAgentsIn(
+  view: TaskView,
+  refs: readonly RegisteredEpicAgentRef[],
+): readonly (RegisteredEpicLiveAgent | null)[] {
   const registry = getOpenEpicRegistry();
   const encodedAgents = useSyncExternalStore(
     (listener) =>
@@ -1835,7 +1887,7 @@ export function useRegisteredEpicLiveAgents(
         refs.map((ref) => ref.epicId),
         listener,
       ),
-    () => registeredAgentsSnapshot(registry, refs),
+    () => registeredAgentsSnapshot(view, registry, refs),
     () => JSON.stringify(refs.map(() => null)),
   );
   return useMemo(() => decodeRegisteredAgents(encodedAgents), [encodedAgents]);
@@ -1912,7 +1964,7 @@ function agentUpdatedAtFromHandle(
   agentId: string,
 ): number {
   if (handle === null) return 0;
-  const state = handle.store.getState();
+  const state = taskAsDrawn(handle.store.getState());
   if (Object.hasOwn(state.chats.byId, agentId)) {
     return state.chats.byId[agentId].updatedAt;
   }
@@ -1940,12 +1992,17 @@ export function useRegisteredEpicSessionHostId(epicId: string): string | null {
  * re-render the whole list surface each time.
  */
 function registeredAgentsSnapshot(
+  view: TaskView,
   registry: OpenEpicSessionRegistry,
   refs: readonly RegisteredEpicAgentRef[],
 ): string {
   return JSON.stringify(
     refs.map((ref) => {
-      const agent = liveAgentFromHandle(registry.peek(ref.epicId), ref.agentId);
+      const agent = liveAgentFromHandle(
+        view,
+        registry.peek(ref.epicId),
+        ref.agentId,
+      );
       return agent === null
         ? null
         : [agent.title, agent.hostId, agent.userId, agent.titleKind];
@@ -1974,11 +2031,12 @@ function decodeRegisteredAgents(
 }
 
 function liveAgentFromHandle(
+  view: TaskView,
   handle: OpenEpicStoreHandle | null,
   agentId: string | null,
 ): RegisteredEpicLiveAgent | null {
   if (handle === null || agentId === null) return null;
-  const state = handle.store.getState();
+  const state = view(handle.store.getState());
   if (Object.hasOwn(state.chats.byId, agentId)) {
     const chat = state.chats.byId[agentId];
     return {
@@ -2152,17 +2210,19 @@ function tabMatchesProjectedHost(
 /**
  * The live title of a tab's record, `null` for none or an empty one. An
  * artifact tab of a task read through the index lane takes it from its pin,
- * the last answer heard while the pin waits; a chat tab, and every tab of a
- * task that is not, from the projection.
+ * the last answer heard while the pin waits or the index is held; a chat tab,
+ * and every tab of a task that is not, from the projection.
  */
 function useTabLiveRecordTitle(
   node: EpicTabDisplayTitleNode,
   matchesProjection: boolean,
 ): string | null {
-  const indexSession = useArtifactIndexSession();
-  const pinsArtifact = indexSession !== null && isEpicArtifactKind(node.type);
+  const display = useArtifactIndexDisplaySession();
+  const pinsArtifact = display !== null && isEpicArtifactKind(node.type);
   const pinnedArtifact = useDrawnIndexArtifact(
-    drawableIndexArtifact(useArtifactPin(pinsArtifact ? node.id : null, "row")),
+    drawableIndexArtifact(
+      useArtifactPinOn(display, pinsArtifact ? node.id : null, "row"),
+    ),
   );
   const projectedTitle = useEpicLiveArtifactTitle(
     matchesProjection && !pinsArtifact ? node.id : null,
@@ -2769,8 +2829,9 @@ export function useRegisteredEpicAgentActivityTiers(
 }
 
 /**
- * The agent ids this epic's live projection currently holds, or `null` when
- * this window has no session for the epic at all.
+ * The agent ids this epic's live projection currently holds, or draws ahead of
+ * its own list of them; `null` when this window has no session for the epic at
+ * all.
  *
  * The `null` arm is load-bearing, and is why this does not simply return an
  * empty set: an epic with a session and no agents is authoritatively empty,
@@ -2804,7 +2865,7 @@ export function liveAgentIdsSnapshot(
   handle: OpenEpicStoreHandle | null,
 ): ReadonlySet<string> | null {
   if (handle === null) return null;
-  const source = handle.store.getState().chats.allIds;
+  const source = taskAsDrawn(handle.store.getState()).chats.allIds;
   const cached = registeredLiveAgentIdsCache.get(handle);
   // Store updates that preserve the immutable ID list also preserve membership.
   if (cached?.source === source) return cached.ids;
@@ -3057,21 +3118,20 @@ export function useArtifactById(id: string | null): ArtifactProjection | null {
  * Whether an artifact is one loose file and not a folder. A loose HTML page
  * carries the same kind as an HTML folder, so its change is that one file's
  * own and never a folder of files. From its pin where the task is read
- * through the index lane, else the projection; false outside an open epic.
+ * through the index lane, held or not, else the projection; false outside an
+ * open epic.
  */
 export function useIsLooseFileArtifact(id: string): boolean {
-  const indexSession = useArtifactIndexSession();
-  const pinned = drawableIndexArtifact(
-    useArtifactPin(indexSession === null ? null : id, "row"),
-  );
+  const display = useArtifactIndexDisplaySession();
+  const pinned = drawableIndexArtifact(useArtifactPinOn(display, id, "row"));
   const projected = useMaybeEpicStore(
     (s) =>
-      indexSession === null &&
+      display === null &&
       Object.hasOwn(s.artifacts.byId, id) &&
       s.artifacts.byId[id].layout === "file",
     false,
   );
-  return indexSession === null ? projected : pinned?.layout === "file";
+  return display === null ? projected : pinned?.layout === "file";
 }
 
 /**
@@ -3213,12 +3273,17 @@ export function useEpicNodeArchived(nodeId: string): boolean {
   });
 }
 
-/** See {@link isChatPendingMoveOnHost}: the agent of `chatId` on `hostId`. */
+/**
+ * See {@link isChatPendingMoveOnHost}: the agent of `chatId` on `hostId`, as
+ * the task draws its chats ({@link taskAsDrawn}).
+ */
 export function useEpicChatPendingMove(
   chatId: string,
   hostId: string,
 ): boolean {
-  return useEpicStore((s) => isChatPendingMoveOnHost(s.chats, chatId, hostId));
+  return useEpicStore((s) =>
+    isChatPendingMoveOnHost(taskAsDrawn(s).chats, chatId, hostId),
+  );
 }
 
 /**
@@ -3252,7 +3317,7 @@ function liveEpicNodeArchivedFromHandle(
   nodeId: string,
 ): boolean {
   if (handle === null) return false;
-  const state = handle.store.getState();
+  const state = taskAsDrawn(handle.store.getState());
   if (Object.hasOwn(state.chats.byId, nodeId)) {
     return state.chats.byId[nodeId].archivedAt !== null;
   }

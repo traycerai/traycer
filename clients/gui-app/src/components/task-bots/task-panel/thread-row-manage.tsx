@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/overlay-anchor-hold";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { EPIC_NODE_SENTENCE_NOUNS } from "@/lib/artifacts/node-display";
+import { chatDeleteTitle } from "@/lib/bots-in-tasks/chat-title-kind";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { hasPrimaryFocusIntent } from "@/lib/focus/primary-focus-coordinator";
@@ -36,6 +36,7 @@ import {
   useEpicPermissionRole,
 } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import { useRowPressOpensMenu } from "./row-press-menu-context";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
@@ -69,7 +70,8 @@ export function ManagedThreadRow(props: {
   const provisional = useEpicStore((state) =>
     isProvisionalRecordRow(state, chatId),
   );
-  const canMutate = canEdit && connected && !provisional;
+  const ahead = useChatsDrawnAhead();
+  const canMutate = canEdit && connected && !provisional && !ahead;
   const hold = use(OverlayAnchorHoldContext);
   const row = useRef<HTMLDivElement | null>(null);
   const deleteHold = useRef<(() => void) | null>(null);
@@ -198,11 +200,8 @@ export function ManagedThreadRow(props: {
         blockedReason={manage.botDeleteReason}
         open={deletion.open}
         onOpenChange={deletion.setOpen}
-        title={`Delete ${EPIC_NODE_SENTENCE_NOUNS.chat} "${displayTitle}"?`}
-        description={deletion.disclosure.description}
-        cascadeSummary={deletion.disclosure.cascadeSummary}
-        cascadeNestedUnder={deletion.disclosure.cascadeNestedUnder}
-        actionLabel="Delete"
+        title={chatDeleteTitle("thread", displayTitle)}
+        actionLabel="Delete thread"
         isPending={deletion.pending}
         onConfirm={deletion.confirm}
         onPresent={() => {

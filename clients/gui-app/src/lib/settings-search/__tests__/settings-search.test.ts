@@ -47,7 +47,6 @@ const DESKTOP: SettingsAvailabilityContext = {
   phoneLayout: false,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
-  soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
   tracyOn: false,
 };
@@ -71,7 +70,6 @@ const MOBILE: SettingsAvailabilityContext = {
   phoneLayout: true,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
-  soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
   tracyOn: false,
 };
@@ -119,6 +117,17 @@ describe("settings search", () => {
     // state, and a blank query is not a search with a hundred equal answers.
     expect(searchSettings("", DESKTOP)).toEqual([]);
     expect(searchSettings("   ", DESKTOP)).toEqual([]);
+  });
+
+  it("finds both bot questions by the words of the box that switches them off", () => {
+    for (const query of ["don't ask again", "ask before"]) {
+      expect(labelsFor(query, DESKTOP), query).toEqual(
+        expect.arrayContaining([
+          "Ask before archiving a bot",
+          "Ask before deleting a bot",
+        ]),
+      );
+    }
   });
 
   it("describes the Variables and shells page by what Personal shares", () => {
@@ -354,11 +363,11 @@ describe("settings search", () => {
   });
 
   it.each(["github", "unlink"])(
-    "finds Sessions for %s, where the person's GitHub link is unlinked",
+    "finds Connectors for %s, where the person's GitHub user is unlinked",
     (query) => {
       expect(
         searchSettings(query, DESKTOP).map((result) => result.entry.section),
-      ).toContain("devices");
+      ).toContain("mcp-servers");
     },
   );
 
@@ -379,8 +388,8 @@ describe("settings search", () => {
     ).toBe(false);
   });
 
-  it("reaches the Worker office default view row, group breadcrumb included", () => {
-    // The row's group is Worker office. A typo in its anchor or a group id
+  it("reaches the Office default view row, group breadcrumb included", () => {
+    // The row's group is Office. A typo in its anchor or a group id
     // that does not resolve would still compile and render. This proves the
     // entry the page actually produced.
     expect(landingFor("office default view", DESKTOP)).toBe(
@@ -388,26 +397,27 @@ describe("settings search", () => {
     );
     const results = searchSettings("office default view", DESKTOP);
     expect(results[0].entry.kind).toBe("setting");
-    expect(results[0].entry.label).toBe("Worker office default view");
-    expect(results[0].entry.group).toBe("Worker office");
+    expect(results[0].entry.label).toBe("Office default view");
+    expect(results[0].entry.group).toBe("Office");
 
-    // The legacy name still finds the renamed row.
+    // The legacy names still find the renamed row.
     expect(landingFor("agent office", DESKTOP)).toBe(
       "appearance#appearance-agent-office-default-view",
     );
     expect(searchSettings("agent office", DESKTOP)[0].entry.label).toBe(
-      "Worker office default view",
+      "Office default view",
+    );
+    expect(landingFor("worker office default view", DESKTOP)).toBe(
+      "appearance#appearance-agent-office-default-view",
     );
 
     // "layout" is a keyword, not a word the label contains - the same
     // distinction "finds a setting by a word its label does not contain"
     // makes above, pinned for this row specifically.
-    expect(labelsFor("layout", DESKTOP)).toContain(
-      "Worker office default view",
-    );
+    expect(labelsFor("layout", DESKTOP)).toContain("Office default view");
   });
 
-  it("lands wallpaper-effect vocabulary on the Start page group, not the Customization page", () => {
+  it("lands wallpaper-effect vocabulary on the Start page group, not the Appearance page", () => {
     // These rows contribute to the Start page group. They used to contribute
     // to the page, so a search opened Appearance on Themes, where none of
     // them is.
@@ -454,7 +464,6 @@ describe("settings search", () => {
       // the landing finds that region's row.
       expect(regionsFor("minimap", DESKTOP)).toContain("minimap");
       expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
-      expect(regionsFor("home tab", DESKTOP)).toContain("homeTab");
       expect(regionsFor("microphone", DESKTOP)).toContain("mic");
       for (const query of ["call", "phone", "voice", "talk"]) {
         expect(regionsFor(query, DESKTOP), query).toContain("call");
@@ -499,8 +508,8 @@ describe("settings search", () => {
       expect(regionsFor("access", MOBILE)).not.toContain("access");
     });
 
-    it("finds the page by appearance, a word its name does not carry", () => {
-      expect(labelsFor("appearance", DESKTOP)).toContain("Customization");
+    it("finds the Appearance page by its previous name", () => {
+      expect(labelsFor("customization", DESKTOP)).toContain("Appearance");
     });
 
     it("answers layout with Layout presets, before the rows that share the word", () => {

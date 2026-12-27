@@ -1,3 +1,4 @@
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 
@@ -11,7 +12,10 @@ import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
-import { useOverlayFocusReturnWithCompletion } from "@/components/ui/overlay-focus-return";
+import {
+  useOverlayFocusReturnWithCompletion,
+  type OverlayActivation,
+} from "@/components/ui/overlay-focus-return";
 
 const OPEN_OVERLAY_SELECTOR = [
   '[role="dialog"][data-state="open"]',
@@ -495,7 +499,7 @@ function DialogContent({
    * focus to it whether or not the activation focused it (a tap or click in
    * WebKit does not).
    */
-  returnFocusTo?: HTMLElement | null;
+  returnFocusTo?: HTMLElement | OverlayActivation | null;
   showCloseButton?: boolean;
   /** The close button shown but not pressable, while closing would lose work in flight. */
   closeDisabled?: boolean;
@@ -656,6 +660,7 @@ function DialogFooter({
 }) {
   return (
     <div
+      ref={keepNoticesAbove}
       data-slot="dialog-footer"
       className={cn(
         // `bg-foreground/5`, not `bg-muted/50`: the footer band renders on

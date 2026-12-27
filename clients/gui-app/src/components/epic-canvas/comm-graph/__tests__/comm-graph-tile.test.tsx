@@ -128,6 +128,14 @@ import {
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import * as commGraphCanvasModule from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import * as officeCanvasModule from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
+import {
+  commGraphCursorForEvent,
+  type CommGraphTimeCursor,
+} from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  readCommGraphTimelineEpicState,
+  useCommGraphTimelineStore,
+} from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
@@ -188,7 +196,6 @@ import {
   parseTileRef,
   serializeTileRef,
 } from "@/stores/epics/canvas/tile-schema";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type {
   OfficeLayout,
@@ -731,6 +738,8 @@ afterEach(() => {
   // changes re-renders and re-claims the relay through the change, redialing
   // for no assertion left to see it.
   cleanup();
+  // A feed outlives its tile: the next case starts with no history read.
+  __resetCommGraphCloudRegistryForTests();
   __setCommGraphCloudSubscriptionOpenerForTests(null);
   useAuthStore.getState().setSignedOut();
   harness.teardown();
@@ -1113,6 +1122,150 @@ describe("CommGraphTile", () => {
     const archived = screen.getByTestId(`comm-graph-node-${ARCHIVED_CHAT_ID}`);
     expect(archived.getAttribute("data-archived")).toBe("true");
     expect(archived.className).toContain("opacity-50");
+  });
+
+  describe("at a held row", () => {
+    afterEach(() => {
+      cleanup();
+      useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+      __resetCommGraphCloudRegistryForTests();
+    });
+
+    it("mutes an archived agent once the position alone passes the archiving", async () => {
+      await renderTile();
+      await waitFor(() => {
+        expect(openedByHost.has(HOST_A)).toBe(true);
+      });
+      // The same two agents talk, before `Researcher` was archived and after.
+      const before: EpicCommunicationGraphEvent = {
+        id: 1,
+        timestamp: 500,
+        kind: "a2a_message",
+        senderAgentId: TUI_ID,
+        receiverAgentId: CHAT_ID,
+        responseId: null,
+        inReplyTo: null,
+        expectReply: false,
+        messageText: "hi",
+        noticeReason: null,
+        originKind: null,
+        originChatId: null,
+        originRefId: null,
+        peerEpicId: null,
+      };
+      const after = { ...before, id: 2, timestamp: 1_000 };
+      const last = { ...before, id: 3, timestamp: 1_100 };
+      act(() => {
+        openedByHost.get(HOST_A)?.onSnapshot([before, after, last], 3);
+      });
+      const hold = (event: EpicCommunicationGraphEvent) => {
+        act(() => {
+          useCommGraphTimelineStore.getState().setCursor(
+            EPIC_ID,
+            commGraphCursorForEvent({
+              ...event,
+              hostId: HOST_A,
+              eventId: `${HOST_A}:${event.id}`,
+            }),
+          );
+        });
+      };
+      const archived = () =>
+        screen
+          .queryByTestId(`comm-graph-node-${ARCHIVED_CHAT_ID}`)
+          ?.getAttribute("data-archived");
+
+      hold(before);
+      await waitFor(() => {
+        expect(archived()).toBe("false");
+      });
+
+      hold(after);
+      await waitFor(() => {
+        expect(archived()).toBe("true");
+      });
+    });
+
+    it("says what the records say at the held newest row, and what they say now once live", async () => {
+      await renderTile();
+      await waitFor(() => {
+        expect(openedByHost.has(HOST_A)).toBe(true);
+      });
+      // Sent after `Orchestrator`, `Researcher` and `Reviewer` were made, before
+      // `Legacy` was and before `Researcher` was archived.
+      const message: EpicCommunicationGraphEvent = {
+        id: 1,
+        timestamp: 3,
+        kind: "a2a_message",
+        senderAgentId: TUI_ID,
+        receiverAgentId: CHAT_ID,
+        responseId: null,
+        inReplyTo: null,
+        expectReply: false,
+        messageText: "hi",
+        noticeReason: null,
+        originKind: null,
+        originChatId: null,
+        originRefId: null,
+        peerEpicId: null,
+      };
+      act(() => {
+        openedByHost.get(HOST_A)?.onSnapshot([message], 1);
+      });
+      const node = (chatId: string) =>
+        screen.queryByTestId(`comm-graph-node-${chatId}`);
+      await waitFor(() => {
+        expect(node(LEGACY_CHAT_ID)).not.toBeNull();
+      });
+      expect(node(ARCHIVED_CHAT_ID)?.getAttribute("data-archived")).toBe(
+        "true",
+      );
+
+      act(() => {
+        useCommGraphTimelineStore.getState().setCursor(
+          EPIC_ID,
+          commGraphCursorForEvent({
+            ...message,
+            hostId: HOST_A,
+            eventId: `${HOST_A}:1`,
+          }),
+        );
+      });
+      await waitFor(() => {
+        expect(node(LEGACY_CHAT_ID)).toBeNull();
+      });
+      expect(node(ARCHIVED_CHAT_ID)?.getAttribute("data-archived")).toBe(
+        "false",
+      );
+
+      // A row after both, which names neither.
+      act(() => {
+        openedByHost.get(HOST_A)?.onEvent({
+          ...message,
+          id: 2,
+          timestamp: 5_000,
+        });
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId(`comm-graph-transport-marker-${HOST_A}:2`),
+        ).not.toBeNull();
+      });
+      expect(node(LEGACY_CHAT_ID)).toBeNull();
+      expect(node(ARCHIVED_CHAT_ID)?.getAttribute("data-archived")).toBe(
+        "false",
+      );
+
+      act(() => {
+        useCommGraphTimelineStore.getState().setCursor(EPIC_ID, null);
+      });
+      await waitFor(() => {
+        expect(node(LEGACY_CHAT_ID)).not.toBeNull();
+      });
+      expect(node(ARCHIVED_CHAT_ID)?.getAttribute("data-archived")).toBe(
+        "true",
+      );
+    });
   });
 
   it("keeps a legacy chat's host unresolved and captions the node as such", async () => {
@@ -2311,8 +2464,8 @@ describe("CommGraphTile", () => {
     });
   });
 
-  describe("readiness classification (F3, revised by fixup 8/H1)", () => {
-    it("plans a restored Building before replay is ready (fixup 8 draws it), and still classifies its cold arrival as hot once replay confirms it awaiting", async () => {
+  describe("an office planned before the feed is in", () => {
+    it("plans a restored Building before replay is ready, and names its sender once replay brings the message", async () => {
       const sync = vi.spyOn(OfficeScene.prototype, "sync");
       const plan = vi.spyOn(OFFICE_VIEWS.building, "plan");
       await renderSeededOffice({
@@ -2321,11 +2474,8 @@ describe("CommGraphTile", () => {
       });
       setOfficeCanvasSize(OFFICE_CANVAS);
       setIntersecting(true);
-      // The previous test asserted the planner had NOT run here; H1 is exactly the
-      // reversal of that gate for an explicit view - the caught-up feed is
-      // no longer an input to the first plan, only to what gets classified
-      // and committed as the settled partition (proven below via
-      // `hotAtArrival`). Measurement and eligibility alone are enough.
+      // Measurement and eligibility alone are enough for an explicit view: the
+      // feed is no input to whether it plans.
       expect(plan).toHaveBeenCalled();
 
       const event: CommGraphEvent = {
@@ -2362,40 +2512,20 @@ describe("CommGraphTile", () => {
       });
       const last = sync.mock.calls.at(-1)?.[0];
       if (last === undefined) throw new Error("scene never synced");
-      const fresh = partitionOfficePopulation({
-        agents: last.agents,
-        statusById: last.statusById,
-        previous: null,
-      });
-      const actual = last.partition.members.get(ARCHIVED_CHAT_ID);
       expect(last.statusById.get(ARCHIVED_CHAT_ID)).toBe("awaiting");
-      // The classification a FRESH partition of this same finished input
-      // reaches, not the provisional one a half-replayed snapshot would
-      // have frozen.
-      expect(actual?.hotAtArrival).toBe(
-        fresh.members.get(ARCHIVED_CHAT_ID)?.hotAtArrival,
-      );
-      expect(actual?.hotAtArrival).toBe(true);
+      expect(last.partition.members.get(ARCHIVED_CHAT_ID)?.named).toBe(true);
     });
   });
 
-  describe("the plan the settled feed owes (fixup 8c, P2)", () => {
+  describe("the plan the settled feed owes", () => {
     /**
-     * THE OFFICE WAS DRAWN EARLY AND THEN LEFT THERE.
-     *
      * The floor an explicit view draws while the feed is behind is planned
-     * from statuses that are still arriving, so nobody is busy and the woken
-     * agent's desk does not exist yet. The case above proves the PARTITION
-     * settles - and it passed all along - while this one
-     * proves the drawn floor does too, which it did not: the agent set does
-     * not change when a status finally arrives, and a status flip alone
-     * deliberately never re-plans, so the rendered plan stayed the draft for
-     * the life of the mount. That is reproduced here
-     * through the real tile.
+     * before any message names anybody, so the sender's desk does not exist
+     * yet. The agent set does not change when the message arrives, and a status
+     * flip alone never re-plans: the name is what owes the plan.
      *
-     * Read off the PLANNER's own calls rather than the store or the frame:
-     * the claim is about the plan the canvas is drawing, and the last plan the
-     * view was asked for is exactly that.
+     * Read off the planner's own calls: the last plan the view was asked for is
+     * the plan the canvas is drawing.
      */
     it("re-plans the rendered floor from the settled partition, so the woken agent's seat is the desk a settled plan gives it", async () => {
       const sync = vi.spyOn(OfficeScene.prototype, "sync");
@@ -2470,24 +2600,144 @@ describe("CommGraphTile", () => {
         partition: last.partition,
         occupancy: new Map<string, string>(),
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         activityById: last.activityById,
         viewport: last.viewport,
         previous: null,
+        draft: null,
       });
       expect(rendered.layout.desks.get(ARCHIVED_CHAT_ID)?.kind).toBe(
         settledPlan.desks.get(ARCHIVED_CHAT_ID)?.kind,
       );
       expect(rendered.layout.desks.get(ARCHIVED_CHAT_ID)?.kind).toBe("desk");
-      // And it was planned from the settled population, not merely re-planned
-      // from the provisional one: the classification the rendered floor was
-      // built on is the classification the sync is carrying.
+      // The rendered floor was planned from the population that names the
+      // sender.
       expect(
-        rendered.input.partition.members.get(ARCHIVED_CHAT_ID)?.hotAtArrival,
-      ).toBe(last.partition.members.get(ARCHIVED_CHAT_ID)?.hotAtArrival);
-      expect(
-        rendered.input.partition.members.get(ARCHIVED_CHAT_ID)?.hotAtArrival,
+        rendered.input.partition.members.get(ARCHIVED_CHAT_ID)?.named,
       ).toBe(true);
     });
+  });
+
+  it("hands the canvas the picture at the cursor, and every agent of the task", async () => {
+    const WORKER_ID = "chat-worker";
+    harness.teardown();
+    harness.install(
+      {
+        ...SEED,
+        chats: [
+          ...SEED.chats,
+          {
+            ...listedChatRecord({
+              chatId: WORKER_ID,
+              title: "Worker",
+              parentChatId: CHAT_ID,
+              ownerUserId: PROFILE.userId,
+              originHostId: HOST_A,
+              docResident: true,
+            }),
+            chatKind: "agent",
+          },
+        ],
+      },
+      "owner",
+    );
+    // A jump is offered only towards a host that is up to date.
+    const listed = hostDirectoryMock.findById;
+    vi.spyOn(hostDirectoryMock, "findById").mockImplementation((hostId) => ({
+      ...listed(hostId),
+      version: "999.0.0",
+    }));
+    const office = vi.spyOn(officeCanvasModule, "CommGraphOfficeCanvas");
+    await renderSeededOffice(DEFAULT_COMM_GRAPH_VIEW);
+    // The worker talks once, before anything the picture reaches back to.
+    const events = Array.from(
+      { length: 2_300 },
+      (_unused, index): CommGraphEvent => ({
+        id: index + 1,
+        timestamp: (index + 1) * 10,
+        hostId: HOST_A,
+        kind: "a2a_message",
+        senderAgentId: index === 0 ? WORKER_ID : ARCHIVED_CHAT_ID,
+        receiverAgentId: CHAT_ID,
+        responseId: null,
+        inReplyTo: null,
+        expectReply: false,
+        messageText: "hi",
+        noticeReason: null,
+        originKind: null,
+        originChatId: null,
+        originRefId: null,
+        peerEpicId: null,
+      }),
+    );
+    act(() => {
+      openedByHost.get(HOST_A)?.onSnapshot(events, events.length);
+    });
+
+    const delivered = office.mock.calls.at(-1)?.[0].asOfEvents.at(2_150);
+    if (delivered === undefined) throw new Error("the rows never arrived");
+
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC_ID, commGraphCursorForEvent(delivered));
+    });
+
+    const props = office.mock.calls.at(-1)?.[0];
+    if (props === undefined) throw new Error("the office never rendered");
+    expect(props.asOfEvents).toHaveLength(2_151);
+    expect(props.events).toHaveLength(2_000);
+    expect(props.placedEvents).toHaveLength(2_149);
+    expect(props.epicAgents.map((agent) => agent.id)).toContain(WORKER_ID);
+    expect(props.agents.map((agent) => agent.id)).not.toContain(WORKER_ID);
+    // Its message can still be followed back to it.
+    expect(props.canJumpToSender(events[0])).toBe(true);
+  });
+
+  it("does not step on from a message it does not hold while more are on their way", async () => {
+    await renderSeededOffice(DEFAULT_COMM_GRAPH_VIEW);
+    const rows = [10, 30, 50].map((timestamp, index) =>
+      toCloudEvent(HOST_A, {
+        id: index + 1,
+        timestamp,
+        kind: "a2a_message",
+        senderAgentId: ARCHIVED_CHAT_ID,
+        receiverAgentId: CHAT_ID,
+        responseId: null,
+        inReplyTo: null,
+        expectReply: false,
+        messageText: "hi",
+        noticeReason: null,
+        originKind: null,
+        originChatId: null,
+        originRefId: null,
+        peerEpicId: null,
+      }),
+    );
+    // A first page, with the history not yet said to be in.
+    act(() => {
+      relayHandlers.current?.onSnapshot(rows, rows[2].ingestVersion, null);
+    });
+    const between = { timestamp: 20, hostId: HOST_A, id: 99, eventId: "gone" };
+    act(() => {
+      useCommGraphTimelineStore.getState().setCursor(EPIC_ID, between);
+    });
+
+    const track = screen.getByTestId("comm-graph-transport-track");
+    fireEvent.keyDown(track, { key: "ArrowRight" });
+
+    expect(readCommGraphTimelineEpicState(EPIC_ID).cursor).toEqual(between);
+
+    // The history is in, so the message is gone and the next one is known.
+    act(() => {
+      relayHandlers.current?.onCaughtUp(null, rows[2].ingestVersion);
+    });
+    fireEvent.keyDown(track, { key: "ArrowRight" });
+
+    expect(readCommGraphTimelineEpicState(EPIC_ID).cursor?.eventId).toBe(
+      rows[1].eventId,
+    );
   });
 
   describe("an explicit view draws while the feed is behind (fixup 8, H1)", () => {
@@ -2924,5 +3174,140 @@ describe("CommGraphTile", () => {
         4,
       );
     });
+  });
+});
+
+describe("CommGraphTile where nobody has a place", () => {
+  /** Every chat of the task is a worker, placed only by a message naming it. */
+  const WORKERS_SEED: EpicHarnessSeed = {
+    ...SEED,
+    chats: SEED.chats.map((chat) => ({ ...chat, chatKind: "agent" })),
+  };
+
+  /** A message between two agents the task has no record of. */
+  const UNNAMING: EpicCommunicationGraphEvent = {
+    id: 1,
+    timestamp: 10,
+    kind: "a2a_message",
+    senderAgentId: "stranger-a",
+    receiverAgentId: "stranger-b",
+    responseId: null,
+    inReplyTo: null,
+    expectReply: false,
+    messageText: "hi",
+    noticeReason: null,
+    originKind: null,
+    originChatId: null,
+    originRefId: null,
+    peerEpicId: null,
+  };
+
+  const RENDERINGS = [
+    { mode: "graph", open: renderTile, canvas: "comm-graph-canvas" },
+    {
+      mode: "office",
+      open: renderOfficeTile,
+      canvas: "comm-graph-office-canvas",
+    },
+  ];
+
+  async function deliver(
+    events: ReadonlyArray<EpicCommunicationGraphEvent>,
+  ): Promise<void> {
+    await waitFor(() => expect(openedByHost.has(HOST_A)).toBe(true));
+    act(() => {
+      openedByHost.get(HOST_A)?.onSnapshot(events, events.length);
+    });
+  }
+
+  afterEach(() => {
+    cleanup();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+    __resetCommGraphCloudRegistryForTests();
+  });
+
+  it.each(RENDERINGS)(
+    "keeps the canvas and the bar for workers no message names, in $mode mode",
+    async ({ open, canvas }) => {
+      harness.teardown();
+      harness.install(WORKERS_SEED, "owner");
+      await open();
+      await waitFor(() => expect(screen.getByTestId(canvas)).toBeDefined());
+      expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
+
+      await deliver([UNNAMING]);
+
+      await waitFor(() =>
+        expect(screen.getByTestId("comm-graph-transport")).toBeDefined(),
+      );
+      expect(screen.getByTestId(canvas)).toBeDefined();
+      expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
+    },
+  );
+
+  /** The task's agents are deleted; its messages stay. */
+  async function deleteAgents(): Promise<void> {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("the session did not open");
+    await act(async () => {
+      handle.store.setState((state) => ({
+        chats: { ...state.chats, allIds: [], byId: {} },
+      }));
+      await Promise.resolve();
+    });
+  }
+
+  it.each(RENDERINGS)(
+    "keeps the canvas and the bar for messages of a task without agents, in $mode mode",
+    async ({ open, canvas }) => {
+      await open();
+      await deliver([UNNAMING]);
+
+      await deleteAgents();
+
+      expect(screen.queryByTestId(`comm-graph-node-${CHAT_ID}`)).toBeNull();
+      expect(screen.getByTestId(canvas)).toBeDefined();
+      expect(screen.getByTestId("comm-graph-transport")).toBeDefined();
+      expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
+    },
+  );
+
+  it("shows a worker in the office at the message naming it, and nobody once live again", async () => {
+    harness.teardown();
+    harness.install(WORKERS_SEED, "owner");
+    const sync = vi.spyOn(OfficeScene.prototype, "sync");
+    const inOffice = () => [
+      ...(sync.mock.calls.at(-1)?.[0].visibleAgentIds ?? []),
+    ];
+    await renderOfficeTile();
+    setIntersecting(true);
+    setOfficeCanvasSize(OFFICE_CANVAS);
+    // So many later messages that the live picture starts after the first one.
+    const naming = { ...UNNAMING, senderAgentId: CHAT_ID };
+    await deliver([
+      naming,
+      ...Array.from({ length: 2_000 }, (_unused, index) => ({
+        ...UNNAMING,
+        id: index + 2,
+        timestamp: 11 + index,
+      })),
+    ]);
+    const hold = (cursor: CommGraphTimeCursor | null) => {
+      act(() => {
+        useCommGraphTimelineStore.getState().setCursor(EPIC_ID, cursor);
+      });
+    };
+
+    hold(
+      commGraphCursorForEvent({
+        ...naming,
+        hostId: HOST_A,
+        eventId: `${HOST_A}:${naming.id}`,
+      }),
+    );
+    await waitFor(() => expect(inOffice()).toEqual([CHAT_ID]));
+
+    hold(null);
+    await waitFor(() => expect(inOffice()).toEqual([]));
   });
 });

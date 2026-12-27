@@ -1,93 +1,68 @@
-import { use, useMemo } from "react";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
+import { createElement, use, useCallback, useMemo, useState } from "react";
+import { CHAT_SEARCH_MAX_QUERY_CHARS } from "@traycer/protocol/host/chat-search/schemas";
+import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import {
-  useChatSearchMessageHitsIn,
-  type ChatSearchMessageHitsStatus,
-  type ChatSearchSurfaceScope,
-} from "@/hooks/chats/use-chat-search-message-hits";
-import type {
-  ChatSearchBaseRequest,
-  ChatSearchPageError,
-} from "@/hooks/chats/use-chat-search-query";
-import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import type { HostRpcRegistry } from "@/lib/host";
+  CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
+  CHAT_SEARCH_DEBOUNCE_MS,
+} from "@/lib/chat-search/chat-search-results";
+import { useQueryClient } from "@tanstack/react-query";
+import { invalidateCloudChatList } from "@/lib/chats/cloud-chat-list-cache";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import type { TaskBotSummary } from "./task-bots-model";
 import {
   taskSearchIndex,
   taskSearchResults,
-  type TaskSearchMessageSource,
-  type TaskSearchResults,
+  type TaskSearchMessageHit,
 } from "./task-bots-search-model";
 import { useOpenTaskChatRows, useOpenTaskHoldings } from "./use-task-bots";
 import {
+  TaskSearchCloudChatsContext,
   TeammateTaskBotsContext,
   TeammateThreadsOfOwnBotsContext,
 } from "./use-teammate-task-bots";
+import { BotListStatusContext } from "./task-rail-context";
+import { TaskMessageReader, type SourceAnswer } from "./task-message-reader";
 
-/** The message half of the search: the one answer the panel asks for. */
-export type TaskBotsMessageSearch =
-  | { readonly kind: "absent" }
-  | { readonly kind: "computer-needed" }
-  | { readonly kind: "loading"; readonly failing: boolean }
-  | { readonly kind: "error"; readonly message: string }
-  | {
-      readonly kind: "ready";
-      /** Loads the answer's next page; `null` when it has none. */
-      readonly showMore: (() => void) | null;
-      readonly loadingMore: boolean;
-      readonly loadMoreError: ChatSearchPageError | null;
-    };
-
-export interface TaskBotsSearch {
-  readonly results: TaskSearchResults;
-  readonly messages: TaskBotsMessageSearch;
-  /** The request each answer was ranked under, for expanding one of its hits. */
-  readonly expansionBases: Readonly<
-    Record<TaskSearchMessageSource, ChatSearchBaseRequest | null>
-  >;
-  /** The task's host cannot search messages: not offered, or refused. */
-  readonly messagesUnsupported: boolean;
-  readonly client: HostClient<HostRpcRegistry> | null;
+export interface TaskBotsMessageSearch {
+  readonly loading: boolean;
+  readonly more: (() => void) | null;
+  readonly retry: (() => void) | null;
+  readonly complete: boolean;
+  readonly answered: boolean;
+  readonly unsupported: boolean;
 }
 
-const NO_MESSAGES: ReadonlyArray<ChatSearchMessageMatch> = [];
+function interleave(answers: ReadonlyMap<string, SourceAnswer>) {
+  const hits: TaskSearchMessageHit[] = [];
+  const ranked = [...answers].sort(([a], [b]) => a.localeCompare(b));
+  for (let rank = 0; ; rank++) {
+    const before = hits.length;
+    for (const [hostId, answer] of ranked) {
+      const match = answer.page?.matches[rank];
+      if (match) hits.push({ hostId, match, source: "own-words" });
+    }
+    if (before === hits.length) return hits;
+  }
+}
 
-/**
- * The open task's chats matching `query`: titles here, from one character,
- * and message text on the task's own session host, from two. Messages are
- * asked once, in the conversation the person reads, which is all a bot's or a
- * thread's chat is searched in. The panel lists nothing else, so no other
- * text is asked for: its answers would all be left out, while their paging
- * and failures stood in for the panel's.
- */
+/** Title matches are local. Each recorded computer owns its answer and paging. */
 export function useTaskBotsSearch(input: {
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly query: string;
+  readonly rawQuery: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly showArchived: boolean;
-}): TaskBotsSearch {
-  const { epicId, sessionHostId, query, bots, showArchived } = input;
-  const client = useEpicSessionHostClient();
-  const scope = useMemo<ChatSearchSurfaceScope>(
-    () => ({ kind: "current-task", epicId }),
-    [epicId],
-  );
-  const ownWords = useChatSearchMessageHitsIn({
-    client,
-    hostId: sessionHostId,
-    query,
-    scope,
-    // Titles are matched here, over what the panel lists.
-    lists: "messages",
-  });
+}) {
+  const { epicId, sessionHostId, query, rawQuery, bots, showArchived } = input;
+  const cache = useQueryClient();
+  const viewer = useAuthStore(signedInUserId) ?? "";
   const chats = useOpenTaskChatRows();
   const { uncheckedChatIds } = useOpenTaskHoldings();
+  const cloudChats = use(TaskSearchCloudChatsContext);
   const teammates = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
-  const ownMatches = readyMatches(ownWords.status);
-  // What the task holds, read once for every keystroke over it.
+  const discovery = use(BotListStatusContext);
   const index = useMemo(
     () =>
       taskSearchIndex({
@@ -95,64 +70,147 @@ export function useTaskBotsSearch(input: {
         uncheckedChatIds,
         bots,
         teammates,
+        cloudChats,
         threadsOfOwnBots,
         showArchived,
+        viewer,
+        epicId,
+        sessionHostId,
       }),
-    [bots, chats, showArchived, teammates, threadsOfOwnBots, uncheckedChatIds],
+    [
+      chats,
+      uncheckedChatIds,
+      bots,
+      teammates,
+      cloudChats,
+      threadsOfOwnBots,
+      showArchived,
+      viewer,
+      epicId,
+      sessionHostId,
+    ],
   );
-  const results = useMemo(
-    () =>
-      taskSearchResults(index, {
-        query,
-        ownWords: ownMatches,
+  const normalized = rawQuery.trim().slice(0, CHAT_SEARCH_MAX_QUERY_CHARS);
+  const asked = useDebouncedValue(normalized, CHAT_SEARCH_DEBOUNCE_MS);
+  const active =
+    normalized.length >= CHAT_SEARCH_BODY_MIN_QUERY_CHARS && viewer !== "";
+  const ready = active && asked === normalized;
+  const key = JSON.stringify([epicId, sessionHostId, viewer, normalized]);
+  const [entries, setEntries] = useState<ReadonlyMap<string, SourceAnswer>>(
+    new Map(),
+  );
+  const publish = useCallback((hostId: string, value: SourceAnswer | null) => {
+    setEntries((previous) => {
+      const next = new Map(previous);
+      if (value === null) next.delete(hostId);
+      else next.set(hostId, value);
+      return next;
+    });
+  }, []);
+  const readers = ready
+    ? [...index.hosts].map(([hostId, owners]) =>
+        createElement(TaskMessageReader, {
+          key: JSON.stringify([key, hostId]),
+          epicId,
+          hostId,
+          personal: owners.includes(viewer),
+          team: owners.some((id) => id.startsWith("env_")),
+          viewer,
+          query: asked,
+          publish,
+        }),
+      )
+    : [];
+  const answers = ready ? entries : new Map<string, SourceAnswer>();
+  const results = taskSearchResults(index, {
+    query,
+    ownWords: interleave(answers),
+  });
+  const values = [...answers.values()];
+  const loading =
+    active &&
+    (!ready ||
+      answers.size < index.hosts.size ||
+      values.some((x) => x.waiting));
+  const answered = values.some((x) => x.page !== null);
+  const messages = messageStatus({
+    answers,
+    discovery,
+    loading,
+    ready,
+    answered,
+    missing: results.missing,
+    incompleteIndex: index.incomplete,
+    refreshList: () =>
+      invalidateCloudChatList(cache, {
+        taskId: epicId,
+        hostId: sessionHostId,
+        viewerUserId: viewer,
       }),
-    [index, ownMatches, query],
-  );
-  const messages = useMemo(
-    () => messageSearchOf(ownWords.status),
-    [ownWords.status],
-  );
+  });
+  const requestKey = JSON.stringify([
+    key,
+    [...index.hosts],
+    [...answers].map(([id, x]) => [id, x.peer?.key]),
+  ]);
   return {
+    readers,
     results,
     messages,
-    expansionBases: { "own-words": expansionBaseOf(ownWords.status) },
-    messagesUnsupported: ownWords.unsupported,
-    client,
+    answers,
+    messageRequestKey: requestKey,
+    messageRequestQuery: asked,
+    messageResultsRequestKey:
+      !active || answered || !loading ? requestKey : null,
   };
 }
 
-function readyMatches(
-  status: ChatSearchMessageHitsStatus,
-): ReadonlyArray<ChatSearchMessageMatch> {
-  return status.kind === "ready" ? status.results.messageMatches : NO_MESSAGES;
-}
+function messageStatus(input: {
+  answers: ReadonlyMap<string, SourceAnswer>;
+  discovery: import("./task-rail-context").BotListStatus;
+  loading: boolean;
+  ready: boolean;
+  answered: boolean;
+  missing: ReadonlySet<string>;
+  incompleteIndex: boolean;
+  refreshList: () => void;
+}): TaskBotsMessageSearch {
+  const {
+    answers,
+    discovery,
+    loading,
+    ready,
+    answered,
+    missing,
+    incompleteIndex,
+    refreshList,
+  } = input;
+  const values = [...answers.values()];
+  const more = values.filter((x) => x.more !== null);
+  const failed = [...answers].filter(
+    ([id, x]) => x.failed || x.page?.partial || missing.has(id),
+  );
+  const incomplete =
+    ready && (failed.length > 0 || incompleteIndex || discovery === "failed");
 
-function expansionBaseOf(
-  status: ChatSearchMessageHitsStatus,
-): ChatSearchBaseRequest | null {
-  return status.kind === "ready" ? status.expansionBase : null;
-}
-
-/** The answer as the panel reads it: its own paging, loading and failures. */
-function messageSearchOf(
-  status: ChatSearchMessageHitsStatus,
-): TaskBotsMessageSearch {
-  switch (status.kind) {
-    case "computer-needed":
-    case "error":
-    case "loading":
-    case "absent":
-      return status;
-    case "ready": {
-      const { loadMoreError, results, showMoreMessages } = status;
-      const cursor = results.messageNextCursor;
-      return {
-        kind: "ready",
-        showMore: cursor === null ? null : () => showMoreMessages(cursor),
-        loadingMore: status.loadingMore,
-        loadMoreError:
-          loadMoreError?.section === "messages" ? loadMoreError : null,
-      };
-    }
-  }
+  return {
+    loading,
+    answered,
+    more: more.length ? () => more.forEach((x) => x.more?.()) : null,
+    unsupported: values.some((x) => x.unsupported),
+    complete:
+      ready &&
+      !loading &&
+      !incomplete &&
+      discovery === "complete" &&
+      more.length === 0 &&
+      values.every((x) => x.page?.base.roleFilter === "person"),
+    retry: incomplete
+      ? () => {
+          if (incompleteIndex || discovery === "failed" || missing.size > 0)
+            refreshList();
+          failed.forEach(([, x]) => x.retry());
+        }
+      : null,
+  };
 }

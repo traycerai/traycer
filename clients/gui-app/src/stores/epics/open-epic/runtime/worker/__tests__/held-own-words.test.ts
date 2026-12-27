@@ -740,9 +740,7 @@ describe.each(paths)("held own words on the %s path", (path) => {
         writer.held,
         new OwedBodyWork(),
       );
-      expect(shape(after)).toEqual(
-        [P("alpha local"), P("alpha local")].map(html),
-      );
+      expect(shape(after)).toEqual([html(P("alpha local local"))]);
     });
 
     it("are written again where another version of the words won over them", () => {
@@ -1777,10 +1775,26 @@ describe.each(paths)(
         typing.held,
         new OwedBodyWork(),
       );
-      expect(shape(after)).toEqual([
-        html(P("alpha zwei Zuone")),
-        html(P("zwei Zug one")),
-      ]);
+      expect(shape(after)).toEqual([html(P("alpha zwei Zug one"))]);
+    });
+
+    it("keeps a skipped deletion with later typing only in that paragraph", () => {
+      const typing = new Writer(
+        replica(101, [P("cats"), P("anchor"), P("tree")]),
+        1,
+      );
+      typing.backspace([0]);
+      typing.type([2], "s");
+      typing.type([0], "!");
+      const { after } = stage(
+        path,
+        replica(301, [P("two cats"), P("anchor"), P("old tree")]),
+        typing.held,
+        new OwedBodyWork(),
+      );
+      expect(shape(after)).toEqual(
+        [P("two cats"), P("cat!"), P("anchor"), P("old trees")].map(html),
+      );
     });
 
     it("stands in the line and applies the writer's deletions in another unchanged line", () => {

@@ -1,3 +1,4 @@
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
@@ -12,7 +13,7 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   type RegisteredEpicLiveAgent,
-  useRegisteredEpicLiveAgents,
+  useRegisteredEpicDrawnAgents,
   useRegisteredEpicSessionHostId,
 } from "@/lib/epic-selectors";
 import { activateTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
@@ -206,6 +207,7 @@ function OpenAgentRow(props: {
   readonly onNeedsYou: (row: MergedNotificationRow) => void;
 }): ReactNode {
   const { epicId, tabId, active, agent, prompt, onNeedsYou } = props;
+  const pausedService = usePausedService(epicId, agent.id);
   const refs = useMemo(
     () => [
       { epicId, agentId: agent.id },
@@ -213,7 +215,7 @@ function OpenAgentRow(props: {
     ],
     [epicId, agent.id, agent.openId],
   );
-  const [live, opened] = useRegisteredEpicLiveAgents(refs);
+  const [live, opened] = useRegisteredEpicDrawnAgents(refs);
   // The row opens its waiting worker, under that worker's own name and host.
   const opensOwn = agent.openId === agent.id;
   const sessionHostId = useRegisteredEpicSessionHostId(epicId);
@@ -243,6 +245,7 @@ function OpenAgentRow(props: {
   return (
     <StripAgentRow
       agent={agent}
+      pausedService={pausedService}
       onScreen={onScreen !== null || isOpeningBot(props.sent, agent, live)}
       onHoverChange={setHovering}
       leadMark={

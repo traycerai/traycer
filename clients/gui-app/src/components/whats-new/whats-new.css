@@ -1,0 +1,2994 @@
+/* The What's new tour. A night scene with its own colours in every app theme,
+   drawn edge to edge: the canvas and what is pinned to it use the whole
+   surface, and everything else sits in `.whats-new-content`, inside the safe
+   area. */
+.whats-new {
+  --tour-night: #071012;
+  --tour-ink: #eaf6f6;
+  --tour-soft: #b3c9cc;
+  --tour-lamp: #ffd98a;
+  --tour-line: #9eebf23d;
+  /* What the safe area leaves of the height. */
+  --tall: calc(
+    100cqb - var(--safe-area-inset-top) - var(--safe-area-inset-bottom)
+  );
+  position: relative;
+  isolation: isolate;
+  container-type: size;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--tour-night);
+  color: var(--tour-ink);
+  font-family: var(--traycer-font-ui);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.whats-new [hidden] {
+  display: none;
+}
+
+.whats-new button {
+  cursor: pointer;
+}
+
+.whats-new :focus-visible {
+  outline: 2px solid var(--tour-lamp);
+  outline-offset: 3px;
+}
+
+.whats-new h1:focus-visible {
+  outline: none;
+}
+
+.whats-new-world {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.whats-new-shade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    #060e10fa 0%,
+    #060e10e6 26%,
+    #060e1000 46%
+  );
+  transition: opacity 0.8s;
+}
+
+.whats-new[data-step="lighting"] .whats-new-shade {
+  opacity: 0;
+}
+
+/* A floor's words are clear of the shaft behind them, over the lift itself. */
+.whats-new-shade::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 23cqb;
+  background: linear-gradient(90deg, #060e10 30%, #060e1000 36.5%);
+  opacity: 0;
+  mask-image: linear-gradient(#000 85%, transparent);
+  transition: opacity 0.4s;
+}
+
+.whats-new:has(.whats-new-copy-floor) .whats-new-shade::after {
+  opacity: 1;
+}
+
+/* The last screen's lists reach across the lift. */
+.whats-new[data-step="end"] .whats-new-shade {
+  background: linear-gradient(90deg, #060e10fa 34%, #060e1000 48%);
+}
+
+/* Where the bots of a floor stand. The building fits the room to this box
+   (`createBuilding`), and the room takes about 2.8 times its height: the big
+   picture hangs on the bare wall over it. */
+.whats-new-ground {
+  position: absolute;
+  right: 4%;
+  bottom: 3cqb;
+  left: 41%;
+  height: 13cqb;
+  visibility: hidden;
+}
+
+/* A frameless window is moved by its top edge. */
+.whats-new-drag {
+  -webkit-app-region: drag;
+  position: absolute;
+  inset: 0 0 auto;
+  height: 40px;
+}
+
+.whats-new-content {
+  position: absolute;
+  top: var(--safe-area-inset-top);
+  right: var(--safe-area-inset-right);
+  bottom: max(var(--safe-area-inset-bottom), var(--keyboard-inset));
+  left: var(--safe-area-inset-left);
+  pointer-events: none;
+}
+
+.whats-new-content > * {
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+}
+
+/* ------------------------------------------------------------------- copy */
+
+.whats-new-copy {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: clamp(20px, 4.4cqi, 68px);
+  display: flex;
+  flex-direction: column;
+  width: min(388px, 33.5cqi);
+  height: fit-content;
+  max-height: calc(100% - 32px);
+  margin-block: auto;
+  /* Room for focus rings and the button's glow inside the scroll area. */
+  padding: 8px;
+  gap: 18px;
+  align-items: flex-start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #9eebf24d transparent;
+  animation: whats-new-arrive 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+.whats-new-copy > * {
+  flex: none;
+  max-width: 100%;
+}
+
+/* The way up stays in view on a screen too short for all of the copy. */
+.whats-new-way {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+}
+
+.whats-new-copy-floor .whats-new-way {
+  flex-wrap: nowrap;
+  width: 100%;
+}
+
+.whats-new-copy-floor .whats-new-go {
+  flex: none;
+}
+
+@keyframes whats-new-arrive {
+  from {
+    translate: 0 14px;
+    opacity: 0.2;
+  }
+}
+
+.whats-new-copy h1 {
+  font-family: var(--traycer-font-pixel);
+  font-size: clamp(30px, 3.5cqi, 45px);
+  font-weight: 400;
+  line-height: 1.04;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  outline: none;
+}
+
+.whats-new-copy-big {
+  width: min(470px, 40cqi);
+}
+
+.whats-new-copy-big h1 {
+  font-size: clamp(40px, 6.2cqi, 80px);
+  line-height: 0.94;
+}
+
+.whats-new-copy p {
+  font-size: 17px;
+  line-height: 1.5;
+  color: #d2e2e4;
+  text-wrap: pretty;
+}
+
+.whats-new-label {
+  color: var(--tour-lamp);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* On a floor the words end at one height, so that the way up stays under the
+   pointer from floor to floor. */
+.whats-new-copy-floor {
+  top: auto;
+  bottom: calc(23.5cqb - 8px);
+  max-height: calc(76.5cqb - 24px);
+  margin-block: 0;
+  animation: none;
+}
+
+/* The words and the picture come as the lift docks. The way up is there all
+   along. */
+.whats-new-copy-floor .whats-new-telling {
+  animation: whats-new-dock 0.4s 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+@keyframes whats-new-dock {
+  from {
+    translate: 0 14px;
+    opacity: 0;
+  }
+}
+
+/* The last words wait for the building's lights to be out of their way. */
+.whats-new[data-step="end"] .whats-new-copy {
+  animation: whats-new-dock 0.5s 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+/* What version 1 did and what 2.0 does take turns in one place. */
+.whats-new-telling,
+.whats-new-now {
+  display: grid;
+  gap: inherit;
+}
+
+.whats-new-now > .whats-new-label {
+  margin-bottom: -10px;
+}
+
+.whats-new-telling > * {
+  grid-area: 1 / 1;
+  align-self: start;
+  transition:
+    opacity 0.45s 0.1s,
+    translate 0.45s 0.1s;
+}
+
+.whats-new-telling[data-tells="now"] > .whats-new-before,
+.whats-new-telling[data-tells="before"] > .whats-new-now {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+
+.whats-new-telling[data-tells="before"] > .whats-new-now {
+  translate: 0 10px;
+}
+
+.whats-new-copy .whats-new-before {
+  color: #a9bfc2;
+  font-family: var(--traycer-font-pixel);
+  font-size: clamp(26px, 3.3cqi, 42px);
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+.whats-new-before b {
+  display: block;
+  margin-bottom: 10px;
+  font-family: var(--traycer-font-ui);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* Where the thing is in the app. */
+.whats-new-copy .whats-new-start-here {
+  margin-top: -6px;
+  font-size: 15px;
+  color: #ffe6b0;
+}
+
+.whats-new-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.whats-new-go {
+  padding: 11px 18px;
+  border-radius: 8px;
+  background: var(--tour-lamp);
+  box-shadow: 0 0 34px #ffcf6b52;
+  color: #2a1c05;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.whats-new-go:hover {
+  background: #ffe6b0;
+}
+
+.whats-new-quiet {
+  padding: 10px 8px;
+  color: #c5d9dc;
+  text-decoration: underline;
+  text-decoration-color: #ffffff4d;
+  text-underline-offset: 4px;
+}
+
+.whats-new-pick {
+  padding: 11px 12px;
+  border: 1px solid var(--tour-line);
+  border-radius: 8px;
+  background: #0d1d21cc;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.whats-new-pick:hover {
+  border-color: #9eebf2a8;
+}
+
+.whats-new-pick[aria-pressed="true"] {
+  border-color: var(--tour-lamp);
+  background: #3a2d12;
+  color: #fff1d0;
+}
+
+.whats-new-face {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  padding: 3px;
+  place-items: center;
+}
+
+.whats-new-face svg {
+  width: 37px;
+  height: 37px;
+}
+
+.whats-new-dot {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border: 2px solid var(--tour-night);
+  border-radius: 6px;
+  background: var(--swatch);
+  outline: 1px solid var(--tour-line);
+}
+
+/* A finger's worth of room to press. */
+.whats-new-dot::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+.whats-new-dot[aria-pressed="true"] {
+  outline: 2px solid var(--tour-ink);
+}
+
+.whats-new-list {
+  width: 100%;
+  font-size: 14px;
+}
+
+.whats-new-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+  border-top: 1px solid #9eebf221;
+}
+
+.whats-new-list span {
+  color: var(--tour-soft);
+  text-align: right;
+}
+
+/* The person's own bots, on the last screen. */
+.whats-new-own {
+  display: grid;
+  width: 100%;
+  gap: 8px;
+}
+
+.whats-new-own button {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 14px 6px 10px;
+  border: 1px solid var(--tour-line);
+  border-radius: 8px;
+  background: #0d1d21cc;
+  font-size: 16px;
+  text-align: left;
+}
+
+/* Each lights up as its bot gets to its place on the roof
+   (`FRIENDS_STEP_OUT`). */
+.whats-new-own button {
+  animation: whats-new-landed 0.9s 2.4s;
+}
+
+.whats-new-own li:nth-child(2) button {
+  animation-delay: 2.9s;
+}
+
+@keyframes whats-new-landed {
+  35% {
+    border-color: var(--tour-lamp);
+    background: #ffd98a2e;
+    box-shadow: 0 0 1.6em #ffd98a66;
+  }
+}
+
+.whats-new-own button:hover {
+  border-color: var(--tour-lamp);
+}
+
+.whats-new-own em {
+  margin-left: auto;
+  color: var(--tour-lamp);
+  font-size: 14px;
+  font-style: normal;
+}
+
+.whats-new-own svg {
+  flex: none;
+  width: 36px;
+  height: 36px;
+}
+
+.whats-new-own span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A list whose rows lead somewhere. */
+.whats-new-list button {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 30px;
+  text-align: left;
+}
+
+@media (hover: hover) {
+  .whats-new-list button:hover {
+    color: var(--tour-lamp);
+  }
+}
+
+.whats-new-maker {
+  display: grid;
+  width: 100%;
+  gap: 14px;
+}
+
+/* The bot just dressed asks for its first task. */
+.whats-new-asks {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.whats-new-asks svg {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+}
+
+.whats-new-asks span {
+  position: relative;
+  padding: 6px 14px;
+  border-radius: 10px;
+  background: #22343a;
+  color: var(--tour-ink);
+}
+
+.whats-new-asks span::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  border: 6px solid transparent;
+  border-right-color: #22343a;
+  translate: 0 -50%;
+}
+
+.whats-new-more {
+  display: grid;
+  width: 100%;
+  gap: 16px;
+  font-size: 14px;
+}
+
+.whats-new-more h2 {
+  padding: 4px 0 6px;
+  color: var(--tour-lamp);
+  font-weight: 600;
+}
+
+/* Shown only where the billboard fits, at the end of this file. */
+.whats-new-board {
+  display: none;
+}
+
+/* ------------------------------------------- the building as the menu */
+
+/* In a small window it is up only while a floor is being picked. */
+.whats-new-lift {
+  position: absolute;
+  z-index: 3;
+  right: 12px;
+  bottom: 72px;
+  display: none;
+  flex-direction: column-reverse;
+  width: min(300px, calc(100cqi - 24px));
+  max-height: calc(var(--tall) - 88px);
+  padding: 10px;
+  gap: 4px;
+  overflow-y: auto;
+  border: 1px solid #9eebf26b;
+  border-radius: 8px;
+  background: #0b1719;
+  box-shadow: 0 18px 50px #000a;
+}
+
+.whats-new-lift[data-open] {
+  display: flex;
+}
+
+.whats-new-lift-behind {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+}
+
+.whats-new-lift > * {
+  flex: none;
+}
+
+.whats-new-rooms {
+  position: relative;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 4px;
+}
+
+.whats-new-rooms button {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  color: var(--tour-soft);
+  font-size: 15px;
+  text-align: left;
+}
+
+.whats-new-rooms canvas {
+  width: 104px;
+  height: auto;
+  background: #0c1a1f;
+  outline: 1px solid #2a3b41;
+  filter: brightness(0.55) saturate(0.55);
+  transition: filter 0.5s;
+}
+
+.whats-new-rooms button[data-lit] canvas {
+  filter: none;
+}
+
+.whats-new-rooms b {
+  display: inline-block;
+  min-width: 1em;
+  color: var(--tour-soft);
+  font-family: var(--traycer-font-pixel);
+  font-weight: 400;
+}
+
+@media (hover: hover) {
+  .whats-new-rooms button:hover {
+    color: var(--tour-ink);
+  }
+
+  .whats-new-rooms button:hover canvas {
+    filter: brightness(0.85);
+  }
+}
+
+.whats-new-rooms button[aria-current],
+.whats-new-rooms button[aria-current] b {
+  color: var(--tour-lamp);
+}
+
+.whats-new-rooms button[aria-current] canvas {
+  outline: 2px solid var(--tour-lamp);
+}
+
+.whats-new-car {
+  display: none;
+}
+
+.whats-new-door {
+  min-height: 40px;
+  padding: 0 8px;
+  color: var(--tour-soft);
+  text-align: left;
+}
+
+.whats-new-door[aria-current] {
+  color: var(--tour-lamp);
+}
+
+.whats-new-where {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+  margin-left: auto;
+  padding: 0 12px;
+  border: 1px solid #9eebf26b;
+  border-radius: 8px;
+  background: #0b1719f2;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.whats-new-where:hover {
+  border-color: var(--tour-ink);
+}
+
+.whats-new-where svg {
+  width: 18px;
+  height: 18px;
+  color: var(--tour-lamp);
+}
+
+/* The words are a narrow column here, and the way on takes most of its row. */
+@container (min-width: 760px) and (max-width: 999px) {
+  .whats-new-where span {
+    display: none;
+  }
+}
+
+/* With room for it, the building stands beside a floor's words. */
+@container (min-width: 1000px) and (min-height: 560px) {
+  .whats-new:has(.whats-new-window) {
+    .whats-new-lift {
+      right: auto;
+      bottom: 23.5cqb;
+      left: clamp(30px, 2.6cqi, 44px);
+      display: flex;
+      width: clamp(112px, min(9.6cqi, 23cqb), 168px);
+      max-height: none;
+      padding: 0;
+      overflow: visible;
+      border: 0;
+      background: none;
+      box-shadow: none;
+    }
+
+    .whats-new-where,
+    .whats-new-lift-behind {
+      display: none;
+    }
+
+    .whats-new-shade::after {
+      background: linear-gradient(90deg, #060e10 35.5%, #060e1000 41.5%);
+    }
+
+    .whats-new-copy {
+      left: clamp(160px, 14.2cqi, 236px);
+      width: min(380px, 25.5cqi);
+    }
+
+    .whats-new-copy h1 {
+      font-size: clamp(28px, 2.9cqi, 42px);
+    }
+  }
+
+  .whats-new:has(.whats-new-window) .whats-new-lift {
+    .whats-new-rooms {
+      gap: 3px;
+    }
+
+    .whats-new-rooms button {
+      position: relative;
+      display: block;
+      min-height: 0;
+    }
+
+    .whats-new-rooms canvas {
+      display: block;
+      width: 100%;
+    }
+
+    .whats-new-rooms span {
+      position: absolute;
+      bottom: 4px;
+      left: 4px;
+      padding: 1px 6px;
+      background: #071012e6;
+      font-size: 12.5px;
+      line-height: 1.4;
+    }
+
+    .whats-new-door {
+      min-height: 26px;
+      padding: 0 4px;
+      font-size: 13px;
+    }
+
+    /* The lift stops beside the floor in view. */
+    .whats-new-car {
+      position: absolute;
+      bottom: calc((100% + 3px) / 6 * var(--floor) + 4px);
+      left: -17px;
+      display: block;
+      width: 11px;
+      height: 17px;
+      border: 2px solid #c98f4a;
+      background: #ffe9b8;
+      box-shadow: 0 0 14px #ffd98a99;
+      transition: bottom 0.7s cubic-bezier(0.5, 0, 0.2, 1);
+    }
+
+    /* Its shaft. */
+    .whats-new-rooms::before {
+      content: "";
+      position: absolute;
+      inset: 0 auto 0 -12px;
+      width: 1px;
+      background: #55666d;
+    }
+  }
+}
+
+/* The telephone of the Calls floor can be picked up. It is drawn on the canvas
+   behind this, 64 by 44 of the room's 280 pixels, on a table 22 over the
+   floor. */
+.whats-new-telephone {
+  position: absolute;
+  bottom: 55%;
+  left: 50%;
+  height: 110%;
+  aspect-ratio: 64 / 44;
+  translate: -34.4% 0;
+  visibility: visible;
+  cursor: pointer;
+}
+
+.whats-new-leave {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  padding: 8px 14px;
+  border: 1px solid #9eebf26b;
+  border-radius: 8px;
+  background: #0b1719f2;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.whats-new-leave:hover {
+  border-color: var(--tour-ink);
+}
+
+.whats-new-leave kbd {
+  margin-left: 6px;
+  color: var(--tour-soft);
+  font-family: var(--traycer-font-pixel);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* --------------------------------------------------- a floor's big picture */
+
+.whats-new-window {
+  --lamp-x: 50%;
+  position: absolute;
+  right: 4%;
+  bottom: 41cqb;
+  left: 41%;
+  height: min(66cqi * 0.62, 59cqb - 72px);
+  container-type: size;
+  animation: whats-new-dock 0.4s 0.95s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+/* A whole call takes more height than most pictures, and so do the computers
+   with what they share. */
+.whats-new-window:is([data-floor="1"], [data-floor="4"]) {
+  bottom: 35cqb;
+  height: min(66cqi * 0.65, 65cqb - 72px);
+}
+
+.whats-new-window:is([data-floor="1"], [data-floor="4"]) .whats-new-scene {
+  font-size: clamp(12.5px, min(3cqi, 4cqb), 26px);
+}
+
+/* The setup is done in a panel of the app's own, on the ground floor's wall. */
+.whats-new-panel.whats-new-setup {
+  --onboarding-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --onboarding-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --step: 6px;
+  --background: #111b1e;
+  --card: #15262b;
+  --primary: var(--tour-lamp);
+  --primary-foreground: #2a1c05;
+  --ring: var(--tour-lamp);
+  position: absolute;
+  top: 60px;
+  right: 2%;
+  bottom: 19cqb;
+  left: 36%;
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  min-height: 0;
+  padding: 10px 14px 12px;
+  border-color: #c98f4a;
+  border-top-color: #f0bd74;
+  color: var(--foreground);
+  font-size: 14px;
+  animation: whats-new-dock 0.4s 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+@container (min-width: 760px) {
+  /* Right over its button. */
+  .whats-new-lift {
+    right: auto;
+    bottom: calc(23.5cqb + 56px);
+    left: clamp(20px, 4.4cqi, 68px);
+    max-height: calc(76.5cqb - 72px);
+  }
+
+  /* The words make room for the panel. */
+  .whats-new[data-step="agents"] .whats-new-copy,
+  .whats-new[data-step="work"] .whats-new-copy {
+    width: min(388px, 30cqi);
+  }
+
+  /* There are more than twenty agents, so their cards are small here. */
+  .whats-new-setup .onboarding-provider-cards {
+    grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr));
+    gap: 0.625rem;
+  }
+
+  .whats-new-setup .onboarding-provider-card {
+    min-height: 5rem;
+  }
+}
+
+/* The way past a panel with a button of its own. */
+.whats-new-go.whats-new-go-past {
+  border: 1px solid #9eebf26b;
+  background: #0b1719f2;
+  box-shadow: none;
+  color: var(--tour-ink);
+}
+
+.whats-new-go.whats-new-go-past:hover {
+  border-color: var(--tour-ink);
+}
+
+/* The light itself: a cone from the lamp, over the picture and down to the
+   bots. */
+.whats-new-window::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 10px 0 -70%;
+  background: radial-gradient(
+    ellipse 80% 100% at var(--lamp-x) 0%,
+    #ffdf9e99,
+    #ffcf6b40 40%,
+    transparent 92%
+  );
+  clip-path: polygon(
+    calc(var(--lamp-x) - 24px) 0,
+    calc(var(--lamp-x) + 24px) 0,
+    100% 62%,
+    100% 100%,
+    0 100%,
+    0 62%
+  );
+  opacity: 0;
+}
+
+.whats-new-window[data-lamp="on"]::before {
+  opacity: 1;
+  animation: whats-new-flicker 0.55s;
+}
+
+@keyframes whats-new-flicker {
+  0%,
+  30%,
+  60% {
+    opacity: 0;
+  }
+
+  15%,
+  45%,
+  100% {
+    opacity: 1;
+  }
+}
+
+/* A pixel lampshade on its cord. */
+.whats-new-lamp {
+  position: absolute;
+  z-index: 1;
+  top: -14px;
+  left: var(--lamp-x);
+  width: 48px;
+  height: 26px;
+  background:
+    linear-gradient(#c98f4a, #c98f4a) 50% 14px / 24px 6px,
+    linear-gradient(#e8b865, #e8b865) 50% 20px / 48px 6px,
+    linear-gradient(#5b6b70, #5b6b70) 50% 0 / 3px 14px;
+  background-repeat: no-repeat;
+  translate: -50% 0;
+}
+
+/* Its cord comes from the ceiling. */
+.whats-new-lamp::before {
+  content: "";
+  position: absolute;
+  bottom: 100%;
+  left: 22px;
+  width: 3px;
+  height: 160px;
+  background: #5b6b70;
+}
+
+.whats-new-lamp::after {
+  content: "";
+  position: absolute;
+  top: 26px;
+  left: 16px;
+  width: 16px;
+  height: 6px;
+  background: #55656a;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-lamp::after {
+  background: #fff6da;
+  box-shadow: 0 0 26px 8px #ffd98a;
+}
+
+/* It asks to be turned on. */
+.whats-new-window[data-lamp="off"] .whats-new-lamp::after {
+  animation: whats-new-ask 1.8s 1.6s infinite;
+}
+
+@keyframes whats-new-ask {
+  50% {
+    background: #ffe6b0;
+    box-shadow: 0 0 22px 7px #ffd98a8c;
+  }
+}
+
+/* The roof has no ceiling: its lamp stands on the picture. */
+.whats-new-window[data-floor="5"] .whats-new-lamp::before {
+  top: 20px;
+  bottom: auto;
+  left: 4px;
+  width: 40px;
+  height: 24px;
+  border: solid #5b6b70;
+  border-width: 0 3px;
+  background: none;
+}
+
+/* The lamp's switch hangs beside it, clear of the picture. */
+.whats-new-switch {
+  position: absolute;
+  z-index: 1;
+  top: -17px;
+  right: calc(100% - var(--lamp-x) + 40px);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 12px;
+  border: 1px solid #9eebf26b;
+  border-radius: 8px;
+  background: #0b1719;
+  color: #9db2b6;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Pressing the lamp works its switch. */
+.whats-new-switch:not(.whats-new-replay)::after {
+  content: "";
+  position: absolute;
+  top: -8px;
+  left: 100%;
+  width: 96px;
+  height: 52px;
+}
+
+.whats-new-switch:hover {
+  border-color: var(--tour-ink);
+}
+
+.whats-new-switch i {
+  width: 28px;
+  height: 14px;
+  background: linear-gradient(#9db2b6, #9db2b6) 2px 50% / 10px 10px no-repeat
+    #24363b;
+  transition: background-position 0.25s;
+}
+
+.whats-new-switch[aria-checked="true"] i {
+  background-color: #5a4415;
+  background-image: linear-gradient(var(--tour-lamp), var(--tour-lamp));
+  background-position-x: 16px;
+}
+
+.whats-new-switch[aria-checked="false"] span:first-child,
+.whats-new-switch[aria-checked="true"] span:last-child {
+  color: var(--tour-ink);
+}
+
+/* A floor seen before is as its picture left it. */
+.whats-new-window[data-played] .whats-new-scene * {
+  animation: none !important;
+}
+
+.whats-new-replay svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Everything in the picture is sized in ems, so it grows with the window. */
+.whats-new-scene {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1.3em 1em 0.3em;
+  font-size: clamp(12.5px, min(3cqi, 4.7cqb), 26px);
+  line-height: 1.4;
+  /* A hard shadow on the wall, in the size of the room's own pixels. */
+  filter: saturate(0.55) drop-shadow(0 9px 0 #0006);
+  transition: filter 0.6s;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-scene {
+  filter: drop-shadow(0 9px 0 #0006);
+}
+
+.whats-new-scene svg {
+  flex: none;
+  width: 1.15em;
+  height: 1.15em;
+}
+
+.whats-new-scene img {
+  width: 1.2em;
+  height: 1.2em;
+  object-fit: contain;
+}
+
+.whats-new-scene small,
+.whats-new-scene time {
+  color: #9db2b6;
+  font-size: 0.85em;
+}
+
+.whats-new-mascot {
+  display: inline-grid;
+  flex: none;
+}
+
+.whats-new-scene .whats-new-mascot svg {
+  width: 1.9em;
+  height: 1.9em;
+}
+
+/* A picture on the wall: a wooden frame with its corners cut in steps. */
+.whats-new-panel {
+  --step: 0.3em;
+  width: 100%;
+  border: var(--step) solid #6b4a34;
+  background: #111b1e;
+  clip-path: polygon(
+    var(--step) 0,
+    calc(100% - var(--step)) 0,
+    calc(100% - var(--step)) var(--step),
+    100% var(--step),
+    100% calc(100% - var(--step)),
+    calc(100% - var(--step)) calc(100% - var(--step)),
+    calc(100% - var(--step)) 100%,
+    var(--step) 100%,
+    var(--step) calc(100% - var(--step)),
+    0 calc(100% - var(--step)),
+    0 var(--step),
+    var(--step) var(--step)
+  );
+  transition: border-color 0.4s;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-panel {
+  border-color: #c98f4a;
+  border-top-color: #f0bd74;
+}
+
+.whats-new-panel > header {
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+  padding: 0.6em 0.9em;
+  color: #b9cbce;
+  font-size: 0.9em;
+}
+
+/* Two things in one place: the old one, and the new one the light brings. A
+   layer from the start, because Chromium shows what it last drew elsewhere in
+   one that is made while neither thing shows. */
+.whats-new-swap {
+  display: grid;
+  flex: none;
+  place-items: center;
+  will-change: opacity;
+}
+
+.whats-new-swap-words {
+  place-items: center start;
+}
+
+.whats-new-swap > * {
+  grid-area: 1 / 1;
+  transition:
+    opacity 0.45s 0.2s,
+    scale 0.45s 0.2s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.whats-new-window[data-lamp="off"]
+  .whats-new-swap
+  > :is(.whats-new-fresh, .whats-new-mascot) {
+  opacity: 0;
+  scale: 0.4;
+}
+
+/* The old one goes at once, so that the two never read over each other. */
+.whats-new-window[data-lamp="on"] .whats-new-swap > .whats-new-old {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+/* Going back to version 1 waits for nothing. */
+.whats-new-window[data-lamp="off"] .whats-new-scene * {
+  transition-delay: 0s;
+  transition-duration: 0.25s;
+}
+
+.whats-new-swap-words > * {
+  scale: 1 !important;
+}
+
+/* Bots */
+
+.whats-new-bots {
+  max-width: 27em;
+  padding-bottom: 0.6em;
+}
+
+.whats-new-bots > header {
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.whats-new-bot-row {
+  display: flex;
+  gap: 0.7em;
+  align-items: center;
+  min-height: 2.5em;
+  padding: 0 0.9em;
+}
+
+.whats-new-bot-row > .whats-new-swap {
+  width: 1.9em;
+  transition: width 0.4s 0.2s;
+}
+
+.whats-new-bot-row .whats-new-old {
+  color: #5cc4f5;
+}
+
+.whats-new-bot-name {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.whats-new-bot-name small {
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    height 0.4s 0.3s,
+    opacity 0.4s 0.4s;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-bot-name small {
+  height: 1.4em;
+  opacity: 1;
+}
+
+/* The work goes on. */
+.whats-new-busy::after {
+  content: "\2026";
+  animation: whats-new-busy 1.2s infinite;
+}
+
+@keyframes whats-new-busy {
+  50% {
+    opacity: 0.2;
+  }
+}
+
+/* Its changes are in, for somebody new. */
+.whats-new-busy:not(:last-child) {
+  position: absolute;
+  opacity: 0;
+}
+
+.whats-new-ready {
+  color: #7fe0a8;
+}
+
+.whats-new-window[data-lamp="on"] {
+  .whats-new-busy:not(:last-child) {
+    animation: whats-new-while 3.2s;
+  }
+
+  .whats-new-ready {
+    animation: whats-new-show 0.3s 3.2s backwards;
+  }
+}
+
+.whats-new-child {
+  padding-left: 3em;
+  font-size: 0.93em;
+}
+
+/* A thread branches off its bot's work. */
+.whats-new-thread {
+  position: relative;
+}
+
+.whats-new-thread::before {
+  content: "";
+  position: absolute;
+  bottom: 50%;
+  left: 1.9em;
+  width: 0.8em;
+  height: 6em;
+  border: solid #ffd98a80;
+  border-width: 0 0 0.13em 0.13em;
+}
+
+.whats-new-child em,
+.whats-new-crew em {
+  margin-left: auto;
+  color: var(--tour-lamp);
+  font-style: normal;
+}
+
+.whats-new-bot-name > b {
+  overflow: hidden;
+  font-weight: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.whats-new-panel > .whats-new-example {
+  margin: 0.3em 0.9em 0;
+  padding-top: 0.5em;
+  border-top: 1px solid #ffffff1a;
+  color: #9db2b6;
+  font-size: 0.85em;
+}
+
+.whats-new-scene .whats-new-first-job {
+  width: fit-content;
+  margin: 0.2em 0.9em 0.5em auto;
+}
+
+/* The task comes first, then its bot, then the workers and the thread. */
+.whats-new-window[data-lamp="on"] .whats-new-bots-first {
+  :is(.whats-new-bot-row, .whats-new-crew) {
+    animation: whats-new-come 0.5s 0.5s backwards;
+  }
+
+  .whats-new-crew {
+    animation-delay: 1.3s;
+  }
+
+  .whats-new-child {
+    animation-delay: 2.1s;
+  }
+
+  .whats-new-changes {
+    animation-delay: 3.2s;
+  }
+}
+
+.whats-new-window[data-lamp="off"] .whats-new-bots-first > .whats-new-bot-row {
+  opacity: 0;
+}
+
+/* What the person gets back. */
+.whats-new-changes {
+  margin-top: 0.3em;
+  border-top: 1px solid #ffffff1a;
+}
+
+.whats-new-changes :is(ins, del) {
+  color: #7fe0a8;
+  text-decoration: none;
+}
+
+.whats-new-changes del {
+  color: #ff9d8a;
+}
+
+.whats-new-review {
+  color: var(--tour-lamp);
+  font-size: 0.93em;
+}
+
+/* The workers, opened from "2 workers". */
+.whats-new-crew {
+  display: grid;
+  gap: 0.35em;
+  margin: 0.1em 0.9em 0.3em 3em;
+  padding: 0.5em 0.8em;
+  border: 1px solid #ffd98a59;
+  border-radius: 0.5em;
+  background: #2a241680;
+  font-size: 0.93em;
+}
+
+.whats-new-crew > span {
+  display: flex;
+  gap: 0.6em;
+  align-items: center;
+}
+
+.whats-new-workers {
+  color: var(--tour-lamp);
+  display: flex;
+  align-items: center;
+  font-size: 0.93em;
+  opacity: 0;
+  translate: 0 1em;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-workers {
+  opacity: 1;
+  translate: 0;
+  transition:
+    opacity 0.4s 0.7s,
+    translate 0.4s 0.7s;
+}
+
+.whats-new-workers i {
+  display: grid;
+  width: 1.7em;
+  height: 1.7em;
+  margin-right: -0.7em;
+  border: 1px solid #ffd98a80;
+  border-radius: 0.35em;
+  background: #2a2416;
+  place-items: center;
+}
+
+.whats-new-workers i svg {
+  width: 0.9em;
+  height: 0.9em;
+}
+
+.whats-new-workers i + i {
+  margin-right: 0.45em;
+}
+
+.whats-new-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows 0.55s 0.25s,
+    opacity 0.4s 0.25s;
+}
+
+.whats-new-fold > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-fold-old,
+.whats-new-window[data-lamp="off"] .whats-new-fold-new {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+/* Calls */
+
+.whats-new-call {
+  display: grid;
+  max-width: 29em;
+  padding: 0 1em 1em;
+}
+
+.whats-new-call > header {
+  margin-inline: -1em;
+  padding-bottom: 0.4em;
+  color: var(--tour-ink);
+  font-weight: 650;
+}
+
+.whats-new-call .whats-new-you {
+  width: fit-content;
+  margin-left: auto;
+}
+
+.whats-new-talk {
+  display: grid;
+  margin-top: 0.6em;
+}
+
+.whats-new-talk > * {
+  grid-area: 1 / 1;
+  transition: opacity 0.3s;
+}
+
+.whats-new-dictated {
+  display: grid;
+  gap: 0.6em;
+  align-content: start;
+}
+
+.whats-new-dictated .whats-new-you {
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-dictated {
+  opacity: 0;
+}
+
+.whats-new-said {
+  display: grid;
+  gap: 0.35em;
+}
+
+.whats-new-said li {
+  display: flex;
+  gap: 0.6em;
+  align-items: center;
+  width: fit-content;
+}
+
+/* What the person says is on their side, as in the chat. */
+.whats-new-said li[data-by="you"] {
+  margin-left: auto;
+  padding: 0.3em 0.8em;
+  border-radius: 0.6em;
+  background: #22343a;
+}
+
+.whats-new-said li[data-by="bot"] svg {
+  color: var(--tour-lamp);
+}
+
+.whats-new-said li[data-by="you"] svg {
+  color: #9eebf2;
+}
+
+.whats-new-window[data-lamp="off"] .whats-new-said {
+  opacity: 0;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-said li {
+  animation: whats-new-come 0.35s var(--at) backwards;
+}
+
+.whats-new-call > header small {
+  margin-left: auto;
+}
+
+/* The message box, with the call in its toolbar. */
+.whats-new-box-below {
+  display: grid;
+  gap: 0.4em;
+  margin-top: 0.7em;
+  padding: 0.5em 0.7em;
+  border: 1px solid #9eebf23d;
+  border-radius: 0.5em;
+  background: #0b1417;
+}
+
+.whats-new-typing,
+.whats-new-tools,
+.whats-new-heard {
+  display: grid;
+  align-items: center;
+}
+
+.whats-new-typing > *,
+.whats-new-tools > *,
+.whats-new-heard > * {
+  grid-area: 1 / 1;
+}
+
+.whats-new-typing > span {
+  color: #8fa7ab;
+}
+
+/* Typed letter by letter over the hint, then sent. */
+.whats-new-typing > b {
+  width: 100%;
+  background: #0b1417;
+  font-weight: 400;
+  opacity: 0;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-typing > b {
+  animation: whats-new-typed 1.2s calc(var(--at) - 1.2s) steps(22);
+}
+
+@keyframes whats-new-typed {
+  from {
+    clip-path: inset(0 100% 0 0);
+    opacity: 1;
+  }
+
+  80%,
+  to {
+    clip-path: inset(0 0 0 0);
+    opacity: 1;
+  }
+}
+
+.whats-new-before-call,
+.whats-new-in-call {
+  display: flex;
+  gap: 0.7em;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 2em;
+}
+
+/* The phone gives way to the call, and is back once it is over. */
+.whats-new-window[data-lamp="on"] .whats-new-before-call {
+  animation: whats-new-away var(--lasts) var(--starts);
+}
+
+.whats-new-in-call {
+  visibility: hidden;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-in-call {
+  animation: whats-new-here var(--lasts) var(--starts);
+}
+
+@keyframes whats-new-away {
+  from,
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes whats-new-here {
+  from,
+  to {
+    visibility: visible;
+  }
+}
+
+.whats-new-phone {
+  --press: 1.3s;
+  display: grid;
+  place-items: center;
+}
+
+.whats-new-phone > * {
+  grid-area: 1 / 1;
+}
+
+.whats-new-phone > button {
+  position: relative;
+  display: grid;
+  padding: 0.35em 0.7em;
+  border-radius: 0.4em;
+  background: var(--tour-lamp);
+  color: #2a1c05;
+}
+
+/* A finger's worth of room to press. */
+.whats-new-phone > button::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 44px;
+  height: 44px;
+  translate: -50% -50%;
+}
+
+/* Version 1 had no phone. */
+.whats-new-window[data-lamp="off"]:has(.whats-new-dictated) .whats-new-phone {
+  display: none;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-phone > button {
+  animation: whats-new-ring 0.9s;
+}
+
+@keyframes whats-new-ring {
+  20%,
+  60% {
+    rotate: -8deg;
+  }
+
+  40%,
+  80% {
+    rotate: 8deg;
+  }
+}
+
+.whats-new-heard {
+  margin-right: auto;
+}
+
+.whats-new-heard > span {
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+  min-width: 8.5em;
+  background: #0b1417;
+  color: #9eebf2;
+  white-space: nowrap;
+}
+
+.whats-new-heard > .whats-new-speaking {
+  opacity: 0;
+}
+
+.whats-new-speaking[data-by="bot"] {
+  color: var(--tour-lamp);
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-speaking {
+  animation: whats-new-while linear var(--lasts) var(--at);
+}
+
+.whats-new-wave {
+  display: flex;
+  gap: 0.13em;
+  align-items: center;
+  height: 1.2em;
+}
+
+.whats-new-wave i {
+  width: 0.2em;
+  height: 0.3em;
+  background: currentcolor;
+}
+
+.whats-new-speaking .whats-new-wave i {
+  height: 1.1em;
+  animation: whats-new-voice 0.5s infinite alternate;
+}
+
+.whats-new-speaking .whats-new-wave i:nth-child(even) {
+  animation-duration: 0.36s;
+}
+
+.whats-new-speaking .whats-new-wave i:nth-child(3) {
+  animation-duration: 0.43s;
+}
+
+@keyframes whats-new-voice {
+  from {
+    scale: 1 0.25;
+  }
+}
+
+.whats-new-in-call em {
+  padding: 0.25em 0.8em;
+  border: 1px solid #9eebf26b;
+  border-radius: 0.4em;
+  font-style: normal;
+}
+
+/* Connectors */
+
+.whats-new-calls {
+  display: grid;
+  width: 100%;
+  max-width: 34em;
+  gap: 1em;
+}
+
+.whats-new-asked,
+.whats-new-slack {
+  grid-area: 1 / 1;
+  align-self: center;
+  transition:
+    border-color 0.4s,
+    opacity 0.5s,
+    translate 0.6s,
+    scale 0.6s;
+}
+
+.whats-new-asked {
+  display: grid;
+  gap: 0.7em;
+  padding: 0 1em 1em;
+}
+
+.whats-new-asked > header {
+  margin: 0 -1em;
+  padding-inline: 1em;
+}
+
+.whats-new-you {
+  justify-self: end;
+  padding: 0.5em 0.8em;
+  border-radius: 0.6em;
+  background: #22343a;
+}
+
+.whats-new-tool {
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
+  color: #9db2b6;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-asked {
+  opacity: 0;
+  translate: -3em 0;
+  scale: 0.9;
+}
+
+.whats-new-slack {
+  overflow: hidden;
+  background: #1b1d21;
+}
+
+.whats-new-slack > header {
+  border-bottom: 1px solid #ffffff1a;
+  color: #fff;
+  font-weight: 700;
+}
+
+.whats-new-window[data-lamp="off"] .whats-new-slack {
+  opacity: 0;
+  translate: 4em 0;
+}
+
+.whats-new-post {
+  display: flex;
+  gap: 0.8em;
+  align-items: flex-start;
+  padding: 0.8em 1em;
+}
+
+.whats-new-post b {
+  display: block;
+}
+
+.whats-new-scene mark {
+  padding: 0 0.2em;
+  border-radius: 0.2em;
+  background: #ffd98a33;
+  color: var(--tour-lamp);
+}
+
+.whats-new-person {
+  display: grid;
+  flex: none;
+  width: 1.9em;
+  height: 1.9em;
+  border-radius: 0.4em;
+  background: #b4537a;
+  color: #fff;
+  font-weight: 700;
+  place-items: center;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-post {
+  animation: whats-new-come 0.5s 0.6s backwards;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-answer {
+  animation-delay: 1.8s;
+}
+
+@keyframes whats-new-come {
+  from {
+    opacity: 0;
+    translate: 0 0.8em;
+  }
+}
+
+/* Factories */
+
+.whats-new-factory {
+  position: relative;
+  max-width: 33em;
+}
+
+.whats-new-factory > header {
+  color: var(--tour-ink);
+  font-size: 1em;
+  font-weight: 650;
+}
+
+.whats-new-job {
+  display: flex;
+  gap: 0.7em;
+  align-items: center;
+  min-height: 3.4em;
+  padding: 0 1em;
+  border-top: 1px solid #ffffff1a;
+}
+
+.whats-new-job-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.whats-new-start,
+.whats-new-started {
+  transition: opacity 0.4s;
+}
+
+/* What the person typed each time; the pull request takes its place. */
+.whats-new-start {
+  position: absolute;
+  right: 1em;
+  padding-block: 0.35em;
+}
+
+.whats-new-job > img,
+.whats-new-job-title {
+  transition: opacity 0.4s;
+}
+
+.whats-new-window[data-lamp="off"]
+  :is(.whats-new-job > img, .whats-new-job-title) {
+  opacity: 0;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-start,
+.whats-new-window[data-lamp="off"] .whats-new-started {
+  opacity: 0;
+}
+
+.whats-new-started {
+  display: flex;
+  gap: 0.6em;
+  align-items: center;
+}
+
+.whats-new-started > span:not(.whats-new-mascot) {
+  display: flex;
+  gap: 0.3em;
+  align-items: center;
+  width: 8.4em;
+  white-space: nowrap;
+}
+
+.whats-new-done {
+  color: #7fe0a8;
+}
+
+.whats-new-reading {
+  margin-right: -9em;
+  color: var(--tour-lamp);
+}
+
+/* Each pull request comes in, starts the bot, and is done. */
+.whats-new-window[data-lamp="on"] .whats-new-job {
+  animation: whats-new-come 0.5s var(--at) backwards;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-started {
+  animation: whats-new-come 0.4s calc(var(--at) + 0.7s) backwards;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-done {
+  animation: whats-new-show 0.3s calc(var(--at) + 2s) backwards;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-reading {
+  opacity: 0;
+  animation: whats-new-while calc(var(--at) + 2s) linear;
+}
+
+.whats-new-job {
+  --at: 3s;
+}
+
+.whats-new-job:nth-of-type(2) {
+  --at: 1.6s;
+}
+
+.whats-new-job:nth-of-type(3) {
+  --at: 0.3s;
+}
+
+@keyframes whats-new-show {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A button the person's own pointer comes for. */
+.whats-new-verdict {
+  /* When it is pressed. */
+  --press: 2.2s;
+}
+
+.whats-new-scene .whats-new-pointer {
+  /* A press on what it points at is for the thing under it. */
+  pointer-events: none;
+  z-index: 1;
+  width: 1.5em;
+  height: 1.5em;
+  fill: #fff;
+  color: #0b1719;
+  opacity: 0;
+  translate: -0.6em 0.7em;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-pointer {
+  animation: whats-new-point 1.9s calc(var(--press) - 0.8s);
+}
+
+@keyframes whats-new-point {
+  from {
+    opacity: 0;
+    translate: 3em 3.4em;
+  }
+
+  20%,
+  80% {
+    opacity: 1;
+  }
+
+  45%,
+  to {
+    translate: -0.6em 0.7em;
+  }
+}
+
+.whats-new-accept {
+  padding: 0.3em 0.9em;
+  border-radius: 0.4em;
+  background: var(--tour-lamp);
+  color: #2a1c05;
+  font-weight: 650;
+  opacity: 0;
+}
+
+.whats-new-accepted {
+  display: flex;
+  gap: 0.3em;
+  align-items: center;
+  padding-block: 0.3em;
+  color: #7fe0a8;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-accept {
+  animation: whats-new-accept 0.6s var(--press) backwards;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-accepted {
+  animation: whats-new-show 0.3s calc(var(--press) + 0.5s) backwards;
+}
+
+@keyframes whats-new-accept {
+  from {
+    opacity: 1;
+  }
+
+  50% {
+    scale: 0.88;
+    background: #fff6da;
+    opacity: 1;
+  }
+}
+
+/* Environments */
+
+.whats-new-homes {
+  display: grid;
+  max-width: 34em;
+  padding: 0.8em;
+}
+
+.whats-new-shelf {
+  border: 0.18em solid #ffd98a99;
+  background: #2a2416f2;
+  text-align: center;
+  transition: translate 0.5s 0.2s;
+}
+
+.whats-new-shelf > header {
+  padding-top: 0.5em;
+  color: var(--tour-lamp);
+  font-weight: 650;
+}
+
+.whats-new-shelf > div,
+.whats-new-wires,
+.whats-new-computers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.whats-new-shelf > div {
+  padding: 0.5em 0.4em 0.6em;
+}
+
+.whats-new-shelf > div > span {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  font-size: 0.95em;
+  line-height: 1.3;
+}
+
+.whats-new-shelf b {
+  font-weight: 600;
+}
+
+.whats-new-scene .whats-new-shelf svg {
+  width: 1.6em;
+  height: 1.6em;
+  margin-bottom: 0.2em;
+}
+
+/* Each thing keeps its colour from the shelf to the screens. */
+:is(.whats-new-shelf span, .whats-new-screen svg):nth-child(1) {
+  --thing: #ffb38a;
+}
+
+:is(.whats-new-shelf span, .whats-new-screen svg):nth-child(2) {
+  --thing: #7fe0c0;
+}
+
+:is(.whats-new-shelf span, .whats-new-screen svg):nth-child(3) {
+  --thing: #8fc2ff;
+}
+
+.whats-new-scene :is(.whats-new-shelf, .whats-new-screen) svg {
+  color: var(--thing);
+}
+
+.whats-new-wires {
+  height: 1.7em;
+}
+
+.whats-new-wires i {
+  width: 0.2em;
+  height: 100%;
+  margin: auto;
+  background: var(--tour-lamp);
+  box-shadow: 0 0 1em #ffd98a;
+  transform-origin: top;
+}
+
+.whats-new-window[data-lamp="off"] .whats-new-shelf {
+  translate: 0 -1.5em;
+}
+
+.whats-new-computer {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  font-size: 0.95em;
+  transition: translate 0.5s;
+}
+
+.whats-new-screen {
+  display: flex;
+  gap: 0.5em;
+  padding: 0.6em 0.7em;
+  border: 0.22em solid #8b9aa3;
+  background: #0b1518;
+}
+
+.whats-new-keys {
+  width: 7.6em;
+  max-width: 100%;
+  height: 0.45em;
+  margin-bottom: 0.3em;
+  background: #aebcc2;
+}
+
+.whats-new-scene .whats-new-screen svg {
+  width: 1.4em;
+  height: 1.4em;
+}
+
+.whats-new-computer .whats-new-swap {
+  place-items: start center;
+  white-space: nowrap;
+}
+
+.whats-new-computer .whats-new-fresh {
+  color: #7fe0a8;
+}
+
+/* Only the first computer was set up, and there was none in the cloud. */
+.whats-new-window[data-lamp="off"] {
+  .whats-new-computer:nth-child(2) .whats-new-screen svg {
+    opacity: 0.16;
+  }
+
+  .whats-new-computer:nth-child(3) {
+    opacity: 0;
+  }
+
+  .whats-new-computer:not(:nth-child(3)) {
+    translate: 50% 0;
+  }
+}
+
+/* The laptop's things are on the shelf; the cloud has them by itself, and the
+   next computer once its button is pressed. */
+.whats-new-window[data-lamp="on"] .whats-new-homes {
+  .whats-new-shelf > div > span {
+    animation: whats-new-come 0.4s 0.5s backwards;
+  }
+
+  .whats-new-shelf > div > span:nth-child(2) {
+    animation-delay: 0.7s;
+  }
+
+  .whats-new-shelf > div > span:nth-child(3) {
+    animation-delay: 0.9s;
+  }
+
+  .whats-new-wires i {
+    animation: whats-new-reach 0.4s 0.5s backwards;
+  }
+
+  .whats-new-wires i:nth-child(3) {
+    animation-delay: 1.3s;
+  }
+
+  .whats-new-wires i:nth-child(2) {
+    animation-delay: 2.8s;
+  }
+
+  .whats-new-computer:nth-child(3) {
+    animation: whats-new-roll-in 0.5s 0.9s backwards;
+  }
+
+  .whats-new-computer:nth-child(3) .whats-new-screen svg {
+    animation: whats-new-land 0.45s 1.6s cubic-bezier(0.3, 1.4, 0.5, 1)
+      backwards;
+  }
+
+  .whats-new-computer:nth-child(2) .whats-new-screen svg {
+    animation: whats-new-land 0.45s 3.1s cubic-bezier(0.3, 1.4, 0.5, 1)
+      backwards;
+  }
+
+  .whats-new-applies {
+    animation: whats-new-come 0.5s 4.2s backwards;
+  }
+}
+
+@keyframes whats-new-reach {
+  from {
+    scale: 1 0;
+  }
+}
+
+@keyframes whats-new-roll-in {
+  from {
+    opacity: 0;
+    translate: 4em 0;
+  }
+}
+
+@keyframes whats-new-land {
+  from {
+    opacity: 0;
+    translate: 0 -2.4em;
+  }
+}
+
+/* A bot on the next computer works by the skill. */
+.whats-new-applies {
+  display: flex;
+  gap: 0.6em;
+  align-items: center;
+  margin-top: 0.6em;
+  padding-top: 0.5em;
+  border-top: 1px solid #ffffff1a;
+}
+
+/* Sandboxes */
+
+.whats-new-night {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 34em;
+  padding: 0.8em 1em;
+  gap: 0 1em;
+  align-items: end;
+}
+
+.whats-new-laptop,
+.whats-new-cloud {
+  display: grid;
+  justify-items: center;
+  gap: 0;
+}
+
+.whats-new-laptop {
+  position: relative;
+  transition: translate 0.7s 0.4s;
+}
+
+/* Night falls over the shut laptop. */
+.whats-new-scene .whats-new-moon {
+  position: absolute;
+  top: 1.2em;
+  width: 2.4em;
+  height: 2.4em;
+  fill: var(--tour-lamp);
+  color: var(--tour-lamp);
+  transition:
+    opacity 0.6s 1.2s,
+    translate 0.8s 1.2s;
+}
+
+.whats-new-window[data-lamp="off"] .whats-new-moon {
+  opacity: 0;
+  translate: 0 1.6em;
+  transition: none;
+}
+
+.whats-new-window[data-lamp="off"] .whats-new-laptop {
+  translate: calc(50% + 0.5em) 0;
+}
+
+.whats-new-lid {
+  display: grid;
+  align-items: end;
+  width: 9.6em;
+  height: 5.4em;
+}
+
+.whats-new-lid > span {
+  display: flex;
+  gap: 0.8em;
+  align-items: center;
+  justify-content: center;
+  height: 5.4em;
+  overflow: hidden;
+  border: 0.28em solid #8b9aa3;
+  border-bottom: 0;
+  background: #0f2a31;
+  transition: height 0.5s 0.5s cubic-bezier(0.6, 0, 0.9, 0.6);
+}
+
+.whats-new-lid > span > * {
+  transition: opacity 0.2s;
+}
+
+/* A shut laptop, from the front: a slab with the notch its lid opens by. */
+.whats-new-laptop .whats-new-keys {
+  position: relative;
+}
+
+.whats-new-laptop .whats-new-swap-words {
+  place-items: center;
+}
+
+.whats-new-laptop .whats-new-keys::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: calc(50% - 1.2em);
+  width: 2.4em;
+  height: 0.2em;
+  background: #5a6a6e;
+}
+
+/* Its screen goes black before it shuts. */
+.whats-new-window[data-lamp="on"] .whats-new-lid > span {
+  height: 0.4em;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-lid > span > * {
+  opacity: 0;
+  transition-delay: 0.3s;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-laptop .whats-new-fresh {
+  transition-delay: 1.1s;
+}
+
+.whats-new-laptop .whats-new-keys {
+  width: min(12em, 100%);
+  height: 0.7em;
+}
+
+.whats-new-scene .whats-new-lid .whats-new-mascot svg {
+  width: 3em;
+  height: 3em;
+}
+
+.whats-new-box {
+  display: flex;
+  gap: 1em;
+  align-items: center;
+  justify-content: center;
+  width: min(12em, 100%);
+  height: 5.8em;
+  margin-bottom: 0.5em;
+  border: 0.22em solid var(--tour-lamp);
+  background: #ffd98a1c;
+  box-shadow: 0 0 2.4em #ffd98a40;
+}
+
+.whats-new-scene .whats-new-box .whats-new-mascot svg {
+  width: 4em;
+  height: 4em;
+}
+
+.whats-new-work {
+  display: grid;
+  gap: 0.45em;
+}
+
+.whats-new-work b {
+  width: 3.4em;
+  height: 0.35em;
+  background: #9eebf2;
+  animation: whats-new-type 2.4s infinite;
+  transform-origin: left;
+}
+
+.whats-new-work b:nth-child(2) {
+  width: 2.3em;
+  animation-delay: 0.4s;
+}
+
+.whats-new-work b:nth-child(3) {
+  width: 2.9em;
+  animation-delay: 0.8s;
+}
+
+@keyframes whats-new-type {
+  0% {
+    scale: 0 1;
+  }
+
+  40%,
+  100% {
+    scale: 1 1;
+  }
+}
+
+.whats-new-cloud {
+  transition:
+    opacity 0.5s 1.1s,
+    translate 0.6s 1.1s;
+}
+
+.whats-new-window[data-lamp="off"] .whats-new-cloud {
+  opacity: 0;
+  translate: -5em 0;
+}
+
+/* Working, then asleep once the work is done, until the person's message. */
+.whats-new-states {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 0.4em;
+  align-items: center;
+}
+
+.whats-new-states > span {
+  grid-area: 1 / 2;
+}
+
+.whats-new-working,
+.whats-new-night[data-woken] .whats-new-asleep,
+.whats-new-night:not([data-woken]) .whats-new-awake {
+  opacity: 0;
+}
+
+.whats-new-window[data-lamp="on"]
+  .whats-new-night:not([data-woken])
+  .whats-new-working {
+  animation: whats-new-while 2.8s linear;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-asleep {
+  animation: whats-new-show 0.3s 2.9s backwards;
+}
+
+.whats-new-window[data-lamp="on"]
+  .whats-new-night:not([data-woken])
+  .whats-new-box {
+  border-color: #5a6a6e;
+  box-shadow: none;
+  filter: brightness(0.35) saturate(0.4);
+  animation: whats-new-doze 0.4s 2.8s backwards;
+}
+
+.whats-new-night[data-woken] .whats-new-box {
+  animation: whats-new-wake 0.6s;
+}
+
+@keyframes whats-new-while {
+  from,
+  95% {
+    opacity: 1;
+  }
+}
+
+@keyframes whats-new-doze {
+  from {
+    border-color: var(--tour-lamp);
+    box-shadow: 0 0 2.4em #ffd98a40;
+    filter: none;
+  }
+}
+
+@keyframes whats-new-wake {
+  from {
+    border-color: #5a6a6e;
+    box-shadow: none;
+    filter: brightness(0.35) saturate(0.4);
+  }
+
+  60% {
+    box-shadow: 0 0 3.6em #ffd98aa0;
+  }
+}
+
+.whats-new-news {
+  grid-column: 1 / -1;
+}
+
+.whats-new-news > div {
+  display: grid;
+  gap: 0.3em;
+}
+
+.whats-new-news :is(p, button) {
+  display: flex;
+  gap: 0.6em;
+  align-items: center;
+  width: fit-content;
+  padding: 0.3em 0.9em;
+}
+
+/* Inside, so that it folds away with them. */
+.whats-new-news p:first-child {
+  margin-top: 0.7em;
+}
+
+.whats-new-from-bot {
+  border-radius: 0.6em;
+  background: #ffffff0f;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-from-bot {
+  animation: whats-new-come 0.5s 2.1s backwards;
+}
+
+/* The message is written, and waits for the person to send it. */
+.whats-new-send {
+  color: inherit;
+}
+
+.whats-new-send i {
+  display: grid;
+  place-items: center;
+  width: 1.5em;
+  height: 1.5em;
+  border-radius: 0.4em;
+  background: var(--tour-lamp);
+  color: #2a1c05;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-send {
+  animation: whats-new-offer 0.5s 3.6s backwards;
+}
+
+.whats-new-send:enabled {
+  box-shadow: inset 0 0 0 1px var(--tour-lamp);
+}
+
+.whats-new-send:enabled i {
+  animation: whats-new-press-me 1.6s 4.4s infinite;
+}
+
+.whats-new-send:disabled i {
+  display: none;
+}
+
+/* It can't be pressed before it is there. */
+@keyframes whats-new-offer {
+  from {
+    visibility: hidden;
+    opacity: 0;
+    translate: 0 0.8em;
+  }
+}
+
+@keyframes whats-new-press-me {
+  50% {
+    box-shadow: 0 0 0 0.45em #ffd98a40;
+  }
+}
+
+/* Woken early, the bot answers a chat that is all there. */
+.whats-new-window
+  .whats-new-night[data-woken]
+  :is(.whats-new-from-bot, .whats-new-send) {
+  animation: none;
+}
+
+.whats-new-night:not([data-woken]) .whats-new-reply {
+  visibility: hidden;
+}
+
+.whats-new-window .whats-new-night[data-woken] .whats-new-reply {
+  animation: whats-new-come 0.5s 1.6s backwards;
+}
+
+.whats-new-scene .whats-new-reply > svg:last-child {
+  color: #63e0a4;
+}
+
+/* ------------------------------------------------------------ narrow stage */
+
+/* The building's own switch to the narrow view is at the same width
+   (`NARROW_STAGE_WIDTH`). */
+@container (max-width: 759px) {
+  .whats-new-shade::after {
+    display: none;
+  }
+
+  .whats-new-shade {
+    background: linear-gradient(#060e1000 58%, #060e10f7 69%);
+  }
+
+  .whats-new[data-step="end"] .whats-new-shade {
+    background: linear-gradient(#060e1000 27%, #060e10 34%);
+  }
+
+  .whats-new-window {
+    /* The lamp hangs between its switch and the way out. */
+    --lamp-x: 57%;
+    top: 58px;
+    right: 12px;
+    bottom: auto;
+    left: 12px;
+    height: calc(var(--tall) * 0.34);
+  }
+
+  .whats-new-window:is([data-floor="1"], [data-floor="4"]) {
+    bottom: auto;
+    height: max(296px, var(--tall) * 0.38);
+  }
+
+  /* All of the wall, and the bots right under it. */
+  .whats-new-panel.whats-new-setup {
+    top: 54px;
+    right: 12px;
+    bottom: auto;
+    left: 12px;
+    height: calc(var(--tall) * 0.46);
+    padding: 6px 0 0;
+  }
+
+  .whats-new-ground {
+    top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.505);
+    right: 12px;
+    bottom: auto;
+    left: 12px;
+    height: calc(var(--tall) * 0.064);
+  }
+
+  /* A room is as wide as the window here. */
+  .whats-new-telephone {
+    bottom: calc(22 / 280 * 100cqi);
+    height: calc(44 / 280 * 100cqi);
+  }
+
+  .whats-new-copy {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    max-height: calc(var(--tall) * 0.6 - 74px);
+    margin: 0;
+    padding: 8px 20px 20px;
+    gap: 12px;
+  }
+
+  .whats-new-copy-big {
+    width: auto;
+    max-height: 46cqb;
+  }
+
+  .whats-new[data-step="end"] .whats-new-copy {
+    max-height: 63cqb;
+  }
+
+  /* The last screen scrolls as one, and fades where it is cut. */
+  .whats-new[data-step="end"] .whats-new-copy {
+    gap: 8px;
+    padding-top: 12px;
+    mask-image: linear-gradient(
+      transparent,
+      #000 12px calc(100% - 24px),
+      transparent
+    );
+  }
+
+  .whats-new-maker {
+    gap: 10px;
+  }
+
+  .whats-new-copy h1 {
+    font-size: 30px;
+  }
+
+  .whats-new-copy-big h1 {
+    font-size: 48px;
+  }
+
+  .whats-new-copy p {
+    font-size: 16px;
+  }
+
+  .whats-new-copy .whats-new-before {
+    font-size: 27px;
+  }
+
+  .whats-new-copy .whats-new-start-here {
+    font-size: 14px;
+  }
+
+  .whats-new-way {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    width: 100%;
+  }
+
+  .whats-new-face {
+    width: 44px;
+    height: 44px;
+  }
+
+  .whats-new-face svg {
+    width: 33px;
+    height: 33px;
+  }
+
+  .whats-new-row {
+    gap: 7px;
+  }
+
+  .whats-new-leave {
+    top: 8px;
+    right: 8px;
+    padding: 8px 10px;
+  }
+
+  .whats-new-leave kbd {
+    display: none;
+  }
+}
+
+/* A phone of less than the usual height. */
+@container (max-width: 759px) and (max-height: 800px) {
+  .whats-new-shade {
+    background: linear-gradient(#060e1000 58%, #060e10 63%);
+  }
+
+  .whats-new-ground {
+    top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.46);
+  }
+
+  .whats-new-copy {
+    gap: 10px;
+  }
+
+  .whats-new-copy p {
+    font-size: 15px;
+  }
+}
+
+/* A small phone: less picture, so that all of the words fit. */
+@container (max-width: 759px) and (max-height: 720px) {
+  .whats-new-shade {
+    background: linear-gradient(#060e1000 54%, #060e10 59%);
+  }
+
+  .whats-new-window {
+    height: calc(var(--tall) * 0.34);
+  }
+
+  .whats-new-ground {
+    top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.39);
+    height: calc(var(--tall) * 0.066);
+  }
+
+  .whats-new:has(.whats-new-window[data-floor="4"]) .whats-new-ground {
+    top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.355);
+  }
+
+  .whats-new-copy {
+    max-height: calc(var(--tall) * 0.62 - 74px);
+    gap: 10px;
+  }
+
+  .whats-new-copy p {
+    font-size: 15px;
+  }
+}
+
+/* A phone on its side, or a very short window. */
+@container (max-height: 480px) {
+  .whats-new-shade::after {
+    display: none;
+  }
+
+  .whats-new[data-step] .whats-new-shade {
+    background: linear-gradient(90deg, #060e10 38%, #060e1000 52%);
+  }
+
+  .whats-new-copy {
+    gap: 10px;
+  }
+
+  .whats-new-copy h1 {
+    font-size: 26px;
+  }
+
+  .whats-new-copy-big h1 {
+    font-size: 40px;
+  }
+
+  .whats-new-copy p {
+    font-size: 15px;
+  }
+
+  .whats-new-copy-floor {
+    bottom: 0;
+    max-height: 100%;
+  }
+
+  .whats-new-lift {
+    bottom: 72px;
+    max-height: calc(var(--tall) - 88px);
+  }
+
+  .whats-new-copy .whats-new-before {
+    font-size: 24px;
+  }
+
+  .whats-new-copy .whats-new-start-here {
+    font-size: 13px;
+  }
+
+  .whats-new-go {
+    padding-inline: 12px;
+  }
+
+  /* One line of agents, so the sessions keep their room. */
+  .whats-new-setup .onboarding-import-pills {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .whats-new-setup .onboarding-import-pills > * {
+    flex-shrink: 0;
+  }
+
+  .whats-new-window {
+    bottom: 23.5cqb;
+    height: calc(76.5cqb - 58px);
+  }
+
+  .whats-new-window:is([data-floor="1"], [data-floor="4"]) {
+    bottom: 6cqb;
+    height: calc(94cqb - 58px);
+  }
+
+  /* The way on takes most of the row beside the setup. */
+  .whats-new-content:has(.whats-new-setup) .whats-new-where span {
+    display: none;
+  }
+
+  .whats-new-panel.whats-new-setup {
+    top: 58px;
+    bottom: 12px;
+  }
+
+  .whats-new-ground {
+    bottom: 9cqb;
+    height: 14cqb;
+  }
+}
+
+/* A low picture: its parts move closer together. The container here is
+   `.whats-new-window`. */
+@container (max-height: 270px) {
+  .whats-new-bots-first {
+    padding-bottom: 0.2em;
+
+    .whats-new-first-job {
+      margin-block: 0 0.2em;
+      padding-block: 0.3em;
+    }
+
+    .whats-new-crew {
+      margin-block: 0 0.1em;
+      padding-block: 0.35em;
+    }
+
+    .whats-new-child,
+    .whats-new-changes {
+      min-height: 2.1em;
+      margin-top: 0;
+    }
+  }
+
+  .whats-new-night {
+    padding: 0.7em;
+  }
+
+  .whats-new-lid,
+  .whats-new-lid > span {
+    height: 4.5em;
+  }
+
+  .whats-new-box {
+    height: 5em;
+  }
+
+  .whats-new-news > div {
+    gap: 0.25em;
+    font-size: 0.9em;
+  }
+
+  .whats-new-news :is(p, button) {
+    padding: 0.2em 0.6em;
+  }
+
+  .whats-new-news p:first-child {
+    margin-top: 0.4em;
+  }
+}
+
+@container (max-height: 300px) {
+  .whats-new-homes {
+    padding: 0.4em 0.6em;
+  }
+
+  .whats-new-shelf > header {
+    padding-top: 0.3em;
+  }
+
+  .whats-new-shelf > div {
+    padding: 0.4em;
+  }
+
+  .whats-new-wires {
+    height: 0.8em;
+  }
+
+  .whats-new-scene .whats-new-shelf svg {
+    width: 1.4em;
+    height: 1.4em;
+  }
+
+  .whats-new-screen {
+    padding-block: 0.45em;
+  }
+}
+
+/* Copy that scrolls passes under the way up, not through it. */
+@container (max-width: 759px) or (max-height: 480px) {
+  .whats-new-copy {
+    padding-bottom: 0;
+  }
+
+  .whats-new-way {
+    width: 100%;
+    margin-top: -12px;
+    padding: 12px 0 max(12px, 2cqb);
+    background: linear-gradient(transparent, #060e10 12px);
+  }
+}
+
+/* The scaffold under the roof sign carries what moved, where the window is wide
+   enough for it. The numbers are the scaffold's place in the building, by the
+   last screen's camera (`cameraTarget`). */
+@container (min-aspect-ratio: 5 / 4) and (min-width: 1000px) and (min-height: 600px) {
+  .whats-new-board {
+    position: absolute;
+    top: 46.4cqb;
+    left: calc(70cqi - 16.8cqb);
+    display: block;
+    width: 53.2cqb;
+    padding: 0.5em 1em;
+    border-color: #c98f4a;
+    border-top-color: #f0bd74;
+    font-size: 1.88cqb;
+    animation: whats-new-arrive 0.6s 1s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  }
+
+  .whats-new-board h2 {
+    color: var(--tour-lamp);
+    font-family: var(--traycer-font-pixel);
+    font-size: 1.35em;
+    line-height: 1.6;
+  }
+
+  .whats-new-board .whats-new-list {
+    font-size: 1em;
+  }
+
+  .whats-new-board .whats-new-list li {
+    padding: 0.3em 0;
+  }
+
+  .whats-new-copy:has(~ .whats-new-board)
+    .whats-new-more
+    section:first-child:not(:last-child) {
+    display: none;
+  }
+}
+
+@media (hover: none) {
+  .whats-new-leave kbd {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .whats-new :is(*, *::before, *::after) {
+    animation-delay: 0s !important;
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+  }
+}

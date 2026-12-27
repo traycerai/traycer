@@ -179,6 +179,7 @@ const MOCK_HOST_CLIENT = {
 };
 const MOCK_HOST_DIRECTORY = {
   onChange: () => ({ dispose() {} }),
+  awaitsFirstListing: () => false,
   getLocalHostId: () => null,
   getLocalEntry: () => null,
   findById: (hostId: string) => {
@@ -212,6 +213,8 @@ const cloneTargetState = vi.hoisted(() => ({
     kind: "accepted",
     operationId: "00000000-0000-4000-8000-000000000001",
     ownerHostId: "team-host",
+    ownerEpoch: 1,
+    ownerUserId: "team-env",
   } as ChatContinueHereResponse,
   openTile: vi.fn<(intent: TileOpenIntent) => null>(),
   toast: vi.fn(),
@@ -747,6 +750,8 @@ beforeEach(() => {
     kind: "accepted",
     operationId: "00000000-0000-4000-8000-000000000001",
     ownerHostId: "team-host",
+    ownerEpoch: 1,
+    ownerUserId: "team-env",
   };
   cloneTargetState.openTile.mockReset();
   cloneTargetState.toast.mockReset();
@@ -936,6 +941,8 @@ describe("ChatDeadTileBannerContainer - a pooled team chat whose host is gone", 
       kind: "accepted",
       operationId: "00000000-0000-4000-8000-000000000001",
       ownerHostId: "team-host",
+      ownerEpoch: 1,
+      ownerUserId: "team-env",
     });
     const user = userEvent.setup();
     renderContainer({

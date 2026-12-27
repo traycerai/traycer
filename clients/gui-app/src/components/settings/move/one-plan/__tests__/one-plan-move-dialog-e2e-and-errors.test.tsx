@@ -347,6 +347,7 @@ function handleE2eMovePlan(
     storedSourceTeamSnapshot: ctx.storedSourceTeamSnapshot,
     isThisHost: body.isThisHost,
     sourceOnline: true,
+    skills: { before: [], after: [] },
   });
   ctx.plansServed.push({
     planId: built.response.planId,
@@ -399,6 +400,7 @@ function handleE2eMoveAcceptance(
 }
 
 function mountE2eDialog(input: {
+  readonly strictMode?: boolean;
   readonly initialSnapshot: HostEffectiveSettingsSnapshot;
   readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
   readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
@@ -600,14 +602,16 @@ function mountE2eDialog(input: {
     <RunnerHostProvider runnerHost={runnerHost}>
       <QueryClientProvider client={queryClient}>
         {input.showMoveCard === true ? (
-          <GettingStartedCards entries={[moveCardEntry]} surface="settings" />
+          <GettingStartedCards entries={[moveCardEntry]} />
         ) : null}
         <OnePlanMoveDialog />
         {input.watchMove === true ? <MoveProgressDialog /> : null}
       </QueryClientProvider>
     </RunnerHostProvider>
   );
-  const { rerender } = render(view());
+  const { rerender } = render(view(), {
+    reactStrictMode: input.strictMode === true,
+  });
 
   return {
     disconnect: () => {
@@ -836,6 +840,98 @@ afterEach(() => {
 });
 
 describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and legacy fallback", () => {
+  async function openWithPendingSnapshot(
+    at: "first read" | "StrictMode" | "stale plan",
+  ) {
+    const snapshot = localMoveSnapshot();
+    const gate = Promise.withResolvers<HostEffectiveSettingsSnapshot>();
+    const started = Promise.withResolvers<void>();
+    const read = vi.fn(() => {
+      started.resolve();
+      return gate.promise;
+    });
+    if (at === "stale plan") read.mockResolvedValueOnce(snapshot);
+    const harness = mountE2eDialog({
+      initialSnapshot: snapshot,
+      strictMode: at === "StrictMode",
+      destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(0)],
+      registeredOwner: undefined,
+      manifest: fullHostManifest(),
+      acceptanceResponder: () => null,
+      executeResponder: () => ({
+        outcome: "plan_stale",
+        newEnvironmentId: null,
+      }),
+      extraHostHandlers: { "host.effectiveSettings.read": read },
+    });
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "personal" },
+    });
+    if (at === "stale plan") {
+      fireEvent.click(await screen.findByTestId("one-plan-move-confirm"));
+    }
+    await started.promise;
+    return {
+      harness,
+      read,
+      finish: () =>
+        act(async () => {
+          gate.resolve(snapshot);
+          await gate.promise;
+        }),
+    };
+  }
+
+  it("reaches Move to Personal confirmation in StrictMode", async () => {
+    const { harness, finish } = await openWithPendingSnapshot("StrictMode");
+    await finish();
+    await screen.findByTestId("one-plan-move-confirm");
+    expect(harness.planCalls).toHaveLength(1);
+  });
+
+  it.each(["first read", "stale plan"] as const)(
+    "offers Try again if only the host snapshot is cancelled (%s)",
+    async (at) => {
+      const { harness, read, finish } = await openWithPendingSnapshot(at);
+      await act(() =>
+        harness.queryClient.cancelQueries({
+          queryKey: hostQueryKeys.methodScope(
+            TEST_HOST_ID,
+            "host.effectiveSettings.read",
+          ),
+        }),
+      );
+      await finish();
+      await screen.findByRole("button", { name: "Try again" });
+      expect(screen.getByTestId("one-plan-move-plan-error").textContent).toBe(
+        "Could not read what this move changes.",
+      );
+      expect(read).toHaveBeenCalledTimes(at === "first read" ? 1 : 2);
+      expect(harness.planCalls).toHaveLength(at === "first read" ? 0 : 1);
+    },
+  );
+
+  it("closes quietly while the host snapshot is pending", async () => {
+    const { harness, finish } = await openWithPendingSnapshot("first read");
+    const errors: unknown[] = [];
+    const unsubscribe = harness.queryClient
+      .getQueryCache()
+      .subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "error")
+          errors.push(event.action.error);
+      });
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    await finish();
+    unsubscribe();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(errors).toEqual([]);
+    expect(harness.planCalls).toEqual([]);
+  });
+
   it("One-Plan Invariant E2E: renders only server plan rows, sends planHash (no operations) to accept+execute, and post-move snapshot matches every after row with zero drift", async () => {
     const customPath = "/usr/local/bin/codex-custom";
     const initialSnapshot = makeEffectiveSnapshot({
@@ -875,14 +971,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
             command: "local-cmd",
             args: ["--root", "local workspace"],
             enabled: true,
-          },
-        ],
-        skills: [
-          {
-            scope: "environment",
-            skillKey: "git-review",
-            name: "git-review",
-            enabledByHarness: { claude: true, codex: true },
           },
         ],
         modelProviders: [],
@@ -947,7 +1035,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     if (served === undefined) throw new Error("Expected a served plan");
 
     // Compare every cell in order so duplicate rows and misplaced values fail.
-    // This plan moves one variable, shell, connector and skill.
+    // This plan moves one variable, shell and connector.
     const rows = (category: MoveRow["category"]) =>
       served.rows.filter((row) => row.category === category);
     const rendered = within(body)
@@ -1057,9 +1145,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(postMove.declarative.mcpServers).toEqual(
       initialSnapshot.declarative.mcpServers,
     );
-    expect(postMove.declarative.skills.map((skill) => skill.name)).toEqual([
-      "git-review",
-    ]);
 
     // Post-confirm pick & navigation.
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({

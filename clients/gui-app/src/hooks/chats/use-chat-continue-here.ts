@@ -388,8 +388,7 @@ export function useChatMove(args: {
   const start = useCallback(() => {
     if (targetHostId === null) return;
     evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
-    // One id per press: the mutation's own retry (and a lost answer) reuses
-    // it, so the server moves the chat at most once for this press.
+    // An id is sent once: a press after a lost answer is a new request.
     const operationId = crypto.randomUUID();
     const sourceHandle = getChatSessionRegistry().peek(
       epicId,

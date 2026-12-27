@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  gettingStartedGuideIsComplete,
   gettingStartedVisibleCards,
   type GettingStartedFacts,
 } from "@/components/onboarding/getting-started-checklist";
@@ -25,21 +24,18 @@ const ALL_BUT_CREDITS: GettingStartedFacts = facts({
   hasSecondHost: true,
 });
 
-describe("gettingStartedGuideIsComplete", () => {
-  it("is complete without credits when no sandbox is staged in this window", () => {
-    expect(gettingStartedGuideIsComplete(ALL_BUT_CREDITS)).toBe(true);
+describe("gettingStartedVisibleCards", () => {
+  it("leaves credits out when no sandbox is staged in this window", () => {
     expect(
       gettingStartedVisibleCards(ALL_BUT_CREDITS).map((card) => card.id),
     ).toEqual(["provider", "task", "secret", "install"]);
   });
 
-  it("keeps the credits step visible and incomplete while a sandbox is staged and the balance is zero", () => {
+  it("shows the credits step while a sandbox is staged", () => {
     const staged = facts({
       ...ALL_BUT_CREDITS,
       sandboxStaged: true,
-      creditsAboveZero: false,
     });
-    expect(gettingStartedGuideIsComplete(staged)).toBe(false);
     expect(gettingStartedVisibleCards(staged).map((card) => card.id)).toEqual([
       "provider",
       "task",
@@ -57,23 +53,20 @@ describe("gettingStartedGuideIsComplete", () => {
     expect(gettingStartedVisibleCards(notMoved).map((card) => card.id)).toEqual(
       ["provider", "task", "secret", "move", "install"],
     );
-    expect(gettingStartedGuideIsComplete(notMoved)).toBe(false);
   });
 
-  it("checks the move off once this computer's settings are in Personal", () => {
+  it("keeps the move once this computer's settings are in Personal", () => {
     const moved = facts({ ...ALL_BUT_CREDITS, thisComputersMove: "moved" });
     expect(gettingStartedVisibleCards(moved).map((card) => card.id)).toContain(
       "move",
     );
-    expect(gettingStartedGuideIsComplete(moved)).toBe(true);
   });
 
-  it("keeps the move card open, unchecked, while a move is under way", () => {
+  it("keeps the move while a move is under way", () => {
     const moving = facts({ ...ALL_BUT_CREDITS, thisComputersMove: "moving" });
     expect(gettingStartedVisibleCards(moving).map((card) => card.id)).toContain(
       "move",
     );
-    expect(gettingStartedGuideIsComplete(moving)).toBe(false);
   });
 
   it("leaves the move out where this computer cannot answer it", () => {
@@ -84,25 +77,12 @@ describe("gettingStartedGuideIsComplete", () => {
     ).not.toContain("move");
   });
 
-  it("leaves the secret out on a computer in no environment, and is complete without it", () => {
+  it("leaves the secret out on a computer in no environment", () => {
     const inNone = facts({ ...ALL_BUT_CREDITS, hasSecret: null });
     expect(gettingStartedVisibleCards(inNone).map((card) => card.id)).toEqual([
       "provider",
       "task",
       "install",
     ]);
-    expect(gettingStartedGuideIsComplete(inNone)).toBe(true);
-  });
-
-  it("is complete once a staged sandbox's credits balance is above zero and every other step is done", () => {
-    expect(
-      gettingStartedGuideIsComplete(
-        facts({
-          ...ALL_BUT_CREDITS,
-          sandboxStaged: true,
-          creditsAboveZero: true,
-        }),
-      ),
-    ).toBe(true);
   });
 });

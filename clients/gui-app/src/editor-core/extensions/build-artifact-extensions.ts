@@ -22,6 +22,7 @@ import {
   caretAwareness,
   refreshCursorText,
 } from "../awareness/cursor-text-position";
+import { renderCollaborationCaret } from "../awareness/render-collaboration-caret";
 import { holdEditorPresence } from "../awareness/editor-presence";
 import { FencePromotionExtension } from "../nodes/shared/fence-promotion-extension";
 import {
@@ -170,7 +171,7 @@ const ArtifactCollaborationCaret = CollaborationCaret.extend({
     const { awareness, fragment } = provider;
     const caret = caretAwareness(awareness, fragment);
     const cursor: unknown = yCursorPlugin(caret, {
-      cursorBuilder: (value: Record<string, unknown>) => options.render(value),
+      cursorBuilder: renderCollaborationCaret,
       selectionBuilder: (value: Record<string, unknown>) =>
         options.selectionRender(value),
     });
@@ -193,6 +194,7 @@ const ArtifactCollaborationCaret = CollaborationCaret.extend({
 });
 
 export interface BuildArtifactExtensionsParams {
+  readonly epicId?: string | null;
   readonly doc: Y.Doc;
   readonly fragment: Y.XmlFragment;
   readonly awareness: Awareness;
@@ -289,16 +291,14 @@ export function buildArtifactExtensions(
     // ProseMirror's default textContent, which drops `#` / `-` / `1.` / fences
     // and double-spaces every block. Registered right after `Markdown` so the
     // manager its serializer reads is already in storage.
-    MarkdownClipboard,
+    MarkdownClipboard.configure({ epicId: params.epicId ?? null }),
     ArtifactCollaboration.configure({ document: doc, fragment }),
     ArtifactCollaborationCaret.configure({
       provider,
       user: { name: user.name, color: user.color },
     }),
     EditorPresence,
-    // Promotion plugin watches for `codeBlock(language=mermaid|wireframe)`
-    // (from live typing, paste, or streamed content) and swaps each into
-    // the corresponding rich atom after a ~400ms idle window.
+    // Finish pasted diagrams before their text can become shared.
     FencePromotionExtension,
     // Inline-decoration plugin painting active / hover / resolved / draft
     // visual state over `threadAnchor` ranges. Driven by the React layer via

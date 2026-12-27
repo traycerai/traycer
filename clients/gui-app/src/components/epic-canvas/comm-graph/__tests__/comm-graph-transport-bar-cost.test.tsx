@@ -43,13 +43,20 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import {
+  compareCommGraphEvents,
+  type CommGraphEvent,
+} from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphCursorForEvent,
   commGraphEventKey,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
-import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
+import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
+import {
+  readCommGraphTimelineEpicState,
+  useCommGraphTimelineStore,
+} from "@/stores/epics/comm-graph-timeline-store";
 
 const plainTextCalls = vi.fn();
 
@@ -166,7 +173,14 @@ describe("what a playback step costs the transport bar", () => {
 
   it("mounts every row without parsing a single label", () => {
     const events = rows();
-    render(<CommGraphTransportBar epicId={EPIC} events={events} />);
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
+    );
 
     expect(plainTextCalls).not.toHaveBeenCalled();
     // Anti-vacuity: the bar actually drew all 40 rows, not zero of them.
@@ -181,7 +195,14 @@ describe("what a playback step costs the transport bar", () => {
 
   it("parses the hovered row's label once the hover delay has elapsed", () => {
     const events = rows();
-    render(<CommGraphTransportBar epicId={EPIC} events={events} />);
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
+    );
 
     armHover(10);
 
@@ -200,7 +221,14 @@ describe("what a playback step costs the transport bar", () => {
 
   it("parses each row's label once, however many times the playhead moves", () => {
     const events = rows();
-    render(<CommGraphTransportBar epicId={EPIC} events={events} />);
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
+    );
     armHover(10);
     expect(plainTextCalls).toHaveBeenCalledTimes(1);
 
@@ -219,7 +247,14 @@ describe("what a playback step costs the transport bar", () => {
 
   it("never re-parses a row hovered twice, but does parse a different one - the WeakMap cache", () => {
     const events = rows();
-    render(<CommGraphTransportBar epicId={EPIC} events={events} />);
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
+    );
     armHover(10);
     expect(plainTextCalls).toHaveBeenCalledTimes(1);
 
@@ -254,7 +289,14 @@ describe("what a playback step costs the transport bar", () => {
 
   it("shows nothing before the hover delay elapses, and the label once it does", () => {
     const events = rows();
-    render(<CommGraphTransportBar epicId={EPIC} events={events} />);
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
+    );
 
     fireEvent.pointerMove(track(), { pointerId: 1, clientX: tickX(5) });
     expect(
@@ -278,7 +320,14 @@ describe("what a playback step costs the transport bar", () => {
       .mockReturnValue(true);
     try {
       const events = rows();
-      render(<CommGraphTransportBar epicId={EPIC} events={events} />);
+      render(
+        <CommGraphTransportBar
+          epicId={EPIC}
+          events={events}
+          isWhole
+          isComplete
+        />,
+      );
 
       fireEvent.pointerMove(track(), { pointerId: 1, clientX: tickX(10) });
       act(() => {
@@ -296,7 +345,14 @@ describe("what a playback step costs the transport bar", () => {
 
   it("pointerleave clears the hover, and re-entering pays the delay again", () => {
     const events = rows();
-    render(<CommGraphTransportBar epicId={EPIC} events={events} />);
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
+    );
     armHover(10);
     expect(
       screen.getByTestId("comm-graph-transport-marker-hover"),
@@ -324,7 +380,12 @@ describe("what a playback step costs the transport bar", () => {
   it("re-resolves the hovered tick when rows land under a pointer that has not moved", () => {
     const events = rows();
     const { rerender } = render(
-      <CommGraphTransportBar epicId={EPIC} events={events} />,
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
     );
 
     armHover(10);
@@ -345,7 +406,9 @@ describe("what a playback step costs the transport bar", () => {
       ...events,
       ...Array.from({ length: 10 }, (_unused, index) => event(41 + index)),
     ];
-    rerender(<CommGraphTransportBar epicId={EPIC} events={grown} />);
+    rerender(
+      <CommGraphTransportBar epicId={EPIC} events={grown} isWhole isComplete />,
+    );
 
     const hoverAfterGrowth = screen.getByTestId(
       "comm-graph-transport-marker-hover",
@@ -360,7 +423,14 @@ describe("what a playback step costs the transport bar", () => {
     // Control: back to the original 40 rows, pointer still unmoved - the
     // resolution follows the markers back too, rather than sticking to
     // whatever was resolved last.
-    rerender(<CommGraphTransportBar epicId={EPIC} events={events} />);
+    rerender(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
+    );
     expect(
       screen
         .getByTestId("comm-graph-transport-marker-hover")
@@ -371,7 +441,12 @@ describe("what a playback step costs the transport bar", () => {
   it("shows nothing when the hovered row is pruned and nothing else is in reach", () => {
     const events = rows();
     const { rerender } = render(
-      <CommGraphTransportBar epicId={EPIC} events={events} />,
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
     );
 
     armHover(20);
@@ -392,7 +467,14 @@ describe("what a playback step costs the transport bar", () => {
     // its only neighbour (300px) is 94.87px away. Nothing is close enough to
     // hover.
     const pruned = events.slice(0, 5);
-    rerender(<CommGraphTransportBar epicId={EPIC} events={pruned} />);
+    rerender(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={pruned}
+        isWhole
+        isComplete
+      />,
+    );
 
     expect(
       screen.queryByTestId("comm-graph-transport-marker-hover"),
@@ -402,7 +484,12 @@ describe("what a playback step costs the transport bar", () => {
   it("drops an armed hover when the log empties, and pays the delay again when rows return", () => {
     const events = rows();
     const { rerender } = render(
-      <CommGraphTransportBar epicId={EPIC} events={events} />,
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
     );
 
     armHover(10);
@@ -413,7 +500,9 @@ describe("what a playback step costs the transport bar", () => {
     // The log empties: `CommGraphTransportTrack` swaps in
     // `CommGraphEmptyTrack`, unmounting the scrub track and dropping the
     // hover state (pointer, arm, delay timer) it owned.
-    rerender(<CommGraphTransportBar epicId={EPIC} events={[]} />);
+    rerender(
+      <CommGraphTransportBar epicId={EPIC} events={[]} isWhole isComplete />,
+    );
     expect(
       screen.queryByTestId("comm-graph-transport-marker-hover"),
     ).toBeNull();
@@ -423,7 +512,14 @@ describe("what a playback step costs the transport bar", () => {
     // regression: before the split, the armed state and stored pointer
     // survived the empty interval on a shared component and the label
     // reopened here at once.
-    rerender(<CommGraphTransportBar epicId={EPIC} events={events} />);
+    rerender(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={events}
+        isWhole
+        isComplete
+      />,
+    );
     expect(
       screen.queryByTestId("comm-graph-transport-marker-hover"),
     ).toBeNull();
@@ -473,7 +569,14 @@ describe("what a playback step costs the transport bar", () => {
 
     try {
       const events = rows();
-      render(<CommGraphTransportBar epicId={EPIC} events={events} />);
+      render(
+        <CommGraphTransportBar
+          epicId={EPIC}
+          events={events}
+          isWhole
+          isComplete
+        />,
+      );
       expect(observers).toHaveLength(1);
 
       armHover(10);
@@ -566,7 +669,14 @@ describe("the scrubber's own time readout", () => {
     // it carried is worth keeping, because a floor scrubbed back to an hour
     // ago is pixel-identical to a live one and the playhead gives a position
     // without a time. So the scrubber carries it, where a media player does.
-    render(<CommGraphTransportBar epicId={EPIC} events={EVENTS} />);
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={EVENTS}
+        isWhole
+        isComplete
+      />,
+    );
 
     // Live: no cursor, so no time - not the wall clock, which would be a
     // clock, and not a dash holding the space.
@@ -597,6 +707,73 @@ describe("the scrubber's own time readout", () => {
     expect(screen.queryByTestId("comm-graph-transport-cursor-time")).toBeNull();
   });
 
+  it("says the first event while it is held before every row it has", () => {
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={[event(2), event(3)]}
+        isWhole
+        isComplete
+      />,
+    );
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, commGraphCursorForEvent(event(1)));
+    });
+
+    const track = screen.getByTestId("comm-graph-transport-track");
+    expect(track.getAttribute("aria-valuenow")).toBe("0");
+    expect(track.getAttribute("aria-valuetext")).toBe("Event 1");
+  });
+
+  it("gives a row that arrives late its place by time, and leaves the cursor on its message", () => {
+    const held = [event(1), event(2), event(3), event(5), event(6)];
+    const late = { ...event(9), timestamp: 2_500 };
+    const view = render(
+      <CommGraphTransportBar epicId={EPIC} events={held} isWhole isComplete />,
+    );
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, commGraphCursorForEvent(held[3]));
+    });
+    const track = () => screen.getByTestId("comm-graph-transport-track");
+    const time = () =>
+      screen.getByTestId("comm-graph-transport-cursor-time").textContent;
+    const marker = (row: CommGraphEvent) =>
+      screen.getByTestId(
+        `comm-graph-transport-marker-${commGraphEventKey(row)}`,
+      );
+    expect(track().getAttribute("aria-valuenow")).toBe("3");
+
+    view.rerender(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={[...held, late].sort(compareCommGraphEvents)}
+        isWhole
+        isComplete
+      />,
+    );
+
+    expect(
+      screen
+        .getAllByTestId(/^comm-graph-transport-marker-host-a:/u)
+        .map((tick) => tick.dataset.testid),
+    ).toEqual(
+      [1, 2, 9, 3, 5, 6].map(
+        (id) => `comm-graph-transport-marker-host-a:${String(id)}`,
+      ),
+    );
+    // Steps of 700, 500, 500, 700 and 700 along the track.
+    expect(parseFloat(marker(late).style.left)).toBeCloseTo(100 * (12 / 31));
+    expect(track().getAttribute("aria-valuenow")).toBe("4");
+    expect(time()).toBe(expectedClock(5_000));
+    expect(screen.getByTestId("comm-graph-transport-playhead").style.left).toBe(
+      marker(held[3]).style.left,
+    );
+  });
+
   it("holds the same footprint whether or not there is a cursor", () => {
     // WHAT THE TRACK IS STANDING NEXT TO. The reading sits in the bar's flex
     // row beside a `flex-1 min-w-0` track, so one that mounts on the first
@@ -610,7 +787,14 @@ describe("the scrubber's own time readout", () => {
     // same in both, so its width cannot be a function of the cursor. A
     // component that went back to rendering `null` while live fails the
     // first half; one that reserved the CURSOR's own time fails the second.
-    render(<CommGraphTransportBar epicId={EPIC} events={EVENTS} />);
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={EVENTS}
+        isWhole
+        isComplete
+      />,
+    );
     const reserved = (): HTMLElement =>
       screen.getByTestId("comm-graph-transport-cursor-time-reserve");
 
@@ -643,7 +827,9 @@ describe("the scrubber's own time readout", () => {
       timestamp: Date.UTC(2024, 0, 1, hour, 59, 59),
     });
     const day = Array.from({ length: 24 }, (_unused, hour) => at(hour));
-    render(<CommGraphTransportBar epicId={EPIC} events={day} />);
+    render(
+      <CommGraphTransportBar epicId={EPIC} events={day} isWhole isComplete />,
+    );
 
     const readings: string[] = [];
     for (const row of day) {
@@ -690,7 +876,14 @@ describe("the follow-live dot", () => {
   });
 
   it("holds still while following and while detached", () => {
-    render(<CommGraphTransportBar epicId={EPIC} events={EVENTS} />);
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={EVENTS}
+        isWhole
+        isComplete
+      />,
+    );
     const button = screen.getByTestId("comm-graph-transport-follow-live");
 
     expect(button.getAttribute("data-following")).toBe("true");
@@ -706,5 +899,77 @@ describe("the follow-live dot", () => {
     expect(button.getAttribute("data-following")).toBe("false");
     expect(screen.getByLabelText("Detached from live")).not.toBeNull();
     expect(button.querySelector(".status-ping")).toBeNull();
+  });
+});
+
+describe("what the transport bar hands the transport", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  const EVENTS = [event(2), event(3)];
+
+  function bar(isWhole: boolean, isComplete: boolean) {
+    return (
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={EVENTS}
+        isWhole={isWhole}
+        isComplete={isComplete}
+      />
+    );
+  }
+
+  function cursorId(): number | null {
+    return readCommGraphTimelineEpicState(EPIC).cursor?.id ?? null;
+  }
+
+  it("says whether a missing message may still come", () => {
+    const view = render(bar(true, false));
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, commGraphCursorForEvent(event(1)));
+    });
+    const track = screen.getByTestId("comm-graph-transport-track");
+
+    fireEvent.keyDown(track, { key: "ArrowRight" });
+
+    expect(cursorId()).toBe(1);
+
+    view.rerender(bar(true, true));
+    fireEvent.keyDown(track, { key: "ArrowRight" });
+
+    expect(cursorId()).toBe(2);
+  });
+
+  it("says whether the rows run to the end of the history", () => {
+    const view = render(bar(false, false));
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, commGraphCursorForEvent(event(3)));
+      useCommGraphTimelineStore.getState().setPlaying(EPIC, true);
+    });
+    const tick = () =>
+      act(() => {
+        vi.advanceTimersByTime(commGraphPlaybackPace(1).tickMs + 1);
+      });
+
+    tick();
+
+    expect(cursorId()).toBe(3);
+
+    view.rerender(bar(true, false));
+    tick();
+
+    expect(cursorId()).toBeNull();
   });
 });

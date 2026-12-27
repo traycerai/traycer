@@ -98,47 +98,7 @@ function resetStores(): void {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useTabsStore.setState({ ...emptyTabStripLayout(), stripOrder: [] });
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
   tabCommandCoordinator.resetReconciliationForTesting();
-}
-
-/**
- * A snapshot with two epic tabs whose layout selection is Home's - a null
- * `activeItemId` over a populated strip, which only means Home while the flag
- * is on and means "unset" while it is off.
- */
-function homeSelectedSnapshot(
-  tabA: string,
-  tabB: string,
-  activeRoute: string,
-): DesktopPerWindowSnapshot {
-  return {
-    ...emptySnapshot(),
-    revision: 11,
-    epicTabs: [
-      { id: tabA, epicId: "epic-a", name: "Alpha" },
-      { id: tabB, epicId: "epic-b", name: "Beta" },
-    ],
-    activeTabId: null,
-    tabStripLayout: {
-      version: 2,
-      items: [
-        {
-          kind: "tab",
-          id: tabItemId({ kind: "epic", id: tabA }),
-          ref: { kind: "epic", id: tabA },
-        },
-        {
-          kind: "tab",
-          id: tabItemId({ kind: "epic", id: tabB }),
-          ref: { kind: "epic", id: tabB },
-        },
-      ],
-      activeItemId: null,
-      systemTabs: { history: null, settings: null },
-    },
-    activeRoute,
-  };
 }
 
 function openTwoEpicTabs(): { readonly tabA: string; readonly tabB: string } {
@@ -181,6 +141,55 @@ afterEach(() => {
 });
 
 describe("desktop tabs persistence", () => {
+  it("restores the first task when an older version saved a retired route with no tab selected", () => {
+    const { tabA, tabB } = openTwoEpicTabs();
+    const refs = [tabA, tabB].map((id) => ({ kind: "epic" as const, id }));
+    const hydration = hydrateDesktopTabs(
+      {
+        ...emptySnapshot(),
+        epicTabs: [
+          { id: tabA, epicId: "epic-a", name: "Alpha" },
+          { id: tabB, epicId: "epic-b", name: "Beta" },
+        ],
+        activeTabId: null,
+        activeRoute: "/home",
+        tabStripLayout: {
+          version: 2,
+          activeItemId: null,
+          systemTabs: { history: null, settings: null },
+          items: refs.map((ref) => ({ kind: "tab", id: tabItemId(ref), ref })),
+        },
+      },
+      true,
+      null,
+    );
+
+    expect(hydration.route).toBe("/epics/epic-a/tab-a");
+    expect(flattenLayoutRefs(useTabsStore.getState())).toEqual(refs);
+    expect(useTabsStore.getState().activeItemId).toBe(
+      tabItemId({ kind: "epic", id: tabA }),
+    );
+  });
+
+  it("falls back to the start page when a retired route was the only page open", () => {
+    const hydration = hydrateDesktopTabs(
+      {
+        ...emptySnapshot(),
+        activeRoute: "/home",
+        tabStripLayout: {
+          version: 2,
+          activeItemId: null,
+          items: [],
+          systemTabs: { history: null, settings: null },
+        },
+      },
+      true,
+      null,
+    );
+    expect(hydration.route).toBe("/");
+    expect(useTabsStore.getState().activeItemId).toBeNull();
+  });
+
   it("reconstructs legacy single items when a capable main has no v2 layout", () => {
     const tabId = useEpicCanvasStore
       .getState()
@@ -681,78 +690,7 @@ describe("desktop tabs persistence", () => {
     });
   });
 
-  /**
-   * The desktop snapshot is the only path where a Home selection has to survive
-   * a round trip through code that knows nothing about it: `repairLayout`
-   * resolves a null active id to the first item, and every ref-keyed lookup in
-   * this module answers `null` for a surface with no ref. Four private helpers
-   * carry Home across that boundary, so the only way any of them can regress is
-   * silently - hence both halves of the flag for each.
-   */
-  it("keeps a pending draft's route when no readable row can back the layout yet", () => {
-    const snapshot = { ...emptySnapshot(), pendingLandingDraftId: "moved" };
-    expect(hydrateDesktopTabs(snapshot, true, "/bot?view=messages").route).toBe(
-      "/draft/moved",
-    );
-  });
-
-  describe("Home selection across the desktop snapshot", () => {
-    it("keeps Home selected while restoring an open draft placement", () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      const draftId = useLandingDraftStore.getState().createDraft(null);
-      const snapshot: DesktopPerWindowSnapshot = {
-        ...emptySnapshot(),
-        activeRoute: "/home",
-        tabStripLayout: {
-          version: 2,
-          items: [],
-          activeItemId: null,
-          systemTabs: { history: null, settings: null },
-        },
-        landingPlacements: [{ ref: { kind: "draft", id: draftId }, index: 0 }],
-      };
-
-      const hydration = hydrateDesktopTabs(snapshot, true, null);
-
-      expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([
-        { kind: "draft", id: draftId },
-      ]);
-      expect(useTabsStore.getState().activeItemId).toBeNull();
-      expect(hydration.route).toBe("/home");
-    });
-
-    it("keeps a locally closed saved draft out of the restored route and strip", () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      const draftId = useLandingDraftStore.getState().createDraft(null);
-      useLandingDraftStore.setState((state) => ({
-        drafts: state.drafts.map((draft) =>
-          draft.id === draftId ? { ...draft, closedOnThisDevice: true } : draft,
-        ),
-        activeDraftId: null,
-      }));
-      const snapshot: DesktopPerWindowSnapshot = {
-        ...emptySnapshot(),
-        activeLandingDraftId: draftId,
-        activeRoute: `/draft/${draftId}`,
-        tabStripLayout: {
-          version: 2,
-          items: [],
-          activeItemId: null,
-          systemTabs: { history: null, settings: null },
-        },
-        landingPlacements: [{ ref: { kind: "draft", id: draftId }, index: 0 }],
-      };
-
-      const hydration = hydrateDesktopTabs(snapshot, true, null);
-
-      expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([]);
-      expect(useTabsStore.getState().activeItemId).toBeNull();
-      expect(hydration.route).toBe("/home");
-      expect(useLandingDraftStore.getState().drafts).toEqual([
-        expect.objectContaining({ id: draftId, closedOnThisDevice: true }),
-      ]);
-    });
-
+  describe("draft placement restoration", () => {
     it("selects the saved draft when another placement is restored later", () => {
       const first = useLandingDraftStore.getState().createDraft(null);
       const releaseFirst = holdDraftSubmission(first);
@@ -1015,75 +953,6 @@ describe("desktop tabs persistence", () => {
         releaseFirst();
       }
     });
-
-    it("restores a Home-selected snapshot with the null selection, both tabs, and the /home route", () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      const { tabA, tabB } = openTwoEpicTabs();
-
-      const hydration = hydrateDesktopTabs(
-        homeSelectedSnapshot(tabA, tabB, "/home"),
-        true,
-        null,
-      );
-
-      expect(useTabsStore.getState().activeItemId).toBeNull();
-      expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([
-        { kind: "epic", id: tabA },
-        { kind: "epic", id: tabB },
-      ]);
-      expect(hydration.route).toBe("/home");
-    });
-
-    it("restores the same snapshot onto the first tab with the flag off", () => {
-      const { tabA, tabB } = openTwoEpicTabs();
-
-      const hydration = hydrateDesktopTabs(
-        homeSelectedSnapshot(tabA, tabB, "/home"),
-        true,
-        null,
-      );
-
-      // The byte-identical-when-off half: `repairLayout`'s own fallback stands,
-      // and `routeRef("/home")` names nothing, so the route follows the layout.
-      expect(useTabsStore.getState().activeItemId).toBe(
-        tabItemId({ kind: "epic", id: tabA }),
-      );
-      expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([
-        { kind: "epic", id: tabA },
-        { kind: "epic", id: tabB },
-      ]);
-      expect(hydration.route).toBe("/epics/epic-a/tab-a");
-    });
-
-    it("schedules a layout write while Home is active only once the route agrees", async () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      const { tabA, tabB } = openTwoEpicTabs();
-      useTabsStore.getState().setStripOrder([
-        { kind: "epic", id: tabA },
-        { kind: "epic", id: tabB },
-      ]);
-      const updates: DesktopPerWindowStatePatch[] = [];
-      installDesktopTabsPersistence(acknowledgedBridge(updates), 0);
-
-      // Home selected, but the URL still says `/` - the state a back-step onto
-      // the landing route used to leave behind. Incoherent, so nothing is
-      // written, and a layout change made here would be lost on quit.
-      updateDesktopTabsActiveRoute("/");
-      expect(
-        tabCommandCoordinator.activateTab({ kind: "home" }),
-      ).not.toBeNull();
-      await vi.advanceTimersByTimeAsync(100);
-      expect(updates).toHaveLength(0);
-
-      updateDesktopTabsActiveRoute("/home");
-      await flushDesktopTabsPersistence();
-
-      expect(updates).toHaveLength(1);
-      expect(updates[0]).toMatchObject({
-        activeRoute: "/home",
-        tabStripLayout: { activeItemId: null },
-      });
-    });
   });
 });
 
@@ -1201,9 +1070,6 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
     layoutStore.useLayoutStore.setState({
       ...layoutStore.DEFAULT_LAYOUT_SNAPSHOT,
     });
-    layoutStore.useLayoutStore
-      .getState()
-      .setRegionValues("homeTab", { shown: "hidden" });
     tabCommandCoordinatorModule.tabCommandCoordinator.resetReconciliationForTesting();
     vi.useFakeTimers();
     cleanups.push(() => {

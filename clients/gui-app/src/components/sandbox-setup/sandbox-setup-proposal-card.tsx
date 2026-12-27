@@ -395,16 +395,23 @@ function ProposalFooter(
   const { environmentId, versionId, turnOnCount, view, evidence } = props;
   const { source, expectedState, changed, part } = props;
   const { userId } = useSandboxSetupIdentity();
-  const { openSetup } = useSandboxSetupEnvironment(environmentId);
   const action = useSandboxSetupVersionAction(
     environmentId,
     versionId,
     turnOnCount,
   );
-  const { ask, asked, askOffReason } = useAskSetupBot(source, {
+  const { ask, asked, askOffReason, needsDraft } = useAskSetupBot(
+    source,
+    props.failing,
+    {
+      environmentId,
+      os: view.os,
+    },
+  );
+  const { openSetup } = useSandboxSetupEnvironment(
     environmentId,
-    os: view.os,
-  });
+    evidence !== null && (changed || needsDraft),
+  );
   const onSave = useSaveFacts(props, changed);
   const [form, setForm] = useState<{
     readonly kind: SandboxSetupMessageKind;
@@ -612,10 +619,12 @@ function askOf(
 /** Asks the bot once: a second press while it works would only repeat it. */
 function useAskSetupBot(
   source: SandboxSetupProposalCardProps["source"],
+  failing: readonly SandboxSetupCheck[],
   target: SandboxSetupTarget,
 ): {
   readonly ask: ((prompt: string) => void) | undefined;
   readonly asked: boolean;
+  readonly needsDraft: boolean;
   /** Why the bot can't be asked right now, or `null`. */
   readonly askOffReason: string | null;
 } {
@@ -631,6 +640,11 @@ function useAskSetupBot(
             else void answer.then((given) => setAsked(given === "taken"));
           },
     asked,
+    needsDraft:
+      failing.length > 0 &&
+      source.kind === "transcript" &&
+      source.askFor !== undefined &&
+      ask === undefined,
     askOffReason: ask?.offReason ?? null,
   };
 }

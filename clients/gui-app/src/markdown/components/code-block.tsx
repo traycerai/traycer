@@ -12,9 +12,9 @@ import { flushSync } from "react-dom";
 import {
   STREAMING_HIGHLIGHT_SETTLE_MS,
   STREAMING_HIGHLIGHT_THROTTLE_MS,
-  useIsMarkdownStreaming,
   type HighlightOutput,
 } from "@tailmark/react";
+import { useIsTraycerMarkdownStreaming } from "../markdown-streaming-context";
 import { useChatRowTurnId } from "@/components/chat/chat-row-turn-context";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { cn } from "@/lib/utils";
@@ -74,7 +74,7 @@ function FencedCodeBlock({
   // through it once the block commits, and given up when the block moves on
   // or unmounts. Declared before the highlight hook so these effects run first.
   const [highlighter] = useState(createCodeBlockHighlighter);
-  const isStreaming = useIsMarkdownStreaming();
+  const isStreaming = useIsTraycerMarkdownStreaming();
   useEffect(() => {
     highlighter.setStreaming(isStreaming);
   }, [highlighter, isStreaming]);
@@ -129,6 +129,7 @@ function FencedCodeBlock({
           type="button"
           onClick={handleCopy}
           aria-label={copied ? "Copied" : "Copy code"}
+          data-before-access=""
           className={cn(
             "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
             "text-muted-foreground/70 transition-all",
@@ -247,7 +248,7 @@ function subscribeToHighlight(
       plain &&
         ++frames < MAX_REVEAL_FRAMES &&
         typeof plain.checkVisibility === "function" &&
-        !plain.checkVisibility({ opacityProperty: true })
+        !plain.checkVisibility({ checkOpacity: true })
         ? afterReveal
         : draw,
     );

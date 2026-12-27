@@ -749,6 +749,28 @@ export class OwnBodyEdits {
   }
 
   /**
+   * An earlier edit can fill the gaps between held deletions. A letter
+   * left out by a translation was itself deleted in the typed document.
+   * Defer to readPlaced if another placement could also contribute.
+   */
+  mayBridge(docGuid: string, required: DeletedRanges): boolean {
+    const gone = this.gone.get(docGuid);
+    if (gone && !containsDeleteRanges(required, gone.proof.deletes))
+      return true;
+    for (const edit of this.edits.values()) {
+      if (edit.placements.some((entry) => entry.placedIn === docGuid))
+        return true;
+      if (
+        edit.docGuid === docGuid &&
+        edit.typed &&
+        !containsDeleteRanges(required, Y.decodeUpdate(edit.typed).ds)
+      )
+        return true;
+    }
+    return false;
+  }
+
+  /**
    * For each earlier document, what this window made there that `target`
    * holds now: placed by this window, or named by the server's records.
    * An edit somebody else has deleted since is not named again.
@@ -794,7 +816,7 @@ export class OwnBodyEdits {
     const arrived = new ArrivedEdits(records, null);
     for (const copy of edits.flat())
       if (copy.docGuid === docGuid || records.has(copy.docGuid))
-        arrived.hold({ sourceDocGuid: copy.docGuid }, () => copy.proof);
+        arrived.holdPlacing(copy.docGuid, () => copy.proof);
     const allHeld = holdsAll(
       holds,
       edits.flat().filter((copy) => copy.docGuid === docGuid),

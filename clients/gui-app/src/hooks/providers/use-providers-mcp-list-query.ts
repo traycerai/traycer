@@ -22,16 +22,17 @@ export function useProvidersMcpList(args: {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
-  readonly account?: ProviderNativeAccountSelector | null;
+  /** The environment read has no native account, even the Terminal one. */
+  readonly account?: ProviderNativeAccountSelector | null | "environment";
   readonly enabled: boolean;
-  readonly pollWhilePending: boolean;
+  /** False leaves asking again while a server is discovered to another reader. */
+  readonly polls?: boolean;
 }): UseQueryResult<McpListData, HostRpcError> {
   const client = useHostClient();
   const listParams = {
     providerId: args.providerId,
     scope: args.scope,
     workspaceRoot: args.workspaceRoot,
-    account: args.account,
   };
   const requiresAccountFloor =
     (args.account !== undefined && args.account !== null) ||
@@ -45,12 +46,26 @@ export function useProvidersMcpList(args: {
     cacheKeyIdentity: ["providers", "native", "mcp"],
     client,
     method: "providers.list",
-    params: nativeMcpListParams(listParams),
+    params:
+      args.account === "environment"
+        ? { native: { ...listParams, kind: "mcp", account: null } }
+        : nativeMcpListParams({ ...listParams, account: args.account }),
     requiredHostMethodVersion: () =>
       requiresAccountFloor
         ? ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION
         : null,
-    mapResponse: ({ response }) => mapProvidersListToMcpServers({ response }),
+    mapResponse: ({ response }) => {
+      // Some hosts accept the account field but require a selected account.
+      const native = response.native;
+      if (
+        args.account === "environment" &&
+        native &&
+        !native.ok &&
+        native.code === "unsupported_action"
+      )
+        return { servers: [], notices: [], coverage: null, refreshError: null };
+      return mapProvidersListToMcpServers({ response });
+    },
     options: {
       enabled: args.enabled,
       staleTime: 30_000,
@@ -64,16 +79,15 @@ export function useProvidersMcpList(args: {
 
   // Table-owned polling can't serve this query (see `poll: false` above) and
   // the host-query layer owns `refetchInterval`, so the pending cadence is
-  // driven here: re-list while an explicit auth flow is awaiting completion,
-  // or while any server is still discovering/connecting.
+  // driven here while any server is still discovering or connecting.
   const { refetch } = query;
   const servers = query.data?.servers;
   const needsPoll =
     args.enabled &&
-    (args.pollWhilePending ||
-      (servers ?? []).some(
-        (server) => server.discoveryPending || server.status === "connecting",
-      ));
+    args.polls !== false &&
+    (servers ?? []).some(
+      (server) => server.discoveryPending || server.status === "connecting",
+    );
   useEffect(() => {
     if (!needsPoll) return;
     return startVisibleInterval({

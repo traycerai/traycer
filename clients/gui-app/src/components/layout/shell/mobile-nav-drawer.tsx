@@ -1,8 +1,6 @@
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { type ReactNode, useEffect, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
 import {
-  House,
   LayersPlus,
   LogOut,
   PanelLeft,
@@ -19,12 +17,11 @@ import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-dra
 import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-history";
 import { MobileNavTracyRow } from "@/components/layout/shell/mobile-nav-tracy-row";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import { isMobileApp } from "@/lib/mobile-app";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useOpenLink } from "@/lib/links/open-link";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
-import { activateTabIntent, homeTabIntent } from "@/lib/tab-navigation";
-import { useRegionShown } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
@@ -38,9 +35,9 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 const ROW_CLASS = "h-11 w-full justify-start gap-3 px-3";
 
 /**
- * The upright phone's menu. Its top row is the header's two buttons in the
- * same places: the one that closes it and the bell. Under it, in the phone
- * sidebar's order: Home, Tracy, New task, then the task history
+ * The upright phone's menu. Its top row is the button that closes it, in the
+ * header's place for the one that opens it, and the bell. Under it, in the phone
+ * sidebar's order: Tracy, New task, then the task history
  * (`SidebarTaskHistory`). The foot holds
  * Drafts, Settings and the identity row, which carries Sign out as an icon,
  * joined by Manage subscription on every shell EXCEPT the installed mobile app
@@ -51,7 +48,6 @@ const ROW_CLASS = "h-11 w-full justify-start gap-3 px-3";
 export function MobileNavDrawer(): ReactNode {
   const open = useMobileNavStore((state) => state.open);
   const setOpen = useMobileNavStore((state) => state.setOpen);
-  const navigate = useNavigate();
   const profile = useAuthStore((state) => state.profile);
   const { openSettings } = useSystemTabModalActions();
   const billingUrl = usePlatformBillingUrl();
@@ -60,7 +56,6 @@ export function MobileNavDrawer(): ReactNode {
   // unmount the list (and its query) out from under the closing panel.
   const [drawerRequested, setDrawerRequested] = useState(open);
   if (open && !drawerRequested) setDrawerRequested(true);
-  const homeTabEnabled = useRegionShown("homeTab");
   const historyEligible = useMobileDrawerTaskPainted();
   const taskPaintGate = useMobileDrawerTaskPaintGate();
   useEffect(() => {
@@ -76,6 +71,7 @@ export function MobileNavDrawer(): ReactNode {
   // Immutable after boot, so a plain read is stable for this component's
   // whole life - no resize can flip it the way the viewport hook flips.
   const installedApp = isMobileApp();
+  const onRail = useStatusColumn() !== null;
 
   const close = () => {
     setOpen(false);
@@ -83,10 +79,6 @@ export function MobileNavDrawer(): ReactNode {
   const handleNewTask = () => {
     close();
     startNewTask({ replace: false });
-  };
-  const handleHome = () => {
-    close();
-    activateTabIntent(navigate, homeTabIntent(), undefined);
   };
   const handleSettings = () => {
     close();
@@ -117,8 +109,8 @@ export function MobileNavDrawer(): ReactNode {
   // differs, so it is built once rather than duplicated per branch.
   const panel = (
     <>
-      {/* The header's height, inset and first two buttons, so they stay put
-            as the drawer covers them. */}
+      {/* The header's height, inset and first button, so it stays put as the
+            drawer covers it. */}
       <div
         data-testid="mobile-nav-top-row"
         className={cn(
@@ -136,30 +128,17 @@ export function MobileNavDrawer(): ReactNode {
         >
           <PanelLeft className="size-4" />
         </Button>
-        {/* It opens over the content, which the drawer would cover. */}
-        <div role="presentation" className="contents" onClick={close}>
-          <MobileNotificationsButton />
-        </div>
+        {/* It opens over the content, which the drawer would cover. On the
+              Duo it is on the rail. */}
+        {onRail ? null : (
+          <div role="presentation" className="contents" onClick={close}>
+            <MobileNotificationsButton />
+          </div>
+        )}
       </div>
       {/* "New task" sits outside the scroll container so it stays pinned
             while the task history below it scrolls. */}
       <nav className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-2">
-        {/* Above "New task": on the phone this row is the whole tab strip's
-            job - the one way back to what is happening across every task. It
-            stays a flat ghost row so the create action keeps the drawer's only
-            resting fill. */}
-        {homeTabEnabled ? (
-          <Button
-            type="button"
-            variant="ghost"
-            className={cn(ROW_CLASS, "mb-1 shrink-0")}
-            data-testid="mobile-nav-home"
-            onClick={handleHome}
-          >
-            <House className="size-4" />
-            <span className="flex-1 text-left">Home</span>
-          </Button>
-        ) : null}
         <MobileNavTracyRow
           className={cn(ROW_CLASS, "mb-1 shrink-0")}
           onSettled={close}

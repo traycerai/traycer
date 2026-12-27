@@ -15,6 +15,7 @@ import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { startFreshThread } from "@/lib/bots-in-tasks";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** What a bot row's menu needs to act for the row it was opened from. */
@@ -39,10 +40,9 @@ export interface BotRowMenuTarget {
  * touch): Edit bot, Skills, New thread, Archive, Make private or Share with
  * task, and Delete. Edit bot opens the bot's settings, where its name,
  * description, mascot and connectors are; Skills opens the ones it uses in
- * Settings. Archive and Delete are offered where the settings
- * offer them (to the bot's owner, with an editor role) and open the confirms
- * the settings open, which say why one cannot run now and keep it from
- * running. The assistant task never loses its bot, so it offers neither. The
+ * Settings. Archive and Delete open confirmations for the bot's owner
+ * with an editor role. The assistant task always keeps its bot, so its
+ * menu offers neither Archive nor Delete. The
  * privacy entry is the row's own control. Nothing here reads the
  * rest of the task, so a list of many bots pays nothing for its menus.
  */
@@ -52,7 +52,10 @@ export function BotRowMenuContent(props: {
 }): ReactNode {
   const { target } = props;
   const { epicId, bot } = target;
-  const canEditTask = isEditableRole(useEpicPermissionRole());
+  // Only a person's own chats are drawn ahead of the task's list of them, in a
+  // task nobody else has: what its owner is offered has its place already.
+  const ahead = useChatsDrawnAhead();
+  const canEditTask = isEditableRole(useEpicPermissionRole()) || ahead;
   const assistantTask = useIsAssistantTask(epicId);
   const archiveSupported = useBotArchiveSupported(
     bot.hostId ?? target.sessionHostId,

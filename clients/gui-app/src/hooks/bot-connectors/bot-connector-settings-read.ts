@@ -1,21 +1,31 @@
-import { useCallback, useSyncExternalStore } from "react";
-import type { QueryClient, QueryFilters } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import type {
+  Query,
+  QueryClient,
+  QueryFilters,
+  QueryKey,
+  UseQueryResult,
+} from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   BotConnectorSettingsAnswer,
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { DiscordServersResponse } from "@traycer/protocol/environment/connector-discord-bots";
 import {
   liveSignIn,
+  sameSignIn,
   useBotConnectorSettingsClient,
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   botConnectorQueryKeys,
   isBotConnectorRead,
+  isDiscordServersRead,
   isGitlabProjectRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
@@ -40,11 +50,30 @@ export function isBotConnectorOutage(error: unknown): boolean {
   );
 }
 
-/** The server's 404, which it gives alike for no access, no bot and no sandbox. */
-export function isBotConnectorNotFound(error: unknown): boolean {
+/**
+ * How the server turned a read down. It gives its 404 alike for no access, no
+ * bot and no sandbox. Null for a read that failed in another way, or not at all.
+ */
+export function botConnectorRefusal(
+  error: unknown,
+): "forbidden" | "not_found" | null {
+  if (!(error instanceof BotConnectorSettingsError)) return null;
+  const { kind } = error.failure;
+  return kind === "forbidden" || kind === "not_found" ? kind : null;
+}
+
+/** The bot already has the trigger that was sent. */
+export function isBotConnectorDuplicate(error: unknown): boolean {
   return (
     error instanceof BotConnectorSettingsError &&
-    error.failure.kind === "not_found"
+    error.failure.kind === "duplicate"
+  );
+}
+
+/** The write named a version that is no longer the stored one. */
+export function isBotConnectorStale(error: unknown): boolean {
+  return (
+    error instanceof BotConnectorSettingsError && error.failure.kind === "stale"
   );
 }
 
@@ -83,11 +112,11 @@ export function useBotConnectorViewer(): BotConnectorViewer {
   const live = client ?? SIGNED_OUT_CLIENT;
   // Draws again on every move of the client's own sign-in, including a
   // sign-out and sign-in the store's values do not show.
-  useSyncExternalStore(
+  const read = useMemo(() => signInReader(live), [live]);
+  const signIn = useSyncExternalStore(
     useCallback((listener: () => void) => live.subscribe(listener), [live]),
-    () => signInMark(live.signIn()),
+    read,
   );
-  const signIn = live.signIn();
   const agreed =
     signedIn && signIn !== null && signIn.identity === userId ? signIn : null;
   return {
@@ -98,11 +127,15 @@ export function useBotConnectorViewer(): BotConnectorViewer {
   };
 }
 
-/** A sign-in as a value React can compare between draws. */
-function signInMark(signIn: BotConnectorSignIn | null): string | null {
-  return signIn === null
-    ? null
-    : JSON.stringify([signIn.identity, signIn.session, signIn.credential]);
+// A client can return a fresh object for the same sign-in on each read.
+function signInReader(client: BotConnectorSettingsClient) {
+  let previous: BotConnectorSignIn | null = null;
+  return () => {
+    const current = client.signIn();
+    if (previous !== null && sameSignIn(current, previous)) return previous;
+    previous = current;
+    return current;
+  };
 }
 
 /** The `ok` answer of a call, narrowed to the op it was for. */
@@ -155,6 +188,23 @@ export function sendBotConnectorRead<
   return sendBotConnectorCall(viewer.client, request, origin);
 }
 
+/** Reads again as the person comes back from where it may have changed. */
+export function useReadOnFocus(
+  query: Pick<UseQueryResult, "isFetching" | "refetch">,
+  watched: boolean,
+): void {
+  const fetching = useLiveFlag(query.isFetching);
+  const { refetch } = query;
+  useEffect(() => {
+    if (!watched) return;
+    const onFocus = (): void => {
+      if (!fetching()) void refetch({ cancelRefetch: false });
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [watched, fetching, refetch]);
+}
+
 /** The bot's settings and any catalogue that may include it. */
 export function botConnectorReadsOf(
   scope: BotConnectorReadScope,
@@ -199,6 +249,45 @@ export function refreshGitlabProjectReads(client: QueryClient): Promise<void> {
   return refreshBotConnectorReads(client, {
     predicate: (query) => isGitlabProjectRead(query.queryKey),
   });
+}
+
+const DISCORD_RENAME_READS_MS = [3_000, 6_000, 10_000, 15_000];
+
+/**
+ * Asks the Discord lists that show a renamed bot again until its new name has
+ * reached Discord. One that is not on screen is asked when it next is. A read
+ * in flight goes on, as an add or a removal may be waiting for its answer. It
+ * may have left before the rename, so the list is asked again after it.
+ */
+export function followDiscordRename(
+  client: QueryClient,
+  taskId: string,
+  botChatId: string,
+): void {
+  const shows = (queryKey: QueryKey): boolean => {
+    const list = client.getQueryData<DiscordServersResponse | null>(queryKey);
+    return [
+      ...(list?.servers.flatMap(({ bots }) => bots) ?? []),
+      ...(list?.waiting ?? []),
+    ].some((bot) => bot.taskId === taskId && bot.botChatId === botChatId);
+  };
+  const readAgain = async (query: Query): Promise<void> => {
+    const { queryKey } = query;
+    if (query.state.fetchStatus === "fetching")
+      await query.promise?.catch(() => undefined);
+    if (shows(queryKey))
+      await client.invalidateQueries(
+        { queryKey, exact: true },
+        { cancelRefetch: false },
+      );
+  };
+  for (const delay of DISCORD_RENAME_READS_MS)
+    window.setTimeout(() => {
+      for (const query of client.getQueryCache().findAll({
+        predicate: ({ queryKey }) => isDiscordServersRead(queryKey),
+      }))
+        void readAgain(query);
+    }, delay);
 }
 
 /** A task loss can affect every account in a catalogue, including reads

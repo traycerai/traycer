@@ -35,12 +35,6 @@ import {
   isSkillsRoute,
   skillsRequestViaHttp,
 } from "@traycer-clients/shared/host-client/skills-request";
-import {
-  fetchTeamChatAutoArchiveViaHttp,
-  parseTeamChatAutoArchiveSetRequest,
-  putTeamChatAutoArchiveViaHttp,
-  type TeamChatAutoArchiveWriteResult,
-} from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   sandboxCancelWakeRequestSchema,
@@ -64,6 +58,7 @@ import {
   listUserSessionsViaHttp,
   mintHostCredentialViaHttp,
   requestStepUpChallengeViaHttp,
+  claimWhatsNewViaHttp,
   revokeAllSessionsViaHttp,
   revokeUserSessionViaHttp,
   toRetainedStepUpVerifyResult,
@@ -995,44 +990,6 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(
-    RunnerHostInvoke.getTeamChatAutoArchive,
-    async (_event, bearerToken: unknown, teamId: unknown) => {
-      assertString(bearerToken, "getTeamChatAutoArchive.bearerToken");
-      assertString(teamId, "getTeamChatAutoArchive.teamId");
-      return fetchTeamChatAutoArchiveViaHttp(
-        config.serverBaseUrl,
-        bearerToken,
-        await iapProxyToken(),
-        fetchEnvironmentTransport,
-        teamId,
-      );
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.setTeamChatAutoArchive,
-    async (
-      _event,
-      bearerToken: unknown,
-      teamId: unknown,
-      request: unknown,
-    ): Promise<TeamChatAutoArchiveWriteResult> => {
-      assertString(bearerToken, "setTeamChatAutoArchive.bearerToken");
-      assertString(teamId, "setTeamChatAutoArchive.teamId");
-      const parsedRequest = parseTeamChatAutoArchiveSetRequest(request);
-      if (parsedRequest === null) return { kind: "failed" };
-      return putTeamChatAutoArchiveViaHttp(
-        config.serverBaseUrl,
-        bearerToken,
-        await iapProxyToken(),
-        fetchEnvironmentTransport,
-        teamId,
-        parsedRequest,
-      );
-    },
-  );
-
-  bridge.handleInvoke(
     RunnerHostInvoke.createSandbox,
     async (_event, bearerToken: unknown, request: unknown) => {
       assertString(bearerToken, "createSandbox.bearerToken");
@@ -1638,6 +1595,21 @@ export function registerAuthIpc(
       );
       retainedStepUpCredential = null;
       return result;
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.claimWhatsNew,
+    async (_event, bearerToken: unknown, release: unknown) => {
+      assertString(bearerToken, "claimWhatsNew.bearerToken");
+      if (release !== "2.0") {
+        throw new Error("claimWhatsNew.release must be a known release");
+      }
+      return claimWhatsNewViaHttp(
+        bridge.options.authnBaseUrl,
+        bearerToken,
+        release,
+      );
     },
   );
 

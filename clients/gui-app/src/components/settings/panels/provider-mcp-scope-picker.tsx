@@ -92,8 +92,7 @@ export function McpScopePicker(props: {
   readonly onSelectProject: (path: string) => void;
   /**
    * Accessible name prefix for the trigger (the destination is appended).
-   * Defaults to MCP wording so existing call sites stay correct; Plugins and
-   * Skills pass their own labels so the control does not pretend to be MCP.
+   * Plugins passes its own label so the control does not pretend to be MCP.
    */
   readonly locationLabel: string;
 }): ReactNode {
@@ -246,7 +245,7 @@ export function McpScopePicker(props: {
                     work all happens elsewhere - and then the picker offered
                     Global and nothing else, with no way to reach a project
                     config from here at all. This row is that way: it opens the
-                    same host folder picker the Home workspace selector uses. */}
+                    same host folder picker the Start Page workspace selector uses. */}
                 <CommandItem
                   value={BROWSE_VALUE}
                   keywords={["add", "browse", "open", "folder", "workspace"]}

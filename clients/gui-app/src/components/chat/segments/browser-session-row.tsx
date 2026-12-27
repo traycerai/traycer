@@ -4,7 +4,7 @@ import type {
   BrowserSessionInfo,
   BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BROWSER_TILE_DND_TYPE,
   type EpicCanvasBrowserTileDragData,
@@ -19,6 +19,7 @@ import {
   useHostReachability,
   type HostReachabilityStatus,
 } from "@/hooks/agent/use-host-reachability";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useChatContainerId } from "@/components/chat/chat-container-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { resolveTabTitle } from "@/lib/browser-view/browser-tab-display";
@@ -31,11 +32,65 @@ interface BrowserSessionRowProps {
   readonly findUnitId: string;
 }
 
+interface BrowserPress {
+  readonly hostId: string;
+  readonly sessionId: string;
+  readonly tabId: string;
+  readonly pointerId: number | null;
+}
+
+// DnD reads the latest data when movement starts. Keep the same live tab
+// through that interval and the click following release, even if the bot
+// works in another tab. A drag or release elsewhere might never click.
+function useBrowserPress() {
+  const [press, setPress] = useState<BrowserPress | null>(null);
+  useEffect(() => {
+    if (!press) return;
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    let frame: number | undefined;
+    const cancel = () => setPress(null);
+    const afterRelease = () => {
+      frame = window.requestAnimationFrame(cancel);
+    };
+    if (press.pointerId === null) {
+      window.addEventListener(
+        "keyup",
+        (event) => {
+          if (event.key === " ") afterRelease();
+        },
+        options,
+      );
+    } else {
+      window.addEventListener(
+        "pointerup",
+        (event) => {
+          if (event.pointerId === press.pointerId) afterRelease();
+        },
+        options,
+      );
+      window.addEventListener(
+        "pointercancel",
+        (event) => {
+          if (event.pointerId === press.pointerId) cancel();
+        },
+        options,
+      );
+    }
+    window.addEventListener("blur", cancel, { signal: controller.signal });
+    return () => {
+      controller.abort();
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+    };
+  }, [press]);
+  return [press, setPress] as const;
+}
+
 interface BrowserSessionRowView {
+  readonly showState: boolean;
   readonly tab: BrowserTabInfo | undefined;
   readonly status: string | null;
-  readonly originalTabClosed: boolean;
-  readonly title: string | null;
+  readonly lastPageClosed: boolean;
 }
 
 function hasReadyBrowserSessionInventory(
@@ -64,7 +119,7 @@ function browserSessionRowStatus(args: {
       hostStatus !== "unreachable" &&
       (inventory.lifecycle === "connecting" ||
         (inventory.lifecycle === "live" && !inventory.inventoryReady));
-    return loading ? "Loading browser…" : "Browser unavailable";
+    return loading ? null : "Browser unavailable";
   }
   if (tab === undefined) {
     return liveSession?.tabs.some((item) => item.status === "closing")
@@ -74,22 +129,35 @@ function browserSessionRowStatus(args: {
   return null;
 }
 
-function browserSessionRowView(args: {
+function useBrowserSessionRowView(args: {
+  readonly press: BrowserPress | null;
   readonly session: BrowserSessionReference;
   readonly inventory: BrowserSessionsState;
   readonly hostStatus: HostReachabilityStatus;
 }): BrowserSessionRowView {
-  const { session, inventory, hostStatus } = args;
+  const { session, inventory, hostStatus, press } = args;
   const ready = hasReadyBrowserSessionInventory(session, inventory, hostStatus);
   const liveSession = ready
     ? inventory.items.find((item) => item.sessionId === session.sessionId)
     : undefined;
   const availableTabs =
     liveSession?.tabs.filter((tab) => tab.status !== "closing") ?? [];
-  const tab: BrowserTabInfo | undefined =
-    availableTabs.find((item) => item.tabId === session.tabId) ??
-    availableTabs.at(0);
+  const recorded = availableTabs.find((item) => item.tabId === session.tabId);
+  let tab: BrowserTabInfo | undefined;
+  if (press === null) {
+    tab = recorded ?? availableTabs.at(0);
+  } else if (
+    press.hostId === session.hostId &&
+    press.sessionId === session.sessionId
+  ) {
+    tab = availableTabs.find((item) => item.tabId === press.tabId);
+  }
+  // A team inventory can omit a live session. Wait for a personal owner
+  // before treating absence as proof of closure.
+  const missing = ready && liveSession === undefined;
+  const entry = useHostDirectoryEntry(missing ? session.hostId : null);
   return {
+    showState: !missing || entry?.owner?.kind === "user",
     tab,
     status: browserSessionRowStatus({
       ready,
@@ -98,9 +166,7 @@ function browserSessionRowView(args: {
       liveSession,
       tab,
     }),
-    originalTabClosed:
-      ready && tab !== undefined && tab.tabId !== session.tabId,
-    title: tab === undefined ? (session.title ?? null) : resolveTabTitle(tab),
+    lastPageClosed: tab !== undefined && recorded === undefined,
   };
 }
 
@@ -122,11 +188,16 @@ export function BrowserSessionRow({
   });
   const host = useHostReachability(session.hostId);
   const { openTile } = useEpicTileNavigation();
-  const { tab, status, originalTabClosed, title } = browserSessionRowView({
+  const [press, setPress] = useBrowserPress();
+  const view = useBrowserSessionRowView({
+    press,
     session,
     inventory,
     hostStatus: host.status,
   });
+  const { tab, showState } = view;
+  const inCanvas = inEpicSession && containerId !== null;
+  const canOpen = inCanvas && tab !== undefined;
   const viewTabId = useEpicViewTabId();
   const { hostId, sessionId } = session;
   const tabId = tab?.tabId;
@@ -151,30 +222,42 @@ export function BrowserSessionRow({
       className="flex min-w-0 items-center gap-2 rounded-md border border-border/60 px-3 py-2 text-ui-sm"
     >
       <Globe2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-      <div className="min-w-0 flex-1">
-        <div className="truncate">
-          Browser · {session.profile === "primary" ? "Primary" : "Isolated"}
-          {title ? (
-            <span className="text-muted-foreground"> · {title}</span>
-          ) : null}
-        </div>
-        <div className="truncate text-ui-xs text-muted-foreground">
-          {hostLabelAtSentenceStart(host.hostLabel)}
-          {originalTabClosed ? " · Original tab closed" : null}
-          {status === null ? null : ` · ${status}`}
-        </div>
-      </div>
-      {inEpicSession && containerId !== null ? (
+      <BrowserSessionLabel
+        session={session}
+        view={view}
+        computer={hostLabelAtSentenceStart(host.hostLabel)}
+      />
+      {showState ? (
         <Button
           ref={setNodeRef}
-          onPointerDown={onPointerDown}
+          onPointerDown={(event) => {
+            if (!tab || !event.isPrimary || event.button !== 0) return;
+            setPress({
+              hostId,
+              sessionId,
+              tabId: tab.tabId,
+              pointerId: event.pointerId,
+            });
+            onPointerDown?.(event);
+          }}
+          onKeyDown={(event) => {
+            if (tab && event.key === " " && !event.repeat) {
+              setPress({
+                hostId,
+                sessionId,
+                tabId: tab.tabId,
+                pointerId: null,
+              });
+            }
+          }}
           type="button"
           variant="ghost"
           size="sm"
-          className={cursorClass ?? undefined}
-          disabled={tab === undefined}
+          className={inCanvas ? (cursorClass ?? undefined) : "invisible"}
+          disabled={!canOpen}
           onClick={() => {
-            if (tab === undefined) return;
+            setPress(null);
+            if (!canOpen) return;
             openTile(
               tileIntent(
                 makeBrowserSessionTileRef({
@@ -193,6 +276,64 @@ export function BrowserSessionRow({
           Open browser <ArrowUpRight aria-hidden className="size-3.5" />
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+function BrowserSessionLabel({
+  session,
+  view,
+  computer,
+}: {
+  readonly session: BrowserSessionReference;
+  readonly view: BrowserSessionRowView;
+  readonly computer: string;
+}) {
+  const { tab, status, lastPageClosed, showState } = view;
+  const profile = session.profile === "primary" ? "Primary" : "Isolated";
+  const state = lastPageClosed ? "Last page closed" : status;
+  return (
+    <div className="min-w-0 flex-1">
+      {showState ? (
+        <>
+          <div className="truncate">
+            {tab ? `Browser · ${resolveTabTitle(tab)}` : "Browser"}
+          </div>
+          <div className="@container flex text-ui-xs text-muted-foreground">
+            <span className="truncate">
+              {state === null ? (
+                `${profile} · ${computer}`
+              ) : (
+                <>
+                  {profile}
+                  <span className="hidden @min-[12rem]:inline">
+                    {" "}
+                    · {computer}
+                  </span>
+                </>
+              )}
+            </span>
+            {state !== null ? (
+              <span className="max-w-full shrink-0 truncate whitespace-pre">
+                {" "}
+                · {state}
+              </span>
+            ) : null}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="truncate">
+            Browser · {profile}
+            {session.title ? (
+              <span className="text-muted-foreground"> · {session.title}</span>
+            ) : null}
+          </div>
+          <div className="truncate text-ui-xs text-muted-foreground">
+            {computer}
+          </div>
+        </>
+      )}
     </div>
   );
 }

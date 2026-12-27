@@ -1,4 +1,7 @@
-import { use, useState, type ReactNode } from "react";
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { use, useEffect, useState, type ReactNode } from "react";
+import { useQuestionDigits } from "./use-question-digits";
+import { ADVANCE_DELAY_MS } from "./pending-interview/use-interview-card";
 import { Check, Clock, Star } from "lucide-react";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -25,6 +28,7 @@ import {
   type AnswerMentionRoots,
 } from "@/components/chat/segments/request-answer-editor";
 import {
+  readRequestDraft,
   updateRequestDraft,
   useRequestSession,
   type FieldDraft,
@@ -41,6 +45,8 @@ import {
   RequestAnswerPlacementsContext,
   settledByPerson,
   useRequestAnswerDownLink,
+  useSettler,
+  type RequestSettler,
 } from "@/components/chat/segments/request-answer-links";
 import {
   requestTitle,
@@ -139,6 +145,11 @@ export function RequestQuestionCard(props: {
   );
 }
 
+function useQuestionAddress() {
+  const scope = useChatAttachmentScope();
+  return scope && { epicId: scope.epicId, chatId: scope.chatId };
+}
+
 function OpenQuestionCard(props: {
   readonly requestId: string;
   readonly input: ChatRequestInput;
@@ -147,7 +158,7 @@ function OpenQuestionCard(props: {
 }): ReactNode {
   const { requestId, input, session } = props;
   const { live, draft } = session;
-  const [pressed, setPressed] = useState<"send" | "skip" | null>(null);
+  const address = useQuestionAddress();
   const mayAnswer =
     live !== null &&
     session.supported &&
@@ -163,10 +174,61 @@ function OpenQuestionCard(props: {
     value: answerOf(field, draftOf(field)),
   }));
   const send = (answerList: typeof answers | null): void => {
-    setPressed(answerList === null ? "skip" : "send");
     if (session.requestAnswer(requestId, answerList) === null) return;
-    updateRequestDraft(requestId, (current) => ({ ...current, sent: true }));
+    updateRequestDraft(requestId, (current) => ({
+      ...current,
+      sent: answerList === null ? "skip" : "send",
+    }));
   };
+  // The transcript recycles rows on scroll. Keep the accepted choice, its
+  // delay and the next page with the request rather than a mounted button.
+  function choose(page: number, optionId: string) {
+    if (
+      !mayAnswer ||
+      session.busy ||
+      (readRequestDraft(requestId)?.highlight ?? null) !== null
+    )
+      return;
+    const field = input.fields[page];
+    const picked = {
+      ...draftOf(field),
+      optionIds: [optionId],
+      otherSelected: false,
+    };
+    updateRequestDraft(requestId, (current) => ({
+      ...current,
+      page,
+      address,
+      highlight: optionId,
+      fields: { ...current.fields, [field.fieldId]: picked },
+    }));
+    const selected = readRequestDraft(requestId);
+    const values = answers.map((item, index) =>
+      index === page ? { ...item, value: answerOf(field, picked) } : item,
+    );
+    window.setTimeout(() => {
+      if (!selected || readRequestDraft(requestId) !== selected) return;
+      const allowed = session.canStillAnswer();
+      const missing = values.findIndex(
+        (item) => item.value.optionIds.length === 0 && item.value.text === null,
+      );
+      const next = page + 1 < input.fields.length ? page + 1 : missing;
+      const sent =
+        allowed &&
+        next < 0 &&
+        session.requestAnswer(requestId, values) !== null;
+      updateRequestDraft(requestId, (current) =>
+        current === selected
+          ? {
+              ...current,
+              page: allowed && next >= 0 ? next : page,
+              highlight: null,
+              sent: sent ? "send" : null,
+            }
+          : current,
+      );
+    }, ADVANCE_DELAY_MS);
+  }
   return (
     <QuestionCardBody
       requestId={requestId}
@@ -181,6 +243,7 @@ function OpenQuestionCard(props: {
       onChange={(fieldId, next) => {
         updateRequestDraft(requestId, (current) => ({
           ...current,
+          address,
           fields: { ...current.fields, [fieldId]: next },
         }));
       }}
@@ -190,7 +253,10 @@ function OpenQuestionCard(props: {
           (answer) =>
             answer.value.optionIds.length > 0 || answer.value.text !== null,
         ),
-        pending: session.busy ? pressed : null,
+        pending: session.busy && draft !== null ? draft.sent : null,
+        page: draft?.page ?? 0,
+        highlight: draft?.highlight ?? null,
+        choose,
         onSend: () => send(answers),
         onSkip: () => send(null),
       }}
@@ -206,13 +272,21 @@ function OpenQuestionCard(props: {
   );
 }
 
-/** Who answered first, when someone else settled what this window was editing. */
-function preemptedBy(
-  by: ChatRequestSettlement["by"],
-  session: RequestSession<"input">,
+/**
+ * The person who settled a request. An owner on a team's computer can be any
+ * member, so the role names the owner only to a reader who isn't one.
+ */
+function settlerName(
+  settlement: ChatRequestSettlement,
+  session: Pick<RequestSession<ChatRequest["kind"]>, "isOwner" | "ownerName">,
+  settler: RequestSettler,
 ): string {
-  if (by !== "owner") return "A teammate";
-  if (session.isOwner) return "You";
+  if (settler === "viewer") return "You";
+  if (settler === "other" && settlement.byName !== undefined) {
+    return settlement.byName;
+  }
+  if (settlement.by !== "owner") return "A teammate";
+  if (session.isOwner) return settler === "other" ? "A teammate" : "You";
   return session.ownerName ?? "The chat owner";
 }
 
@@ -225,6 +299,7 @@ function useQuestionOutcome(
   session: RequestSession<"input">,
 ): { look: OutcomeLook; delivery: "queued" | "delivered" | null } {
   const look = outcomeLook(settlement.outcome);
+  const settler = useSettler(settlement);
   if (settlement.outcome !== "answered") return { look, delivery: null };
   // The transcript index can confirm delivery before the answer body loads.
   // A request disappearing from the queue alone can also mean it was dropped.
@@ -244,7 +319,10 @@ function useQuestionOutcome(
   }
   return {
     look:
-      settlement.by === "owner" && session.isOwner
+      settlement.by === "owner" &&
+      session.isOwner &&
+      settler !== "other" &&
+      settlement.byName === undefined
         ? look
         : { ...look, verdict: "Answered" },
     delivery: null,
@@ -267,9 +345,10 @@ function SettledQuestionCard(props: {
     session,
   );
   const answered = settlement.outcome === "answered";
+  const settler = useSettler(settlement);
   const preempted =
     session.draft !== null &&
-    !session.draft.sent &&
+    session.draft.sent === null &&
     settledByPerson(settlement);
   let frozen: FrozenAnswer = null;
   if (answered) frozen = "sent";
@@ -288,25 +367,28 @@ function SettledQuestionCard(props: {
       actions={FROZEN_ACTIONS}
       footerOverride={
         delivery === "queued" ? (
-          <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-input pt-2">
-            <RequestWhy>
-              {session.running
-                ? "Your answer will be sent after this step."
-                : "Your answer is waiting for the agent."}
-            </RequestWhy>
-            <InterruptNow requestId={props.requestId} session={session} />
-          </div>
+          <QueuedAnswerFooter
+            requestId={props.requestId}
+            session={session}
+            theirs={settler === "other"}
+          />
         ) : null
       }
       settled={{
         head: {
           ...look,
           subject: (
-            <QuestionSummary
-              input={input}
-              settlement={settlement}
-              answerOnly={delivery !== null}
-            />
+            <>
+              <QuestionSummary
+                input={input}
+                settlement={settlement}
+                answerOnly={delivery !== null}
+              />
+              {settlement.byName === undefined ||
+              settlement.outcome !== "answered"
+                ? null
+                : ` · answered by ${settlement.byName}`}
+            </>
           ),
           mono: false,
           at: settlement.at,
@@ -315,7 +397,7 @@ function SettledQuestionCard(props: {
             <>
               {preempted ? (
                 <RequestWhy>
-                  {`${preemptedBy(settlement.by, session)} answered this a moment ago. Your answer was not sent.`}
+                  {`${settlerName(settlement, session, settler)} answered this a moment ago. Your answer was not sent.`}
                 </RequestWhy>
               ) : null}
               <UndeliveredNotice
@@ -330,7 +412,7 @@ function SettledQuestionCard(props: {
           ) : null,
         },
         frozen,
-        outcomeLine: questionOutcomeLine(settlement, session),
+        outcomeLine: questionOutcomeLine(settlement, session, settler),
       }}
     />
   );
@@ -344,6 +426,9 @@ const NO_MENTION_ROOTS: AnswerMentionRoots = {
 
 /** A frozen card's footer does nothing. */
 const FROZEN_ACTIONS: CardActions = {
+  page: null,
+  highlight: null,
+  choose: () => undefined,
   canSend: false,
   pending: null,
   onSend: () => undefined,
@@ -358,21 +443,15 @@ const FROZEN_ACTIONS: CardActions = {
 function questionOutcomeLine(
   settlement: ChatRequestSettlement,
   session: RequestSession<"input">,
+  settler: RequestSettler,
 ): string | null {
   if (settlement.outcome === "withdrawn") {
     return "The agent no longer needs an answer.";
   }
   if (settlement.outcome !== "skipped") return null;
-  switch (settlement.by) {
-    case "owner":
-      return session.isOwner
-        ? "You skipped it."
-        : `${session.ownerName ?? "The chat owner"} skipped it.`;
-    case "member":
-      return "A teammate skipped it.";
-    default:
-      return null;
-  }
+  return settledByPerson(settlement)
+    ? `${settlerName(settlement, session, settler)} skipped it.`
+    : null;
 }
 
 /**
@@ -451,14 +530,16 @@ export function SettledFacts(props: {
   >;
 }): ReactNode {
   const { settlement, session } = props;
+  const person = settlerName(settlement, session, useSettler(settlement));
   const decidedAt = useMessageTime(settlement.at);
   const toldAt = useMessageTime(session.toldAt ?? settlement.at);
-  const who = {
-    owner: session.isOwner ? "You" : (session.ownerName ?? "The chat owner"),
-    member: "A teammate",
+  const role = {
+    owner: person,
+    member: person,
     agent: "The agent",
     host: "Traycer",
   }[settlement.by];
+  const who = settlement.byName ?? role;
   // A question answered in a message was settled by the agent reading it; the
   // person wrote the answer, so the line's verdict says it all.
   const decided =
@@ -499,6 +580,30 @@ export function UndeliveredNotice(props: {
   );
 }
 
+/** What an answer the agent has not received yet waits for. */
+function QueuedAnswerFooter(props: {
+  readonly requestId: string;
+  readonly session: InterruptSession;
+  readonly theirs: boolean;
+}): ReactNode {
+  const { requestId, session, theirs } = props;
+  if (theirs) {
+    return (
+      <UndeliveredNotice requestId={requestId} undelivered session={session} />
+    );
+  }
+  return (
+    <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-input pt-2">
+      <RequestWhy>
+        {session.running
+          ? "Your answer will be sent after this step."
+          : "Your answer is waiting for the agent."}
+      </RequestWhy>
+      <InterruptNow requestId={requestId} session={session} />
+    </div>
+  );
+}
+
 /** Only the owner can end the running turn to deliver a queued response. */
 function InterruptNow(props: {
   readonly requestId: string;
@@ -533,6 +638,9 @@ function InterruptNow(props: {
 }
 
 interface CardActions {
+  readonly page: number | null;
+  readonly highlight: string | null;
+  readonly choose: (page: number, optionId: string) => void;
   readonly canSend: boolean;
   /** The press whose answer is in flight; its button shows the spinner. */
   readonly pending: "send" | "skip" | null;
@@ -567,6 +675,7 @@ function QuestionCardBody(props: {
   const { page: safePage, setPage } = useQuestionPage(
     requestId,
     input.fields.length,
+    actions.page,
     find,
   );
   const paged = input.fields.length > 1;
@@ -577,7 +686,9 @@ function QuestionCardBody(props: {
   // is what the page asks.
   const titleIsLabel = input.title === null;
   const next = (): void => setPage(safePage + 1);
-  const onEnter = enterAction(props.disabled, isLast, actions, next);
+  const { highlight } = actions;
+  const disabled = props.disabled || highlight !== null;
+  const onEnter = enterAction(disabled, isLast, actions, next);
   const sentence = settled && settled.outcomeLine;
   return (
     <RequestShell
@@ -591,7 +702,7 @@ function QuestionCardBody(props: {
           <InterviewQuestionPager
             current={safePage + 1}
             total={input.fields.length}
-            disabled={false}
+            disabled={Boolean(highlight ?? actions.pending)}
             onPrevious={() => setPage(safePage - 1)}
             onNext={next}
           />
@@ -603,7 +714,7 @@ function QuestionCardBody(props: {
             fields={input.fields}
             paged={paged}
             isLast={isLast}
-            disabled={props.disabled}
+            disabled={disabled}
             actions={actions}
             frozen={settled?.frozen ?? null}
             onNext={next}
@@ -618,6 +729,13 @@ function QuestionCardBody(props: {
       />
       <FieldControl
         key={field.fieldId}
+        openAt={openQuestionTime(settled === null, props.askedAt)}
+        highlight={highlight}
+        sending={actions.pending === "send"}
+        onChoose={(optionId) => {
+          find?.release();
+          actions.choose(safePage, optionId);
+        }}
         findUnits={{
           label: questionLabelFindUnitId(requestId, safePage),
           body: questionBodyFindUnitId(requestId, safePage),
@@ -625,7 +743,7 @@ function QuestionCardBody(props: {
         field={field}
         showLabel={!titleIsLabel}
         draft={props.draftOf(field)}
-        disabled={props.disabled}
+        disabled={disabled}
         mentionRoots={props.mentionRoots}
         onEnter={onEnter}
         onChange={(draft) => props.onChange(field.fieldId, draft)}
@@ -657,6 +775,14 @@ function QuestionTitle(props: {
   );
 }
 
+function rememberPage(requestId: string, page: number): void {
+  updateRequestDraft(requestId, (current) => ({
+    ...current,
+    page,
+    highlight: null,
+  }));
+}
+
 /**
  * The page a card of `count` questions shows. A match on another page turns the
  * card as the reader would, so it stays there after find.
@@ -664,19 +790,27 @@ function QuestionTitle(props: {
 function useQuestionPage(
   requestId: string,
   count: number,
+  livePage: number | null,
   find: CardFind | null,
 ): { readonly page: number; readonly setPage: (page: number) => void } {
-  const [page, setPage] = useState(0);
+  const [frozenPage, setFrozenPage] = useState(0);
+  const page = livePage ?? frozenPage;
   const matched =
     find === null
       ? null
       : questionIndexOfFindUnit(requestId, count, find.activeUnitId);
-  if (matched !== null && matched !== page) setPage(matched);
+  if (livePage === null && matched !== null && matched !== frozenPage)
+    setFrozenPage(matched);
+  useEffect(() => {
+    if (livePage !== null && matched !== null && matched !== livePage)
+      rememberPage(requestId, matched);
+  }, [livePage, matched, requestId]);
   return {
-    page: Math.min(page, count - 1),
+    page: Math.min(matched ?? page, count - 1),
     setPage: (next) => {
       find?.release();
-      setPage(next);
+      if (livePage === null) setFrozenPage(next);
+      else rememberPage(requestId, next);
     },
   };
 }
@@ -720,7 +854,7 @@ function CardActionsRow(props: {
             <AgentSpinningDots
               className={undefined}
               testId={undefined}
-              variant={undefined}
+              variant="ring"
             />
           ) : null}
         </Button>
@@ -778,8 +912,16 @@ function skipLabel(frozen: FrozenAnswer, paged: boolean): string {
   return paged ? "Skip all" : "Skip";
 }
 
+function openQuestionTime(open: boolean, askedAt: number | null) {
+  return open ? (askedAt ?? 0) : null;
+}
+
 /** One field's control, with the agent's recommendation tagged beside it. */
 function FieldControl(props: {
+  readonly openAt: number | null;
+  readonly highlight: string | null;
+  readonly sending: boolean;
+  readonly onChoose: (optionId: string) => void;
   readonly findUnits: { readonly label: string; readonly body: string };
   readonly field: RequestField;
   readonly showLabel: boolean;
@@ -790,6 +932,7 @@ function FieldControl(props: {
   readonly onChange: (next: FieldDraft) => void;
 }): ReactNode {
   const { field, findUnits, draft, onChange } = props;
+  const pageRef = useQuestionDigits(props.openAt !== null);
   // The custom-answer field opens for typing only when the person picks it,
   // never because a card with a typed answer scrolled into view.
   const [otherPicked, setOtherPicked] = useState(false);
@@ -806,7 +949,10 @@ function FieldControl(props: {
       </span>
     );
   const label = props.showLabel ? (
-    <span data-chat-find-unit={findUnits.label} className="text-foreground/90">
+    <span
+      data-chat-find-unit={findUnits.label}
+      className="wrap-anywhere text-foreground/90"
+    >
       {field.label}
     </span>
   ) : null;
@@ -818,7 +964,11 @@ function FieldControl(props: {
       />
     );
   const inBody = (body: ReactNode): ReactNode => (
-    <div className="flex flex-col gap-1.5">
+    <div
+      ref={pageRef}
+      data-open-question={props.openAt ?? undefined}
+      className="flex flex-col gap-1.5"
+    >
       {label}
       <div
         data-chat-find-unit={findUnits.body}
@@ -856,8 +1006,9 @@ function FieldControl(props: {
   }
   const multi = field.type === "multiChoice";
   const toggle = (optionId: string): void => {
+    if (props.disabled) return;
     if (!multi) {
-      onChange({ ...draft, optionIds: [optionId], otherSelected: false });
+      props.onChoose(optionId);
       return;
     }
     const has = draft.optionIds.includes(optionId);
@@ -871,7 +1022,7 @@ function FieldControl(props: {
   return inBody(
     <>
       <ul className="m-0 flex list-none flex-col gap-1.5 pl-0">
-        {field.options.map((option) => (
+        {field.options.map((option, index) => (
           <li key={option.id}>
             <OptionRow
               label={option.label}
@@ -887,7 +1038,13 @@ function FieldControl(props: {
               }
               description={option.description}
               selected={draft.optionIds.includes(option.id)}
-              pending={false}
+              pending={props.highlight === option.id}
+              number={props.openAt === null ? null : index + 1}
+              sending={
+                !multi && props.sending
+                  ? draft.optionIds[0] === option.id
+                  : false
+              }
               disabled={props.disabled}
               choiceKind={multi ? "multi" : "single"}
               badge={
@@ -905,6 +1062,7 @@ function FieldControl(props: {
       </ul>
       {field.allowsCustomAnswer ? (
         <OtherAnswer
+          number={props.openAt === null ? null : field.options.length + 1}
           draft={draft}
           disabled={props.disabled}
           startLive={otherPicked}
@@ -932,6 +1090,7 @@ function FieldControl(props: {
 
 /** The "Other" row: a pickable row, then the answer field in its frame. */
 function OtherAnswer(props: {
+  readonly number: number | null;
   readonly draft: FieldDraft;
   readonly disabled: boolean;
   readonly startLive: boolean;
@@ -946,6 +1105,7 @@ function OtherAnswer(props: {
     return (
       <div data-find-skip="" className="contents">
         <OtherPickRow
+          number={props.number}
           disabled={props.disabled}
           recommendedTag={props.recommendedTag}
           onSelect={props.onSelect}

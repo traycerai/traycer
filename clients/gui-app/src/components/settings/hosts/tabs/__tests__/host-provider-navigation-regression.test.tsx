@@ -174,15 +174,17 @@ describe("HostProvidersTab navigation regressions", () => {
     expect(document.activeElement).toBe(first);
     const tabs = screen.getAllByRole("tab");
     expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([first]);
+    await user.keyboard("{Home}");
+    expect(document.activeElement).toBe(
+      screen.getByRole("tab", { name: "Local sign-in", selected: true }),
+    );
     await user.keyboard("{ArrowLeft}");
     expect(document.activeElement).toBe(
-      screen.getByRole("tab", { name: "Skills", selected: true }),
+      screen.getByRole("tab", { name: "Plugins", selected: true }),
     );
-    await user.keyboard("{Home}");
-    expect(document.activeElement).toBe(first);
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(tabs.at(-1));
-    await user.keyboard("{ArrowRight}{ArrowRight}");
+    await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
     const envTab = screen.getByRole("tab", { name: "Env", selected: true });
     const panel = screen.getByRole("tabpanel", { name: "Env" });
     expect(envTab.getAttribute("aria-controls")).toBe(panel.id);

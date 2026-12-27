@@ -11,6 +11,7 @@ import {
   chooseServer,
   chooseSignIn,
   firstProblem,
+  fieldsOpen,
   keepSavedKey,
   openAddForm,
   openEditForm,
@@ -158,7 +159,7 @@ const SECRET_PASTES: readonly (readonly [string, string | null])[] = [
   [`npx -y @acme/mcp --api-key ${KEY}`, "Acme added"],
   [
     `{"mcpServers":{"acme-tools":{"command":"npx","args":["-y","@acme/mcp","--api-key=${KEY}"]}}}`,
-    "Acme tools",
+    "acme-tools",
   ],
   [`npx -y @acme/mcp --token ${TOKEN}`, "Acme"],
   [`npx -y @acme/mcp -k ${TOKEN}`, "Acme"],
@@ -221,7 +222,7 @@ const SECRET_PASTES: readonly (readonly [string, string | null])[] = [
     `{"acme":{"command":{"path":"npx","args":["-y","acme-mcp"],"env":{"ACME_TOKEN":"${KEY}"}}}}`,
     "ACME_TOKEN",
   ],
-  [`claude mcp add-json acme '{"url":"${ADDRESS}"}'`, "Acme"],
+  [`claude mcp add-json acme '{"url":"${ADDRESS}"}'`, "acme"],
   ["docker run -i --rm -e ACME_TOKEN ghcr.io/acme/mcp", "ACME_TOKEN not saved"],
   ["npm install -g @acme/mcp", "only installs"],
   ["$ npx -y acme-mcp", "Acme added"],
@@ -333,7 +334,7 @@ describe("adding from a paste", () => {
     expect(form.signIn).toBe("key");
     expect(signInStatus(form)?.text).toBe("API key pasted");
     expect(lineTexts(form)).toContain("Found an address and a key ending ks91");
-    expect(submit(form).step).toBe("save");
+    expect(submit(chooseSignIn(form, "none")).step).toBe("save");
   });
 
   it("waits for the browser and says when the sign-in was not finished", () => {
@@ -358,9 +359,9 @@ describe("adding from a paste", () => {
     const second = chooseServer(two, 1);
     expect(boxText(second)).toBe("npx -y @playwright/mcp");
     expect(lineTexts(second)).toContain("Runs on this environment’s computers");
-    expect(nextServerLabel(second)).toBe("Add Acme too");
+    expect(nextServerLabel(second)).toBe("Add acme too");
 
-    expect(nextServerLabel(two)).toBe("Add Playwright too");
+    expect(nextServerLabel(two)).toBe("Add playwright too");
     const next = openNextServer(two);
     expect(next?.box).toBe("npx -y @playwright/mcp");
     expect(next === null ? null : nextServerLabel(next)).toBeNull();
@@ -543,6 +544,82 @@ describe("a service Traycer has", () => {
 });
 
 describe("checking the address", () => {
+  it.each([
+    ["IPv4 loopback", "http://127.0.0.1:4317/mcp"],
+    ["IPv6 loopback", "http://[::1]:4317/mcp"],
+    ["private IPv4", "http://192.168.1.24:4317/mcp"],
+    ["private IPv6", "http://[fd12:3456:789a::5]:4317/mcp"],
+    ["local name", "http://mcp-server.local:4317/mcp"],
+    ["localhost", "http://localhost:4317/mcp"],
+  ])("leaves a %s address unchecked and opens sign-in", (_kind, url) => {
+    const form = pasted(url);
+
+    expect(addressToCheck(form)).toBeNull();
+    expect(boxLines(form)).toContainEqual({
+      tone: "muted",
+      text: "Not checked yet",
+      busy: false,
+      action: null,
+    });
+    expect(fieldsOpen(form)).toBe(true);
+    expect(signInStatus(form)).toEqual({ tone: "muted", text: "Choose one" });
+    const ready = submit(chooseSignIn(form, "none"));
+    expect(ready.step).toBe("save");
+    expect(trialBody(ready.form)).toBeNull();
+    expect(customConnectorOutcome(ready.form, null)).toEqual({
+      kind: "not-checked",
+    });
+  });
+
+  it("checks a public numeric address instead of treating its shape as local", () => {
+    const url = "http://8.8.8.8:4317/mcp";
+    expect(addressToCheck(pasted(url))).toBe(url);
+  });
+
+  it("does not check a local address read from a named MCP config", () => {
+    const form = pasted(
+      '{"mcpServers":{"local":{"url":"http://127.0.0.1:4317/mcp"}}}',
+    );
+
+    expect(form.name).toBe("local");
+    expect(addressToCheck(form)).toBeNull();
+    expect(boxLines(form)).toContainEqual({
+      tone: "muted",
+      text: "Not checked yet",
+      busy: false,
+      action: null,
+    });
+    expect(fieldsOpen(form)).toBe(true);
+    expect(signInStatus(form)).toEqual({ tone: "muted", text: "Choose one" });
+  });
+
+  it("checks a public address after the box changes from a local address", () => {
+    const local = pasted("http://127.0.0.1:4317/mcp");
+    const publicForm = typed(local, ADDRESS);
+
+    expect(addressToCheck(publicForm)).toBe(ADDRESS);
+  });
+
+  it("leaves a local edit unchecked and does not trial its key", () => {
+    const saved = savedConnector(
+      { url: "http://127.0.0.1:4317/mcp" },
+      { signIn: "key" },
+    );
+    const form = openEditForm(saved);
+
+    expect(addressToCheck(form)).toBeNull();
+    expect(boxLines(form)).toContainEqual({
+      tone: "muted",
+      text: "Not checked yet",
+      busy: false,
+      action: null,
+    });
+    expect(fieldsOpen(form)).toBe(true);
+    expect(trialBody(form)).toBeNull();
+    expect(trialBody(typeKey(form, "new-local-key"))).toBeNull();
+    expect(submit(form).step).toBe("save");
+  });
+
   it("lets the person choose a sign-in when the address could not be reached", () => {
     const failed = atAddress(null);
     expect(boxLines(failed)).toContainEqual({
@@ -621,6 +698,35 @@ describe("what is in the box", () => {
     expect(lineTexts(form)).toEqual(["Paste one command only"]);
   });
 
+  it.each([
+    ['cmd /c "exit 1"', ""],
+    ["cmd /c npx -y acme-mcp", "Acme"],
+    ["cmd.exe /d /v:on /c npx -y acme-mcp", "Acme"],
+    ['CMD /C "npx -y acme-mcp"', ""],
+    ["powershell -NoProfile -File C:/tools/acme.ps1", "Acme"],
+    ['powershell.exe -File "C:\\My Files\\acme.ps1"', ""],
+    ["pwsh -Command acme-mcp", "Acme"],
+    ['"C:\\Program Files\\Acme\\acme.exe" --stdio', ""],
+  ])("takes a Windows command: %s", (line, name) => {
+    for (const form of [pasted(line), typed(openAddForm(SERVICES), line)]) {
+      expect(form.target).toEqual({ kind: "command" });
+      expect(form.name).toBe(name);
+      // Pasted backslashes are shown in single quotes: the same words.
+      expect(commandWords(form.box)).toEqual(commandWords(line));
+      expect(submit(typeName(form, "Acme")).step).toBe("save");
+    }
+  });
+
+  it.each([
+    "PowerShell is a useful tool",
+    "PowerShell cannot run scripts.ps1",
+    "cmd is the command prompt",
+    "cmd uses /c to execute a command",
+  ])("takes no sentence for a Windows command: %s", (text) => {
+    for (const form of [pasted(text), typed(openAddForm(SERVICES), text)])
+      expect(form.target).toBeNull();
+  });
+
   it("allows an operator inside quotes", () => {
     expect(submit(pasted('npx -y acme-mcp --filter "a|b"')).step).toBe("save");
   });
@@ -644,6 +750,7 @@ describe("what is in the box", () => {
 
   it("takes an unknown word as the key when told to", () => {
     const stopped = submit(pasted("correct-horse-battery"));
+    expect(stopped.form.errors.box).toBe("Not an address or a command");
     const form = takeBoxAsKey(stopped.form);
     expect(form.box).toBe("");
     expect(form.key).toMatchObject({ value: "correct-horse-battery" });
@@ -1152,6 +1259,39 @@ describe("a command's password, in the list and in Edit", () => {
     expect(shownIn("npx", args)).toEqual([line, line]);
   });
 
+  it("is hidden in the script of PowerShell -C", () => {
+    const line = 'PowerShell -C "acme -p ••••"';
+    expect(shownIn("PowerShell", ["-C", "acme -p hunter2"])).toEqual([
+      line,
+      line,
+    ]);
+  });
+
+  it.each(["sh -c", "pwsh -Command", "cmd /c"])(
+    "is hidden between a script's own quotes, typed after %s",
+    (shell) => {
+      const line = `${shell} "acme --token \\"hunter'2 x\\" --stdio"`;
+      const { box } = typed(openAddForm(SERVICES), line);
+      expect(box).toBe(`${shell} "acme --token \\"••••\\" --stdio"`);
+    },
+  );
+
+  it("is hidden in JSON inside quotes, as it is typed", () => {
+    const line =
+      'npx acme --config "{\\"token\\":\\"hunter2\\",\\"mode\\":\\"on\\"}"';
+    expect(typed(openAddForm(SERVICES), line).box).toBe(
+      line.replace("hunter2", "••••"),
+    );
+  });
+
+  it("leaves the folder after git -C readable", () => {
+    const line = 'git -C "/tmp/demo -p backup" status';
+    expect(shownIn("git", ["-C", "/tmp/demo -p backup", "status"])).toEqual([
+      line,
+      line,
+    ]);
+  });
+
   it("is hidden in the script of cmd /c", () => {
     const line = 'cmd /c "npx acme -p ••••"';
     expect(shownIn("cmd", ["/c", "npx acme -p hunter2"])).toEqual([line, line]);
@@ -1467,9 +1607,10 @@ describe("the line under the sign-in choices", () => {
   const computers = "Works on computers, not in sandboxes";
   const neither = "Won’t work with this address";
   /** Addresses a sandbox takes no header for. */
-  const PLAIN = "http://10.0.0.5:3000/mcp";
+  const PLAIN = ADDRESS.replace(/^https:/u, "http:");
   const LOGIN = `https://sam:${PASSWORD}@tools.acme.example/mcp`;
   const HASH = `${ADDRESS}#tools`;
+  const LOCAL = "https://localhost:4321/mcp";
 
   it.each<[string, CustomConnectorForm, string | null, string | null]>([
     ["a default key", signingIn(ADDRESS, "key"), sandboxes, null],
@@ -1501,8 +1642,38 @@ describe("the line under the sign-in choices", () => {
       computers,
     ],
     [
+      "a default key to a server on a computer",
+      chooseSignIn(pasted(LOCAL), "key"),
+      neither,
+      computers,
+    ],
+    [
+      "a header to a server on a computer",
+      withHeader(chooseSignIn(pasted(LOCAL), "none")),
+      neither,
+      computers,
+    ],
+    [
+      "no login to a server on a computer",
+      chooseSignIn(pasted(LOCAL), "none"),
+      null,
+      null,
+    ],
+    [
       "a browser login with a header over http",
       withHeader(signingIn(PLAIN, "browser")),
+      null,
+      null,
+    ],
+    [
+      "a browser login with a header to a server on a computer",
+      withHeader(chooseSignIn(pasted(LOCAL), "browser")),
+      neither,
+      null,
+    ],
+    [
+      "a browser login to a server on a computer",
+      chooseSignIn(pasted(LOCAL), "browser"),
       null,
       null,
     ],
@@ -1540,6 +1711,13 @@ describe("a save that is refused", () => {
       "secret_not_bindable",
       "Acme key",
       { secret: "Acme key can’t be sent to this address" },
+    ],
+    [
+      "a browser login the connector does not offer",
+      signingIn(ADDRESS, "browser"),
+      "oauth_not_enabled",
+      null,
+      { signIn: "This connector doesn’t offer a browser login" },
     ],
     [
       "a browser login that isn't set up",
@@ -1877,6 +2055,470 @@ it("brings the saved key back for a pasted server without one", () => {
 });
 
 describe("text that arrives at once", () => {
+  it.each([
+    {
+      shape: "Claude or Cursor mcpServers JSON",
+      text: `{"mcpServers":{"claude-5":{"command":"npx","args":["-y","@acme/mcp"]}}}`,
+      expected: { name: "claude-5", command: "npx", args: ["-y", "@acme/mcp"] },
+    },
+    {
+      shape: "VS Code servers JSON",
+      text: `{"servers":{"vscode-2":{"type":"http","url":"${ADDRESS}"}}}`,
+      expected: { name: "vscode-2", url: ADDRESS },
+    },
+    {
+      shape: "Codex TOML",
+      text: `[mcp_servers.codex-3]\ncommand = "uvx"\nargs = ["acme-server"]`,
+      expected: { name: "codex-3", command: "uvx", args: ["acme-server"] },
+    },
+    {
+      shape: "bare server JSON",
+      text: `{"type":"http","url":"${ADDRESS}"}`,
+      expected: { name: "", url: ADDRESS },
+    },
+    {
+      shape: "two servers in one paste",
+      text: `{"mcpServers":{"first-4":{"url":"${ADDRESS}"},"second-8":{"command":"npx","args":["second"]}}}`,
+      expected: { name: "first-4", url: ADDRESS },
+    },
+    {
+      shape: "plain command line",
+      text: "npx -y acme-mcp",
+      expected: { name: "Acme", command: "npx", args: ["-y", "acme-mcp"] },
+    },
+    {
+      shape: "QA missing command name",
+      text: `{"mcpServers":{"QAJ685Missing":{"command":"npx-qa-jira685-missing","args":[]}}}`,
+      expected: {
+        name: "QAJ685Missing",
+        command: "npx-qa-jira685-missing",
+        args: [],
+      },
+    },
+    {
+      shape: "QA shell command",
+      text: `{"mcpServers":{"QAJ685Shell":{"command":"sh","args":["-c","exit 1"]}}}`,
+      expected: {
+        name: "QAJ685Shell",
+        command: "sh",
+        args: ["-c", "exit 1"],
+      },
+    },
+    {
+      shape: "launcher with mcp-remote as an ordinary argument",
+      text: `{"mcpServers":{"remote-launcher":{"command":"npx","args":["-y","mcp-remote","acme-package"]}}}`,
+      expected: {
+        name: "remote-launcher",
+        command: "npx",
+        args: ["-y", "mcp-remote", "acme-package"],
+      },
+    },
+    {
+      shape: "command whose env is not saved",
+      text: `{"mcpServers":{"env-command":{"command":"npx","args":["-y","acme-mcp"],"env":{"ACME_TOKEN":"${KEY}"}}}}`,
+      expected: {
+        name: "env-command",
+        command: "npx",
+        args: ["-y", "acme-mcp"],
+      },
+    },
+    {
+      shape: "QA URL config",
+      text: `{"mcpServers":{"QAJ685Url":{"url":"http://127.0.0.1:49513/mcp"}}}`,
+      expected: { name: "QAJ685Url", url: "http://127.0.0.1:49513/mcp" },
+    },
+  ])("pastes $shape with exact form values", ({ text, expected }) => {
+    const form = paste(openAddForm(SERVICES), text);
+    expect(form.name).toBe(expected.name);
+    expect(form.key).toMatchObject({ kind: "typed", value: "" });
+    if ("url" in expected) {
+      expect(form.target).toMatchObject({ url: expected.url });
+      return;
+    }
+    const result = submit(form);
+    expect(result.step).toBe("save");
+    expect(customConnectorDefinition(result.form)).toMatchObject(expected);
+  });
+
+  it("keeps a literal config label ahead of a command-derived name", () => {
+    const form = paste(
+      openAddForm(SERVICES),
+      '{"mcpServers":{"api-tools-2025":{"command":"npx","args":["acme-mcp"]}}}',
+    );
+    const result = submit(form);
+
+    expect(result.step).toBe("save");
+    expect(customConnectorDefinition(result.form)).toEqual({
+      name: "api-tools-2025",
+      transport: "stdio",
+      url: null,
+      command: "npx",
+      args: ["acme-mcp"],
+    });
+  });
+
+  it("converts mcp-remote after the npx separator and resolves its env header", () => {
+    const url = "https://mcp.example/mcp";
+    const form = paste(
+      openAddForm(SERVICES),
+      JSON.stringify({
+        mcpServers: {
+          "remote-tools-1": {
+            command: "npx",
+            args: [
+              "--",
+              "mcp-remote",
+              url,
+              "--header",
+              "X-Workspace: ${REGION}",
+            ],
+            env: { REGION: "eu" },
+          },
+        },
+      }),
+    );
+
+    expect(form.target).toMatchObject({ kind: "web", url });
+    expect(form.headers).toMatchObject([{ name: "X-Workspace", value: "eu" }]);
+    expect(customConnectorDefinition(form)).toEqual({
+      name: "remote-tools-1",
+      transport: "http",
+      url,
+      command: null,
+      args: [],
+    });
+  });
+
+  it("keeps both pasted servers available with their literal names", () => {
+    const form = paste(
+      openAddForm(SERVICES),
+      `{"mcpServers":{"first-4":{"url":"${ADDRESS}"},"second-8":{"command":"npx","args":["second"]}}}`,
+    );
+
+    expect(form.servers).toHaveLength(2);
+    expect(form.name).toBe("first-4");
+    expect(chooseServer(form, 1).name).toBe("second-8");
+    expect(
+      customConnectorDefinition(submit(chooseServer(form, 1)).form),
+    ).toMatchObject({
+      name: "second-8",
+      command: "npx",
+      args: ["second"],
+      url: null,
+    });
+  });
+
+  it.each([
+    ["a literal URL", ADDRESS, ADDRESS, []],
+    [
+      "curl with a header",
+      `curl ${ADDRESS} -H "X-Workspace: acme"`,
+      ADDRESS,
+      [{ name: "X-Workspace", value: "acme" }],
+    ],
+  ] as const)(
+    "pastes %s as the exact web address and headers",
+    (_shape, text, url, headers) => {
+      const form = paste(openAddForm(SERVICES), text);
+      expect(form.target).toMatchObject({ url });
+      expect(boxText(form)).toBe(url);
+      expect(form.headers).toMatchObject(headers);
+    },
+  );
+
+  it("converts configured mcp-remote and supergateway entries with the literal name and resolved header", () => {
+    const text = JSON.stringify({
+      mcpServers: {
+        QAJ685Forwarder: {
+          command: "npx",
+          args: [
+            "-y",
+            "mcp-remote",
+            ADDRESS,
+            "--header",
+            "Authorization: Bearer ${TOKEN}",
+            "--header",
+            "X-Workspace: ${REGION}",
+          ],
+          env: { TOKEN: KEY, REGION: "eu" },
+        },
+        QAJ685Gateway: {
+          command: "npx",
+          args: ["-y", "supergateway", "--sse", ADDRESS],
+          env: { REGION: "eu" },
+        },
+      },
+    });
+    const form = paste(openAddForm(SERVICES), text);
+    expect(form.name).toBe("QAJ685Forwarder");
+    expect(form.key).toMatchObject({ value: KEY });
+    expect(form.headers).toMatchObject([{ name: "X-Workspace", value: "eu" }]);
+    expect(form.servers).toHaveLength(2);
+    expect(customConnectorDefinition(form)).toMatchObject({
+      transport: "http",
+      url: ADDRESS,
+      command: null,
+      args: [],
+    });
+    expect(chooseServer(form, 1).name).toBe("QAJ685Gateway");
+    expect(chooseServer(form, 1).target).toMatchObject({
+      kind: "web",
+      url: ADDRESS,
+    });
+  });
+
+  it.each([
+    {
+      shape: "positional arguments, options and a cut off value",
+      text: '{"command":"node","args":["--stdio","--password","basil',
+      masked: '{"command":"node","args":["••••","•••••","••••••',
+    },
+    {
+      shape: "single-quoted command line",
+      text: "{'command':'acme -p basil'",
+      masked: "{'command':'••••'",
+    },
+    {
+      shape: "a command string with escaped quotes",
+      text: String.raw`{"command":"acme -p \"1234 basil\""`,
+      masked: '{"command":"••••"',
+    },
+    {
+      shape: "TOML command with escaped quotes",
+      text: '[mcp_servers.acme]\ncommand = "acme -p \\"1234 basil\\"',
+      masked: '[mcp_servers.acme]\ncommand = "••••',
+    },
+    {
+      shape: "an inline command with a path",
+      text: '{"command":["/usr/bin/node","--token=basil"]',
+      masked: '{"command":["/usr/bin/node","••••"]',
+    },
+    {
+      shape: "a malformed TOML heading with a credential",
+      text: '[mcp_servers.acme\nurl = "https://tools.acme.example/mcp"\nhttp_headers = { "X-API-Key" = "basil" }',
+      masked:
+        '[mcp_servers.acme\nurl = "https://tools.acme.example••••"\nhttp_headers = { "X-API-Key" = "•••••" }',
+    },
+    {
+      shape: "an unclosed TOML command string",
+      text: '[mcp_servers.acme]\ncommand = "npx',
+      masked: '[mcp_servers.acme]\ncommand = "npx',
+    },
+    {
+      shape: "an address with user info and a query",
+      text: '{"url":"https://alice:basil@tools.example:8080/private?x=2"',
+      masked: '{"url":"https://••••@tools.example:8080•••••"',
+    },
+    {
+      shape: "an address cut off inside a possible login",
+      text: '{"url":"https://basil',
+      masked: '{"url":"https://••••',
+    },
+    {
+      shape:
+        "a nested server, unknown value and env entries named after other fields",
+      text: '{"mcpServers":{"acme":{"command":"node","other":"basil","env":{"command":"echo","url":"https://private.example/"',
+      masked:
+        '{"mcpServers":{"acme":{"command":"node","other":"••••","env":{"command":"•••••","url":"••••••"',
+    },
+    {
+      shape: "TOML header section",
+      text: '[mcp_servers.acme.http_headers]\ncommand = "basil',
+      masked: '[mcp_servers.acme.http_headers]\ncommand = "••••',
+    },
+    {
+      shape: "a value whose position is unclear",
+      text: '{"command":"node", "basil"',
+      masked: '{"command":"node", "••••"',
+    },
+  ])("keeps $shape editable with values hidden", ({ text, masked }) => {
+    const form = paste(openAddForm(SERVICES), text);
+    const result = submit(form);
+
+    expect(result.step).toBe("stopped");
+    expect(lineTexts(result.form)).toContain("Couldn't read this config.");
+    expect(boxText(result.form)).toBe(text);
+    expect(result.form.box).toBe(masked);
+  });
+
+  it.each(["-u", "--user"])(
+    "hides the complete %s login in incomplete JSON",
+    (option) => {
+      const text = JSON.stringify({
+        command: "curl",
+        args: [option, "sam:basil", ADDRESS],
+      }).slice(0, -1);
+      const form = paste(openAddForm([]), text);
+      expect(form.box).toBe(
+        '{"command":"curl","args":["••••","•••••","••••••"]',
+      );
+      expect(boxText(form)).toBe(text);
+    },
+  );
+
+  it.each([
+    '[mcp_servers.acme]\ncommand = "node"\n[mcp_servers.acme.env]\nVALUE = ',
+    '[mcp_servers.acme]\nurl = "https://example.org"\n[mcp_servers.acme.http_headers]\nX-Workspace = ',
+    '[mcp_servers.acme]\ncommand = "node"\nargs = [',
+  ])("hides every cut of a multiline TOML value after %s", (prefix) => {
+    for (const quote of ['"""', "'''"]) {
+      for (const value of [
+        "basil\nrosemary",
+        "\n" + SLASHED_KEY + "\nrosemary",
+      ]) {
+        const open = prefix + quote;
+        const text = open + value + quote + (prefix.endsWith("[") ? "]" : "");
+        const end = open.length + value.length + quote.length;
+        for (let cut = 1; cut <= text.length; cut += 1) {
+          const broken = text.slice(0, cut);
+          const form = paste(openAddForm([]), broken);
+          if (form.target === null) expect(boxText(form)).toBe(broken);
+          if (cut > open.length) {
+            expect(form.target).toBeNull();
+            expect(form.box).toBe(
+              open +
+                "••••" +
+                (cut < end ? "" : broken.slice(end - quote.length)),
+            );
+          }
+        }
+      }
+    }
+  });
+
+  // Last column counts cuts that displayed a complete credential on main
+  // (acd1c0db). Compare the same inputs, including cuts inside escapes.
+  it.each([
+    ["JSON positional", '{"command":"node","args":[', "]", 0],
+    ["JSON option", '{"command":"node","args":["--data",', "]", 0],
+    ["JSON env", '{"command":"node","env":{"VALUE":', "}", 0],
+    [
+      "JSON header",
+      '{"url":"https://example.org","headers":{"X-Workspace":',
+      "}",
+      0,
+    ],
+    ["JSON address", '{"url":"https://example.org/', "", 4],
+    [
+      "TOML positional",
+      '[mcp_servers.acme]\ncommand = "node"\nargs = [',
+      "",
+      0,
+    ],
+    [
+      "TOML option",
+      '[mcp_servers.acme]\ncommand = "node"\nargs = ["--data", ',
+      "",
+      0,
+    ],
+    [
+      "TOML env",
+      '[mcp_servers.acme]\ncommand = "node"\nenv = { VALUE = ',
+      "",
+      0,
+    ],
+    [
+      "TOML header",
+      '[mcp_servers.acme]\nurl = "https://example.org"\nhttp_headers = { "X-Workspace" = ',
+      "",
+      0,
+    ],
+    [
+      "TOML address",
+      '[mcp_servers.acme]\nurl = "https://example.org/',
+      "",
+      355,
+    ],
+  ] as const)(
+    "keeps each incomplete %s paste editable and masked",
+    (shape, prefix, suffix, exposedOnMain) => {
+      const credentials = [
+        KEY,
+        TEST_KEY,
+        LIVE_KEY,
+        TOKEN,
+        DOTTED_KEY,
+        SLASHED_KEY,
+        SLASH_KEY,
+        HEX_ID,
+        UUID,
+        JWT,
+        BASIC_LOGIN,
+        PASSWORD,
+        SECRET_ID,
+      ];
+      const address = shape.endsWith("address");
+      let exposed = 0;
+      for (const credential of credentials) {
+        let value: string = credential;
+        for (let level = 0; level <= 3; level += 1) {
+          const literal = JSON.stringify(value);
+          const text =
+            prefix + (address ? literal.slice(1, -1) : literal) + suffix;
+          const start = text.indexOf(credential);
+          const before = prefix.replace('"--data"', '"••••"');
+          const mark = prefix.includes('"--data"') ? "•••••" : "••••";
+          const shown = address
+            ? before.slice(0, -1) + mark
+            : before + '"' + mark;
+          for (let cut = 1; cut <= text.length; cut += 1) {
+            const broken = text.slice(0, cut);
+            const form = paste(openAddForm([]), broken);
+            if (form.target === null) expect(boxText(form)).toBe(broken);
+            if (form.box.includes(credential)) exposed++;
+            if (cut > start) {
+              expect(form.target).toBeNull();
+              expect(form.box).toBe(
+                shown + broken.slice(prefix.length + literal.length - 1),
+              );
+            }
+          }
+          value = JSON.stringify({ id: value });
+        }
+      }
+      expect(exposed).toBeLessThanOrEqual(exposedOnMain);
+    },
+  );
+
+  it("hides an env value after a placeholder in an unfinished config", () => {
+    const text =
+      '{"mcpServers":{"tools":{"env":{"A":"${NAME}","B":"private value"}';
+    const form = paste(openAddForm(SERVICES), text);
+    expect(form.box).not.toContain("private value");
+    expect(boxText(form)).toBe(text);
+  });
+
+  it("asks for an address or command when submitted with ordinary prose", () => {
+    const result = submit(paste(openAddForm(SERVICES), "Please connect Acme"));
+
+    expect(result.step).toBe("stopped");
+    expect(result.form.errors.box).toBe("Paste an address or a command");
+  });
+
+  it("restores each argument when the missing braces are typed after the masks", () => {
+    const broken = paste(
+      openAddForm(SERVICES),
+      `{"mcpServers":{"acme":{"command":"npx","args":["-y","acme-mcp"]}`,
+    );
+    const stopped = submit(broken);
+    expect(stopped.step).toBe("stopped");
+    expect(lineTexts(stopped.form)).toContain("Couldn't read this config.");
+
+    expect(stopped.form.box).toContain('["••••","•••••"]');
+    const first = typed(stopped.form, stopped.form.box + "}");
+    const corrected = typed(first, first.box + "}");
+    const saved = submit(corrected);
+
+    expect(saved.step).toBe("save");
+    expect(lineTexts(saved.form)).not.toContain("Couldn't read this config.");
+    expect(customConnectorDefinition(saved.form)).toMatchObject({
+      name: "acme",
+      command: "npx",
+      args: ["-y", "acme-mcp"],
+      url: null,
+    });
+  });
+
   it("is a command without the prompt before it", () => {
     const form = typed(openAddForm(SERVICES), "$ npx -y acme-mcp");
     expect(form.box).toBe("npx -y acme-mcp");

@@ -8,8 +8,8 @@ import {
 /** The width of the iPhone Duo's column, on whichever side it is. */
 const COLUMN_WIDTH_PX = 84;
 
-/** The short side of the closed Duo's screen. The open one's is 669. */
-const CLOSED_SCREEN_SHORT_SIDE_PX = 466;
+/** The open Duo's height on its side. The closed one is 678 tall upright. */
+const OPEN_HEIGHT_PX = 669;
 
 /**
  * How an iPhone Duo is held where the system keeps an 84pt column down one side
@@ -32,16 +32,14 @@ export function readStatusColumn(): StatusColumn | null {
   if (getMobileAppPlatform() !== "ios") return null;
   const { left, right, top } = readSafeAreaInsets();
   if (top !== 0) return null;
-  const onItsSide = document.documentElement.clientHeight < 600;
+  // `window.screen` keeps the closed screen's size after the phone is opened.
+  const height = document.documentElement.clientHeight;
   if (left === COLUMN_WIDTH_PX && right === 0) {
-    return onItsSide ? "closed-left" : null;
+    return height < 600 ? "closed-left" : null;
   }
   if (left !== 0 || right !== COLUMN_WIDTH_PX) return null;
-  if (onItsSide) return "closed-right";
-  return Math.min(window.screen.width, window.screen.height) <=
-    CLOSED_SCREEN_SHORT_SIDE_PX
-    ? "closed-upright"
-    : "open";
+  if (height < 600) return "closed-right";
+  return height > OPEN_HEIGHT_PX ? "closed-upright" : "open";
 }
 
 export function useStatusColumn(): StatusColumn | null {

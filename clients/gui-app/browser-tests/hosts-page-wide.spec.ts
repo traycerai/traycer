@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { boxOf, fixture } from "./support/fixtures.ts";
 
 test("Hosts uses a wide column and keeps all tabs on one row", async ({
   page,
@@ -15,7 +15,7 @@ test("Hosts uses a wide column and keeps all tabs on one row", async ({
   expect((await shell.boundingBox())?.width).toBeGreaterThan(1024);
 
   const triggers = page.locator("[data-slot=tabs-trigger]");
-  await expect(triggers).toHaveCount(6);
+  await expect(triggers).toHaveCount(7);
   const tops = await triggers.evaluateAll((nodes) =>
     nodes.map((node) => node.getBoundingClientRect().top),
   );
@@ -40,7 +40,7 @@ test("a narrow host detail keeps its selected section as it widens", async ({
   ).toBeVisible();
   await expect(select).toHaveCount(0);
   const tabs = page.getByRole("tab");
-  await expect(tabs).toHaveCount(6);
+  await expect(tabs).toHaveCount(7);
   const tops = await tabs.evaluateAll((nodes) =>
     nodes.map((node) => node.getBoundingClientRect().top),
   );
@@ -89,6 +89,50 @@ test("compact Hosts keeps the standard 1024px column", async ({ page }) => {
   const shell = page.locator("[data-settings-panel-shell]");
   await expect(shell).toBeVisible();
   expect((await shell.boundingBox())?.width).toBe(1024);
+});
+
+test("compact duplicate Dev rows keep both IDs and the local update mark", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 990, height: 840 });
+  await page.goto(`${fixture("hosts-page-wide")}?density=compact&duplicates=1`);
+
+  for (const [hostId, shortId] of [
+    ["mac-1111", "mac-"],
+    ["box-2222", "box-"],
+  ] as const) {
+    const row = page.getByTestId(`hosts-list-row-${hostId}`);
+    const name = row.getByTestId(`hosts-list-row-name-${hostId}`);
+    const id = row.getByTestId(`hosts-list-row-short-id-${hostId}`);
+    await expect(row).toBeVisible();
+    await expect(name).toHaveText("Dev");
+    await expect(id).toHaveText(shortId);
+
+    const rowBox = await boxOf(row);
+    for (const part of [name, id]) {
+      const box = await boxOf(part);
+      expect(box.x).toBeGreaterThanOrEqual(rowBox.x - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(
+        rowBox.x + rowBox.width + 0.5,
+      );
+      expect(
+        await part.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        ),
+      ).toBeLessThanOrEqual(1);
+    }
+  }
+
+  const local = page.getByTestId("hosts-list-row-mac-1111");
+  await expect(local).toHaveAccessibleName(/This computer/);
+  const update = local.getByTestId("hosts-list-row-update-mac-1111");
+  await expect(update).toBeVisible();
+  const rowBox = await boxOf(local);
+  const updateBox = await boxOf(update);
+  expect(updateBox.x).toBeGreaterThanOrEqual(rowBox.x - 0.5);
+  expect(updateBox.x + updateBox.width).toBeLessThanOrEqual(
+    rowBox.x + rowBox.width + 0.5,
+  );
 });
 
 test("phone Hosts shows the list without widening past the viewport", async ({

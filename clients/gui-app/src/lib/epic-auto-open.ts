@@ -127,10 +127,7 @@ export function resolveAutoOpenTarget<CloudChat>(
 ): AutoOpenLanding<CloudChat> | null {
   return resolveLanding<CloudChat, never>(
     { records, request, persistedFocus, chats },
-    {
-      persistedWait: null,
-      lastStep: () => recordLanding(findFirstOpenableInTree(records)),
-    },
+    () => recordLanding(findFirstOpenableInTree(records)),
   );
 }
 
@@ -149,11 +146,6 @@ export interface AutoOpenLandingInputs<CloudChat> {
  */
 export interface AutoOpenIndexLanding {
   /**
-   * The remembered focus names an artifact whose pin has not answered yet.
-   * The landing waits for it rather than land on something else first.
-   */
-  readonly persistedFocusPending: boolean;
-  /**
    * The serving computer's first openable artifact in tree order
    * (`epic.index.firstOpenable`), `null` until it answers.
    */
@@ -169,7 +161,7 @@ export interface AutoOpenFirstOpenable {
 export interface AutoOpenAwaitingIndex {
   readonly kind: "awaiting-index";
   /** What it waits on is the first openable artifact, to be asked for. */
-  readonly askFirstOpenable: boolean;
+  readonly askFirstOpenable: true;
 }
 
 /**
@@ -177,50 +169,38 @@ export interface AutoOpenAwaitingIndex {
  * lane. The same order, with the last step, the first openable node in tree
  * order, taken in two parts: the first chat at the task's root, since the
  * tree puts every root chat before every root artifact; then, with none, the
- * serving computer's first openable artifact. While that is unanswered, or
- * while the remembered focus is, it answers `awaiting-index` instead of
- * landing elsewhere or on nothing.
+ * serving computer's first openable artifact. That last step can await the
+ * index question. A remembered focus is chosen only if it is in `records`.
  */
 export function resolveIndexAutoOpenTarget<CloudChat>(
   landing: AutoOpenLandingInputs<CloudChat>,
   index: AutoOpenIndexLanding,
 ): AutoOpenLanding<CloudChat> | AutoOpenAwaitingIndex | null {
-  return resolveLanding<CloudChat, AutoOpenAwaitingIndex>(landing, {
-    persistedWait: index.persistedFocusPending
-      ? { kind: "awaiting-index", askFirstOpenable: false }
-      : null,
-    lastStep: () => {
-      const rootChat = findFirstRootChat(landing.records);
-      if (rootChat !== null) return recordLanding(rootChat);
-      if (index.firstOpenable === null) {
-        return { kind: "awaiting-index", askFirstOpenable: true };
-      }
-      return recordLanding(index.firstOpenable.target);
-    },
+  return resolveLanding<CloudChat, AutoOpenAwaitingIndex>(landing, () => {
+    const rootChat = findFirstRootChat(landing.records);
+    if (rootChat !== null) return recordLanding(rootChat);
+    if (index.firstOpenable === null) {
+      return { kind: "awaiting-index", askFirstOpenable: true };
+    }
+    return recordLanding(index.firstOpenable.target);
   });
 }
 
 /**
- * The landing order both resolvers share. `persistedWait`, when set, is
- * answered while the remembered focus is not among `records`; `lastStep`
- * answers when nothing before it did.
+ * The landing order both resolvers share. `lastStep` answers when nothing
+ * before it did.
  */
 function resolveLanding<CloudChat, Waiting>(
   landing: AutoOpenLandingInputs<CloudChat>,
-  steps: {
-    readonly persistedWait: Waiting | null;
-    readonly lastStep: () => AutoOpenLanding<CloudChat> | Waiting | null;
-  },
+  lastStep: () => AutoOpenLanding<CloudChat> | Waiting | null,
 ): AutoOpenLanding<CloudChat> | Waiting | null {
   const { records, request, persistedFocus, chats } = landing;
-  const { persistedWait, lastStep } = steps;
   if (request !== null) {
     return recordLanding(findRequestedRecord(records, request));
   }
 
   const persistedMatch = findLandingRecord(records, persistedFocus);
   if (persistedMatch !== null) return recordLanding(persistedMatch);
-  if (persistedWait !== null) return persistedWait;
 
   if (chats === null) return null;
 

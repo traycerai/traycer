@@ -5,8 +5,11 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 
 export function BotEditorOverlay(props: {
+  /** A control before the title that is not part of the window's name. */
+  readonly leading?: ReactNode;
   readonly title: ReactNode;
   readonly children: ReactNode;
+  readonly onOpenAutoFocus?: (event: Event) => void;
   readonly onClose: () => void;
   readonly wide?: boolean;
 }): ReactNode {
@@ -19,7 +22,8 @@ export function BotEditorOverlay(props: {
   };
   const content = (
     <>
-      <div className="min-w-0 pe-8">
+      <div className="flex min-w-0 items-center gap-1 pe-8">
+        {props.leading}
         <DialogTitle>{props.title}</DialogTitle>
       </div>
       {props.children}
@@ -29,8 +33,10 @@ export function BotEditorOverlay(props: {
     return (
       <Sheet open onOpenChange={change}>
         <SheetContent
+          onOpenAutoFocus={props.onOpenAutoFocus}
           side="bottom"
-          className="pb-safe-bottom"
+          // Leaves what it opened over showing above it.
+          className="pb-safe-bottom data-[side=bottom]:max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-1.75rem)]"
           aria-describedby={undefined}
         >
           <div className="flex min-h-0 min-w-0 flex-col gap-4 p-4">
@@ -42,6 +48,7 @@ export function BotEditorOverlay(props: {
   return (
     <Dialog open onOpenChange={change}>
       <DialogContent
+        onOpenAutoFocus={props.onOpenAutoFocus}
         layout="padded"
         className={cn(props.wide ? "sm:max-w-3xl" : "sm:max-w-md")}
         aria-describedby={undefined}

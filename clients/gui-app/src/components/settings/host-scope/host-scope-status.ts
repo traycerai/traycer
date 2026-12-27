@@ -72,12 +72,8 @@ export function hostScopeNeedsUpdate(host: HostScopeOption | null): boolean {
 
 /**
  * Why Settings shows the computer it waits on from its account row alone,
- * with no route so nothing dials it. The computer is routed and listed by the
- * account, and this app cannot read it: it is too old for this app
- * (`needs-update`, by its version or by an `older-host` door), or its read was refused or failed for good (`refused`,
- * which a status read again may clear). `null` otherwise: an unlisted
- * computer has no account row to speak for it, and one with no route is left
- * to the wait, as every offline computer is.
+ * with no route so nothing dials it. A version below the floor prevents a
+ * route in the first place. Other refusals require an attempted read.
  */
 export function hostRowDemotion(input: {
   readonly host: HostScopeOption | null;
@@ -86,7 +82,12 @@ export function hostRowDemotion(input: {
   readonly outdated: boolean;
 }): "needs-update" | "refused" | null {
   const { host } = input;
-  if (host === null || !host.registered || !host.connectable) return null;
+  if (host === null || !host.registered) return null;
+  if (!host.connectable) {
+    return host.health.state === "update-required" && hostScopeNeedsUpdate(host)
+      ? "needs-update"
+      : null;
+  }
   if (hostScopeNeedsUpdate(host) || input.outdated) return "needs-update";
   return input.readRefused ? "refused" : null;
 }
@@ -121,8 +122,10 @@ export function vanishedNoticeTitle(hostLabel: string): string {
 
 /** The away notice's title, also the status line of a row that read nothing. */
 export function unreachableNoticeTitle(
-  host: Pick<HostScopeOption, "name">,
+  host: Pick<HostScopeOption, "name"> &
+    Partial<Pick<HostScopeOption, "health">>,
 ): string {
+  if (host.health?.state === "update-required") return host.health.label;
   return `Can't reach ${host.name} from here`;
 }
 
@@ -233,13 +236,17 @@ export function deriveHostScopeStatus(input: {
    * {@link hostReadsAway}: away, whichever surface reads it.
    */
   readonly listedOffline: boolean;
+  /** `HostDirectoryService.awaitsFirstListing()`: nothing is known away yet. */
+  readonly awaitsFirstListing: boolean;
 }): HostScopeStatus {
   if (input.vanishedHostId !== null) return "vanished";
   // No host AND no answer yet from the lists is the one genuine pending state
   // this surface has: a cold Settings before either source has replied.
   // (`isFollowing` implies a host, so this order changes nothing for it.)
   if (input.host === null) {
-    return input.listsResolved ? "unreachable" : "connecting";
+    return input.listsResolved && !input.awaitsFirstListing
+      ? "unreachable"
+      : "connecting";
   }
   if (hostScopeNeedsUpdate(input.host)) return "unreachable";
   // No route exists and none is being built — this is terminal, not pending,
@@ -252,7 +259,8 @@ export function deriveHostScopeStatus(input: {
   // that case bypass the availability rule the model had just been fixed to
   // enforce: `connectable` was correctly false, and the active host alone
   // ignored it, mounting RPC panels on a route the transport refuses.
-  if (!input.host.connectable || input.listedOffline) return "unreachable";
+  if (!input.host.connectable || input.listedOffline)
+    return input.awaitsFirstListing ? "connecting" : "unreachable";
   if (input.isFollowing) return "following";
   if (input.overrideClient !== null) return "ready";
   // Connectable, but no client. The transient client is built SYNCHRONOUSLY

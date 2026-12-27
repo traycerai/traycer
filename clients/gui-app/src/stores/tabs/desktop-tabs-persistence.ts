@@ -1,4 +1,3 @@
-import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import {
   appliedClearCount,
   boundAccountPreferences,
@@ -6,6 +5,7 @@ import {
   desktopWriteAdmission,
   installedAccountPreferences,
   subscribeAccountPreferences,
+  subscribeAppliedClear,
   type PreferenceAdmission,
 } from "@/lib/persist/preference-storage";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
@@ -36,7 +36,6 @@ import {
 } from "@/stores/tabs/layout";
 import {
   discardLegacyTabsSourceActiveSelection,
-  layoutHomeIsActive,
   migrateTabsPersistedState,
   setTabsLocalPersistenceEnabled,
   useTabsStore,
@@ -45,7 +44,6 @@ import {
   isRegisteredTabKind,
   TAB_KIND_SPLIT_ELIGIBILITY,
 } from "@/stores/tabs/tab-kind-policy";
-import { homeRoutePath, isHomePath } from "@/stores/tabs/kinds/home";
 import { SETTINGS_PATHS } from "@/stores/tabs/settings-paths";
 import {
   canMutateTabSplits,
@@ -292,6 +290,21 @@ export function desktopRestoredRouteWaiting(): boolean {
 export function desktopLandingRoutePending(): boolean {
   return landingRouteState === "waiting";
 }
+
+// The route and the account allowed to write its drafts can arrive in either order.
+export function subscribePendingLandingStart(listener: () => void): () => void {
+  const stopRoute = subscribeDesktopRestoredRoute(listener);
+  const stopAuth = useAuthStore.subscribe(listener);
+  const stopPreferences = subscribeAccountPreferences(listener);
+  const stopClear = subscribeAppliedClear(listener);
+  return () => {
+    stopRoute();
+    stopAuth();
+    stopPreferences();
+    stopClear();
+  };
+}
+
 export function desktopPendingLandingStartAdmission(): number | null {
   const admission = desktopWriteAdmission();
   const { applied } = desktopLandingAdmission();
@@ -682,8 +695,7 @@ function placeLandingDrafts(
     placed = withPlacementHistory(placed, placements);
   if (
     selectionBeforePlacements.activeItemId !== null ||
-    navigationLayout !== null ||
-    layoutHomeIsActive(selectionBeforePlacements)
+    navigationLayout !== null
   )
     placed = keepSelectionAfterPlacements(placed, selectionBeforePlacements);
   return placed;
@@ -756,10 +768,7 @@ function rememberRestoredRoute(
   else if (!isValidNeutralRoute(pendingNeutralRestoredRoute, layout)) {
     const neutralLayout = flattenLayoutRefs(layout)
       .filter((ref) => ref.kind === "draft")
-      .reduce(
-        (current, ref) => removeLayoutRef(current, ref, isHomeTabEnabled()),
-        layout,
-      );
+      .reduce((current, ref) => removeLayoutRef(current, ref), layout);
     pendingNeutralRestoredRoute = restoreRoute(neutralLayout, null);
   }
 }
@@ -890,6 +899,15 @@ export function clearDesktopTabsPersistence(): void {
 }
 
 export function updateDesktopTabsActiveRoute(route: string): void {
+  // After startup, a rebind can offer the old route just before a queued
+  // New task commits. Don't replay that offer over the now-focused draft.
+  if (
+    landingRouteState === "done" &&
+    pendingRestoredRoute !== null &&
+    routeRef(route)?.kind === "draft" &&
+    isProjectionCoherent(route, currentLayout())
+  )
+    consumeDesktopRestoredRoute();
   activeController?.setActiveRoute(route);
 }
 
@@ -997,7 +1015,7 @@ function createDesktopTabsPersistenceController(
       supersede();
       return;
     }
-    const layout = withoutSampleWorkspace(currentLayout(), isHomeTabEnabled());
+    const layout = withoutSampleWorkspace(currentLayout());
     const activeItem = layout.items.find(
       (item) => item.id === layout.activeItemId,
     );
@@ -1006,7 +1024,6 @@ function createDesktopTabsPersistenceController(
     let route = activeRoute;
     if (routePath(activeRoute) === "/sample-workspace") {
       route = backing === null ? "/" : routeForRef(layout, backing);
-      if (layoutHomeIsActive(layout)) route = "/home";
     }
     if (!isProjectionCoherent(route, layout)) {
       supersede();
@@ -1163,11 +1180,6 @@ function isProjectionCoherent(
   layout: PersistedTabStripLayout,
 ): boolean {
   if (route === null) return false;
-  // Home holds the selection with no item and no ref, so every ref-backed
-  // check below would call it incoherent - and an incoherent projection is
-  // never scheduled, which would silently stop persisting layout changes for
-  // as long as Home is the surface on screen.
-  if (layoutHomeIsActive(layout)) return isHomePath(routePath(route) ?? "");
   const ref = routeRef(routePath(route));
   if (ref === null)
     return layout.items.length === 0 && routePath(route) === "/";
@@ -1271,13 +1283,7 @@ function sanitizeDesktopLayout(
     (ref) => isSourceBackedTabKind(ref.kind) && !sourceKeys.has(refKey(ref)),
   );
   const withoutMissing = missing.reduce(removeMissingRef, persisted);
-  const repaired = repairLayout(withoutMissing, isRegisteredTabKind);
-  // Same distinction `committedLayout` draws: a null active id is a snapshot
-  // that never carried one for `repairLayout`, and a snapshot that was sitting
-  // on Home for us.
-  return layoutHomeIsActive(withoutMissing)
-    ? { ...repaired, activeItemId: null }
-    : repaired;
+  return repairLayout(withoutMissing, isRegisteredTabKind);
 }
 
 function removeMissingRef(
@@ -1308,16 +1314,10 @@ function removeMissingRef(
   };
 }
 
-/**
- * The active item after a removal. Home keeps its null selection - it names no
- * item, so the membership test below would read it as a stale id and hand the
- * selection to whichever task tab happens to sit first.
- */
 function survivingActiveItemId(
   layout: PersistedTabStripLayout,
   items: ReadonlyArray<StripItem>,
 ): string | null {
-  if (layoutHomeIsActive(layout)) return null;
   if (items.some((candidate) => candidate.id === layout.activeItemId)) {
     return layout.activeItemId;
   }
@@ -1399,10 +1399,6 @@ function restoreRoute(
   layout: PersistedTabStripLayout,
   activeRoute: string | null,
 ): string {
-  // Ahead of the persisted route: Home names no item and no ref, so none of the
-  // lookups below can recover it, and a snapshot left on Home would restore
-  // onto whichever task tab happens to sit first in the strip.
-  if (layoutHomeIsActive(layout)) return homeRoutePath();
   const active = activeRoute === null ? null : routeRef(routePath(activeRoute));
   if (
     active !== null &&
@@ -1460,9 +1456,6 @@ function routeForRef(layout: PersistedTabStripLayout, ref: TabRef): string {
       : `/epics/${encodeURIComponent(tab.epicId)}/${encodeURIComponent(tab.tabId)}`;
   }
   if (ref.kind === "draft") return `/draft/${encodeURIComponent(ref.id)}`;
-  // A `home` ref never reaches here: it is not a layout ref (`validRef` refuses
-  // one) and not a source ref, so nothing this module walks can produce it.
-  if (ref.kind === "home") return "/";
   const lastPath = layout.systemTabs[ref.kind]?.lastPath ?? null;
   if (
     lastPath !== null &&

@@ -86,9 +86,9 @@ const TIMESTAMPS_HIDDEN = PARAMS.get("timestamps") === "hidden";
 const STATUS = PARAMS.get("status") ?? "Sending";
 const SETTING_UP = STATUS === "Setting up";
 
-/** Ten in the morning today, so every time reads as a clock and no date. */
-const START = new Date().setHours(10, 0, 0, 0);
+/** Recent enough that the unaccepted last message reads "Just now". */
 const MINUTE = 60_000;
+const START = Date.now() - 11 * MINUTE;
 
 function bubbleSend(id: string, message: string, at: number): ToolSegment {
   return {
@@ -245,11 +245,29 @@ function lastRow(
   accepted: boolean,
   at: number | null,
 ): ChatMessage {
-  const base = person(6, START + 11 * MINUTE, text);
+  const commandName = PARAMS.get("command");
+  const base = person(
+    6,
+    START + 11 * MINUTE,
+    commandName === null ? text : `/${commandName}`,
+  );
+  const command: JsonContent | null =
+    commandName === null
+      ? null
+      : {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "slashCommand", attrs: { commandName } }],
+            },
+          ],
+        };
   const row = {
     ...base,
     ...(at === null ? {} : { sentAt: at }),
     ...(BLOCK_ENDING ? { structuredContent: BLOCK_CONTENT } : {}),
+    ...(command === null ? {} : { structuredContent: command }),
   };
   if (accepted) return row;
   return { ...row, statusLabel: SETTING_UP ? null : STATUS };

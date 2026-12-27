@@ -1,4 +1,7 @@
-import { QueryClient } from "@tanstack/react-query";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
+import { mascotPng } from "@/lib/task-bots/mascot-png";
+import { PLAIN_LOOK } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
@@ -20,22 +23,18 @@ import {
   sendBotPicture,
   type SavedBotLook,
 } from "@/hooks/bot-connectors/bot-picture-upload";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
-import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { chatMascot, savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 
 const BLUE = savedLook("#6aa7f5");
 const AMBER = savedLook("#e3ad55");
 
-let queryClient: QueryClient;
-
 function savedLook(color: string): SavedBotLook {
   const appearance = {
     ...savedChatAppearance(BOT.botChatId, null),
     color,
   };
-  return { appearance, look: chatMascot(BOT.botChatId, appearance) };
+  return { appearance };
 }
 
 function viewerOf(server: Server) {
@@ -49,7 +48,6 @@ function viewerOf(server: Server) {
 
 function send(server: Server, saved: SavedBotLook): Promise<void> {
   return sendBotPicture({
-    queryClient,
     viewer: viewerOf(server),
     bot: BOT,
     saved,
@@ -97,15 +95,11 @@ function record(saved: SavedBotLook): void {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  queryClient = new QueryClient({
-    defaultOptions: { queries: { queryKeyHashFn: hashAppQueryKey } },
-  });
   signIn("user-1");
 });
 
 afterEach(() => {
   coolAllEpics();
-  queryClient.clear();
   signOut();
   vi.useRealTimers();
 });
@@ -170,18 +164,19 @@ describe("a naming that lands after its Save went on without it", () => {
       await botPictureSourceOf(AMBER.appearance),
     );
   });
+});
 
-  it("moves the version the shown audience is saved against", async () => {
-    const server = createServer({});
-    const key = botConnectorQueryKeys.audience(viewerOf(server), BOT);
-    queryClient.setQueryData(key, server.state.audience);
-    const { land } = await abandon(server, BLUE);
+it("draws the assistant task's bot, with no saved look, plain", async () => {
+  const server = createServer({});
+  const viewer = viewerOf(server);
+  const bot = { ...BOT, taskId: assistantTaskIdFor("user-1") };
 
-    await land();
+  const saved = { appearance: null };
+  await sendBotPicture({ viewer, bot, saved, wanted: () => true });
 
-    expect(server.state.audience.updatedAt).not.toBe(STAMP);
-    expect(queryClient.getQueryData(key)).toEqual(server.state.audience);
-  });
+  expect(opsOf(server, "picture.stage")[0].upload.pngBase64).toBe(
+    encodeBase64(mascotPng(chatMascot(BOT.botChatId, PLAIN_LOOK))),
+  );
 });
 
 it("sends a picture that lost to newer settings once more, and no more than that, while the record still shows the look before", async () => {
@@ -211,19 +206,4 @@ it("leaves the picture of a look another window saved while this one's was sent"
 
   expect(opsOf(server, "picture.stage")).toHaveLength(1);
   expect(server.state.picture.source).toBe(amber);
-});
-
-it("reads the shown audience again after a naming whose answer was lost", async () => {
-  const server = createServer({
-    pictureUpdateFailure: { kind: "unavailable" },
-  });
-  const key = botConnectorQueryKeys.audience(viewerOf(server), BOT);
-  queryClient.setQueryData(key, server.state.audience);
-  server.state.onPictureStaged = () => {
-    server.state.audience = { ...server.state.audience, updatedAt: LATER };
-  };
-
-  await send(server, BLUE);
-
-  expect(queryClient.getQueryData(key)).toEqual(server.state.audience);
 });

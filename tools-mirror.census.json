@@ -93,7 +93,7 @@
     "step": "Prepare cold tools and optional GitHub blackhole",
     "index": 2,
     "gate": true,
-    "fetches": "whole official Node 24.20.0 archive",
+    "fetches": "whole official Node 24.24.0 archive",
     "coldOrigin": "nodejs.org; explicit tools mirror",
     "decision": "clear caches, apply requested firewall first, then verify and extract the complete locked official archive; node-origin output proves mirror or upstream",
     "mirrorSource": "${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}"
@@ -148,7 +148,7 @@
     "step": "Prepare cold tools and optional GitHub blackhole",
     "index": 2,
     "gate": true,
-    "fetches": "whole official Node 24.20.0 archive",
+    "fetches": "whole official Node 24.24.0 archive",
     "coldOrigin": "nodejs.org; explicit tools mirror",
     "decision": "clear caches, apply requested firewall first, then verify and extract the complete locked official archive; node-origin output proves mirror or upstream",
     "mirrorSource": "${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}"
@@ -192,7 +192,7 @@
     "step": "Prepare cold tools and optional GitHub blackhole",
     "index": 3,
     "gate": true,
-    "fetches": "whole official Node 24.20.0 archive",
+    "fetches": "whole official Node 24.24.0 archive",
     "coldOrigin": "nodejs.org; explicit tools mirror",
     "decision": "clear caches, apply requested firewall first, then verify and extract the complete locked official archive; node-origin output proves mirror or upstream",
     "mirrorSource": "${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}"
@@ -269,7 +269,7 @@
     "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
     "index": 4,
     "gate": false,
-    "fetches": "Node.js 24.20.0",
+    "fetches": "Node.js 24.24.0",
     "coldOrigin": "GitHub manifest; nodejs.org distributions",
     "decision": "outside the gate and unchanged; existing nodejs.org fallback is preserved",
     "mirrorSource": "independent origin / explicit workflow CI_TOOLS_MIRROR for direct script consumers"
@@ -291,7 +291,7 @@
     "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
     "index": 3,
     "gate": false,
-    "fetches": "Node.js 24.20.0",
+    "fetches": "Node.js 24.24.0",
     "coldOrigin": "GitHub manifest; nodejs.org distributions",
     "decision": "outside the gate and unchanged; existing nodejs.org fallback is preserved",
     "mirrorSource": "independent origin / explicit workflow CI_TOOLS_MIRROR for direct script consumers"
@@ -368,7 +368,7 @@
     "step": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
     "index": 3,
     "gate": false,
-    "fetches": "Node.js 24.20.0",
+    "fetches": "Node.js 24.24.0",
     "coldOrigin": "GitHub manifest; nodejs.org distributions",
     "decision": "outside the gate and unchanged; existing nodejs.org fallback is preserved",
     "mirrorSource": "independent origin / explicit workflow CI_TOOLS_MIRROR for direct script consumers"
@@ -412,7 +412,7 @@
     "step": "Empty caches and blackhole GitHub before mirror acquisition",
     "index": 3,
     "gate": true,
-    "fetches": "whole official Node 24.20.0 archive",
+    "fetches": "whole official Node 24.24.0 archive",
     "coldOrigin": "nodejs.org; explicit tools mirror",
     "decision": "clear caches, apply requested firewall first, then verify and extract the complete locked official archive; node-origin output proves mirror or upstream",
     "mirrorSource": "${{ matrix.origin == 'mirror' && (inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL) || '' }}"
@@ -445,7 +445,7 @@
     "step": "Prepare cold tools and optional GitHub blackhole",
     "index": 3,
     "gate": true,
-    "fetches": "whole official Node 24.20.0 archive",
+    "fetches": "whole official Node 24.24.0 archive",
     "coldOrigin": "nodejs.org; explicit tools mirror",
     "decision": "clear caches, apply requested firewall first, then verify and extract the complete locked official archive; node-origin output proves mirror or upstream",
     "mirrorSource": "${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}"
@@ -478,7 +478,7 @@
     "step": "Prepare cold tools and optional GitHub blackhole",
     "index": 2,
     "gate": true,
-    "fetches": "whole official Node 24.20.0 archive",
+    "fetches": "whole official Node 24.24.0 archive",
     "coldOrigin": "nodejs.org; explicit tools mirror",
     "decision": "clear caches, apply requested firewall first, then verify and extract the complete locked official archive; node-origin output proves mirror or upstream",
     "mirrorSource": "${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}"
@@ -511,7 +511,7 @@
     "step": "Prepare cold tools and optional GitHub blackhole",
     "index": 2,
     "gate": true,
-    "fetches": "whole official Node 24.20.0 archive",
+    "fetches": "whole official Node 24.24.0 archive",
     "coldOrigin": "nodejs.org; explicit tools mirror",
     "decision": "clear caches, apply requested firewall first, then verify and extract the complete locked official archive; node-origin output proves mirror or upstream",
     "mirrorSource": "${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}"

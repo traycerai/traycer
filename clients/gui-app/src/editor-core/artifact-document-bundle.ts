@@ -4,6 +4,13 @@ import {
   type AnyExtension,
   type JSONContent,
 } from "@tiptap/core";
+import {
+  type Attrs,
+  DOMParser,
+  DOMSerializer,
+  type Schema,
+} from "@tiptap/pm/model";
+import { Plugin } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Link from "@tiptap/extension-link";
 import { Markdown, MarkdownManager } from "@tiptap/markdown";
@@ -29,7 +36,66 @@ import { ArtifactReferenceNode } from "./nodes/reference/artifact-reference-node
 
 const lowlight = createLowlight(common);
 
+function artifactLinkViews(schema: Schema): Plugin {
+  const links = new WeakMap<HTMLElement, Attrs>();
+  const render = DOMSerializer.fromSchema(schema).marks.link;
+  return new Plugin({
+    props: {
+      markViews: {
+        link(mark, view, inline) {
+          const anchor = DOMSerializer.renderSpec(
+            view.dom.ownerDocument,
+            render(mark, inline),
+          );
+          links.set(anchor.dom, mark.attrs);
+          return {
+            ...anchor,
+            destroy() {
+              links.delete(anchor.dom);
+            },
+            // The popover changes navigation and focus as editing becomes
+            // available. Text and selection changes must still reach the view.
+            ignoreMutation: (mutation) =>
+              mutation.type === "attributes" &&
+              mutation.target === anchor.dom &&
+              (mutation.attributeName === "tabindex" ||
+                mutation.attributeName === "href"),
+          };
+        },
+      },
+      // A DOM edit spanning several marks can force a full reparse. Restore
+      // our own anchors before Tiptap infers attributes from HTML (editable
+      // links have no href). Pasted anchors follow the usual schema rules.
+      domParser: new DOMParser(schema, [
+        {
+          tag: "a",
+          mark: "link",
+          getAttrs: (element) => links.get(element) ?? false,
+        },
+        ...DOMParser.fromSchema(schema).rules,
+      ]),
+    },
+  });
+}
+
 export const artifactLinkExtension = Link.extend({
+  addProseMirrorPlugins() {
+    const plugins = this.parent?.() ?? [];
+    for (const plugin of plugins) {
+      const paste = plugin.props.handlePaste?.bind(plugin);
+      if (!paste) continue;
+      // Link-on-paste sees only the text and would swallow a picture next to a URL.
+      plugin.props.handlePaste = (view, event, slice) => {
+        const found = { image: false };
+        slice.content.descendants((node) => {
+          if (node.type.name === "image") found.image = true;
+          return !found.image;
+        });
+        return !found.image && paste(view, event, slice);
+      };
+    }
+    return [...plugins, artifactLinkViews(this.editor.schema)];
+  },
   renderHTML({ HTMLAttributes }) {
     const rawHref =
       typeof HTMLAttributes.href === "string" ? HTMLAttributes.href : "";

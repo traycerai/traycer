@@ -47,9 +47,18 @@ import { SubstitutedChatOccurrenceContext } from "../use-chat-tile-load-wait";
 import { CHAT_LOAD_DEADLINE_MS } from "../chat-pre-content";
 import type { ReactNode } from "react";
 import {
+  advanceLegendListTime,
+  installLegendListTestClock,
+  installLegendListViewportMetrics,
+  restoreLegendListTestClock,
+  setLegendListScrollContainerScrollHeightOverride,
+} from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  assistantMessage,
   FIRST_COHORT,
   IDENTITY,
   SECOND_COHORT,
+  userMessage,
 } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
 import type { CollaboratorEntry } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
@@ -82,10 +91,13 @@ import {
 import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { PublishedChatTile } from "@/components/epic-canvas/renderers/published-chat-tile";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { QualifiedPublishedCopyContext } from "@/lib/chats/chat-open-expectations";
 import {
   recordHostOlderThanDataRefusal,
@@ -164,7 +176,9 @@ describe("PublishedChatTile - doc-replica fallback", () => {
       try {
         if (rollback) elapsed.mockReturnValue(CHAT_LOAD_DEADLINE_MS + 1);
         render(
-          <SubstitutedChatOccurrenceContext value={instanceId}>
+          <SubstitutedChatOccurrenceContext
+            value={{ instanceId, ownerRead: "unknown" }}
+          >
             <PublishedChatTile
               node={NODE}
               viewTabId="tab-1"
@@ -365,7 +379,7 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     );
   });
 
-  it("shows the loading state instead of the notice while the replica read is enabled and still pending", () => {
+  it("shimmers only once the serving host is ready while the replica read is pending", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
     mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
 
@@ -384,9 +398,30 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     // lease, the pending read takes the connecting path.
     const loadState = screen.getByTestId(`published-chat-tile-load-${NODE.id}`);
     expect(loadState.getAttribute("data-load-kind")).toBe("connecting");
-    expect(
-      within(loadState).getByText("Loading a copy of this chat…"),
-    ).toBeDefined();
+    const copyLine = () =>
+      within(loadState).getByText("Loading a copy of this chat…");
+    expect(copyLine().closest(".working-text-shimmer")).toBeNull();
+
+    expect(screen.queryByTestId("published-chat-notice")).toBeNull();
+    expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
+
+    act(() => {
+      useSelectionAuthorityStore.setState({
+        attached: true,
+        leases: [
+          {
+            hostId: transcriptQueryTestState.defaultTabHostId,
+            status: "ready",
+            dead: null,
+          },
+        ],
+      });
+    });
+    expect(loadState.getAttribute("data-load-kind")).toBe("loading");
+    expect(copyLine().closest(".working-text-shimmer")).not.toBeNull();
+    expect(loadState.getAttribute("role")).toBe("status");
+    expect(within(loadState).queryByRole("status")).toBeNull();
+    expect(loadState.querySelectorAll('[aria-hidden="true"]')).toHaveLength(1);
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
     expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
   });
@@ -418,31 +453,91 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     expect(view.textContent).not.toContain("which is offline");
   });
 
-  it("drops the other-machine phrasing when the copy's owner IS the serving host", () => {
-    mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+  it.each(["published", "synced"] as const)(
+    "waits for the owner's answer over a %s copy after a restart",
+    async (copy) => {
+      mockUseCloudChatTranscript.mockReturnValue(
+        copy === "published"
+          ? await readyState([FIRST_COHORT])
+          : refusedUnpublished(),
+      );
+      mockUseChatReplicaRead.mockReturnValue(replicaOk());
+      const tile = (ownerRead: "pending" | "missing" | "unknown") => (
+        <SubstitutedChatOccurrenceContext
+          value={{ instanceId: "chat-1", ownerRead }}
+        >
+          <PublishedChatTile
+            node={SAME_HOST_NODE}
+            viewTabId="tab-1"
+            tileId="pane-1"
+            isActive
+            epicId="epic-1"
+          />
+        </SubstitutedChatOccurrenceContext>
+      );
+      const view = render(tile("unknown"));
+      expect(screen.queryByText(/no longer on this host/)).toBeNull();
+      mockUseHostReachability.mockReturnValue({
+        status: "reachable",
+        hostLabel: "Ada's Mac",
+      });
+      view.rerender(tile("pending"));
+      const footer = screen.getByTestId("chat-tile-session-view");
+      expect(footer.textContent).not.toContain("no longer on this host");
+      expect(footer.textContent).toContain("Reconnecting to your computer");
+      view.rerender(tile("unknown"));
+      expect(footer.textContent).toContain(
+        copy === "published"
+          ? "Showing the last published copy of this"
+          : "Showing this device's synced copy of this",
+      );
+      expect(footer.textContent).not.toMatch(
+        /Reconnecting|no longer on this host/,
+      );
+      view.rerender(tile("missing"));
+      expect(footer.textContent).toContain("no longer on this host");
+      expect(footer.textContent).not.toContain("lives on");
+      expect(footer.textContent).not.toContain("from this device");
+    },
+  );
+
+  it("ends the return notice over a silent owner's published copy at the chat deadline", async () => {
+    mockUseCloudChatTranscript.mockReturnValue(
+      await readyState([FIRST_COHORT]),
+    );
     mockUseHostReachability.mockReturnValue({
       status: "reachable",
       hostLabel: "Ada's Mac",
     });
-
-    render(
-      <PublishedChatTile
-        node={SAME_HOST_NODE}
-        viewTabId="tab-1"
-        tileId="pane-1"
-        isActive
-        epicId="epic-1"
-      />,
-    );
-
-    const view = screen.getByTestId("chat-tile-session-view");
-    // Same state as the test above (reachable owner, synced copy) - only the
-    // ref differs, and that alone must move the footer off copy that reads
-    // the reader's own machine as somewhere else.
-    expect(view.textContent).toContain("no longer on this host");
-    expect(view.textContent).not.toContain("lives on");
-    expect(view.textContent).not.toContain("from this device");
+    vi.useFakeTimers();
+    try {
+      render(
+        <SubstitutedChatOccurrenceContext
+          value={{ instanceId: "chat-1", ownerRead: "pending" }}
+        >
+          <PublishedChatTile
+            node={SAME_HOST_NODE}
+            viewTabId="tab-1"
+            tileId="pane-1"
+            isActive
+            epicId="epic-1"
+          />
+        </SubstitutedChatOccurrenceContext>,
+      );
+      const footer = screen.getByTestId("chat-tile-session-view");
+      expect(footer.textContent).toContain("Reconnecting to your computer");
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(footer.textContent).toContain(
+        "Showing the last published copy of this",
+      );
+      expect(footer.textContent).not.toMatch(
+        /Reconnecting|no longer on this host/,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("appends the unreadable-item count to the replica lock reason", () => {
@@ -1636,7 +1731,95 @@ describe("PublishedChatTile - footer ownership", () => {
     expect(footerText()).toContain("A newer copy is being fetched.");
   });
 
-  it("falls back to the email when the profile has no display name", async () => {
+  it("names the teammate's bot on its request card in the published copy", async () => {
+    transcriptQueryTestState.useRealChatSessionView = true;
+    mountTeamPage(personalPoolSource(), {});
+    fixtureState.accountBinding = requireTeamHostBinding();
+    signInAsAnotherUser();
+    environments.list = PERSONAL_ONLY_ENVIRONMENTS;
+    cloudChatList.rows = [
+      {
+        ...cloudRowOwnedBy({
+          taskId: NODE.taskId,
+          chatId: NODE.chatId,
+          ownerUserId: NODE.ownerUserId,
+          isOwnedByViewer: false,
+          ownerHostId: NODE.ownerHostId,
+        }),
+        title: "Reviewer",
+        chatKind: "bot",
+      },
+    ];
+    recordNegotiatedHostManifest(
+      "host-1",
+      manifestOf(["epic.listCloudChats"], {
+        "epic.listCloudChats": { major: 1, minor: 3 },
+      }),
+    );
+    warmEpic(NODE.taskId, [chatProjection("local-chat", {})]);
+    const handle = __getOpenEpicRegistryForTests().peek(NODE.taskId);
+    if (handle === null) throw new Error("the task is not warm");
+    handleHostIds.set(handle, "host-1");
+    mockUseCloudChatTranscript.mockReturnValue(
+      await readyState([
+        [
+          userMessage("m-user"),
+          assistantMessage("m-assistant", [
+            {
+              blockId: "b-proposal",
+              status: "completed",
+              timestamp: 3,
+              type: "tool_call",
+              toolName: "traycer_propose_connector",
+              error: null,
+              parentBlockId: null,
+              connectorProposal: {
+                catalogueId: "slack",
+                reason: "Answer the team there.",
+                dismissed: false,
+                channel: { state: "asked", name: null, url: null },
+              },
+            },
+          ]),
+        ],
+      ]),
+    );
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+
+    installLegendListViewportMetrics();
+    installLegendListTestClock();
+    setLegendListScrollContainerScrollHeightOverride(700);
+
+    try {
+      render(
+        <TestRouterProvider>
+          <EpicSessionContext value={handle}>
+            <EpicSessionHostClientContext
+              value={runtimeClient().createRequesterForHostId("host-1")}
+            >
+              <PublishedChatTile
+                node={NODE}
+                viewTabId="tab-1"
+                tileId="pane-1"
+                isActive
+                epicId={NODE.taskId}
+              />
+            </EpicSessionHostClientContext>
+          </EpicSessionContext>
+        </TestRouterProvider>,
+      );
+      await advanceLegendListTime(0);
+
+      await waitFor(() => {
+        expect(document.body.textContent).toContain("Add @Reviewer to Slack");
+      });
+    } finally {
+      restoreLegendListTestClock();
+      coolAllEpics();
+    }
+  });
+
+  it("never shows the email address of a profile with no display name", async () => {
     await renderCollaboratorTile(
       [
         collaboratorRow("user-1", {
@@ -1647,11 +1830,18 @@ describe("PublishedChatTile - footer ownership", () => {
       "replica",
     );
 
+    // The list has answered: the cache holds the row the name would come from.
     await waitFor(() => {
-      expect(footerText()).toBe(
-        "This agent belongs to ada@example.com — showing this device's synced copy.",
-      );
+      expect(fixtureState.queryClient.isFetching()).toBe(0);
     });
+    expect(
+      runtime.messenger?.calls.some(
+        (call) => call.method === "epic.listCollaborators",
+      ),
+    ).toBe(true);
+    expect(footerText()).toBe(
+      "This agent belongs to another collaborator — showing this device's synced copy.",
+    );
   });
 
   it("reads a list row that names nobody but the user id as no name", async () => {
@@ -1966,6 +2156,13 @@ describe("PublishedChatTile - conversion to the live tile", () => {
     renderCopy(SAME_HOST_NODE, paneId);
 
     expect(openTabs()).toEqual([SAME_HOST_NODE]);
+    const footer = screen.getByTestId("chat-tile-session-view");
+    expect(footer.textContent).toContain(
+      "Showing this device's synced copy of this",
+    );
+    expect(footer.textContent).not.toMatch(
+      /Reconnecting|no longer on this host/,
+    );
   });
 
   it.each([

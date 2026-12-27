@@ -1,3 +1,4 @@
+import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { renderHook } from "@testing-library/react";
 import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
@@ -1243,6 +1244,25 @@ const waitingFullQuestion = oneTurn(
 );
 
 export const FOCUSED_FIXTURES: readonly FocusedFixture[] = [
+  oneTurn(
+    "a browser shortcut between private tool steps",
+    [
+      call("read", 100, {}),
+      block("browser", "text", 110, {
+        text: "Browser · Primary",
+        providerNotice: null,
+        browserSession: {
+          hostId: "studio",
+          sessionId: "trail",
+          tabId: "map",
+          profile: "primary",
+          title: "Trail map",
+        },
+      }),
+      prose("work", 120),
+    ],
+    [],
+  ),
   workerSteers,
   siblingTraffic,
   reactionMarkAndSend,
@@ -1385,6 +1405,7 @@ export function focusedTurns(
         records: turn.records,
         steeredUsers: turn.steeredUsers,
         events: turn.events,
+        outside: turn.outside,
         models: turn.models,
         live: false,
       }),
@@ -1577,7 +1598,7 @@ export function renderedRows(
 function drawnRow(row: ChatMessage): unknown {
   const fromPerson = row.role === "user" && row.agentSenderInfo === null;
   // Details open from a bubble of the bot's own words.
-  const hasBubble = row.segments.some((segment) => segment.kind === "text");
+  const hasBubble = row.segments.some(isReplyBubble);
   // Traycer's own rows never draw their message's words: an answer is drawn
   // from the request's block. Nor does a row drawn as a line, which names who
   // wrote to the bot (`CourierBotExchangeLine`).
@@ -1620,10 +1641,9 @@ function drawnSegment(row: ChatMessage, segment: MessageSegment): unknown {
     liftedFrom: courierLiftedSendCard(segment),
     opensRun: courierLineOpensRun(segment),
     // What a person's reaction to this bubble names.
-    record:
-      segment.kind === "text"
-        ? (row.sendRecordIds?.get(segment.id) ?? row.persistentMessageId)
-        : null,
+    record: isReplyBubble(segment)
+      ? (row.sendRecordIds?.get(segment.id) ?? row.persistentMessageId)
+      : null,
   };
 }
 

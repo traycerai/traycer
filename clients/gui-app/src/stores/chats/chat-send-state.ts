@@ -134,10 +134,27 @@ const SEND_STATE_KEYS: ReadonlyArray<keyof ChatSessionState> = [
   "fatalClose",
 ];
 
+// A steer is saved alongside the running turn. Its arrival cannot make
+// Stop switch from that turn to a queue cancellation.
+export function isOwnNextTurnPrompt(
+  item: OpenChatQueuedPromptItem,
+  userId: string | null,
+): boolean {
+  return (
+    item.message.kind === "user" &&
+    item.sender.type === "user" &&
+    item.sender.userId === userId &&
+    item.delivery === "next_turn" &&
+    item.steerRequest === null &&
+    item.targetTurnId === null
+  );
+}
+
 /** Fold local send identity alongside the existing custody reducers. */
 export function reconcileSendState(
   previous: ChatSessionState,
   next: ChatSessionState,
+  userId: string | null,
 ): Partial<ChatSessionState> {
   if (SEND_STATE_KEYS.every((key) => previous[key] === next[key])) return {};
   // A terminal stream cannot finish an optimistic turn. Keep send custody for
@@ -150,10 +167,11 @@ export function reconcileSendState(
       queueTurnContinuity: false,
     };
   }
-  return new SendStateReconciler(previous, next).reconcile();
+  return new SendStateReconciler(previous, next, userId).reconcile();
 }
 
 class SendStateReconciler {
+  private readonly userId: string | null;
   private readonly previous: ChatSessionState;
   private readonly next: ChatSessionState;
   private readonly patch: Partial<ChatSessionState> = {};
@@ -164,7 +182,12 @@ class SendStateReconciler {
   private pendingUsers: ReadonlyArray<PendingUserMessage>;
   private savedMessageIds: ReadonlySet<string> | null = null;
 
-  constructor(previous: ChatSessionState, next: ChatSessionState) {
+  constructor(
+    previous: ChatSessionState,
+    next: ChatSessionState,
+    userId: string | null,
+  ) {
+    this.userId = userId;
     this.previous = previous;
     this.next = next;
     this.revision = next.sendHostFrameRevision ?? 0;
@@ -402,37 +425,39 @@ class SendStateReconciler {
         sentAt: local.timestamp,
         settings: local.settings,
       };
-    const action = this.actions.find((candidate) =>
-      this.actionWasPromoted(candidate),
-    );
-    if (
-      action !== undefined &&
-      action.messageId !== null &&
-      action.settings !== null
-    ) {
-      return {
-        messageId: action.messageId,
-        sentAt:
-          "createdAt" in action
-            ? action.createdAt
-            : (action.sentAt ?? action.acceptedAt),
-        settings: action.settings,
-        ...this.drainTimerOrigin(action.messageId),
-      };
+    for (const action of this.actions) {
+      const turn = this.promotedTurn(action);
+      if (turn !== null) return turn;
     }
     return this.pendingTurnFromQueue();
   }
 
-  private actionWasPromoted(action: SendAction): boolean {
-    if (
-      action.action !== "send" ||
-      action.messageId === null ||
-      action.settings === null
-    )
-      return false;
-    return (
-      this.newlyNamedTurn(action.messageId) || this.newlySaved(action.messageId)
+  private promotedTurn(action: SendAction): PendingTurn | null {
+    const { messageId, settings } = action;
+    if (action.action !== "send" || messageId === null || settings === null)
+      return null;
+    const named = this.newlyNamedTurn(messageId);
+    if (!named && !this.newlySaved(messageId)) return null;
+    // The queue row can disappear before the host saves the steer.
+    // Only a turn naming that steer proves it started its own response.
+    const prompt = this.priorQueueItems().find(
+      (item) => item.kind === "prompt" && item.messageId === messageId,
     );
+    if (
+      !named &&
+      prompt?.kind === "prompt" &&
+      !isOwnNextTurnPrompt(prompt, this.userId)
+    )
+      return null;
+    return {
+      messageId,
+      sentAt:
+        "createdAt" in action
+          ? action.createdAt
+          : (action.sentAt ?? action.acceptedAt),
+      settings,
+      ...(prompt === undefined ? {} : { timerOrigin: Date.now() }),
+    };
   }
 
   private newlyNamedTurn(messageId: string): boolean {
@@ -444,14 +469,18 @@ class SendStateReconciler {
     );
   }
 
-  private pendingTurnFromQueue(): PendingTurn | null {
-    const items = [
+  private priorQueueItems() {
+    return [
       ...this.previous.queue.items,
       ...(this.previous.drainingQueueItems ?? []),
     ];
-    const item = items.find(
+  }
+
+  private pendingTurnFromQueue(): PendingTurn | null {
+    const item = this.priorQueueItems().find(
       (candidate) =>
         candidate.kind === "prompt" &&
+        isOwnNextTurnPrompt(candidate, this.userId) &&
         (this.newlyNamedTurn(candidate.messageId) ||
           this.newlySaved(candidate.messageId)),
     );
@@ -462,20 +491,6 @@ class SendStateReconciler {
       timerOrigin: Date.now(),
       settings: item.settings,
     };
-  }
-
-  private drainTimerOrigin(messageId: string): {
-    readonly timerOrigin?: number;
-  } {
-    const items = [
-      ...this.previous.queue.items,
-      ...(this.previous.drainingQueueItems ?? []),
-    ];
-    return items.some(
-      (item) => item.kind === "prompt" && item.messageId === messageId,
-    )
-      ? { timerOrigin: Date.now() }
-      : {};
   }
 
   private reconcilePendingTurn(): void {

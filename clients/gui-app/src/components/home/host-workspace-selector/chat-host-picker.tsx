@@ -6,7 +6,7 @@ import {
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import {
   findHostOption,
-  unavailableHostOption,
+  unlistedHostOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { WorkspaceHostSwitcher } from "./host-section";
@@ -38,7 +38,10 @@ export function ChatHostPicker(props: {
   const hosts =
     findHostOption(hostOptions.hosts, hostId) !== null
       ? hostOptions.hosts
-      : [unavailableHostOption(hostId, props.hostLabel), ...hostOptions.hosts];
+      : [
+          unlistedHostOption(hostId, props.hostLabel, hostOptions),
+          ...hostOptions.hosts,
+        ];
   return (
     <span className="flex w-full min-w-0">
       <WorkspaceHostSwitcher

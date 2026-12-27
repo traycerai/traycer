@@ -187,6 +187,7 @@ interface PreloadBridge {
   revokeAllSessions(bearerToken: string): Promise<unknown>;
   requestStepUpChallenge(bearerToken: string): Promise<unknown>;
   verifyStepUpChallenge(bearerToken: string, code: string): Promise<unknown>;
+  claimWhatsNew(bearerToken: string, release: "2.0"): Promise<unknown>;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };
@@ -195,6 +196,7 @@ interface PreloadBridge {
     onForegroundDisplay(
       handler: (display: DesktopNotificationForegroundDisplay) => void,
     ): { dispose: () => void };
+    onClick(handler: (payload: unknown) => void): { dispose: () => void };
   };
   tokenStore: {
     get(): Promise<string | null>;
@@ -574,6 +576,34 @@ describe("preload new-capability wiring", () => {
     platform.mockRestore();
   });
 
+  it("tells main a window hears notification clicks only while subscribed", async () => {
+    const reports: unknown[][] = [];
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      invokeFn: (channel, ...args) => {
+        if (channel === RunnerHostInvoke.notificationClickListening) {
+          reports.push(args);
+        }
+        return Promise.resolve(undefined);
+      },
+      sendSyncFn: undefined,
+    });
+    const received: unknown[] = [];
+
+    const subscription = bridge.notifications.onClick((payload) => {
+      // The report goes out once the handler can hear what main sends back.
+      received.push(payload);
+    });
+    expect(reports).toEqual([[true]]);
+    fakeElectron.emit(RunnerHostEvent.notificationClick, "press");
+    expect(received).toEqual(["press"]);
+
+    subscription.dispose();
+
+    expect(reports).toEqual([[true], [false]]);
+  });
+
   it("forwards Windows top-level menu popup requests with their anchor", async () => {
     const calls: Array<{ readonly channel: string; readonly args: unknown[] }> =
       [];
@@ -639,6 +669,7 @@ describe("preload new-capability wiring", () => {
     await bridge.revokeAllSessions("jwt");
     await bridge.requestStepUpChallenge("jwt");
     await bridge.verifyStepUpChallenge("jwt", "123456");
+    await bridge.claimWhatsNew("jwt", "2.0");
 
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.listUserSessions,
@@ -662,6 +693,11 @@ describe("preload new-capability wiring", () => {
       RunnerHostInvoke.verifyStepUpChallenge,
       "jwt",
       "123456",
+    );
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.claimWhatsNew,
+      "jwt",
+      "2.0",
     );
   });
 
@@ -1239,6 +1275,85 @@ describe("preload new-capability wiring", () => {
       false,
     );
     expect(invokeFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends Remove all only for an assigned live stream and rejects stale orders", async () => {
+    const sent = vi.fn(() => true);
+    const report = Promise.withResolvers<unknown>();
+    const refused = Promise.withResolvers<unknown>();
+    const delayed = Promise.withResolvers<boolean>();
+    const late = Promise.withResolvers<unknown>();
+    let streamId = "";
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      sendSyncFn: undefined,
+      invokeFn: async (channel, payload) => {
+        if (channel !== RunnerHostInvoke.browserViewDirectRemoval)
+          return answerNothingButEmptySnapshot(channel);
+        if (
+          typeof payload !== "object" ||
+          payload === null ||
+          !("kind" in payload)
+        )
+          throw new Error("Missing removal payload");
+        if (payload.kind === "open" && "streamId" in payload)
+          streamId = String(payload.streamId);
+        if (payload.kind === "claim" && "requestId" in payload) {
+          if (payload.requestId === "failed")
+            throw new Error("Claim unavailable");
+          if (payload.requestId === "late") return delayed.promise;
+          return payload.requestId === "live";
+        }
+        if (payload.kind === "result" && "requestId" in payload) {
+          if (payload.requestId === "late") late.resolve(payload);
+          else
+            (payload.requestId === "failed" ? refused : report).resolve(
+              payload,
+            );
+        }
+      },
+    });
+    const registration = bridge.browserView.registerDirectLoginRemoval(
+      "user-a",
+      "team",
+      sent,
+    );
+    expect(streamId).not.toBe("");
+    const order = (requestId: string) =>
+      fakeElectron.emit(RunnerHostEvent.browserViewDirectRemoval, {
+        streamId,
+        requestId,
+        expiresAt: Date.now() + 5000,
+      });
+    order("stale");
+    order("live");
+    expect(await report.promise).toEqual({
+      kind: "result",
+      requestId: "live",
+      sent: true,
+    });
+    vi.useFakeTimers();
+    try {
+      order("late");
+      vi.advanceTimersByTime(5000);
+      delayed.resolve(true);
+      expect(await late.promise).toEqual({
+        kind: "result",
+        requestId: "late",
+        sent: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    order("failed");
+    expect(await refused.promise).toEqual({
+      kind: "result",
+      requestId: "failed",
+      sent: false,
+    });
+    registration.dispose();
+    expect(sent).toHaveBeenCalledTimes(1);
   });
 
   it("routes the sessions-stream open/close/send trio to their H10 channels", async () => {

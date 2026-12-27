@@ -3,6 +3,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
+import { BotsDepthView } from "@/components/task-bots/bots-depth/bots-depth-view";
 import { TaskPanel } from "@/components/task-bots/task-panel/task-panel";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import {
@@ -41,6 +42,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { registerInitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
 import {
   chatRecordsSlice,
   projectTreeSlice,
@@ -80,6 +82,11 @@ import { createPageQueryClient } from "./page-query-client";
  * replies, a worker's failure and a bot's approval; or `hidden`, an unread
  * archived thread and 24 unread workers, none of which the unfiltered list
  * draws.
+ *
+ * `?depth=1` draws the task's bots in 3D (`BotsDepthView`) beside the column,
+ * over the same task. `?inventory=loading` holds the bot list after the
+ * task snapshot. `empty` and `failed` give it an empty answer or a failure.
+ * Add `handoff=1` for a first Send whose bot has no chat record yet.
  */
 interface BotsPanelProbe {
   readonly ready: true;
@@ -103,16 +110,22 @@ const EPIC_ID = "bots-panel-epic";
 const HOST_ID = "bots-panel-host";
 const VIEWER_ID = "bots-panel-viewer";
 const NOW = Date.now();
+const INVENTORY = new URLSearchParams(window.location.search).get("inventory");
 
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
+  ...(INVENTORY === null
+    ? {}
+    : { "epic.listChatRecords": { major: 1, minor: 8 } }),
   "epic.createChat": { major: 1, minor: 6 },
+  "epic.listCloudChats": { major: 1, minor: 6 },
   "epic.setChatArchived": { major: 1, minor: 0 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "epic.listCloudChats": () => ({ chats: [] }),
   "terminal.list": () => ({
     sessions: [
       {
@@ -242,6 +255,8 @@ function makeMeta(): EarlyMetaEpic {
 // A thread row is the person's once someone is signed in. The chats name no
 // owner and no starter, so each counts as theirs through the viewer owning it.
 useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
   profile: {
     userId: VIEWER_ID,
     userName: "Person",
@@ -546,10 +561,8 @@ const NESTED_FAMILY_ROWS: ReadonlyArray<HeldChatRecordRow> =
         });
 
 const nestedChats = chatRecordsSlice(NESTED_FAMILY_ROWS, VIEWER_ID, null);
-const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> = [
-  ...BASE_CHATS,
-  ...Object.values(nestedChats.byId),
-];
+const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
+  INVENTORY === null ? [...BASE_CHATS, ...Object.values(nestedChats.byId)] : [];
 const CHATS_SLICE: ChatsSlice = {
   allIds: CHATS.map((chat) => chat.id),
   byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
@@ -573,9 +586,7 @@ useAgentActivityStore.setState((state) => {
     servedBy: null,
     connectionStatus: "open",
     cloudSyncStatus: null,
-    byEpic: new Map([
-      [EPIC_ID, { working: WORKING, turn: WORKING, doing: new Map() }],
-    ]),
+    byEpic: new Map([[EPIC_ID, { working: WORKING, turn: WORKING }]]),
     stateFrameSeenThisEpoch: true,
     settled: true,
   });
@@ -583,10 +594,35 @@ useAgentActivityStore.setState((state) => {
 });
 
 SESSION.store.setState({
+  chatRecordListAuthoritative: INVENTORY === null || INVENTORY === "empty",
+  chatRecordListFailed: INVENTORY === "failed",
+  snapshotLoaded: true,
   tree: TREE,
   artifacts: ARTIFACTS_SLICE,
   chats: CHATS_SLICE,
 });
+
+if (new URLSearchParams(window.location.search).has("handoff")) {
+  registerInitialChatHandoff({
+    hostId: HOST_ID,
+    userId: VIEWER_ID,
+    epicId: EPIC_ID,
+    chatId: "opening-bot",
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Start" }] },
+      ],
+    },
+    settings: runSettings("codex"),
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: true,
+    messageId: "opening-message",
+    clientActionId: "opening-action",
+    createdAt: NOW,
+  });
+}
 
 if (PENDING === "all")
   useHostNotificationsStore.getState().applySnapshot({
@@ -677,6 +713,7 @@ useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
+const DEPTH = new URLSearchParams(window.location.search).get("depth") === "1";
 useLeftPanelStore.getState().setActivePanelIdAndExpand(VIEW_TAB_ID, "bots");
 if (!DRAWER)
   useLeftPanelStore.getState().togglePanelSectionCollapsed("artifacts");
@@ -754,7 +791,11 @@ export function Column(): ReactNode {
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
-        <main data-testid="bots-panel-main" className="min-w-0 flex-1" />
+        <main data-testid="bots-panel-main" className="min-w-0 flex-1">
+          {DEPTH ? (
+            <BotsDepthView epicId={EPIC_ID} viewTabId={VIEW_TAB_ID} />
+          ) : null}
+        </main>
       </RootDndProvider>
     </div>
   );

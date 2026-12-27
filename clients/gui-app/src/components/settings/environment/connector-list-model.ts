@@ -1,40 +1,66 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
+  connectorOffered,
+  connectorCatalogueProvider,
   isGithubMcpUrl,
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
-  GITHUB_ACCOUNT_COPY,
   connectorServiceConnection,
+  endedToolsServerId,
+  sharedJiraNeedsSignIn,
   type EnvironmentConnectorSummary,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import {
+  connectorUnnamedBots,
   connectorUsageBots,
+  usageBotKey,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
+import type { SlackServiceResponse } from "@traycer/protocol/environment/slack-service";
 import {
   CONNECTOR_LIST_SERVICES,
   connectorAddress,
   connectorFailureLine,
+  jiraSiteName,
+  connectorFullName,
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
+import {
+  linearNeed,
+  linearNeedLine,
+  type LinearNeed,
+} from "@traycer/protocol/environment/linear-standing";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
-import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
+import type { JiraAppBot } from "@/hooks/bot-connectors/use-jira-app-bots-query";
+import type {
+  ConnectorServicesFencedRead,
+  ConnectorServicesResult,
+} from "@/hooks/environment/use-connector-services";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import type {
   EnvironmentMcpServer,
   GuardedConnectorFence,
 } from "@/hooks/environment/team/use-mcp-servers";
 import {
+  connectorAccessEnded,
   connectorShownAccount,
+  hasBotsInJira,
   isManagedElsewhere,
+  jiraBotsOf,
   ownedCatalogueId,
   unifiedConnectStep,
 } from "./connector-selection";
+import {
+  connectorApprovalEnded,
+  connectorApprovalWait,
+  connectorLost,
+  connectorWebhookStopped,
+} from "./connector-approval";
+import type { ConnectorTone } from "./connector-list-row";
 import type { ReturnView } from "./connector-return-broker";
 
 export interface ListedConnectorModel {
@@ -200,7 +226,8 @@ function catalogueConnection(
   if (service === undefined || catalogueLabel(server) === null) return null;
   if (connectorSwitchedOff(server)) return "off";
   return connectorSignedIn(server) ||
-    connectorServiceConnection(service) !== "not_connected"
+    connectorServiceConnection(service) !== "not_connected" ||
+    connectorLost(service)
     ? "on"
     : null;
 }
@@ -215,7 +242,8 @@ export function disconnectRemovesServer(
 ): boolean {
   return (
     (server.authType !== "OAUTH" || server.ownCredential) &&
-    (service.events === null || service.events.status === "disconnected")
+    (service.events === null || service.events.status === "disconnected") &&
+    !hasBotsInJira(service)
   );
 }
 
@@ -243,7 +271,9 @@ function foldedConnectorEntry(
   if (
     environmentId === null ||
     server.oauthConnected ||
-    !isOAuthCatalogueServer(server, entry)
+    !isOAuthCatalogueServer(server, entry) ||
+    // Its tile is not offered, so an unfinished one keeps a row of its own.
+    !connectorOffered(entry.id)
   ) {
     return null;
   }
@@ -268,11 +298,42 @@ function foldedConnectorEntry(
   return sameKind.length === 1 ? entry : null;
 }
 
+/** The names and keys behind both the Connectors page and Settings search. */
+export function connectorPageListings(
+  environmentId: string | null,
+  services: ConnectorServicesResult,
+  listed: readonly ConfigurationConnectorServer[],
+  disconnecting: EnvironmentConnectorSummary | null,
+) {
+  let rows = services.data?.connectors ?? [];
+  if (
+    services.isSuccess &&
+    services.isViewAllowed() &&
+    !services.accessRefused &&
+    disconnecting
+  ) {
+    const index = rows.findIndex(
+      (row) => row.catalogueId === disconnecting.catalogueId,
+    );
+    rows =
+      index < 0 ? [...rows, disconnecting] : rows.with(index, disconnecting);
+  }
+  const { genericServers, githubServers } = githubServerRows(rows, listed);
+  const listings = connectorListings({
+    servers: genericServers,
+    listed,
+    rows,
+    readAt: services.readAt,
+    environmentId,
+    combinedUnavailable: environmentId !== null && services.data === undefined,
+  });
+  return { rows, genericServers, githubServers, listings };
+}
+
 export function githubServerRows(
   rows: RenderedConnectorRows["rows"],
-  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
+  listed: readonly ConfigurationConnectorServer[],
 ) {
-  const listed = query.isSuccess ? query.data : [];
   const githubService = rows.find((row) => row.catalogueId === "github");
   const githubIds = new Set(
     githubService && "github" in githubService
@@ -351,6 +412,21 @@ export function catalogueLabel(server: EnvironmentMcpServer): string | null {
     : null;
 }
 
+/**
+ * Whether a Disconnect ends the environment's own Linear, which asks in its own
+ * words. `server` is the tools entry with a row of its own: named by hand, it
+ * is asked about by that name, as any other.
+ */
+export function endsOwnLinear(
+  catalogueId: string | undefined,
+  server: EnvironmentMcpServer | undefined,
+): boolean {
+  return (
+    catalogueId === "linear" &&
+    (server === undefined || catalogueLabel(server) !== null)
+  );
+}
+
 export function connectorDisplayName(server: EnvironmentMcpServer): string {
   return catalogueLabel(server) ?? server.name;
 }
@@ -402,6 +478,14 @@ type ConnectorStanding =
   /** Somebody's own server that is on and needs no sign-in. */
   | "plain"
   | "unfinished"
+  /** The service ended the connection. */
+  | "lost"
+  /** It is connected, and the service sends the bots nothing. */
+  | "stopped"
+  /** It waits for the service's own admin. */
+  | "approval"
+  /** The service ended the access. Only a Reconnect lets anything change. */
+  | "ended"
   | "signed-out"
   | "off"
   /** The two reads don't agree on it, or one of them failed. */
@@ -420,6 +504,8 @@ export interface ConnectorListing {
   readonly folded: ConfigurationConnectorServer | undefined;
   readonly model: ListedConnectorModel | null;
   readonly standing: ConnectorStanding;
+  /** What Linear waits for, which its row then says. */
+  readonly need: LinearNeed | null;
   /** It stands as the catalogue's service, not as a server somebody added. */
   readonly managed: boolean;
   /** Nothing can connect it as the two reads stand. */
@@ -428,17 +514,71 @@ export interface ConnectorListing {
   readonly words: readonly string[];
 }
 
+/** A connector that misses only teams is connected all the same. */
+function needStanding(need: LinearNeed): ConnectorStanding {
+  return need.kind === "teams" ? "connected" : "unfinished";
+}
+
+/** Whether today's sign-in would bring the tools. */
+export function canConnectTools({
+  service,
+  blocked,
+}: ConnectorListing): boolean {
+  return (
+    service !== undefined &&
+    !blocked &&
+    unifiedConnectStep(service).kind === "tools"
+  );
+}
+
+/**
+ * Bots in Jira connect Atlassian by themselves, whatever its sign-in lacks.
+ * A shared connection that lost its own still has to be mended.
+ */
+function standingWithBots(
+  standing: ConnectorStanding,
+  service: EnvironmentConnectorSummary | undefined,
+): ConnectorStanding {
+  if (service === undefined || jiraBotsOf(service) === undefined)
+    return standing;
+  if (sharedJiraNeedsSignIn(service))
+    return standing === "absent" ? "unfinished" : standing;
+  if (!hasBotsInJira(service)) return standing;
+  switch (standing) {
+    case "absent":
+    case "unfinished":
+    case "signed-out":
+      return "connected";
+    default:
+      return standing;
+  }
+}
+
 function serverStanding(
   server: ConfigurationConnectorServer,
   model: ListedConnectorModel,
   managed: boolean,
+  need: LinearNeed | null,
 ): ConnectorStanding {
   if (model.uncertain) return "unsure";
+  const interrupted = interruptedStanding(model.service);
+  if (interrupted !== null) return interrupted;
+  if (connectorAccessEnded(model.owned)) return "ended";
   if (connectorSwitchedOff(server)) return "off";
+  if (need !== null) return needStanding(need);
   if (model.owned !== undefined && (model.connected || model.partly))
     return model.connected ? "connected" : "unfinished";
   if (managed || server.oauthConnected) return "connected";
   return connectorSignedIn(server) ? "plain" : "signed-out";
+}
+
+/** A connection somebody has to act on before it works, whatever its tools have. */
+function interruptedStanding(
+  service: EnvironmentConnectorSummary | undefined,
+): "lost" | "stopped" | "approval" | null {
+  if (connectorApprovalWait(service) !== null) return "approval";
+  if (connectorWebhookStopped(service) !== null) return "stopped";
+  return connectorLost(service) ? "lost" : null;
 }
 
 /** Stands in for the item a Turn on is still writing. */
@@ -472,18 +612,23 @@ export function listingWithEnabled(
   return {
     ...listing,
     model,
-    standing: serverStanding(server, model, listing.managed),
+    standing: serverStanding(server, model, listing.managed, listing.need),
   };
 }
 
 function serviceStanding(
   service: EnvironmentConnectorSummary | undefined,
+  need: LinearNeed | null,
 ): ConnectorStanding {
   if (service === undefined) return "absent";
+  const interrupted = interruptedStanding(service);
+  if (interrupted !== null) return interrupted;
+  if (need !== null) return needStanding(need);
   const connection = connectorServiceConnection(service);
   // Its connection is a server's, and that server isn't in the list yet.
   if (ownedCatalogueId(service.catalogueId) === null)
     return connection === "not_connected" ? "absent" : "unsure";
+  if (connectorAccessEnded(service)) return "ended";
   switch (connection) {
     case "connected":
       return "connected";
@@ -505,6 +650,28 @@ export function serverListingKey(serverId: string): string {
   return `server:${serverId}`;
 }
 
+/**
+ * A listed server without the sign-in that the combined read, being the newer
+ * one, shows ended. After a Disconnect the list can be the last to answer.
+ */
+function withoutEndedSignIn(
+  server: ConfigurationConnectorServer,
+  rows: readonly EnvironmentConnectorSummary[],
+): ConfigurationConnectorServer {
+  const service = rows.find(
+    ({ actionSnapshot }) => actionSnapshot.tools?.serverId === server.serverId,
+  );
+  const stamp = service?.actionSnapshot.tools?.updatedAt;
+  return service !== undefined &&
+    stamp !== undefined &&
+    server.oauthConnected &&
+    server.updatedAt !== undefined &&
+    Date.parse(stamp) > server.updatedAt &&
+    connectorServiceConnection(service) === "not_connected"
+    ? { ...server, oauthConnected: false }
+    : server;
+}
+
 const LISTED_SERVICE_IDS: ReadonlySet<string> = new Set(
   CONNECTOR_LIST_SERVICES.map(({ id }) => id),
 );
@@ -515,10 +682,20 @@ export function connectorListings(input: {
   /** `servers` and GitHub's own. */
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly rows: readonly EnvironmentConnectorSummary[];
+  /** When `rows` was read. */
+  readonly readAt: number;
   readonly environmentId: string | null;
   readonly combinedUnavailable: boolean;
 }): readonly ConnectorListing[] {
-  const { servers, listed, rows, environmentId, combinedUnavailable } = input;
+  const { listed, rows, environmentId, combinedUnavailable } = input;
+  const ended = new Set(rows.map(endedToolsServerId));
+  const servers = input.servers.flatMap((server) =>
+    ended.has(server.serverId) &&
+    server.authType === "OAUTH" &&
+    !server.ownCredential
+      ? []
+      : [withoutEndedSignIn(server, rows)],
+  );
   const folded = new Map<string, ConfigurationConnectorServer>();
   const own: ConnectorListing[] = [];
   const named = new Map<string, ConnectorListing>();
@@ -539,7 +716,11 @@ export function connectorListings(input: {
     const catalogueId =
       service?.catalogueId ?? catalogueEntry(server.url)?.id ?? null;
     const name = connectorDisplayName(server);
-    const standing = serverStanding(server, model, managed);
+    const need = linearNeed(service, input.readAt);
+    const standing = standingWithBots(
+      serverStanding(server, model, managed, need),
+      service,
+    );
     const listing: ConnectorListing = {
       key: service?.catalogueId ?? serverListingKey(server.serverId),
       name,
@@ -549,12 +730,13 @@ export function connectorListings(input: {
       folded: undefined,
       model,
       standing,
+      need,
       managed,
       blocked: serviceActionUnavailable(service, server),
       words: [
         name,
         catalogueCategory(catalogueId),
-        ...accountWords(standing, service),
+        ...accountWords(standing, service, need),
         ...serverWords(server),
       ],
     };
@@ -578,7 +760,12 @@ export function connectorListings(input: {
             (entry !== undefined || service.events !== null);
       if (!offered) return [];
       const unfinished = folded.get(id);
-      const standing = serviceStanding(service);
+      const need = linearNeed(service, input.readAt);
+      const standing = standingWithBots(
+        serviceStanding(service, need),
+        service,
+      );
+      if (standing === "absent" && !connectorOffered(id)) return [];
       return [
         {
           key: id,
@@ -589,6 +776,7 @@ export function connectorListings(input: {
           folded: unfinished,
           model: null,
           standing,
+          need,
           managed: true,
           blocked:
             serviceActionUnavailable(service, unfinished) ||
@@ -599,8 +787,9 @@ export function connectorListings(input: {
             ),
           words: [
             name,
+            connectorFullName(id) ?? "",
             category ?? "",
-            ...accountWords(standing, service),
+            ...accountWords(standing, service, need),
             ...serverWords(unfinished),
           ],
         },
@@ -632,28 +821,79 @@ export function rowUnsure(
   );
 }
 
+function accountShown(
+  standing: ConnectorStanding,
+  service: EnvironmentConnectorSummary | undefined,
+): string | null {
+  if (standing === "approval")
+    return connectorApprovalWait(service)?.place ?? null;
+  return standing === "connected" || standing === "ended"
+    ? connectorShownAccount(service)
+    : null;
+}
+
 /** An account is found by its name only while the row shows it. */
 function accountWords(
   standing: ConnectorStanding,
   service: EnvironmentConnectorSummary | undefined,
+  need: LinearNeed | null,
 ): readonly string[] {
+  if (standing === "connected" && hasBotsInJira(service))
+    return (jiraBotsOf(service)?.siteUrls ?? []).map(jiraSiteName);
   const account =
-    standing === "connected" ? connectorShownAccount(service) : null;
+    standing === "unfinished"
+      ? (need?.workspace ?? null)
+      : accountShown(standing, service);
   return account === null ? [] : [account];
+}
+
+export interface SlackStanding {
+  /** What to send the workspace's admins, who have yet to approve. */
+  readonly request: string | null;
+  /** The person who connected it has left: somebody else connects it. */
+  readonly connectAgain: boolean;
+  /** Bots that were removed here and that Slack has kept. */
+  readonly leftBehind: readonly string[];
+}
+
+/** What Slack's own row says beyond the connectors list. */
+export function slackStanding(
+  { catalogueId, standing }: ConnectorListing,
+  read: SlackServiceResponse | null,
+): SlackStanding {
+  const slack = catalogueId === "slack" ? read : null;
+  const connected = standing === "connected";
+  return {
+    request: connected ? null : (slack?.waiting?.requestText ?? null),
+    connectAgain: connected && slack?.connectAgain === true,
+    leftBehind: slack?.stillInSlack ?? [],
+  };
+}
+
+/**
+ * The accounts' tools that have a line of their own. They come from another read
+ * than the accounts, and either can be older, so only the accounts have lines.
+ * While those can't be read, the tools stay reachable by themselves.
+ */
+export function githubToolsAlone(
+  { row }: Pick<GithubConnection, "row">,
+  managed: readonly ConfigurationConnectorServer[],
+): readonly ConfigurationConnectorServer[] {
+  return row === undefined ? managed : [];
 }
 
 /** The services that stand as tiles whose press connects them. */
 export function offeredServices(
   listings: readonly ConnectorListing[],
   github: Pick<GithubConnection, "row">,
-  githubServers: number,
+  handAdded: number,
 ): readonly string[] {
   const accounts = github.row?.github.accounts.length;
   return [
     ...listings.flatMap(({ key, service, standing, blocked }) =>
       service !== undefined && standing === "absent" && !blocked ? [key] : [],
     ),
-    ...(accounts === 0 && githubServers === 0 ? ["github"] : []),
+    ...(accounts === 0 && handAdded === 0 ? ["github"] : []),
   ];
 }
 
@@ -694,18 +934,250 @@ export function attemptFailure(
   );
 }
 
-/** "unread" when the bots couldn't be read. Null where there are none to show. */
-export type ConnectorBots = readonly ConnectorUsageBot[] | "unread" | null;
+/**
+ * Whether an attempt that ran out installed Traycer all the same: the account
+ * then says so on a line of its own.
+ */
+export function attemptInstalledAccount(
+  { failure }: Pick<ReturnView, "failure">,
+  accounts: readonly Pick<GithubConnectorAccount, "reason">[],
+): boolean {
+  return (
+    failure?.code === "connector_state_expired" &&
+    accounts.some(({ reason }) => reason === "installed_not_connected")
+  );
+}
+
+/** `more`: they follow bots that are named. */
+export function botCount(count: number, more: boolean): string {
+  return `${count} ${more ? "more " : ""}${count === 1 ? "bot" : "bots"}`;
+}
+
+/** What the usage read says of a connected service. */
+export interface ConnectorUse {
+  readonly configuredOnly?: boolean;
+  readonly environmentId: string;
+  /** The connected account shown on the service row, when known. */
+  readonly place?: string | null;
+  /** Null for several GitHub accounts, which are an install each. */
+  readonly installKey: string | null;
+  /** The account ID of who connected it, where that is known. */
+  readonly connectedBy: string | null;
+  /** Whether it is connected now. A paused trigger can't go on before. */
+  readonly connected: boolean;
+  readonly bots: readonly ConnectorUsageBot[];
+  /** Those set up on Channels whatever the service, by `usageBotKey`. */
+  readonly inChannels?: ReadonlySet<string>;
+  /** Bots that `bots` doesn't name. They are counted, and can't be opened. */
+  readonly more: number;
+}
+
+/** "unread" when the bots couldn't be read. Null where there is none to say. */
+export type ConnectorBots = ConnectorUse | "unread" | null;
+
+/** A service's own rows in a usage answer: one, or one for a GitHub account. */
+function usageInstalls(
+  service: EnvironmentConnectorSummary,
+  usage: ConnectorUsageResponse,
+) {
+  const provider = connectorCatalogueProvider(service.catalogueId);
+  const installKey = service.events?.installs[0]?.id;
+  return usage.installs.filter(
+    (row) =>
+      row.provider === provider &&
+      (provider === "github" || row.installKey === installKey),
+  );
+}
+
+/** Whether a bot can be given it: not while its connection needs a repair. */
+export function takesBots(
+  service: EnvironmentConnectorSummary | undefined,
+): boolean {
+  return (
+    service?.events?.status === "connected" &&
+    !connectorApprovalEnded(service) &&
+    connectorWebhookStopped(service) === null
+  );
+}
+
+/**
+ * What a row that is drawn anew may say of its bots. While they are read again
+ * that is the `last` answer, unless the connection is newer than it.
+ */
+export function usageForRow(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+  last: ConnectorUsageRead,
+): ConnectorUsageRead {
+  return usage === "loading" &&
+    last !== "loading" &&
+    last !== undefined &&
+    service !== undefined &&
+    usageInstalls(service, last).length > 0
+    ? last
+    : usage;
+}
+
+/** Whether a connected service's bots have yet to be read. */
+export function awaitsBots(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): boolean {
+  return usage === "loading" && service?.events?.status === "connected";
+}
 
 export function connectorBots(
   service: EnvironmentConnectorSummary | undefined,
   usage: ConnectorUsageRead,
 ): ConnectorBots {
-  if (service?.events?.status !== "connected" || usage === "loading")
-    return null;
+  if (service === undefined || usage === "loading") return null;
+  const connected = service.events?.status === "connected";
+  if (!connected && interruptedStanding(service) === null) return null;
   const bots = connectorUsageBots(service, usage);
-  if (bots === null) return "unread";
-  return bots.length === 0 ? null : bots;
+  if (usage === undefined || bots === null) return connected ? "unread" : null;
+  return connectorUse(service, usage, bots);
+}
+
+function connectorUse(
+  service: EnvironmentConnectorSummary,
+  usage: ConnectorUsageResponse,
+  bots: readonly ConnectorUsageBot[],
+): ConnectorUse | null {
+  const installs = usageInstalls(service, usage);
+  // "None" offers the connector to a bot. Bots this person may not see can use
+  // it too, and then "none" would be wrong.
+  if (
+    bots.length === 0 &&
+    (!takesBots(service) || installs.some(({ moreBots }) => moreBots))
+  )
+    return null;
+  const only = installs.length === 1 ? installs[0] : undefined;
+  return {
+    environmentId: usage.environmentId,
+    place: connectorShownAccount(service),
+    installKey: only?.installKey ?? null,
+    ...(installs.some(
+      (row) => row.complete && row.githubNamedBots === null,
+    ) && { configuredOnly: true }),
+    connectedBy: only?.connectedBy ?? null,
+    connected: service.events?.status === "connected",
+    bots,
+    more: connectorUnnamedBots(service, usage),
+  };
+}
+
+/**
+ * A row's bots together with those in Jira under their own names, each once.
+ * `shared` is what the shared connection's read says, null where it says none.
+ */
+export function withJiraBots(
+  shared: ConnectorUse | null,
+  environmentId: string,
+  apps: readonly JiraAppBot[],
+): ConnectorUse | null {
+  const bots = new Map(shared?.bots.map((bot) => [usageBotKey(bot), bot]));
+  const inChannels = new Set<string>();
+  for (const { jiraApp, ...bot } of apps) {
+    const key = usageBotKey(bot);
+    if (jiraApp.state !== "connected" || bots.has(key)) continue;
+    bots.set(key, bot);
+    inChannels.add(key);
+  }
+  if (inChannels.size === 0) return shared;
+  return {
+    environmentId,
+    place: shared?.place ?? null,
+    installKey: shared?.installKey ?? null,
+    connectedBy: shared?.connectedBy ?? null,
+    connected: shared?.connected ?? false,
+    bots: [...bots.values()],
+    inChannels,
+    more: shared?.more ?? 0,
+  };
+}
+
+/** The bots to list under a row. */
+export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
+  return usedBy === "unread" ? null : usedBy;
+}
+
+const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([
+  ["github", "Add GitHub to a bot"],
+  ["sentry", "Add Sentry to a bot"],
+  ["pagerduty", "Add PagerDuty to a bot"],
+]);
+
+/** What the picker is called for a connector that its row adds to a bot. */
+export function addToBotTitle(catalogueId: string | null): string | null {
+  return ADD_TO_BOT_TITLES.get(catalogueId) ?? null;
+}
+
+/** Every bot that stops with a service. Null where the read can't tell. */
+export function botsStopping(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): readonly ConnectorUsageBot[] | null {
+  if (service === undefined || usage === "loading" || usage === undefined)
+    return null;
+  return usageInstalls(service, usage).some(({ moreBots }) => moreBots)
+    ? null
+    : connectorUsageBots(service, usage);
+}
+
+/** The bots a row keeps while its connection is being repaired. */
+export function repairedBots(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): ConnectorBots {
+  return interruptedStanding(service) !== null ||
+    connectorApprovalEnded(service)
+    ? connectorBots(service, usage)
+    : null;
+}
+
+/** Whether the bots were read, and none uses it. */
+function hasNoBots(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): boolean {
+  const usedBy = connectorBots(service, usage);
+  return usedBy !== null && usedBy !== "unread" && usedBy.bots.length === 0;
+}
+
+/**
+ * Whether the row offers to stop waiting for a Linear admin. A Personal's
+ * agents work by then, so there it waits only once a link was copied.
+ */
+export function endsAdminWait(
+  need: LinearNeed | null,
+  personal: boolean,
+): boolean {
+  return need?.kind === "admin" && (need.asked !== null || !personal);
+}
+
+/** What Linear waits for, as its row and its card in a chat say it. */
+export function linearStandingLine(
+  need: LinearNeed,
+  personal: boolean,
+): { readonly tone: ConnectorTone; readonly line: string } {
+  const asked = need.kind === "admin" && need.asked !== null;
+  return {
+    tone: asked ? "busy" : "waiting",
+    line: linearNeedLine(need, personal),
+  };
+}
+
+/** Whether the connection's status should say it has no bots yet. */
+export function showsNoBots(
+  { service, standing, need }: ConnectorListing,
+  usage: ConnectorUsageRead,
+): boolean {
+  return (
+    (service?.catalogueId === "linear" || service?.catalogueId === "slack") &&
+    standing === "connected" &&
+    need === null &&
+    hasNoBots(service, usage)
+  );
 }
 
 /** Whether a GitHub account's tools can be listed and switched. */
@@ -716,12 +1188,4 @@ export function hasGithubTools(server: ConfigurationConnectorServer): boolean {
     managedGithub !== undefined &&
     item.key === managedGithub.nativeKey
   );
-}
-
-/** Which of a connected account's repositories are on, where that is known. */
-export function repositoriesOn(account: GithubConnectorAccount): string | null {
-  if (account.repositorySelection === "all") return GITHUB_ACCOUNT_COPY.all;
-  return account.repositoryCount === null
-    ? null
-    : GITHUB_ACCOUNT_COPY.count(account.repositoryCount);
 }

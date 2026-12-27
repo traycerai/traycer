@@ -1,6 +1,9 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { within } from "@testing-library/react";
 import { expect } from "vitest";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   CONNECTOR_SERVICES_PATH,
@@ -11,6 +14,7 @@ import {
 } from "./environment-connectors-support";
 import {
   SLACK_OWNERSHIP_GENERATION,
+  SLACK_INSTALL_KEY,
   catalogueEntryById,
   connectedOAuthAuthnServer,
   mountEnvPage,
@@ -23,6 +27,8 @@ import {
   offeredBy,
   waitForOffer,
 } from "./connector-list-test-support";
+import { TEAM_TEST_VIEWER } from "./team-configuration-test-support";
+import type { BotConnectorSettingsClient } from "@/hooks/bot-connectors/bot-connector-settings-client";
 
 export const SLACK_DISCONNECT_PATH = `${CONNECTOR_SERVICES_PATH}/slack/disconnect`;
 
@@ -258,8 +264,76 @@ export function moreOf(row: string): HTMLElement {
   return buttonIn(row, `More for ${row}`);
 }
 
+/** The "⋯" entry names the team the row disconnects. */
+export function disconnectEntry(_row: string): string {
+  return "Disconnect for Acme";
+}
+
 export async function offersDisconnect(row: string): Promise<void> {
   await waitForOffer(() =>
-    expect(offeredBy(connectorNamed(row))).toContain("Disconnect"),
+    expect(offeredBy(connectorNamed(row))).toContain(disconnectEntry(row)),
   );
+}
+
+export const BUILD_BOT = {
+  taskId: "build-task",
+  botOwnerKey: "build-owner",
+  botChatId: "build-chat",
+  title: "Build bot",
+};
+export const RELEASE_BOT = {
+  taskId: "release-task",
+  botOwnerKey: "release-owner",
+  botChatId: "release-chat",
+  title: "Release bot",
+};
+
+/** `bots` on the one install of `provider` that the fixtures here connect. */
+export function usageOf(
+  provider: "discord" | "pagerduty" | "github" | "sentry",
+  bots: readonly ConnectorUsageBot[],
+): ConnectorUsageResponse {
+  return {
+    environmentId: "env-a",
+    installs: [
+      {
+        provider,
+        installKey:
+          provider === "sentry" ? SLACK_INSTALL_KEY : EVENTS_INSTALL_KEY,
+        ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
+        complete: true,
+        total: bots.length,
+        bots: [...bots],
+      },
+    ],
+  };
+}
+
+/** Answers `usage.list` with what `read` says now; null fails the read. */
+export function usageClient(
+  read: () => ConnectorUsageResponse | null,
+): BotConnectorSettingsClient {
+  const signIn = { identity: TEAM_TEST_VIEWER, session: 1, credential: 1 };
+  return {
+    signIn: () => signIn,
+    subscribe: () => () => undefined,
+    send: (request) => {
+      // No Discord server, so that its row has nothing to say.
+      if (request.op === "discord.servers")
+        return Promise.resolve({
+          kind: "ok",
+          answer: { op: "discord.servers", discord: null },
+        });
+      if (request.op !== "usage.list")
+        return Promise.resolve({ kind: "not_found" });
+      if (request.part === "github")
+        return emptyConnectorUsage(request.environmentId);
+      const usage = read();
+      return Promise.resolve(
+        usage === null
+          ? { kind: "unavailable" }
+          : { kind: "ok", answer: { op: "usage.list", usage } },
+      );
+    },
+  };
 }

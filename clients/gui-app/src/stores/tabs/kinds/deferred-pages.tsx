@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
+import { HoldLaunchCover } from "@/lib/launch/launch-cover";
 import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-screen";
 import {
   draftSurfaceProvider,
@@ -12,8 +13,16 @@ export function EpicPage(props: {
   readonly tabId: string;
 }): ReactNode {
   const loaded = epicSurface.useLoaded();
+  const { visible, focused } = useTabSurfaceActivity();
   return (
     <>
+      {/* The pending screen is silent, and the task cannot say it is loading
+          until its code is here. */}
+      {!loaded && visible && focused ? (
+        <span role="status" className="sr-only">
+          Loading task…
+        </span>
+      ) : null}
       <PagePendingScreen loaded={loaded} />
       <epicSurface.Component epicId={props.epicId} tabId={props.tabId} />
     </>
@@ -47,5 +56,11 @@ export function DraftPage(props: { readonly draftId: string }): ReactNode {
  */
 function PagePendingScreen(props: { readonly loaded: boolean }): ReactNode {
   const { visible } = useTabSurfaceActivity();
-  return props.loaded || !visible ? null : <DelayedRoutePendingScreen />;
+  if (props.loaded || !visible) return null;
+  return (
+    <>
+      <HoldLaunchCover />
+      <DelayedRoutePendingScreen />
+    </>
+  );
 }

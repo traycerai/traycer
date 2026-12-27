@@ -35,6 +35,9 @@ export function singleSpecialSegment(
  * A person's reaction: it is drawn as a mark under the bot's bubble it names
  * (`person-reaction-rows.ts`), never as a bubble of its own.
  *
+ * PagerDuty's Allow note starts a bot turn. The trigger card already says
+ * what is watched, and hosts can vary the instructions after the first sentence.
+ *
  * The legacy auto-mode judge notice. Hosts no longer write it - the judge's reason rides
  * the approval card it escalated to, and a durable line that outlived its
  * condition read as a present fault long after the mode was switched - but
@@ -47,8 +50,14 @@ export function singleSpecialSegment(
  * `ChatMessage`, which paints nothing for one that reaches it anyway.
  */
 export function rowPaintsNothing(message: ChatMessageModel): boolean {
+  const outside = message.externalMessage;
   return (
     singleSpecialSegment(message.segments)?.kind === "auto-judge-notice" ||
+    (outside?.sender.provider === "pagerduty" &&
+      outside.note?.kind === "told" &&
+      message.content.startsWith(
+        "A person allowed the trigger the bot asked for on PagerDuty.",
+      )) ||
     personReactionOfRow(message) !== null
   );
 }

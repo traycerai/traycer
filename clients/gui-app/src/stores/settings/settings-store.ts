@@ -92,6 +92,8 @@ export type LinkOpenMode = "in-app" | "external";
 export type LinkKindSetting = "markdown" | "terminal" | "github" | "image";
 /** Global default plus per-kind overrides for where an app link opens. */
 export interface LinkOpenSettings {
+  /** Distinguishes a deliberate return to the default from untouched settings. */
+  chosen?: true;
   default: LinkOpenMode | "per-kind";
   markdown: LinkOpenMode;
   terminal: LinkOpenMode;
@@ -253,7 +255,7 @@ export interface SettingsState {
   defaultPermissionWasRemoved: boolean;
   preventSleepWhileRunning: boolean;
   /**
-   * Which office view an epic's agent office opens on when nobody has picked
+   * Which office view an epic's office opens on when nobody has picked
    * one for that tile.
    *
    * A DEFAULT, not a setting the tiles follow: a tile that has been given a
@@ -762,7 +764,7 @@ export const useSettingsStore = create<SettingsState>()(
       setBrowserSearchEngine: (browserSearchEngine) =>
         set({ browserSearchEngine }),
       setLinkOpen: (patch) => {
-        set((s) => ({ linkOpen: { ...s.linkOpen, ...patch } }));
+        set((s) => ({ linkOpen: { ...s.linkOpen, ...patch, chosen: true } }));
       },
       addBrowserDevOrigin: (origin) => {
         withPreferenceOperation(
@@ -1148,8 +1150,22 @@ export function isAgentTabSurfacing(
  * defers to the per-kind overrides. */
 export function linkOpenModeForKind(
   settings: LinkOpenSettings,
-  kind: LinkKindSetting,
+  kind: LinkKindSetting | "service",
 ): LinkOpenMode {
+  if (kind === "service") {
+    // Older clients persisted the defaults even without a choice. Any
+    // non-default value is evidence the person set how links should open.
+    if (settings.default === "per-kind") return settings.markdown;
+    if (
+      !settings.chosen &&
+      settings.markdown === "in-app" &&
+      settings.terminal === "in-app" &&
+      settings.github === "in-app" &&
+      settings.image === "in-app"
+    )
+      return "external";
+    return settings.default;
+  }
   return settings.default === "per-kind" ? settings[kind] : settings.default;
 }
 
@@ -1192,6 +1208,7 @@ function resolvePersistedLinkOpen(
     ? persisted.linkOpen
     : {};
   return {
+    ...(stored.chosen === true ? { chosen: true } : {}),
     default: resolveLinkOpenDefault(
       stored.default,
       persisted.browserLinkDefaultMode,

@@ -1,9 +1,13 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { NotificationsMobileSheet } from "@/components/notifications/notifications-mobile-sheet";
+import {
+  dispatchAction,
+  type KeybindingRouter,
+} from "@/lib/keybindings/dispatch";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 
@@ -33,6 +37,24 @@ vi.mock("@/components/notifications/notifications-popover", () => ({
   NotificationsPopover: () => <div data-testid="notifications-center" />,
 }));
 
+function noopRouter(): KeybindingRouter {
+  return {
+    getPathname: () => "/",
+    navigateHome: () => undefined,
+    navigateSettings: () => undefined,
+    navigateToEpic: () => undefined,
+    navigateToEpicTab: () => undefined,
+    navigateToEpicList: () => undefined,
+    navigateSettingsSection: () => undefined,
+    navigateToTabIntent: () => undefined,
+    goBack: () => undefined,
+    goForward: () => undefined,
+    isHistoryNavAvailable: () => false,
+    canGoBack: () => false,
+    canGoForward: () => false,
+  };
+}
+
 describe("NotificationsMobileSheet", () => {
   beforeEach(() => {
     shell.mobile = true;
@@ -51,18 +73,36 @@ describe("NotificationsMobileSheet", () => {
     expect(await screen.findByTestId("notifications-center")).not.toBeNull();
   });
 
-  it.each(["hidden", "expanded"] as const)(
-    "draws nothing where the strip stands at level 1 (%s)",
-    (form) => {
-      render(
-        <MobileStripFormContext.Provider value={form}>
-          <NotificationsMobileSheet />
-        </MobileStripFormContext.Provider>,
-      );
+  it("draws the center in a sheet where the sidebar and its bell are off screen", async () => {
+    render(
+      <MobileStripFormContext.Provider value="hidden">
+        <NotificationsMobileSheet />
+      </MobileStripFormContext.Provider>,
+    );
 
-      expect(screen.queryByTestId("notifications-center")).toBeNull();
-    },
-  );
+    expect(await screen.findByTestId("notifications-center")).not.toBeNull();
+  });
+
+  it("draws nothing where the sidebar is docked, whose bell opens the center", () => {
+    render(
+      <MobileStripFormContext.Provider value="expanded">
+        <NotificationsMobileSheet />
+      </MobileStripFormContext.Provider>,
+    );
+
+    expect(screen.queryByTestId("notifications-center")).toBeNull();
+  });
+
+  it("opens for the notifications shortcut", async () => {
+    useNotificationsPopoverStore.getState().setOpen(false);
+    render(<NotificationsMobileSheet />);
+    expect(screen.queryByTestId("notifications-center")).toBeNull();
+
+    act(() => {
+      dispatchAction("app.notifications.open", noopRouter());
+    });
+    expect(await screen.findByTestId("notifications-center")).not.toBeNull();
+  });
 
   it("leaves the popover as the only center in a narrow window with desktop chrome", async () => {
     shell.desktopMenus = true;

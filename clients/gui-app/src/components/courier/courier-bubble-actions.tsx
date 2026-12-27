@@ -9,7 +9,10 @@ import {
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
 import { CourierFocusMenuItem } from "@/components/courier/courier-focus-menu";
-import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
+import {
+  beforeAccessMark,
+  useCourierFocusMenu,
+} from "@/components/courier/use-courier-focus-menu";
 import { useCourierSiblingThreads } from "@/components/courier/courier-sibling-threads";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
@@ -669,7 +672,7 @@ function controlUnder(
     // has no rects to meet a key.
     if (
       typeof control.checkVisibility === "function" &&
-      !control.checkVisibility({ visibilityProperty: true })
+      !control.checkVisibility({ checkVisibilityCSS: true })
     ) {
       continue;
     }
@@ -1071,6 +1074,7 @@ export function BubbleActionButton(props: {
         variant="ghost"
         size={size}
         aria-label={props.label}
+        data-before-access={beforeAccessMark(props.label)}
         data-own-hit-area={ownHitArea(size)}
         tabIndex={actionTabIndex(size)}
         onMouseDown={(event) => {

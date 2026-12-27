@@ -27,11 +27,23 @@ vi.mock("@/stores/use-own-turn-epic-ids", () => ({
   useOwnTurnEpicIds: () => hookState.workingEpicIds,
 }));
 
-vi.mock("@/stores/auth/auth-store", () => ({
-  authorizesCloudCapability: () => true,
-  useAuthStore: (selector: (state: { status: string }) => boolean) =>
-    selector({ status: "authenticated" }),
-}));
+vi.mock("@/stores/auth/auth-store", () => {
+  const snapshot = {
+    status: "signed-in" as const,
+    profile: null,
+    contextMetadata: null,
+  };
+  return {
+    authorizesCloudCapability: () => true,
+    useAuthStore: Object.assign(
+      <T,>(selector: (state: typeof snapshot) => T): T => selector(snapshot),
+      {
+        getState: () => snapshot,
+        subscribe: () => () => undefined,
+      },
+    ),
+  };
+});
 
 vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
   useEpicGetTaskContexts: (ids: readonly string[]) => {

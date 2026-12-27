@@ -1,20 +1,19 @@
 /**
- * The absolute property required of the board text ladder: it
- * never emits a rung wider than the board it names, at ANY supported width
- * or zoom. `office-signs.test.ts` pins the three specific reproductions
- * found; this file is the general property run over every real
- * view's real plan, so a fourth reproduction nobody thought to write down
- * cannot slip back in.
+ * The absolute property required of a board: what it says is never wider than
+ * its own tiles and what it takes from the plate beside it, and a board that
+ * counts always says a number. `office-signs.test.ts` pins single boards; this
+ * file runs the property over every real view's real plan.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import {
   OFFICE_SIGN_FONT_PX,
   OFFICE_SIGN_LETTER_SPACING_EM,
   OFFICE_SIGN_PADDING_X,
-  officeBoardText,
   officeBoardWidthPx,
   officeSignsToDraw,
+  type OfficeSignToDraw,
 } from "@/lib/comm-graph/office/office-signs";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
 import type {
@@ -122,10 +121,9 @@ interface RealBoardPlan {
 function realBoardPlanFor(viewId: OfficeViewId): RealBoardPlan {
   const epic = makeTestEpic("triage", 309, 1);
   const statusById = new Map(epic.statusById);
-  const partition = partitionOfficePopulation({
+  const partition = shownOfficePopulation({
     agents: epic.agents,
-    statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(statusById),
   });
   const layout = OFFICE_VIEWS[viewId].plan({
     agents: epic.agents,
@@ -133,8 +131,11 @@ function realBoardPlanFor(viewId: OfficeViewId): RealBoardPlan {
     activityById: new Map(),
     occupancy: new Map(),
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     viewport: { width: 1040, height: 700 },
     previous: null,
+    draft: null,
   });
   const boardSigns = layout.signs.filter(
     (sign) => sign.kind === "board" || sign.kind === "hq-board",
@@ -143,72 +144,64 @@ function realBoardPlanFor(viewId: OfficeViewId): RealBoardPlan {
   return { layout, boardSigns, statusById, visibleAgentIds };
 }
 
-/**
- * `null` when the rung `officeBoardText` chose fits; the offender string
- * (view, sign kind, width, zoom, name pool, the text, and both measurements)
- * otherwise. Pulled out of the four-deep loop below so that loop's own body
- * stays a single statement rather than nesting a fifth block inside it.
- */
-function overflowOffenderFor(args: {
+/** The one sign as `officeSignsToDraw` draws it at `zoom`. */
+function drawnBoard(args: {
   readonly viewId: OfficeViewId;
+  readonly plan: RealBoardPlan;
   readonly sign: OfficeSign;
-  readonly poolLabel: string;
   readonly nameById: ReadonlyMap<string, string>;
-  readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
-  readonly visibleAgentIds: ReadonlySet<string>;
   readonly zoom: number;
-}): string | null {
-  const {
-    viewId,
-    sign,
-    poolLabel,
+}): OfficeSignToDraw {
+  const { nameById, plan, sign, viewId, zoom } = args;
+  const [drawn] = officeSignsToDraw({
+    floors: plan.layout.floors,
+    civicTally: NO_CIVIC_COUNTS,
+    clock: STILL_SIGN_CLOCK,
+    signs: [sign],
+    visibleAgentIds: plan.visibleAgentIds,
+    statusById: plan.statusById,
     nameById,
-    statusById,
-    visibleAgentIds,
+    hostNameById: new Map(),
+    projector: OFFICE_VIEWS[viewId].painter.projector(plan.layout),
+    lod: 1,
     zoom,
-  } = args;
-  const available = officeBoardWidthPx(sign, zoom);
-  const text = officeBoardText({
-    sign,
-    statusById,
-    visibleAgentIds,
-    nameById,
-    available,
     measure,
   });
-  const measured = measure(text);
-  if (measured <= available) return null;
-  return (
-    `${viewId}/${sign.kind}/widthTiles=${sign.widthTiles}/zoom=${zoom}/names=${poolLabel}: ` +
-    `"${text}" measures ${measured}px > ${available}px available`
-  );
+  return drawn;
 }
 
-describe("board text never overflows its board - the F11 absolute property", () => {
-  it("keeps every board's chosen rung within the board's own width, at every supported zoom, for every real board every real view produces", () => {
+/** `null` for a board that keeps the property, and what breaks it otherwise. */
+function offenderFor(drawn: OfficeSignToDraw, zoom: number): string | null {
+  const { shiftLeftPx, sign, text } = drawn;
+  // It stands left by half of what it takes.
+  const available = officeBoardWidthPx(sign, zoom) + shiftLeftPx * 2;
+  const counts = sign.kind === "board";
+  const says = counts ? /\d/.test(text) : text !== "";
+  if (says && measure(text) <= available + 1e-9) return null;
+  return `${sign.kind}/widthTiles=${sign.widthTiles}/zoom=${zoom}: "${text}" measures ${measure(text)}px of ${available}px`;
+}
+
+describe("a board stays within its tiles and what it takes of the plate beside it", () => {
+  it("says something that fits there, at every supported zoom, on every real board of every real view", () => {
     const offenders: string[] = [];
     let combinationsChecked = 0;
     const distinctWidthTiles = new Set<number>();
 
     for (const viewId of OFFICE_VIEW_IDS) {
-      const { boardSigns, statusById, visibleAgentIds } =
-        realBoardPlanFor(viewId);
+      const plan = realBoardPlanFor(viewId);
       for (const pool of NAME_POOLS) {
-        const nameById = namesFor([...visibleAgentIds], pool.names);
-        for (const sign of boardSigns) {
+        const nameById = namesFor([...plan.visibleAgentIds], pool.names);
+        for (const sign of plan.boardSigns) {
           distinctWidthTiles.add(sign.widthTiles);
           for (const zoom of ZOOMS) {
             combinationsChecked += 1;
-            const offender = overflowOffenderFor({
-              viewId,
-              sign,
-              poolLabel: pool.label,
-              nameById,
-              statusById,
-              visibleAgentIds,
+            const offender = offenderFor(
+              drawnBoard({ viewId, plan, sign, nameById, zoom }),
               zoom,
-            });
-            offenders.push(...(offender === null ? [] : [offender]));
+            );
+            offenders.push(
+              ...(offender === null ? [] : [`${viewId}: ${offender}`]),
+            );
           }
         }
       }
@@ -241,54 +234,24 @@ describe("board text never overflows its board - the F11 absolute property", () 
     expect(boardSigns.every((sign) => sign.kind === "hq-board")).toBe(true);
   });
 
-  it("drops a one-tile board's sign entry entirely at the lowest lettered zoom, and draws one again once the zoom clears it (officeSignsToDraw, not just officeBoardText)", () => {
-    // The measured-text property above cannot see this half of the fix: at
-    // the lowest zoom a one-tile board's chosen rung is now the EMPTY
-    // string, and `officeBoardText` alone never says whether an empty rung
-    // became a blank plate or no sign entry at all. `officeSignsToDraw` is
-    // the one that decides that, so this case calls the real resolver.
+  it("says how many on a one-tile board at the lowest lettered zoom", () => {
     const viewId: OfficeViewId = "towers";
-    const { layout, statusById, visibleAgentIds } = realBoardPlanFor(viewId);
-    const oneTileBoard = layout.signs.find(
-      (sign) => sign.kind === "board" && sign.widthTiles === 1,
-    );
-    if (oneTileBoard === undefined) {
+    const plan = realBoardPlanFor(viewId);
+    const sign = plan.boardSigns.find((one) => one.widthTiles === 1);
+    if (sign === undefined) {
       throw new Error(
-        `expected ${viewId}'s real plan to place a one-tile board sign`,
+        `expected ${viewId}'s real plan to place a one-tile board`,
       );
     }
-    const nameById = namesFor([...visibleAgentIds], SINGLE_WORD_NAMES);
-    const projector = OFFICE_VIEWS[viewId].painter.projector(layout);
-    const drawnAt = (zoom: number) =>
-      officeSignsToDraw({
-        floors: layout.floors,
-        civicTally: NO_CIVIC_COUNTS,
-        clock: STILL_SIGN_CLOCK,
-        signs: [oneTileBoard],
-        visibleAgentIds,
-        statusById,
-        nameById,
-        hostNameById: new Map(),
-        projector,
-        lod: 1,
-        zoom,
-        measure,
-      });
 
-    // The failure text this reproduced before the fix: `officeBoardText`
-    // returning "…" at 14.8px against an 11.2px board. Below the fix's
-    // empty-rung/dropped-entry pair, this drew a bare 14.8px-wide plate
-    // over 11.2px of board - painted over whatever sits beside it.
-    const atLowestZoom = drawnAt(0.7);
-    expect(atLowestZoom).toEqual([]);
+    const drawn = drawnBoard({
+      viewId,
+      plan,
+      sign,
+      nameById: new Map(),
+      zoom: 0.7,
+    });
 
-    // The control: at zoom 1 the same board has 16px, which clears the
-    // single glyph (14.8px), so an entry IS drawn - proving the absence
-    // above is the fit rule and not `officeSignsToDraw` dropping every
-    // one-tile board unconditionally.
-    const atUnitZoom = drawnAt(1);
-    expect(atUnitZoom).toHaveLength(1);
-    expect(atUnitZoom[0].sign).toBe(oneTileBoard);
-    expect(atUnitZoom[0].text.length).toBeGreaterThan(0);
+    expect(drawn.text).toBe(`${sign.agentIds.length}`);
   });
 });

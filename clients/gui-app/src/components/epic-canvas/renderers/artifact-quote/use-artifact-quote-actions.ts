@@ -11,10 +11,10 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   readArtifactPin,
-  useArtifactPin,
+  useArtifactPinOn,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
   drawableIndexArtifact,
@@ -70,7 +70,8 @@ export interface ArtifactQuoteActions {
  * The artifact's title and status are read at send time, from its pin where
  * the task is read through the index lane, else from the open-epic
  * projection: the chip is a citation of the artifact as it is now, and the
- * title may have changed since the tile was opened.
+ * title may have changed since the tile was opened. While the index is
+ * withheld it cites the artifact as last answered.
  */
 export function useArtifactQuoteActions(
   args: UseArtifactQuoteActionsArgs,
@@ -83,8 +84,8 @@ export function useArtifactQuoteActions(
   const revealChat = useRevealChatInTab({ epicId, viewTabId });
 
   // Held while the actions are mounted, so the row is current at send time.
-  const indexSession = useArtifactIndexSession();
-  useArtifactPin(indexSession === null ? null : artifactId, "row");
+  const indexSession = useArtifactIndexDisplaySession();
+  useArtifactPinOn(indexSession, artifactId, "row");
 
   const buildQuote = useCallback(
     (snapshot: QuoteContent): ArtifactQuote => {

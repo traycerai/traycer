@@ -70,7 +70,7 @@ describe("MCP connector catalogue matching", () => {
     }
     expect(
       CONNECTOR_SERVICE_ONLY_CATALOGUE.map((entry) => entry.id).sort(),
-    ).toEqual(["discord", "teams", "telegram", "webhook"]);
+    ).toEqual(["discord", "teams", "telegram", "traycer", "webhook"]);
   });
 
   it("maps the Jira provider to its Atlassian catalogue entry", () => {
