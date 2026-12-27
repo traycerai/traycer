@@ -22,7 +22,7 @@ import {
 import {
   statedCloudChatPublicId,
   withKnownChatTilePublicId,
-} from "@/lib/chats/chat-open-tile-ref";
+} from "@/lib/chats/held-chat-public-id";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import {

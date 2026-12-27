@@ -20,6 +20,7 @@ import {
 } from "@traycer/protocol/host/environment/arm-streams";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { PlainTerminalRecord } from "@traycer/protocol/host/terminal/plain-schemas";
+import { publishHeldEnvironmentArmChatReader } from "@/lib/environment-arm/held-environment-arm-chats";
 import type { EnvironmentArmGraph } from "@/lib/comm-graph/compose-comm-graph-events";
 import {
   createEnvironmentArmLanes,
@@ -73,6 +74,26 @@ export function publishEnvironmentArmScope(
     publishedArmState.graphPending === graphPending
   )
     return;
+  if (publishedArmState.scope !== scope) {
+    publishHeldEnvironmentArmChatReader(
+      scope !== null && scope.supported.has("environment.chats.subscribe")
+        ? {
+            viewerId: scope.viewerId,
+            environmentIds: scope.environmentIds,
+            read: (taskId, environmentId) =>
+              chatLanes.read(
+                laneKey(
+                  "environment.chats.subscribe",
+                  scope,
+                  environmentId,
+                  taskId,
+                ),
+                NO_CHATS,
+              ).chats,
+          }
+        : null,
+    );
+  }
   publishedArmState = { scope, discovery, graphPending };
   for (const listener of [...scopeListeners]) listener();
 }
@@ -220,26 +241,6 @@ const ENDED_CHATS: ChatsState = Object.freeze({
   chats: Object.freeze([]),
 });
 const chatLanes = createEnvironmentArmLanes<ChatsState, ChatsFrame>();
-
-/** The team's already held chat rows, without starting an arm. */
-export function readHeldEnvironmentArmChats(
-  taskId: string,
-  viewerId: string,
-  environmentId: string,
-): readonly CloudChatSummaryV17[] {
-  const scope = readEnvironmentArmScope();
-  if (
-    scope?.viewerId !== viewerId ||
-    !scope.supported.has("environment.chats.subscribe") ||
-    !scope.environmentIds.includes(environmentId)
-  ) {
-    return NO_CHATS.chats;
-  }
-  return chatLanes.read(
-    laneKey("environment.chats.subscribe", scope, environmentId, taskId),
-    NO_CHATS,
-  ).chats;
-}
 
 /**
  * The task's chats that its team environments own, as the pool's

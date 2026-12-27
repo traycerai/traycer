@@ -1,10 +1,8 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
-import {
-  makeChatOpenTileRef,
-  knownChatPublicId,
-} from "@/lib/chats/chat-open-tile-ref";
+import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";

@@ -214,6 +214,7 @@ describe("useCloudChatList with the environment arm", () => {
       const received = rendered.result.current.data?.chats[0];
       expect(received).toMatchObject({ title: "New title", publicId });
       const request = makeBoundChatTileRef({ ...address, publicId: null });
+      expect(request.publicId).toBe(publicId);
       const hit = openTileHit(
         { node: request, dedupe: true, modifiers: null },
         {
