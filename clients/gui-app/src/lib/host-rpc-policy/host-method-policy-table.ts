@@ -1106,6 +1106,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "host.fileTransfer.digest": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "host.fileTransfer.read": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1404,6 +1409,17 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.deleteChat": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Reparenting a chat changes document hierarchy.
   "epic.reparentChat": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Optional host capability, read-only: what a role change would do. Never
+  // polled: asked when a person opens the choice, and again after a reconnect.
+  "epic.previewChatRoleChange": { ...LATEST_SCHEDULING, poll: null },
+  // Changing a chat's role writes chats. An undo follows its change by the
+  // undo id in the answer, not by this queue: requests with other parameters
+  // do not wait for each other.
+  "epic.changeChatRole": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -2986,18 +3002,6 @@ export const HOST_METHOD_POLL_TABLE = {
   // what delivers that (see `autoJudge.set` above - two bodies are two queue
   // keys); `autoPolicyWriteScope` on `useAutoPolicySetMutation` is.
   "autoPolicy.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // The account-wide chat auto-archive setting. Read on Settings mount, never
-  // polled: another device's save reaches this host's cache on its own
-  // 5-minute refresh, and a timer here would only wake the host for it.
-  "chatAutoArchive.get": { ...LATEST_SCHEDULING, poll: null },
-  // Last-write-wins on the server, ordered on the client by
-  // `chatAutoArchiveWriteScope` on `useChatAutoArchiveSetMutation`, exactly as
-  // `autoPolicy.set` above.
-  "chatAutoArchive.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

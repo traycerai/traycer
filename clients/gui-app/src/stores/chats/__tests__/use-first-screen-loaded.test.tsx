@@ -1,3 +1,4 @@
+import { useTranscriptOnScreen } from "../use-transcript-on-screen";
 import { createPublishedChatSessionHandle } from "@/lib/chats/published-chat-session";
 import {
   evictChatTabState,
@@ -13,7 +14,10 @@ import { transcriptListRows } from "../transcript-list-rows";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoreApi } from "zustand";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionState,
+} from "@/stores/chats/chat-session-store";
 import {
   transcriptIndexOf,
   type TranscriptIndex,
@@ -29,6 +33,8 @@ import { AT_THE_NEWEST } from "./background-transcript-fixtures";
 import {
   answer,
   createHarness,
+  fakeStreams,
+  storeOptions,
   inIndex,
   oneRow,
   streamAt,
@@ -143,46 +149,111 @@ function askedOrdinals(stream: FakeStream): readonly number[] {
 }
 
 describe("useFirstScreenLoaded", () => {
+  function silentTail(positional: boolean): SnapshotFrame {
+    const template = oldTurnOf(hostTranscript("none", 100));
+    if (template.role !== "assistant")
+      throw new Error("Expected assistant fixture");
+    const tailMessages = Array.from({ length: 20 }, (_, at) => ({
+      ...template,
+      messageId: "work-" + at,
+      turnId: "turn-" + at,
+      startedAt: 100 + at,
+      timestamp: 101 + at,
+      blocks: [
+        {
+          type: "text" as const,
+          blockId: "step-" + at,
+          text: "internal",
+          status: "completed" as const,
+          timestamp: 101 + at,
+          providerNotice: null,
+        },
+      ],
+    }));
+    const frame = snapshot({
+      rowCount: 200,
+      tailFromOrdinal: 180,
+      tailMessages,
+    });
+    if (positional) return frame;
+    const tail = {
+      ...frame.snapshot.tail,
+      rowIds: tailMessages.map((m) => "assistant:" + m.turnId),
+    };
+    return { ...frame, snapshot: { ...frame.snapshot, tail } };
+  }
+
+  function singleWindow(pool: boolean): Harness {
+    if (!pool) return createHarness("detailed", false);
+    const session = fakeStreams(true, null);
+    return {
+      handle: createChatSessionStore(storeOptions(session)),
+      session,
+      beside: fakeStreams(true, null),
+    };
+  }
+
+  it.each([
+    { positional: false, disconnect: false, pool: false },
+    { positional: false, disconnect: true, pool: false },
+    { positional: true, disconnect: false, pool: false },
+    { positional: true, disconnect: true, pool: false },
+    { positional: false, disconnect: false, pool: true },
+    { positional: true, disconnect: true, pool: true },
+  ])(
+    "keeps Detailed until shared Focused rows arrive (positional $positional, disconnect $disconnect, pool $pool)",
+    ({ positional, disconnect, pool }) => {
+      const harness = singleWindow(pool);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      answer(stream, silentTail(positional));
+      const { result, rerender } = renderHook(
+        (wanted: TranscriptIndex) =>
+          useTranscriptOnScreen(harness.handle, wanted, null, {
+            opening: AT_THE_NEWEST,
+            newestFirst: false,
+          }),
+        { initialProps: "detailed" as TranscriptIndex },
+      );
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      rerender("focused");
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      expect(stream.ranges).toHaveLength(1);
+      act(() => {
+        vi.advanceTimersByTime(3_500);
+      });
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      if (disconnect) {
+        act(() =>
+          stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+        );
+        expect(result.current).toMatchObject({
+          index: "detailed",
+          loaded: true,
+        });
+      } else {
+        act(() =>
+          answerLastAsk(
+            stream,
+            chatOf(180, () => false),
+          ),
+        );
+        expect(result.current).toMatchObject({
+          index: "focused",
+          loaded: true,
+        });
+      }
+    },
+  );
+
   it.each([false, true])(
     "reads above silent work before the first chunk and protects only the screen (heavy prefix %s)",
     (heavy) => {
       vi.stubGlobal("innerHeight", 844);
-      const template = oldTurnOf(hostTranscript("none", 100));
-      if (template.role !== "assistant")
-        throw new Error("Expected assistant fixture");
       const harness = createHarness("focused", true);
       harnesses.push(harness);
       const stream = streamAt(harness.session, 0);
-      const tailMessages = Array.from({ length: 20 }, (_, at) => ({
-        ...template,
-        messageId: "work-" + at,
-        turnId: "turn-" + at,
-        startedAt: 100 + at,
-        timestamp: 101 + at,
-        blocks: [
-          {
-            type: "text" as const,
-            blockId: "step-" + at,
-            text: "internal",
-            status: "completed" as const,
-            timestamp: 101 + at,
-            providerNotice: null,
-          },
-        ],
-      }));
-      const frame = snapshot({
-        rowCount: 200,
-        tailFromOrdinal: 180,
-        tailMessages,
-      });
-      const tail = {
-        ...frame.snapshot.tail,
-        rowIds: tailMessages.map((m) => "assistant:" + m.turnId),
-      };
-      answer(
-        stream,
-        inIndex("focused", { ...frame, snapshot: { ...frame.snapshot, tail } }),
-      );
+      answer(stream, inIndex("focused", silentTail(false)));
       const { result } = draw(harness, AT_THE_NEWEST);
       expect(result.current).toBe(false);
       expect(stream.ranges).toHaveLength(1);
@@ -538,6 +609,43 @@ describe("useFirstScreenLoaded", () => {
     // The newest screen is further down, and is not waited for.
     expect(Math.max(...askedOrdinals(stream))).toBeLessThan(30);
   });
+
+  it.each([true, false])(
+    "keeps the Focused fold on a shared window while Detailed lacks earlier rows (pool %s)",
+    (pool) => {
+      const chat = chatOf(40, () => false);
+      const harness = singleWindow(pool);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      deliver(stream, "detailed", chat, 38);
+      const folded: ViewOpening = {
+        ...AT_THE_NEWEST,
+        oldHistory: {
+          version: 1,
+          state: "folded",
+          messageId: "u-38",
+          at: chat.entries[38].createdAt,
+        },
+      };
+      const { result, rerender } = renderHook(
+        (wanted: TranscriptIndex) =>
+          useTranscriptOnScreen(harness.handle, wanted, null, {
+            opening: wanted === "focused" ? folded : AT_THE_NEWEST,
+            newestFirst: false,
+          }),
+        { initialProps: "focused" as TranscriptIndex },
+      );
+      expect(result.current).toMatchObject({ index: "focused", loaded: true });
+      act(() =>
+        stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+      );
+      rerender("detailed");
+      act(() => {
+        vi.advanceTimersByTime(3_500);
+      });
+      expect(result.current).toMatchObject({ index: "focused", loaded: true });
+    },
+  );
 
   it("neither asks nor waits for the rows a closed fold holds", () => {
     const chat = chatOf(40, () => false);

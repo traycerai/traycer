@@ -1,6 +1,6 @@
+import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useConnectorServiceRereads } from "@/hooks/environment/use-connector-service-rereads";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
-import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   useGithubConnect,
   type GithubChoice,
@@ -191,7 +191,7 @@ import {
 } from "./teams-connection-model";
 import { TeamsVisitStanding } from "./teams-connection-row";
 import { useDropLinkOnClose, useFirstBotPicker } from "./use-first-bot-picker";
-import { DISCONNECT_FAILED } from "./use-server-writes";
+import { DISCONNECT_FAILED, useServerWriteSlot } from "./use-server-writes";
 import {
   useTeamsListing,
   type TeamsListing,
@@ -335,6 +335,7 @@ function McpPage(props: {
     <SettingsPanelShell
       title={CONNECTOR_LIST_COPY.title}
       description={reachLine ?? undefined}
+      descriptionIncludesScope={reachLine !== null}
       headerControls={props.headerControls}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
@@ -599,7 +600,7 @@ interface ExistingTokenConnector {
 interface CustomConnector {
   /** What the form starts with. */
   readonly text: string;
-  readonly opener: HTMLElement;
+  readonly activation: OverlayActivation;
 }
 
 function visibleConnectorDialogs(
@@ -819,7 +820,7 @@ function ConnectorWriteDialogs(props: {
         <AddConnectorDialog
           text={props.adding.text}
           services={props.offered}
-          returnFocusTo={props.adding.opener}
+          returnFocusTo={props.adding.activation}
           notice={null}
           fence={null}
           onConnect={props.onConnect}
@@ -1103,11 +1104,13 @@ function EnvironmentMcpServers({
   const [fallback, setFallback] = useState<NewTokenConnector | null>(null);
   const [editingToken, setEditingToken] =
     useState<ExistingTokenConnector | null>(null);
-  const disconnectSlot = useWriteSlot<"disconnect">();
+  const disconnectSlot = useServerWriteSlot("disconnect");
   const [jiraAsked, setJiraAsked] = useState<JiraBotAsked | null>(null);
   const [search, setSearch] = useState("");
   useEffect(() => subscribeConnectorReveal(() => setSearch("")), []);
-  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const [issue, setIssue] = useState<
+    (ConfigurationWriteIssue & { readonly toolsServerId?: string }) | null
+  >(null);
   const [connectRefusal, setConnectRefusal] =
     useState<SavedConnectRefusal | null>(null);
   // A spent read may take down the rows before the mutation callback runs.
@@ -1499,7 +1502,7 @@ function EnvironmentMcpServers({
         return;
       }
       const send = (): void => {
-        const release = disconnectSlot.take("disconnect");
+        const release = disconnectSlot.take(toolsId ?? null);
         if (release === null) return;
         startPress();
         void direct
@@ -1549,7 +1552,7 @@ function EnvironmentMcpServers({
       reach,
       opener,
       send: () => {
-        const release = disconnectSlot.take("disconnect");
+        const release = disconnectSlot.take(toolsServerId);
         if (release === null) return;
         setIssue(null);
         startPress();
@@ -1686,7 +1689,7 @@ function EnvironmentMcpServers({
         reach: null,
         opener,
         send: () => {
-          const release = disconnectSlot.take("disconnect");
+          const release = disconnectSlot.take(server.serverId);
           if (release === null) return;
           setIssue(null);
           startPress();
@@ -1759,9 +1762,9 @@ function EnvironmentMcpServers({
     });
   };
   const onAddCustom = canEdit
-    ? (text: string, opener: HTMLElement): void => {
+    ? (text: string, activation: OverlayActivation): void => {
         startPress();
-        setAdding({ text, opener });
+        setAdding({ text, activation });
       }
     : null;
   const connectFromForm = (target: ConnectorFormTarget): void => {
@@ -1778,7 +1781,7 @@ function EnvironmentMcpServers({
     }
     const listing = listings.find(({ key }) => key === target.catalogueId);
     if (listing !== undefined && adding !== null)
-      pressConnector(listing, adding.opener);
+      pressConnector(listing, adding.activation.opener);
   };
   const writeDialogs = (
     <ConnectorWriteDialogs
@@ -1862,6 +1865,14 @@ function EnvironmentMcpServers({
   }
   const settings = {
     ...rowPage,
+    pageCurrent,
+    onToolIssue: (serverId: string, next: ConfigurationWriteIssue) => {
+      // Saves on different connectors can settle in the same render.
+      setIssue((current) => {
+        if (next !== null) return { ...next, toolsServerId: serverId };
+        return current?.toolsServerId === serverId ? null : current;
+      });
+    },
     environmentId,
     rows: combined,
     slack,
@@ -1882,7 +1893,7 @@ function EnvironmentMcpServers({
       { cancel }: ConnectorApprovalWait,
     ): void => {
       if (environmentId === null) return;
-      const release = disconnectSlot.take("disconnect");
+      const release = disconnectSlot.take(null);
       if (release === null) return;
       startPress();
       void cancelApproval

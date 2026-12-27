@@ -1,3 +1,4 @@
+import { appendBlocks } from "@/lib/composer/composer-blocks";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -39,22 +40,7 @@ export function buildQuoteBlockquote(snapshot: QuoteTextSnapshot): JsonContent {
   };
 }
 
-/**
- * Appends `blocks` to a doc's top-level content, dropping a single existing
- * trailing empty paragraph first so repeat quotes don't accumulate blank gaps
- * between them.
- */
-export function appendBlocks(
-  doc: JsonContent,
-  blocks: ReadonlyArray<JsonContent>,
-): JsonContent {
-  const existing = doc.content ?? [];
-  return {
-    ...doc,
-    content: [...withoutTrailingEmptyParagraph(existing), ...blocks],
-  };
-}
-
+export { appendBlocks };
 /**
  * Single reusable action for quoting into a chat tab's draft - a future
  * keybinding or command-palette entry calls this same function. Riding
@@ -137,19 +123,6 @@ export function quoteParagraphNode(line: string): JsonContent {
   return line.length === 0
     ? { type: "paragraph" }
     : { type: "paragraph", content: [{ type: "text", text: line }] };
-}
-
-function withoutTrailingEmptyParagraph(
-  blocks: ReadonlyArray<JsonContent>,
-): JsonContent[] {
-  if (blocks.length === 0) return [...blocks];
-  const last = blocks[blocks.length - 1];
-  if (!isEmptyParagraph(last)) return [...blocks];
-  return blocks.slice(0, -1);
-}
-
-function isEmptyParagraph(node: JsonContent): boolean {
-  return node.type === "paragraph" && (node.content ?? []).length === 0;
 }
 
 /** Below anything already typed, with a blank line between. */

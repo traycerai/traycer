@@ -45,14 +45,13 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`epic.getChatTitle`), a task's deleted chats (`epic.readDeletedChats`),
  *   the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
- *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
- *   `chatAutoArchive.*` (the account's auto-archive policy), a dashboard's
- *   layout in a person's other tasks (`host.factory.dashboard.copyLayout`,
- *   `.layoutDefault`), which a team's computer may not write, a
- *   configuration's own cloud state (its records, secrets, members, host
- *   list, history, plans and skills: what
- *   its Settings pages read and edit, so they work with no host running it; a
- *   member's running work, which only the computer running it can count, is
+ *   `environment.binding.read`, `organization.*`, `autoPolicy.*`, a
+ *   dashboard's layout in a person's other tasks
+ *   (`host.factory.dashboard.copyLayout`, `.layoutDefault`), which a team's
+ *   computer may not write, a configuration's own cloud state (its records,
+ *   secrets, members, host list, history, plans and skills: what its Settings
+ *   pages read and edit, so they work with no host running it; a member's
+ *   running work, which only the computer running it can count, is
  *   the one members read that stays `target-host`). In a build with a pool,
  *   the serving computer answers one when its negotiated manifest has it and
  *   its authority covers the call ({@link accountWideAnswerer}), the pool
@@ -652,8 +651,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.readAccumulatedFileChange": "target-host",
   "chat.find": "target-host-live-pool-at-rest",
   "chat.search": "target-host",
-  "chatAutoArchive.get": "account-wide",
-  "chatAutoArchive.set": "account-wide",
   "comments.listThreads": "target-host",
   "comments.setThreadStatus": "target-host",
   "config.browser.get": "target-host",
@@ -796,6 +793,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.attachEnvironment": "target-host",
   "epic.batchDelete": "addressed-peer",
   "epic.batchUpdateRoles": "addressed-peer",
+  "epic.changeChatRole": "target-host",
   "epic.chatBackupStatus": "target-host",
   "epic.chatPublicationState": "target-host",
   "epic.chatReplicaRead": "target-host",
@@ -862,6 +860,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.mentionTickets": "target-host",
   "epic.openAssistant": "target-host",
   "epic.prepareArtifactImage": "addressed-peer",
+  "epic.previewChatRoleChange": "target-host",
   "epic.readArtifactObject": "addressed-peer",
   "epic.readChatAttachment": "target-host-live-pool-at-rest",
   "epic.readChatFile": "target-host-live-pool-at-rest",
@@ -933,6 +932,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.fileCopy.start": "target-host",
   "host.fileCopy.status": "target-host",
   "host.fileTransfer.close": "target-host",
+  "host.fileTransfer.digest": "target-host",
   "host.fileTransfer.enumerate": "target-host",
   "host.fileTransfer.open": "target-host",
   "host.fileTransfer.read": "target-host",

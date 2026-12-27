@@ -723,6 +723,30 @@ describe("an open composer while its draft is being listed", () => {
     });
   });
 
+  it("keeps every word when a new session cannot tell which store issued the missing revision", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    await openOnComputer();
+    const editor = await mountComposer();
+    releaseDraftMirrorSession(COMPUTER);
+    typeAtEnd(editor, "!");
+    computer.storeId = "d67085dc-ba13-4c87-889b-391e70ef1523";
+    computer.rows = [];
+
+    await act(async () => {
+      await openOnComputer();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(computer.rows.map(COMPOSER.textOf)).toEqual(["one two three!"]);
+    expect(editor.state.doc.textContent).toBe("one two three!");
+    expect(computer.upsertRequests).toMatchObject([
+      { storeId: computer.storeId, expectedRevision: 1, draft: { draftId } },
+      { storeId: computer.storeId, expectedRevision: 0, draft: { draftId } },
+    ]);
+  });
+
   it.each(["tombstone", "missing row"])(
     "keeps only local additions after a personal-host %s",
     async (deleted) => {

@@ -353,6 +353,64 @@ for (const line of ["legacy", "windowed"] as const) {
       });
     });
 
+    for (const timing of [
+      "before input",
+      "before wheel dispatch",
+      "on both sides of the native scroll",
+      "before the scroll report",
+    ] as const) {
+      test(`B2 reaching the old end when the reply grows ${timing}`, async ({
+        page,
+      }) => {
+        await open(page);
+        await page.evaluate(() => window.__chatScrollProbe.grow());
+        await expectAtRest(page, TAIL, "streaming");
+        await detach(page, -640);
+        // Chrome can clamp a passive wheel to a painted range and deliver
+        // its events after more chunks have rendered. Only the input
+        // issued after growth stops short of the end it was sent to.
+        const pending = await page
+          .locator(SCROLL)
+          .evaluateHandle((node, when) => {
+            let end = node.scrollHeight - node.clientHeight;
+            const between = when === "on both sides of the native scroll";
+            const deltaY = between ? 20000 : end - node.scrollTop;
+            const wheel = () =>
+              new WheelEvent("wheel", { bubbles: true, deltaY });
+            const queued = wheel();
+            if (when === "before the scroll report") node.dispatchEvent(queued);
+            let height = node.scrollHeight;
+            return {
+              grow: () => {
+                height = node.scrollHeight;
+                // The wheel can reach a frame painted after its timestamp.
+                if (between) end = height - node.clientHeight;
+                for (let i = 0; i < 12; i++) window.__chatScrollProbe.grow();
+              },
+              grew: () => node.scrollHeight > height,
+              deliver: () => {
+                if (when === "before input") node.dispatchEvent(wheel());
+                node.scrollTop = end;
+                if (between || when === "before wheel dispatch")
+                  node.dispatchEvent(queued);
+              },
+            };
+          }, timing);
+        for (let frame = 0; frame < 2; frame++) {
+          await pending.evaluate((input) => input.grow());
+          await page.waitForFunction((input) => input.grew(), pending);
+        }
+        await pending.evaluate((input) => input.deliver());
+        if (timing === "before input") {
+          const view = await settle(page, 12);
+          expect(view.mode).toBe("free-scrolling");
+          expect(view.pill).toBe(true);
+        } else {
+          await expectAtRest(page, TAIL, "reached the pre-growth end");
+        }
+      });
+    }
+
     test("B4 a card that changes height: following stays following", async ({
       page,
     }) => {

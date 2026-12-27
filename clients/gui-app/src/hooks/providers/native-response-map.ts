@@ -27,6 +27,8 @@ export type ProvidersNativeMutateWireResponse = ResponseOfMethod<
 >;
 /** Cached list shapes for tab consumers. */
 export type McpListData = {
+  /** A host predating native MCP lists answered providers.list without one. */
+  readonly missingNativeList?: true;
   readonly servers: readonly ProviderMcpServer[];
   readonly notices: readonly ProviderMcpNotice[];
   readonly coverage: ProviderMcpCoverage | null;
@@ -123,7 +125,9 @@ export function mapProvidersListToMcpServers(args: {
 }): McpListData {
   const native = args.response.native;
   throwIfNativeError(native, "providers.list");
-  if (native === null || native.kind !== "mcp") {
+  if (native === null)
+    return { ...completeMcpList([], [], null), missingNativeList: true };
+  if (native.kind !== "mcp") {
     return completeMcpList([], [], null);
   }
   return completeMcpList(
