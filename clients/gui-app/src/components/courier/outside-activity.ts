@@ -160,6 +160,61 @@ function partSource(part: OutsidePart, index: Delivery) {
   return part.arrival ?? (samePlace ? target : part.post) ?? target;
 }
 
+interface ReplyPosition {
+  readonly line: OutsidePart[];
+  last: OutsidePart;
+}
+
+function replyPosition(
+  part: OutsidePart,
+  index: Delivery,
+  questions: ReadonlyMap<OutsideArrival, ReplyPosition>,
+) {
+  if (part.post?.status !== "posted" || part.answers === undefined) return;
+  const source = partSource(part, index);
+  return source && "messageId" in source ? questions.get(source) : undefined;
+}
+
+// Cut intervals first so a moved answer cannot change the next line's anchor.
+// Keep the original lines until both the question and its answer can be shown.
+export function groupPostedAnswers(
+  order: readonly (TranscriptListRow | { parts: OutsidePart[] })[],
+  index: Delivery,
+): void {
+  if (!index.posted.size) return;
+  const questions = new Map<OutsideArrival, ReplyPosition>();
+  const moves = new Map<OutsidePart, OutsidePart[]>();
+  for (const item of order) {
+    if ("kind" in item) continue;
+    for (const part of item.parts) {
+      const { arrival } = part;
+      if (
+        arrival &&
+        part.row.kind === "hydrated" &&
+        index.posted.has(arrival.messageId)
+      )
+        questions.set(arrival, { line: item.parts, last: part });
+      const earlier = replyPosition(part, index, questions);
+      if (!earlier) continue;
+      // An indexed reply on this line still precedes any later answers.
+      if (earlier.line === item.parts) {
+        earlier.last = part;
+        continue;
+      }
+      if (part.row.kind !== "hydrated") continue;
+      const replies = moves.get(earlier.last);
+      if (replies) replies.push(part);
+      else moves.set(earlier.last, [earlier.last, part]);
+      moves.set(part, []);
+    }
+  }
+  if (!moves.size) return;
+  for (const item of order) {
+    if ("kind" in item || !item.parts.some((part) => moves.has(part))) continue;
+    item.parts = item.parts.flatMap((part) => moves.get(part) ?? part);
+  }
+}
+
 function conversationFor(
   part: OutsidePart,
   index: Delivery,
@@ -570,16 +625,27 @@ export function activityTabWaiting(
   );
 }
 
+export function conversationPreviewParts(group: Conversation) {
+  const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
+  const question = first.arrival?.messageId;
+  const reply =
+    question === undefined
+      ? undefined
+      : group.parts.findLast(
+          (part) => part.post?.status === "posted" && part.answers === question,
+        );
+  return { first, reply };
+}
+
 export function conversationDemand(
   group: Conversation,
   expanded: boolean,
 ): number[] {
-  const first = group.parts.find((p) => p.arrival) ?? group.parts[0];
-  const last = group.parts.findLast((p) => p.post?.status === "posted");
+  const { first, reply } = conversationPreviewParts(group);
   const needed = expanded
     ? group.parts
     : group.parts.filter(
-        (p) => p === first || p === last || p.post?.status === "failed",
+        (p) => p === first || p === reply || p.post?.status === "failed",
       );
   return [
     ...new Set(
