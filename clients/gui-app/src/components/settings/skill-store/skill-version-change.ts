@@ -77,7 +77,11 @@ export function useComparedChange(input: {
     input.skillId,
     input.afterVersion,
   );
-  if (before.isError || after.isError)
+  // The version before one that brought the skill here is not told here, once
+  // the skill has left again. For who reads it, that one is the first.
+  const beganHere =
+    before.error instanceof SkillNotHereError && after.data !== undefined;
+  if ((before.isError && !beganHere) || after.isError)
     return {
       kind: "failed",
       notHere: after.error instanceof SkillNotHereError,
@@ -88,12 +92,16 @@ export function useComparedChange(input: {
     };
   if (
     after.data === undefined ||
-    (input.beforeVersion !== null && before.data === undefined)
+    (input.beforeVersion !== null && before.data === undefined && !beganHere)
   )
     return { kind: "reading" };
   return {
     kind: "read",
-    change: changeBetween(before.data ?? null, after.data, input.keepPlaces),
+    change: changeBetween(
+      beganHere ? null : (before.data ?? null),
+      after.data,
+      input.keepPlaces,
+    ),
   };
 }
 

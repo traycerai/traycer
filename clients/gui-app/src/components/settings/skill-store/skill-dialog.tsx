@@ -275,8 +275,8 @@ function appliesToUnavailable(
   skill: SkillWithCopy,
   locked: string | null,
 ): string | null {
-  if (locked !== null) return locked;
-  return skill.reviewer ? whileChangeWaits(skill) : LOCK_TOOLTIP_MEMBER;
+  if (!skill.reviewer) return LOCK_TOOLTIP_MEMBER;
+  return locked ?? whileChangeWaits(skill);
 }
 
 function whileChangeWaits(skill: SkillWithCopy): string | null {

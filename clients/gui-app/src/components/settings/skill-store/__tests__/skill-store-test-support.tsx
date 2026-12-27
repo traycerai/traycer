@@ -162,6 +162,8 @@ export type SkillSourceRef = {
   readonly commitSha: string;
   readonly subpath: string;
   readonly settled: string;
+  /** A followed skill's `SKILL.md`, by its path in the repository; a server from before it was sent leaves it out. */
+  readonly file?: string | null;
 };
 
 export type SkillSource =

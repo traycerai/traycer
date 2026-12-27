@@ -8,6 +8,7 @@ import {
   ChoiceTileTitle,
 } from "@/components/ui/choice-tile";
 import { DialogFooter } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -38,7 +39,11 @@ import {
 import { ChoiceSelect } from "./choice-select";
 import { headerCheckboxState } from "./header-checkbox-state";
 import { skillCount } from "./skill-count";
-import { skillModeOptions } from "./skill-dialog-words";
+import {
+  skillModeOptions,
+  addedForLine,
+  type AddedFor,
+} from "./skill-dialog-words";
 import { repositoryName, skillsHereFrom } from "./skill-repository";
 import {
   followedStarts,
@@ -91,8 +96,7 @@ export function FoundRepositoryForm(props: {
   /** The bot whose table Add skill was opened from; null from anywhere else. */
   readonly bot: BotPlace | null;
   readonly reviewer: boolean;
-  /** What this person adds for `appliesTo` waits for an admin. */
-  readonly waits: (appliesTo: AppliesTo) => boolean;
+  readonly addedFor: (appliesTo: AppliesTo) => AddedFor;
   readonly pending: boolean;
   readonly refusal: AddRefusal | null;
   readonly onForgetRefusal: () => void;
@@ -117,7 +121,9 @@ export function FoundRepositoryForm(props: {
     // One taken at a commit or tag has no update to wait for.
     mode: source.refKind === "pinned" ? "frozen" : "supervised",
   });
-  const waits = !follows && props.waits(appliesTo);
+  const addedFor = follows ? "at_once" : props.addedFor(appliesTo);
+  // Several, also while one or none is picked, so that the line stays as it is.
+  const waitsLine = addedForLine(addedFor, environment.name, 2);
   const shared = { skills, disabled: pending };
   return (
     <>
@@ -194,11 +200,11 @@ export function FoundRepositoryForm(props: {
             onLater={(later) => setToFollow({ ...toFollow, later })}
           />
         </Fields>
-        {waits ? (
-          <p className="text-ui-sm text-muted-foreground">
-            Agents use them once an admin approves them.
+        {waitsLine === null ? null : (
+          <p className="text-ui-sm text-muted-foreground wrap-anywhere">
+            {waitsLine}
           </p>
-        ) : null}
+        )}
       </div>
       {follows ? (
         <AddSkillFooter
@@ -219,7 +225,7 @@ export function FoundRepositoryForm(props: {
       ) : (
         <AddSkillFooter
           refusal={refusalBeside(props.refusal, false, reviewer)}
-          label={importWords(waits, toImport.names.size)}
+          label={importWords(addedFor, toImport.names.size)}
           ready={toImport.names.size > 0}
           pending={pending}
           onCancel={props.onCancel}
@@ -355,7 +361,7 @@ export function FollowedRepositoryView(props: {
           </ul>
         </SkillsList>
       </div>
-      <DialogFooter>
+      <DialogFooter ref={keepNoticesAbove}>
         <Button
           type="button"
           variant="outline"
@@ -397,8 +403,8 @@ function whyNotFollow(
     : null;
 }
 
-function importWords(waits: boolean, picked: number): string {
-  const words = waits ? "Ask to add" : "Import";
+function importWords(addedFor: AddedFor, picked: number): string {
+  const words = addedFor === "once_approved" ? "Ask to add" : "Import";
   return picked === 0 ? words : `${words} ${String(picked)}`;
 }
 

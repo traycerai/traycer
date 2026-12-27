@@ -30,6 +30,7 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   skillModeLabel,
+  whereShown,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
@@ -79,8 +80,10 @@ export function SkillSelectionActions(props: {
   >(null);
   const [asksToTurnOff, setAsksToTurnOff] = useState(false);
   const deletable = skills.filter(canBeDeleted);
-  const fromTurnOff = useFocusFromBar();
-  const fromDelete = useFocusFromBar();
+  const { opener: turnOffButton, onCloseAutoFocus: afterTurnOff } =
+    useFocusFromBar();
+  const { opener: deleteButton, onCloseAutoFocus: afterDelete } =
+    useFocusFromBar();
   const send = (sent: SkillBulkChange, onAnswer: () => void) => {
     change.mutate(sent, {
       onSuccess: ({ done }) => {
@@ -139,7 +142,7 @@ export function SkillSelectionActions(props: {
         return count === 0 ? null : (
           <Button
             key={String(on)}
-            ref={on ? undefined : fromTurnOff.opener}
+            ref={on ? undefined : turnOffButton}
             type="button"
             variant="outline"
             size="sm"
@@ -162,7 +165,7 @@ export function SkillSelectionActions(props: {
         align="end"
       >
         <Button
-          ref={fromDelete.opener}
+          ref={deleteButton}
           type="button"
           variant="destructive"
           size="sm"
@@ -181,7 +184,7 @@ export function SkillSelectionActions(props: {
         <ConfirmDestructiveDialog
           open
           onOpenChange={setAsksToTurnOff}
-          onCloseAutoFocus={fromTurnOff.onCloseAutoFocus}
+          onCloseAutoFocus={afterTurnOff}
           title={question.title}
           description={question.description}
           cascadeSummary={null}
@@ -199,7 +202,7 @@ export function SkillSelectionActions(props: {
             if (!open) setAsksToDelete(null);
           }}
           {...deletionQuestionOf(environment, props.bot, asksToDelete)}
-          onCloseAutoFocus={fromDelete.onCloseAutoFocus}
+          onCloseAutoFocus={afterDelete}
           cascadeSummary={null}
           isPending={change.isPending}
           blockedReason={null}
@@ -207,6 +210,7 @@ export function SkillSelectionActions(props: {
             send(
               {
                 kind: "delete",
+                where: whereShown(environment),
                 skills: asksToDelete.flatMap((skill) => {
                   const changeable = changeableSkill(skill);
                   return changeable === null ? [] : [changeable];

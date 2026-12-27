@@ -22,10 +22,7 @@ import {
   skillSourceOf,
   type SkillWithCopy,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  ownerEnvironmentName,
-  type BotPlace,
-} from "@/lib/skill-store/skill-store-words";
+import { type BotPlace } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { focusOpenTab } from "./focus-open-tab";
@@ -43,7 +40,6 @@ import {
   WHOLE_ENVIRONMENT,
   environmentOwner,
   listPlaces,
-  ownedHere,
   type ListRow,
 } from "./skill-list-model";
 import { unavailableAria } from "./unavailable-aria";
@@ -294,7 +290,7 @@ function SkillBin(props: {
   const { name } = skill.inUse;
   const changeable = changeableSkill(skill);
   const remove = useSkillRemove(
-    environment.environmentId,
+    environment,
     changeable ?? { skillId: skill.skillId, name, base: skill.inUse.version },
   );
   const writing = useSkillWriteOnItsWay(skill.skillId);
@@ -313,13 +309,7 @@ function SkillBin(props: {
   if (asked !== null && (changeable === null || reason !== null))
     setAsked(null);
   if (changeable === null) return null;
-  const question = deletionQuestion(
-    skill,
-    props.bot,
-    ownedHere(environment, skill.owner)
-      ? null
-      : ownerEnvironmentName(skill.owner),
-  );
+  const question = deletionQuestion(environment, props.bot, skill);
   return (
     <>
       <TooltipWrapper

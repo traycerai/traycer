@@ -71,12 +71,16 @@ import {
   type SkillOperationOf,
 } from "@/lib/skill-store/skill-write";
 import {
+  DECIDES_FOR_THE_REST,
   addedOutsideTable,
   sayChangedWhileLooking,
   skillModeLabel,
+  usedHereFirst,
+  whereShown,
   whyNotRaised,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { followedRepository } from "@/components/settings/skill-store/skill-repository";
 import { notSavedWords, sendEachSkillWrite } from "./send-each-skill-write";
 import {
@@ -286,13 +290,15 @@ export function useSkillWriteOnItsWay(skillId: string | null): boolean {
 
 function changedNotice(
   done: "Deleted" | "Restored",
+  /** Where it counts here and waits for the other places. */
+  liveHere: string,
 ): (answer: SkillWritten) => string | null {
   return (answer) => {
     switch (answer.outcome) {
       case "live":
         return done;
       case "live_here":
-        return `${done}. Sent for approval.`;
+        return liveHere;
       case "waiting":
         return "Sent for approval";
       case "raised":
@@ -465,11 +471,11 @@ export function changeableSkill(skill: ListedSkill): ChangeableSkill | null {
 
 /** Delete, which the store may hold for a reviewer. */
 export function useSkillRemove(
-  environmentId: string,
+  environment: SkillsPickEnvironment,
   skill: ChangeableSkill,
 ): UseMutationResult<SkillWriteResult, Error, string> {
   return useSkillStoreWrite(
-    environmentId,
+    environment.environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "remove"),
     {
@@ -481,7 +487,10 @@ export function useSkillRemove(
           base,
           reason: "Deleted",
         },
-        notice: changedNotice("Deleted"),
+        notice: changedNotice(
+          "Deleted",
+          `Deleted in ${whereShown(environment)}. ${DECIDES_FOR_THE_REST}`,
+        ),
       }),
     },
   );
@@ -516,7 +525,7 @@ export function useSkillRestore(
           version: restore.version,
           reason: "Restored",
         },
-        notice: changedNotice("Restored"),
+        notice: changedNotice("Restored", "Restored. Sent for approval."),
       }),
     },
   );
@@ -969,6 +978,7 @@ export interface SkillAdd {
   readonly becomesPullRequest: boolean;
   /** The bot whose table shows no row for it, since it does not reach that bot; null otherwise. */
   readonly missedBot: BotPlace | null;
+  readonly environmentName: string;
 }
 
 /**
@@ -992,7 +1002,13 @@ export function useSkillAdd(
           ? "Couldn't open the pull request."
           : `Couldn't add ${skill.name}.`,
       showFailure,
-      prepare: ({ skill, appliesTo, mode, missedBot }: SkillAdd) => ({
+      prepare: ({
+        skill,
+        appliesTo,
+        mode,
+        missedBot,
+        environmentName,
+      }: SkillAdd) => ({
         operation: {
           kind: "create",
           places: createPlaces(appliesTo, environmentId),
@@ -1012,6 +1028,8 @@ export function useSkillAdd(
           }
           if (answer.outcome === "not_raised")
             throw new Error(whyNotRaised(answer, skill.name));
+          if (answer.outcome === "live_here")
+            return usedHereFirst(environmentName, 1);
           return liveOrSentNotice(
             missedBot === null
               ? "Added"
@@ -1058,6 +1076,8 @@ export interface SkillRepositoryImportInput {
   readonly mode: SkillMode;
   /** The bot whose table shows no row for them, since they do not reach that bot; null otherwise. */
   readonly missedBot: BotPlace | null;
+  /** The environment whose agents use them at once, while the rest waits for an admin; null where nothing does. */
+  readonly usedHereFirstIn: string | null;
 }
 
 /** Imports selected skills from a scanned GitHub repository commit. */
@@ -1102,7 +1122,7 @@ export function useSkillRepositoryImport(
           ),
         );
       }),
-    onSuccess: ({ skills, tooLarge }, { missedBot }) => {
+    onSuccess: ({ skills, tooLarge }, { missedBot, usedHereFirstIn }) => {
       const leftOut = {
         description:
           tooLarge.length === 0
@@ -1122,6 +1142,8 @@ export function useSkillRepositoryImport(
       const anyWaiting = skills.some((s) => s.status === "waiting");
       if (anyWaiting) {
         toast.success("Sent for approval", leftOut);
+      } else if (usedHereFirstIn !== null) {
+        toast.success(usedHereFirst(usedHereFirstIn, count), leftOut);
       } else {
         const added = count === 1 ? "1 skill" : `${String(count)} skills`;
         toast.success(

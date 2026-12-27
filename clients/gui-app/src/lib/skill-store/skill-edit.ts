@@ -4,7 +4,19 @@ import {
 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { skillFilesSchema, type SkillVersion } from "./skill-store-answers";
 import { readSkillStore, type SkillStoreCaller } from "./skill-store-call";
-import { readSkillDrop } from "./skill-drop";
+import { readSkillDrop, type DroppedSkill, type SkillDrop } from "./skill-drop";
+import { nameFormLine } from "./skill-store-words";
+
+function whyNotSaved(edited: Exclude<SkillDrop, DroppedSkill>): string {
+  switch (edited.kind) {
+    case "not-a-skill":
+      return "SKILL.md has to start with a name and a description between two lines of ---.";
+    case "name-refused":
+      return nameFormLine(edited.name);
+    case "too-large":
+      return "The skill is too large.";
+  }
+}
 
 /**
  * Every file of `version` as an edit sends it, with `texts`, by their paths, in
@@ -48,12 +60,7 @@ export async function editedFiles(
       }),
     },
   ]);
-  if (skill.kind !== "skill")
-    throw new Error(
-      skill.kind === "too-large"
-        ? "The skill is too large."
-        : "SKILL.md has to start with a name and a description between two lines of ---.",
-    );
+  if (skill.kind !== "skill") throw new Error(whyNotSaved(skill));
   return skill.files.map(({ path, bytes }) => ({
     path,
     content: encodeBase64(bytes),

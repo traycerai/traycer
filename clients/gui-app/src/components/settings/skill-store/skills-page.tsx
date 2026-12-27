@@ -73,7 +73,10 @@ import { TraycerSkillDialog } from "./traycer-skill-dialog";
 import { ViewerLock } from "./viewer-lock";
 import { useAskedPage } from "./use-asked-page";
 import { useKeptTables } from "./use-kept-tables";
-import { SkillChangeReviewDialog } from "./skill-change-review-dialog";
+import {
+  SkillChangeReviewDialog,
+  type Said,
+} from "./skill-change-review-dialog";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
 import { botPlaceOf } from "@/lib/skill-store/skill-applies-to";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
@@ -601,7 +604,7 @@ interface PageSelection {
   /** The review on screen: its own Accept or Decline landed. */
   readonly onDecided: (decision: Decision) => void;
   /** What the decision came to that led to the review shown; null for none. */
-  readonly said: string | null;
+  readonly said: Said | null;
   readonly openManually: (selection: OpenOverList) => void;
   readonly close: () => void;
   /** Closes what is open and drops an ask that has not opened yet. */
@@ -641,12 +644,7 @@ function usePageSelection(input: {
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const [askCount, setAskCount] = useState(0);
   const [afterReview, setAfterReview] = useState(false);
-  // What the last decision came to: with the next change on screen it is only
-  // said, since a notice would lie over that one's buttons.
-  const [told, setTold] = useState<{
-    readonly said: string;
-    readonly inWindow: boolean;
-  } | null>(null);
+  const { said, tell, forget } = useSaid();
   const list = listState?.data;
   const skills = list?.skills ?? [];
   const writing = useSkillWriteOnItsWay(selectedWriteId(open, environmentId));
@@ -664,9 +662,9 @@ function usePageSelection(input: {
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
   if (queue.afterDecision !== null) {
-    const { opens, said } = queue.afterDecision;
+    const { opens } = queue.afterDecision;
     setOpen(opens);
-    setTold({ said, inWindow: opens?.kind === "review" });
+    tell(queue.afterDecision.said, opens?.kind === "review");
   } else if (
     text.kept === null &&
     goneFromLists(open, list, shown, deletedRead)
@@ -675,9 +673,6 @@ function usePageSelection(input: {
   useEffect(() => {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);
-  useEffect(() => {
-    if (told !== null && !told.inWindow) toast.success(told.said);
-  }, [told]);
   // After the checks above, so that what an ask opens is what stays open.
   const { clearReview } = useBellReview({
     environmentId,
@@ -685,19 +680,21 @@ function usePageSelection(input: {
     setTab,
     openAsked: (asked) => {
       setAskCount((count) => count + 1);
+      forget();
       setOpen(asked);
     },
   });
   const show = (selection: OpenOverList | null): void => {
     clearReview();
     setAfterReview(false);
+    forget();
     setOpen(selection);
   };
   return {
     shown,
     steps: queue.steps,
     onDecided: queue.onDecided,
-    said: told?.inWindow === true ? told.said : null,
+    said,
     openManually: show,
     close: () => {
       setAfterReview(onceClosed !== null);
@@ -708,6 +705,32 @@ function usePageSelection(input: {
     keptForText: text.kept !== null,
     afterReview,
     onUnsaved: text.onUnsaved,
+  };
+}
+
+/**
+ * What the last decision came to: a notice once the window is closed. With the
+ * next change on screen it is only said, since a notice would lie over that
+ * one's buttons.
+ */
+function useSaid(): {
+  /** For the review on screen; null for nothing to say there. */
+  readonly said: Said | null;
+  readonly tell: (words: string, inWindow: boolean) => void;
+  readonly forget: () => void;
+} {
+  const [told, setTold] = useState<{
+    readonly said: Said;
+    readonly inWindow: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (told !== null && !told.inWindow) toast.success(told.said.words);
+  }, [told]);
+  return {
+    said: told?.inWindow === true ? told.said : null,
+    tell: (words, inWindow) =>
+      setTold({ said: { words, nth: (told?.said.nth ?? 0) + 1 }, inWindow }),
+    forget: () => setTold(null),
   };
 }
 

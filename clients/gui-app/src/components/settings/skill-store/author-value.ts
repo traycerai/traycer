@@ -3,6 +3,7 @@ import {
   agentShown,
   authorName,
   knownMaker,
+  workerName,
 } from "@/lib/skill-store/skill-store-words";
 import type { ColumnValue, ValueMark } from "./table-values";
 
@@ -14,6 +15,15 @@ export function authorValue(author: Author): ColumnValue {
     label,
     mark: markOf(author),
   };
+}
+
+/** The same in a History, where a worker goes by its own name, in the picture of its bot. */
+export function makerValue(author: Author): ColumnValue {
+  const { agent } = author;
+  const name = workerName(author);
+  return agent === null || name === null
+    ? authorValue(author)
+    : { key: agent.chatId, label: name, mark: markOf(author) };
 }
 
 function markOf(author: Author): ValueMark {

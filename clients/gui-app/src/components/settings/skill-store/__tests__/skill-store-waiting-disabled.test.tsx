@@ -43,18 +43,18 @@ function appliesToOf(dialog: HTMLElement): HTMLElement {
   return within(dialog).getByRole("button", { name: whoGetsItButtonName() });
 }
 
-/** Whether a control is drawn off the way a waiting change draws it: pressable for its tooltip, not natively disabled, and describing the reason at rest. */
-function isOffForWaiting(control: HTMLElement): boolean {
-  return isOffSaying(control, UNAVAILABLE_WHILE_WAITING);
-}
-
-/** Whether a control is off, pressable for its tooltip, and saying `why` at rest. */
-function isOffSaying(control: HTMLElement, why: string): boolean {
+/** Whether a control is drawn off for `reason`: pressable for its tooltip, not natively disabled, and describing the reason at rest. */
+function isOffWith(control: HTMLElement, reason: string): boolean {
   return (
     control.getAttribute("aria-disabled") === "true" &&
-    control.getAttribute("aria-description") === why &&
+    control.getAttribute("aria-description") === reason &&
     !control.hasAttribute("disabled")
   );
+}
+
+/** {@link isOffWith} a waiting change. */
+function isOffForWaiting(control: HTMLElement): boolean {
+  return isOffWith(control, UNAVAILABLE_WHILE_WAITING);
 }
 
 /** Whether a control is off the way a write on its way draws Restore this version: natively disabled, with no tooltip and no description. */
@@ -84,12 +84,11 @@ describe("a change that waits on an opened skill", () => {
   ] as const;
 
   it.each([
-    { ...WHO[0], why: UNAVAILABLE_WHILE_WAITING },
-    // Not theirs to change at all, which is said before anything that waits.
-    { ...WHO[1], why: ADMINS_ONLY },
+    { ...WHO[0], reason: UNAVAILABLE_WHILE_WAITING },
+    { ...WHO[1], reason: ADMINS_ONLY },
   ])(
     "draws Who gets it off for $who, saying why by focus and by hover, and a press opens no panel",
-    async ({ reviewer, role, why }) => {
+    async ({ reviewer, role, reason }) => {
       const shell = shellOf(
         notes("v2", { reviewer, waiting: aChangeWaiting() }),
       );
@@ -99,10 +98,10 @@ describe("a change that waits on an opened skill", () => {
       const dialog = await openNotes(user);
       const appliesTo = appliesToOf(dialog);
 
-      expect(isOffSaying(appliesTo, why)).toBe(true);
-      expect(await tooltipOf(appliesTo)).toBe(why);
+      expect(isOffWith(appliesTo, reason)).toBe(true);
+      expect(await tooltipOf(appliesTo)).toBe(reason);
       await user.hover(appliesTo);
-      expect((await screen.findByRole("tooltip")).textContent).toBe(why);
+      expect((await screen.findByRole("tooltip")).textContent).toBe(reason);
       await user.click(appliesTo);
       await user.keyboard("{Enter}");
       expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();

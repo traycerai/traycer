@@ -144,6 +144,8 @@ function normalizeRepoSource(
 const savedByAgentSchema = z.object({
   taskId: z.string(),
   chatId: z.string(),
+  /** Null from a server from before it was sent. */
+  kind: z.enum(["bot", "worker", "agent"]).nullable().default(null).catch(null),
   blockId: z.string(),
   name: z.string().nullable().default(null),
   taskName: z.string().nullable().default(null),

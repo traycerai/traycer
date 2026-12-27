@@ -40,11 +40,8 @@ import {
   type SavedByAgent,
   type SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  authorName,
-  ownerEnvironmentName,
-} from "@/lib/skill-store/skill-store-words";
-import { authorValue } from "./author-value";
+import { ownerEnvironmentName } from "@/lib/skill-store/skill-store-words";
+import { makerValue } from "./author-value";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import {
   shiftLine,
@@ -85,7 +82,7 @@ export function SkillHistoryTab(props: {
           ? null
           : {
               skill: changeable,
-              unavailable: locked ?? restoreUnavailable(skill),
+              unavailable: restoreUnavailable(skill, locked),
               confirmStopsFollowing: skill.mode === "auto_update",
               personal: skill.owner.kind === "user",
               markerVersion: skill.source?.settled ?? null,
@@ -96,8 +93,12 @@ export function SkillHistoryTab(props: {
 }
 
 /** Why "Restore this version" is off on the skill; null while it is offered. */
-function restoreUnavailable(skill: ListedSkill): string | null {
+function restoreUnavailable(
+  skill: ListedSkill,
+  locked: string | null,
+): string | null {
   if (!skill.reviewer) return LOCK_TOOLTIP_MEMBER;
+  if (locked !== null) return locked;
   if (skill.mode === "frozen") return FROZEN_NO_RESTORE;
   if (skill.source !== null && skillIsFollowed(skill))
     return restoreInRepository(skill.source);
@@ -247,7 +248,7 @@ function HistoryEntryButton(props: {
   readonly onChoose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.entry.at);
-  const { mark } = authorValue(props.entry.by);
+  const { mark, label } = makerValue(props.entry.by);
   return (
     <button
       type="button"
@@ -261,7 +262,7 @@ function HistoryEntryButton(props: {
       <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium">
         <span className="flex min-w-0 items-center gap-1">
           {mark === null ? null : <SkillValueMark mark={mark} />}
-          <span className="truncate">{authorName(props.entry.by)}</span>
+          <span className="truncate">{label}</span>
           <span className="shrink-0"> · {age}</span>
         </span>
         {/* The marks wrap as one, so Created never sits alone under Current. */}

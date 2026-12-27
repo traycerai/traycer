@@ -264,7 +264,7 @@ describe("deleting and restoring", () => {
 });
 
 describe("every failure is said with what failed and why", () => {
-  // The notice's first line names the action; its second says why when the app knows.
+  // What failed comes first; then why, when the app knows.
   const WHY: ReadonlyArray<{
     readonly cause: string;
     readonly answer: SkillsRequestResult | ShellAnswer;
@@ -331,12 +331,12 @@ describe("every failure is said with what failed and why", () => {
 
       await user.click(within(review).getByRole("button", { name: "Approve" }));
 
-      const notice = await findNotice("Couldn't approve the change.");
-      if (line === null) {
-        expect(notice.textContent).toBe("Couldn't approve the change.");
-      } else {
-        expect(within(notice).getByText(line)).toBeTruthy();
-      }
+      expect((await within(review).findByRole("alert")).textContent).toBe(
+        line === null
+          ? "Couldn't approve the change."
+          : `Couldn't approve the change. ${line}`,
+      );
+      expect(noticeIsShown("Couldn't approve the change.")).toBe(false);
       expect(noticeIsShown("Approved")).toBe(false);
       expect(screen.getByRole("dialog")).toBeTruthy();
       expect(
@@ -354,8 +354,9 @@ describe("every failure is said with what failed and why", () => {
 
     await user.click(within(review).getByRole("button", { name: "Decline" }));
 
-    await findNotice("Couldn't decline the change.");
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect((await within(review).findByRole("alert")).textContent).toBe(
+      "Couldn't decline the change.",
+    );
   });
 
   it("Delete names its own failure and keeps the skill and its dialog", async () => {

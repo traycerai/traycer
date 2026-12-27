@@ -129,7 +129,7 @@ export function SkillChangeReviewDialog(props: {
   readonly steps: ReviewSteps | null;
   readonly onStep: (selection: OpenOverList) => void;
   /** What the decision before this review came to, for a screen reader; null for none. */
-  readonly said: string | null;
+  readonly said: Said | null;
   /** The reviewer's Accept or Decline landed: `said` is what there is to say of it. */
   readonly onDecided: (said: string) => void;
   readonly onClose: () => void;
@@ -203,8 +203,11 @@ export function SkillChangeReviewDialog(props: {
           onStep={props.onStep}
         />
         <p role="status" className="sr-only">
-          {props.said}
-          {coming === null ? null : " Loading the next change"}
+          {/* New with each decision, so the same outcome twice is read twice. */}
+          {props.said === null ? null : (
+            <span key={props.said.nth}>{props.said.words}</span>
+          )}{" "}
+          {coming === null ? null : <span>Loading the next change</span>}
         </p>
         {/* Each review is read and drawn afresh, the coming one out of sight
             until it can take the other's place. The header stays, so a step
@@ -240,6 +243,12 @@ export function SkillChangeReviewDialog(props: {
       </DialogContent>
     </Dialog>
   );
+}
+
+/** What a decision came to, and which one of the window's it was. */
+export interface Said {
+  readonly words: string;
+  readonly nth: number;
 }
 
 /** One review as the page gives it. */
@@ -1201,7 +1210,11 @@ function DecisionFooter(props: {
 
 function MemberFooter(props: { readonly environmentName: string }): ReactNode {
   return (
-    <DialogFooter showCloseButton className="flex-row items-center">
+    <DialogFooter
+      ref={keepNoticesAbove}
+      showCloseButton
+      className="flex-row items-center"
+    >
       <span className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
         Waiting for an admin of {props.environmentName}.
       </span>
