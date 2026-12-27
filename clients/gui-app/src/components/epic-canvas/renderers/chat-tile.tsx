@@ -8113,7 +8113,7 @@ function useChatTileSessionViewModel(
             (liveState.connectionStatus !== "open" ||
               !liveState.snapshotLoaded ||
               liveState.steerProtocolSupported),
-          captureOpeningPress(),
+          captureOpeningPress(null),
         );
       }
       const liveVerdict = effectiveChatAccessVerdict(liveState);

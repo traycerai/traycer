@@ -12,7 +12,11 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { OpeningContextUsage } from "@/components/chat/context-usage-chip";
 import { OpeningBotBoxContext } from "@/components/layout/voice/composer-call-context";
 import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
@@ -33,6 +37,7 @@ import {
   useOpeningPress,
   useChatTileOpening,
   type ChatTileOpening,
+  type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
 import {
@@ -114,7 +119,8 @@ function OpeningChatDockOwner(
   const queued =
     initial !== null &&
     openingQueueItems(initial.rows.followUps, steerByDefault).length > 0;
-  const unsent = useUnsentOpeningDraft(chat.epicId);
+  const waitingRef = useRef<WaitingDraft | null>(null);
+  const unsent = useUnsentOpeningDraft(chat, waitingRef);
   const capturePress = useOpeningPress(chat, focused);
   // The box's own settings, folders and Enter, from the first message, until
   // the live chat's composer takes the box over.
@@ -135,14 +141,25 @@ function OpeningChatDockOwner(
               />
             ),
             onSubmitMessage: (input) => {
-              const current = capturePress();
               const held = pendingTaskText(chat.epicId);
-              return enqueueFollowUp(
-                chat,
-                input,
-                steerByDefault,
-                () => current() && pendingTaskText(chat.epicId) === held,
+              if (held === null)
+                return enqueueFollowUp(
+                  chat,
+                  input,
+                  steerByDefault,
+                  capturePress(null),
+                );
+              const press: WaitingDraft = { held, revision: null };
+              waitingRef.current = press;
+              const current = capturePress(
+                () =>
+                  waitingRef.current === press &&
+                  (press.revision === null
+                    ? pendingTaskText(chat.epicId) === held
+                    : readComposerDraftSnapshot(chat).revision ===
+                      press.revision),
               );
+              return enqueueFollowUp(chat, input, steerByDefault, current);
             },
             topSpacing: lineDrawn || queued ? "connected" : "normal",
             openingDraft: unsent,
@@ -183,6 +200,11 @@ function OpeningChatDockOwner(
   );
 }
 
+interface WaitingDraft {
+  readonly held: JsonContent;
+  revision: number | null;
+}
+
 const mayAlwaysEdit = (): boolean => true;
 
 /**
@@ -193,7 +215,11 @@ const mayAlwaysEdit = (): boolean => true;
  * in the same editor; a Send that ends without the task takes it back.
  * `undefined` once the create is answered.
  */
-function useUnsentOpeningDraft(epicId: string): OpeningChatDraft | undefined {
+function useUnsentOpeningDraft(
+  chat: OpeningChat,
+  waitingRef: RefObject<WaitingDraft | null>,
+): OpeningChatDraft | undefined {
+  const { epicId, chatId } = chat;
   const pending = useTaskCreatePending(epicId);
   const confirmRef = useRef<(() => void) | null>(null);
   const draft = useMemo<OpeningChatDraft>(
@@ -209,6 +235,7 @@ function useUnsentOpeningDraft(epicId: string): OpeningChatDraft | undefined {
         start: pendingTaskText(epicId),
         startSelection: pendingTaskSelection(epicId),
         hold: (content) => {
+          waitingRef.current = null;
           holdPendingTaskText(epicId, content);
         },
         holdSelection: (selection) => {
@@ -218,7 +245,7 @@ function useUnsentOpeningDraft(epicId: string): OpeningChatDraft | undefined {
         sendOnly: false,
       },
     }),
-    [epicId],
+    [epicId, waitingRef],
   );
   // Heard as the reservation turns from "reserved" to "adopted", before the
   // box re-renders out of this mode; a released one was not answered.
@@ -226,11 +253,20 @@ function useUnsentOpeningDraft(epicId: string): OpeningChatDraft | undefined {
     let wasPending = isTaskCreatePending(epicId);
     return subscribeTaskReservations(() => {
       const nowPending = isTaskCreatePending(epicId);
-      if (wasPending && !nowPending && createAnswered(epicId))
+      if (wasPending && !nowPending && createAnswered(epicId)) {
+        // A waiting Enter follows only this edit into the exact revision
+        // written by keepTyped. Retyping the same words is a different edit.
+        const press = waitingRef.current;
+        if (press) {
+          const saved = readComposerDraftSnapshot({ epicId, chatId });
+          if (jsonValuesEqual(saved.content, press.held))
+            press.revision = saved.revision;
+        }
         confirmRef.current?.();
+      }
       wasPending = nowPending;
     });
-  }, [epicId]);
+  }, [waitingRef, epicId, chatId]);
   return pending ? draft : undefined;
 }
 

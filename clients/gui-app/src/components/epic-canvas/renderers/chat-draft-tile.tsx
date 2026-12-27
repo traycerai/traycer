@@ -2696,7 +2696,7 @@ function DraftEditor(props: {
       typed,
       pickerStore.getState().knownSlashCommands,
     );
-    const current = captureOpeningPress();
+    const current = captureOpeningPress(null);
     const accepted =
       !held &&
       sendsAsQueueOwner(hostClient, userId) &&

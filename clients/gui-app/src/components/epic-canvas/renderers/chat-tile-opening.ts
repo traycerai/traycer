@@ -103,19 +103,23 @@ export function useOpeningPress(chat: OpeningChat | null, active: boolean) {
       chat?.sentDraftId,
     ],
   );
-  return useCallback(() => {
-    const atPress = generation.current;
-    const revision =
-      chat && chat.sentDraftId === undefined
-        ? readComposerDraftSnapshot(chat).revision
-        : null;
-    return () =>
-      active &&
-      chat !== null &&
-      generation.current === atPress &&
-      (revision === null ||
-        readComposerDraftSnapshot(chat).revision === revision);
-  }, [active, chat]);
+  return useCallback(
+    (heldDraftCurrent: (() => boolean) | null) => {
+      const atPress = generation.current;
+      const revision =
+        chat && chat.sentDraftId === undefined
+          ? readComposerDraftSnapshot(chat).revision
+          : null;
+      return () =>
+        active &&
+        chat !== null &&
+        generation.current === atPress &&
+        (heldDraftCurrent?.() ??
+          (revision === null ||
+            readComposerDraftSnapshot(chat).revision === revision));
+    },
+    [active, chat],
+  );
 }
 
 /** What the tile draws of a new task's first message while it is on its way. */
