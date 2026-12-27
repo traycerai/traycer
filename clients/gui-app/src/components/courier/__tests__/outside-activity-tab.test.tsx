@@ -456,7 +456,7 @@ describe.each([false, true])("earlier page with mixed index = %s", (mixed) => {
     const open = renderHook(() => useOpenActivityTab(), {
       wrapper: wrapper(tabId),
     });
-    act(() => open.result.current(line, "all"));
+    act(() => open.result.current(line, "failed"));
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     const tile = Object.values(canvas?.tilesByInstanceId ?? {}).find(
       (tile) => tile?.type === "outside-activity",
@@ -487,7 +487,16 @@ describe.each([false, true])("earlier page with mixed index = %s", (mixed) => {
     expect(reader.result.current?.count).toBe(4);
     const after = project(false, new Set());
     publisher.rerender(after);
-    expect(reader.result.current?.count).toBe(5);
+    const joined = reader.result.current;
+    if (!joined) throw new Error("Expected the joined activity");
+    expect(joined.count).toBe(5);
+    act(() => open.result.current(joined, "all"));
+    const reopened = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(
+      Object.values(reopened?.tilesByInstanceId ?? {}).filter(
+        (entry) => entry?.type === "outside-activity",
+      ),
+    ).toMatchObject([{ instanceId: tile.instanceId, filter: "all" }]);
   });
 });
 

@@ -18,6 +18,7 @@ import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/ou
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type {
   EpicCanvasState,
+  EpicCanvasTileRef,
   OutsideActivityFilter,
   OutsideActivityTileRef,
 } from "@/stores/epics/canvas/types";
@@ -100,6 +101,42 @@ export function useVisibleActivityLine(
   });
 }
 
+function sameActivityChat(
+  tile: EpicCanvasTileRef | undefined,
+  node: OutsideActivityTileRef,
+): tile is OutsideActivityTileRef {
+  return (
+    tile?.type === "outside-activity" &&
+    tile.epicId === node.epicId &&
+    tile.chatId === node.chatId &&
+    tile.hostId === node.hostId &&
+    tile.ownerUserId === node.ownerUserId
+  );
+}
+
+// Loading earlier messages can move the line boundary without changing the
+// activity already open. Resolve its saved member in the initiating chat.
+function activityDestination(
+  canvas: EpicCanvasState,
+  tabId: string,
+  instanceId: string,
+  node: OutsideActivityTileRef,
+) {
+  const view = useVisibleActivity.getState().get(instanceId);
+  if (view?.courier === node.courier) {
+    for (const tile of Object.values(canvas.tilesByInstanceId)) {
+      if (
+        sameActivityChat(tile, node) &&
+        tile.courier === node.courier &&
+        tile.place === node.place &&
+        activityTabLine(view, tile)?.id === node.lineId
+      )
+        return { node: tile, target: null };
+    }
+  }
+  return { node, target: activityPlacement(canvas, tabId, instanceId, node) };
+}
+
 function activityPlacement(
   canvas: EpicCanvasState,
   tabId: string,
@@ -114,16 +151,9 @@ function activityPlacement(
       (pane) =>
         pane.id !== chat?.id &&
         !pane.fixed &&
-        pane.tabInstanceIds.some((id) => {
-          const tile = canvas.tilesByInstanceId[id];
-          return (
-            tile?.type === "outside-activity" &&
-            tile.epicId === node.epicId &&
-            tile.chatId === node.chatId &&
-            tile.hostId === node.hostId &&
-            tile.ownerUserId === node.ownerUserId
-          );
-        }),
+        pane.tabInstanceIds.some((id) =>
+          sameActivityChat(canvas.tilesByInstanceId[id], node),
+        ),
     );
     if (sibling) return { kind: "tab", paneId: sibling.id, index: null };
     // A worker can itself be in the side pane. Leave its chat visible.
@@ -204,7 +234,7 @@ function useOpenActivityTarget(): (
       return;
     }
     const { epicId, chatId, hostId, instanceId } = source;
-    const node = makeOutsideActivityTileRef({
+    const requested = makeOutsideActivityTileRef({
       epicId,
       chatId,
       hostId,
@@ -217,7 +247,12 @@ function useOpenActivityTarget(): (
       place: place?.place ?? null,
       filter,
     });
-    const target = activityPlacement(canvas, tabId, instanceId, node);
+    const { node, target } = activityDestination(
+      canvas,
+      tabId,
+      instanceId,
+      requested,
+    );
     if (target === "side") {
       openInSidePane(epicId, node);
       return;
