@@ -1,6 +1,6 @@
 /**
- * A task holding its whole artifact list: an artifact missing from the held
- * list counts as gone, and one in it stays usable.
+ * Artifact cards, mentions, and saved tabs while a task holds its whole
+ * artifact list. Rows in that list are still usable.
  *
  * The hold is written to the task's store (no record mode, the whole list
  * still displayed); no real task is driven into it.
@@ -164,11 +164,11 @@ function card(artifactId: string): ReactNode {
 const struck = (): boolean => document.querySelector(".line-through") !== null;
 
 describe("an artifact card on a held whole list", () => {
-  it("draws an artifact missing from the list as deleted", async () => {
+  it("keeps the label of an artifact missing from the held list", async () => {
     await holdWholeList(card("missing"));
 
     expect(screen.getByText("Captured label")).toBeTruthy();
-    expect(struck()).toBe(true);
+    expect(struck()).toBe(false);
     expect(screen.queryByRole("button", { name: /^Open/ })).toBeNull();
   });
 
@@ -204,11 +204,11 @@ async function clickMention(artifactId: string): Promise<void> {
 }
 
 describe("a mention chip on a held whole list", () => {
-  it("says an artifact missing from the list is no longer in the task", async () => {
+  it("treats an artifact missing from the held list as still unanswered", async () => {
     await clickMention("missing");
 
     expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
-      "This artifact is no longer in the task",
+      "This artifact can't be opened yet",
     );
     expect(spies.openTaskArtifact).not.toHaveBeenCalled();
   });

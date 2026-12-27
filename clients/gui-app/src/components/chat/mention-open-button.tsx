@@ -77,7 +77,7 @@ import {
 import { displayTitle } from "@/lib/display-title";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { mergeRefs } from "@/lib/merge-refs";
@@ -675,8 +675,8 @@ function ArtifactChip(
       const state = handle.store.getState();
       const artifacts = state.artifacts.byId;
       if (!Object.hasOwn(artifacts, artifactId)) {
-        // Only a whole list can say an artifact is not in the task.
-        return projectionDisplaysArtifactRecords(state)
+        // Only a current whole list can say an artifact is not in the task.
+        return projectionHasArtifactRecords(state)
           ? ARTIFACT_GONE
           : ARTIFACT_NOT_READY;
       }
