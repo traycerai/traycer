@@ -234,6 +234,34 @@ describe("who gets a new skill, in its review", () => {
     expect(await pickedOn("Bot 1")).toEqual(["environment"]);
   });
 
+  it("keeps what is picked for each of two that compete, whichever is looked at in between", async () => {
+    const shell = shellAsking(
+      [
+        { version: "w-one", places: [{ kind: "environment" }] },
+        { version: "w-two", places: [RELEASE_TASK] },
+      ],
+      true,
+    );
+    const user = userEvent.setup();
+    const review = await openReview(shell, "admin", user);
+    const pick = async (bot: string, choice: "all_users" | "environment") => {
+      await user.click(
+        within(review).getByRole("tab", { name: new RegExp(`^${bot}`) }),
+      );
+      const panel = await openPicker(user, review);
+      await user.click(whoChoice(panel, choice));
+      await user.click(applyButton(panel));
+    };
+    await pick("Bot 1", "all_users");
+    await pick("Bot 2", "environment");
+
+    await user.click(within(review).getByRole("tab", { name: /^Bot 1/ }));
+
+    expect(await approve(user, review, shell)).toMatchObject({
+      result: { gone: false, places: [{ kind: "all_users" }] },
+    });
+  });
+
   it("is greyed for a member, saying admins change it", async () => {
     const user = userEvent.setup();
     const review = await openReview(

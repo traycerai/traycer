@@ -12,6 +12,7 @@ import {
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
+  type ShellAnswer,
   answered,
   byAgent,
   botPictureIn,
@@ -156,7 +157,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     ).toBe("true");
   });
 
-  it("keeps the Accept 1, skip 1 button steady during the post-write reread, then closes and clears selection", async () => {
+  it("keeps the Accept 1, skip 1 button steady during the post-write reread, then closes and leaves the skipped one ticked", async () => {
     const shell = shellWithSettlement([
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
       competingImportedSkill({ reviewer: true }),
@@ -198,28 +199,75 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull(),
     );
     expect(needsApprovalRowButton(strip, "review-rules", false)).toBeTruthy();
-    expect(querySelectionBar()).toBeNull();
+    expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
   });
+
+  it("leaves ticked what failed, so that the next press tries that alone", async () => {
+    const shell = shellWithSettlement([
+      ordinaryChangeSkill("deploy", "deploy-w1", "Ship.", minutesAgo(30)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+    ]);
+    const settle = shell.onWrite;
+    shell.onWrite = (operation) =>
+      operation.skillId === "triage"
+        ? { status: 500, body: { code: "internal_error" } }
+        : settle(operation);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await openNeedsApproval();
+    await tickSkill(user, strip, "deploy");
+    await tickSkill(user, strip, "triage");
+    const approve = () =>
+      user.click(
+        within(selectionBar()).getByRole("button", { name: "Approve" }),
+      );
+
+    await approve();
+
+    await findNotice("Approved 1 of 2. The rest changed or couldn't be saved.");
+    await waitFor(() =>
+      expect(within(selectionBar()).getByText("1 selected")).toBeTruthy(),
+    );
+    shell.onWrite = settle;
+    await approve();
+    await waitFor(() =>
+      expect(shell.writes().map(({ skillId }) => skillId)).toEqual([
+        "deploy",
+        "triage",
+        "triage",
+      ]),
+    );
+  });
+
+  /** The answer to a decision that comes too late: somebody replaced the change that waited. */
+  function replacedMeanwhile(
+    shell: SkillStoreShell,
+    skillId: string,
+  ): ShellAnswer {
+    shell.skills = shell.skills.map((skill) =>
+      skill.skillId === skillId
+        ? {
+            ...skill,
+            waiting: skill.waiting.map((change) => ({
+              ...change,
+              version: `${change.version}-newer`,
+            })),
+          }
+        : skill,
+    );
+    return { status: 409, body: { outcome: "stale" } };
+  }
 
   it("reports a partial bulk accept when one change is stale, and clears selection", async () => {
     const shell = shellWithSettlement([
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
     ]);
-    shell.onWrite = (operation) => {
-      const skillId = String(operation.skillId);
-      if (skillId === "deploy") {
-        shell.skills = shell.skills.map((skill) =>
-          skill.skillId === "deploy" ? { ...skill, waiting: [] } : skill,
-        );
-        return answered({
-          outcome: "live",
-          skillId: "deploy",
-          version: "settled-deploy",
-        });
-      }
-      return { status: 409, body: { outcome: "stale" } };
-    };
+    const settle = shell.onWrite;
+    shell.onWrite = (operation) =>
+      operation.skillId === "triage"
+        ? replacedMeanwhile(shell, "triage")
+        : settle(operation);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
@@ -242,7 +290,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       expect(queryNeedsApprovalRowButton(strip, "deploy", false)).toBeNull(),
     );
     expect(needsApprovalRowButton(strip, "triage", false)).toBeTruthy();
-    expect(querySelectionBar()).toBeNull();
+    await waitFor(() => expect(querySelectionBar()).toBeNull());
   });
 
   it("counts changes, not skills, when it declined only some of them", async () => {
@@ -283,7 +331,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
     ]);
-    shell.onWrite = () => ({ status: 409, body: { outcome: "stale" } });
+    shell.onWrite = ({ skillId }) => replacedMeanwhile(shell, String(skillId));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await openNeedsApproval();

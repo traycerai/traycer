@@ -500,41 +500,55 @@ describe("a review that steps through the changes waiting", () => {
     expect(noticeIsShown(CHANGED)).toBe(false);
   });
 
-  describe("when the person leaves the review before its decision is answered", () => {
-    async function acceptThenLeave(
-      leave: "Next change" | "Close",
-    ): Promise<void> {
-      const { alpha, beta, gamma } = threeSkills();
-      const shell = shellOf(alpha, beta, gamma);
-      const { harness } = mountSkillsPage(shell, "team", "admin");
-      const user = userEvent.setup();
-      const review = await openReviewAt(user, 0);
-      await reviewShowing("alpha", "alpha-w");
-      const answer = shell.hold("write");
-      await decide(user, review, "Approve");
-      await user.click(within(review).getByRole("button", { name: leave }));
+  it("stays closed when the person closes it before its decision is answered", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReviewAt(user, 0);
+    await reviewShowing("alpha", "alpha-w");
+    const answer = shell.hold("write");
+    await decide(user, review, "Approve");
+    await user.click(within(review).getByRole("button", { name: "Close" }));
 
-      answer();
+    answer();
 
-      await waitFor(() => {
-        expect(harness.queryClient.isMutating()).toBe(0);
-      });
-      expect(shell.writes()).toHaveLength(1);
-      expect(noticeIsShown(CHANGED)).toBe(false);
+    await waitFor(() => {
+      expect(harness.queryClient.isMutating()).toBe(0);
+    });
+    expect(shell.writes()).toHaveLength(1);
+    expect(noticeIsShown(CHANGED)).toBe(false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("steps nowhere while its decision is on its way, with the keyboard kept on the arrow, and then moves on", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 1);
+    const review = await reviewShowing("beta", "beta-w");
+    const answer = shell.hold("write");
+    await decide(user, review, "Approve");
+    const arrows = [
+      stepButton(review, "Previous change"),
+      stepButton(review, "Next change"),
+    ];
+    for (const arrow of arrows) {
+      await waitFor(() =>
+        expect(arrow.getAttribute("aria-disabled")).toBe("true"),
+      );
+      await user.click(arrow);
+      expect(document.activeElement).toBe(arrow);
     }
 
-    it("leaves it on the change the person stepped to", async () => {
-      await acceptThenLeave("Next change");
+    answer();
 
-      const review = screen.getByRole("dialog", { name: "beta" });
-      expect(within(review).getByText("1 of 2")).toBeTruthy();
-    });
-
-    it("leaves it closed", async () => {
-      await acceptThenLeave("Close");
-
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
+    const next = await reviewShowing("gamma", "gamma-w");
+    expect(within(next).getByText("2 of 2")).toBeTruthy();
+    expect(
+      stepButton(next, "Previous change").getAttribute("aria-disabled"),
+    ).toBeNull();
   });
 
   describe("for changes made at the same moment", () => {
