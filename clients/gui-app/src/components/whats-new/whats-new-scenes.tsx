@@ -1,3 +1,7 @@
+import {
+  keepNoticesAbove,
+  keepNoticesBelow,
+} from "@/components/ui/notice-clearance";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import {
   ArrowUp,
@@ -113,6 +117,7 @@ export function WhatsNewScene(props: {
       {onLamp !== null || onReplay === null || !lamp ? null : (
         <button
           type="button"
+          ref={keepNoticesBelow}
           className="whats-new-switch whats-new-replay"
           onClick={onReplay}
         >
@@ -125,6 +130,7 @@ export function WhatsNewScene(props: {
           role="switch"
           aria-checked={lamp}
           aria-label="Show 2.0 instead of version 1"
+          ref={keepNoticesBelow}
           className="whats-new-switch"
           onClick={() => {
             // Its light turned on by hand plays from the start.
@@ -416,6 +422,7 @@ function CallsScene(props: SceneProps): ReactNode {
               <button
                 type="button"
                 tabIndex={-1}
+                ref={keepNoticesAbove}
                 aria-label="Play the call"
                 onClick={onReplay ?? undefined}
               >
