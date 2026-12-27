@@ -286,8 +286,11 @@ describe("Settings while a bot is connecting", () => {
 
     const webhook = await waitFor(() => connectorNamed("Webhook"));
     await bot.user.click(within(webhook).getByRole("button"));
+    const list = await screen.findByRole("dialog", {
+      name: "Which bot should get the webhook?",
+    });
     await bot.user.click(
-      await screen.findByRole("menuitem", { name: "Release Bot" }),
+      within(list).getByRole("button", { name: /Release Bot/u }),
     );
 
     await waitFor(() => expect(otherWindow()).not.toBeNull());
