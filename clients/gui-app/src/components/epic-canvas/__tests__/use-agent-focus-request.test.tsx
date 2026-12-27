@@ -66,6 +66,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
+  type EpicArtifactRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -179,9 +180,13 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-vi.mock("@/hooks/environment/use-environment-arms", () => ({
-  useEnvironmentArmChats: () => [],
-}));
+vi.mock(
+  import("@/hooks/environment/use-environment-arms"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useEnvironmentArmChats: () => [],
+  }),
+);
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",
@@ -387,7 +392,7 @@ function Route(props: RouteProps): ReactNode {
   ) : null;
 }
 
-function tile(hostId: string): EpicCanvasTileRef {
+function tile(hostId: string): EpicArtifactRef {
   return {
     id: CHAT_ID,
     instanceId: "instance-1",
@@ -990,17 +995,24 @@ describe("a route that names an agent by its public id", () => {
   });
 
   it.each([
-    ["the same host", HOST_ID, true],
-    ["another host", SIBLING_HOST_ID, false],
+    ["the claimed id on the same host", HOST_ID, PUBLIC_ID, true],
+    ["the claimed id on another host", SIBLING_HOST_ID, PUBLIC_ID, false],
+    ["an earlier tab with no stated id", HOST_ID, null, false],
+    [
+      "a different claimed id at the address",
+      HOST_ID,
+      "another-public-id",
+      false,
+    ],
   ])(
-    "counts an active tab with the same chat id on %s as satisfied: %s",
-    async (_name, activeHostId, satisfied) => {
+    "checks whether the open is already satisfied by %s",
+    async (_name, activeHostId, publicId, satisfied) => {
       answerWith(agentAnswer({ taskId: TASK_ID }));
 
       mount({
         focusArtifactId: undefined,
         focusAgentPublicId: PUBLIC_ID,
-        active: tile(activeHostId),
+        active: { ...tile(activeHostId), publicId },
       });
 
       await waitFor(() => {

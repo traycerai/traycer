@@ -19,8 +19,8 @@ import {
 export interface SeededArtifact {
   readonly id: string;
   readonly title: string;
-  /** `file` entries carry the object a captured file has; the rest are specs. */
-  readonly kind: "spec" | "ticket" | "file";
+  /** `file` entries carry the object a captured file has. */
+  readonly kind: "spec" | "ticket" | "file" | "canvas";
   readonly parentId: string | null;
   /** Set on file artifacts: the path under the artifacts folder. */
   readonly relativePath: string | null;
@@ -56,6 +56,12 @@ function artifactRecord(
         mediaType,
         status: "published",
       },
+    });
+  }
+  if (artifact.kind === "canvas") {
+    return epicArtifactRecordSchema.parse({
+      ...base,
+      head: { files: {}, capturedAt: 1 },
     });
   }
   return epicArtifactRecordSchema.parse(

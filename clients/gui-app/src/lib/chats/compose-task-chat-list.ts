@@ -1,4 +1,5 @@
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { defineComposedView } from "@/lib/view-composition/composed-view";
 
 /**
@@ -24,6 +25,39 @@ function identityKey(chat: CloudChatSummary): string {
     chat.identity.ownerUserId,
     chat.identity.chatId,
   ]);
+}
+
+function recordKey(chat: CloudChatSummary): string {
+  return JSON.stringify([
+    chat.identity.taskId,
+    chat.identity.ownerUserId,
+    chat.ownerHostId,
+    chat.identity.chatId,
+  ]);
+}
+
+/** An unstated ID does not erase a stated one for the same record. */
+export function retainKnownCloudChatPublicIds(
+  incoming: readonly CloudChatSummaryV17[],
+  held: readonly CloudChatSummaryV17[],
+): readonly CloudChatSummaryV17[] {
+  if (held.length === 0 || !incoming.some((chat) => chat.publicId === null))
+    return incoming;
+  const ids = new Map<string, string>();
+  for (const chat of held) {
+    if (typeof chat.publicId === "string")
+      ids.set(recordKey(chat), chat.publicId);
+  }
+  if (ids.size === 0) return incoming;
+  let chats: CloudChatSummaryV17[] | undefined;
+  for (const [index, chat] of incoming.entries()) {
+    if (chat.publicId !== null) continue;
+    const publicId = ids.get(recordKey(chat));
+    if (publicId === undefined) continue;
+    chats ??= [...incoming];
+    chats[index] = { ...chat, publicId };
+  }
+  return chats ?? incoming;
 }
 
 /**

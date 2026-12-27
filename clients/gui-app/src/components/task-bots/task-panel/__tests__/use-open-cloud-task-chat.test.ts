@@ -15,6 +15,8 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import { queryClient } from "@/lib/query-client";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
@@ -86,7 +88,10 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+});
 
 describe("useOpenCloudTaskChat", () => {
   it("keeps one tab for a bot pressed before and after its first copy is published", () => {
@@ -130,6 +135,108 @@ describe("useOpenCloudTaskChat", () => {
     expect(selectedInstanceIds(tabId)).toEqual(["pre-head"]);
   });
 
+  it.each([
+    { savedPublicId: "another-public-id", stamped: false },
+    { savedPublicId: null, stamped: true },
+    { savedPublicId: "claimed-public-id", stamped: true },
+  ])(
+    "stamps the saved tile with public ID $savedPublicId only when compatible",
+    ({ savedPublicId, stamped }) => {
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab(TASK_ID, "Task");
+      const instanceId = "saved-before-publication";
+      store.openBotsPaneTileInTab(tabId, {
+        id: "their-bot",
+        instanceId,
+        type: "chat",
+        name: "Their bot",
+        hostId: "their-host",
+        ...(savedPublicId === null ? {} : { publicId: savedPublicId }),
+      });
+      const listed = { ...PUBLISHED_BOT, publicId: "claimed-public-id" };
+
+      pressRow(listed);
+
+      const held = tilesOf(tabId).find(
+        (tile) => tile?.instanceId === instanceId,
+      );
+      expect(held).toBeDefined();
+      expect(held).toMatchObject(
+        stamped ? { ownerUserId: "teammate" } : { publicId: savedPublicId },
+      );
+      if (!stamped) expect(held).not.toHaveProperty("ownerUserId");
+      expect(held && "publicId" in held ? held.publicId : null).toBe(
+        savedPublicId,
+      );
+    },
+  );
+
+  it("keeps the personal and team chats apart at the same storage address", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(TASK_ID, "Task");
+    const team = {
+      ...PUBLISHED_BOT,
+      identity: { ...PUBLISHED_BOT.identity, ownerUserId: "env_team" },
+      publicId: "team-public-id",
+    };
+    const personal = { ...PUBLISHED_BOT, publicId: "personal-public-id" };
+    const saved = {
+      id: personal.identity.chatId,
+      instanceId: "personal-tab",
+      type: "chat",
+      name: "Personal",
+      hostId: personal.ownerHostId,
+      ownerUserId: personal.identity.ownerUserId,
+    } as const;
+    store.openBotsPaneTileInTab(tabId, saved);
+
+    pressRow(team);
+
+    expect(tilesOf(tabId)).toMatchObject([
+      saved,
+      { ownerUserId: "env_team", publicId: "team-public-id" },
+    ]);
+    expect(tilesOf(tabId)[0]).not.toHaveProperty("publicId");
+  });
+
+  it("uses the legacy owner stamp without giving the saved tab a public ID", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(TASK_ID, "Task");
+    const personal = { ...PUBLISHED_BOT, publicId: "personal-public-id" };
+    const team = {
+      ...personal,
+      identity: { ...personal.identity, ownerUserId: "env_team" },
+      publicId: "team-public-id",
+    };
+    queryClient.setQueryData(
+      cloudChatListQueryKey({
+        hostId: personal.ownerHostId,
+        viewerUserId: "viewer",
+        taskId: TASK_ID,
+      }),
+      { chats: [personal, team] },
+    );
+    const saved = {
+      id: personal.identity.chatId,
+      instanceId: "legacy-tab",
+      type: "chat",
+      name: "Before publication",
+      hostId: personal.ownerHostId,
+    } as const;
+    store.openBotsPaneTileInTab(tabId, saved);
+
+    pressRow(personal);
+
+    expect(tilesOf(tabId)).toEqual([
+      {
+        ...saved,
+        ownerUserId: personal.identity.ownerUserId,
+        chatMark: undefined,
+      },
+    ]);
+    expect(selectedInstanceIds(tabId)).toEqual([saved.instanceId]);
+  });
+
   it("shows the bot's copy, not the tab another owner holds at its address", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab(TASK_ID, "Task");
@@ -141,6 +248,7 @@ describe("useOpenCloudTaskChat", () => {
       name: "Another owner's",
       hostId: "their-host",
       ownerUserId: "someone-else",
+      publicId: "other-owner-public-id",
     });
 
     pressRow(UNPUBLISHED_BOT);

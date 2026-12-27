@@ -108,7 +108,7 @@ const toastMocks = vi.hoisted(() => ({
 }));
 /** What the chat chip's sandbox picker is handed; `null` is the suite's default. */
 const chipMocks = vi.hoisted(() => ({
-  loading: false,
+  loading: null as "directory" | "registry" | null,
   hosts: null as HostScopeOption[] | null,
   task: null as SandboxStagingTask | null,
   user: null as AuthenticatedUser | null,
@@ -131,7 +131,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
-    isLoading: chipMocks.loading,
+    isLoading: chipMocks.loading === "directory",
     data: chipMocks.loading
       ? []
       : [
@@ -274,8 +274,9 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return {
     useHostOptions: () =>
       hostOptionsFixture({
-        isLoading: chipMocks.loading,
-        directoryResolved: !chipMocks.loading,
+        isLoading: chipMocks.loading !== null,
+        listsResolved: chipMocks.loading === null,
+        directoryResolved: chipMocks.loading !== "directory",
         hosts: chipMocks.hosts ?? [
           hostScopeOptionFixture({
             hostId: "host-test",
@@ -1167,14 +1168,20 @@ it("keeps the bound computer distinct from the active computer while names arriv
     hostId: "other",
     name: "This computer",
   });
-  chipMocks.loading = true;
+  chipMocks.loading = "directory";
   chipMocks.hosts = [local];
   try {
     const { rerenderSurface } = renderBoundSurface("chat", true, null, BINDING);
     expect(
       screen.getByRole("button", { name: "Host: Connecting…" }),
     ).toBeTruthy();
-    chipMocks.loading = false;
+    chipMocks.loading = "registry";
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
+
+    chipMocks.loading = null;
     chipMocks.hosts = [
       local,
       hostScopeOptionFixture({ hostId: "host-test", name: "Build box" }),
@@ -1184,7 +1191,7 @@ it("keeps the bound computer distinct from the active computer while names arriv
       screen.getByRole("button", { name: "Host: Build box" }),
     ).toBeTruthy();
   } finally {
-    chipMocks.loading = false;
+    chipMocks.loading = null;
     chipMocks.hosts = null;
   }
 });

@@ -461,25 +461,31 @@ describe("a refused creation under a stale token", () => {
 });
 
 describe("a creation under the current token", () => {
-  it("records the instance the pane minted as a member: a later foreign arrival retires it with the entry", () => {
-    const authority = authorityOf(fileAt(ADDRESS));
+  it.each([undefined, "another-chat"])(
+    "retires the minted member and expectation when a foreign chat with public ID %s arrives",
+    (publicId) => {
+      const authority = authorityOf(fileAt(ADDRESS));
 
-    const { placement } = openTileReportingPlacement(
-      openByReference(authority, CREATED),
-      commitWithoutNavigation,
-      OPEN_OPTIONS,
-    );
+      const { placement } = openTileReportingPlacement(
+        openByReference(authority, CREATED),
+        commitWithoutNavigation,
+        OPEN_OPTIONS,
+      );
 
-    if (placement.kind !== "created") throw new Error("the open was refused");
-    expect(openChatInstances()).toEqual([placement.instanceId]);
+      if (placement.kind !== "created") throw new Error("the open was refused");
+      expect(openChatInstances()).toEqual([placement.instanceId]);
 
-    useEpicCanvasStore
-      .getState()
-      .openTileInTab(TAB, chatTile(FOREIGN, OWNER_A));
+      const foreignChat = chatTile(FOREIGN, OWNER_A);
+      if (foreignChat.type !== "chat") throw new Error("expected a chat tile");
+      useEpicCanvasStore.getState().openTileInTab(TAB, {
+        ...foreignChat,
+        ...(publicId === undefined ? {} : { publicId }),
+      });
 
-    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-    expect(openChatInstances()).toEqual([FOREIGN]);
-  });
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      expect(openChatInstances()).toEqual([FOREIGN]);
+    },
+  );
 });
 
 describe("an open under the held token that lands on its own member", () => {

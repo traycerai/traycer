@@ -1125,32 +1125,39 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
   return { issues, lifecycle };
 }
 
+// The gate refuses a hidden task like another user's task, but access
+// denied alone does not identify the owner. Doctor distinguishes the two.
+type DoctorTaskReason = WindowsTaskNotOwnedReason | "hidden-from-caller";
+
 // Why the registration is not this account's, or `null` when it is (or there
 // is none). A read that cannot answer is not an issue: the other checks run as
 // before, and every write they could lead to still asks the gate itself.
 async function serviceTaskNotOwnedBestEffort(
   label: ServiceLabel,
-): Promise<WindowsTaskNotOwnedReason | null> {
+): Promise<DoctorTaskReason | null> {
   try {
     const ownership = await readServiceRegistrationOwnership(
       label,
       process.platform,
     );
-    return ownership.kind === "not-owned" ? ownership.reason : null;
+    if (ownership.kind !== "not-owned") return null;
+    return ownership.probe === "hidden-from-caller"
+      ? ownership.probe
+      : ownership.reason;
   } catch {
     return null;
   }
 }
 
-// Another user's task, or one whose owner could not be confirmed: the same
-// issue and the same "no fix", but only the first is said to be another
-// user's. Running the checks again is this card's own retry.
-const SERVICE_TASK_OWNER_UNCONFIRMED_DOCTOR_MESSAGE =
-  "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task alone. Run the checks again.";
+const TASK_OWNERSHIP_MESSAGES: Record<DoctorTaskReason, string> = {
+  "other-owner": SERVICE_TASK_NOT_OWNED_MESSAGE,
+  "hidden-from-caller":
+    "Windows won't let this account see who owns the Traycer Host task. If someone else uses Traycer on this PC, connect to a remote computer instead.",
+  unconfirmed:
+    "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task alone. Run the checks again.",
+};
 
-function serviceTaskNotOwnedIssue(
-  reason: WindowsTaskNotOwnedReason,
-): DoctorIssue {
+function serviceTaskNotOwnedIssue(reason: DoctorTaskReason): DoctorIssue {
   return {
     code: DOCTOR_ISSUE_CODES.HOST_SERVICE_TASK_NOT_OWNED,
     severity: "error",
@@ -1158,10 +1165,7 @@ function serviceTaskNotOwnedIssue(
       reason === "other-owner"
         ? "Host task is owned by another user"
         : "Couldn't confirm the host task is yours",
-    message:
-      reason === "other-owner"
-        ? SERVICE_TASK_NOT_OWNED_MESSAGE
-        : SERVICE_TASK_OWNER_UNCONFIRMED_DOCTOR_MESSAGE,
+    message: TASK_OWNERSHIP_MESSAGES[reason],
     // Nothing this account runs repairs it: no button, and no command to
     // copy that would only be refused.
     fixAction: null,

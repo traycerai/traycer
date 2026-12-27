@@ -13,14 +13,212 @@ import {
   type ChatOwnerPoolState,
 } from "@/lib/chats/chat-owner-pool-state";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
-import type {
-  EpicArtifactRef,
-  PublishedChatTileRef,
+import { readHeldEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
+import {
+  cloudChatViewerIdSnapshot,
+  readCachedCloudChatPublicId,
+  statedPublicIdFromList,
+} from "@/lib/chats/cloud-chat-list-cache";
+import { queryClient } from "@/lib/query-client";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import type { TileIdentity } from "@/stores/epics/canvas/actions";
+import {
+  type EpicArtifactRef,
+  type PublishedChatTileRef,
 } from "@/stores/epics/canvas/types";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import type { ChatRecordRefs } from "@/stores/epics/open-epic/chat-record-refs";
+
+export function statedCloudChatPublicId(chat: CloudChatSummary): string | null {
+  return "publicId" in chat && typeof chat.publicId === "string"
+    ? chat.publicId
+    : null;
+}
+
+export function cloudChatIdentity(chat: CloudChatSummary): {
+  readonly chatId: string;
+  readonly publicId: string | null;
+} {
+  return {
+    chatId: chat.identity.chatId,
+    publicId:
+      statedCloudChatPublicId(chat) ??
+      knownChatPublicId({
+        taskId: chat.identity.taskId,
+        chatId: chat.identity.chatId,
+        ownerHostId: chat.ownerHostId,
+        ownerUserId: chat.identity.ownerUserId,
+      }),
+  };
+}
+
+interface ChatTileRecordAddress {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly ownerHostId: string | null;
+  readonly ownerUserId: string | null;
+}
+
+/** The ID stated by the held record at this exact address. */
+export function publicIdOfHeldChat(
+  address: ChatTileRecordAddress,
+  refs: ChatRecordRefs | undefined,
+): string | null {
+  const { taskId, chatId, ownerHostId, ownerUserId } = address;
+  if (ownerHostId === null || ownerUserId === null) return null;
+  const records =
+    refs ?? getOpenEpicRegistry().peek(taskId)?.store.getState().chatRecordRefs;
+  return (
+    records?.byKey[chatRecordKey(ownerUserId, ownerHostId, chatId)]?.publicId ??
+    null
+  );
+}
+
+/** Resolves an address for the ID lookup without qualifying the tile for access. */
+function projectedChatOwner(
+  taskId: string,
+  chatId: string,
+  hostId: string,
+): string | null {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return null;
+  const chats = taskAsDrawn(handle.store.getState()).chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return null;
+  const row = chats[chatId];
+  return (row.hostId ?? getEpicSessionHandleHostId(handle)) === hostId
+    ? row.userId
+    : null;
+}
+
+/** The identity already held for this exact address, without requesting a read. */
+export function knownChatPublicId(
+  address: ChatTileRecordAddress,
+): string | null {
+  const { taskId, chatId, ownerHostId, ownerUserId } = address;
+  if (ownerHostId === null || ownerUserId === null) return null;
+  const fromRecord = publicIdOfHeldChat(address, undefined);
+  if (fromRecord !== null) return fromRecord;
+
+  return publicIdOfListedChat(taskId, ownerUserId, ownerHostId, chatId);
+}
+
+function publicIdOfListedChat(
+  taskId: string,
+  ownerUserId: string,
+  ownerHostId: string,
+  chatId: string,
+): string | null {
+  const viewerId = cloudChatViewerIdSnapshot();
+  if (
+    viewerId.length === 0 ||
+    !authorizesCloudCapability(useAuthStore.getState().status)
+  ) {
+    return null;
+  }
+  const address = { taskId, ownerUserId, ownerHostId, chatId };
+  return (
+    readCachedCloudChatPublicId(queryClient, address) ??
+    statedPublicIdFromList(
+      readHeldEnvironmentArmChats(taskId, viewerId, ownerUserId),
+      address,
+    )
+  );
+}
+
+type ChatTileMatch = TileIdentity & {
+  readonly chatId?: string;
+  readonly ownerHostId?: string;
+};
+
+function chatTileBackingAddress(
+  taskId: string,
+  node: ChatTileMatch,
+):
+  | (Omit<ChatTileRecordAddress, "ownerUserId"> & {
+      readonly ownerHostId: string;
+    })
+  | null {
+  if (
+    node.type === "published-chat" &&
+    node.chatId !== undefined &&
+    node.ownerHostId !== undefined
+  ) {
+    return { taskId, chatId: node.chatId, ownerHostId: node.ownerHostId };
+  }
+  return node.type === "chat" && typeof node.hostId === "string"
+    ? { taskId, chatId: node.id, ownerHostId: node.hostId }
+    : null;
+}
+
+/** Applies the known ID to a match without adding or changing owner evidence. */
+export function withKnownChatTilePublicId<T extends ChatTileMatch>(
+  taskId: string,
+  node: T,
+  checkedOwner: string | undefined,
+): T {
+  if (typeof node.publicId === "string") return node;
+  const address = chatTileBackingAddress(taskId, node);
+  if (address === null) return node;
+  const ownerUserId =
+    checkedOwner ??
+    node.ownerUserId ??
+    projectedChatOwner(taskId, address.chatId, address.ownerHostId);
+  const publicId = knownChatPublicId({ ...address, ownerUserId });
+  return publicId === null ? node : { ...node, publicId };
+}
+
+type BoundChatTileInput = ChatTileRecordAddress & {
+  readonly name: string;
+  readonly hostId: string;
+  readonly publicId?: string | null | undefined;
+};
+
+type LiveChatTileInput = BoundChatTileInput & {
+  readonly type: "chat";
+  readonly ownerTag: string | undefined;
+};
+
+type CopyChatTileInput = BoundChatTileInput & {
+  readonly type: "published-chat";
+  readonly ownerHostId: string;
+  readonly ownerUserId: string;
+};
+
+/** Builds a tab with the already chosen reader and the record's known identity. */
+export function makeBoundChatTileRef(input: LiveChatTileInput): EpicArtifactRef;
+export function makeBoundChatTileRef(
+  input: CopyChatTileInput,
+): PublishedChatTileRef;
+export function makeBoundChatTileRef(
+  input: LiveChatTileInput | CopyChatTileInput,
+): EpicArtifactRef | PublishedChatTileRef {
+  const publicId = input.publicId ?? knownChatPublicId(input);
+  if (input.type === "published-chat") {
+    return makePublishedChatTileRef({ ...input, publicId });
+  }
+  return {
+    id: input.chatId,
+    ...(typeof publicId === "string" ? { publicId } : {}),
+    instanceId: uuidv4(),
+    type: "chat",
+    name: input.name,
+    hostId: input.hostId,
+    ...(input.ownerTag === undefined ? {} : { ownerUserId: input.ownerTag }),
+  };
+}
 
 export interface ChatOpenTileInput {
   readonly taskId: string;
   readonly chatId: string;
+  readonly publicId?: string | null | undefined;
   readonly name: string;
   /** Persisted immutable owner. Null only for legacy / optimistic records. */
   readonly ownerHostId: string | null;
@@ -106,9 +304,11 @@ export function makeChatOpenTileRef(
     input.ownerHostId !== null &&
     input.ownerUserId !== null
   ) {
-    return makePublishedChatTileRef({
+    return makeBoundChatTileRef({
+      type: "published-chat",
       taskId: input.taskId,
       chatId: input.chatId,
+      publicId: input.publicId,
       ownerUserId: input.ownerUserId,
       ownerHostId: input.ownerHostId,
       name: input.name,
@@ -116,18 +316,15 @@ export function makeChatOpenTileRef(
     });
   }
 
-  return {
-    id: input.chatId,
-    instanceId: uuidv4(),
+  return makeBoundChatTileRef({
+    ...input,
     type: "chat",
-    name: input.name,
     hostId: input.ownerHostId ?? input.sessionHostId,
-    ...(input.ownerHostId !== null &&
-    input.ownerUserId !== null &&
-    ownerPoolState !== "legacy"
-      ? { ownerUserId: input.ownerUserId }
-      : {}),
-  };
+    ownerTag:
+      input.ownerHostId !== null && ownerPoolState !== "legacy"
+        ? (input.ownerUserId ?? undefined)
+        : undefined,
+  });
 }
 
 /**
@@ -176,21 +373,25 @@ export function makeCloudChatOpenTileRef(input: {
   readonly sessionHostId: string;
 }): EpicArtifactRef | PublishedChatTileRef {
   const { chat, name } = input;
-  if (input.opensLive || staysOnItsHost(chat.ownerHostId)) {
-    return {
-      id: chat.identity.chatId,
-      instanceId: uuidv4(),
-      type: "chat",
-      name,
-      hostId: chat.ownerHostId,
-    };
-  }
-  return makePublishedChatTileRef({
+  const address = {
     taskId: chat.identity.taskId,
     chatId: chat.identity.chatId,
+    publicId: cloudChatIdentity(chat).publicId,
     ownerUserId: chat.identity.ownerUserId,
     ownerHostId: chat.ownerHostId,
     name,
+  };
+  if (input.opensLive || staysOnItsHost(chat.ownerHostId)) {
+    return makeBoundChatTileRef({
+      ...address,
+      type: "chat",
+      hostId: chat.ownerHostId,
+      ownerTag: undefined,
+    });
+  }
+  return makeBoundChatTileRef({
+    ...address,
+    type: "published-chat",
     hostId: input.sessionHostId,
   });
 }

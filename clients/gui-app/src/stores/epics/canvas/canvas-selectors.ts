@@ -619,7 +619,8 @@ export function findOpenTileInTab(
   tabId: string,
   node: TileIdentity,
 ): { paneId: string; instanceId: string } | null {
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const state = useEpicCanvasStore.getState();
+  const canvas = state.canvasByTabId[tabId];
   if (canvas === undefined) return null;
   const found = findPaneTabForRef(canvas, node);
   if (found === null) return null;

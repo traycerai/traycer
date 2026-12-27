@@ -85,7 +85,11 @@ import {
   useEpicCanvasStore,
   type CanvasTiles,
 } from "@/stores/epics/canvas/store";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import {
+  publicIdsEqual,
+  sameChat,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 
@@ -443,6 +447,7 @@ export function useRouteFocusRequest(input: {
 
 function describeRouteFocusRequest(
   input: {
+    readonly epicId: string;
     readonly focusArtifactId: string | undefined;
     readonly focusAgentPublicId: string | undefined;
     readonly activeArtifactId: string | null;
@@ -467,8 +472,7 @@ function describeRouteFocusRequest(
       input.focusArtifactId ??
       (agentRequestLive ? `agent:${input.focusAgentPublicId}` : undefined),
     activeSatisfiesRequest:
-      requestedArtifactId !== undefined &&
-      input.activeArtifactId === requestedArtifactId &&
+      activeTileMatchesRequest(agentAnswer, input, requestedArtifactId) &&
       activeTileOnRequestedHost(
         input.activeArtifactRef,
         agentTarget?.hostId ?? null,
@@ -477,6 +481,25 @@ function describeRouteFocusRequest(
     asking: agentFocus.kind === "pending" && agentFocus.asking,
     holdsLanding,
   };
+}
+
+function activeTileMatchesRequest(
+  answer: AgentFocusOpen | null,
+  input: {
+    readonly epicId: string;
+    readonly activeArtifactId: string | null;
+    readonly activeArtifactRef: EpicCanvasTileRef | null;
+  },
+  requestedId: string | undefined,
+): boolean {
+  if (answer === null)
+    return requestedId !== undefined && input.activeArtifactId === requestedId;
+  const active = input.activeArtifactRef;
+  return (
+    active?.type === "chat" &&
+    typeof active.publicId === "string" &&
+    sameChat(active, { id: answer.target.id, publicId: answer.publicId })
+  );
 }
 
 /**
@@ -534,15 +557,21 @@ function answeredPlacementIn(
     readonly chatId: string | null;
     readonly hostId: string | null;
     readonly ownerUserId: string | null;
+    readonly publicId: string | null;
   },
   pendingTile: () => string | null,
 ): AnsweredPlacement {
-  const { chatId, hostId, ownerUserId } = answered;
-  if (chatId === null || hostId === null || ownerUserId === null) {
+  const { chatId, hostId, ownerUserId, publicId } = answered;
+  if (
+    chatId === null ||
+    hostId === null ||
+    ownerUserId === null ||
+    publicId === null
+  ) {
     return "places";
   }
   const probe = {
-    node: { id: chatId, type: "chat" as const, hostId },
+    node: { id: chatId, type: "chat" as const, hostId, publicId },
     dedupe: true,
     modifiers: null,
     addressOwnerUserId: ownerUserId,
@@ -556,7 +585,7 @@ function answeredPlacementIn(
     hasUnprovenChatOccupant(
       state,
       { epicId: tab.epicId, chatId, hostId },
-      ownerUserId,
+      { ownerUserId, publicId },
     )
   ) {
     if (hit === null) return "held-by-other-owner";
@@ -1032,7 +1061,7 @@ function answersFocusRequest(
   return (
     agent.publicId !== null &&
     agent.identity.taskId === epicId &&
-    agent.publicId.toLowerCase() === publicId.toLowerCase()
+    publicIdsEqual(agent.publicId, publicId)
   );
 }
 
@@ -1142,6 +1171,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
           chatId: answeredChatId,
           hostId: answeredHostId,
           ownerUserId: answeredOwnerUserId,
+          publicId: agent?.publicId ?? null,
         },
         () =>
           agent === null

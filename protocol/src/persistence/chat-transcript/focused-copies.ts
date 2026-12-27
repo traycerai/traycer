@@ -892,6 +892,7 @@ function triggerProposalCopy(
     ...triggerRuleCopy(stamp),
     dismissed: stamp.dismissed,
     scopeLabel: stamp.scopeLabel,
+    instruction: stamp.instruction,
     installSnapshot: installSnapshotCopy(stamp.installSnapshot),
     to:
       stamp.to === undefined || stamp.to === "bot"
