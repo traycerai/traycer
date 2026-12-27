@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import {
   answerPlaces,
   isPlacesRequest,
@@ -275,6 +276,8 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
       return Promise.resolve(this.pictures(request));
     if (request.op !== "usage.list")
       return Promise.resolve({ kind: "not_found" });
+    if (request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     return this.usageHeld.then(() => this.usage());
   }
 

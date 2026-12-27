@@ -125,6 +125,35 @@ describe("Atlassian with bots in Jira", () => {
     expect(within(row).getByText("Bot count unavailable")).toBeTruthy();
   });
 
+  it("names the shared connection's bots beside those it only counts", async () => {
+    await mountAtlassian({
+      row: {
+        jiraBots: { count: 0, siteUrls: [] },
+        tools: "none",
+        shared: "working",
+      },
+      world: new JiraAppWorld(),
+      role: "editor",
+      sharedBots: [
+        {
+          taskId: "task-1",
+          botOwnerKey: "owner-shared",
+          botChatId: "chat-shared",
+          title: "Shared Jira bot",
+        },
+      ],
+      sharedUnnamed: 3,
+    });
+    const row = connectorNamed(ROW);
+
+    await setupConnectorUser().click(
+      await within(row).findByRole("button", { name: "4 bots" }),
+    );
+
+    expect(within(row).getByText("Shared Jira bot")).toBeTruthy();
+    expect(within(row).getByText("3 more bots")).toBeTruthy();
+  });
+
   it("says the site and the number, with what Jira's menu holds", async () => {
     await mountAtlassian({
       row: {
