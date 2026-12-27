@@ -261,6 +261,44 @@ describe("createReleaseFetch", () => {
     expect(seen).toEqual([]);
   });
 
+  it("coalesces concurrent staging CDN 403 grant refreshes into a single grant lookup", async () => {
+    const expires = inAnHour();
+    const cookie = grantCookie(expires);
+    let grantLookups = 0;
+    const grantStarted = Promise.withResolvers<void>();
+    const grantGate = Promise.withResolvers<void>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        if (url === GRANT_URL) {
+          grantLookups += 1;
+          grantStarted.resolve();
+          await grantGate.promise;
+          return Response.json({ expires, cookie });
+        }
+        if (headers.get("cookie") === cookie) {
+          return new Response("ok", { status: 200 });
+        }
+        return new Response(null, { status: 403 });
+      }),
+    );
+    const { releaseFetch } = staging("managed", FAKE_HOST_TOKEN, REPO);
+    const urls = [
+      `${CDN_URL}/descriptor.json`,
+      `${CDN_URL}/descriptor.json.minisig`,
+      `${CDN_URL}/descriptor.json.minisig.mldsa`,
+    ];
+    const pending = Promise.all(urls.map((url) => releaseFetch(url, {})));
+    await grantStarted.promise;
+    grantGate.resolve();
+    const responses = await pending;
+    expect(responses.map((response) => response.status)).toEqual([
+      200, 200, 200,
+    ]);
+    expect(grantLookups).toBe(1);
+  });
+
   it("rethrows any other error as it is", async () => {
     process.env[STAGING_RELEASE_TOKEN_ENV] = FAKE_GITHUB_TOKEN;
     stubFetch((url) =>
