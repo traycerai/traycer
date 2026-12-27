@@ -82,7 +82,6 @@ import { HostConnectorsSegment } from "./providers/host-connectors-segment";
 import { HostEnvSegment } from "./providers/host-env-segment";
 import { HostPluginsSegment } from "./providers/host-plugins-segment";
 import { HostSignInSegment } from "./providers/host-sign-in-segment";
-import { HostSkillsSegment } from "./providers/host-skills-segment";
 import { useHostProviderExistingAuth } from "./host-provider-standing";
 import {
   useHostLiveReadiness,
@@ -106,7 +105,6 @@ const SEGMENT_ORDER: readonly {
   { id: "model-providers", label: "Model Providers" },
   { id: "connectors", label: "Connectors" },
   { id: "plugins", label: "Plugins" },
-  { id: "skills", label: "Skills" },
 ];
 
 const SEGMENT_BY_KIND: Readonly<
@@ -120,8 +118,6 @@ const SEGMENT_BY_KIND: Readonly<
   model_provider_config: "model-providers",
   mcp_server_toggle: "connectors",
   host_mcp_server: "connectors",
-  skill_provider_toggle: "skills",
-  host_skill: "skills",
 };
 
 export interface HostProvidersTabProps {
@@ -154,13 +150,7 @@ function matchesOverrideFocusKey(
   focusKey: string,
 ): boolean {
   const normalized = overrideKeyName(row.kind, row.key);
-  return (
-    normalized === focusKey ||
-    row.key === focusKey ||
-    (row.kind === "skill_provider_toggle" &&
-      (normalized === `store:${focusKey}` ||
-        normalized === `builtin:${focusKey}`))
-  );
+  return normalized === focusKey || row.key === focusKey;
 }
 
 function resolveProviderTarget(args: {
@@ -670,25 +660,6 @@ function HostProviderActiveSegment(props: {
           readiness={props.readiness}
           liveState={props.liveState}
           liveStateLoading={props.liveStateLoading}
-          antigravityContext={props.antigravityContext}
-          antigravitySelection={props.antigravitySelection}
-        />
-      );
-    case "skills":
-      return (
-        <HostSkillsSegment
-          environmentId={props.environmentId}
-          hostId={props.hostId}
-          hostDisplayName={props.meta.hostDisplayName}
-          environmentName={props.meta.environmentName}
-          providerId={props.activeProvider}
-          canEdit={props.canEdit}
-          focusKey={props.focusKey}
-          overridesReady={props.overridesReady}
-          envItems={props.envItems}
-          overrides={props.overrides}
-          readiness={props.readiness}
-          liveState={props.liveState}
           antigravityContext={props.antigravityContext}
           antigravitySelection={props.antigravitySelection}
         />

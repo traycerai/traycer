@@ -8,6 +8,7 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -31,7 +32,7 @@ function chat(
   chatId: string,
   ownerUserId: string,
   ownerHostId: string,
-): CloudChatSummary {
+): CloudChatSummaryV17 {
   return {
     identity: { taskId: TASK_ID, chatId, ownerUserId },
     ownerHostId,
@@ -47,10 +48,11 @@ function chat(
     publishedAt: null,
     throughRecordSeq: null,
     isOwnedByViewer: ownerUserId === VIEWER,
+    publicId: null,
   };
 }
 
-type ViewerAnswer = readonly CloudChatSummary[] | "unsupported" | "pending";
+type ViewerAnswer = readonly CloudChatSummaryV17[] | "unsupported" | "pending";
 
 function renderList(viewerAnswer: ViewerAnswer) {
   const queryClient = createAppQueryClient();

@@ -1,6 +1,6 @@
-import { use, type ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { Profiler, use, type ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
@@ -51,6 +51,35 @@ function renderGreeting(hidden: boolean): void {
 
 describe("the greeting above a bot's first message", () => {
   afterEach(cleanup);
+
+  it("reads the latest greeting on entry without updating the disabled header", () => {
+    const painted = vi.fn();
+    const view = (enabled: boolean) => (
+      <Profiler id="greeting" onRender={painted}>
+        <ChatGreetingHeader
+          taskId={TASK_ID}
+          chatId={CHAT_ID}
+          enabled={enabled}
+          opening="other"
+        >
+          <TimelineHeader />
+        </ChatGreetingHeader>
+      </Profiler>
+    );
+    recordGreeting("task", "fixed", TASK_ID);
+    const ui = render(view(false));
+    painted.mockClear();
+    act(() => recordGreeting("factory", "fixed", TASK_ID));
+    expect(painted).not.toHaveBeenCalled();
+    ui.rerender(view(true));
+    expect(screen.getByTestId("chat-greeting-intro").textContent).toContain(
+      NEW_FACTORY_SCRIPT.greeting,
+    );
+    ui.rerender(view(false));
+    painted.mockClear();
+    act(() => recordGreeting("task", "fixed", TASK_ID));
+    expect(painted).not.toHaveBeenCalled();
+  });
 
   it("draws the factory's greeting for a chat already created as a factory", () => {
     recordGreeting("factory", "fixed", TASK_ID);

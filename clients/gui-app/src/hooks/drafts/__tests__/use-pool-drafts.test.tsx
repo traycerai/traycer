@@ -927,3 +927,25 @@ describe("pool drafts hooks", () => {
     });
   });
 });
+
+it("moves the draft list observer when the account changes on the same requester", () => {
+  withPool(true);
+  const { requestUser } = installSurface("host-other");
+  // Keep the list disabled to exercise its key without fetching any drafts.
+  renderHook(() => usePoolDrafts(false), { wrapper });
+  function observedViewers() {
+    return queryClient
+      .getQueryCache()
+      .getAll()
+      .filter((query) => query.getObserversCount() > 0)
+      .map((query) => query.queryKey.at(-1));
+  }
+  expect(observedViewers()).toEqual(["viewer"]);
+  act(() => {
+    requestUser.mockReturnValue("next");
+    useAuthStore.setState({
+      contextMetadata: { userId: "next", username: "next" },
+    });
+  });
+  expect(observedViewers()).toEqual(["next"]);
+});

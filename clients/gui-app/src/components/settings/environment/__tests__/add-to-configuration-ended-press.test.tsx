@@ -134,7 +134,6 @@ describe("AddToConfigurationButton for a press whose sign-in ended", () => {
       <QueryClientProvider client={queryClient}>
         <ConfigurationSourceContext.Provider value={SOURCE}>
           <AddToConfigurationButton
-            entryKind="mcp"
             providerId="claude-code"
             scope="global"
             workspaceRoot={null}

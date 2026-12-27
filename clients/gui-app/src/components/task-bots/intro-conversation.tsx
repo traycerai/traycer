@@ -35,12 +35,11 @@ export function ChatGreetingHeader(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const outer = use(ChatTimelineHeaderContext);
-  const recorded = useChatGreeting(props.chatId);
+  const recorded = useChatGreeting(
+    props.enabled !== false && props.opening === "other" ? props.chatId : null,
+  );
   const greeting =
-    props.enabled !== false &&
-    recorded?.mode === "fixed" &&
-    recorded.taskId === props.taskId &&
-    props.opening === "other"
+    recorded?.mode === "fixed" && recorded.taskId === props.taskId
       ? recorded
       : null;
   const script = greeting === null ? null : greeting.script;

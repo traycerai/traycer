@@ -1,4 +1,40 @@
-import { useEffect, type ReactNode } from "react";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
+import { hostQueryKeys } from "@/lib/query-keys";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { DRAFT_MESSAGE } from "./deleted-thread-probe";
+import {
+  parseTileRef,
+  serializeTileRef,
+} from "@/stores/epics/canvas/tile-schema";
+import { useEffect, useMemo, type ReactNode } from "react";
+import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  choiceField,
+  inputRequest,
+  questionInput,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
+import {
+  selectInterviewDraft,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
+import { useRequestDraftStore } from "@/stores/composer/request-drafts";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import { HeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
+import { listenForOwnChatDeletions } from "@/hooks/chats/deleted-chat-tile-observer";
+import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { createRoot } from "react-dom/client";
 import {
   createMemoryHistory,
@@ -6,7 +42,6 @@ import {
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -45,6 +80,8 @@ import {
   createFixtureMessengerFactory,
   fixtureTreeSlice,
 } from "./chat-tree-fixture-session";
+import { QUESTION } from "./chat-interview-fixture";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { bubbleReply } from "./courier-bubble-reply";
 import { ThemeProvider } from "@/providers/theme-provider";
 import "@/lib/theme-applier";
@@ -83,6 +120,8 @@ const INSTANCE_IDS = [
  * draws it dark and `?dir=rtl` right to left.
  */
 const PARAMS = new URLSearchParams(window.location.search);
+const DESKTOP = PARAMS.has("deletions");
+const AWAY = DESKTOP && PARAMS.has("away");
 const PATH_PARAM = PARAMS.get("path");
 const PATH_LEVEL =
   PATH_PARAM === null ? null : Math.max(2, Math.floor(Number(PATH_PARAM)));
@@ -214,10 +253,13 @@ function pathRows(level: number): ReadonlyArray<ChatProjection> {
 }
 
 const PICKS = PARAMS.get("picks") === "1";
+const ordinary = PARAMS.get("restore") === "ordinary";
+const restoring = DESKTOP && PARAMS.has("restore");
+const saved = restoring ? sessionStorage.getItem("thread-tab") : null;
 const CHAT_ROWS = [
   ...(PATH_LEVEL === null ? DEFAULT_ROWS : pathRows(PATH_LEVEL)),
   ...(PICKS ? [chat(DOCS_BOT_ID, "Docs bot", { chatKind: "bot" })] : []),
-];
+].filter((row) => !saved || row.id !== T_ID);
 const SPEC: ArtifactProjection = {
   id: SPEC_ID,
   kind: "spec",
@@ -231,6 +273,7 @@ const SPEC: ArtifactProjection = {
   createdManually: true,
 };
 session.store.setState({
+  ...(AWAY ? { permissionRole: "editor" as const } : {}),
   chats: {
     allIds: CHAT_ROWS.map((row) => row.id),
     byId: Object.fromEntries(CHAT_ROWS.map((row) => [row.id, row])),
@@ -254,14 +297,42 @@ session.store.setState({
     : {}),
   // The task's chat list has answered, so the header can name a path.
   chatRecordListAuthoritative: true,
+  ...(DESKTOP ? { snapshotLoaded: true } : {}),
 });
 
 function tile(id: string, instanceId: string, name: string): EpicCanvasTileRef {
-  return { id, instanceId, type: "chat", name, hostId: HOST_ID };
+  return {
+    id,
+    instanceId,
+    type: "chat",
+    name,
+    hostId: HOST_ID,
+    ...(DESKTOP ? { ownerUserId: OWNER_ID } : {}),
+  };
 }
 
 const SPLIT = new URLSearchParams(window.location.search).get("split") === "1";
 const SEED_X = PARAMS.get("seedX") === "1";
+const copy = makePublishedChatTileRef({
+  taskId: EPIC_ID,
+  chatId: T_ID,
+  ownerUserId: OWNER_ID,
+  ownerHostId: HOST_ID,
+  hostId: HOST_ID,
+  name: T_TITLE,
+});
+function restoredThread() {
+  if (saved) {
+    const ref = parseTileRef(JSON.parse(saved));
+    if (!ref) throw new Error("Missing saved thread");
+    return ref;
+  }
+  const ref = ordinary
+    ? tile(T_ID, INSTANCE_IDS[3], T_TITLE)
+    : { ...copy, instanceId: INSTANCE_IDS[3] };
+  sessionStorage.setItem("thread-tab", JSON.stringify(serializeTileRef(ref)));
+  return ref;
+}
 const TILES = [
   tile(BOT_ID, INSTANCE_IDS[0], BOT_TITLE),
   ...(SPLIT
@@ -270,7 +341,8 @@ const TILES = [
         tile(A_ID, INSTANCE_IDS[1], A_TITLE),
         ...(SEED_X ? [tile(X_ID, INSTANCE_IDS[2], "Ancestor X")] : []),
       ]),
-  tile(T_ID, INSTANCE_IDS[3], T_TITLE),
+  restoring ? restoredThread() : tile(T_ID, INSTANCE_IDS[3], T_TITLE),
+  ...(SPLIT && DESKTOP ? [copy] : []),
 ];
 const TILE_INSTANCE_IDS = TILES.map((ref) => ref.instanceId);
 const tabRef = { kind: "epic" as const, id: TAB_ID };
@@ -294,7 +366,9 @@ useEpicCanvasStore.setState({
               {
                 kind: "pane",
                 id: "thread-path-phone-primary",
-                tabInstanceIds: [INSTANCE_IDS[0]],
+                tabInstanceIds: DESKTOP
+                  ? [INSTANCE_IDS[0], copy.instanceId]
+                  : [INSTANCE_IDS[0]],
                 activeTabId: INSTANCE_IDS[0],
                 previewTabId: null,
                 activationHistory: [INSTANCE_IDS[0]],
@@ -332,9 +406,11 @@ useEpicCanvasStore.setState({
       }
     : {},
 });
-setMobileApp(true);
-setMobileAppPlatform("ios");
-setPhoneLayoutOnly(true);
+if (!DESKTOP) {
+  setMobileApp(true);
+  setMobileAppPlatform("ios");
+  setPhoneLayoutOnly(true);
+}
 useSideTabStripStore.getState().setCollapsed(true);
 useAuthStore.setState({
   status: "signed-in",
@@ -346,29 +422,103 @@ useAuthStore.setState({
   contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
 });
 
-function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+const draftAddress = { epicId: EPIC_ID, chatId: T_ID };
+const requestId = "release-check";
+if (DESKTOP && PARAMS.has("request")) setCourierDetailedView(EPIC_ID, true);
+function pendingRequest(chatId: string): ChatRequest | null {
+  if (!DESKTOP || chatId !== T_ID) return null;
+  switch (PARAMS.get("request")) {
+    case "answer":
+      return inputRequest(
+        requestId,
+        questionInput("Release check", [
+          choiceField("release", { label: "Who signs off?", pick: null }),
+        ]),
+        {},
+      );
+    case "secret":
+      return {
+        id: requestId,
+        blockId: "block-release-check",
+        kind: "secret",
+        responders: "owner",
+        settlement: null,
+        payload: { name: "FIXTURE_ONLY" },
+      };
+    default:
+      return null;
+  }
+}
+
+function withRequest(
+  message: Chat["messages"][number],
+  request: ChatRequest | null,
+) {
+  if (request && message.role === "assistant") {
+    const timestamp = message.timestamp;
+    const blocks = accumulateEvent(message.blocks, {
+      type: "tool_call.started",
+      blockId: request.blockId,
+      timestamp,
+      toolName:
+        request.kind === "input"
+          ? "mcp__traycer_a2a__traycer_request_input"
+          : "mcp__traycer_a2a__traycer_request_secret",
+      input: {},
+      agentMessageSend: null,
+    });
+    return {
+      ...message,
+      blocks: accumulateEvent(blocks, {
+        type: "request.stamped",
+        blockType: "tool_call",
+        blockId: request.blockId,
+        timestamp,
+        request:
+          request.kind === "input"
+            ? stampOf(requestId, request.payload, null)
+            : {
+                ...stampOf(requestId, null, null),
+                secret: {
+                  name: "FIXTURE_ONLY",
+                  reason: "Test the field lifetime",
+                },
+              },
+      }),
+    };
+  }
+  return message;
+}
+
+function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
   const otherOwner =
     new URLSearchParams(window.location.search).get("snapshotOwner") ===
     "other";
+  const reply = otherOwner
+    ? "Reply from other-owner."
+    : "One reply in the thread.";
   const message = bubbleReply(
     "thread-path-phone-reply",
-    otherOwner ? "Reply from other-owner." : "One reply in the thread.",
+    chatId === BOT_ID ? "The release checklist is ready." : reply,
     STARTED_AT + 60_000,
   );
+  const interview =
+    DESKTOP && chatId === T_ID && PARAMS.get("request") === "interview";
+  const request = pendingRequest(chatId);
   callbacks.onConnectionStatus("open", null, null, null);
   callbacks.onSnapshot({
     kind: "snapshot",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
-    chatId: T_ID,
+    chatId,
     snapshot: {
-      pendingRequests: [],
+      pendingRequests: request ? [request] : [],
       chat: {
-        id: T_ID,
-        parentId: BOT_ID,
+        id: chatId,
+        parentId: chatId === BOT_ID ? null : BOT_ID,
         userId: otherOwner ? "other-owner" : OWNER_ID,
         hostId: HOST_ID,
-        title: T_TITLE,
+        title: chatId === BOT_ID ? BOT_TITLE : T_TITLE,
         createdAt: STARTED_AT,
         updatedAt: STARTED_AT + 60_000,
         isTitleEditedByUser: false,
@@ -384,7 +534,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         },
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: [message] as Chat["messages"],
+        messages: interview
+          ? [message, QUESTION]
+          : [withRequest(message, request)],
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
@@ -392,9 +544,12 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       access: otherOwner
         ? { role: "viewer", ownerUserId: "other-owner", canAct: false }
         : { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      chatRole: { kind: "thread" },
+      chatRole: chatId === BOT_ID ? { kind: "bot" } : { kind: "thread" },
       accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
+      publication:
+        ordinary && chatId === T_ID
+          ? { kind: "owed", reason: "not-stored", disposition: "retryable" }
+          : { kind: "published" },
       history: { value: { version: 1, state: "new" }, revision: 1 },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
@@ -402,7 +557,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       sendWouldQueue: false,
       activeTurn: null,
       pendingApprovals: [],
-      pendingInterviews: [],
+      pendingInterviews: interview
+        ? [{ blockId: "question-1", requestedAt: 3 }]
+        : [],
       worktreeBinding: { entries: [] },
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -412,16 +569,32 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       portForwards: [],
     },
   });
+  if (request) seatOpenRequest(chatId, request);
+}
+
+// Model the negotiated request support alongside the live pending request.
+function seatOpenRequest(chatId: string, request: ChatRequest) {
+  const handle = getChatSessionRegistry().peek(EPIC_ID, chatId, HOST_ID);
+  if (!handle) throw new Error("No fixture request session");
+  handle.store.setState({
+    requestsProtocolSupported: true,
+    pendingRequests: [request],
+  });
 }
 
 __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
-  if (chatId === T_ID) setTimeout(() => sendSnapshot(callbacks), 0);
+  if (
+    (chatId === T_ID && !(ordinary && saved)) ||
+    (DESKTOP && chatId === BOT_ID)
+  )
+    setTimeout(() => sendSnapshot(callbacks, chatId), 0);
   return {
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
     historyFactProtocolSupported: () => true,
+    requestsProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
@@ -480,16 +653,100 @@ const localHost = {
   displayName: "This computer",
   availability: "available" as const,
 };
+const ownerAnswer = Promise.withResolvers<void>();
+const cloudAnswer = Promise.withResolvers<{
+  deletedChats: { chatId: string; ownerUserId: string }[];
+}>();
+if (DESKTOP)
+  recordNegotiatedHostMethods(HOST_ID, [
+    "epic.chatPublicationState",
+    "epic.readDeletedChats",
+    "epic.resolveCloudChatHead",
+    "epic.readCloudChatPart",
+    "epic.chatReplicaRead",
+    "epic.listCloudChatPayloads",
+    "epic.listCloudChats",
+    "epic.deleteChat",
+  ]);
+const publication = {
+  identity: { taskId: EPIC_ID, chatId: T_ID, ownerUserId: OWNER_ID },
+  ownerHostId: HOST_ID,
+  createdAt: STARTED_AT,
+  visibility: "task" as const,
+  title: T_TITLE,
+  isTitleEditedByUser: false,
+  parentChatId: BOT_ID,
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: STARTED_AT,
+  headSha256: null,
+  publishedAt: null,
+  throughRecordSeq: null,
+  isOwnedByViewer: true,
+};
+if (saved && !ordinary) {
+  // Reproduce a previously read, unpublished copy before the independent
+  // readDeletedChats call finishes. Neither answer proves a deletion.
+  queryClient.setQueryData(
+    cloudChatQueryKeys.read(HOST_ID, OWNER_ID, publication.identity, ""),
+    { chat: publication, outcome: { kind: "unpublished" } },
+  );
+  const method = "epic.chatReplicaRead";
+  queryClient.setQueryData(
+    [
+      ...hostQueryKeys.method<HostRpcRegistry, typeof method>(HOST_ID, method, {
+        epicId: EPIC_ID,
+        chatId: T_ID,
+      }),
+      OWNER_ID,
+    ],
+    { outcome: { status: "absent" } },
+  );
+}
 const fixtureMessengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "thread-path-phone",
   extra: {
+    "epic.chatPublicationState": async ({ epicId, chatId }) => {
+      if (!ordinary || !saved || epicId !== EPIC_ID || chatId !== T_ID)
+        throw new Error("Unexpected owner check");
+      await ownerAnswer.promise;
+      return {
+        published: false,
+        publishedThroughTs: null,
+        boundaryCovered: null,
+        definitive: "chat-deleted" as const,
+      };
+    },
+    "epic.readDeletedChats": () =>
+      ordinary ? { deletedChats: [] } : cloudAnswer.promise,
+    "epic.listCloudChats": () => ({ chats: [] }),
+    "epic.chatReplicaRead": () => ({ outcome: { status: "absent" as const } }),
+    "epic.listCloudChatPayloads": () => ({
+      outcome: { status: "ok" as const, refs: [] },
+    }),
+    "epic.resolveCloudChatHead": () => ({
+      chat: publication,
+      outcome: { status: "unpublished" as const },
+    }),
+    "epic.deleteChat": () => ({
+      deleted: true,
+      publicationChatId: T_ID,
+      outcome: "applied" as const,
+    }),
     "epic.readThreadStarts": () => ({ threads: [] }),
   },
 });
-const runner = new MockRunnerHost({
+class ThreadRunner extends MockRunnerHost {
+  override readonly poolBaseUrl = AWAY
+    ? "wss://pool.test.invalid/v1/session"
+    : "";
+}
+const runner = new ThreadRunner({
   signInUrl: "http://127.0.0.1:8765/sign-in",
   authnBaseUrl: "http://127.0.0.1:8765",
   localHost,
+  // Losing the live host does not remove this computer from the fleet.
+  ...(AWAY ? { lastKnownLocalHostId: HOST_ID } : {}),
   hosts: [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: true,
@@ -500,10 +757,27 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();
   useEffect(() => {
     binding?.hostClient.setRequestContext(
-      createRendererContextFixture({ bearerToken: "fixture" }),
+      createRendererContextFixture({
+        bearerToken: "fixture",
+        identity: {
+          userId: OWNER_ID,
+          username: OWNER_ID,
+          providerHandle: null,
+        },
+      }),
     );
   }, [binding]);
-  return props.children;
+  const requester = useMemo(
+    () => binding?.hostClient.createRequesterForHostId(HOST_ID) ?? null,
+    [binding],
+  );
+  return DESKTOP ? (
+    <EpicSessionHostClientContext value={requester}>
+      {props.children}
+    </EpicSessionHostClientContext>
+  ) : (
+    props.children
+  );
 }
 
 export function ThreadPathPhoneFixture(): ReactNode {
@@ -522,7 +796,13 @@ export function ThreadPathPhoneFixture(): ReactNode {
                 <SnapshotLoadingProvider
                   value={{ snapshotLoaded: true, snapshotFetchError: null }}
                 >
-                  <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+                  {DESKTOP ? (
+                    <EpicViewTabContext value={TAB_ID}>
+                      <DesktopPanes />
+                    </EpicViewTabContext>
+                  ) : (
+                    <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+                  )}
                 </SnapshotLoadingProvider>
                 <StableTileSurfaceHost
                   renderRecordBody={renderHostedChatSurfaceBody}
@@ -548,3 +828,98 @@ createRoot(container).render(
     <ThreadPathPhoneFixture />
   </RouterContextProvider>,
 );
+
+// The desktop variant shares the real thread sessions and a mock computer.
+// Delay the cloud answer until the restored layout has painted.
+function DesktopPanes() {
+  const root = useEpicCanvasStore((s) => s.canvasByTabId[TAB_ID]?.root);
+  const { mutateAsync } = useEpicDeleteChat();
+  useEffect(() => {
+    const stop = listenForOwnChatDeletions();
+    window.deletedThread = {
+      disconnect: () => runner.setLocalHost(null),
+      count: () =>
+        Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[TAB_ID]
+            ?.tilesByInstanceId ?? {},
+        ).filter((t) => t?.id === T_ID || t?.id === copy.id).length,
+      hasDraft: (kind) => {
+        if (kind === "interview")
+          return (
+            selectInterviewDraft(
+              useInterviewDraftStore.getState().draftsByAddress,
+              draftAddress,
+              "question-1",
+            )?.answers[0]?.otherText === "Tuesday"
+          );
+        if (kind === "answer") {
+          const { drafts } = useRequestDraftStore.getState();
+          return (
+            Object.hasOwn(drafts, requestId) &&
+            Object.values(drafts[requestId].fields).some(
+              (field) => field.text === "Tuesday",
+            )
+          );
+        }
+        const draft = selectComposerDraft(
+          useComposerDraftStore.getState().drafts,
+          draftAddress,
+        );
+        return JSON.stringify(draft?.content ?? null).includes(
+          kind === "message" ? DRAFT_MESSAGE : "imageAttachment",
+        );
+      },
+      deleteHere: async () => {
+        await mutateAsync({ epicId: EPIC_ID, chatId: T_ID, hostId: HOST_ID });
+      },
+      remove: (reason) => {
+        if (reason === "offline") runner.setLocalHost(null);
+        else
+          session.store.getState().applyChatRecordDeltas([
+            {
+              kind: "remove",
+              epicId: EPIC_ID,
+              ownerUserId: OWNER_ID,
+              originHostId: HOST_ID,
+              ownerEpoch: 1,
+              chatId: T_ID,
+              reason,
+            },
+          ]);
+        session.store.setState((s) => ({
+          chats: {
+            allIds: s.chats.allIds.filter((id) => id !== T_ID),
+            byId: Object.fromEntries(
+              Object.entries(s.chats.byId).filter(([id]) => id !== T_ID),
+            ),
+          },
+        }));
+      },
+      confirmRestore: () => {
+        if (ordinary) return ownerAnswer.resolve();
+        cloudAnswer.resolve({
+          deletedChats: [{ chatId: T_ID, ownerUserId: OWNER_ID }],
+        });
+      },
+    };
+    return () => {
+      stop();
+      delete window.deletedThread;
+    };
+  }, [mutateAsync]);
+  return (
+    <div className="task-ground-scope canvas-token-scope relative flex h-full w-full">
+      <HeldChatDeletions epicId={EPIC_ID} />
+      {root
+        ? collectPanes(root).map((pane) => (
+            <div
+              key={pane.id}
+              className="relative flex min-w-0 flex-1 flex-col"
+            >
+              <TabGroupView epicId={EPIC_ID} tabId={TAB_ID} pane={pane} />
+            </div>
+          ))
+        : null}
+    </div>
+  );
+}

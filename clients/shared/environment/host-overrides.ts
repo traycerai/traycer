@@ -38,12 +38,10 @@ export const HOST_OVERRIDE_KINDS = [
   "provider_options",
   "model_provider_config",
   "mcp_server_toggle",
-  "skill_provider_toggle",
   "cli_path",
   "host_variable",
   "host_env_override",
   "host_mcp_server",
-  "host_skill",
 ] as const;
 export type HostOverrideKind = (typeof HOST_OVERRIDE_KINDS)[number];
 
@@ -54,11 +52,9 @@ const PROVIDER_SCOPED_KINDS: ReadonlySet<HostOverrideKind> = new Set([
   "provider_options",
   "model_provider_config",
   "mcp_server_toggle",
-  "skill_provider_toggle",
   "cli_path",
   "host_env_override",
   "host_mcp_server",
-  "host_skill",
 ]);
 
 export function isHostOverrideKind(value: string): value is HostOverrideKind {

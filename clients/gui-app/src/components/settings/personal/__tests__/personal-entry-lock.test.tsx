@@ -1,6 +1,5 @@
-// A Personal MCP server or skill is one of the person's settings: the host
-// forwards only Remove and an MCP server's tool switches for it, and refuses
-// the rest. The rows hold those controls off. Rendered inside a real Personal
+// A Personal MCP server is one of the person's settings: the host forwards
+// only Remove and its tool switches for it, and refuses the rest. The rows hold those controls off. Rendered inside a real Personal
 // page frame over a fake host whose `environment.status` carries the items
 // with `appliedAs`.
 
@@ -17,8 +16,8 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 });
 
 // The app-wide host client and binding. The client is a REAL `HostClient` over
-// an in-memory messenger: only the host on the far side is faked. The MCP and
-// skills mutation hooks are NOT mocked, so a click that sends a request shows
+// an in-memory messenger: only the host on the far side is faked. The MCP
+// mutation hook is NOT mocked, so a click that sends a request shows
 // up as `providers.nativeMutate` at the host.
 const hostMock = vi.hoisted(
   (): { client: unknown; binding: { readonly auth: unknown } | null } => ({
@@ -35,7 +34,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-// Which scope the MCP and Skills tabs draw.
+// Which scope the MCP tab draws.
 const scopeMock = vi.hoisted((): { scope: "global" | "project" } => ({
   scope: "global",
 }));
@@ -58,14 +57,10 @@ vi.mock("@/components/settings/panels/use-provider-native-scope", () => ({
   }),
 }));
 
-// What each provider's native lists answer, and what SKILL.md holds.
-const listMock = vi.hoisted(
-  (): {
-    servers: ProviderMcpServer[];
-    skills: ProviderSkill[];
-    skillFile: string | null;
-  } => ({ servers: [], skills: [], skillFile: null }),
-);
+// What each provider's native lists answer.
+const listMock = vi.hoisted((): { servers: ProviderMcpServer[] } => ({
+  servers: [],
+}));
 vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
   useProvidersMcpList: () => ({
     data: { servers: listMock.servers },
@@ -75,38 +70,6 @@ vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
     isFetching: false,
   }),
 }));
-// A host that runs environments, the one the Personal lock is drawn on.
-vi.mock("@/components/settings/panels/use-skill-environment-route", () => ({
-  useSkillEnvironmentRoute: () => ({
-    hostRunsEnvironments: true,
-    served: { environmentId: "env_me", name: "Personal", team: false },
-    hostClient: null,
-    writing: false,
-    write: () => Promise.resolve(null),
-  }),
-}));
-
-vi.mock("@/hooks/providers/use-providers-skills-list-query", () => ({
-  useProvidersSkillsList: () => ({
-    data: { skills: listMock.skills },
-    isLoading: false,
-    isPending: false,
-    isError: false,
-    error: null,
-  }),
-}));
-vi.mock("@/hooks/workspace/use-read-file-query", () => ({
-  useWorkspaceReadFile: () => ({
-    data:
-      listMock.skillFile === null
-        ? undefined
-        : { content: listMock.skillFile, truncated: false, error: null },
-    isPending: false,
-    isError: false,
-    error: null,
-  }),
-}));
-
 // Not under test: discover and sign-in, links, credential refusal.
 vi.mock("@/hooks/providers/use-providers-mcp-discover-mutation", () => ({
   useProvidersMcpDiscover: () => ({
@@ -145,12 +108,9 @@ import type {
   ProviderMcpCapabilities,
   ProviderMcpServer,
   ProviderMcpTool,
-  ProviderSkill,
 } from "@traycer/protocol/host/provider-native-schemas";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
-import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import {
@@ -179,8 +139,6 @@ afterEach(() => {
   hostMock.binding = null;
   scopeMock.scope = "global";
   listMock.servers = [];
-  listMock.skills = [];
-  listMock.skillFile = null;
 });
 
 const MCP_CAPS: ProviderMcpCapabilities = {
@@ -237,71 +195,12 @@ function mcpServer(name: string): ProviderMcpServer {
   };
 }
 
-function skill(name: string): ProviderSkill {
-  return {
-    name,
-    description: `${name} skill`,
-    path: `/Users/dev/.agents/skills/${name}`,
-    source: "shared",
-    origin: "owner/repo",
-  };
-}
-
-/** A provider's own skill: a shared folder's stays out of Traycer's writes. */
-function localSkill(name: string): ProviderSkill {
-  return {
-    ...skill(name),
-    path: `/Users/dev/.claude/skills/${name}`,
-    source: "provider",
-  };
-}
-
-function skillMarkdown(name: string): string {
-  return `---\nname: ${name}\ndescription: "${name} skill"\n---\n\n# When to use\n\nAsk for it.\n`;
-}
-
-function skillsState(): ProviderCliState {
-  return {
-    providerId: "claude-code",
-    enabled: true,
-    disabledBy: null,
-    nativeCapabilities: {
-      supportedTabs: ["skills"],
-      mcp: null,
-      plugins: null,
-      skills: {
-        actionScopes: {
-          list: ["global", "project"],
-          add: [],
-          create: [],
-          import: [],
-          remove: ["global", "project"],
-          edit: ["global", "project"],
-          update: ["global", "project"],
-        },
-      },
-      modelProviders: null,
-    },
-    selected: { kind: "bundled" },
-    candidates: [],
-    auth: { status: "unknown", badgeText: null, label: null, detail: null },
-    authPending: false,
-    checkedAt: null,
-    apiKey: { supported: false, configured: false, source: null },
-    terminalAgentArgs: "",
-    envOverrides: [],
-    loginCapability: null,
-    availabilityPending: false,
-    profiles: [],
-  };
-}
-
 interface Rig {
   /** Every `providers.nativeMutate` the host was sent, in order. */
   readonly sent: NativeMutateRequest[];
 }
 
-/** Applied items that are the person's own MCP servers / skills. */
+/** Applied items that are the person's own. */
 function appliedMcp(name: string): EnvironmentItemStatus {
   return itemStatusFixture({
     kind: "mcp_server",
@@ -335,10 +234,7 @@ function renderPage(
     "providers.nativeMutate": (request) => {
       rig.sent.push(request);
       return Promise.resolve({
-        result:
-          request.mutation.kind === "skills"
-            ? { ok: true, kind: "skills", skills: [] }
-            : { ok: true, kind: "mcp", servers: [] },
+        result: { ok: true, kind: "mcp", servers: [] },
       });
     },
   };
@@ -379,10 +275,6 @@ function mcpPage(): ReactNode {
       cliBinaryResolved
     />
   );
-}
-
-function skillsPage(): ReactNode {
-  return <ProviderSkillsTab state={skillsState()} />;
 }
 
 /** The MCP row for `name`: the list item around its expand button. */
@@ -616,133 +508,5 @@ describe("A project-scope MCP server with a Personal server's name", () => {
         mutation: { action: "toggleServer", name: "github", enabled: false },
       },
     });
-  });
-});
-
-describe("A Personal skill", () => {
-  it("opens with no note, no edit or update control, and Remove still offered", async () => {
-    listMock.skills = [skill("deploy")];
-    // SKILL.md is readable and the origin is known, so a local skill WOULD be
-    // editable and updatable here: their absence is the lock's doing.
-    listMock.skillFile = skillMarkdown("deploy");
-    const rig = renderPage("providers", skillsPage(), [appliedSkill("deploy")]);
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: /^Open deploy / }),
-    );
-
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).not.toContain(
-      "Change this in Settings ▸ Personal.",
-    );
-    expect(within(dialog).queryByRole("button", { name: "Edit" })).toBeNull();
-    expect(
-      within(dialog).queryByRole("button", { name: "Update from source" }),
-    ).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Remove" })).toBeTruthy();
-    expect(rig.sent).toEqual([]);
-  });
-
-  it("Remove still reaches the confirmation and sends the remove request", async () => {
-    listMock.skills = [skill("deploy")];
-    listMock.skillFile = skillMarkdown("deploy");
-    const rig = renderPage("providers", skillsPage(), [appliedSkill("deploy")]);
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: /^Open deploy / }),
-    );
-    const skillDialog = await screen.findByRole("dialog");
-    fireEvent.click(
-      within(skillDialog).getByRole("button", { name: "Remove" }),
-    );
-
-    const confirm = await screen.findByTestId("confirm-destructive-dialog");
-    expect(rig.sent).toEqual([]);
-    fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
-
-    await waitFor(() => {
-      expect(rig.sent).toHaveLength(1);
-    });
-    expect(rig.sent[0]).toMatchObject({
-      mutation: {
-        kind: "skills",
-        scope: "global",
-        mutation: { action: "remove" },
-      },
-    });
-  });
-
-  it("the remove confirmation names every provider on every host", async () => {
-    listMock.skills = [skill("deploy")];
-    listMock.skillFile = skillMarkdown("deploy");
-    renderPage("providers", skillsPage(), [appliedSkill("deploy")]);
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: /^Open deploy / }),
-    );
-    const skillDialog = await screen.findByRole("dialog");
-    fireEvent.click(
-      within(skillDialog).getByRole("button", { name: "Remove" }),
-    );
-
-    const confirm = await screen.findByTestId("confirm-destructive-dialog");
-    expect(confirm.textContent).toContain(
-      "Remove “deploy” from every provider on every host?",
-    );
-    expect(confirm.textContent).not.toContain("from disk");
-  });
-});
-
-describe("A local skill", () => {
-  it("opens with Edit and Update from source where advertised", async () => {
-    listMock.skills = [localSkill("deploy")];
-    listMock.skillFile = skillMarkdown("deploy");
-    // The host applied a DIFFERENT skill of the person's.
-    renderPage("providers", skillsPage(), [appliedSkill("other")]);
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: /^Open deploy / }),
-    );
-
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      await within(dialog).findByRole("button", { name: "Edit" }),
-    ).toBeTruthy();
-    expect(
-      within(dialog).getByRole("button", { name: "Update from source" }),
-    ).toBeTruthy();
-    expect(within(dialog).getByRole("button", { name: "Remove" })).toBeTruthy();
-  });
-
-  it("is not locked by an MCP server of the same name", async () => {
-    listMock.skills = [localSkill("deploy")];
-    listMock.skillFile = skillMarkdown("deploy");
-    renderPage("providers", skillsPage(), [appliedMcp("deploy")]);
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: /^Open deploy / }),
-    );
-
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      await within(dialog).findByRole("button", { name: "Edit" }),
-    ).toBeTruthy();
-  });
-
-  it("the remove confirmation keeps the disk text", async () => {
-    listMock.skills = [localSkill("deploy")];
-    listMock.skillFile = skillMarkdown("deploy");
-    renderPage("providers", skillsPage(), [appliedSkill("other")]);
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: /^Open deploy / }),
-    );
-    const skillDialog = await screen.findByRole("dialog");
-    fireEvent.click(
-      within(skillDialog).getByRole("button", { name: "Remove" }),
-    );
-
-    const confirm = await screen.findByTestId("confirm-destructive-dialog");
-    expect(confirm.textContent).toContain("Delete “deploy” from disk?");
   });
 });

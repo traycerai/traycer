@@ -1,3 +1,4 @@
+import { useAwayChatDraft } from "./use-away-chat-draft";
 import { computerReturnPossible } from "@/stores/chats/chat-owner-return";
 import { unreadSource } from "@/components/courier/unread-reply";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
@@ -93,7 +94,10 @@ import {
   OpeningBotContext,
   type TileChatOwner,
 } from "@/components/courier/use-courier-chat";
-import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatOldHistory,
+  ChatHistoryFact,
+} from "@traycer/protocol/host/epic/chat-records";
 import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
 import { useFirstChatPaint } from "./use-first-chat-paint";
 import { useNotePainted } from "./use-note-painted";
@@ -502,7 +506,6 @@ import {
   useAuthStore,
   type AuthProfile,
 } from "@/stores/auth/auth-store";
-import { useKnownOwnedByViewer } from "@/hooks/chats/use-owned-by-viewer";
 import {
   useChatOwnerCopyFacts,
   useTeamEnvironmentOwnership,
@@ -612,6 +615,7 @@ import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-re
 import { useOpenChangeHost } from "./use-open-change-host";
 import {
   useChatCloneOffer,
+  useMayMoveChat,
   type ChatOfferSource,
 } from "./use-chat-clone-offer";
 import { useHostGone } from "@/hooks/chats/use-chat-move-destinations";
@@ -1037,6 +1041,7 @@ interface ChatTileSessionViewProps {
    * the session's move from the pool to the host; absent on a published copy.
    */
   readonly evictedSend?: EvictedChatSend;
+  readonly awayDraft?: string | null;
   readonly handle: ChatSessionStoreHandle;
   /** The computer that read a copy's text, asked for its images as well. */
   readonly attachmentHostId?: string;
@@ -1307,11 +1312,11 @@ function useReturningChatOwner(
     returningOwner &&
     sameChatOwner(previous, servingKey, viewer) &&
     ownerPoolState !== "dropped";
-  const { keepShown, deferRelay, fallback } = useRecoveringComputer(
+  const ownerSession = liveOwner ? previous : null;
+  const { keepShown, deferRelay, fallback, local } = useRecoveringComputer(
     hostId,
-    liveOwner ? previous : null,
-    useOwnerStreamVerdict(liveOwner ? previous : null, viewer, undefined) ===
-      "snapshot",
+    ownerSession,
+    useOwnerStreamVerdict(ownerSession, viewer, undefined) === "snapshot",
   );
   const keepOwner = keepShown && (ownerPoolState !== "ready" || deferRelay);
   const route = useReturningRoute(
@@ -1319,14 +1324,17 @@ function useReturningChatOwner(
     keepOwner,
     fallback ? "offline" : ownerPoolState,
   );
+  const holdRelay = deferRelay || (fallback && local !== null);
   return {
     keepOwner,
     route,
-    deferRelay,
+    // The same team's local row can still look remote when the deadline
+    // expires. Let the pool start, but keep the shown editor through the swap.
+    deferRelay: holdRelay,
     canAcquire:
       !deferRelay && (!keepOwner || listed || ownerPoolState !== "offline"),
     // Acquisition happens in an effect after the directory row returns.
-    keepShown,
+    keepShown: keepShown || holdRelay,
   };
 }
 
@@ -1348,6 +1356,23 @@ function useChatAcquisitionEnabled(
       retireInitialChatLanded(hostId, epicId, chatId);
   }, [canOpen, createLanded, hostId, epicId, chatId]);
   return !parked && (canOpen || createLanded || routedPoolState !== "legacy");
+}
+
+function mayProbeOwner(deferRelay: boolean, state: ChatPeerState) {
+  return !deferRelay && state === "ready";
+}
+
+function computerAway(
+  keepOwner: boolean,
+  route: ChatPeerState,
+  handle: ChatSessionStoreHandle | null,
+  opensForDropped: boolean,
+) {
+  return (
+    !keepOwner &&
+    (route === "offline" ||
+      (handle?.servingHostId === POOL_HOST_ID && !opensForDropped))
+  );
 }
 
 function useChatTileTranscript(
@@ -1395,7 +1420,7 @@ function useChatTileTranscript(
     ownerPoolState: routedPoolState,
     // A ready owner can seat its baseline while the visible reader is held
     // for composition. Only the display switch has to wait.
-    ownerProbeReady: ownerPoolState === "ready",
+    ownerProbeReady: mayProbeOwner(deferRelay, ownerPoolState),
     holdOwnerReturn: tile.composing,
     recordedOnceShown: true,
   });
@@ -1450,6 +1475,12 @@ function useChatTileTranscript(
     ownerHandle,
     snapshotLoaded: shown.snapshotLoaded,
     keepOwner,
+    computerAway: computerAway(
+      keepOwner,
+      routedPoolState,
+      handle,
+      opensForDropped,
+    ),
     keptAutoLate: shown.keptAutoLate,
     address,
     servingHostId,
@@ -2243,6 +2274,7 @@ function LiveChatTile(props: ChatTileProps) {
     snapshotLoaded,
     keptAutoLate,
     keepOwner,
+    computerAway,
     address,
     servingHostId,
     retryAcquisition,
@@ -2359,9 +2391,26 @@ function LiveChatTile(props: ChatTileProps) {
     retryOwnerProbe,
   );
   const originalComputerRetry = explainsLoad ? null : ownerRetryAction;
+  const awayDraft = useAwayChatDraft({
+    handle,
+    owner: ownerHandle,
+    hostId: tabHostId,
+    snapshotOwner: snapshotOwnerUserId,
+    canEditTask,
+    onSandbox,
+    sandboxLine: sandbox.line !== null,
+    snapshotLoaded,
+    identityMismatch,
+    hostCannotOpen,
+    closed: fatalClose !== null,
+    missing: ownerRead === "missing",
+    writable: hostLetsAct,
+    away: computerAway,
+  });
   useReportChatTileKeepsScreen(
     node.instanceId,
     keepsScreen({
+      awayDraft,
       keepOwner,
       snapshotLoaded,
       fatalClose,
@@ -2574,6 +2623,7 @@ function LiveChatTile(props: ChatTileProps) {
                             onStartSandbox={startSandbox}
                             sandboxLine={sandbox.line}
                             evictedSend={evictedSend}
+                            awayDraft={awayDraft}
                             readOnlyNotice={readOnlyNotice}
                             isLiveSession
                             keptAutoLate={keptAutoLate}
@@ -2785,6 +2835,7 @@ function closesToItsSandbox(
  * unreachable until Traycer is connected.
  */
 function keepsScreen(tile: {
+  readonly awayDraft: string | null;
   readonly keepOwner: boolean;
   readonly snapshotLoaded: boolean;
   readonly fatalClose: FatalErrorDetails | null;
@@ -2792,6 +2843,7 @@ function keepsScreen(tile: {
   readonly sandbox: ChatSandboxView;
 }): boolean {
   return (
+    tile.awayDraft !== null ||
     tile.keepOwner ||
     (tile.snapshotLoaded &&
       tile.fatalClose === null &&
@@ -3095,20 +3147,6 @@ export function ChatDeadTileBannerContainer(
       testId={props.testId}
     />
   );
-}
-
-/**
- * Whether the viewer is known to be one who may move the chat: it is theirs,
- * or a team's of theirs. The clone offer's own facts read as the viewer's
- * until the owner is told apart.
- */
-function useMayMoveChat(
-  chat: ChatOfferSource,
-  ownerUserId: string | null,
-): boolean {
-  const owned = useKnownOwnedByViewer(ownerUserId, chat.chatId);
-  const ownership = useTeamEnvironmentOwnership(ownerUserId, chat.sourceHostId);
-  return owned || ownership === "team";
 }
 
 /** Change host in the footer line, for whoever may move the chat. */
@@ -3834,7 +3872,7 @@ function useReadViewOpening(
   const { currentEpicId } = props;
   const { id: chatId, instanceId } = props.node;
   const hostId = useTabHostId();
-  const oldHistory = useDrawnOldHistory(chatId, courierSkin);
+  const { oldHistory } = useDrawnOldHistory(chatId, courierSkin);
   return useCallback(() => {
     const view = chatViewPersistenceIdentity(
       { tileInstanceId: instanceId, epicId: currentEpicId, chatId, hostId },
@@ -4190,7 +4228,10 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const quoteView = botChatView(courierSkin);
   // The line above the message box says what the bot is doing in both views.
   const { courierChat } = view;
-  const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
+  const { oldHistory, historyState } = useDrawnOldHistory(
+    view.node.id,
+    courierSkin,
+  );
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
   // The tile's own owner: the live tile's tab names it, a published copy's
   // tile does, and its cloud row when it has one.
@@ -5144,6 +5185,8 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                       >
                                         <ChatSessionMessagesSurface
                                           readerSession={readerSession}
+                                          canSwitchView={courierChat}
+                                          historyState={historyState}
                                           oldHistory={oldHistory}
                                           teamChat={teamChat}
                                           workerSkillChanges={
@@ -5595,6 +5638,17 @@ function usePrewarmedComposer(
   };
 }
 
+function matchesChatDock(
+  hostId: string,
+  servingHostId: string | undefined,
+  access: ChatLowerAccessState,
+) {
+  return (
+    hostId === servingHostId ||
+    (!!access.awayDraft && hostId === access.ownerHostId)
+  );
+}
+
 function useChatArrival(
   view: {
     readonly handle: ChatSessionStoreHandle;
@@ -5621,7 +5675,11 @@ function useChatArrival(
   const openingOwner = use(OpeningComposerContext);
   const hasOpeningDock =
     openingOwner !== null &&
-    openingOwner.binding.hostId === view.handle.servingHostId;
+    matchesChatDock(
+      openingOwner.binding.hostId,
+      view.handle.servingHostId,
+      view.lower.access,
+    );
 
   const terminal =
     !view.snapshotLoaded && view.fatalClose?.code === CHAT_SET_ASIDE_CODE;
@@ -7946,6 +8004,7 @@ function useChatTileSessionViewModel(
     hasActiveTurn: false,
   });
   const [teardownDialog, setTeardownDialog] = useState<{
+    readonly fromEviction: boolean;
     readonly holders: readonly WorktreeBusyHolder[];
     readonly choice: "submit" | "save";
   } | null>(null);
@@ -8208,6 +8267,7 @@ function useChatTileSessionViewModel(
           ownerId: node.id,
         };
         setTeardownDialog({
+          fromEviction: send.fromEviction,
           holders: judged.holders,
           choice: teardownChoiceFor(send.folders),
         });
@@ -8939,7 +8999,20 @@ function useChatTileSessionViewModel(
       state.pendingFileEditApprovals.length,
     );
   const canSendOnceReady = (canAct || sendsHeld) && takesSends;
-  const canSendNextStep = canSendOnceReady && !sendWait.waits;
+  // The computer can drop out of the fleet before its stream closes.
+  // A step, its file upload and its confirmation follow the box throughout.
+  const awayDraft =
+    inputClosed || isAgentChat ? null : (props.awayDraft ?? null);
+  const pausedForComputer = awayDraft !== null;
+  const pausedNow = useRef(pausedForComputer);
+  useLayoutEffect(() => {
+    pausedNow.current = pausedForComputer;
+    return () => {
+      pausedNow.current = true;
+    };
+  }, [pausedForComputer]);
+  const canSendNextStep =
+    canSendOnceReady && !sendWait.waits && !pausedForComputer;
   // Where nothing can go out yet, only a sandbox on its way is worth a reason.
   const sendOffReason = canSendOnceReady
     ? sendWait.reason
@@ -8949,6 +9022,7 @@ function useChatTileSessionViewModel(
   // click checked, and it can be a whole open dialog stale by confirm time —
   // reading the stores imperatively is the point, not a shortcut.
   const nextStepSendRefusal = useCallback((): string | null => {
+    if (pausedNow.current) return CHAT_COMPUTER_RETURN;
     const live = handle.store.getState();
     const liveVerdict = effectiveChatAccessVerdict(live);
     if (
@@ -9452,6 +9526,7 @@ function useChatTileSessionViewModel(
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
       isCopy: isCopy || isPoolAtRest,
+      awayDraft,
       isViewer: readsOnly,
       sandboxesReadOnly,
       canAct,
@@ -9468,6 +9543,7 @@ function useChatTileSessionViewModel(
     [
       isCopy,
       isPoolAtRest,
+      awayDraft,
       readsOnly,
       sandboxesReadOnly,
       canAct,
@@ -9921,7 +9997,13 @@ function useChatTileSessionViewModel(
     [state.pendingFallback, state.pendingReturn],
   );
 
+  const pauseConfirmation =
+    pausedForComputer &&
+    teardownDialog?.choice === "submit" &&
+    !teardownDialog.fromEviction;
+
   function takeConsentedTeardownSubmit(): ArmedTeardownSubmit<ArmedChatSend> | null {
+    if (pauseConfirmation) return null;
     if (
       pendingSubmitRef.current?.input.send.fromEviction === true &&
       evictedSendAccessDisposition(handle.store.getState()) === "refuse"
@@ -10072,7 +10154,8 @@ function useChatTileSessionViewModel(
       open: teardownDialog !== null,
       choice: teardownDialog?.choice ?? "submit",
       holders: teardownDialog?.holders ?? [],
-      immediateDisabled: (!canAct && !inputClosed) || profile === null,
+      immediateDisabled:
+        pauseConfirmation || (!canAct && !inputClosed) || profile === null,
       refusalReason: teardownSendRefusalReason(canAct, profile !== null),
       onImmediate: () => {
         const armed = takeConsentedTeardownSubmit();
@@ -10107,6 +10190,7 @@ function useChatTileSessionViewModel(
             ownerId: node.id,
           };
           setTeardownDialog({
+            fromEviction: armed.input.send.fromEviction,
             holders: live.holders,
             choice: teardownChoiceFor(armed.input.send.folders),
           });
@@ -10132,6 +10216,8 @@ function useChatTileSessionViewModel(
 }
 
 export interface ChatSessionMessagesSurfaceProps {
+  readonly canSwitchView?: boolean;
+  readonly historyState?: ChatHistoryFact["state"];
   readonly readerSession?: ChatTranscriptReader | null;
   readonly snapshotLoaded: boolean;
   /**
@@ -10272,7 +10358,8 @@ export function ChatSessionMessagesSurface(
     if (visible && reader) return displayChatStore(instanceId, reader.getState);
   }, [instanceId, reader, visible]);
   const courierSkin = useCourierSkin();
-  const pick = useLandedViewPick(props.node.id, courierSkin);
+  const canSwitchView = props.canSwitchView ?? true;
+  const pick = useLandedViewPick(props.node.id, courierSkin, canSwitchView);
   const fadeTarget = useViewSwitchFade({
     chatId: props.node.id,
     pick,
@@ -10330,6 +10417,8 @@ export function ChatSessionMessagesSurface(
           // A local switch starts a fresh list at its handed-over position.
           // Late facts update the list that already owns the viewport.
           key={pick}
+          canSwitchView={canSwitchView}
+          historyState={props.historyState}
           firstMessageHeader={sandboxHeader}
           taskTitle={props.taskTitle}
           taskId={props.node.id}

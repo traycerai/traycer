@@ -4,7 +4,7 @@ import {
   type OpeningPart,
 } from "@/stores/chats/opening-transcript";
 
-const ON_SCREEN = { opacityProperty: true, visibilityProperty: true } as const;
+const ON_SCREEN = { checkOpacity: true, checkVisibilityCSS: true } as const;
 
 /**
  * Notes `part`, which this render draws, once the `tile` can be seen in a frame

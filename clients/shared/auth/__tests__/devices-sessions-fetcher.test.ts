@@ -51,11 +51,7 @@ afterEach(() => {
 });
 
 describe("claimWhatsNewViaHttp", () => {
-  const CLAIM = {
-    show: true,
-    earlierUse: "computer",
-    releasedAt: "2026-12-27T00:00:00.000Z",
-  };
+  const CLAIM = { show: true, earlierUse: "computer" };
 
   it("asks for the release with the person's bearer", async () => {
     const fetchMock = vi.fn(

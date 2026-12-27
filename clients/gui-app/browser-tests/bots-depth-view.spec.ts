@@ -19,6 +19,10 @@ async function open(page: Page): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${fixture("bots-panel-list")}?depth=1`);
   await expect(page.getByTestId("bots-depth-row").first()).toBeVisible();
+  const view = page.getByTestId("bots-depth-view");
+  await expect(
+    view.getByText("Bots", { exact: true }).locator(".."),
+  ).toHaveText(/^Bots\s*2$/);
   await nextFrames(page, 6);
 }
 
@@ -33,6 +37,59 @@ function lane(page: Page, chatId: string) {
     `[data-testid="bots-depth-lane"][data-row-id="${chatId}"]`,
   );
 }
+
+test("the 3D view waits for the same bot list as the panel before showing a count", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("bots-panel-list")}?depth=1&inventory=loading`);
+  const view = page.getByTestId("bots-depth-view");
+  const panel = page.getByTestId("epic-left-panel-section-bots");
+  await expect(panel.locator('[aria-busy="true"]')).toBeVisible();
+  await expect(view.getByText("Bots", { exact: true })).toBeVisible();
+  await expect(view.getByText(/^\d+$/)).toHaveCount(0);
+  await expect(view.locator('[aria-busy="true"]')).toBeVisible();
+  await expect(view.getByTestId("bots-depth-workers")).toHaveCount(0);
+});
+
+for (const inventory of ["loading", "failed"]) {
+  test(`a new task with no recorded bot shows the ${inventory} state in 3D`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("bots-panel-list")}?depth=1&handoff=1&inventory=${inventory}`,
+    );
+    const opening = page.getByTestId("task-panel-bot-row");
+    await expect(opening).toHaveAttribute("data-chat-id", "opening-bot");
+    const view = page.getByTestId("bots-depth-view");
+    await expect(view.getByText("Bots", { exact: true })).toBeVisible();
+    await expect(view.getByTestId("bots-depth-row")).toHaveCount(0);
+    await expect(view.getByText(/^\d+$/)).toHaveCount(0);
+    if (inventory === "loading") {
+      await expect(view.locator('[aria-busy="true"]')).toBeVisible();
+    } else {
+      await expect(view.getByText("Couldn’t load all bots.")).toBeVisible();
+      await expect(view.locator('[aria-busy="true"]')).toHaveCount(0);
+    }
+  });
+}
+
+test("a confirmed empty bot list shows zero in 3D", async ({ page }) => {
+  await page.goto(`${fixture("bots-panel-list")}?depth=1&inventory=empty`);
+  const view = page.getByTestId("bots-depth-view");
+  await expect(view.getByText("0", { exact: true })).toBeVisible();
+  await expect(view.getByTestId("bots-depth-row")).toHaveCount(0);
+  await expect(view.locator('[aria-busy="true"]')).toHaveCount(0);
+});
+
+test("a failed bot list in 3D never reports an empty task", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("bots-panel-list")}?depth=1&inventory=failed`);
+  const view = page.getByTestId("bots-depth-view");
+  await expect(view.getByText("Couldn’t load all bots.")).toBeVisible();
+  await expect(view.getByText(/^\d+$/)).toHaveCount(0);
+  await expect(view.locator('[aria-busy="true"]')).toHaveCount(0);
+});
 
 test("every row of the list takes a press where it is drawn", async ({
   page,

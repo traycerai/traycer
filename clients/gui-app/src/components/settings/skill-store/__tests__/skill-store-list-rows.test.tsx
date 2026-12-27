@@ -1,10 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "@traycer/protocol/host/__fixtures__/host-status-golden-fixture";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import { authnAnswer } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   EVERYWHERE,
   PERSONAL_OWNER,
@@ -26,7 +23,6 @@ import {
   minutesAgo,
   modeValue,
   mountSkillsPage,
-  mountSkillsPageWithHandlers,
   rowAround,
   tooltipOf,
   traycerSkill,
@@ -383,85 +379,14 @@ describe("pressing a row", () => {
   );
 });
 
-/** Mounts the team's page where the computer "Mac mini" sets `deploy` differently. */
-function withDeployDifferingOnMacMini(shell: SkillStoreShell): void {
-  const { harness } = mountSkillsPageWithHandlers(shell, "team", "admin", {
-    "environment.host.list": () => ({ hosts: [reachableHost] }),
-  });
-  vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
-    hosts: [
-      {
-        ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
-        hostId: reachableHost.hostId,
-        displayName: "Mac mini",
-      },
-    ],
-  });
-  harness.cloudResponses.set(
-    "GET /api/v3/environments/env-a/host-overrides/summary",
-    () =>
-      authnAnswer(200, {
-        hosts: [
-          {
-            hostId: reachableHost.hostId,
-            overrideRevision: "1",
-            entries: [
-              {
-                kind: "skill_provider_toggle",
-                key: "claude:store:deploy",
-                effectiveEnvOs: null,
-              },
-            ],
-          },
-        ],
-      }),
+it.each([
+  ["the whole environment", WHOLE_ENVIRONMENT],
+  ["everyone", EVERYWHERE],
+  ["one bot", RELEASE_BOT],
+])("the row of a skill on %s has six cells", async (_, place) => {
+  mountListOf([skillOn(TEAM_OWNER, "deploy", [place])]);
+
+  expect(within(await findListRow("deploy")).getAllByRole("cell")).toHaveLength(
+    6,
   );
-}
-
-describe("a skill a computer sets differently", () => {
-  it.each([
-    ["the whole environment", WHOLE_ENVIRONMENT],
-    ["everyone", EVERYWHERE],
-    ["one bot", RELEASE_BOT],
-  ])(
-    "on %s has its Differs on link in the last of the row's six cells, and no other row has one",
-    async (_, place) => {
-      const shell = new SkillStoreShell();
-      shell.skills = [
-        skillOn(TEAM_OWNER, "deploy", [place]),
-        skillOn(TEAM_OWNER, "notes", [place]),
-      ];
-      withDeployDifferingOnMacMini(shell);
-
-      const link = await screen.findByTestId("differs-on-link");
-
-      expect(link.textContent).toContain("Differs on Mac mini");
-      const row = link.closest<HTMLElement>('[role="row"]');
-      if (row === null) throw new Error("the link is in no row");
-      expect(row.textContent).toContain("deploy");
-      expect(screen.getAllByTestId("differs-on-link")).toHaveLength(1);
-      const cells = within(row).getAllByRole("cell");
-      expect(cells).toHaveLength(6);
-      expect(cells[5].contains(link)).toBe(true);
-      expect(
-        within(await findListRow("notes")).getAllByRole("cell"),
-      ).toHaveLength(6);
-    },
-  );
-
-  it("is not opened by a press on the link, and is by one beside it", async () => {
-    const shell = new SkillStoreShell();
-    shell.skills = [skillOn(TEAM_OWNER, "deploy", [WHOLE_ENVIRONMENT])];
-    withDeployDifferingOnMacMini(shell);
-    const user = userEvent.setup();
-    const link = await screen.findByTestId("differs-on-link");
-    const beside = link.parentElement;
-    if (beside === null) throw new Error("the link stands in nothing");
-
-    await user.click(link);
-    expect(screen.queryByRole("dialog", { name: "deploy" })).toBeNull();
-
-    await user.click(beside);
-    expect(await screen.findByRole("dialog", { name: "deploy" })).toBeTruthy();
-  });
 });
