@@ -13,6 +13,7 @@ import { useChatPeer, type ChatPeerState } from "@/lib/chats/chat-peer-state";
 import { usePublishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
 import { taskRefusesAccess } from "@/stores/epics/open-epic/task-access";
 import {
   clearChatOwnerRetry,
@@ -302,34 +303,6 @@ export function evictStaleNotVisibleChatSessions(
   );
 }
 
-/** Opens the chat's sessions at `hostId` again that closed with `code`. */
-function reopenClosedChatSessions(
-  chat: {
-    readonly epicId: string;
-    readonly chatId: string;
-    readonly hostId: string;
-  },
-  code: string,
-  reopen: (session: ChatSessionState) => void,
-): void {
-  const { epicId, chatId, hostId } = chat;
-  for (const handle of registry.listHandlesForHost(epicId, hostId)) {
-    const session = handle.store.getState();
-    if (handle.chatId !== chatId || session.fatalClose?.code !== code) continue;
-    try {
-      reopen(session);
-    } catch (error) {
-      // The store is back in its closed state, and the tile offers its retry.
-      appLogger.warn("[chat] reopening a closed chat failed", {
-        epicId,
-        chatId,
-        code,
-        error: describeLogErrorSummary(error),
-      });
-    }
-  }
-}
-
 /**
  * Opens the chat's sessions at `hostId` again that an earlier move there
  * closed. Only once the host has taken the new move: before that, it answers
@@ -340,28 +313,25 @@ export function reopenFailedMoveChatSessions(
   chatId: string,
   hostId: string,
 ): void {
-  reopenClosedChatSessions(
-    { epicId, chatId, hostId },
-    CHAT_MOVE_FAILED,
-    (session) => session.retryFromUser(),
-  );
-}
-
-/**
- * Opens the chat's sessions at `hostId` again that closed when this person
- * lost access to it, once the task lists it for them again. Nobody asked for
- * it, so this is the automatic retry, and what was typed there stays.
- */
-export function reopenReturnedChatSessions(
-  epicId: string,
-  chatId: string,
-  hostId: string,
-): void {
-  reopenClosedChatSessions(
-    { epicId, chatId, hostId },
-    "CHAT_NOT_VISIBLE",
-    (session) => session.retry(),
-  );
+  for (const handle of registry.listHandlesForHost(epicId, hostId)) {
+    const session = handle.store.getState();
+    if (
+      handle.chatId !== chatId ||
+      session.fatalClose?.code !== CHAT_MOVE_FAILED
+    ) {
+      continue;
+    }
+    try {
+      session.retryFromUser();
+    } catch (error) {
+      // The store is back in its closed state, and the tile offers its retry.
+      appLogger.warn("[chat] reopening a moved chat failed", {
+        epicId,
+        chatId,
+        error: describeLogErrorSummary(error),
+      });
+    }
+  }
 }
 
 /**
@@ -643,6 +613,46 @@ function askRefusedChatAgain(handle: ChatSessionStoreHandle): boolean {
   }
 }
 
+/** The chats withdrawn from this person in `prior` that `state` lists again. */
+function returnedChats(
+  state: OpenEpicState,
+  prior: OpenEpicState,
+): { readonly chatId: string; readonly hostId: string }[] {
+  return Object.entries(prior.chatRetractions).flatMap(([chatId, byHost]) =>
+    Object.entries(byHost).flatMap(([hostId, byOwner]) => {
+      const returned = Object.entries(byOwner).some(
+        ([ownerUserId, reason]) =>
+          reason === "revoked" &&
+          chatRetractionReason(state, { chatId, hostId, ownerUserId }) === null,
+      );
+      return returned ? [{ chatId, hostId }] : [];
+    }),
+  );
+}
+
+/**
+ * The host closes a chat's stream for good when access to it goes, and the
+ * session can outlast its tile. Once the task lists the chat for this person
+ * again, that session asks again, so the tab does not come back to the closed
+ * one. What was typed there stays.
+ */
+function reopenReturnedChats(
+  epicId: string,
+  state: OpenEpicState,
+  prior: OpenEpicState,
+): void {
+  for (const { chatId, hostId } of returnedChats(state, prior)) {
+    for (const handle of registry.listHandlesForHost(epicId, hostId)) {
+      if (
+        handle.chatId === chatId &&
+        handle.store.getState().fatalClose?.code === "CHAT_NOT_VISIBLE"
+      ) {
+        askRefusedChatAgain(handle);
+      }
+    }
+  }
+}
+
 getOpenEpicRegistry().subscribe(() => {
   const live = new Set(getOpenEpicRegistry().liveHandles());
   for (const [handle, unwatch] of Array.from(openTaskWatches)) {
@@ -659,6 +669,8 @@ getOpenEpicRegistry().subscribe(() => {
         noteTaskListRead(handle);
       if (state.snapshotLoaded && !prior.snapshotLoaded)
         retryRefusedChats(handle.epicId);
+      if (state.chatRetractions !== prior.chatRetractions)
+        reopenReturnedChats(handle.epicId, state, prior);
     });
     // A list that repeats itself changes no state, and is read anew all the same.
     const unwatchList = handle.store

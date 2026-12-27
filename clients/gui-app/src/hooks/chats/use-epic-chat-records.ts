@@ -33,7 +33,6 @@ import {
   useRecordListStamp,
   useRecordListStreamStamp,
 } from "@/hooks/chats/use-record-list-stamp";
-import { useReopenReturnedChats } from "@/hooks/chats/use-reopen-returned-chats";
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -428,7 +427,6 @@ export function useEpicSyncChatRecords(
   // correct answers and must never share a cache slot.
   const viewerUserId = useCloudChatViewerId();
   const store = handle?.store ?? null;
-  useReopenReturnedChats(epicId, store);
   // The session GENERATION this answer belongs to, in the CACHE KEY -
   // `OpenEpicState.ingestFenceIdentity`, minted once per store construction.
   //

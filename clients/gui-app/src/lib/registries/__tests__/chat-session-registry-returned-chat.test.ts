@@ -1,11 +1,10 @@
-import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { useReopenReturnedChats } from "@/hooks/chats/use-reopen-returned-chats";
 import {
   disposeAllChatSessions,
   getChatSessionRegistry,
 } from "@/lib/registries/chat-session-registry";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
@@ -34,14 +33,12 @@ const row = {
   publicId: null,
 };
 
-const opened: OpenedStoreForTest[] = [];
-
 afterEach(() => {
-  cleanup();
   disposeAllChatSessions();
-  for (const task of opened.splice(0)) task.dispose();
+  getOpenEpicRegistry().disposeAll();
 });
 
+/** A task held open, with no screen reading its lists. */
 function openTask(): OpenedStoreForTest {
   const task = openStoreForTest({
     epicId: EPIC_ID,
@@ -49,8 +46,7 @@ function openTask(): OpenedStoreForTest {
     factories: silentLaneFactories(),
     writeCommand: null,
   });
-  opened.push(task);
-  renderHook(() => useReopenReturnedChats(EPIC_ID, task.store));
+  getOpenEpicRegistry().acquire(EPIC_ID, () => task);
   return task;
 }
 
@@ -129,7 +125,7 @@ function listAgain(task: OpenedStoreForTest): void {
   state.applyChatRecords([row], state.peekChatIngestSeq());
 }
 
-describe("useReopenReturnedChats", () => {
+describe("a kept session of a chat whose access returns", () => {
   it("opens the closed session again once the chat is listed again", () => {
     const task = openTask();
     listAgain(task);
