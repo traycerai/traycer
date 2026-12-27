@@ -227,22 +227,58 @@ describe("the line about a PagerDuty trigger", () => {
     originRef: "call-2",
   };
 
-  it("leaves the words of one that another took the place of, with nothing to press", async () => {
-    drawCards(createServer({ bindings: [NARROWER] }), {
+  it.each([
+    { description: "legacy card without an origin", first: PAGERDUTY },
+    {
+      description: "card tagged with its original call",
       first: { ...PAGERDUTY, originRef: "call-1" },
-      second: { ...PAGERDUTY, line: "Narrower", originRef: "call-2" },
+    },
+  ])(
+    "keeps the original words and no controls on a replaced $description",
+    async ({ first }) => {
+      drawCards(createServer({ bindings: [NARROWER] }), {
+        first,
+        second: { ...PAGERDUTY, line: "Narrower", originRef: "call-2" },
+      });
+
+      await screen.findByRole("button", { name: "Pause" });
+
+      expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+        "Edit",
+        "Pause",
+      ]);
+      expect(
+        screen
+          .getAllByText(/^(All services|Watching)/)
+          .map((w) => w.textContent),
+      ).toEqual([PAGERDUTY.line, WATCHING_ALL]);
+      expect(screen.queryByText(/^I only answer while/)).toBeNull();
+    },
+  );
+
+  it("keeps a legacy line live until a later card confirms a replacement", async () => {
+    const drawNext = drawCards(createServer({ bindings: [NARROWER] }), {
+      first: PAGERDUTY,
     });
 
     await screen.findByRole("button", { name: "Pause" });
 
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "Edit",
-      "Pause",
-    ]);
     expect(
-      screen.getAllByText(/^(All services|Watching)/).map((w) => w.textContent),
-    ).toEqual([PAGERDUTY.line, WATCHING_ALL]);
-    expect(screen.queryByText(/^I only answer while/)).toBeNull();
+      screen.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Edit", "Pause"]);
+    screen.getByText(WATCHING_ALL);
+    expect(screen.queryByText(PAGERDUTY.line)).toBeNull();
+
+    drawNext({
+      first: PAGERDUTY,
+      second: { ...PAGERDUTY, line: "Narrower", originRef: "call-2" },
+    });
+    await screen.findByText(PAGERDUTY.line);
+    // Scrolling back to the old line alone must not restore its buttons.
+    drawNext({});
+    drawNext({ first: PAGERDUTY });
+    screen.getByText(PAGERDUTY.line);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("leaves them too where a person's Allow of a card did that", async () => {

@@ -1,9 +1,12 @@
-import { use, useState, type ReactNode } from "react";
+import { use, useLayoutEffect, useState, type ReactNode } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { createStore, useStore, type StoreApi } from "zustand";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
+import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { sharedValues } from "@/hooks/bot-triggers/shared-trigger-filters";
 import {
@@ -24,6 +27,8 @@ import {
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import { useTriggerChanges } from "@/hooks/bot-triggers/use-trigger-changes";
 import { useTaskAgentName } from "@/hooks/factory-dashboard/use-task-agent-name";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { OFFER_BY_RIGHT, type Offer } from "./answer-offer";
 import { OfferedButton } from "./offered-button";
 import {
@@ -123,14 +128,50 @@ interface ListedProps extends SessionProps {
   readonly offer: Offer;
 }
 
+// Remember a confirmed replacement when scrolling takes its card off screen.
+const taggedCards = new WeakMap<QueryClient, StoreApi<ReadonlySet<string>>>();
+
+function taggedCardsFor(client: QueryClient): StoreApi<ReadonlySet<string>> {
+  const existing = taggedCards.get(client);
+  if (existing !== undefined) return existing;
+  const cards = createStore<ReadonlySet<string>>(() => new Set<string>());
+  taggedCards.set(client, cards);
+  return cards;
+}
+
+// An older host left no origin on its card, even when the server kept one.
+// Only a card matching that origin proves the binding has a newer card.
+function useReplacedLegacyCard(
+  { session: { bot }, bindingId, originRef }: ListedProps,
+  listed: Binding | undefined,
+): boolean {
+  const cards = taggedCardsFor(useQueryClient());
+  const viewer = useBotConnectorViewer();
+  const key = hashAppQueryKey([
+    ...botConnectorQueryKeys.bindings(viewer, bot),
+    bindingId,
+  ]);
+  const matched =
+    typeof originRef === "string" && listed?.originRef === originRef;
+  useLayoutEffect(() => {
+    if (matched && !cards.getState().has(key)) {
+      cards.setState((seen) => new Set(seen).add(key), true);
+    }
+  }, [cards, key, matched]);
+  return useStore(cards, (seen) => originRef === undefined && seen.has(key));
+}
+
 function ListedTrigger(props: ListedProps): ReactNode {
   const { bot } = props.session;
   const list = useBotConnectorBindings(bot);
   const listed = list.data?.bindings.find(({ id }) => id === props.bindingId);
   const { originRef } = props;
+  const replaced = useReplacedLegacyCard(props, listed);
   const inList =
     listed !== undefined &&
-    (originRef === undefined || (listed.originRef ?? null) === originRef);
+    (originRef === undefined
+      ? !replaced
+      : (listed.originRef ?? null) === originRef);
   // Once the list has seen this trigger, its absence means removal or replacement.
   const [known, setKnown] = useState(false);
   if (inList && !known) setKnown(true);
