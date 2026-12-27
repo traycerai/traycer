@@ -46,6 +46,9 @@ import { createPageQueryClient } from "./page-query-client";
  * Settings window has it. Each can be turned off; a mode set on one of them
  * makes it the newest, and a deleted one is gone.
  *
+ * With `?crowded` a fifth skill waits, `crowded`: eight people changed it in
+ * their own Personal, where each change counts already.
+ *
  * With `?notices` the app's `Toaster` is on the page, and the window event
  * `raise-notice` shows a notice that stays, as somebody else's `toast` would.
  * Skills can be added then, and `acme/skills` is found to hold one.
@@ -57,6 +60,7 @@ import { createPageQueryClient } from "./page-query-client";
 const NOW = Date.now();
 const NOTICES = new URLSearchParams(window.location.search).has("notices");
 const MANY = new URLSearchParams(window.location.search).has("many");
+const CROWDED = new URLSearchParams(window.location.search).has("crowded");
 const MINUTE = 60_000;
 const SIGN_IN_TOKEN = "skill-review-keyboard-token";
 const VIEWER_ID = "user-viewer";
@@ -143,6 +147,39 @@ function listedSkill(waiting: Waiting) {
   };
 }
 
+const PEOPLE = CROWDED
+  ? ["Ada", "Ben", "Chidi", "Dana", "Eli", "Farah", "Gus", "Hana"]
+  : [];
+
+/** A skill that everyone's Personal has, changed by each of the `PEOPLE` in their own. */
+function crowded() {
+  const places = [{ kind: "all_users" }];
+  return {
+    skillId: "crowded",
+    owner: OWNER,
+    mode: "self_evolving",
+    reviewer: true,
+    shared: "crowded-ours",
+    inUse: {
+      version: "crowded-ours",
+      name: "crowded",
+      description: "What crowded does.",
+      places,
+      changedAt: NOW - 180 * MINUTE,
+    },
+    waiting: PEOPLE.map((person, index) => ({
+      version: `crowded-${person}`,
+      environment: { kind: "user", name: person },
+      gone: false,
+      name: "crowded",
+      places,
+      by: { person, bot: { name: `${person}'s bot` } },
+      reason: "Says when to stop.",
+      at: NOW - (40 + index) * MINUTE,
+    })),
+  };
+}
+
 const RELEASE_BOT = {
   kind: "bot",
   taskId: "task-release",
@@ -218,11 +255,15 @@ function oneOfMany(index: number) {
 const MANY_SKILLS = MANY ? 200 : 0;
 
 const VERSIONS = new Map(
-  WAITING.flatMap(({ name }) =>
-    [`${name}-ours`, `${name}-next`].map(
-      (version) => [version, versionOf(version, name)] as const,
+  [
+    ...WAITING.flatMap(({ name }) =>
+      [`${name}-ours`, `${name}-next`].map((version) => ({ version, name })),
     ),
-  ),
+    ...["ours", ...PEOPLE].map((of) => ({
+      version: `crowded-${of}`,
+      name: "crowded",
+    })),
+  ].map(({ version, name }) => [version, versionOf(version, name)] as const),
 );
 
 /** A write is taken as asked: its skill no longer waits. */
@@ -309,6 +350,7 @@ function answerTo(route: SkillsRoute, body: object): object {
       skills: [
         ...WAITING.map(listedSkill),
         runbook(),
+        ...(CROWDED && !settled.has("crowded") ? [crowded()] : []),
         ...Array.from({ length: MANY_SKILLS }, (_, index) =>
           oneOfMany(index),
         ).filter(({ skillId }) => !settled.has(skillId)),

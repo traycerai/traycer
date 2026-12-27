@@ -681,7 +681,7 @@ function CompetingDiffReview(props: {
     <>
       <TabsContent
         value={activeVersion}
-        className="flex min-h-0 flex-1 flex-col px-5 pb-4"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-4"
       >
         <div className="flex shrink-0 flex-col gap-1 pb-3 empty:hidden">
           <ChangeSummary
@@ -692,22 +692,25 @@ function CompetingDiffReview(props: {
             takesBackSaid
           />
         </div>
-        <SkillVersionComparison
-          key={pair}
-          environmentId={props.environmentId}
-          skill={props.skill}
-          compared={versions}
-          headings={competingHeadings(props.skill, props.change)}
-          movedAs="sentence"
-          framed={false}
-          readFailed={READ_CHANGE_FAILED}
-          action={null}
-          entryFileWhole={false}
-          onSettled={(how) => {
-            if (how === "drawn") setDrawnPair(pair);
-            props.onReady();
-          }}
-        />
+        {/* Under many tabs in a low window it scrolls before it gets too low to read. */}
+        <div className="flex min-h-40 flex-1 flex-col">
+          <SkillVersionComparison
+            key={pair}
+            environmentId={props.environmentId}
+            skill={props.skill}
+            compared={versions}
+            headings={competingHeadings(props.skill, props.change)}
+            movedAs="sentence"
+            framed={false}
+            readFailed={READ_CHANGE_FAILED}
+            action={null}
+            entryFileWhole={false}
+            onSettled={(how) => {
+              if (how === "drawn") setDrawnPair(pair);
+              props.onReady();
+            }}
+          />
+        </div>
       </TabsContent>
       <CompetingFooter
         environmentId={props.environmentId}
@@ -745,7 +748,7 @@ function CompetingNewSkillReview(props: {
     <>
       <TabsContent
         value={props.change.version}
-        className="flex min-h-0 flex-1 flex-col"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto"
       >
         <NewSkillReviewSummary
           environmentId={props.environmentId}
@@ -754,7 +757,7 @@ function CompetingNewSkillReview(props: {
           competes
           review={review}
         />
-        <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
+        <div className="flex min-h-40 flex-1 flex-col border-t border-border/60">
           <SkillFilesTab
             key={props.change.version}
             environmentId={props.environmentId}
@@ -817,12 +820,15 @@ function CompetingFooter(props: {
   const acceptLabel = `Approve ${possessive(authorNameInLine(props.change.by))}`;
   return (
     <DecisionFooter failure={failure}>
-      {/* Decline goes for all of them, whichever tab is open. */}
-      {takenBackLines(countingAlready(declined)).map((line) => (
-        <p key={line} className="basis-full text-ui-xs text-pretty">
-          {line}
-        </p>
-      ))}
+      {/* Decline goes for all of them, whichever tab is open. One line for each
+          person can be many, which scroll and leave the buttons their place. */}
+      <div className="flex max-h-[12dvh] basis-full flex-col gap-1 overflow-y-auto fade-more-below empty:hidden">
+        {takenBackLines(countingAlready(declined)).map((line) => (
+          <p key={line} className="text-ui-xs text-pretty">
+            {line}
+          </p>
+        ))}
+      </div>
       <Button
         type="button"
         variant="outline"
