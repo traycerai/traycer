@@ -76,7 +76,13 @@ function mayAnswer(
     )
   )
     return false;
-  return card.contains(active) || latestVisiblePage(chat) === page;
+  // Clicking a question's text focuses its bubble. Keep the digit there
+  // even if the reader has since scrolled that question out of view.
+  const scope =
+    active && chat.contains(active) && active.querySelector(PAGE)
+      ? active
+      : chat;
+  return card.contains(active) || latestVisiblePage(scope) === page;
 }
 
 function bareDigit(event: KeyboardEvent): boolean {
