@@ -1,4 +1,7 @@
-import { render, waitFor } from "@testing-library/react";
+import { connectorHandOver } from "./environment-mcp-servers-test-support";
+import { rowSnapshot } from "./connector-switch-test-support";
+import { answersShown } from "@/lib/query/answers-shown";
+import { act, render, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
@@ -110,7 +113,18 @@ describe("a connector right after its Disconnect", () => {
       await press(name, disconnect);
       const late = holdNext(harness, SERVERS_READ);
 
+      const applied = Promise.withResolvers<void>();
+      connectorHandOver.mockReturnValueOnce(applied.promise);
       confirmDisconnect();
+      await waitFor(() =>
+        expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+      );
+      expect(standingOf(connectorNamed(name))).toContain("Connected");
+      expect(harness.queryClient.isMutating()).toBeGreaterThan(0);
+      await rereadServices(harness);
+      await act(answersShown);
+      expect(standingOf(connectorNamed(name))).toContain("Connected");
+      applied.resolve();
       await late.asked();
 
       await waitFor(() => expectTile(name));
@@ -120,6 +134,33 @@ describe("a connector right after its Disconnect", () => {
       expectTile(name);
     },
   );
+
+  it("keeps GitLab connected and busy when both lists refresh with Settings closed", async () => {
+    const harness = mountGitlabToDisconnect();
+    const page = render(<EnvironmentMcpServersPage />, {
+      wrapper: harness.Wrapper,
+    });
+    await waitFor(() => connectorNamed("GitLab"));
+    await settled(harness);
+    await press("GitLab", "Disconnect for Acme");
+    const applied = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(applied.promise);
+    confirmDisconnect();
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    page.unmount();
+    openPage(harness);
+    await rereadServices(harness);
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await act(answersShown);
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("GitLab"))).toContain("Connected"),
+    );
+    expect(rowSnapshot("GitLab")).toContain("held/spin");
+    applied.resolve();
+    await waitFor(() => expectTile("GitLab"));
+  });
 
   it("leaves no standing for a screen reader that its row had", async () => {
     const harness = mountGitlab(CONNECTED, projectsAnswer({}));

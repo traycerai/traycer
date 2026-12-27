@@ -225,11 +225,12 @@ function OpenChannelRequest(
   );
 }
 
-type AlwaysAllow = "loading" | { readonly save: () => void };
+type AlwaysAllow = "reserved" | { readonly save: () => void };
 
 /**
- * Lets the bot join Discord servers without asking. Null where the bot may
- * already, and where the server can't say or keeps no such list.
+ * Only Discord has this option. Keep its height even if it isn't offered.
+ * A chat following its end would otherwise move the buttons under the pointer
+ * as a permission read completes or another view revokes the grant.
  */
 function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
   const { allow, rows, status } = useBotStanding(bot);
@@ -237,9 +238,8 @@ function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
     ({ provider, action }) =>
       provider === "discord" && action === CONNECTOR_SET_UP_ACTION,
   );
-  // Reserve the full label while reading so a late grant never lands on Not now.
-  if (bot !== null && status === "loading") return "loading";
-  if (status !== "ready" || allowed) return null;
+  if (bot === null) return null;
+  if (status !== "ready" || allowed) return "reserved";
   return {
     save: () => {
       allow({ provider: "discord", action: CONNECTOR_SET_UP_ACTION }).catch(
@@ -449,22 +449,6 @@ function ChannelActions(props: {
       >
         {props.addLabel}
       </Button>
-      {always === null ? null : (
-        <OfferedButton
-          offer={always === "loading" ? "gone" : "ready"}
-          variant="outline"
-          size="two-line"
-          className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
-          disabled={locked || add === null}
-          onClick={() => {
-            if (always === "loading") return;
-            always.save();
-            add?.();
-          }}
-        >
-          {setupApprovalLabel("discord")}
-        </OfferedButton>
-      )}
       <Button
         type="button"
         variant="ghost"
@@ -475,6 +459,24 @@ function ChannelActions(props: {
       >
         {props.dismissLabel}
       </Button>
+      {/* A later standing read must never put a grant where Not now was,
+          including when the buttons would fit side by side. */}
+      {always === null ? null : (
+        <OfferedButton
+          offer={always === "reserved" ? "gone" : "ready"}
+          variant="outline"
+          size="two-line"
+          className={`${REQUEST_TARGET} w-full whitespace-normal`}
+          disabled={locked || add === null}
+          onClick={() => {
+            if (always === "reserved") return;
+            always.save();
+            add?.();
+          }}
+        >
+          {setupApprovalLabel("discord")}
+        </OfferedButton>
+      )}
     </>
   );
 }

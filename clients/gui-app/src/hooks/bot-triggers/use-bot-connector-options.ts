@@ -433,6 +433,7 @@ type ScopeOptionPages = InfiniteData<
 >;
 
 function everyPageQuery(input: {
+  readonly opening?: string;
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
   readonly provider: ConnectorProviderId;
@@ -448,11 +449,13 @@ function everyPageQuery(input: {
     readonly unknown[],
     string | null
   >({
-    queryKey: botConnectorQueryKeys.everyOption(viewer, bot, {
-      provider,
-      installKey,
-      scopeKind,
-    }),
+    queryKey: botConnectorQueryKeys.everyOption(
+      viewer,
+      bot,
+      { provider, installKey, scopeKind },
+      input.opening,
+    ),
+    ...(input.opening === undefined ? {} : { gcTime: 0 }),
     meta: signInReadMeta(viewer.userId, null),
     queryFn: async ({ pageParam }) =>
       (
@@ -474,7 +477,7 @@ function everyPageQuery(input: {
       isBotKey(bot) &&
       isIdentifier(installKey) &&
       isIdentifier(scopeKind),
-    retry: retryBotConnectorRead,
+    retry: input.opening === undefined ? retryBotConnectorRead : false,
     refetchOnWindowFocus: false,
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -512,6 +515,8 @@ function pagesRead(
  * every row that names from it share one read of it, a page after another.
  */
 export function useBotTriggerWholeOptions(input: {
+  /** A pick that can write on its own needs an answer to this opening alone. */
+  readonly opening?: string;
   readonly bot: ConnectorBotKey;
   readonly provider: ConnectorProviderId;
   readonly installKey: string;

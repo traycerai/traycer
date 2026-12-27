@@ -1,5 +1,5 @@
 import { CheckIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
@@ -18,10 +18,11 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent } from "@/components/ui/popover";
 import { SelectTrigger } from "@/components/ui/select";
-import { shownLabel } from "@/hooks/bot-triggers/bot-trigger-model";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import {
   mostText,
   placeId,
+  placeLabel,
   placesIn,
   placesText,
   type NamedPlace,
@@ -107,7 +108,7 @@ export function PlacesPicker(props: {
         aria-label={labels.prompt}
         className="w-(--radix-popover-trigger-width)"
       >
-        <TickList
+        <PlacesList
           kind={kind}
           most={props.most}
           places={places}
@@ -155,92 +156,155 @@ function placesLoading(
   return status !== "ready" || (unnamed && hasMore && !moreFailed);
 }
 
-function TickList(props: {
+type Ticks = {
   readonly kind: string;
   readonly most: number;
   readonly places: readonly string[] | null;
   /** Chosen places the service no longer lists, so that they can be unticked. */
   readonly gone: readonly NamedPlace[];
-  readonly scope: BotTriggerScopeOptions;
   readonly onPlaces: (places: readonly string[] | null) => void;
-}) {
+};
+
+/** The form ticks several places. A direct add acts on a single press. */
+export function PlacesList(
+  props: { readonly scope: BotTriggerScopeOptions } & (
+    | Ticks
+    | {
+        readonly kind: string;
+        readonly disabled: boolean;
+        readonly onPick: (id: string | null) => void;
+      }
+  ),
+) {
   const { kind, scope } = props;
-  const { plural, name } = scopeLabels(kind);
+  const { plural } = scopeLabels(kind);
+  const single = "onPick" in props;
+  const places = placesIn(scope.options);
+  const searchable = !single || places.length >= 10;
   const [search, setSearch] = useState("");
   const list = useRef<HTMLDivElement>(null);
+  const navigated = useRef(false);
   const typed = search.trim();
   const matches = (label: string): boolean =>
     label.toLowerCase().includes(typed.toLowerCase());
-  const chosen = props.places ?? [];
-  const full = chosen.length >= props.most;
+  const chosen = "places" in props && props.places !== null ? props.places : [];
+  const full = !single && chosen.length >= props.most;
   const rows = [
-    ...props.gone,
-    ...scope.options.flatMap(({ key, label }) => {
+    ...(single ? [] : props.gone),
+    ...places.flatMap(({ key, label }) => {
       const id = placeId(key);
-      return id === null
-        ? []
-        : [{ id, label: shownLabel(label, `${name} ${id}`) }];
+      return id === null ? [] : [{ id, label: placeLabel(kind, id, label) }];
     }),
   ].filter(({ label }) => matches(label));
+  const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (!single || isCoarsePointer()) return;
+    (input.current ?? list.current)?.focus();
+  }, [single, searchable]);
   const all = `All ${plural}`;
   const waiting = scope.hasMore && !scope.moreFailed;
-  // Only the row for all places opens the trigger up to all of them.
-  const toggle = (id: string): void =>
-    props.onPlaces(
-      chosen.includes(id)
-        ? chosen.filter((item) => item !== id)
-        : [...chosen, id],
+  const row = (id: string | null, label: string) => {
+    const value = id === null ? "all" : `place:${id}`;
+    let ticked: boolean | undefined;
+    if (!single)
+      ticked = id === null ? props.places === null : chosen.includes(id);
+    const pick = (): void => {
+      if (single) props.onPick(id);
+      else if (id === null) props.onPlaces(null);
+      else
+        props.onPlaces(
+          ticked ? chosen.filter((item) => item !== id) : [...chosen, id],
+        );
+    };
+    return (
+      <PlaceRow
+        key={value}
+        value={value}
+        label={label}
+        ticked={ticked}
+        disabled={single ? props.disabled : id !== null && full && !ticked}
+        onPick={pick}
+      />
     );
+  };
+  const searchBox = () => {
+    if (!searchable) return null;
+    const placeholder =
+      scope.whole === null
+        ? `Search ${plural}`
+        : `Search ${placesIn(scope.whole).length.toLocaleString()} ${plural}`;
+    return (
+      <CommandInput
+        ref={input}
+        value={search}
+        onValueChange={(next) => {
+          navigated.current = false;
+          setSearch(next);
+        }}
+        placeholder={placeholder}
+      />
+    );
+  };
+  const status = () => {
+    if (
+      single &&
+      places.length === 0 &&
+      scope.status === "ready" &&
+      !scope.hasMore
+    )
+      return (
+        <div className="px-3 py-2">
+          <NoPlaces plural={plural} />
+        </div>
+      );
+    if (rows.length > 0 || !typed || (!single && matches(all)) || waiting)
+      return null;
+    return (
+      <p
+        role="status"
+        className="px-3 py-2 text-ui-sm wrap-anywhere text-muted-foreground"
+      >
+        No {plural} match “{typed}”
+      </p>
+    );
+  };
+  const listProps = single
+    ? {
+        tabIndex: searchable ? -1 : 0,
+        className: "scroll-pb-12",
+      }
+    : { "aria-multiselectable": true };
   return (
     <Command
       label={`Search ${plural}`}
       variant="embedded"
       selection="flat"
       shouldFilter={false}
+      defaultValue={single ? "none" : undefined}
+      onKeyDown={(event) => {
+        if (!single) return;
+        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key))
+          navigated.current = true;
+        // cmdk can move to All when a search has no matches and leave it
+        // there even after a later page arrives. Only explicit navigation
+        // may make Enter choose it.
+        if (
+          event.key === "Enter" &&
+          !navigated.current &&
+          list.current?.querySelector(
+            '[aria-selected="true"][data-value="all"]',
+          )
+        )
+          event.preventDefault();
+      }}
     >
-      <CommandInput
-        value={search}
-        onValueChange={setSearch}
-        placeholder={
-          scope.whole === null
-            ? `Search ${plural}`
-            : `Search ${placesIn(scope.whole).length.toLocaleString()} ${plural}`
-        }
-      />
-      <CommandList ref={list} label={plural} aria-multiselectable>
+      {searchBox()}
+      <CommandList ref={list} label={plural} {...listProps}>
         <CommandGroup>
-          {matches(all) ? (
-            <TickRow
-              value="all"
-              label={all}
-              ticked={props.places === null}
-              disabled={false}
-              onTick={() => props.onPlaces(null)}
-            />
-          ) : null}
-          {rows.map(({ id, label }) => {
-            const ticked = chosen.includes(id);
-            const barred = full && !ticked;
-            return (
-              <TickRow
-                key={id}
-                value={`place:${id}`}
-                label={label}
-                ticked={ticked}
-                disabled={barred}
-                onTick={() => toggle(id)}
-              />
-            );
-          })}
+          {!single && matches(all) ? row(null, all) : null}
+          {rows.map(({ id, label }) => row(id, label))}
         </CommandGroup>
-        {rows.length === 0 && !matches(all) && !waiting ? (
-          <p
-            role="status"
-            className="px-3 py-2 text-ui-sm wrap-anywhere text-muted-foreground"
-          >
-            No {plural} match “{typed}”
-          </p>
-        ) : null}
+        {status()}
         <PlacesRead
           plural={plural}
           scope={scope}
@@ -248,6 +312,11 @@ function TickList(props: {
           empty={false}
           onRetry={() => list.current?.focus()}
         />
+        {single ? (
+          <div className="sticky bottom-0 border-t border-border/60 bg-popover">
+            <CommandGroup>{row(null, all)}</CommandGroup>
+          </div>
+        ) : null}
       </CommandList>
       {full ? (
         <p
@@ -261,12 +330,12 @@ function TickList(props: {
   );
 }
 
-function TickRow(props: {
+function PlaceRow(props: {
   readonly value: string;
   readonly label: string;
-  readonly ticked: boolean;
+  readonly ticked: boolean | undefined;
   readonly disabled: boolean;
-  readonly onTick: () => void;
+  readonly onPick: () => void;
 }) {
   return (
     <CommandItem
@@ -274,19 +343,21 @@ function TickRow(props: {
       className="pointer-coarse:min-h-11"
       aria-checked={props.ticked}
       disabled={props.disabled}
-      onSelect={props.onTick}
+      onSelect={props.onPick}
     >
-      <span
-        aria-hidden
-        className={cn(
-          "flex size-4 shrink-0 items-center justify-center rounded-sm border border-muted-foreground",
-          props.ticked && "border-primary bg-primary",
-        )}
-      >
-        {props.ticked ? (
-          <CheckIcon className="size-3.5 text-primary-foreground!" />
-        ) : null}
-      </span>
+      {props.ticked === undefined ? null : (
+        <span
+          aria-hidden
+          className={cn(
+            "flex size-4 shrink-0 items-center justify-center rounded-sm border border-muted-foreground",
+            props.ticked && "border-primary bg-primary",
+          )}
+        >
+          {props.ticked ? (
+            <CheckIcon className="size-3.5 text-primary-foreground!" />
+          ) : null}
+        </span>
+      )}
       <span className="min-w-0 flex-1 truncate">{props.label}</span>
     </CommandItem>
   );

@@ -4,7 +4,11 @@ import {
   ChatModelContext,
   useChatModelScope,
 } from "@/components/chat/chat-model-label";
-import { CalmChatWait, ChatRecovery, WaitHeadline } from "../first-chat-wait";
+import {
+  CalmChatWait,
+  ChatRecovery,
+  ChatPreparation,
+} from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -93,6 +97,7 @@ import { useFirstChatPaint } from "./use-first-chat-paint";
 import { useNotePainted } from "./use-note-painted";
 import {
   ChatFirstPaintContext,
+  FirstComposerContext,
   ChatReadyForTypingContext,
 } from "@/components/chat/chat-first-paint";
 import { TranscriptShownContext } from "@/components/chat/transcript-shown-context";
@@ -4782,7 +4787,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                   "flex h-full min-h-0 flex-col",
                   paint.hiddenClass,
                 )}
-                inert={paint.waiting}
+                inert={paint.inert}
                 onPointerDownCapture={clearComposerHighlight}
               >
                 {props.isLiveSession || copyOwnerKnown(tileChatOwner) ? (
@@ -5163,7 +5168,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                         stream,
                       })}
                     >
-                      {tile}
+                      <FirstComposerContext value={paint.reportComposer}>
+                        {tile}
+                      </FirstComposerContext>
                     </ChatUnreadScope>
                   </ChatModelContext>
                 </TranscriptShownContext>
@@ -5244,6 +5251,51 @@ function isAskedWhyRefused({
   return openingTaskChats?.word === "questioned";
 }
 
+function ChatWaitControls({
+  access,
+}: {
+  readonly access: ChatLowerAccessState;
+}) {
+  return (
+    <>
+      <CalmChatWait active={!access.accessPending} />
+      {access.accessPending && access.onRetryAccess ? (
+        <Button
+          variant="outline"
+          size="sm"
+          className="absolute bottom-6 left-1/2 -translate-x-1/2"
+          onClick={access.onRetryAccess}
+        >
+          Retry access
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+// Opening text can be withdrawn while the host checks access. Keep the
+// message box with the rows until the chat has its own writable snapshot.
+function usePrewarmedComposer(
+  waiting: boolean,
+  ownRowsLoaded: boolean,
+  access: ChatLowerAccessState,
+) {
+  const ready =
+    ownRowsLoaded &&
+    access.messageInput &&
+    access.canAct &&
+    !access.isCopy &&
+    !access.isViewer &&
+    !access.accessPending;
+  const [readyAtMount] = useState(ready);
+  const [mounted, report] = useState(false);
+  const eligible = waiting && readyAtMount && ready;
+  return {
+    prewarmed: eligible && mounted,
+    reportComposer: eligible ? report : null,
+  };
+}
+
 function useChatArrival(
   view: {
     readonly handle: ChatSessionStoreHandle;
@@ -5290,20 +5342,10 @@ function useChatArrival(
     transcript: props.transcriptLayoutHandleRef,
   });
   useNotePainted(view.openingFrame, props.tileRef, "in the tile");
-  // The transcript has arrived. Mounting another pre-snapshot status here
-  // could show a stale connection verdict over a healthy, measured chat.
-  const loading = (
-    <div
-      className="absolute inset-0 grid place-items-center"
-      data-testid="chat-tile-preparing"
-      role="status"
-    >
-      <WaitHeadline>
-        {view.preContent === null
-          ? "Loading a copy of this chat…"
-          : "Loading conversation…"}
-      </WaitHeadline>
-    </div>
+  const { prewarmed, reportComposer } = usePrewarmedComposer(
+    paint.waiting,
+    view.ownRowsLoaded,
+    access,
   );
   return {
     hasOpeningDock,
@@ -5311,23 +5353,19 @@ function useChatArrival(
     startupForEditor: access.isCopy && !access.parksEvictedSend ? null : tile,
     paint: {
       ...paint,
+      reportComposer,
+      inert: paint.waiting && !prewarmed,
       loading: paint.waiting ? (
         <>
-          <CalmChatWait active={!access.accessPending} />
-          {loading}
-          {access.accessPending && access.onRetryAccess ? (
-            <Button
-              variant="outline"
-              size="sm"
-              className="absolute bottom-6 left-1/2 -translate-x-1/2"
-              onClick={access.onRetryAccess}
-            >
-              Retry access
-            </Button>
-          ) : null}
+          <ChatPreparation delay={prewarmed} copy={view.preContent === null} />
+          <ChatWaitControls access={access} />
         </>
       ) : null,
-      hiddenClass: paint.waiting && "invisible opacity-0",
+      hiddenClass:
+        paint.waiting &&
+        (prewarmed
+          ? "invisible [&_[data-chat-composer]]:visible [&_[data-chat-transcript]]:opacity-0"
+          : "invisible opacity-0"),
       receiptReady: view.ownRowsLoaded && !paint.waiting,
     },
   };
@@ -9637,7 +9675,9 @@ export function ChatSessionMessagesSurface(
   const messagesView = (
     <TranscriptFadeTargetContext value={fadeTarget}>
       <CourierTeamChatContext value={props.teamChat}>
-        {transcript}
+        <div className="contents" inert={use(ChatFirstPaintContext) !== null}>
+          {transcript}
+        </div>
       </CourierTeamChatContext>
     </TranscriptFadeTargetContext>
   );

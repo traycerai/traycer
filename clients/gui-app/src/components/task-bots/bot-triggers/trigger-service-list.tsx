@@ -1,15 +1,13 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { ServiceTitle } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   serviceLabels,
   type BotTriggerServiceAdvertisement,
 } from "@/hooks/bot-triggers/bot-trigger-model";
-import { triggerServiceForm } from "@/hooks/bot-triggers/trigger-form-services";
 import type { PickedTriggerService } from "@/hooks/bot-triggers/use-bot-triggers";
 
 /** The services "Add by hand" can open, one row per account. */
@@ -19,8 +17,6 @@ export function TriggerServiceList(props: {
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly disabled: boolean;
   readonly onPick: (picked: PickedTriggerService) => void;
-  /** For a service whose Add makes the trigger; settles once it is made. */
-  readonly onAdd: (picked: PickedTriggerService) => Promise<void>;
   readonly onConnect: (provider: ConnectorProviderId) => void;
 }) {
   return (
@@ -50,7 +46,6 @@ function ServiceRow(props: {
   readonly service: BotTriggerServiceAdvertisement;
   readonly disabled: boolean;
   readonly onPick: (picked: PickedTriggerService) => void;
-  readonly onAdd: (picked: PickedTriggerService) => Promise<void>;
   readonly onConnect: (provider: ConnectorProviderId) => void;
 }) {
   const { disabled, service } = props;
@@ -77,17 +72,6 @@ function ServiceRow(props: {
         >
           Connect
         </Button>
-      </div>
-    );
-  if (triggerServiceForm(provider).addsAtOnce === true)
-    return (
-      <div className="flex min-w-0 items-center gap-3 p-3">
-        {title}
-        <AddButton
-          label={`Add ${labels.serviceName}`}
-          disabled={disabled}
-          onAdd={() => props.onAdd({ provider, installKey })}
-        />
       </div>
     );
   return (
@@ -121,38 +105,5 @@ export function TriggerChoice(props: {
         className="ml-auto size-4 shrink-0 text-muted-foreground"
       />
     </button>
-  );
-}
-
-function AddButton(props: {
-  readonly label: string;
-  readonly disabled: boolean;
-  readonly onAdd: () => Promise<void>;
-}) {
-  const [adding, setAdding] = useState(false);
-  const add = async (): Promise<void> => {
-    setAdding(true);
-    await props.onAdd();
-    setAdding(false);
-  };
-  return (
-    <Button
-      type="button"
-      size="xs"
-      variant="default"
-      className="ml-auto pointer-coarse:min-h-11"
-      aria-label={props.label}
-      disabled={props.disabled}
-      onClick={() => void add()}
-    >
-      Add
-      {adding ? (
-        <AgentSpinningDots
-          className="ml-1"
-          testId="bot-trigger-adding"
-          variant={undefined}
-        />
-      ) : null}
-    </Button>
   );
 }

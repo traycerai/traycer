@@ -8,7 +8,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +20,7 @@ import type { ConnectorBindingDetails } from "@traycer/protocol/environment/conn
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
+import { UnreadTriggerRow } from "@/components/task-bots/bot-triggers/trigger-row";
 import {
   authnHostRowFixture,
   installOwnEnvironmentTransport,
@@ -239,6 +240,27 @@ afterEach(() => {
 });
 
 describe("a PagerDuty trigger's row", () => {
+  it("does not show an unread service key", () => {
+    const binding = {
+      ...ROW,
+      scopeKey: "service:P1",
+      scopeName: null,
+    };
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ul>
+          <UnreadTriggerRow
+            item={{ binding, removed: false, pending: false, failed: false }}
+          />
+        </ul>
+      </QueryClientProvider>,
+    );
+
+    const row = screen.getByRole("listitem");
+    expect(row.textContent).toContain("1 service");
+    expect(row.textContent).not.toContain("service:P1");
+  });
+
   it("says where the answers go and when the last incident came, on what came", async () => {
     const server = pagerDutyTeamServer([ROW], {
       at: AT,
