@@ -2517,16 +2517,20 @@ for (const colorScheme of ["light", "dark"] as const) {
     await expect(name).toHaveText("Atlassian (Jira, Confluence)");
     await expect(account).toHaveText("Connected · one-atlas-z8n1l-production");
     await page.evaluate(() => document.fonts.ready);
-    for (const label of [name, account]) {
+    for (const [row, label] of [
+      [jira, name],
+      [slack, account],
+    ] as const) {
       await expect(label).toHaveCSS("text-overflow", "ellipsis");
-      await expect(label).toHaveJSProperty("tabIndex", 0);
       const tooltip = page.getByRole("tooltip");
       const fullText = await label.innerText();
       await label.hover();
       await expect(tooltip).toHaveText(fullText);
+      await page.keyboard.press("Escape");
       await page.mouse.move(0, 0);
       await expect(tooltip).toHaveCount(0);
-      await label.focus();
+      await row.press("Tab");
+      await expect(label).toBeFocused();
       await expect(tooltip).toHaveText(fullText);
       await page.keyboard.press("Escape");
       await expect(tooltip).toHaveCount(0);

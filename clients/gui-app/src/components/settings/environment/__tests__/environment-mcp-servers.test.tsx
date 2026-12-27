@@ -215,7 +215,7 @@ function mountLinearBots(client: ChangingUsageClient) {
 }
 
 describe("The MCP servers page", () => {
-  it("shows no bot count before the first read, keeps it while read again, and never says Unknown", async () => {
+  it("shows no bot count before the first read, keeps it while read again, and never flashes an unavailable count", async () => {
     negotiateMethods(ALL_METHODS);
     const usageClient = new EnvironmentUsageClient();
     const servicesGate = Promise.withResolvers<void>();
@@ -284,16 +284,16 @@ describe("The MCP servers page", () => {
       usageClient.gate.resolve();
       expect(await screen.findByRole("button", { name: "1 bot" })).toBeTruthy();
       expect(committedRows.some((text) => text.includes("1 bot"))).toBe(true);
-      expect(committedRows.every((text) => !text.includes("Unknown"))).toBe(
-        true,
-      );
+      expect(
+        committedRows.every((text) => !text.includes("Bot count unavailable")),
+      ).toBe(true);
 
       const servicesRefetch = harness.queryClient.invalidateQueries({
         queryKey: connectorServicesEnvironmentKey("env-a"),
       });
       await waitFor(() => expect(serviceReads).toBe(2));
       expect(screen.getByRole("button", { name: "1 bot" })).toBeTruthy();
-      expect(screen.queryByText("Unknown")).toBeNull();
+      expect(screen.queryByText("Bot count unavailable")).toBeNull();
       expect(usageClient.requests).toEqual(["env-a"]);
 
       servicesGate.resolve();
