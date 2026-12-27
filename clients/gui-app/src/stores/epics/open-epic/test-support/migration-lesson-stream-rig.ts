@@ -143,7 +143,10 @@ export async function openRigWithoutRecords(minor: number) {
   return openRigWithoutRecordsOfTask(minor, DEFAULT_EPIC_ID);
 }
 
-async function openRigWithoutRecordsOfTask(minor: number, epicId: string) {
+export async function openRigWithoutRecordsOfTask(
+  minor: number,
+  epicId: string,
+) {
   const transport = streamHarness(minor);
   const rig = openLaneRigOverStatusStream(
     { unaries: absentLaneUnaries() },

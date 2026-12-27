@@ -65,6 +65,13 @@ export function offeredPlaces(
   ).map(({ to }) => to);
 }
 
+/** Whether the computer can make one of the changes this app offers. */
+export function canChangeAny(supported: SupportedChanges): boolean {
+  return OFFERED_CHANGES.some(
+    ({ from }) => offeredPlaces(supported, from).length > 0,
+  );
+}
+
 function supportedChangesKey(
   personId: string,
   epicId: string,
