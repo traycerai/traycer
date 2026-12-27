@@ -22,7 +22,10 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  ChatSubscribeServerFrame,
+  OpenChatSubscribeWindowedServerFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRunSettings,
@@ -262,8 +265,16 @@ const SEED: EpicHarnessSeed = {
 type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 
 interface ChatStream {
-  readonly callbacks: ChatStreamCallbacks;
+  readonly callbacks: ChatStreamCallbacks & {
+    readonly onSendStatus?: (
+      frame: Extract<
+        OpenChatSubscribeWindowedServerFrame,
+        { readonly kind: "sendStatus" }
+      >,
+    ) => void;
+  };
   readonly sent: readonly ChatSubscribeClientFrame[];
+  sendCheckProtocolSupported: boolean;
 }
 
 export const streams: ChatStream[] = [];
@@ -282,11 +293,13 @@ export const snapshotMessages: SnapshotMessage[] = [];
 function installChatStreams(): void {
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     const sent: ChatSubscribeClientFrame[] = [];
-    streams.push({ callbacks, sent });
+    const stream = { callbacks, sent, sendCheckProtocolSupported: false };
+    streams.push(stream);
     return {
       sendAction: (frame) => {
         sent.push(frame);
       },
+      sendCheckProtocolSupported: () => stream.sendCheckProtocolSupported,
       sameTurnSteeringProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
       autoPermissionModeProtocolSupported: () => true,
