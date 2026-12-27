@@ -13,6 +13,7 @@ import {
   dropOnTabStrip,
   findActiveGitFileDiffTile,
   findAddressTile,
+  findPaneTabForRef,
   findPaneTabByContentId,
   openBlankTabInPane,
   openTile,
@@ -1651,41 +1652,88 @@ describe("findAddressTile", () => {
     };
   }
 
-  it("is foreign, with no hit, for a tile at the address tagged with another owner", () => {
+  it("is foreign, with no hit, for a tile at the address with another public identity", () => {
     expect(
-      findAddressTile(holding(tagged("a", "owner-a")), CHAT_A, "owner-b"),
+      findAddressTile(
+        holding({ ...CHAT_A_ARTIFACT, publicId: "renamed-chat" }),
+        { ...CHAT_A, publicId: CHAT_A.id },
+        undefined,
+      ),
     ).toEqual({ hit: null, foreign: true });
   });
 
   it.each([
-    ["tagged with the owner", "owner-b"],
+    ["tagged with a different owner", "owner-a"],
     ["untagged", null],
   ])("is a hit, not foreign, for a tile %s", (_name, tag) => {
-    const found = findAddressTile(holding(tagged("a", tag)), CHAT_A, "owner-b");
+    const found = findAddressTile(holding(tagged("a", tag)), CHAT_A, undefined);
 
     expect(found.foreign).toBe(false);
     expect(found.hit?.instanceId).toBe("a");
   });
 
-  it("is foreign and still hits the owner's own tile when both are held", () => {
+  it("reports a conflicting identity and still finds the matching identity when both are held", () => {
     const found = findAddressTile(
-      holding(tagged("a", "owner-a"), tagged("b", "owner-b")),
-      CHAT_A,
-      "owner-b",
+      holding(
+        { ...CHAT_A_ARTIFACT, instanceId: "a", publicId: "renamed-chat" },
+        tagged("b", "owner-b"),
+      ),
+      { ...CHAT_A, publicId: CHAT_A.id },
+      undefined,
     );
 
     expect(found.foreign).toBe(true);
     expect(found.hit?.instanceId).toBe("b");
   });
 
+  it("prefers the checked identity over an earlier id-less tab", () => {
+    const checked = { ...CHAT_A_ARTIFACT, publicId: "their-claimed-id" };
+    const found = findAddressTile(
+      holding(tagged("legacy", null), {
+        ...checked,
+        instanceId: "identified",
+        ownerUserId: "owner-a",
+      }),
+      checked,
+      "owner-a",
+    );
+
+    expect(found.foreign).toBe(false);
+    expect(found.hit?.instanceId).toBe("identified");
+  });
+
+  it("dedupes equal public IDs on one computer and keeps a second computer bound", () => {
+    const opened = {
+      ...CHAT_A_ARTIFACT,
+      instanceId: "a",
+      publicId: "Renamed-chat",
+    };
+    const requested = {
+      ...opened,
+      id: "other-storage-id",
+      publicId: "renamed-chat",
+    };
+    const state = holding(opened);
+    expect(findPaneTabForRef(state, requested)?.instanceId).toBe("a");
+    expect(
+      findPaneTabForRef(state, { ...requested, hostId: "elsewhere" }),
+    ).toBeNull();
+    expect(
+      findPaneTabForRef(state, { ...opened, publicId: "another-chat" }),
+    ).toBeNull();
+  });
+
   it("finds nothing for another chat or another host", () => {
     const state = holding(tagged("a", "owner-a"));
 
     expect(
-      findAddressTile(state, { ...CHAT_A, id: "chat-other" }, "owner-b"),
-    ).toEqual({ hit: null, foreign: false });
+      findAddressTile(state, { ...CHAT_A, id: "chat-other" }, undefined),
+    ).toEqual({
+      hit: null,
+      foreign: false,
+    });
     expect(
-      findAddressTile(state, { ...CHAT_A, hostId: "host-other" }, "owner-b"),
+      findAddressTile(state, { ...CHAT_A, hostId: "host-other" }, undefined),
     ).toEqual({ hit: null, foreign: false });
   });
 });

@@ -9,6 +9,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { ListCloudChatsResponseV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   beginChatLiveMove,
+  readNumberedChatMove,
+  recordNumberedChatAnswer,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import {
@@ -40,6 +42,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -91,12 +94,15 @@ function projectionOn(hostId: string, pendingMove: boolean): ChatProjection {
 
 function recordRefs(
   rows: ReadonlyArray<
-    Pick<ChatRecordRef, "hostId" | "ownerEpoch" | "pendingMove" | "deltaSeq">
+    Pick<
+      ChatRecordRef,
+      "hostId" | "ownerEpoch" | "pendingMove" | "deltaSeq"
+    > & { readonly publicId?: string | null }
   >,
 ): Readonly<Record<string, ChatRecordRef>> {
   return Object.fromEntries(
     rows.map((row) => [
-      row.hostId,
+      chatRecordKey(VIEWER_ID, row.hostId, CHAT_ID),
       {
         chatId: CHAT_ID,
         ownerUserId: VIEWER_ID,
@@ -139,6 +145,47 @@ afterEach(() => {
 });
 
 describe("resolveMovedChatOwnerHostId", () => {
+  it("skips conflicting public IDs and still checks the owner", () => {
+    const publicId = "claimed-chat";
+    const conflicting = { ...cloudSays(NEW_HOST), publicId: "other-chat" };
+    const otherOwner = {
+      ...cloudSays("other-host"),
+      identity: { taskId: EPIC_ID, chatId: CHAT_ID, ownerUserId: "env_team" },
+      publicId,
+    };
+    expect(
+      ownerFor(OLD_HOST, {
+        publicId,
+        tileOwnerUserId: VIEWER_ID,
+        cloudChats: [conflicting, otherOwner],
+      }),
+    ).toBeNull();
+  });
+
+  it.each([
+    { recordPublicId: "different-chat", expected: null },
+    { recordPublicId: null, expected: NEW_HOST },
+  ])(
+    "places a projected chat at $expected when its exact record states $recordPublicId",
+    ({ recordPublicId, expected }) => {
+      expect(
+        ownerFor(OLD_HOST, {
+          publicId: "claimed-chat",
+          projectedChat: projectionOn(NEW_HOST, false),
+          chatRecordRefs: recordRefs([
+            {
+              hostId: NEW_HOST,
+              ownerEpoch: "unstated",
+              pendingMove: false,
+              deltaSeq: null,
+              publicId: recordPublicId,
+            },
+          ]),
+        }),
+      ).toBe(expected);
+    },
+  );
+
   it.each(["", UNKNOWN_HOST_PLACEHOLDER, POOL_HOST_ID])(
     "never moves a tab bound to the transitional host %j",
     (tileHostId) => {
@@ -285,6 +332,96 @@ describe("resolveMovedChatOwnerHostId", () => {
 
     expect(ownerFor(OLD_HOST, { chatRecordRefs })).toBeNull();
   });
+
+  it.each([
+    {
+      outcome: "a compatible record confirms the move",
+      matchingHost: "matching-host",
+    },
+    { outcome: "the conflicting record disappears", matchingHost: null },
+  ])(
+    "ignores a higher numbered record with a conflicting ID until $outcome",
+    ({ matchingHost }) => {
+      const publicId = "selected-chat";
+      const operationId = "numbered-move";
+      const press = beginChatLiveMove({
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        sourceHostId: OLD_HOST,
+        targetHostId: NEW_HOST,
+        targetLabel: null,
+        operationId,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+      const pending = {
+        ownerHostId: NEW_HOST,
+        ownerUserId: VIEWER_ID,
+        ownerEpoch: 4,
+      };
+      expect(
+        recordNumberedChatAnswer({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          operationId,
+          press,
+          stay: pending,
+          confirmed: false,
+        }),
+      ).toBe(true);
+
+      const conflicting = {
+        hostId: "conflicting-host",
+        ownerEpoch: 5,
+        pendingMove: false,
+        deltaSeq: null,
+        publicId: "other-chat",
+      };
+      const sources = {
+        publicId,
+        tileOwnerUserId: VIEWER_ID,
+        cloudChats: [{ ...cloudSays(NEW_HOST), publicId }],
+      };
+      expect(
+        ownerFor(OLD_HOST, {
+          ...sources,
+          chatRecordRefs: recordRefs([conflicting]),
+        }),
+      ).toBe(NEW_HOST);
+      expect(readNumberedChatMove(EPIC_ID, CHAT_ID)).toMatchObject({
+        confirmed: null,
+        pending,
+      });
+
+      if (matchingHost === null) {
+        expect(
+          ownerFor(OLD_HOST, { ...sources, chatRecordRefs: recordRefs([]) }),
+        ).toBe(NEW_HOST);
+        expect(readNumberedChatMove(EPIC_ID, CHAT_ID)).toMatchObject({
+          confirmed: null,
+          pending,
+        });
+      } else {
+        const matching = {
+          ...conflicting,
+          hostId: matchingHost,
+          ownerEpoch: 4,
+          publicId: publicId.toUpperCase(),
+        };
+        expect(
+          ownerFor(NEW_HOST, {
+            ...sources,
+            chatRecordRefs: recordRefs([conflicting, matching]),
+          }),
+        ).toBe(matchingHost);
+        expect(readNumberedChatMove(EPIC_ID, CHAT_ID)).toMatchObject({
+          confirmed: { ...pending, ownerHostId: matchingHost },
+          pending: null,
+        });
+      }
+    },
+  );
 
   it("puts an in-flight move, then the serving witness, ahead of the lists", () => {
     const sources = {
@@ -480,6 +617,45 @@ describe("replaceMovedChatTabsInEpic", () => {
         tabInstanceIds: ["inst-live", "inst-spec"],
         activeTabId: expectedFront,
       });
+    },
+  );
+
+  it.each(["source", "destination"])(
+    "keeps the saved destination and its original identity when only the %s states the ID",
+    (identified) => {
+      const publicId = "claimed-bot";
+      const source = {
+        ...chatTab("inst-source", OLD_HOST),
+        ownerUserId: VIEWER_ID,
+        ...(identified === "source" ? { publicId } : {}),
+      };
+      const destination = {
+        ...chatTab("inst-destination", NEW_HOST),
+        ownerUserId: VIEWER_ID,
+        ...(identified === "destination" ? { publicId } : {}),
+      };
+      const tab = openTaskTab([source, destination], "inst-source");
+
+      expect(
+        replaceMovedChatTabsInEpic({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          publicId,
+          ownerHostId: NEW_HOST,
+          sourceHostId: OLD_HOST,
+          ownerUserId: VIEWER_ID,
+          name: undefined,
+        }),
+      ).toBe(true);
+
+      expect(tab.pane()).toEqual({
+        tabInstanceIds: [destination.instanceId],
+        activeTabId: destination.instanceId,
+      });
+      const saved = Object.values(
+        useEpicCanvasStore.getState().canvasByTabId,
+      ).flatMap((canvas) => Object.values(canvas?.tilesByInstanceId ?? {}));
+      expect(saved).toEqual([destination]);
     },
   );
 

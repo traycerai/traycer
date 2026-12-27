@@ -3717,13 +3717,15 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     });
 
     /** The open tab's chat, refused by its own host, over a held cloud read. */
-    function renderRefusedChat(): PromiseWithResolvers<void> {
+    function renderRefusedChat(
+      tile: EpicArtifactRef,
+    ): PromiseWithResolvers<void> {
       const answer = Promise.withResolvers<void>();
       testState.refetchCloudChats = vi.fn(() => answer.promise);
       testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
       testState.fatalCloseHostId = CHAT.hostId;
       testState.sessionHostId = "host-B";
-      seedCanvas([CHAT], CHAT.instanceId);
+      seedCanvas([tile], tile.instanceId);
       render(
         <QueryClientProvider client={routingMenuQueryClient}>
           <TooltipProvider>
@@ -3755,35 +3757,50 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
         retry: null,
       });
 
-      renderRefusedChat();
+      renderRefusedChat(CHAT);
 
       expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
       expect(testState.refetchCloudChats).not.toHaveBeenCalled();
     });
 
-    it("follows it to the new computer without ever drawing the published copy", async () => {
-      const answer = renderRefusedChat();
-      expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
+    it.each([undefined, "claimed-chat-id"])(
+      "follows it with public ID %s without ever drawing the published copy",
+      async (publicId) => {
+        const answer = renderRefusedChat({
+          ...CHAT,
+          ...(publicId === undefined ? {} : { publicId }),
+        });
+        expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
 
-      testState.otherCloudRows.push(
-        cloudRow(CHAT.id, "user-1", NEW_HOST, true),
-      );
-      await act(async () => {
-        answer.resolve();
-        await answer.promise;
-      });
+        const moved = {
+          ...cloudRow(CHAT.id, "user-1", NEW_HOST, true),
+          publicId,
+        };
+        testState.otherCloudRows.push(moved);
+        await act(async () => {
+          answer.resolve();
+          await answer.promise;
+        });
 
-      await waitFor(() => {
-        expect(tabHostIds()).toEqual([NEW_HOST]);
-      });
-      expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
-      expect(screen.queryByTestId(`chat-dead-tile-${CHAT.id}`)).toBeNull();
-      expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
-    });
+        await waitFor(() => {
+          expect(tabHostIds()).toEqual([NEW_HOST]);
+        });
+        expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
+        expect(screen.queryByTestId(`chat-dead-tile-${CHAT.id}`)).toBeNull();
+        expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+        expect(Object.values(canvas?.tilesByInstanceId ?? {})).toEqual([
+          expect.objectContaining({
+            hostId: NEW_HOST,
+            ...(publicId === undefined ? {} : { publicId }),
+          }),
+        ]);
+      },
+    );
 
     it("draws the published copy only once the read finds no other owner", async () => {
-      const answer = renderRefusedChat();
+      const answer = renderRefusedChat(CHAT);
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
 
       await act(async () => {
