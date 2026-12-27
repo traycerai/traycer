@@ -467,12 +467,14 @@ function compare(
     oldHistory: null,
     splitLongTurns: true,
   });
-  // ChatMessages holds only mixed ordinals for a closed activity line.
+  // Mixed lines need their parts. A pending row also needs its body to
+  // decide whether the question belongs only in the composer.
   const placeholders = transcriptRowsForView(
     cold,
     view,
   ).flatMap<TranscriptListRow>((r) =>
-    r.kind === "placeholder" && r.entry?.outside?.kind === "mixed"
+    r.kind === "placeholder" &&
+    (r.entry?.outside?.kind === "mixed" || r.entry?.focusedClass === "pending")
       ? loaded.filter((l) => l.ordinal === r.ordinal)
       : [r],
   );

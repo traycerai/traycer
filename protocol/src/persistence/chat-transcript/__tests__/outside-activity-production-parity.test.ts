@@ -136,6 +136,34 @@ describe("outside activity through the production skeleton builder", () => {
     });
   });
 
+  it.each([
+    { starter: person, expected: "none" },
+    { starter: incoming, expected: "pending" },
+  ])(
+    "lists a lone waiting approval as $expected for a $starter.message.kind starter",
+    ({ starter, expected }) => {
+      const store = new RowFoldStore("chat");
+      apply(store, {
+        ...initial,
+        upserts: [starter],
+        events: [{ ...started, messageId: starter.messageId }],
+      });
+      apply(store, {
+        ...initial,
+        upserts: [assistantTurn([approval({ status: "streaming" })], "turn")],
+        events: [],
+      });
+      const input = store.projectionInput();
+      const { classes } = focusedRowClasses(
+        projectTranscriptRows(input),
+        input.messages,
+        input.events,
+        null,
+      );
+      expect(classes).toEqual(["drawn", expected]);
+    },
+  );
+
   it("keeps a post, approval and another post in a mixed slice after separate arrival, start and response commits", () => {
     const store = new RowFoldStore("chat");
     apply(store, { ...settled, upserts: [incoming] });

@@ -57,6 +57,7 @@ const NO_COURIER_ROWS: ReadonlyArray<ChatMessageModel> = [];
  * The old part is a prefix in transcript order, so the two halves keep it.
  */
 function courierRenderedMessages(input: {
+  readonly skeleton: TranscriptWindow["skeleton"] | undefined;
   readonly messages: readonly ChatMessageModel[];
   readonly judgingApprovalIds: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
@@ -65,6 +66,7 @@ function courierRenderedMessages(input: {
   const { messages, judgingApprovalIds, exchangePeers, cut } = input;
   const project = (rows: readonly ChatMessageModel[]) =>
     projectActivityTranscript({
+      skeleton: input.skeleton,
       messages: rows,
       judgingApprovalIds,
       exchangePeers,
@@ -100,12 +102,19 @@ export function useChatDrawing(input: {
   const projectForBotView = useCallback(
     () =>
       courierRenderedMessages({
+        skeleton: transcriptWindow?.skeleton,
         messages,
         judgingApprovalIds,
         exchangePeers,
         cut: oldHistoryCutNow,
       }),
-    [exchangePeers, judgingApprovalIds, messages, oldHistoryCutNow],
+    [
+      exchangePeers,
+      judgingApprovalIds,
+      messages,
+      oldHistoryCutNow,
+      transcriptWindow?.skeleton,
+    ],
   );
   // The rows this view draws, before the answers that draw nothing are taken
   // out: a bot view draws its projection, the detailed view every row. A

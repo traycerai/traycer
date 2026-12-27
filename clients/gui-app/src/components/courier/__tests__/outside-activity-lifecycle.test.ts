@@ -290,7 +290,10 @@ const steps: readonly Step[] = [
   "reloaded",
 ];
 
-function frame(test: Case, step: Step): RenderedMessagesInput {
+function frame(
+  test: Pick<Case, "name" | "starter" | "running" | "ended">,
+  step: Step,
+): RenderedMessagesInput {
   const starter = test.starter ?? ask;
   const start = starter.timestamp + 1;
   const messages: Message[] = [before, starter];
@@ -492,6 +495,25 @@ function expected(test: Case, step: Step): List {
     throw new Error("Expected the initial outside line");
   return [first + 1, ...rest];
 }
+
+it("leaves an ordinary approval at the composer even after outside activity", () => {
+  const input = frame(
+    {
+      name: "approval",
+      starter: person,
+      running: [approval(false)],
+      ended: [],
+    },
+    "runs",
+  );
+  for (const view of [{ input, window: null }, indexed(input, null)]) {
+    const hook = renderHook(useView, {
+      initialProps: { ...view, focused: true },
+    });
+    expect(hook.result.current.list).toEqual([1, "person"]);
+    hook.unmount();
+  }
+});
 
 describe.each(["focused", "worker"])("%s chat", (mode) => {
   it.each(cases)("$name", (test) => {

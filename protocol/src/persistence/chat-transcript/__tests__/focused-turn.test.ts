@@ -457,7 +457,7 @@ describe("focusedTurnSlices", () => {
         "claude",
         [],
       );
-      expect(openApproval.focusedClass).toBe("pending");
+      expect(openApproval.focusedClass).toBe("none");
       expect(openApproval.drawnIds).toEqual([]);
       expect(openApproval.pendingApprovalIds).toEqual(["ap-open"]);
 

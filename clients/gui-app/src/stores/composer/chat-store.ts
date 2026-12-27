@@ -955,6 +955,7 @@ export interface ChatMessage {
    */
   slackMessage?: SlackUserMessage;
   outsideInputs?: {
+    readonly unloadedStarter?: string;
     readonly origins: ReadonlyMap<string, string> | undefined;
     readonly byRow: ReadonlyMap<
       string,

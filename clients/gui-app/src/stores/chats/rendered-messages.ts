@@ -1,5 +1,6 @@
 import { leavesRequestOpen } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import {
+  hasOutsideStamp,
   outsideTurnInputs,
   outsideBlockRows,
 } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
@@ -3408,10 +3409,8 @@ function renderPersistedAssistantMessageTurn(
   const turnComplete = input.activeTurnId !== turnKey;
   const runState = turnComplete ? null : input.activeRunState;
   const stopped = input.turnStoppedByTurnKey.get(turnKey) ?? null;
-  const lifecycleTiming = lifecycleWindowSinceResume(
-    input.turnLifecycleTimingByTurnKey.get(turnKey) ?? null,
-    acc.blocks,
-  );
+  const lifecycle = input.turnLifecycleTimingByTurnKey.get(turnKey) ?? null;
+  const lifecycleTiming = lifecycleWindowSinceResume(lifecycle, acc.blocks);
   const retryTurnEnded = retryTurnHasEnded(stopped, lifecycleTiming);
   const notificationOnlyAutonomousResume = isNotificationOnlyAutonomousResume(
     turnComplete,
@@ -3440,10 +3439,7 @@ function renderPersistedAssistantMessageTurn(
     notificationOnlyAutonomousResume,
     acc.timestamp,
   );
-  const { first, signature } = turnStarter(
-    lifecycleTiming,
-    args.userMessagesById,
-  );
+  const { first, signature } = turnStarter(lifecycle, args.userMessagesById);
   const cacheKey = [
     acc.messageId,
     turnBlocksSignature(acc),
@@ -3952,12 +3948,28 @@ function activityInputs(
   const origins = homed
     ? outsideBlockRows(input.turnKey, blocks, plan)
     : undefined;
-  // The first message can still be cold when a later child moves across a steer.
+  const starter =
+    first === null ? undefined : input.userMessagesById.get(first);
   if (
-    first === null ||
-    input.userMessagesById.get(first)?.message.kind !== "external"
-  )
+    starter?.message.kind !== "external" &&
+    !blocks.some((block) =>
+      block.type === "steer"
+        ? input.userMessagesById.get(block.messageId)?.message.kind ===
+          "external"
+        : hasOutsideStamp(block),
+    )
+  ) {
+    // A newly opened tail can contain the approval but not the message that started it.
+    if (
+      first !== null &&
+      !starter &&
+      blocks.some(
+        (block) => block.type === "approval" || block.type === "interview",
+      )
+    )
+      return { origins, byRow: new Map(), unloadedStarter: first };
     return origins ? { origins, byRow: new Map() } : undefined;
+  }
   const facts = outsideTurnInputs(first, blocks, input.userMessagesById, plan);
   const byRow = new Map<string, { outsideOnly: boolean; target?: string }>();
   for (const [chunkIndex, fact] of facts)

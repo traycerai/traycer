@@ -85,6 +85,7 @@ import type {
 } from "@/stores/composer/chat-store";
 
 export interface CourierTranscriptInput {
+  readonly skeleton?: TranscriptWindow["skeleton"];
   /** The rendered rows the transcript would otherwise draw. */
   readonly messages: ReadonlyArray<ChatMessage>;
   /**
@@ -200,6 +201,19 @@ export const projectCourierTranscript: CourierTranscriptProjection = (input) =>
 export const projectActivityTranscript: CourierTranscriptProjection = (input) =>
   projectRows(input, true);
 
+function outsideTurn(
+  row: ChatMessage,
+  skeleton: TranscriptWindow["skeleton"] | undefined,
+): boolean {
+  if (row.outsideInputs?.byRow.size) return true;
+  const first = row.outsideInputs?.unloadedStarter;
+  if (first === undefined || !skeleton) return false;
+  const ordinal = skeletonOrdinalByRowId(skeleton).get(first);
+  return (
+    ordinal !== undefined && skeleton[ordinal]?.outside?.kind === "arrival"
+  );
+}
+
 function projectRows(
   input: CourierTranscriptInput,
   retainBoundaries: boolean,
@@ -212,8 +226,9 @@ function projectRows(
   let inGreetingTurn = false;
   for (const row of input.messages) {
     if (row.role === "user") inGreetingTurn = isBotGreetingRow(row);
+    const keepControls = retainBoundaries && outsideTurn(row, input.skeleton);
     const decisionKey =
-      (retainBoundaries ? "activity:" : "") +
+      (keepControls ? "activity:" : "") +
       rowDecisionKey(row, judging, unpostedTexts);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
@@ -222,7 +237,7 @@ function projectRows(
           judging,
           exchangePeers,
           unpostedTexts,
-          retainBoundaries,
+          retainBoundaries: keepControls,
         }),
         decisionKey,
       };

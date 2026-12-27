@@ -198,6 +198,14 @@ export interface OutsideBlock {
   readonly personReaction?: unknown;
 }
 
+export function hasOutsideStamp(block: OpenContentBlock): boolean {
+  return (
+    (block.type === "tool_call" && block.connectorPost !== undefined) ||
+    ((block.type === "tool_call" || block.type === "text") &&
+      (block.answersEvent !== undefined || block.externalReply !== undefined))
+  );
+}
+
 export function outsideBlockDisposition(
   block: OutsideBlock,
   outsideOnly: boolean,
