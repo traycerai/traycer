@@ -234,7 +234,7 @@ describe("its time in the bubble", () => {
     ).toBe(JSON.stringify("Waiting"));
   });
 
-  it("keeps the room for its corner the same while the message is sent, waiting and taken: the widest clock's, and at least 5.75em", () => {
+  it("keeps the room for its corner the same while the message is sent, waiting and taken: the widest clock's, and at least 9em", () => {
     const roomOf = (message: ChatMessageModel) => {
       const { container } = render(
         <Stamped bubbles hidden={false} message={message} />,
