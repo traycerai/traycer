@@ -107,6 +107,7 @@ describe("useCloudChatTranscript under a withheld cloud verdict", () => {
         useCloudChatTranscript({
           client: fixture.client,
           identity: IDENTITY,
+          expectedOwnerHostId: "host-owner",
           enabled: true,
           // No record head in this fixture: these cases are about whether the
           // reads are dispatched at all, not about the head-edge refetch the
@@ -141,6 +142,7 @@ describe("useCloudChatTranscript under a withheld cloud verdict", () => {
         useCloudChatTranscript({
           client: fixture.client,
           identity: IDENTITY,
+          expectedOwnerHostId: "host-owner",
           enabled: true,
           // No record head in this fixture: these cases are about whether the
           // reads are dispatched at all, not about the head-edge refetch the

@@ -32,6 +32,7 @@ import {
   TILE_NOT_PLACED,
   type TilePlacement,
 } from "@/stores/epics/canvas/actions";
+import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   releasePipForCanvas,
@@ -49,20 +50,21 @@ import {
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type {
+  ExplicitTilePlacement,
   MobileTileOpenSlots,
   TileOpenIntent,
   TileOpenPlan,
 } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
-import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
-import { settleChatTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import {
+  otherOwnersTabAt,
+  placeChatTile,
+} from "@/lib/canvas/tile-open/chat-open-gate";
+import { dropWaitingChatOpen } from "@/lib/canvas/tile-open/chat-open-wait";
+import type { ChatPublication } from "@/lib/chats/chat-publication";
 import { dedupeStaleMovedChatBeforeOpen } from "@/lib/chats/chat-tab-ownership";
 import { queryClient } from "@/lib/query-client";
-import {
-  addressHeldByOtherOwner,
-  openTileHit,
-  resolveTileOpen,
-} from "./resolve-tile-open";
+import { openTileHit, resolveTileOpen } from "./resolve-tile-open";
 import { markTileOpenRequested } from "./tile-open-provenance";
 import { tileToSave } from "./tile-to-save";
 
@@ -220,32 +222,40 @@ export function openTileExistingInstanceId(
  * The tile this open places, once the open tabs of the chat it names are in
  * order. A stale tab of the chat on an old host is swapped in place first, so
  * one bot never has two open tabs on different hosts, and a saved published
- * copy of it likewise. A second view of the chat swaps neither.
+ * copy of it likewise. A second view of the chat swaps neither. `null` while
+ * the open waits, to be run again by `reopen` ({@link placeChatTile}).
  */
 function tileToPlace(
   epicId: string | null,
   tabId: string,
   intent: TileOpenIntent,
-): EpicCanvasTileRef {
-  const { node } = intent;
+  reopen: (publication: ChatPublication) => void,
+): EpicCanvasTileRef | null {
+  const { node, addressOwnerUserId } = intent;
   if (epicId === null || !isChatTabTileRef(node)) return node;
   const fresh = !intent.dedupe || intent.modifiers?.middle === true;
-  if (!fresh) {
+  if (!fresh && intent.asksCopy !== true) {
     dedupeStaleMovedChatBeforeOpen({ queryClient, epicId, tabId, node });
   }
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-  // The resolver refuses this open, so it must not take over a copy either.
-  if (canvas !== undefined && addressHeldByOtherOwner(intent, canvas)) {
+  // An open by address places nothing beside another owner's tab, so it must
+  // not open or take over a copy either.
+  if (
+    addressOwnerUserId !== undefined &&
+    otherOwnersTabAt(tabId, node, addressOwnerUserId)
+  )
     return node;
-  }
-  // An open by address has checked every tab at it, and places nothing beside
-  // another owner's.
-  const placed =
-    intent.addressOwnerUserId === undefined
-      ? chatTileToOpen({ ...intent, tabId, fresh })
-      : node;
-  if (!fresh) settleChatTabs(tabId, placed, intent.publishedChatId);
-  return placed;
+  return placeChatTile({ ...intent, tabId, fresh }, reopen);
+}
+
+/** `null` for a pane that closed while the open waited for an answer. */
+function placementStillThere(
+  tabId: string,
+  asked: TileOpenIntent,
+): ExplicitTilePlacement | null {
+  const { placement } = asked;
+  if (asked.publication === undefined || placement === null) return placement;
+  const root = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null;
+  return findPaneById(root, placement.paneId) === null ? null : placement;
 }
 
 function isSingleTileCanvas(tabId: string): boolean {
@@ -268,12 +278,23 @@ function openTileThrough(
   if (tabId === null) return null;
   const store = useEpicCanvasStore.getState();
   const epicId = store.tabsById[tabId]?.epicId ?? null;
+  if (options.provenance === "user") dropWaitingChatOpen(tabId);
   const requested = {
     ...asked,
     node: epicId === null ? asked.node : tileToSave(epicId, asked.node),
     chatOwnerUserId: asked.chatOwnerUserId ?? null,
+    placement: placementStillThere(tabId, asked),
   };
-  const intent = { ...requested, node: tileToPlace(epicId, tabId, requested) };
+  const node = tileToPlace(epicId, tabId, requested, (publication) => {
+    openTileThrough(
+      { ...requested, publication, target: { tabId } },
+      navigateNested,
+      options,
+      execute,
+    );
+  });
+  if (node === null) return null;
+  const intent = { ...requested, node };
   // Recorded here rather than inside the executor because THIS is the seam a
   // request comes through - the executor also runs for placements that reuse
   // a tile, and the fact being recorded is that something asked for this tile

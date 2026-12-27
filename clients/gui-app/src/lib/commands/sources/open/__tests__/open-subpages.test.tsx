@@ -13,7 +13,14 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createElement } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { createAppQueryClient } from "@/lib/query-client";
+import { createAppQueryClient, queryClient } from "@/lib/query-client";
+import {
+  cacheCloudChatList,
+  cachePublicationTargets,
+  holdPublicationLookup,
+  signInViewer,
+} from "@/lib/chats/__tests__/publication-lookup-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   afterEach,
   beforeEach,
@@ -1298,6 +1305,155 @@ function pressBotRowWithOpen(input: {
   };
 }
 
+describe("a Bots row pressed before the second id is known", () => {
+  /** B's tab is at the row's address, and the lookup is out. */
+  function paneWithAnotherOwnersTab() {
+    onTestFinished(() => {
+      spies.openTileIntoTargetGroup.mockReset();
+      queryClient.clear();
+      coolAllEpics();
+      useAuthStore.setState(useAuthStore.getInitialState(), true);
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+    signInViewer("user-test");
+    const row = chatProjection("c:colon", {
+      userId: "user-test",
+      hostId: "default-host",
+    });
+    warmEpicAtHost("epic-1", [row], "default-host");
+    holdChatRecordRefs("epic-1", "c:colon", "default-host", ["user-test"]);
+    const lookup = holdPublicationLookup("epic-1", "default-host");
+    activeEpicProjectionMock.current = {
+      ...FAKE_PROJECTION,
+      chats: {
+        ...FAKE_PROJECTION.chats,
+        byId: {
+          ...FAKE_PROJECTION.chats.byId,
+          "c:colon": {
+            ...FAKE_PROJECTION.chats.byId["c:colon"],
+            userId: "user-test",
+            hostId: "default-host",
+          },
+        },
+      },
+    };
+    // The first id in the cloud is the chat of the viewer's other computer.
+    cloudChatsMock.current = [
+      ["c:colon", "chat-host"],
+      ["c:colon-carried-on", "default-host"],
+    ].map(([chatId, ownerHostId]) =>
+      cloudChat({
+        chatId,
+        ownerHostId,
+        ownerUserId: "user-test",
+        title: null,
+        publishedAt: 1,
+      }),
+    );
+    cacheCloudChatList({
+      hostId: "default-host",
+      epicId: "epic-1",
+      viewerUserId: "user-test",
+      chats: cloudChatsMock.current,
+    });
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId("tab-1", "epic-1", "Task");
+    store.openTileInTab("tab-1", {
+      id: "c:colon",
+      instanceId: "their-tab",
+      type: "chat",
+      name: "Another owner's",
+      hostId: "default-host",
+      ownerUserId: "someone-else",
+    });
+    const tiles = () =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId["tab-1"]
+          ?.tilesByInstanceId ?? {},
+      );
+    const [pane] = collectPanes(
+      useEpicCanvasStore.getState().canvasByTabId["tab-1"]?.root ?? null,
+    );
+    spies.openTileIntoTargetGroup.mockImplementation((args) => {
+      openTileIntoTargetGroup({
+        ...args,
+        groupId: pane.id,
+        navigateNestedFocus: commitWithoutNavigation,
+      });
+    });
+    const items = renderHook(() => useBotsOpenerItems(CTX), {
+      wrapper: ({ children }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    }).result.current;
+    return {
+      press: () =>
+        act(async () => {
+          runById(items, "open:chats:c:colon");
+          await Promise.resolve();
+        }),
+      answer: () =>
+        act(async () => {
+          lookup.answer([
+            { chatId: "c:colon", publicationChatId: "c:colon-carried-on" },
+          ]);
+          await Promise.resolve();
+        }),
+      asked: lookup.asked,
+      tiles,
+      theirs: tiles()[0],
+      front: () => {
+        const [after] = collectPanes(
+          useEpicCanvasStore.getState().canvasByTabId["tab-1"]?.root ?? null,
+        );
+        return useEpicCanvasStore.getState().canvasByTabId["tab-1"]
+          ?.tilesByInstanceId[after.activeTabId ?? ""];
+      },
+    };
+  }
+
+  const COPY = {
+    type: "published-chat",
+    chatId: "c:colon-carried-on",
+    ownerUserId: "user-test",
+    ownerHostId: "default-host",
+  };
+
+  it("opens nothing until the answer, then the copy under the second id", async () => {
+    const pane = paneWithAnotherOwnersTab();
+
+    await pane.press();
+
+    expect(pane.tiles()).toEqual([pane.theirs]);
+    await waitFor(() => {
+      expect(pane.asked()).toBeGreaterThan(0);
+    });
+
+    await pane.answer();
+
+    await waitFor(() => {
+      expect(pane.front()).toMatchObject(COPY);
+    });
+    expect(pane.tiles()).toHaveLength(2);
+    expect(pane.tiles()[0]).toBe(pane.theirs);
+  });
+
+  it("opens one copy for two presses made before the answer", async () => {
+    const pane = paneWithAnotherOwnersTab();
+
+    await pane.press();
+    await pane.press();
+
+    expect(pane.tiles()).toEqual([pane.theirs]);
+
+    await pane.answer();
+
+    await waitFor(() => {
+      expect(pane.front()).toMatchObject(COPY);
+    });
+    expect(pane.tiles()).toHaveLength(2);
+  });
+});
+
 describe("Bots opener sub-page", () => {
   it("forwards projection revision and readiness to publication targets", () => {
     activeEpicProjectionMock.current = {
@@ -2352,9 +2508,12 @@ describe("Bots and Threads opener rows by kind and source", () => {
     "opens the copy of $chat, carried on under a second id, as $publishedUnder",
     ({ hostId, userId, publishedUnder }) => {
       onTestFinished(() => {
+        queryClient.clear();
         coolAllEpics();
+        useAuthStore.setState(useAuthStore.getInitialState(), true);
         useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
       });
+      signInViewer("user-test");
       const row = chatProjection("c:colon", { userId, hostId });
       warmEpicAtHost("epic-1", [row], "session-host");
       activeEpicProjectionMock.current = {
@@ -2372,11 +2531,15 @@ describe("Bots and Threads opener rows by kind and source", () => {
           },
         },
       };
-      publicationTargetsMock.current = {
+      cachePublicationTargets({
+        hostId: "default-host",
+        epicId: "epic-1",
+        chatIds: ["c:colon"],
+        viewerUserId: "user-test",
         redirected: [
           { chatId: "c:colon", publicationChatId: "c:colon-carried-on" },
         ],
-      };
+      });
       const theirs: EpicCanvasTileRef = {
         id: "c:colon",
         instanceId: "their-tab",
@@ -2506,6 +2669,11 @@ describe("Bots and Threads opener rows by kind and source", () => {
   // itself opens the copy, carrying the cloud identity, as the sidebar's
   // cloud row does for an owner the directory does not list.
   it("opens an unreachable cloud chat as its published copy on the reading host without a pool", () => {
+    onTestFinished(() => {
+      coolAllEpics();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+    warmEpicAtHost("epic-1", [], "default-host");
     cloudChatsMock.current = [
       cloudChat({
         chatId: "offline-remote",
@@ -2516,9 +2684,12 @@ describe("Bots and Threads opener rows by kind and source", () => {
         publishedAt: 5,
       }),
     ];
-    const items = renderItems(useBotsOpenerItems);
-    runById(items, "open:chats:cloud:collaborator-1:offline-remote");
-    expect(lastTileOpen().ref).toMatchObject({
+    const { front } = pressBotRowWithOpen({
+      itemId: "open:chats:cloud:collaborator-1:offline-remote",
+      chatId: "offline-remote",
+      held: null,
+    });
+    expect(front).toMatchObject({
       id: "published-chat:epic-1:collaborator-1:offline-remote",
       type: "published-chat",
       name: "Gone chat",

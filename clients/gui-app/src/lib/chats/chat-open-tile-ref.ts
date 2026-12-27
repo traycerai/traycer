@@ -13,7 +13,12 @@ import {
   type ChatOwnerPoolState,
 } from "@/lib/chats/chat-owner-pool-state";
 import type { RequestedChatTile } from "@/lib/canvas/tile-open/intent";
-import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
+
+/** A request whose tile is known to be a live one. */
+export interface RequestedLiveChat extends RequestedChatTile {
+  readonly node: EpicArtifactRef;
+}
 
 export interface ChatOpenTileInput {
   readonly taskId: string;
@@ -30,14 +35,12 @@ export interface ChatOpenTileInput {
    * in-place host upgrade retires.
    */
   readonly ownerRefusesStore: boolean;
-  /** Host serving the Epic projection and any published-copy cloud read. */
+  /** The computer serving the task, for a chat whose record names none. */
   readonly sessionHostId: string;
   /**
    * Present for a chat with a copy in Traycer cloud (`publishedChatOwner`).
    */
   readonly ownerPoolState?: ChatOwnerPoolState;
-  /** `RequestedChatTile`'s: a copy opens under it. */
-  readonly publishedChatId?: string;
 }
 
 /**
@@ -79,47 +82,33 @@ function staysOnItsHost(ownerHostId: string | null): boolean {
 }
 
 /**
- * Chooses a chat tile once, at open time, and gives it with the chat's owner,
- * whom the tile of a chat with no copy does not name.
+ * What an open of the chat asks for, chosen once, at open time: its live tile
+ * with the chat's owner, whom the tile of a chat with no copy does not name,
+ * and whether its copy is wanted instead. Which copy that is, and whether a tab
+ * of the chat is open already, the open itself finds out.
  *
  * Live chat tiles bind to their persisted owner for the tile's lifetime. A
  * tile with a complete cloud identity can read the pool's windows while its
  * owner is away; a chat with no copy there stays on its owner. Store refusals
- * and offline reads in builds without a pool use the published copy through
- * the Epic session host. Legacy or optimistic rows without an owner keep the
- * session-host live fallback.
+ * and offline reads in builds without a pool ask for the published copy. Legacy
+ * or optimistic rows without an owner keep the session-host live fallback.
  */
 export function makeChatOpenTileRef(
   input: ChatOpenTileInput,
-): RequestedChatTile {
-  const { ownerPoolState = "legacy", publishedChatId } = input;
-  const chat = { chatOwnerUserId: input.ownerUserId, publishedChatId };
+): RequestedLiveChat {
+  const { ownerPoolState = "legacy" } = input;
   const opensInPool =
     ownerPoolState === "offline" || ownerPoolState === "connecting";
-  if (
-    !opensInPool &&
-    chatOpensPublishedCopy({
-      ...input,
-      isChat: true,
-      ownerIsUnreachable:
-        input.ownerIsUnreachable && !staysOnItsHost(input.ownerHostId),
-    }) &&
-    input.ownerHostId !== null &&
-    input.ownerUserId !== null
-  ) {
-    const node = makePublishedChatTileRef({
-      taskId: input.taskId,
-      chatId: publishedChatId ?? input.chatId,
-      ownerUserId: input.ownerUserId,
-      ownerHostId: input.ownerHostId,
-      name: input.name,
-      hostId: input.sessionHostId,
-    });
-    return { ...chat, node };
-  }
-
   return {
-    ...chat,
+    chatOwnerUserId: input.ownerUserId,
+    asksCopy:
+      !opensInPool &&
+      chatOpensPublishedCopy({
+        ...input,
+        isChat: true,
+        ownerIsUnreachable:
+          input.ownerIsUnreachable && !staysOnItsHost(input.ownerHostId),
+      }),
     node: {
       id: input.chatId,
       instanceId: uuidv4(),
@@ -167,8 +156,7 @@ export function hostStartsForItsChats(entry: HostDirectoryEntry): boolean {
  * gets the ordinary live chat ref bound to that host: the tile subscribes
  * against it directly and does not need the chat in this device's projection.
  * So does any owner in a build with a pool, where no copy could show instead.
- * Else an unreachable owner gets the published copy, read on the Epic's
- * serving host.
+ * Else an unreachable owner's published copy is asked for.
  * The live tile's own published-copy fallback cannot stand in for that
  * choice: it recovers the owner from a SAME-host projection row, and a
  * cloud-only chat has none, so a live ref for an unreachable owner would show
@@ -178,32 +166,17 @@ export function makeCloudChatOpenTileRef(input: {
   readonly chat: CloudChatSummary;
   readonly name: string;
   readonly opensLive: boolean;
-  /** Host serving the Epic projection and the published-copy cloud read. */
-  readonly sessionHostId: string;
 }): RequestedChatTile {
-  const { chat, name } = input;
-  const { ownerUserId: chatOwnerUserId } = chat.identity;
-  if (input.opensLive || staysOnItsHost(chat.ownerHostId)) {
-    return {
-      node: {
-        id: chat.identity.chatId,
-        instanceId: uuidv4(),
-        type: "chat",
-        name,
-        hostId: chat.ownerHostId,
-      },
-      chatOwnerUserId,
-    };
-  }
+  const { chat, name, opensLive } = input;
   return {
-    node: makePublishedChatTileRef({
-      taskId: chat.identity.taskId,
-      chatId: chat.identity.chatId,
-      ownerUserId: chatOwnerUserId,
-      ownerHostId: chat.ownerHostId,
+    node: {
+      id: chat.identity.chatId,
+      instanceId: uuidv4(),
+      type: "chat",
       name,
-      hostId: input.sessionHostId,
-    }),
-    chatOwnerUserId,
+      hostId: chat.ownerHostId,
+    },
+    chatOwnerUserId: chat.identity.ownerUserId,
+    asksCopy: !opensLive && !staysOnItsHost(chat.ownerHostId),
   };
 }

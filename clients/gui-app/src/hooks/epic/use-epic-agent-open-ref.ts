@@ -23,7 +23,8 @@ interface EpicAgentOpenInput {
 /**
  * Mints the tile for an agent reference at click time. A reference names an
  * agent by its id alone, so it names the owner only where the task's records
- * hold one at the agent's address, on the live tile too.
+ * hold one at the agent's address, on the live tile too, and asks for no one's
+ * copy where they hold two.
  *
  * This hook samples reachability for the decision but never follows it after
  * the tile opens. Live refs remain bound to their owner host for life;
@@ -62,18 +63,17 @@ export function useEpicAgentOpenRef(
       id: nodeId,
       hostId: projectedOwnerHostId ?? sessionHostId,
     });
-    const { node } = makeChatOpenTileRef({
+    return makeChatOpenTileRef({
       taskId: epicId,
       chatId: nodeId,
       name,
       ownerHostId: projectedOwnerHostId,
-      ownerUserId,
+      ownerUserId: chatOwnerUserId,
       ownerIsUnreachable,
       ownerRefusesStore,
       ownerPoolState: chatOwnerUserId === null ? "legacy" : ownerPoolState,
       sessionHostId,
     });
-    return { node, chatOwnerUserId };
   }, [
     handle,
     epicId,
@@ -82,7 +82,6 @@ export function useEpicAgentOpenRef(
     ownerIsUnreachable,
     ownerRefusesStore,
     ownerPoolState,
-    ownerUserId,
     projectedOwnerHostId,
     sessionHostId,
   ]);

@@ -11,6 +11,7 @@ import {
   getChatLiveMove,
   recordChatMovedOwner,
 } from "@/lib/chats/chat-live-move-state";
+import { publishedUnderAnotherId } from "@/lib/chats/chat-publication-answers";
 import { cloudChatViewerIdSnapshot } from "@/lib/chats/cloud-chat-list-cache";
 import {
   filterDeletedCloudChats,
@@ -233,6 +234,11 @@ export interface ResolveMovedChatOwnerInput {
   readonly cloudChatsFetching: boolean;
   readonly armChats: readonly CloudChatSummary[] | undefined;
   readonly witnessOwnerHostId: string | null | undefined;
+  /**
+   * The tile's chat is known to be published under a second id. The rows and
+   * records of its first id on another computer are then another chat's.
+   */
+  readonly publishedUnderAnotherId: boolean;
 }
 
 function projectedOwnerHostIdOf(
@@ -322,6 +328,7 @@ export function resolveMovedChatOwnerHostId(
       ? null
       : input.witnessOwnerHostId;
   }
+  if (input.publishedUnderAnotherId) return null;
   // Never yank a tab based on a stale local projection or pre-refetch cloud
   // list while `epic.listCloudChats` is mid-flight.
   if (input.cloudChatsFetching) return null;
@@ -576,6 +583,12 @@ export function resolveCurrentChatOwnerHostId(input: {
     cloudChatsFetching: false,
     armChats: undefined,
     witnessOwnerHostId: undefined,
+    publishedUnderAnotherId: publishedUnderAnotherId(
+      queryClient,
+      staleHostId,
+      epicId,
+      { chatId, ownerUserId, viewerUserId: viewer },
+    ),
   });
 }
 

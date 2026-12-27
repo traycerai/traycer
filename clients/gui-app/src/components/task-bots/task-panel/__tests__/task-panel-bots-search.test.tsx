@@ -43,10 +43,13 @@ import {
   chatProjection,
   holdChatRecordRefs,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
-  __getOpenEpicRegistryForTests,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
+  cachePublicationTargets,
+  signInViewer,
+} from "@/lib/chats/__tests__/publication-lookup-fixture";
+import { queryClient as appQueryClient } from "@/lib/query-client";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import {
   chatTranscriptJumpKey,
@@ -69,33 +72,6 @@ import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { teammateTaskBots } from "../teammate-task-chats";
 import { useOpenTaskBots } from "../use-task-bots";
 import type { TaskBotState } from "../task-bots-model";
-
-/** The ids the task's computer says its chats carried on under; `null` asks it. */
-const publicationTargets = vi.hoisted<{
-  current: {
-    redirected: Array<{ chatId: string; publicationChatId: string }>;
-  } | null;
-}>(() => ({ current: null }));
-vi.mock(
-  "@/hooks/chats/use-chat-publication-targets",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/hooks/chats/use-chat-publication-targets")
-      >();
-    return {
-      ...actual,
-      useChatPublicationTargets: (
-        args: Parameters<typeof actual.useChatPublicationTargets>[0],
-      ) => {
-        const asked = actual.useChatPublicationTargets(args);
-        return publicationTargets.current === null
-          ? asked
-          : { ...asked, data: publicationTargets.current };
-      },
-    };
-  },
-);
 
 afterEach(() => {
   act(() => deferredSearch.setHeldQuery(null));
@@ -363,20 +339,21 @@ describe("a search result whose chat another owner's tab holds the address of", 
     "opens the copy under the second id a $kind carried on under, from its $press",
     async ({ kind, press }) => {
       onTestFinished(() => {
-        publicationTargets.current = null;
+        appQueryClient.clear();
+        useAuthStore.setState(useAuthStore.getInitialState(), true);
       });
-      publicationTargets.current = {
+      signInViewer(OWNER_ID);
+      cachePublicationTargets({
+        hostId: OTHER_HOST_ID,
+        epicId: EPIC_ID,
+        chatIds: [SHARED_ID],
+        viewerUserId: OWNER_ID,
         redirected: [
           { chatId: SHARED_ID, publicationChatId: `${SHARED_ID}-carried-on` },
         ],
-      };
+      });
       const user = userEvent.setup();
       recordSharedChat(kind);
-      // Only a chat of the computer serving the task takes its redirect.
-      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-      handleHostIds.set(handle, OTHER_HOST_ID);
-      panel.sessionHostId = OTHER_HOST_ID;
       openInPaneOf(kind, sharedAddressTab("someone-else"));
       openInPaneOf(kind, FRONT_TAB);
       // Draws every thread row, whoever the viewer is.

@@ -45,14 +45,13 @@ export function usePublishedChatLiveConversion(input: {
   readonly node: PublishedChatTileRef;
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly paneId: string;
   readonly ownerStatus: HostReachabilityStatus;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
   /** A teammate's chat, and the cloud answered with its published head. */
   readonly isTeammateCloudCopy: boolean;
 }): void {
-  const { node, epicId, viewTabId, paneId } = input;
+  const { node, epicId, viewTabId } = input;
   const ownerHostId = node.ownerHostId.length > 0 ? node.ownerHostId : null;
   const ownerPoolState = useChatOwnerPoolState(ownerHostId);
   const published =
@@ -121,7 +120,6 @@ export function usePublishedChatLiveConversion(input: {
     tagTabsOpenedBeforeTheirCopy(epicId, viewTabId, chat);
     putChatInItsCopysTab({
       tabId: viewTabId,
-      paneId,
       copyInstanceId: node.instanceId,
       chat,
     });
@@ -131,7 +129,6 @@ export function usePublishedChatLiveConversion(input: {
     epicId,
     ownerHostId,
     viewTabId,
-    paneId,
     node.instanceId,
     node.taskId,
     node.chatId,

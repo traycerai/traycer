@@ -233,7 +233,7 @@ import {
 import {
   isIssuedCopyReplacement,
   type CopyReplacement,
-} from "@/stores/epics/canvas/copy-replacement";
+} from "@/lib/canvas/tile-open/chat-placement";
 import type { PaneTileOpenOptions } from "@/lib/canvas/tile-open/intent";
 export { parseEpicNodeRef as parseArtifactRef } from "@/stores/epics/canvas/tile-schema/artifact-tile";
 
@@ -988,9 +988,9 @@ export interface EpicCanvasStore {
     node: EpicCanvasTileRef,
   ) => void;
   /**
-   * {@link replaceTileInTab} for a published copy's tab, which gives way to
-   * the live chat only with the chat open gate's leave. No-op without the
-   * gate's mark, and when the tab no longer holds the copy the gate saw.
+   * {@link replaceTileInTab} for a published copy's tab, which gives way only
+   * with the chat placement's leave. No-op without one, and when the tab no
+   * longer holds the copy the placement saw.
    */
   replacePublishedChatTileInTab: (
     tabId: string,

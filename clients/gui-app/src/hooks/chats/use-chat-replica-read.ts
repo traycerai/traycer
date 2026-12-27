@@ -10,7 +10,7 @@ import {
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import {
-  isReplicaOfChat,
+  replicaStanding,
   type ExpectedReplicaOwner,
 } from "@/lib/chats/replica-identity";
 import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
@@ -18,7 +18,11 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
 
 export type ChatReplicaReadResult =
   | ChatReplicaReadResponse
-  | { readonly outcome: { readonly status: "identity-mismatch" } };
+  | {
+      readonly outcome: {
+        readonly status: "identity-mismatch" | "another-computers";
+      };
+    };
 
 /**
  * The doc-replica fallback read for one chat (`PublishedChatTile`'s call when
@@ -68,12 +72,21 @@ export function useChatReplicaRead(
     ),
     mapResponse: ({ response }) => {
       const { outcome } = response;
-      if (
-        outcome.status === "absent" ||
-        isReplicaOfChat(outcome.chat, args.chatId, expectedOwner)
-      )
-        return response;
-      return { outcome: { status: "identity-mismatch" } };
+      if (outcome.status === "absent") return response;
+      const standing = replicaStanding(
+        outcome.chat,
+        args.chatId,
+        expectedOwner,
+      );
+      if (standing === "same") return response;
+      return {
+        outcome: {
+          status:
+            standing === "another-chats"
+              ? "identity-mismatch"
+              : "another-computers",
+        },
+      };
     },
     client: args.client,
     method: "epic.chatReplicaRead",
@@ -88,8 +101,12 @@ export function useChatReplicaRead(
         args.epicId.length > 0 &&
         args.chatId.length > 0,
       // Keep verified reads one-shot. A later open can recheck a mismatch.
-      staleTime: (query) =>
-        query.state.data?.outcome.status === "identity-mismatch" ? 0 : Infinity,
+      staleTime: (query) => {
+        const status = query.state.data?.outcome.status;
+        return status === "identity-mismatch" || status === "another-computers"
+          ? 0
+          : Infinity;
+      },
       retry: (failureCount, error) =>
         !isUnservedMethodCode(error.code) && failureCount < 2,
     },

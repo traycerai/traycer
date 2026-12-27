@@ -127,6 +127,7 @@ function ownerFor(
     cloudChatsFetching: false,
     armChats: undefined,
     witnessOwnerHostId: undefined,
+    publishedUnderAnotherId: false,
     ...sources,
   });
 }

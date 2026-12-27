@@ -5,8 +5,15 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
+import {
+  cachePublicationTargets,
+  signInViewer,
+} from "@/lib/chats/__tests__/publication-lookup-fixture";
+import { queryClient } from "@/lib/query-client";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   commitHeaderStripDrop,
   commitResolvedCanvasDrop,
@@ -310,7 +317,21 @@ describe("committing a task chat row onto the canvas", () => {
     ).toEqual(["first", "second", CHAT_ID]);
   });
 
-  it("drops the copy under the second id the row carries, beside another owner's tab", () => {
+  it("drops the copy under the chat's second id, beside another owner's tab", () => {
+    signInViewer(OWNER_ID);
+    cachePublicationTargets({
+      hostId: HOST_ID,
+      epicId: EPIC_ID,
+      chatIds: [CHAT_ID],
+      viewerUserId: OWNER_ID,
+      redirected: [
+        { chatId: CHAT_ID, publicationChatId: `${CHAT_ID}-carried-on` },
+      ],
+    });
+    onTestFinished(() => {
+      queryClient.clear();
+      useAuthStore.setState(useAuthStore.getInitialState(), true);
+    });
     const canvasStore = useEpicCanvasStore.getState();
     const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
     canvasStore.openTileInTab(tabId, {
@@ -326,10 +347,7 @@ describe("committing a task chat row onto the canvas", () => {
     expect(
       commitResolvedCanvasDrop(
         {
-          source: {
-            ...chatSource(tabId),
-            publishedChatId: `${CHAT_ID}-carried-on`,
-          },
+          source: chatSource(tabId),
           target: {
             kind: "artifact-tab-group-body",
             viewTabId: tabId,

@@ -107,7 +107,7 @@ import {
 } from "./chat-state-line";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { PublishedChatNotice } from "./published-chat-notice";
-import { isReplicaOfChat } from "@/lib/chats/replica-identity";
+import { replicaStanding } from "@/lib/chats/replica-identity";
 import { PublishedChatSourceProvider } from "@/lib/chats/published-chat-source-provider";
 import {
   publishedChatLockReason,
@@ -581,7 +581,7 @@ function useQualifiedCloudCopy(
     client,
     retryId,
     identity,
-    expectedOwnerHostId: qualified ? node.ownerHostId : undefined,
+    expectedOwnerHostId: node.ownerHostId,
     enabled: true,
     recordHeadSha256: recordHead?.headSha256 ?? null,
   });
@@ -716,20 +716,23 @@ function useQualifiedReplicaCopy(
     read,
   );
   const replicaOutcome = replicaQuery.data?.outcome;
+  const standing =
+    replicaOutcome?.status === "ok"
+      ? replicaStanding(replicaOutcome.chat, node.chatId, {
+          userId: node.ownerUserId,
+          hostId: node.ownerHostId,
+        })
+      : null;
   const replicaMismatch =
     cloudUnpublished &&
     (replicaOutcome?.status === "identity-mismatch" ||
-      (replicaOutcome?.status === "ok" &&
-        !isReplicaOfChat(replicaOutcome.chat, node.chatId, {
-          userId: node.ownerUserId,
-          hostId: node.ownerHostId,
-        })));
+      standing === "another-chats");
   const replicaConversion = useMemo(
     () =>
-      !replicaMismatch && replicaOutcome?.status === "ok"
+      standing === "same" && replicaOutcome?.status === "ok"
         ? convertReplicaChat(replicaOutcome.messages, replicaOutcome.events)
         : null,
-    [replicaMismatch, replicaOutcome],
+    [standing, replicaOutcome],
   );
   const replicaHandle = useMemo(() => {
     // Gated on `cloudUnpublished` explicitly, not just on the query having
@@ -777,6 +780,7 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
     chatId: props.node.chatId,
     hostId: props.node.ownerHostId,
     ownerUserId: props.node.ownerUserId,
+    name: props.node.name,
     isCopy: true,
     viewTabId: props.viewTabId,
     paneId: props.tileId,
@@ -933,7 +937,6 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     node,
     epicId: props.epicId,
     viewTabId: props.viewTabId,
-    paneId: props.tileId,
     ownerStatus: owner.reachability.status,
     ownerRefusesStore: owner.lockFacts.ownerRefusesStore,
     ownerIsThisHost: owner.lockFacts.ownerIsThisHost,

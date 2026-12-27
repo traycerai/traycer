@@ -28,7 +28,6 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
@@ -72,16 +71,11 @@ function tabsAfterRender(
   input: OwnerCase,
 ): ReadonlyArray<string | undefined> {
   owner.poolState = input.poolState;
-  const root = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root;
-  if (root === undefined) throw new Error("expected the task's canvas");
-  const [pane] = collectPanes(root);
-
   renderHook(() =>
     usePublishedChatLiveConversion({
       node: COPY,
       epicId: TASK_ID,
       viewTabId: tabId,
-      paneId: pane.id,
       ownerStatus: "unreachable",
       ownerRefusesStore: input.ownerRefusesStore,
       ownerIsThisHost: false,
@@ -299,16 +293,12 @@ describe("usePublishedChatLiveConversion while the owner's computer is away", ()
         if (held !== null) {
           useEpicCanvasStore.getState().openTileInTab(tabId, held);
         }
-        const [pane] = collectPanes(
-          useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null,
-        );
         renderHook(
           () =>
             usePublishedChatLiveConversion({
               node: COPY,
               epicId: TASK_ID,
               viewTabId: tabId,
-              paneId: pane.id,
               ownerStatus,
               ownerRefusesStore: false,
               ownerIsThisHost: false,

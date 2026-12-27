@@ -24,13 +24,12 @@ import {
   useHostQueryWithResponseMap,
 } from "@/hooks/host/use-host-query";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { PUBLICATION_TARGETS_METHOD } from "@/lib/chats/chat-publication-answers";
 import { queryKeys } from "@/lib/query-keys";
 import { appLogger } from "@/lib/logger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
-
-const PUBLICATION_TARGETS_METHOD = "epic.listChatPublicationTargets" as const;
 
 interface PublicationTargetsAnswer extends ResponseOfMethod<
   HostRpcRegistry,
@@ -111,41 +110,6 @@ function publicationTargetsParams(
   chatIds: string[];
 } {
   return { epicId, chatIds: supportsRevision ? [] : [...chatIds].sort() };
-}
-
-/** The newest answer naming this chat, within its host, task and viewer. */
-export function readCachedChatPublicationId(
-  queryClient: QueryClient,
-  hostId: string | null,
-  epicId: string,
-  chat: { readonly chatId: string; readonly viewerUserId: string | null },
-): string | null {
-  if (
-    hostId === null ||
-    chat.viewerUserId === null ||
-    chat.viewerUserId.length === 0
-  )
-    return null;
-  const entries = queryClient.getQueryCache().findAll({
-    queryKey: [
-      ...queryKeys.hostMethodScope(hostId, PUBLICATION_TARGETS_METHOD),
-      { epicId },
-    ],
-    predicate: (entry) => entry.queryKey[4] === chat.viewerUserId,
-  });
-  let publicationChatId: string | null = null;
-  let newestAnswer = -1;
-  for (const entry of entries) {
-    if (entry.state.dataUpdatedAt < newestAnswer) continue;
-    const data = queryClient.getQueryData<
-      ResponseOfMethod<HostRpcRegistry, typeof PUBLICATION_TARGETS_METHOD>
-    >(entry.queryKey);
-    const redirect = data?.redirected.find((row) => row.chatId === chat.chatId);
-    if (redirect === undefined) continue;
-    newestAnswer = entry.state.dataUpdatedAt;
-    publicationChatId = redirect.publicationChatId;
-  }
-  return publicationChatId;
 }
 
 function useLogUnsupportedDegrade(

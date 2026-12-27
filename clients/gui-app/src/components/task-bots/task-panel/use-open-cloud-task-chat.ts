@@ -9,7 +9,6 @@ import {
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
   openInBotsPane,
   openInMobileTile,
@@ -19,14 +18,11 @@ import {
   cloudChatOpensLive,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
-import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
-import { replaceCopiesOfListedChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
 import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHostBinding } from "@/lib/host";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 
 /** Where a task chat the cloud lists opens: a bot in the bots pane, else the side pane. */
 export type CloudChatPane = "bots" | "side";
@@ -43,38 +39,27 @@ export function useOpenCloudTaskChat(
   epicId: string,
   mobileTarget: MobileTileOpenTarget | null,
 ): (chat: CloudChatSummaryV13, name: string, pane: CloudChatPane) => void {
-  const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
   const directory = useHostBinding()?.directory ?? null;
   return useCallback(
     (chat, name, pane) => {
       const requested =
-        poolChatOpenerRef({
-          chat,
-          name,
-          directory,
-          readingHostId: sessionHostId,
-        }) ??
+        poolChatOpenerRef({ chat, name, directory }) ??
         makeCloudChatOpenTileRef({
           chat,
           name,
           opensLive: cloudChatOpensLive(
             readHostDirectoryEntry(chat.ownerHostId),
           ),
-          sessionHostId,
         });
-      const { ownerUserId } = chat.identity;
       const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(epicId);
-      const opened = chatTileToOpen({ ...requested, tabId, fresh: false });
-      if (tabId !== null) {
+      if (tabId !== null)
         tagTabsOpenedBeforeTheirCopy(epicId, tabId, requested.node);
-        replaceCopiesOfListedChat(tabId, opened, ownerUserId);
-      }
-      const tile = { ...requested, node: opened };
+      const tile = { ...requested, takesCopysTab: true };
       if (openInMobileTile(epicId, tile, mobileTarget)) return;
       if (pane === "bots") openInBotsPane(epicId, tile);
       else openInSidePane(epicId, tile);
     },
-    [directory, epicId, mobileTarget, sessionHostId],
+    [directory, epicId, mobileTarget],
   );
 }
 

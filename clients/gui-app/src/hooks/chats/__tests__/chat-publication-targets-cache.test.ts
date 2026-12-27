@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { queryKeys } from "@/lib/query-keys";
-import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-targets";
+import { readCachedChatPublicationId } from "@/lib/chats/chat-publication-answers";
 
 const METHOD = "epic.listChatPublicationTargets" as const;
 const HOST = "host-a";

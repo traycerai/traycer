@@ -280,7 +280,7 @@ describe("useChatReplicaRead degrade path", () => {
       answered: "the same owner's chat",
       computer: null,
       userId: "owner",
-      status: "ok",
+      status: "another-computers",
     },
     {
       asked: "no computer",
@@ -294,7 +294,7 @@ describe("useChatReplicaRead degrade path", () => {
       answered: "another computer's chat",
       computer: "another-computer",
       userId: "owner",
-      status: "identity-mismatch",
+      status: "another-computers",
     },
   ])(
     "asked for $asked and answered with $answered, reads $status",
@@ -341,9 +341,7 @@ describe("useChatReplicaRead degrade path", () => {
       );
 
       await waitFor(() => expect(view.result.current.data).toBeDefined());
-      expect(view.result.current.data).toEqual(
-        status === "ok" ? response : { outcome: { status } },
-      );
+      expect(view.result.current.data).toEqual({ outcome: { status } });
     },
   );
 });

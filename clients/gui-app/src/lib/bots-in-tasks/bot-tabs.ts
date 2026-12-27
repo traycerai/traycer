@@ -1,6 +1,6 @@
 import { displayTitle } from "@/lib/display-title";
 import type { TilePaneRole } from "@/stores/epics/canvas/tile-tree";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { RequestedChatTile } from "@/lib/canvas/tile-open/intent";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import {
   classifiableChat,
@@ -25,7 +25,7 @@ export function landingBotTiles(args: {
   /** The whole task's census, which reads each chat's role. */
   readonly census: TaskChatCensus;
   readonly sessionHostId: string;
-}): ReadonlyArray<EpicCanvasTileRef> {
+}): ReadonlyArray<RequestedChatTile> {
   const { census } = args;
   const records: ClassifiableTaskChat[] = [];
   for (const id of args.chats.allIds) {
@@ -45,7 +45,7 @@ export function landingBotTiles(args: {
       ownerHostId: chat.hostId,
       ownerUserId: chat.userId,
       sessionHostId: args.sessionHostId,
-    }).node,
+    }),
   ];
 }
 

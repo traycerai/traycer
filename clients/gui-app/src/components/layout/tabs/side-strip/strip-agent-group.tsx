@@ -230,8 +230,8 @@ function OpenAgentRow(props: {
   const { openTile } = useEpicTileNavigation();
   const navigate = useNavigate();
   const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
-  const identity = useMemo(() => openRef().node, [openRef]);
-  const onScreen = useAgentOnScreen(tabId, identity);
+  const row = useMemo(() => openRef(), [openRef]);
+  const onScreen = useAgentOnScreen(tabId, row);
   const [hovering, setHovering] = useState(false);
   const outlinedInstanceId =
     hovering && onScreen !== null ? onScreen.instanceId : null;
@@ -296,7 +296,7 @@ function OpenAgentRow(props: {
           );
         }
         // Parked, so a chat this click opens picks it up when it mounts.
-        if (node.type === "chat") {
+        if (requested.asksCopy !== true) {
           requestJump(node.hostId, node.id, { kind: "end" });
         }
       }}

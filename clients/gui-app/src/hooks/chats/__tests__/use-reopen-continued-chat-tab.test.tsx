@@ -151,6 +151,7 @@ function reopen(tabId: string, tile: EpicCanvasTileRef): void {
         chatId: SECOND,
         hostId: HOST_ID,
         ownerUserId: tile.ownerUserId,
+        name: tile.name,
         isCopy: tile.type === "published-chat",
         viewTabId: tabId,
         paneId,
@@ -297,4 +298,30 @@ describe("a live tab under a chat's second id, of another owner than the task's 
     expect(layoutOf(tabId)).toEqual(before);
     expect(canvasOf(tabId).tilesByInstanceId).toEqual(tiles);
   });
+});
+
+describe("a tab under a second id, of the chat on this computer", () => {
+  const OTHER_HOST_ID = "other-computer";
+
+  it.each([
+    { tab: "a live tab naming no owner", held: UNNAMED_UNDER_SECOND },
+    { tab: "a copy's tab", held: COPY },
+  ])(
+    "becomes this computer's chat under its first id from $tab, where the task's row is the other computer's",
+    ({ held }) => {
+      warmEpicAtHost(
+        TASK_ID,
+        [chatProjection(FIRST, { userId: OWNER, hostId: OTHER_HOST_ID })],
+        HOST_ID,
+      );
+      const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
+      useEpicCanvasStore.getState().openTileInTab(tabId, held);
+
+      reopen(tabId, held);
+
+      expect(tilesOf(tabId)).toEqual([
+        expect.objectContaining({ type: "chat", id: FIRST, hostId: HOST_ID }),
+      ]);
+    },
+  );
 });

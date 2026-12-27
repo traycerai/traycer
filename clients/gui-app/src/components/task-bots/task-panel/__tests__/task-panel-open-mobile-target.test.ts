@@ -236,7 +236,7 @@ const OPENERS: ReadonlyArray<OpenerCase> = [
   {
     name: "useOpenCloudTaskChat",
     pickedId: PUBLISHED_BOT_ID,
-    warm: false,
+    warm: true,
     layoutWithoutTarget: [
       { role: "bots", tabs: [BASE_BOT_ID, PUBLISHED_BOT_ID] },
       { role: "threads", tabs: [BASE_THREAD_ID] },

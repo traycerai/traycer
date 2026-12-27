@@ -221,10 +221,22 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     { tile: "a tab of its own", qualified: false },
   ])("$tile answered with another chat of the same id", ({ qualified }) => {
     it.each([
-      { whose: "another owner's", answered: { userId: "other-owner" } },
-      { whose: "another computer's", answered: { hostId: "other-host" } },
-      { whose: "no owner's", answered: { userId: "" } },
-    ])("keeps its identity notice for $whose", ({ answered }) => {
+      {
+        whose: "another owner's",
+        answered: { userId: "other-owner" },
+        says: "This agent could not be identified",
+      },
+      {
+        whose: "no owner's",
+        answered: { userId: "" },
+        says: "This agent could not be identified",
+      },
+      {
+        whose: "the same owner's on another computer",
+        answered: { hostId: "other-host" },
+        says: "Not published yet",
+      },
+    ])("draws nothing of $whose, and says: $says", ({ answered, says }) => {
       mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
       const fixture = replicaOk(NODE);
       if (fixture.data?.outcome.status !== "ok")
@@ -250,18 +262,24 @@ describe("PublishedChatTile - doc-replica fallback", () => {
       );
 
       expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
-      expect(
-        screen.getByText("This agent could not be identified"),
-      ).toBeTruthy();
+      expect(screen.getByText(says)).toBeTruthy();
     });
   });
 
   it.each([
-    { whose: "the same owner's", userId: NODE.ownerUserId, drawn: true },
-    { whose: "another owner's", userId: "other-owner", drawn: false },
+    {
+      whose: "the same owner's",
+      userId: NODE.ownerUserId,
+      says: "Not published yet",
+    },
+    {
+      whose: "another owner's",
+      userId: "other-owner",
+      says: "This agent could not be identified",
+    },
   ])(
-    "reads a computer's copy of $whose chat on a tab saved with no owner's computer",
-    ({ userId, drawn }) => {
+    "draws no computer's copy of $whose chat on a tab saved with no owner's computer",
+    ({ userId, says }) => {
       const saved = publishedChatTileSchema.parse({
         type: "published-chat",
         instanceId: NODE.instanceId,
@@ -295,12 +313,8 @@ describe("PublishedChatTile - doc-replica fallback", () => {
         />,
       );
 
-      expect(screen.queryByTestId("chat-tile-session-view") !== null).toBe(
-        drawn,
-      );
-      expect(
-        screen.queryByText("This agent could not be identified") === null,
-      ).toBe(drawn);
+      expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
+      expect(screen.getByText(says)).toBeTruthy();
     },
   );
 

@@ -68,6 +68,7 @@ const opened = vi.hoisted(() => ({
   inBotsPane: [] as Array<{ epicId: string; ref: unknown }>,
   inBotsPaneOnLeft: [] as Array<{ epicId: string; ref: unknown }>,
   inSidePane: [] as Array<{ epicId: string; ref: unknown }>,
+  onCanvas: false,
   poolRef: null as object | null,
   ownerAnswers: false,
   cloudRefFor: [] as Array<{ chatId: string; name: string }>,
@@ -101,20 +102,26 @@ vi.mock("@/lib/links/open-link", () => ({
     },
 }));
 
-vi.mock("@/lib/bots-in-tasks/open-task-pane", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/lib/bots-in-tasks/open-task-pane")
-  >()),
-  openInBotsPane: (epicId: string, ref: unknown) => {
-    opened.inBotsPane.push({ epicId, ref });
-  },
-  openInBotsPaneOnLeft: (epicId: string, ref: unknown) => {
-    opened.inBotsPaneOnLeft.push({ epicId, ref });
-  },
-  openInSidePane: (epicId: string, ref: unknown) => {
-    opened.inSidePane.push({ epicId, ref });
-  },
-}));
+vi.mock("@/lib/bots-in-tasks/open-task-pane", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/lib/bots-in-tasks/open-task-pane")>();
+  return {
+    ...original,
+    openInBotsPane: (
+      ...asked: Parameters<typeof original.openInBotsPane>
+    ): void => {
+      const [epicId, ref] = asked;
+      opened.inBotsPane.push({ epicId, ref });
+      if (opened.onCanvas) original.openInBotsPane(...asked);
+    },
+    openInBotsPaneOnLeft: (epicId: string, ref: unknown) => {
+      opened.inBotsPaneOnLeft.push({ epicId, ref });
+    },
+    openInSidePane: (epicId: string, ref: unknown) => {
+      opened.inSidePane.push({ epicId, ref });
+    },
+  };
+});
 
 vi.mock(
   "@/lib/commands/sources/open/chats-subpage",
@@ -411,6 +418,7 @@ beforeEach(() => {
   opened.inBotsPane = [];
   opened.inBotsPaneOnLeft = [];
   opened.inSidePane = [];
+  opened.onCanvas = false;
   opened.poolRef = null;
   opened.ownerAnswers = false;
   opened.cloudRefFor = [];
@@ -478,6 +486,7 @@ describe("a teammate's bot in the Bots list", () => {
         ref: {
           node: { kind: "published-copy", chatId: "their-bot" },
           chatOwnerUserId: "dana-user",
+          takesCopysTab: true,
         },
       },
     ]);
@@ -497,7 +506,9 @@ describe("a teammate's bot in the Bots list", () => {
 
     fireEvent.click(screen.getByTestId("task-panel-teammate-bot-row"));
 
-    expect(opened.inBotsPane).toEqual([{ epicId: EPIC_ID, ref: poolRef }]);
+    expect(opened.inBotsPane).toEqual([
+      { epicId: EPIC_ID, ref: { ...poolRef, takesCopysTab: true } },
+    ]);
     expect(opened.cloudRefFor).toEqual([]);
   });
 
@@ -525,6 +536,7 @@ describe("a teammate's bot in the Bots list", () => {
       }),
       chatOwnerUserId: "dana-user",
     };
+    opened.onCanvas = true;
     renderTab("bots", [THEIR_BOT]);
 
     fireEvent.click(screen.getByTestId("task-panel-teammate-bot-row"));
@@ -576,6 +588,7 @@ describe("a teammate's bot in the Bots list", () => {
         ref: {
           node: { kind: "published-copy", chatId: "their-thread" },
           chatOwnerUserId: "dana-user",
+          takesCopysTab: true,
         },
       },
     ]);

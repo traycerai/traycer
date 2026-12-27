@@ -16,6 +16,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
 import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
+import { taskChatPlaceNow } from "@/lib/canvas/tile-open/chat-open-gate";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import {
@@ -349,7 +350,8 @@ describe("the agents list across an in-place session swap", () => {
           </QueryClientProvider>
         ),
       });
-      expect(published.result.current().node).toMatchObject({
+      const asked = published.result.current();
+      expect(taskChatPlaceNow(swapped.epicId, asked)?.tile).toMatchObject({
         type: "published-chat",
         ownerHostId: "test-host",
         hostId: direction.to,

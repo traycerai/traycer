@@ -207,10 +207,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     return { replicaHosts, imageHosts };
   }
 
-  function setThreadAuthority(
-    hostId: string | null,
-    userId: string | null,
-  ): void {
+  function setThreadAuthority(hostId: string, userId: string): void {
     const parentId = "published-thread-parent";
     const parent: ChatProjection = {
       id: parentId,
@@ -276,22 +273,6 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(
       within(header).getByRole("button", { name: "Open in Slack" }),
     ).not.toBeNull();
-  });
-
-  it("withholds a published header when the legacy owner host is empty and the projected row has no host", async () => {
-    const publishedNode = {
-      ...publishedCanvasChat(POOL_ID),
-      instanceId: "published-thread-without-owner-host",
-      ownerHostId: "",
-    };
-    transcriptQueryTestState.useRealChatSessionView = true;
-    openCanvasChat(publishedNode);
-    renderCanvas();
-    await advanceLegendListTime(0);
-    await screen.findByTestId("chat-tile");
-    setThreadAuthority(null, "u-1");
-
-    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
   });
 
   it("shows the unavailable(no-evidence) history notice with Report on a published copy resolved via epic.resolveCloudChatHead@1.3", async () => {

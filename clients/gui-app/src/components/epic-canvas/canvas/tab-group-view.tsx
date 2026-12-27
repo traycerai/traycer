@@ -10,6 +10,9 @@ import {
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
 } from "@/lib/chats/chat-tab-ownership";
+import { readChatPublication } from "@/lib/chats/chat-publication";
+import { publishedUnderAnotherId } from "@/lib/chats/chat-publication-answers";
+import { queryClient } from "@/lib/query-client";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { useChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
@@ -2535,6 +2538,16 @@ function resolveNotVisibleMovedHost(input: {
     cloudChatsFetching: input.cloudChatsFetching,
     armChats: input.armChats,
     witnessOwnerHostId: input.witnessOwnerHostId,
+    publishedUnderAnotherId: publishedUnderAnotherId(
+      queryClient,
+      input.activeTab.hostId,
+      input.epicId,
+      {
+        chatId: input.activeTab.id,
+        ownerUserId: openedChatOwnerUserId(input.activeTab) ?? undefined,
+        viewerUserId: input.viewerUserId,
+      },
+    ),
   });
   return { movedHostId, projectedTitle: projectedChat?.title ?? null };
 }
@@ -3224,20 +3237,26 @@ function usePublishedFallbackTileRef(args: {
   ) {
     readingHostId = args.servingHostId;
   }
-  return useMemo(
-    () =>
-      substitute && ownerUserId !== null && readingHostId !== null
-        ? makePublishedChatTileRef({
-            taskId: epicId,
-            chatId: activeTab.id,
-            ownerUserId,
-            ownerHostId: activeTab.hostId,
-            name: activeTab.name,
-            hostId: readingHostId,
-          })
-        : null,
-    [substitute, activeTab, ownerUserId, readingHostId, epicId],
-  );
+  return useMemo(() => {
+    if (!substitute || ownerUserId === null || readingHostId === null)
+      return null;
+    // What its computer said of the second id before it went away: nothing
+    // more is learned of it while the copy stands in for the chat.
+    const publication = readChatPublication({
+      taskId: epicId,
+      ownerUserId,
+      hostId: activeTab.hostId,
+      chatId: activeTab.id,
+    });
+    return makePublishedChatTileRef({
+      taskId: epicId,
+      chatId: publication.kind === "known" ? publication.chatId : activeTab.id,
+      ownerUserId,
+      ownerHostId: activeTab.hostId,
+      name: activeTab.name,
+      hostId: readingHostId,
+    });
+  }, [substitute, activeTab, ownerUserId, readingHostId, epicId]);
 }
 
 function poolCopySurfaceProps(

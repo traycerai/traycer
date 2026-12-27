@@ -41,6 +41,7 @@ import {
   type EpicCanvasDragSourceData,
   type EpicCanvasDropPreview,
   type EpicCanvasDropTargetData,
+  type EpicCanvasLeftPanelRailDragData,
   type EpicCanvasSidebarNodeDragData,
   type PointLike,
   type RectLike,
@@ -48,7 +49,11 @@ import {
 import { computeTabDropIndex } from "@/components/epic-canvas/dnd/tab-strip-drop-preview";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open";
-import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
+import {
+  chatTileInOwnHeaderTab,
+  placeChatTile,
+} from "@/lib/canvas/tile-open/chat-open-gate";
+import { dropWaitingChatOpen } from "@/lib/canvas/tile-open/chat-open-wait";
 import type {
   ExplicitTilePlacement,
   RequestedChatTile,
@@ -104,7 +109,7 @@ import {
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
   draggedTaskChatTileRef,
-  droppedTaskChatTileRef,
+  droppedTaskChat,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { copyEpicSidebarTabState } from "@/lib/epics/copy-epic-sidebar-tab-state";
@@ -212,10 +217,9 @@ export function sourceToTileRef(
   if (isBotOrderOnlySource(source)) return null;
   if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
     // A task panel bot or thread row stands for the tile a click on it opens:
-    // its tab already open in the drag's view (as a fresh instance, which a
-    // drop there resolves to a move of that tab), or its published copy when
-    // its computer refuses the task's store. The drop itself re-reads whether
-    // the chat still opens (`droppedTileRef`).
+    // its tab already open in the drag's view, or its published copy when its
+    // computer refuses the task's store. The drop itself re-reads whether the
+    // chat still opens (`droppedTile`).
     return draggedTaskChatTileRef(source);
   }
   if (source.kind === SIDEBAR_NODE_DND_TYPE) {
@@ -258,18 +262,29 @@ export function sourceToTileRef(
   return null;
 }
 
+/** What is dragged from a task, which a rail item is not. */
+type TaskDragSourceData = Exclude<
+  EpicCanvasDragSourceData,
+  EpicCanvasLeftPanelRailDragData
+>;
+
 /**
- * {@link sourceToTileRef} at the drop, for a commit: a task panel bot or
- * thread row opens only while its chat still opens as the row did at drag
- * start (`droppedTaskChatTileRef`); `null` leaves the layout alone.
+ * What a drop of `source` asks for, for a commit: a task panel bot or thread
+ * row opens only while its chat still opens as the row did at drag start
+ * (`droppedTaskChat`); `null` leaves the layout alone.
  */
-function droppedTileRef(
-  source: EpicCanvasDragSourceData,
-): EpicCanvasTileRef | null {
-  if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow) {
-    return droppedTaskChatTileRef(source);
-  }
-  return sourceToTileRef(source);
+function droppedTile(source: TaskDragSourceData): RequestedChatTile | null {
+  if (source.kind === SIDEBAR_NODE_DND_TYPE && source.chatRow)
+    return droppedTaskChat(source);
+  const node = sourceToTileRef(source);
+  if (node === null) return null;
+  return {
+    node,
+    chatOwnerUserId:
+      source.kind === SIDEBAR_NODE_DND_TYPE
+        ? source.ownerUserId
+        : listedChatOwner(source.epicId, node),
+  };
 }
 
 /**
@@ -614,7 +629,7 @@ function placeResolvedCanvasTile(
   // spelled at the call site now that placement travels in the intent.
   // A drop names a tab slot or an edge, never a `beside` placement - that one
   // defers its shape to a setting, and a drop position has no shape to defer.
-  const openDroppedTile = (
+  const openAt = (
     viewTabId: string,
     placement: Exclude<ExplicitTilePlacement, { kind: "beside" }>,
   ): boolean => {
@@ -682,20 +697,20 @@ function placeResolvedCanvasTile(
     return false;
   }
   if (preview.kind === "artifact-tab-strip") {
-    return openDroppedTile(target.viewTabId, {
+    return openAt(target.viewTabId, {
       kind: "tab",
       paneId: preview.groupId,
       index: preview.index,
     });
   }
   if (preview.position === "center") {
-    return openDroppedTile(target.viewTabId, {
+    return openAt(target.viewTabId, {
       kind: "tab",
       paneId: preview.groupId,
       index: target.kind === "artifact-tab-group-body" ? target.tabCount : 0,
     });
   }
-  return openDroppedTile(target.viewTabId, {
+  return openAt(target.viewTabId, {
     kind: "split",
     paneId: preview.groupId,
     edge: preview.position,
@@ -735,45 +750,52 @@ export function commitResolvedCanvasDrop(
     }
     return false;
   }
-  const dropped = droppedTileRef(drop.source);
-  if (dropped !== null) {
-    const { source } = drop;
-    const requested: RequestedChatTile =
-      source.kind === SIDEBAR_NODE_DND_TYPE
-        ? {
-            node: dropped,
-            chatOwnerUserId: source.ownerUserId,
-            publishedChatId: source.publishedChatId,
-          }
-        : {
-            node: dropped,
-            chatOwnerUserId: listedChatOwner(source.epicId, dropped),
-          };
-    // Before a tab that is already open is looked for, to be moved.
-    const tile = chatTileToOpen({
-      ...requested,
-      tabId: source.viewTabId,
-      fresh: false,
-    });
-    const placed = placeResolvedCanvasTile(
-      {
-        epicId: drop.source.epicId,
-        requested: { ...requested, node: tile },
-        target: drop.target,
-        preview: drop.preview,
-        adoptHtmlVersion:
-          drop.source.kind === CHAT_ARTIFACT_DND_TYPE &&
-          drop.source.artifact.shownHtmlVersion !== undefined,
-      },
-      navigateNested,
-    );
-    if (placed) {
-      requestConnectForDroppedSimulator(drop.source);
-      goToDroppedPlace(drop.source, tile, drop.source.viewTabId);
-    }
-    return placed;
+  const requested = droppedTile(drop.source);
+  if (requested === null) return false;
+  dropWaitingChatOpen(drop.source.viewTabId);
+  return openDroppedTile(
+    { source: drop.source, target: drop.target, preview: drop.preview },
+    requested,
+    navigateNested,
+  );
+}
+
+/** Opens what was dropped, at once or when the computer it asks has answered. */
+function openDroppedTile(
+  drop: {
+    readonly source: TaskDragSourceData;
+    readonly target: EpicCanvasDropTargetData;
+    readonly preview: NonNullable<EpicCanvasDropPreview>;
+  },
+  requested: RequestedChatTile,
+  navigateNested: NavigateNestedFocus,
+): boolean {
+  const { source, target, preview } = drop;
+  // Before a tab that is already open is looked for, to be moved.
+  const tile = placeChatTile(
+    { ...requested, tabId: source.viewTabId, fresh: false },
+    (publication) => {
+      openDroppedTile(drop, { ...requested, publication }, navigateNested);
+    },
+  );
+  if (tile === null) return true;
+  const placed = placeResolvedCanvasTile(
+    {
+      epicId: source.epicId,
+      requested: { ...requested, node: tile },
+      target,
+      preview,
+      adoptHtmlVersion:
+        source.kind === CHAT_ARTIFACT_DND_TYPE &&
+        source.artifact.shownHtmlVersion !== undefined,
+    },
+    navigateNested,
+  );
+  if (placed) {
+    requestConnectForDroppedSimulator(source);
+    goToDroppedPlace(source, tile, source.viewTabId);
   }
-  return false;
+  return placed;
 }
 
 export interface HeaderStripDropResult {
@@ -806,8 +828,12 @@ export function commitHeaderStripDrop(
     copyEpicSidebarTabState(source.viewTabId, tabId);
     return { epicId: source.epicId, tabId };
   }
-  const tile = droppedTileRef(source);
-  if (tile === null) return null;
+  const requested = droppedTile(source);
+  if (requested === null) return null;
+  const tile = chatTileInOwnHeaderTab({
+    ...requested,
+    tabId: source.viewTabId,
+  });
   // Single store write: the new header tab lands directly at `insertIndex`
   // (mirrors `tearOffTabIntoNewHeaderTab`), so the tab-sync subscriber never
   // observes a transient appended-at-the-end order.

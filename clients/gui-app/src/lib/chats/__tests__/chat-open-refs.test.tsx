@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
@@ -13,7 +13,11 @@ import {
 } from "@/lib/chats/test-support/chat-hosts";
 import { openListedEpic } from "@/lib/chats/test-support/listed-epic";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { taskChatPlaceNow } from "@/lib/canvas/tile-open/chat-open-gate";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
@@ -100,6 +104,9 @@ function clicked(
   published: boolean,
 ): EpicCanvasTileRef {
   const epic = openListedEpic(EPIC_ID, SESSION_HOST_ID);
+  act(() => {
+    __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => epic);
+  });
   epic.store.setState({
     chats: {
       allIds: [CHAT_ID],
@@ -131,16 +138,18 @@ function clicked(
         }
       : {},
   });
-  return renderHook(useOpenRef, {
+  const asked = renderHook(useOpenRef, {
     wrapper: ({ children }: { readonly children: ReactNode }) => (
       <EpicSessionContext value={epic}>{children}</EpicSessionContext>
     ),
-  }).result.current().node;
+  }).result.current();
+  return taskChatPlaceNow(EPIC_ID, asked)?.tile ?? asked.node;
 }
 
 describe.each(CLICKS)("the tile $click opens", ({ useOpenRef }) => {
   afterEach(() => {
     cleanup();
+    __getOpenEpicRegistryForTests().disposeAll();
     state.hasPool = true;
     state.directory = null;
     state.sessionHostIds.clear();

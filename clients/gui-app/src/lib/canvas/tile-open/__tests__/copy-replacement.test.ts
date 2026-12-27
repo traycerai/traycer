@@ -1,13 +1,13 @@
 /**
  * The canvas store puts a live chat in its published copy's tab only for a
- * replacement the chat open gate made, of the very copy the gate saw.
+ * replacement the chat placement issued, of the very copy it saw.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { CopyReplacement } from "@/stores/epics/canvas/copy-replacement";
+import type { CopyReplacement } from "../chat-placement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { putChatInItsCopysTab } from "../chat-open-gate";
 
 const TASK_ID = "task-copy-replacement";
@@ -20,7 +20,7 @@ const COPY = makePublishedChatTileRef({
   name: "Published",
   hostId: "session-host",
 });
-const LIVE: EpicCanvasTileRef = {
+const LIVE: EpicArtifactRef = {
   id: "chat-shared",
   instanceId: "inst-live",
   type: "chat",
@@ -41,7 +41,7 @@ function tilesOf(tabId: string) {
   return useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId;
 }
 
-/** A task tab holding the copy, and the replacement the gate makes for it. */
+/** A task tab holding the copy, and the replacement an open of the chat gets. */
 function replacementOfOpenCopy(): {
   readonly tabId: string;
   readonly paneId: string;
@@ -62,7 +62,6 @@ function replacementOfOpenCopy(): {
   });
   putChatInItsCopysTab({
     tabId,
-    paneId,
     copyInstanceId: COPY.instanceId,
     chat: LIVE,
   });
@@ -81,12 +80,14 @@ function replace(
 }
 
 describe("replacing a published copy's tab with its live chat", () => {
-  it("puts the chat in the copy's place for the gate's replacement", () => {
+  it("puts the chat in the copy's place for an issued replacement", () => {
     const target = replacementOfOpenCopy();
 
     replace(target, target.replacement);
 
-    expect(Object.values(tilesOf(target.tabId) ?? {})).toEqual([LIVE]);
+    expect(Object.values(tilesOf(target.tabId) ?? {})).toEqual([
+      { ...LIVE, instanceId: target.replacement.chat.instanceId },
+    ]);
   });
 
   it.each([
@@ -104,7 +105,7 @@ describe("replacing a published copy's tab with its live chat", () => {
     expect(tilesOf(target.tabId)).toBe(before);
   });
 
-  it("cannot be changed once the gate made it", () => {
+  it("cannot be changed once issued", () => {
     const { replacement } = replacementOfOpenCopy();
 
     expect(() => Object.assign(replacement, { chat: COPY })).toThrow(TypeError);
@@ -113,7 +114,7 @@ describe("replacing a published copy's tab with its live chat", () => {
     ).toThrow(TypeError);
   });
 
-  it("changes nothing where the tab's tile changed since the gate saw it", () => {
+  it("changes nothing where the tab's tile changed since the placement saw it", () => {
     const target = replacementOfOpenCopy();
     useEpicCanvasStore
       .getState()

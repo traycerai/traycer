@@ -37,7 +37,6 @@ export type TargetGroupTile =
   | {
       readonly ref: TileRefButChat;
       readonly chatOwnerUserId?: undefined;
-      readonly publishedChatId?: undefined;
     }
   | ({ readonly ref: EpicCanvasTileRef } & Omit<RequestedChatTile, "node">);
 
@@ -66,21 +65,21 @@ export type OpenTileIntoTargetGroupArgs = TargetGroupTile & {
 export function openTileIntoTargetGroup(
   args: OpenTileIntoTargetGroupArgs,
 ): void {
-  if (args.tabId === null || args.groupId === null) return;
+  const { ref: node, tabId, groupId, navigateNestedFocus, ...asked } = args;
+  if (tabId === null || groupId === null) return;
   openTileWithNavigation(
     {
-      node: args.ref,
-      chatOwnerUserId: args.chatOwnerUserId ?? null,
-      publishedChatId: args.publishedChatId,
-      target: { tabId: args.tabId },
+      ...asked,
+      node,
+      chatOwnerUserId: asked.chatOwnerUserId ?? null,
+      target: { tabId },
       // The opener's own pane IS the placement.
       gesture: "explicit",
       modifiers: null,
-      placement: { kind: "tab", paneId: args.groupId, index: null },
-      dedupe: args.dedupe,
+      placement: { kind: "tab", paneId: groupId, index: null },
       source: "command_palette",
     },
-    args.navigateNestedFocus ?? commitWithoutNavigation,
+    navigateNestedFocus ?? commitWithoutNavigation,
     // The palette only runs when the person ran it.
     { ...MANUAL_TILE_OPEN, provenance: "user" },
   );

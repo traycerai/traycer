@@ -117,7 +117,7 @@ import {
   settleCloudChatDeletion,
 } from "@/lib/chats/cloud-chat-deletions";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
-import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-targets";
+import { readCachedChatPublicationId } from "@/lib/chats/chat-publication-answers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";

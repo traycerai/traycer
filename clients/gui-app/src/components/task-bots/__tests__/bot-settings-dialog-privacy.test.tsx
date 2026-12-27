@@ -54,7 +54,6 @@ vi.mock(
         ownCloudChatByCloudId: byId,
         privacyHierarchy: true,
         hasCollaborators: true,
-        publishedIdOf: () => undefined,
       };
     },
   }),

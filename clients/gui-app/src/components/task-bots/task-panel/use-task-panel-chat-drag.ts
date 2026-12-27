@@ -28,9 +28,10 @@ import { taskChatIdentity } from "@/components/task-bots/chat-authority";
 import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { recordedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
-import type { OpenedChatRow } from "./task-bots-model";
+import type { TaskChatRow } from "./task-bots-model";
 
 /** A Bots list row's drag: a mouse's press, or a finger's hold. */
 export interface RowDragSource extends PointerDragSource {
@@ -116,7 +117,7 @@ export function useTaskPanelChatDrag(input: {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly sessionHostId: string;
-  readonly chat: OpenedChatRow;
+  readonly chat: TaskChatRow;
   readonly rowKind: "bot" | "thread";
   /** Whether a click on the row opens its chat. */
   readonly opens: boolean;
@@ -131,7 +132,6 @@ export function useTaskPanelChatDrag(input: {
       hostId: chat.hostId ?? sessionHostId,
       nodeId: chat.id,
       ownerUserId: chat.userId,
-      publishedChatId: chat.publishedChatId,
       chatRow: true,
       mentionOnly: !opens,
       rowKind,
@@ -140,7 +140,6 @@ export function useTaskPanelChatDrag(input: {
     [
       chat.hostId,
       chat.id,
-      chat.publishedChatId,
       chat.userId,
       epicId,
       opens,
@@ -178,15 +177,19 @@ export function useTaskChatNameDrag(input: {
   const epicId = useMaybeOpenEpicId();
   const sessionHostId = useEpicSessionHostId();
   const chat = useMaybeEpicStore(
-    useShallow((state) =>
-      chatId === null || taskChatRole(state, chatId) === null
-        ? null
-        : taskChatIdentity(state.chats.byId[chatId], sessionHostId),
-    ),
+    useShallow((state) => {
+      if (chatId === null || taskChatRole(state, chatId) === null) return null;
+      const listed = taskChatIdentity(state.chats.byId[chatId], sessionHostId);
+      if (listed.hostId === null) return null;
+      // A name says which chat by its id alone, and the row the task lists
+      // under that id can be another person's.
+      const address = { id: chatId, hostId: listed.hostId };
+      return { ...address, ownerUserId: recordedChatOwner(state, address) };
+    }),
     null,
   );
   const hostId = chat?.hostId ?? null;
-  const ownerUserId = chat?.userId ?? null;
+  const ownerUserId = chat?.ownerUserId ?? null;
   // From the fields, not the caller's object, which is new every render.
   const jumpKind = input.jump?.kind;
   const jumpMessageId = input.jump?.messageId;

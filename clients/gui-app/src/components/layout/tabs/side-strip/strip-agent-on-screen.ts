@@ -1,4 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
+import { chatPlaceNow } from "@/lib/canvas/tile-open/chat-open-gate";
+import type { RequestedChatTile } from "@/lib/canvas/tile-open/intent";
 import {
   findPaneTabForRef,
   type TileIdentity,
@@ -58,15 +60,20 @@ function onScreenTileOf(
   };
 }
 
-/** Where the chat `node` is showing on `tabId`'s task, or `null` off screen. */
+/** Where the chat `row` opens is showing on `tabId`'s task, or `null` off screen. */
 export function useAgentOnScreen(
   tabId: string,
-  node: TileIdentity,
+  row: RequestedChatTile,
 ): AgentOnScreen | null {
   const presence = useTabsStore((state) => taskPresence(state, tabId));
   return useEpicCanvasStore(
-    useShallow((state) =>
-      onScreenTileOf(state.canvasByTabId[tabId], node, presence),
-    ),
+    useShallow((state) => {
+      const placement = chatPlaceNow({ ...row, tabId, fresh: false });
+      return onScreenTileOf(
+        state.canvasByTabId[tabId],
+        placement?.tile ?? row.node,
+        presence,
+      );
+    }),
   );
 }

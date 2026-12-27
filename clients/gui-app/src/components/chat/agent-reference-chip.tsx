@@ -106,7 +106,7 @@ function useDirectAgentOpen(
   return useCallback(
     (event) => {
       const requested = buildOpenRef();
-      if (requested.node.type !== "chat") {
+      if (requested.asksCopy === true) {
         toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
         return;
       }

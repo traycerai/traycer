@@ -10,6 +10,7 @@ import type { AnalyticsSource } from "@/lib/analytics";
 import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
+import type { ChatPublication } from "@/lib/chats/chat-publication";
 import type {
   EpicCanvasTileRef,
   TileRefButChat,
@@ -85,6 +86,10 @@ export type TileOpenTarget =
  * open gate reads the rest; it is never written on the tile.
  */
 export interface RequestedChatTile {
+  /**
+   * A chat's live tile, also where its copy is asked for: which copy that is,
+   * the gate says.
+   */
   readonly node: EpicCanvasTileRef;
   /**
    * Whose chat it is, on evidence alone: the owner of the row it opens from.
@@ -93,11 +98,20 @@ export interface RequestedChatTile {
    * the gate reads whose chat that is from the task's records.
    */
   readonly chatOwnerUserId: string | null;
+  /** Its computer cannot be read, so it opens as its copy. */
+  readonly asksCopy?: boolean;
+  /** Any open tab of it is wanted, live or copy, before a new one. */
+  readonly openTabFirst?: boolean;
   /**
-   * The id the chat is published under in Traycer cloud, set by an opener that
-   * knows it carried on there under another one than `node`'s.
+   * It is known to open live, so it takes its copy's tab also where its tile
+   * names no owner.
    */
-  readonly publishedChatId?: string;
+  readonly takesCopysTab?: boolean;
+  /**
+   * The id its copy is under, or that nobody can say: set where this very open
+   * has had the answer, and not looked up again.
+   */
+  readonly publication?: ChatPublication;
 }
 
 /** The tile an open asks for: one that is no chat, or a {@link RequestedChatTile}. */
@@ -105,7 +119,10 @@ export type RequestedTile =
   | {
       readonly node: TileRefButChat;
       readonly chatOwnerUserId?: undefined;
-      readonly publishedChatId?: undefined;
+      readonly asksCopy?: undefined;
+      readonly openTabFirst?: undefined;
+      readonly takesCopysTab?: undefined;
+      readonly publication?: undefined;
     }
   | RequestedChatTile;
 

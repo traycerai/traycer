@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  useContinuedChatFirstId,
+  useContinuedChat,
   type ListedChats,
 } from "@/hooks/chats/use-continued-chat";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -27,6 +27,7 @@ const OFF = {
 const CHATS = { chats: { byId: { first: {}, other: {} } } };
 const HANDLE: ListedChats = {
   epicId: "task-1",
+  hostId: "host-1",
   store: { getState: () => CHATS, subscribe: () => () => undefined },
 };
 
@@ -50,13 +51,12 @@ describe("a link's chat while the task's computer is off", () => {
       </QueryClientProvider>
     );
 
-    const { result } = renderHook(
-      () => useContinuedChatFirstId(HANDLE, "missing"),
-      { wrapper },
-    );
+    const { result } = renderHook(() => useContinuedChat(HANDLE, "missing"), {
+      wrapper,
+    });
 
     await waitFor(() => {
-      expect(result.current).toEqual({ firstId: null, waiting: false });
+      expect(result.current).toEqual({ chat: null, waiting: false });
     });
     expect(request).not.toHaveBeenCalled();
   });

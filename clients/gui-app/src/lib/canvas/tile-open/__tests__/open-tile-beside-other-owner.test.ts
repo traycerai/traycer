@@ -3,7 +3,14 @@
  * that names another owner holds that address opens as its published copy.
  */
 import { cleanup } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import {
   chatProjection,
   coolAllEpics,
@@ -22,6 +29,11 @@ import {
   installChatOpenExpectation,
   placeChatOpenTile,
 } from "@/lib/chats/chat-open-expectations";
+import {
+  cachePublicationTargets,
+  signInViewer,
+} from "@/lib/chats/__tests__/publication-lookup-fixture";
+import { queryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
@@ -717,6 +729,17 @@ describe("a single click into a pane whose preview is at the chat's address", ()
   });
 
   it("gives the live chat the tab of the copy under its second id, once no other tab holds the address", () => {
+    onTestFinished(() => queryClient.clear());
+    signInViewer(OWNER_ID);
+    cachePublicationTargets({
+      hostId: CHAT_HOST_ID,
+      epicId: TASK_ID,
+      chatIds: [CHAT_ID],
+      viewerUserId: OWNER_ID,
+      redirected: [
+        { chatId: CHAT_ID, publicationChatId: `${CHAT_ID}-carried-on` },
+      ],
+    });
     holdRecord();
     const tabId = openTaskTab();
     useEpicCanvasStore.getState().openTileInTab(
@@ -735,7 +758,6 @@ describe("a single click into a pane whose preview is at the chat's address", ()
       ...intent,
       node: OWN_TAB,
       chatOwnerUserId: OWNER_ID,
-      publishedChatId: `${CHAT_ID}-carried-on`,
     }));
 
     expect(tilesOf(tabId)).toHaveLength(1);

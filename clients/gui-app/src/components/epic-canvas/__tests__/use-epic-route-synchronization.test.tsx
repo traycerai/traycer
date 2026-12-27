@@ -116,6 +116,7 @@ import {
   HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import type { ContinuedChat } from "@/hooks/chats/use-continued-chat";
 import type { TaskChatCensusState } from "@/lib/bots-in-tasks/task-chat-census";
 import {
   EMPTY_RECORD_STAND_INS,
@@ -143,6 +144,9 @@ import {
   noteChatListAnswered,
 } from "@/lib/chats/ensure-chats-held";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
+import { taskChatPlaceNow } from "@/lib/canvas/tile-open/chat-open-gate";
+import type { RequestedTile } from "@/lib/canvas/tile-open/intent";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useOpenEpicHandle as openTaskHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHeldLandingStore } from "@/stores/epics/canvas/held-landing-store";
@@ -203,7 +207,7 @@ interface TestState {
   cloudChatListEnabled: boolean;
   /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
   cloudChatListAnswered: boolean;
-  continuedChat: { firstId: string | null; waiting: boolean };
+  continuedChat: { chat: ContinuedChat | null; waiting: boolean };
   /** Whether the `useCloudChatList` mock is reading the list again. */
   cloudChatListFetching: boolean;
   /** When the `useCloudChatList` mock's list was read. */
@@ -296,7 +300,7 @@ const testState = vi.hoisted<TestState>(() => ({
   chatRecordListFailed: false,
   cloudChatListEnabled: true,
   cloudChatListAnswered: true,
-  continuedChat: { firstId: null, waiting: false },
+  continuedChat: { chat: null, waiting: false },
   cloudChatListFetching: false,
   cloudChatListReadAt: 1_000,
   cloudChatListFailed: false,
@@ -529,11 +533,14 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
 
 // What the host says of an id the task does not list; only "chat-second" is
 // ever a second id here.
-vi.mock("@/hooks/chats/use-continued-chat", () => ({
-  useContinuedChatFirstId: (_handle: unknown, chatId: string | null) =>
+vi.mock("@/hooks/chats/use-continued-chat", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-continued-chat")
+  >()),
+  useContinuedChat: (_handle: unknown, chatId: string | null) =>
     chatId === "chat-second"
       ? testState.continuedChat
-      : { firstId: null, waiting: false },
+      : { chat: null, waiting: false },
 }));
 
 // The directory the landing reads, as the sidebar row's reachability does, to
@@ -1033,18 +1040,16 @@ function landingRecord(id: string, type: "chat" | "html" | "spec") {
   return { id, type, name: id, parentId: null, hostId: "host-1" };
 }
 
+/** The tile each open asked for comes to. The opens themselves are mocked. */
 function openedTileRefs(): ReadonlyArray<EpicCanvasTileRef> {
   return tileNavigationMocks.openTile.mock.calls.map(([intent]) => {
-    const { node } = intent as { readonly node: EpicCanvasTileRef };
-    return node;
+    const asked = intent as RequestedTile;
+    return taskChatPlaceNow(EPIC_ID, asked)?.tile ?? asked.node;
   });
 }
 
 function openedTileIds(): ReadonlyArray<string> {
-  return tileNavigationMocks.openTile.mock.calls.map(([intent]) => {
-    const { node } = intent as { readonly node: EpicCanvasTileRef };
-    return node.id;
-  });
+  return openedTileRefs().map((tile) => tile.id);
 }
 
 function settledBotChat(id: string): ChatProjection {
@@ -1172,6 +1177,10 @@ async function withRealCanvas(
     typeof import("@/stores/epics/canvas/store")
   >("@/stores/epics/canvas/store");
   const unmounts: Array<() => void> = [];
+  // An open asks the task's registered session for the computer serving it.
+  const session = vi
+    .spyOn(getOpenEpicRegistry(), "peek")
+    .mockReturnValue(openTaskHandle());
   try {
     testState.nestedFocusEnabled = true;
     testState.useRealCanvasStore = true;
@@ -1191,6 +1200,7 @@ async function withRealCanvas(
     });
   } finally {
     for (const unmount of unmounts) unmount();
+    session.mockRestore();
     testState.useRealCanvasStore = false;
     store.setState(store.getInitialState(), true);
   }
@@ -3360,7 +3370,7 @@ describe("useEpicRouteSynchronization", () => {
             await withRealCanvas("Shared task", async ({ tabId, mount }) => {
               testState.useRealResolver = true;
               testState.records = [landingRecord("chat-first", "chat")];
-              testState.continuedChat = { firstId: null, waiting: true };
+              testState.continuedChat = { chat: null, waiting: true };
               const request = chatRequest(tabId, "chat-second");
               markChatLinkRequest({
                 epicId: EPIC_ID,
@@ -3372,7 +3382,18 @@ describe("useEpicRouteSynchronization", () => {
               expect(told).not.toHaveBeenCalled();
               expect(openedTileIds()).toEqual([]);
 
-              testState.continuedChat = { firstId, waiting: false };
+              testState.continuedChat = {
+                chat:
+                  firstId === null
+                    ? null
+                    : {
+                        ownerUserId: "viewer-1",
+                        hostId: testState.sessionHostId ?? "",
+                        chatId: firstId,
+                        publicationChatId: "chat-second",
+                      },
+                waiting: false,
+              };
               hook.rerender({ ...request });
 
               await waitFor(() => {
@@ -3381,7 +3402,7 @@ describe("useEpicRouteSynchronization", () => {
               });
             });
           } finally {
-            testState.continuedChat = { firstId: null, waiting: false };
+            testState.continuedChat = { chat: null, waiting: false };
             told.mockRestore();
           }
         },

@@ -412,8 +412,9 @@ describe("what a row says", () => {
       expect(vi.mocked(open).mock.calls[0]).toMatchObject([
         BOT.taskId,
         {
-          node: { chatId: "gone-chat", name: "Issue triage" },
+          node: { id: "gone-chat", name: "Issue triage" },
           chatOwnerUserId: BOT.botOwnerKey,
+          asksCopy: true,
         },
       ]);
     },

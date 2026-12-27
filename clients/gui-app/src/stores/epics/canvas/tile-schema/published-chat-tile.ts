@@ -89,9 +89,8 @@ function parsePublishedChatTileRef(
     taskId,
     chatId,
     ownerUserId,
-    // Unlike the triple, a missing owner only costs the composer's reason its
-    // host name - the read still resolves - so it degrades instead of dropping
-    // the tab a user had open.
+    // A tab saved before copies named their computer. It stays open, and says
+    // it has no copy: whose text it would show cannot be told.
     ownerHostId: readNonEmptyString(value.ownerHostId) ?? "",
     ...parseChatMarkField(value.chatMark),
   };

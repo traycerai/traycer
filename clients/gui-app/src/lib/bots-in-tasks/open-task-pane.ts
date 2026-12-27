@@ -1,4 +1,3 @@
-import { v4 as uuidv4 } from "uuid";
 import { readHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
   commitWithoutNavigation,
@@ -6,10 +5,13 @@ import {
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import {
-  chatTileToOpen,
-  otherOwnerHoldsAddress,
+  placeChatTile,
+  taskChatPlaceNow,
 } from "@/lib/canvas/tile-open/chat-open-gate";
-import { settleChatTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import {
+  afterChatOpens,
+  dropWaitingChatOpen,
+} from "@/lib/canvas/tile-open/chat-open-wait";
 import { tileToSave } from "@/lib/canvas/tile-open/tile-to-save";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type {
@@ -17,16 +19,18 @@ import type {
   RequestedTile,
 } from "@/lib/canvas/tile-open/intent";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
-import {
-  chatOpensPublishedCopy,
-  makeChatOpenTileRef,
-} from "@/lib/chats/chat-open-tile-ref";
+import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
+import type { ChatPublication } from "@/lib/chats/chat-publication";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { displayTitle } from "@/lib/display-title";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
+import {
+  useChatTranscriptJumpStore,
+  type ChatTranscriptJumpTarget,
+} from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
@@ -47,8 +51,6 @@ export interface TaskChatOpen {
   readonly ownerHostId: string | null;
   readonly ownerUserId: string | null;
   readonly sessionHostId: string;
-  /** `RequestedChatTile`'s, for a row that knows it. */
-  readonly publishedChatId?: string;
 }
 
 /** A thread as the row that opens it names it. */
@@ -57,7 +59,6 @@ export interface ThreadToOpen {
   readonly title: string;
   readonly hostId: string | null;
   readonly userId: string | null;
-  readonly publishedChatId?: string;
 }
 
 /**
@@ -83,7 +84,6 @@ export function openThread(
     ownerHostId: thread.hostId,
     ownerUserId: thread.userId,
     sessionHostId: handle.hostId,
-    publishedChatId: thread.publishedChatId,
   });
   if (openInMobileTile(taskId, tile, mobileTarget)) return;
   openInSidePane(taskId, tile);
@@ -139,135 +139,64 @@ export function openCreatedThread(created: TaskChatOpen): void {
 }
 
 /**
- * The tab a task's bot or thread opens as. A tab already open for the same
- * chat and owner, live or its published copy, is reused, so one chat never
- * holds two tabs. Otherwise the live chat, or its published copy when the
- * owner is known to refuse the task's store. An unreachable owner still opens
- * live: reachability is a mounted read, and the live tab shows the published
- * copy itself for an owner it cannot reach.
- *
- * The tile is the open gate's answer already, for a caller that reads where the
- * chat shows before it opens.
+ * What a task's bot or thread opens as. A tab already open for it, live or its
+ * published copy, is reused, so one chat never holds two tabs. Otherwise the
+ * live chat, or its published copy when the owner is known to refuse the
+ * task's store. An unreachable owner still opens live: reachability is a
+ * mounted read, and the live tab shows the published copy itself for an owner
+ * it cannot reach.
  */
 export function taskChatTileRef(input: TaskChatOpen): RequestedChatTile {
-  const made = makeChatOpenTileRef({
-    ...input,
-    ownerIsUnreachable: false,
-    ownerRefusesStore: readHostRefusesEpicStore(
-      input.ownerHostId,
-      input.taskId,
-    ),
-  });
-  const requested = { ...made, node: openTabOfChat(input) ?? made.node };
-  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(input.taskId);
   return {
-    ...requested,
-    node: chatTileToOpen({ ...requested, tabId, fresh: false }),
+    ...makeChatOpenTileRef({
+      ...input,
+      ownerIsUnreachable: false,
+      ownerRefusesStore: readHostRefusesEpicStore(
+        input.ownerHostId,
+        input.taskId,
+      ),
+    }),
+    openTabFirst: true,
   };
 }
 
 /**
  * Whether {@link taskChatTileRef} opens the chat as its read-only published
- * copy, decided the same way and without minting a tile: the tab already
- * open for it, another owner's tab at its address, or the owner known to
- * refuse the task's store.
+ * copy.
  */
 export function taskChatOpensPublishedCopy(
   input: Omit<TaskChatOpen, "name">,
 ): boolean {
-  const { taskId, chatId, ownerHostId, ownerUserId, sessionHostId } = input;
-  const open = openTabOfChat(input);
-  if (open !== null && isPublishedChatTileRef(open)) return true;
+  const asked = taskChatTileRef({ ...input, name: "" });
+  const placement = taskChatPlaceNow(input.taskId, asked);
+  return placement === null
+    ? asked.asksCopy === true
+    : placement.kind === "open-copy" || placement.kind === "new-copy";
+}
+
+/**
+ * Sends the chat the caller has just opened as `asked` to `target`. The jump is
+ * parked where the chat's tile reads its jumps: under its owner's host for a
+ * live tile, the session host's and the copy's id for a published copy.
+ */
+export function jumpInOpenedTaskChat(
+  taskId: string,
+  asked: RequestedChatTile,
+  target: ChatTranscriptJumpTarget,
+): void {
+  const jump = (): void => {
+    const tile = taskChatPlaceNow(taskId, asked)?.tile ?? asked.node;
+    useChatTranscriptJumpStore
+      .getState()
+      .requestJump(
+        tile.hostId,
+        isPublishedChatTileRef(tile) ? tile.chatId : tile.id,
+        target,
+      );
+  };
   const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(taskId);
-  const address = { id: chatId, hostId: ownerHostId ?? sessionHostId };
-  if (otherOwnerHoldsAddress(tabId, address, ownerUserId)) return true;
-  return (
-    open === null &&
-    chatOpensPublishedCopy({
-      isChat: true,
-      ownerHostId,
-      ownerUserId,
-      ownerIsUnreachable: false,
-      ownerRefusesStore: readHostRefusesEpicStore(ownerHostId, taskId),
-    })
-  );
-}
-
-/**
- * The tile a task panel bot or thread row dropped in the view tab
- * `viewTabId` opens, as an artifact row's drop does: the chat's tab already
- * open in THAT view, as a fresh instance the drop resolves to a move of the
- * open tab (`placeResolvedCanvasTile` finds it by content) or, on the header
- * strip, places as a copy of its own; otherwise the tile a click opens. Never
- * a tab of another view, and never an instance some canvas already holds.
- */
-export function taskChatDropTileRef(
-  input: TaskChatOpen & { readonly viewTabId: string },
-): EpicCanvasTileRef {
-  const open = openTabOfChatInView(input.viewTabId, input);
-  if (open !== null) return { ...open, instanceId: uuidv4() };
-  return makeChatOpenTileRef({
-    ...input,
-    ownerIsUnreachable: false,
-    ownerRefusesStore: readHostRefusesEpicStore(
-      input.ownerHostId,
-      input.taskId,
-    ),
-  }).node;
-}
-
-/** The chat's live tab where it has one, else its published copy's. */
-function openTabOfChat(
-  input: Omit<TaskChatOpen, "name">,
-): EpicCanvasTileRef | null {
-  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(input.taskId);
-  return tabId === null ? null : openTabOfChatInView(tabId, input);
-}
-
-function openTabOfChatInView(
-  viewTabId: string,
-  input: Omit<TaskChatOpen, "name">,
-): EpicCanvasTileRef | null {
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
-  if (canvas === undefined) return null;
-  const ownerHostId = input.ownerHostId ?? input.sessionHostId;
-  let copy: EpicCanvasTileRef | null = null;
-  for (const ref of Object.values(canvas.tilesByInstanceId)) {
-    if (ref === undefined || !isTabOfChat(ref, input, ownerHostId)) continue;
-    if (!isPublishedChatTileRef(ref)) return ref;
-    copy ??= ref;
-  }
-  return copy;
-}
-
-/**
- * Whether `ref` is a tab of `chat` on `ownerHostId`. A tab whose owner is known
- * and differs from a known one of `chat` is another person's chat under the
- * same id, never this one.
- */
-function isTabOfChat(
-  ref: EpicCanvasTileRef,
-  chat: Pick<TaskChatOpen, "chatId" | "ownerUserId" | "publishedChatId">,
-  ownerHostId: string,
-): boolean {
-  const { chatId, ownerUserId } = chat;
-  if (isPublishedChatTileRef(ref)) {
-    return (
-      ref.chatId === (chat.publishedChatId ?? chatId) &&
-      ref.ownerHostId === ownerHostId &&
-      knownOwnersAgree(ref.ownerUserId, ownerUserId)
-    );
-  }
-  return (
-    ref.type === "chat" &&
-    ref.id === chatId &&
-    ref.hostId === ownerHostId &&
-    knownOwnersAgree(ref.ownerUserId ?? null, ownerUserId)
-  );
-}
-
-function knownOwnersAgree(left: string | null, right: string | null): boolean {
-  return left === null || right === null || left === right;
+  if (tabId === null) jump();
+  else afterChatOpens(tabId, jump);
 }
 
 /**
@@ -305,21 +234,26 @@ export function openInMobileTile(
   return true;
 }
 
-/** The open gate's tile for a pane's own open, which reuses an open tab. */
+/**
+ * The open gate's tile for a pane's own open, which reuses an open tab. `null`
+ * while the open waits, to be run again by `reopen`.
+ */
 function tileToPlace(
   taskId: string,
   tabId: string,
   tile: RequestedTile,
-): EpicCanvasTileRef {
-  const placed = chatTileToOpen({
+  reopen: (tile: RequestedChatTile) => void,
+): EpicCanvasTileRef | null {
+  dropWaitingChatOpen(tabId);
+  const requested = {
     ...tile,
     node: tileToSave(taskId, tile.node),
     chatOwnerUserId: tile.chatOwnerUserId ?? null,
-    tabId,
-    fresh: false,
-  });
-  settleChatTabs(tabId, placed, tile.publishedChatId);
-  return placed;
+  };
+  return placeChatTile(
+    { ...requested, tabId, fresh: false },
+    (publication: ChatPublication) => reopen({ ...requested, publication }),
+  );
 }
 
 /**
@@ -358,11 +292,14 @@ export function openInSidePane(taskId: string, tile: RequestedTile): void {
     );
     return;
   }
-  const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenSidePaneTileFocusTarget(
-      tabId,
-      tileToPlace(taskId, tabId, tile),
+  const prepare = (): NestedFocusTarget | null => {
+    const placed = tileToPlace(taskId, tabId, tile, (answered) =>
+      openInSidePane(taskId, answered),
     );
+    return placed === null
+      ? null
+      : store.prepareOpenSidePaneTileFocusTarget(tabId, placed);
+  };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();
@@ -406,11 +343,14 @@ export function openInBotsPaneOnLeft(
     );
     return;
   }
-  const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenBotsPaneTileFocusTarget(
-      tabId,
-      tileToPlace(taskId, tabId, tile),
+  const prepare = (): NestedFocusTarget | null => {
+    const placed = tileToPlace(taskId, tabId, tile, (answered) =>
+      openInBotsPaneOnLeft(taskId, answered),
     );
+    return placed === null
+      ? null
+      : store.prepareOpenBotsPaneTileFocusTarget(tabId, placed);
+  };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();

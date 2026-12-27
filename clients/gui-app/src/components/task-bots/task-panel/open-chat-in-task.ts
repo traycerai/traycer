@@ -1,6 +1,9 @@
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
-import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import {
+  jumpInOpenedTaskChat,
+  taskChatTileRef,
+} from "@/lib/bots-in-tasks/open-task-pane";
 import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import type { NotificationNavigate } from "@/lib/notifications";
@@ -8,10 +11,7 @@ import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import {
-  useChatTranscriptJumpStore,
-  type ChatTranscriptJumpTarget,
-} from "@/stores/chats/chat-transcript-jump-store";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -41,11 +41,7 @@ export function openTaskForChat(
   });
 }
 
-/**
- * Opens a chat as the task's own list opens it. The jump to `target` is parked
- * for the tile that shows it: the owner's live tile, or the session host's
- * published copy when the owner cannot serve it.
- */
+/** Opens a chat as the task's own list opens it, at `target`. */
 export function openChatInTaskAt(
   navigate: NotificationNavigate,
   { taskId, chatId }: ChatInTask,
@@ -56,7 +52,7 @@ export function openChatInTaskAt(
     // from before it became one would take the open and never the jump.
     retireStaleTerminalTiles(taskId, chatId, chat.hostId);
     if (!openTaskChat(taskId, chatId, null)) return;
-    const { node: tile } = taskChatTileRef({
+    const asked = taskChatTileRef({
       taskId,
       chatId,
       name: chat.title,
@@ -67,8 +63,6 @@ export function openChatInTaskAt(
       }),
       sessionHostId: handle.hostId,
     });
-    useChatTranscriptJumpStore
-      .getState()
-      .requestJump(tile.hostId, chatId, target);
+    jumpInOpenedTaskChat(taskId, asked, target);
   });
 }

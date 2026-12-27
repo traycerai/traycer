@@ -127,7 +127,7 @@ describe("useCloudChatRead - head-keyed refresh", () => {
     await clearChatPartCache(browserChatPartCacheStorage());
   });
 
-  it("qualifies a retained publication by the current owner host after transfer", async () => {
+  it("reads a publication only for the computer that holds the chat, before and after a transfer", async () => {
     const published = await publishCloudChat(DEFAULT_PUBLISH);
     const captureHost = published.head.core.originHostId;
     const transferredHost = "destination-host";
@@ -158,7 +158,10 @@ describe("useCloudChatRead - head-keyed refresh", () => {
       );
     const old = renderReader(captureHost);
     await waitFor(() =>
-      expect(old.result.current.data?.outcome.kind).toBe("ambiguous-identity"),
+      expect(old.result.current.data).toEqual({
+        chat: null,
+        outcome: { kind: "unpublished" },
+      }),
     );
     expect(fixture.partRequests.value).toBe(0);
     old.unmount();
@@ -179,6 +182,7 @@ describe("useCloudChatRead - head-keyed refresh", () => {
       ...DEFAULT_PUBLISH,
       cohorts: [FIRST_COHORT],
     });
+    const ownerHost = v1.head.core.originHostId;
     const fixture = createFixture(servingBehaviour(v1));
 
     const rendered = renderHook(
@@ -186,6 +190,7 @@ describe("useCloudChatRead - head-keyed refresh", () => {
         useCloudChatRead({
           client: fixture.client,
           identity: IDENTITY,
+          expectedOwnerHostId: ownerHost,
           enabled: true,
           recordHeadSha256: props.recordHeadSha256,
         }),
@@ -242,6 +247,7 @@ describe("useCloudChatRead - head-keyed refresh", () => {
 
   it("with `recordHeadSha256: null`, reads once and a repeated null rerender makes no further request", async () => {
     const published = await publishCloudChat(DEFAULT_PUBLISH);
+    const ownerHost = published.head.core.originHostId;
     const fixture = createFixture(servingBehaviour(published));
 
     const rendered = renderHook(
@@ -249,6 +255,7 @@ describe("useCloudChatRead - head-keyed refresh", () => {
         useCloudChatRead({
           client: fixture.client,
           identity: IDENTITY,
+          expectedOwnerHostId: ownerHost,
           enabled: true,
           recordHeadSha256: props.recordHeadSha256,
         }),
@@ -292,6 +299,7 @@ describe("useCloudChatRead - head-keyed refresh", () => {
         useCloudChatRead({
           client: fixture.client,
           identity: clickedIdentity,
+          expectedOwnerHostId: published.head.core.originHostId,
           enabled: true,
           recordHeadSha256: null,
         }),

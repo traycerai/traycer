@@ -78,6 +78,8 @@ const entries = new Map<string, StoredLiveMoveEntry>();
  * from the fenced source host stays silent even if the cloud list is mid-fetch.
  */
 const settledOwners = new Map<string, string>();
+/** Where a move this window saw finish took a chat, by the computer it left. */
+const finishedMoves = new Map<string, string>();
 const listeners = new Set<() => void>();
 
 function keyOf(epicId: string, chatId: string): string {
@@ -191,6 +193,10 @@ export function completeChatLiveMoveRequest(input: {
   const existing = entries.get(key);
   if (!matchesOperation(existing, input.operationId)) return;
   settledOwners.set(key, input.ownerHostId);
+  finishedMoves.set(
+    moveKeyOf(input.epicId, input.chatId, input.sourceHostId),
+    input.ownerHostId,
+  );
   clearMovedChatStreamFailures({
     epicId: input.epicId,
     chatId: input.chatId,
@@ -359,6 +365,23 @@ export function useChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
   return useSyncExternalStore(subscribe, read, read);
 }
 
+function moveKeyOf(epicId: string, chatId: string, fromHostId: string): string {
+  return JSON.stringify([epicId, chatId, fromHostId]);
+}
+
+/**
+ * The computer the person's own chat was moved to from `fromHostId`, as the
+ * move itself answered in this window; `null` for none. Unlike the owner
+ * {@link recordChatMovedOwner} records, it is never read off a list.
+ */
+export function finishedChatMoveHost(
+  epicId: string,
+  chatId: string,
+  fromHostId: string,
+): string | null {
+  return finishedMoves.get(moveKeyOf(epicId, chatId, fromHostId)) ?? null;
+}
+
 /** Records a confirmed owner host after a move or redirect settles. */
 export function recordChatMovedOwner(
   epicId: string,
@@ -394,5 +417,6 @@ export function resetChatLiveMovesForTests(): void {
   }
   entries.clear();
   settledOwners.clear();
+  finishedMoves.clear();
   notify();
 }

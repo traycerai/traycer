@@ -34,6 +34,13 @@ const BASE_INPUT = {
   sessionHostId: "host-session",
 } as const;
 
+/** The chat's own address and owner: which copy that is, the open finds out. */
+const ASKS_THE_COPY = {
+  asksCopy: true,
+  chatOwnerUserId: "user-owner",
+  node: { type: "chat", id: "chat-1", hostId: "host-owner" },
+};
+
 describe("makeChatOpenTileRef", () => {
   it("binds a reachable chat to its persisted owner host", () => {
     const { node: ref } = makeChatOpenTileRef({
@@ -48,20 +55,13 @@ describe("makeChatOpenTileRef", () => {
     });
   });
 
-  it("opens a published copy through the session host when the owner is unreachable", () => {
-    const { node: ref } = makeChatOpenTileRef({
+  it("asks for the published copy when the owner is unreachable", () => {
+    const requested = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerIsUnreachable: true,
     });
 
-    expect(ref).toMatchObject({
-      type: "published-chat",
-      hostId: "host-session",
-      taskId: "epic-1",
-      chatId: "chat-1",
-      ownerUserId: "user-owner",
-      ownerHostId: "host-owner",
-    });
+    expect(requested).toMatchObject(ASKS_THE_COPY);
   });
 
   it.each(["offline", "connecting"] as const)(
@@ -81,19 +81,15 @@ describe("makeChatOpenTileRef", () => {
     },
   );
 
-  it("keeps the published copy when a returned owner refuses the store", () => {
-    const { node: ref } = makeChatOpenTileRef({
+  it("asks for the published copy when a returned owner refuses the store", () => {
+    const requested = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerIsUnreachable: false,
       ownerRefusesStore: true,
       ownerPoolState: "ready",
     });
 
-    expect(ref).toMatchObject({
-      type: "published-chat",
-      hostId: "host-session",
-      ownerUserId: "user-owner",
-    });
+    expect(requested).toMatchObject(ASKS_THE_COPY);
   });
 
   it("routes a formerly refusing owner's chat to the pool once its lease is dead", () => {
@@ -126,16 +122,16 @@ describe("makeChatOpenTileRef", () => {
     {
       where: "in the chat tile in a build with a pool",
       pool: true,
-      ref: { type: "chat", hostId: "host-owner", ownerUserId: "user-owner" },
+      asksCopy: false,
     },
     {
       where: "as the published copy in one without",
       pool: false,
-      ref: { type: "published-chat", hostId: "host-session" },
+      asksCopy: true,
     },
   ])(
     "opens a chat whose host the list calls unreachable, not yet known to be away, $where",
-    ({ pool, ref }) => {
+    ({ pool, asksCopy }) => {
       build.pool = pool;
 
       expect(
@@ -143,8 +139,8 @@ describe("makeChatOpenTileRef", () => {
           ...BASE_INPUT,
           ownerIsUnreachable: true,
           ownerPoolState: "holding",
-        }).node,
-      ).toMatchObject(ref);
+        }).asksCopy,
+      ).toBe(asksCopy);
     },
   );
 
@@ -174,39 +170,15 @@ describe("makeChatOpenTileRef", () => {
     });
   });
 
-  it("opens a published copy through the session host when a reachable owner refuses the epic's store", () => {
-    const { node: ref } = makeChatOpenTileRef({
+  it("asks for the published copy when a reachable owner refuses the epic's store", () => {
+    const requested = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerIsUnreachable: false,
       ownerRefusesStore: true,
     });
 
-    expect(ref).toMatchObject({
-      type: "published-chat",
-      hostId: "host-session",
-      taskId: "epic-1",
-      chatId: "chat-1",
-      ownerUserId: "user-owner",
-      ownerHostId: "host-owner",
-    });
+    expect(requested).toMatchObject(ASKS_THE_COPY);
   });
-
-  it.each([
-    { opens: "its copy", refuses: true, node: { chatId: "chat-2" } },
-    { opens: "live", refuses: false, node: { id: "chat-1" } },
-  ])(
-    "opens $opens a chat published under another id, and says that id",
-    ({ refuses, node }) => {
-      const requested = makeChatOpenTileRef({
-        ...BASE_INPUT,
-        ownerIsUnreachable: false,
-        ownerRefusesStore: refuses,
-        publishedChatId: "chat-2",
-      });
-
-      expect(requested).toMatchObject({ publishedChatId: "chat-2", node });
-    },
-  );
 
   it("keeps the owner-bound live ref when the refusing owner has no persisted cloud user id", () => {
     const { node: ref } = makeChatOpenTileRef({

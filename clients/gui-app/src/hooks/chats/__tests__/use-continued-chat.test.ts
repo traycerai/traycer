@@ -1,7 +1,7 @@
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  useContinuedChatFirstId,
+  useContinuedChat,
   type ListedChats,
 } from "@/hooks/chats/use-continued-chat";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -45,10 +45,11 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 const CHATS = { chats: { byId: { first: {}, other: {} } } };
 const HANDLE: ListedChats = {
   epicId: "task-1",
+  hostId: "host-1",
   store: { getState: () => CHATS, subscribe: () => () => undefined },
 };
 
-describe("useContinuedChatFirstId", () => {
+describe("useContinuedChat", () => {
   beforeEach(() => {
     useAuthStore.setState({
       status: "signed-in",
@@ -59,12 +60,18 @@ describe("useContinuedChatFirstId", () => {
     asked.lookup = "answered";
   });
 
-  it("names the chat that carried on under an id the task does not list", () => {
-    const { result } = renderHook(() =>
-      useContinuedChatFirstId(HANDLE, SECOND),
-    );
+  it("names the viewer's chat on the task's computer that carried on under an id the task does not list", () => {
+    const { result } = renderHook(() => useContinuedChat(HANDLE, SECOND));
 
-    expect(result.current).toEqual({ firstId: "first", waiting: false });
+    expect(result.current).toEqual({
+      chat: {
+        ownerUserId: "u-1",
+        hostId: "host-1",
+        chatId: "first",
+        publicationChatId: SECOND,
+      },
+      waiting: false,
+    });
     expect(asked.chatIds).toEqual(["first", "other"]);
   });
 
@@ -74,20 +81,16 @@ describe("useContinuedChatFirstId", () => {
   ] as const)("while the lookup is %s, waiting is %s", (lookup, waiting) => {
     asked.lookup = lookup;
 
-    const { result } = renderHook(() =>
-      useContinuedChatFirstId(HANDLE, SECOND),
-    );
+    const { result } = renderHook(() => useContinuedChat(HANDLE, SECOND));
 
-    expect(result.current).toEqual({ firstId: null, waiting });
+    expect(result.current).toEqual({ chat: null, waiting });
   });
 
   it("asks nothing about a chat the task lists, or about no chat", () => {
     for (const chatId of ["first", null]) {
-      const { result } = renderHook(() =>
-        useContinuedChatFirstId(HANDLE, chatId),
-      );
+      const { result } = renderHook(() => useContinuedChat(HANDLE, chatId));
 
-      expect(result.current).toEqual({ firstId: null, waiting: false });
+      expect(result.current).toEqual({ chat: null, waiting: false });
       expect(asked.enabled).toBe(false);
     }
   });

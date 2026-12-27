@@ -120,13 +120,12 @@ export interface EpicCanvasSidebarNodeDragData {
   readonly nodeId: string;
   /**
    * The owner of the chat the row stood for at drag start, `null` for an
-   * artifact or a row that names none. With `hostId` it tells the dragged
+   * artifact, for a row that names none and for a name whose chat the task's
+   * records give more than one owner. With `hostId` it tells the dragged
    * chat from another person's chat under the same id (a fork keeps its
    * source's id).
    */
   readonly ownerUserId: string | null;
-  /** `RequestedChatTile`'s, where the row's list knows it. */
-  readonly publishedChatId?: string;
   /**
    * A chat of the task, dragged from its task panel row or from its name
    * anywhere else: on a message box it becomes the chip the box's @-menu gives
@@ -804,9 +803,6 @@ function readSidebarNodeSource(
     hostId: value.hostId,
     nodeId: value.nodeId,
     ownerUserId: isNonEmptyString(value.ownerUserId) ? value.ownerUserId : null,
-    publishedChatId: isNonEmptyString(value.publishedChatId)
-      ? value.publishedChatId
-      : undefined,
     chatRow: value.chatRow === true,
     mentionOnly: value.mentionOnly === true,
     rowKind: readTaskPanelDragRowKind(value.rowKind),

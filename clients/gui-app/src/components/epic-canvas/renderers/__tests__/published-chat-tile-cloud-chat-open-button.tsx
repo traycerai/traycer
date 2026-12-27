@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import {
@@ -10,7 +9,6 @@ import {
 } from "@/lib/chats/chat-open-tile-ref";
 import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
 import { useHostBinding } from "@/lib/host";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 
 /**
  * Presses a chat the cloud lists onto the canvas, with the tile ref the task
@@ -22,7 +20,6 @@ export function CloudChatOpenButton(props: {
   readonly tabId: string;
 }): ReactNode {
   const { chat, tabId } = props;
-  const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
   const directory = useHostBinding()?.directory ?? null;
   const { openTile } = useEpicTileNavigation();
   const name = chat.title ?? "";
@@ -33,19 +30,13 @@ export function CloudChatOpenButton(props: {
       onClick={(event) =>
         openTile(
           {
-            ...(poolChatOpenerRef({
-              chat,
-              name,
-              directory,
-              readingHostId: sessionHostId,
-            }) ??
+            ...(poolChatOpenerRef({ chat, name, directory }) ??
               makeCloudChatOpenTileRef({
                 chat,
                 name,
                 opensLive: cloudChatOpensLive(
                   readHostDirectoryEntry(chat.ownerHostId),
                 ),
-                sessionHostId,
               })),
             target: { tabId },
             gesture: "single",

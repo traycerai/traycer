@@ -13,13 +13,16 @@ import { openInSidePane, type TaskChatRole } from "@/lib/bots-in-tasks";
 import {
   openInBotsPane,
   openInMobileTile,
-  taskChatDropTileRef,
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
 import { recordedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
-import type { RequestedTile } from "@/lib/canvas/tile-open/intent";
+import { chatPlaceNow } from "@/lib/canvas/tile-open/chat-open-gate";
+import type {
+  RequestedChatTile,
+  RequestedTile,
+} from "@/lib/canvas/tile-open/intent";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   getEpicSessionHandleHostId,
@@ -59,12 +62,12 @@ import {
   type TaskPanelView,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { type OpenedChatRow, type TaskChatRow } from "./task-bots-model";
+import type { TaskChatRow } from "./task-bots-model";
 
 /** What a chat's row gives to open it. */
 type ChatRowToOpen = Pick<
-  OpenedChatRow,
-  "id" | "title" | "hostId" | "userId" | "pendingMove" | "publishedChatId"
+  TaskChatRow,
+  "id" | "title" | "hostId" | "userId" | "pendingMove"
 >;
 
 /**
@@ -92,7 +95,6 @@ export function openBotTab(
     ownerHostId: bot.hostId,
     ownerUserId: bot.userId,
     sessionHostId,
-    publishedChatId: bot.publishedChatId,
   });
   if (openInMobileTile(taskId, tile, mobileTarget)) return;
   openInBotsPane(taskId, tile);
@@ -101,19 +103,13 @@ export function openBotTab(
 /** A chat's drag (`chatRow`), as its payload names the chat. */
 type DraggedTaskChat = Pick<
   EpicCanvasSidebarNodeDragData,
-  | "epicId"
-  | "viewTabId"
-  | "nodeId"
-  | "hostId"
-  | "ownerUserId"
-  | "publishedChatId"
-  | "rowKind"
+  "epicId" | "viewTabId" | "nodeId" | "hostId" | "ownerUserId" | "rowKind"
 >;
 
 /**
- * The tile a chat's drag stands for, as its drag chip draws it: see
- * {@link droppedTaskChatTileRef}, without the check that the chat still opens
- * (a mention-only row's chip draws it too).
+ * The tile a chat's drag stands for, as its drag chip draws it: where a drop of
+ * {@link droppedTaskChat} would show the chat, without the check that the chat
+ * still opens (a mention-only row's chip draws it too).
  *
  * `null` when the task is closed, the chat is gone, or another chat now holds
  * its id (`sameChatIdentity`, as a drop on a message box asks).
@@ -122,15 +118,20 @@ export function draggedTaskChatTileRef(
   dragged: DraggedTaskChat,
 ): EpicCanvasTileRef | null {
   const live = liveDraggedChat(dragged);
-  return live === null ? null : dropTileRef(dragged, live);
+  if (live === null) return null;
+  const asked = draggedChatTile(dragged, live);
+  const placement = chatPlaceNow({
+    ...asked,
+    tabId: dragged.viewTabId,
+    fresh: false,
+  });
+  return placement?.tile ?? asked.node;
 }
 
 /**
- * The tile a drop of a chat opens on the canvas or the header strip, read at
- * the drop: the one a click on it opens ({@link openTaskChat}, and for a task
- * panel row {@link openBotTab} or `openThread`), its published copy when its
- * computer refuses the task's store, or its tab already open in the drag's
- * view, as a fresh instance (`taskChatDropTileRef`).
+ * What a drop of a chat asks for on the canvas or the header strip, read at the
+ * drop: what a click on it asks for ({@link openTaskChat}, and for a task panel
+ * row {@link openBotTab} or `openThread`).
  *
  * `null`, and the layout is left alone, when the chat is not the dragged one
  * any more ({@link draggedTaskChatTileRef}) or no longer opens as it did at
@@ -138,16 +139,16 @@ export function draggedTaskChatTileRef(
  * bot or thread of the task, all of which can change while the pointer is
  * down.
  */
-export function droppedTaskChatTileRef(
+export function droppedTaskChat(
   dragged: DraggedTaskChat,
-): EpicCanvasTileRef | null {
+): RequestedChatTile | null {
   const live = liveDraggedChat(dragged);
   if (live === null) return null;
   const opens =
     dragged.rowKind === null
       ? taskChatRole(live.state, live.chat.id) !== null
       : draggedRowOpens(live);
-  return opens ? dropTileRef(dragged, live) : null;
+  return opens ? draggedChatTile(dragged, live) : null;
 }
 
 function draggedRowOpens({ handle, state, chat }: LiveDraggedChat): boolean {
@@ -198,22 +199,20 @@ function liveDraggedChat(dragged: DraggedTaskChat): LiveDraggedChat | null {
   return sameChatIdentity(row, live) ? { handle, state, chat } : null;
 }
 
-function dropTileRef(
+function draggedChatTile(
   dragged: DraggedTaskChat,
   live: LiveDraggedChat,
-): EpicCanvasTileRef {
+): RequestedChatTile {
   // A bot its host is still moving has no role yet; its row drags all the
   // same, to a message box only.
   const role = taskChatRole(live.state, live.chat.id) ?? "bot";
-  return taskChatDropTileRef({
+  return taskChatTileRef({
     taskId: dragged.epicId,
-    viewTabId: dragged.viewTabId,
     chatId: live.chat.id,
     name: chatTitleIn(role, live.chat.title),
     ownerHostId: live.chat.hostId,
-    ownerUserId: live.chat.userId,
+    ownerUserId: dragged.ownerUserId,
     sessionHostId: live.handle.hostId,
-    publishedChatId: dragged.publishedChatId,
   });
 }
 
@@ -328,7 +327,7 @@ export function openTaskArtifact(
 export function openAgentChat(
   taskId: string,
   sessionHostId: string,
-  chat: OpenedChatRow,
+  chat: TaskChatRow,
   mobileTarget: MobileTileOpenTarget | null,
 ): void {
   const tile = taskChatTileRef({
@@ -338,7 +337,6 @@ export function openAgentChat(
     ownerHostId: chat.hostId,
     ownerUserId: chat.userId,
     sessionHostId,
-    publishedChatId: chat.publishedChatId,
   });
   openChatTile(taskId, tile, mobileTarget);
 }
@@ -393,7 +391,6 @@ export function openTaskChatRow(
     ownerHostId: chat.hostId,
     ownerUserId: chat.userId,
     sessionHostId: handle.hostId,
-    publishedChatId: chat.publishedChatId,
   });
   openChatTile(taskId, tile, mobileTarget);
   return true;

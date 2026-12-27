@@ -1433,9 +1433,8 @@ export class TabNavigationController {
         {
           ...chatTileIntent(
             {
-              node: preparation.node,
+              ...preparation,
               chatOwnerUserId: preparation.chatOwnerUserId ?? null,
-              publishedChatId: preparation.publishedChatId,
             },
             { tabId },
             preparation.gesture,

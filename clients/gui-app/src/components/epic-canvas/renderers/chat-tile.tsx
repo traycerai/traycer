@@ -1070,6 +1070,7 @@ export function ChatTile(props: ChatTileProps) {
     hostId: props.node.hostId,
     ownerUserId:
       props.node.type === "chat" ? props.node.ownerUserId : undefined,
+    name: props.node.name,
     isCopy: false,
     viewTabId: props.viewTabId,
     paneId: props.tileId,

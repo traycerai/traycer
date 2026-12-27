@@ -73,7 +73,7 @@ import {
   OpenChatRowsContext,
   type OpenChatRows,
 } from "@/providers/open-chat-rows-context";
-import type { OpenedChatRow, TaskChatRow } from "../task-bots-model";
+import type { TaskChatRow } from "../task-bots-model";
 import {
   useTaskChatNameDrag,
   useTaskPanelChatDrag,
@@ -117,10 +117,7 @@ function taskChatRow(
 }
 
 const BOT_ROW = taskChatRow(BOT_ID, "Builder", null);
-const THREAD_ROW: OpenedChatRow = {
-  ...taskChatRow(THREAD_ID, "Fix the login", BOT_ID),
-  publishedChatId: "thread-1-carried-on",
-};
+const THREAD_ROW = taskChatRow(THREAD_ID, "Fix the login", BOT_ID);
 
 afterEach(() => {
   cleanup();
@@ -231,7 +228,7 @@ async function renderHarness(): Promise<Harness> {
 const queryClient = new QueryClient();
 
 function Panel(): ReactNode {
-  const [rows, setRows] = useState<ReadonlyMap<string, OpenedChatRow>>(
+  const [rows, setRows] = useState<ReadonlyMap<string, TaskChatRow>>(
     () =>
       new Map([
         [BOT_ID, BOT_ROW],
@@ -272,7 +269,7 @@ function Panel(): ReactNode {
 }
 
 function Row(props: {
-  readonly chat: OpenedChatRow;
+  readonly chat: TaskChatRow;
   readonly rowKind: "bot" | "thread";
 }): ReactNode {
   const powers = useChatRowPowers(props.chat.id, props.chat.hostId);
@@ -522,7 +519,6 @@ describe("a task panel row dragged to a message box", () => {
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
-      publishedChatId: "thread-1-carried-on",
       chatRow: true,
       rowKind: "thread",
       title: null,
@@ -824,7 +820,12 @@ describe("a chat's name as a drag source", () => {
     dragWithMouse(name, document.body);
 
     expect(onDrag.mock.calls).toEqual([
-      [carried(UNHOSTED_ID, SESSION_HOST_ID, null)],
+      [
+        {
+          ...carried(UNHOSTED_ID, SESSION_HOST_ID, null),
+          ownerUserId: null,
+        },
+      ],
     ]);
   });
 

@@ -330,7 +330,11 @@ export interface UseCloudChatReadArgs {
    * task - so this hook takes nothing narrower.
    */
   readonly identity: CloudChatIdentity | null;
-  readonly expectedOwnerHostId?: string | undefined;
+  /**
+   * The computer the chat lives on. The cloud may hold another computer's chat
+   * of the same person under the same id, and that one is not read.
+   */
+  readonly expectedOwnerHostId: string;
   readonly enabled: boolean;
   /**
    * The head digest the epic's RECORD row carries for this chat
@@ -442,24 +446,23 @@ export function useCloudChatRead(
           authorizesCloudCapability(useAuthStore.getState().status),
         signal,
       );
-      const head =
-        expectedOwnerHostId === undefined
-          ? null
-          : await port.resolveHead(identity);
-      const row = head?.chat;
+      const head = await port.resolveHead(identity);
+      const row = head.chat;
       if (
         row !== null &&
-        row !== undefined &&
         (row.identity.taskId !== identity.taskId ||
           row.identity.chatId !== identity.chatId ||
-          row.identity.ownerUserId !== identity.ownerUserId ||
-          row.ownerHostId !== expectedOwnerHostId)
+          row.identity.ownerUserId !== identity.ownerUserId)
       ) {
         return {
           chat: null,
           outcome: { kind: "ambiguous-identity", resolvedOwnerUserId: null },
         };
       }
+      // Another computer's chat of the same person: of the one asked for, the
+      // cloud has nothing under this id.
+      if (row !== null && row.ownerHostId !== expectedOwnerHostId)
+        return { chat: null, outcome: { kind: "unpublished" } };
       return await readCloudChat({
         identity,
         // The verdict is re-read by the port before every head and part
@@ -468,10 +471,7 @@ export function useCloudChatRead(
         // own signal goes with it: a reader that unmounts mid-read (its chat
         // set aside, its tab closed) cancels the query, and no later head or
         // part request is sent for it.
-        port:
-          head === null
-            ? port
-            : { ...port, resolveHead: () => Promise.resolve(head) },
+        port: { ...port, resolveHead: () => Promise.resolve(head) },
         // Resolved per read, not captured at module load: sign-out DROPS the
         // store (an already-opened `Cache` handle survives its own deletion, and
         // the no-Cache-API fallback is not in `CacheStorage` at all), so a
@@ -502,12 +502,7 @@ export function useCloudChatRead(
   );
   return useQuery<CloudChatRead, HostRpcError>(
     queryOptions<CloudChatRead, HostRpcError>({
-      queryKey: copyReadKey(
-        expectedOwnerHostId === undefined
-          ? readKey
-          : [...readKey, expectedOwnerHostId],
-        args.retryId,
-      ),
+      queryKey: copyReadKey([...readKey, expectedOwnerHostId], args.retryId),
       queryFn: run,
       enabled:
         args.enabled &&
@@ -628,7 +623,7 @@ export function useCloudChatRead(
  * `__tests__/cloud-chat-payload-list-healing.test.tsx`.
  */
 export function useCloudChatPayloadList(
-  args: UseCloudChatReadArgs,
+  args: Omit<UseCloudChatReadArgs, "expectedOwnerHostId">,
 ): UseQueryResult<
   ResponseOfMethod<HostRpcRegistry, "epic.listCloudChatPayloads">,
   HostRpcError

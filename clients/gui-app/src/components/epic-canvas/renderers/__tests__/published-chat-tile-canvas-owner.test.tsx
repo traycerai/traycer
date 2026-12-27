@@ -42,6 +42,8 @@ import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/publ
 import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
+import { cachePublicationTargets } from "@/lib/chats/__tests__/publication-lookup-fixture";
+import { queryClient } from "@/lib/query-client";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -659,10 +661,10 @@ describe("TabGroupView with the live and published chat renderers", () => {
           return request(method, params, options);
         });
       onTestFinished(() => spy.mockRestore());
-      // The session is at a computer the test directory lists: it answers the
-      // lookup and serves the copy.
-      Object.assign(canvas.session, { hostId: "host-1" });
-      canvas.sessionClientHostId = "host-1";
+      // The session is at the chat's own computer: it answers the lookup and
+      // serves the copy.
+      Object.assign(canvas.session, { hostId: OWNER_NODE.hostId });
+      canvas.sessionClientHostId = OWNER_NODE.hostId;
       openCanvasChat({
         ...OWNER_NODE,
         id: firstId,
@@ -701,8 +703,16 @@ describe("TabGroupView with the live and published chat renderers", () => {
       await expectTheOwnersTranscriptBesideTheirTab();
     });
 
-    it("shows the transcript for an open that states the chat's second id", async () => {
+    it("shows the transcript for an open under the first id, where the second is known", async () => {
       await openTheirTabAtTheFirstId();
+      cachePublicationTargets({
+        hostId: OWNER_NODE.hostId,
+        epicId: TASK_ID,
+        chatIds: [firstId],
+        viewerUserId: "u-1",
+        redirected: [{ chatId: firstId, publicationChatId: secondId }],
+      });
+      onTestFinished(() => queryClient.clear());
       renderCanvas();
       await advanceLegendListTime(0);
 
@@ -716,7 +726,6 @@ describe("TabGroupView with the live and published chat renderers", () => {
                 instanceId: "asked-under-the-first-id",
               },
               chatOwnerUserId: "u-1",
-              publishedChatId: secondId,
             },
             { tabId: TAB_ID },
             "explicit",

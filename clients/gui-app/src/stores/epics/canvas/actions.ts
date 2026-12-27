@@ -76,6 +76,7 @@ import {
 } from "./tile-tree";
 import { createEmptyCanvas } from "./canvas-state";
 import { makeBlankTileRef } from "./tile-schema/blank-tile";
+import { TILE_KIND_PUBLISHED_CHAT } from "./tile-kinds";
 import type { PaneTileOpenOptions } from "@/lib/canvas/tile-open/intent";
 
 /**
@@ -360,6 +361,7 @@ export interface TileIdentity {
   readonly id: string;
   readonly hostId?: string | null;
   readonly ownerUserId?: string;
+  readonly ownerHostId?: string;
 }
 
 /** The bound host of a tile kind that has one; null for the rest. */
@@ -368,8 +370,20 @@ function tileHostId(ref: TileIdentity): string | null {
 }
 
 /**
+ * The host that tells two tiles of one id apart: the bound one, and for a
+ * chat's published copy the computer the chat lives on, not the one that
+ * happens to read the copy. One person's chats on two of their computers can
+ * share an id.
+ */
+function contentHostId(ref: TileIdentity): string | null {
+  return ref.type === TILE_KIND_PUBLISHED_CHAT
+    ? (ref.ownerHostId ?? null)
+    : tileHostId(ref);
+}
+
+/**
  * The dedup lookup an opener uses, holding the whole ref rather than an id
- * alone: same content id AND same bound host.
+ * alone: same content id AND same {@link contentHostId}.
  *
  * Host-minted ids are unique per host, not globally - a cross-host clone
  * carries the source's chat and shell ids verbatim - so id equality alone
@@ -393,7 +407,7 @@ export function findPaneTabForRefExcept(
   node: TileIdentity,
   exceptInstanceId: string | null,
 ): PaneTabLocation | null {
-  const hostId = tileHostId(node);
+  const hostId = contentHostId(node);
   for (const pane of collectPanes(state.root)) {
     for (let index = 0; index < pane.tabInstanceIds.length; index += 1) {
       const instanceId = pane.tabInstanceIds[index];
@@ -402,7 +416,7 @@ export function findPaneTabForRefExcept(
       if (ref === undefined) continue;
       if (
         (ref.id !== node.id && tileContentId(ref) !== tileContentId(node)) ||
-        tileHostId(ref) !== hostId ||
+        contentHostId(ref) !== hostId ||
         (node.type === "chat" &&
           node.ownerUserId !== undefined &&
           (ref.type !== "chat" || ref.ownerUserId !== node.ownerUserId))

@@ -68,7 +68,6 @@ import { TEAM_COMPUTER_LABEL } from "@/lib/chats/locked-row-copy";
 import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import {
   cloudChatRowKey,
-  publishedIdOfListedChat,
   selectUnfoldedCloudChats,
 } from "@/lib/chats/unified-chat-list";
 import { openTileIntoTargetGroup } from "@/lib/commands/actions";
@@ -300,7 +299,6 @@ function classifyLocalChats(
     ctx,
     projection,
     collaboratorRows,
-    publicationChatIdByChatId,
     activeHostId,
     defaultHostId,
     activity,
@@ -333,11 +331,6 @@ function classifyLocalChats(
           ...(publishedOwner === null ? {} : { ownerUserId: publishedOwner }),
         },
         chatOwnerUserId: chat.userId,
-        publishedChatId: publishedIdOfListedChat(
-          chat,
-          activeHostId,
-          publicationChatIdByChatId.get(chat.id),
-        ),
       },
       hostBadge,
     );
@@ -383,7 +376,6 @@ function classifyCloudChats(
     allCloudRows,
     publicationChatIdByChatId,
     collaboratorRows,
-    defaultHostId,
     directory,
   } = inputs;
   const localChatIds = projection?.chats.allIds ?? EMPTY_IDS;
@@ -425,19 +417,13 @@ function classifyCloudChats(
         // Decided when the leaf RUNS, not when the list was built: the
         // owner can come or go while the palette is open.
         const { node: ref, ...requested } =
-          poolChatOpenerRef({
-            chat,
-            name: refName,
-            directory,
-            readingHostId: defaultHostId,
-          }) ??
+          poolChatOpenerRef({ chat, name: refName, directory }) ??
           makeCloudChatOpenTileRef({
             chat,
             name: refName,
             opensLive: cloudChatOpensLive(
               readHostDirectoryEntry(chat.ownerHostId),
             ),
-            sessionHostId: defaultHostId,
           });
         openTileIntoTargetGroup({
           tabId: ctx.activeTabId,
@@ -836,9 +822,8 @@ export function poolChatOpenerRef(args: {
   readonly chat: CloudChatSummary;
   readonly name: string;
   readonly directory: HostDirectoryService | null;
-  readonly readingHostId: string;
 }): RequestedChatTile | null {
-  const { chat, name, directory, readingHostId } = args;
+  const { chat, name, directory } = args;
   if (chat.headSha256 === null) return null;
   const ownerPoolState = readChatOwnerPoolState(chat.ownerHostId, directory);
   if (ownerPoolState === "legacy") return null;
@@ -855,7 +840,7 @@ export function poolChatOpenerRef(args: {
       hostVersion: owner?.version ?? null,
     }),
     name,
-    sessionHostId: readingHostId,
+    sessionHostId: chat.ownerHostId,
     ownerPoolState,
   });
 }

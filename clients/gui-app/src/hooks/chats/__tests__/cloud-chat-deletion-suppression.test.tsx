@@ -65,9 +65,9 @@ import {
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   publicationTargetMap,
-  readCachedChatPublicationId,
   useChatPublicationTargets,
 } from "@/hooks/chats/use-chat-publication-targets";
+import { readCachedChatPublicationId } from "@/lib/chats/chat-publication-answers";
 import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import {
   useEpicChatIds,

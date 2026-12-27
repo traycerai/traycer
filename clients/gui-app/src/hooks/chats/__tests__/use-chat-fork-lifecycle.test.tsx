@@ -18,9 +18,9 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { useChatForkEventQuery } from "@/hooks/chats/use-chat-fork-queries";
 import {
   publicationTargetMap,
-  readCachedChatPublicationId,
   useChatPublicationTargets,
 } from "@/hooks/chats/use-chat-publication-targets";
+import { readCachedChatPublicationId } from "@/lib/chats/chat-publication-answers";
 import { useHostNotificationIndicators } from "@/hooks/notifications/use-host-notification-indicators-query";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { queryKeys } from "@/lib/query-keys";

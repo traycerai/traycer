@@ -4,9 +4,33 @@
  * lands on that tab; an opener that holds a row opens the row's owner's chat.
  */
 import type { ReactNode } from "react";
-import { cleanup, renderHook } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import { A2APeerLink } from "@/components/chat/segments/a2a-peer-link";
+import { commitResolvedCanvasDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
+import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
+import { pickUpWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
+import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
+  recordHostOlderThanDataRefusal,
+  resetHostOlderThanDataRefusalsForTests,
+} from "@/lib/chats/host-older-than-data-refusals";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import {
@@ -37,9 +61,10 @@ import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { findPaneById } from "@/stores/epics/canvas/tile-tree";
+import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import {
@@ -68,6 +93,10 @@ vi.mock(
     };
   },
 );
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => () => Promise.resolve(),
+}));
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({ status: "reachable", hostLabel: "Host" }),
 }));
@@ -372,5 +401,177 @@ describe.each(BY_ROW)("$opener, which holds B's row", ({ press }) => {
 
     expect(frontTile(tabId)).toMatchObject(B_COPY);
     expect(canvasOf(tabId).tilesByInstanceId[A_TAB.instanceId]).toBe(theirs);
+  });
+});
+
+/**
+ * B's chat is the row the task holds, with a published copy, beside the tab in
+ * front. `refused`: the chat's computer refused the task's data.
+ */
+function openTwoOwnersTask(input: {
+  readonly recorded: "both" | "only B";
+  readonly refused: boolean;
+  readonly tabs: ReadonlyArray<EpicCanvasTileRef>;
+}): string {
+  onTestFinished(() => resetHostOlderThanDataRefusalsForTests());
+  warmEpicAtHost(
+    TASK_ID,
+    [
+      chatProjection(CHAT_ID, {
+        userId: OWNER_B,
+        hostId: CHAT_HOST_ID,
+        chatKind: "bot",
+        ownedByViewer: false,
+      }),
+    ],
+    SESSION_HOST_ID,
+  );
+  holdChatRecordRefs(
+    TASK_ID,
+    CHAT_ID,
+    CHAT_HOST_ID,
+    input.recorded === "both" ? [OWNER_A, OWNER_B] : [OWNER_B],
+  );
+  handleHostIds.set(sessionOf(), SESSION_HOST_ID);
+  publishCopyOfB();
+  if (input.refused) {
+    recordHostOlderThanDataRefusal({
+      hostId: CHAT_HOST_ID,
+      epicId: TASK_ID,
+      hostVersion: null,
+      now: 1,
+    });
+  }
+  const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
+  for (const tab of input.tabs)
+    useEpicCanvasStore.getState().openTileInTab(tabId, tab);
+  return tabId;
+}
+
+const LIVE_WITH_NO_OWNER = {
+  type: "chat",
+  id: CHAT_ID,
+  hostId: CHAT_HOST_ID,
+};
+
+describe("an agent's reference to a chat on a computer that refuses the task's data", () => {
+  function pressReference(tabId: string): void {
+    const { result } = renderHook(
+      () =>
+        useEpicAgentOpenRef({
+          epicId: TASK_ID,
+          nodeId: CHAT_ID,
+          name: "Chat",
+        }),
+      { wrapper: sessionWrapper },
+    );
+    act(() => openRequested(tabId, result.current()));
+  }
+
+  it("opens the live tab naming no owner, where two people hold the address", () => {
+    const tabId = openTwoOwnersTask({
+      recorded: "both",
+      refused: true,
+      tabs: [FRONT_TAB],
+    });
+
+    pressReference(tabId);
+
+    const front = frontTile(tabId);
+    expect(front).toMatchObject(LIVE_WITH_NO_OWNER);
+    expect(front).not.toHaveProperty("ownerUserId", expect.any(String));
+    expect(tileCount(tabId)).toBe(2);
+  });
+
+  it("opens the copy of the one owner recorded", () => {
+    const tabId = openTwoOwnersTask({
+      recorded: "only B",
+      refused: true,
+      tabs: [FRONT_TAB],
+    });
+
+    pressReference(tabId);
+
+    expect(frontTile(tabId)).toMatchObject(B_COPY);
+  });
+});
+
+describe("a Sent or Received card's agent name dragged to a pane, where two people hold the address", () => {
+  function dragName(tabId: string): void {
+    const dragged: Array<EpicCanvasDragSourceData | null> = [];
+    render(
+      <EpicSessionContext value={sessionOf()}>
+        <EpicViewTabContext.Provider value={tabId}>
+          <DragSurface onDrag={(source) => dragged.push(source)}>
+            <A2APeerLink
+              peer={{
+                epicId: TASK_ID,
+                agentId: CHAT_ID,
+                hostId: CHAT_HOST_ID,
+                title: "Chat",
+                surface: "gui",
+                bot: null,
+              }}
+              name="The agent"
+              jump={null}
+            />
+          </DragSurface>
+        </EpicViewTabContext.Provider>
+      </EpicSessionContext>,
+    );
+    pickUpWithMouse(screen.getByText("The agent"))(document.body);
+    const source = dragged.at(0);
+    if (source === undefined || source === null) {
+      throw new Error("the name started no drag");
+    }
+    const [pane] = collectPanes(canvasOf(tabId).root);
+    act(() => {
+      commitResolvedCanvasDrop(
+        {
+          source,
+          target: {
+            kind: "artifact-tab-group-body",
+            viewTabId: tabId,
+            groupId: pane.id,
+            tabCount: pane.tabInstanceIds.length,
+          },
+          preview: {
+            kind: "artifact-tab-group-body",
+            groupId: pane.id,
+            position: "center",
+          },
+        },
+        (_epicId, _viewTabId, prepare) => prepare(),
+      );
+    });
+  }
+
+  it("lands on the open tab at the address", () => {
+    const tabId = openTwoOwnersTask({
+      recorded: "both",
+      refused: false,
+      tabs: [A_TAB, FRONT_TAB],
+    });
+    const theirs = canvasOf(tabId).tilesByInstanceId[A_TAB.instanceId];
+
+    dragName(tabId);
+
+    expect(tileCount(tabId)).toBe(2);
+    expect(frontTile(tabId)).toBe(theirs);
+  });
+
+  it("opens a live tab, no copy, where the computer refuses and no tab is open", () => {
+    const tabId = openTwoOwnersTask({
+      recorded: "both",
+      refused: true,
+      tabs: [FRONT_TAB],
+    });
+
+    dragName(tabId);
+
+    const front = frontTile(tabId);
+    expect(front).toMatchObject(LIVE_WITH_NO_OWNER);
+    expect(front).not.toHaveProperty("ownerUserId", expect.any(String));
+    expect(tileCount(tabId)).toBe(2);
   });
 });
