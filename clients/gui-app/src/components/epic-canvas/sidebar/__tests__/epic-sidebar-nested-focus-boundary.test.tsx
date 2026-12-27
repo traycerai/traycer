@@ -766,9 +766,16 @@ function renderPanel() {
 
 describe("sidebar navigation boundary (back/forward regression fixes)", () => {
   beforeEach(() => {
-    testState.deleteArtifactMutateAsync.mockResolvedValue({
-      deleted: true,
-    } satisfies DeleteArtifactResponse);
+    testState.deleteArtifactMutateAsync.mockImplementation(
+      ({ artifactId }: { readonly artifactId: string }) => {
+        testState.records = testState.records.filter(
+          (record) => record.id !== artifactId,
+        );
+        return Promise.resolve({
+          deleted: true,
+        } satisfies DeleteArtifactResponse);
+      },
+    );
     testState.deleteChatMutateAsync.mockResolvedValue({
       deleted: true,
       publicationChatId: null,

@@ -927,15 +927,18 @@ export function createEpicReplicaRuntime(
 
   function finishDeleteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
-    confirmed: boolean,
-  ): void {
+    deleted: boolean | undefined,
+  ): "refused" | "recorded" {
     if (
-      command.intent.kind !== "delete-artifact" ||
-      taskFenced ||
-      transportDetached
-    )
-      return;
-    records.overlay.finishDelete(command.commandId, confirmed);
+      command.intent.kind === "delete-artifact" &&
+      !taskFenced &&
+      !transportDetached
+    ) {
+      records.overlay.finishDelete(command.commandId, deleted === true);
+    }
+    return deleted === false && isGuardedArtifactDelete(command.intent)
+      ? "refused"
+      : "recorded";
   }
 
   const laneOutcomes = createLaneWriteOutcomes({
@@ -1038,7 +1041,13 @@ export function createEpicReplicaRuntime(
       );
       // Before the queue publishes the commit this returns.
       laneOutcomes.applied(command, result.lane);
-      finishDeleteSend(command, result.deleted === true);
+      if (finishDeleteSend(command, result.deleted) === "refused") {
+        return {
+          kind: "superseded",
+          observedAtMs: environment.clock.now(),
+          via: "authoritative-projection",
+        };
+      }
       const predecessor = predecessorSends.get(command.commandId);
       if (predecessor !== undefined && predecessor !== null) {
         predecessor.confirmed = true;
@@ -1071,8 +1080,17 @@ export function createEpicReplicaRuntime(
   function prepareWriteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): boolean {
-    const { commandId } = command;
+    const { commandId, intent } = command;
     if (!adoptedBeforeSend.has(commandId) && attemptedAdoptedId !== commandId) {
+      if (
+        installedArm === "lanes" &&
+        intent.kind === "delete-artifact" &&
+        intent.confirmedWitness !== undefined &&
+        command.mayHaveRun !== true &&
+        (intent.confirmedWitness === null ||
+          !records.validateDeleteConfirmation(intent, intent.confirmedWitness))
+      )
+        return false;
       // A lane write's proof stays until it settles: its commit passes the
       // values it was confirmed on to the writes behind it.
       if (writeAdoptionBaselines.get(commandId)?.kind !== "lane") {
