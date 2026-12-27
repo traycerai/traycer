@@ -84,6 +84,7 @@ function openPanel() {
   startEnvironmentListClock();
   directory.client = new PoolArmClient();
   const network = {
+    delayed: null as Promise<never> | null,
     directoryReads: 0,
     chatReads: 0,
     offline: false,
@@ -92,6 +93,7 @@ function openPanel() {
   const harness = mountTeamPage(poolSource("admin"), {
     "epic.listCloudChats": () => {
       network.chatReads++;
+      if (network.delayed !== null) return network.delayed;
       if (network.offline || network.refused)
         return Promise.reject(
           hostFailure(
@@ -318,3 +320,43 @@ it("does not retry a recovery read again when the same pool also announces avail
   expect(list.calls).toBe(2);
   expect(list.state.status).toBe("error");
 });
+
+it.each([
+  "online then pool",
+  "online then verified",
+  "pool then another pool recovery",
+])(
+  "rechecks a late failure when a distinct recovery overtakes the retry (%s)",
+  async (sequence) => {
+    const { result, network, read, verified } = openPanel();
+    await advanceEnvironmentTime(10);
+    network.offline = true;
+    await read("epic.listCloudChats");
+    expect(result.current).toBe("failed");
+    await advanceEnvironmentTime(180_000);
+    const held = Promise.withResolvers<never>();
+    network.delayed = held.promise;
+    if (sequence === "pool then another pool recovery") {
+      poolState.ready = true;
+      poolState.signal();
+      poolState.ready = false;
+      poolState.signal();
+    } else {
+      window.dispatchEvent(new Event("online"));
+    }
+    await advanceEnvironmentTime(500);
+    expect(network.chatReads).toBe(3);
+    network.offline = false;
+    network.delayed = null;
+    if (sequence === "online then verified") verified("viewer");
+    else {
+      poolState.ready = true;
+      poolState.signal();
+    }
+    expect(network.chatReads).toBe(3);
+    held.reject(hostFailure("RPC_ERROR", "epic.listCloudChats"));
+    await advanceEnvironmentTime(10);
+    expect(network.chatReads).toBe(4);
+    expect(result.current).toBe("complete");
+  },
+);

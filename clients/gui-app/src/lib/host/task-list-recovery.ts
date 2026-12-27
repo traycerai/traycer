@@ -53,7 +53,11 @@ export function subscribeTaskListRecovery<
   const { hostClient, directory, auth } = binding;
   let disposed = false;
   const waiting = new WeakSet<Promise<unknown>>();
-  const recover = (includeDirectory: boolean) => {
+  // Readiness and availability can both announce the same pool recovery.
+  // A later recovery can still overtake this one's request.
+  let poolReads = new WeakSet<Promise<unknown>>();
+  const recover = (source: "pool" | "wake" | "verified") => {
+    const startedHere = source === "pool" ? poolReads : null;
     const viewer = viewerNow();
     if (disposed || viewer === null) return;
     const localHostId = directory.getLocalHostId();
@@ -70,21 +74,28 @@ export function subscribeTaskListRecovery<
         { type: "active", queryKey: query.queryKey, exact: true },
         { cancelRefetch: false },
       );
-      // A single recovery can announce both pool readiness and availability.
-      // Don't attach another retry to the request we just started.
-      if (query.promise !== undefined) waiting.add(query.promise);
+      if (query.promise !== undefined) startedHere?.add(query.promise);
     };
     for (const query of cache.findAll({
       type: "active",
       queryKey: hostQueryKeys.base(),
     })) {
       if (
-        !readsThroughThisNetwork(query, viewer, localHostId, includeDirectory)
+        !readsThroughThisNetwork(
+          query,
+          viewer,
+          localHostId,
+          source !== "verified",
+        )
       )
         continue;
       const attempt = query.promise;
       if (query.state.fetchStatus === "idle") retry(query);
-      else if (attempt !== undefined && !waiting.has(attempt)) {
+      else if (
+        attempt !== undefined &&
+        !waiting.has(attempt) &&
+        !startedHere?.has(attempt)
+      ) {
         waiting.add(attempt);
         // A read sent before the network returned may fail just after it.
         // Let that attempt settle, and never replace a newer read.
@@ -101,13 +112,13 @@ export function subscribeTaskListRecovery<
       }
     }
   };
-  const stopWake = subscribeWakeSignals(runnerHost, () => recover(true));
+  const stopWake = subscribeWakeSignals(runnerHost, () => recover("wake"));
   const stopHost = hostClient.onChange((event) => {
     if (
       event.reason === "availability-recovered" &&
       event.currentHostId === POOL_HOST_ID
     )
-      recover(true);
+      recover("pool");
   });
   // An outage can end without an OS network change. Readiness notifications
   // include other sessions, so only react to this viewer's pool coming back.
@@ -121,13 +132,15 @@ export function subscribeTaskListRecovery<
   const stopPool = subscribeRemoteSessionReadiness(() => {
     const previous = ready;
     ready = readyViewer();
-    if (ready !== null && ready !== previous) recover(true);
+    if (ready === previous) return;
+    if (previous !== null) poolReads = new WeakSet();
+    if (ready !== null) recover("pool");
   });
   const stopVerified = auth
     .getRequestContextProvider()
     .onSessionVerified((era) => {
       // subscribeSignInReadsReask already covers the directory on this edge.
-      if (era.identity === viewerNow()) recover(false);
+      if (era.identity === viewerNow()) recover("verified");
     });
   return () => {
     disposed = true;
