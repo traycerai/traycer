@@ -58,6 +58,9 @@ const SOLO_NAMES: ReadonlyArray<string> = [
   "SD",
 ];
 
+/** Between a plate's name and its count. */
+const SEPARATOR = " · ";
+
 interface PlateReading {
   /** The form of its name a plate says, or `null` for one that says none. */
   readonly name: string | null;
@@ -72,10 +75,16 @@ function cutToPlate(text: string): string {
     : `${text.slice(0, OFFICE_SIGN_PLATE_MAX_CHARS - 1)}…`;
 }
 
-/** A plate taken apart: only what follows a separator is no part of the name. */
+/**
+ * A plate taken apart at its last separator. A shorter form of a name can look
+ * like a count, "2" or "Ops A · 2", so the text alone does not say which it is:
+ * a plate that owes a count has one at its end, and any other one is its name
+ * wherever it can be.
+ */
 export function readPlate(
   office: DrawnOffice,
   { sign, text }: OfficeSignToDraw,
+  owesCount: boolean,
 ): PlateReading {
   const owner = sign.ownerAgentId;
   const names =
@@ -86,17 +95,23 @@ export function readPlate(
           ...officePlateRungs(nameOf(office, owner)),
         ];
   const said = cutToPlate(text);
-  const name =
-    names.find((one) => said === one || said.startsWith(`${one} · `)) ?? null;
-  const rest = name === null ? said : said.slice(name.length);
-  return { name, rest: rest.replace(/^ · /, "") };
+  if (!owesCount && names.includes(said)) return { name: said, rest: "" };
+  const end = said.lastIndexOf(SEPARATOR);
+  const name = end < 0 ? null : said.slice(0, end);
+  return name !== null && names.includes(name)
+    ? { name, rest: said.slice(end + SEPARATOR.length) }
+    : { name: null, rest: said };
 }
 
 /** The number on a sign, or `null` for one that only names. */
-function countOn(office: DrawnOffice, entry: OfficeSignToDraw): string | null {
+function countOn(
+  office: DrawnOffice,
+  entry: OfficeSignToDraw,
+  owesCount: boolean,
+): string | null {
   if (entry.sign.kind !== "plate") return entry.text;
-  const said = readPlate(office, entry).rest.replace(/ live solos$/, "");
-  return said === "" ? null : said;
+  const { rest } = readPlate(office, entry, owesCount);
+  return rest === "" ? null : rest.replace(/ live solos$/, "");
 }
 
 /** Whether `said` is how many these are, or how many in each state. */
@@ -524,12 +539,9 @@ function misread(
   entry: OfficeSignToDraw | undefined,
   zoom: number,
 ): string | null {
-  const said = entry === undefined ? null : countOn(office, entry);
-  if (said === null) {
-    return due.countsAt(zoom)
-      ? `${due.name} has no number, but ${entry?.text ?? "is not there"}`
-      : null;
-  }
+  const owesCount = due.countsAt(zoom);
+  const said = entry === undefined ? null : countOn(office, entry, owesCount);
+  if (said === null) return owesCount ? `${due.name} has no number` : null;
   return due.isRight(said) ? null : `${due.name} reads ${said}`;
 }
 
@@ -548,7 +560,7 @@ export function signFaults(office: DrawnOffice): ReadonlyArray<string> {
       const wrong = misread(office, one, entry, zoom);
       const isLeftOut =
         entry !== undefined &&
-        countOn(office, entry) !== null &&
+        countOn(office, entry, one.countsAt(zoom)) !== null &&
         !isDrawn(entry);
       return [
         ...(wrong === null ? [] : [wrong]),

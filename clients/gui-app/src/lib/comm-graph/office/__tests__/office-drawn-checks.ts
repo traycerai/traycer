@@ -138,7 +138,7 @@ const plates: PlaceCheck = ({ office }, opened) => {
   for (const zoom of LETTERED_ZOOMS) {
     for (const entry of lettersAt(office, zoom).signs) {
       if (entry.sign.kind !== "plate") continue;
-      const { name, rest } = readPlate(office, entry);
+      const { name, rest } = readPlate(office, entry, false);
       if (name === null && !/^\d/.test(rest)) {
         wrong.push(`the plate of ${entry.sign.ownerAgentId} reads ${rest}`);
       }
