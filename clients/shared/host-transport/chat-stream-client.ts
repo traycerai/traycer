@@ -558,7 +558,13 @@ export class ChatStreamClient {
   private readonly session: IStreamSession;
   private readonly parts = new ChatPartDecoder(
     (frame) => this.session.sendClientFrame(frame, null),
-    () => this.session.requestReconnect(),
+    () => {
+      // A held reconnect can continue without asking for fresh parameters.
+      // Only the owner can replace this logical stream and its guards.
+      if (this.closed) return;
+      this.close();
+      this.callbacks.parts?.restart();
+    },
   );
   private readonly callbacks: ChatStreamCallbacks;
   private readonly epicId: string;
@@ -636,13 +642,20 @@ export class ChatStreamClient {
     };
     this.session.onServerFrame((envelope, binaryPayload) => {
       if (this.closed) return;
-      const route = this.parts.route(envelope, binaryPayload, checked);
+      const route = this.parts.route(
+        envelope,
+        binaryPayload,
+        checked,
+        this.epicId,
+        this.chatId,
+      );
       if (route === "consumed") return;
       if (route === "legacy") checked();
       this.handleServerFrame(envelope, binaryPayload);
     });
     let awaitingRecoveryOpen = requiredPoolStreamHandshake !== undefined;
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
+      if (this.closed && this.callbacks.parts) return;
       if (
         status === "closed" ||
         (status === "reconnecting" && continuity !== "held")

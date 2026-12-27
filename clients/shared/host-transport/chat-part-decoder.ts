@@ -43,6 +43,8 @@ export interface ChatPartReservation {
 }
 
 export interface ChatPartReader {
+  /** Open a new logical subscription, retaining the last committed view. */
+  readonly restart: () => void;
   /** Return null for unsupported views, unproved hops or insufficient space. */
   readonly reserve: (
     attempt: number,
@@ -56,6 +58,7 @@ interface Attachment {
   readonly reader: ChatPartReservation;
   allowOpening: boolean;
   ordinaryPreview: boolean;
+  committed: boolean;
   producerSeen: boolean;
   retired: { readonly generation: number; readonly transfer: number } | null;
   opening: { readonly generation: number; readonly transfer: number } | null;
@@ -140,6 +143,7 @@ export class ChatPartDecoder {
       reader: reservation,
       allowOpening,
       ordinaryPreview: false,
+      committed: false,
       producerSeen: false,
       opening: null,
       bootstrap: null,
@@ -187,6 +191,7 @@ export class ChatPartDecoder {
       control,
     });
     if (!parsed.success || !current.budget.control(parsed.data.control)) return;
+    if (control.type === "applied") current.committed = true;
     const preview = current.opening;
     this.send(
       guardHostDispatch(
@@ -205,6 +210,8 @@ export class ChatPartDecoder {
     envelope: StreamFrameEnvelope,
     bytes: Uint8Array | null,
     checked: () => void,
+    epicId: string,
+    chatId: string,
   ): "legacy" | "preview" | "consumed" {
     const current = this.active;
     if (this.fenced) return "consumed";
@@ -213,8 +220,12 @@ export class ChatPartDecoder {
       return "consumed";
     }
     if (!current) return "legacy";
-    if (bytes !== null) return "consumed";
-    if (current.bootstrap) return "consumed";
+    if (
+      bytes !== null ||
+      envelope.epicId !== epicId ||
+      envelope.chatId !== chatId
+    )
+      return "consumed";
     if (envelope.kind === "openingTranscriptState") {
       const parsed = chatSubscribeV175.serverFrameSchema.safeParse(envelope);
       if (!parsed.success || parsed.data.kind !== "openingTranscriptState")
@@ -223,6 +234,7 @@ export class ChatPartDecoder {
       this.retireOpening(current);
       current.reader.withdraw(state);
       if (
+        !current.committed &&
         state !== "frozen" &&
         state !== "questioned" &&
         this.active === current
@@ -230,8 +242,14 @@ export class ChatPartDecoder {
         this.disconnect();
       return "preview";
     }
+    if (current.bootstrap) return "consumed";
     if (current.allowOpening && envelope.kind === "openingTranscript") {
-      if (!chatSubscribeV175.serverFrameSchema.safeParse(envelope).success)
+      const opening = chatSubscribeV175.serverFrameSchema.safeParse(envelope);
+      if (
+        !opening.success ||
+        opening.data.kind !== "openingTranscript" ||
+        opening.data.chat.id !== chatId
+      )
         return "consumed";
       current.ordinaryPreview = true;
       return "preview";
@@ -241,9 +259,12 @@ export class ChatPartDecoder {
       (envelope.kind === "skeletonChunk" || envelope.kind === "range")
     )
       return "preview";
+    if (envelope.kind !== "snapshot") return "consumed";
+    const fallback = chatSubscribeV175.serverFrameSchema.safeParse(envelope);
     if (
-      envelope.kind !== "snapshot" ||
-      !chatSubscribeV175.serverFrameSchema.safeParse(envelope).success
+      !fallback.success ||
+      fallback.data.kind !== "snapshot" ||
+      fallback.data.snapshot.chat.id !== chatId
     )
       return "consumed";
     this.reset();
@@ -283,6 +304,17 @@ export class ChatPartDecoder {
       packet.transfer === current.retired.transfer
     )
       return;
+    if (bound && "transfer" in packet && packet.transfer !== bound.transfer) {
+      const terminal = current.budget.terminal(packet.transfer);
+      if (terminal) {
+        this.control(attempt, {
+          generation,
+          transfer: packet.transfer,
+          type: packet.type === "cancelled" ? "cancelAck" : terminal,
+        });
+        return;
+      }
+    }
     current.producerSeen = true;
     if (packet.type === "fragment" && bytes) {
       const { transfer, begin } = packet;
