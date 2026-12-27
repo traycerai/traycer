@@ -35,6 +35,7 @@ function View(props: {
       showsNumbers={props.showsNumbers ?? true}
       archived={props.archived ?? null}
       notKnownLine={null}
+      nowRowEnd={null}
     />
   );
 }

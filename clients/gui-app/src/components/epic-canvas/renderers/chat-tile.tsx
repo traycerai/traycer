@@ -1491,6 +1491,7 @@ function useChatTileTranscript(
     routingOwnerUserId,
     eviction: {
       served: opensForDropped,
+      ownerPoolState,
       held: dropHeld,
       hostRefuses: hostRefuses && !arriving,
     },
@@ -1928,7 +1929,12 @@ function useTriggerSession({
   };
 }
 
-function resolveLiveChatBanner(input: {
+function useLiveChatBanner(input: {
+  readonly eviction: {
+    readonly served: boolean;
+    readonly hostRefuses: boolean;
+    readonly ownerPoolState: ChatPeerState;
+  };
   readonly keepOwner: boolean;
   readonly hasSandboxLine: boolean;
   readonly reachabilityStatus: HostReachability["status"];
@@ -1947,6 +1953,13 @@ function resolveLiveChatBanner(input: {
   readonly offline: boolean;
   readonly retryRowAction: ChatOriginalComputerRetry | null;
 } {
+  // A dropped chat can stay on its copy indefinitely. Once its computer
+  // takes it back, only a manual Retry can restart a silent first read.
+  const { served, hostRefuses, ownerPoolState } = input.eviction;
+  const stalledReturn = useLoadDeadline(
+    served && ownerPoolState === "ready" ? input.tabHostId : null,
+    CHAT_LOAD_DEADLINE_MS,
+  );
   // The sandbox or reconnecting line already explains the wait.
   const strip =
     input.keepOwner || input.hasSandboxLine
@@ -1995,9 +2008,10 @@ function resolveLiveChatBanner(input: {
       ),
     };
   }
-  const retryRowAction = input.snapshotLoaded
-    ? input.originalComputerRetry
-    : null;
+  const retryRowAction =
+    input.snapshotLoaded && (!served || hostRefuses || stalledReturn)
+      ? input.originalComputerRetry
+      : null;
   if (strip === "starting") {
     // The bound host is coming back: this machine's host hasn't published
     // yet (boot/ensure/wake), or the host's lease vouches for a restart it
@@ -2505,7 +2519,8 @@ function LiveChatTile(props: ChatTileProps) {
     banner: deadTileBanner,
     retryRowAction,
     offline,
-  } = resolveLiveChatBanner({
+  } = useLiveChatBanner({
+    eviction,
     keepOwner,
     hasSandboxLine: sandbox.line !== null,
     reachabilityStatus: reachability.status,
@@ -9506,11 +9521,22 @@ function useChatTileSessionViewModel(
       : null,
     "live",
   );
+  const showingCopy = isCopy || isPoolAtRest;
+  // If the host sets the chat aside, keep the space the copy had already
+  // reserved. A chat that opened set aside has no composer to make room for.
+  const copyWithInput = showingCopy && !inputClosed;
+  const showedCopyWithInput = useShownOnce(copyWithInput);
+  const reserveComposer =
+    (copyWithInput ||
+      (showedCopyWithInput && readOnlyReason === "set-aside")) &&
+    (qualifiedRecord?.ownedByViewer === true ||
+      (currentUserId !== null && sourceOwnerUserId === currentUserId));
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
-      isCopy: isCopy || isPoolAtRest,
+      isCopy: showingCopy,
+      reserveComposer,
       awayDraft,
       isViewer: readsOnly,
       sandboxesReadOnly,
@@ -9526,8 +9552,8 @@ function useChatTileSessionViewModel(
         !sendingPausedForAccess && (captureConnection || evictedSend?.parks),
     }),
     [
-      isCopy,
-      isPoolAtRest,
+      showingCopy,
+      reserveComposer,
       awayDraft,
       readsOnly,
       sandboxesReadOnly,
