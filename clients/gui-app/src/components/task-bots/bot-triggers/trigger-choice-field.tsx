@@ -75,6 +75,7 @@ export function FixedChoiceField(
         label={props.label}
         summary={stored === null ? choices.all : tickedLabels(options, stored)}
         any={null}
+        offersAny={false}
         emptiable={false}
         search={null}
         options={options}
@@ -102,10 +103,15 @@ export function ListedChoiceField(
 ) {
   const { choices, stored } = props;
   const openLink = useOpenLink();
-  const list = useListedChoices(props.source, choices.scopeKind, true);
+  const { unsent } = choices;
+  const list = useListedChoices(
+    props.source,
+    choices.scopeKind,
+    true,
+    unsent !== null,
+  );
   const kept = useKeptChoices(choices, stored);
   const { manageUrl } = list;
-  const { unsent } = choices;
   const read = listRead(list, choices.plural);
   const fix =
     unsent === null || manageUrl === null
@@ -175,6 +181,7 @@ export function ListedChoiceField(
             : pickedSummary(choices, stored, options, unread)
         }
         any={choices.any}
+        offersAny={!none}
         emptiable={choices.choose !== null}
         search={choices.searchable ? `Search ${choices.plural}` : null}
         // Until the list is read, only what was ticked is known to be in it.

@@ -19,8 +19,14 @@ export function useListedChoices(
   source: TriggerCountSource,
   scopeKind: string,
   enabled: boolean,
+  rereads: boolean,
 ): BotTriggerScopeOptions {
-  const list = useBotTriggerWholeOptions({ ...source, scopeKind, enabled });
+  const list = useBotTriggerWholeOptions({
+    ...source,
+    scopeKind,
+    enabled,
+    rereads,
+  });
   useNextPages(list, true);
   return list;
 }

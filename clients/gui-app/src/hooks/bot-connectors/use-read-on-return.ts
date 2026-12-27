@@ -1,10 +1,10 @@
 import { use, useEffect } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import type { RefetchOptions } from "@tanstack/react-query";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
 /** Reads again when the person comes back to this window, or to the phone. */
 export function useReadOnReturn(
-  refetch: UseQueryResult["refetch"],
+  refetch: (options: RefetchOptions) => Promise<unknown>,
   watched: boolean,
 ): void {
   const runner = use(RunnerHostContext);
