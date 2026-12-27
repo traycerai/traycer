@@ -73,6 +73,7 @@ export interface ComposerRunSettingsStore {
   landingRunSettingsByDraftId: Readonly<
     Record<string, LandingDraftRunSelection>
   >;
+  releaseLandingDraftProfile: (draftKey: string) => void;
   setLandingDraftRunSelection: (
     draftId: string,
     selection: LandingDraftRunSelection & { readonly onlyIfMissing?: true },

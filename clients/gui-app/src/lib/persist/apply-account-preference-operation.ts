@@ -443,12 +443,37 @@ function applyOperation(
 ): StagingStateOutcome {
   if (isStagingOperation(operation))
     return applyStagingStateOperation(state, operation);
+  if (operation.kind === "run-release-draft-profile") {
+    // A computer change may race a recovered pick or another window's edit.
+    // Only the live automatic account belongs to the previous computer.
+    const picks = objectField(state.landingRunSettingsByDraftId);
+    const pick = objectField(picks[operation.draftKey]);
+    const settings = objectField(pick.settings);
+    if (pick.followsDefault !== true || typeof settings.profileId !== "string")
+      return { kind: "unchanged" };
+    return {
+      kind: "applied",
+      state: {
+        ...state,
+        landingRunSettingsByDraftId: {
+          ...picks,
+          [operation.draftKey]: {
+            ...pick,
+            settings: { ...settings, profileId: null },
+          },
+        },
+      },
+    };
+  }
   return { kind: "applied", state: applyRecordOperation(state, operation) };
 }
 
 function applyRecordOperation(
   state: PreferenceFieldRecord,
-  operation: Exclude<AccountPreferenceOperation, StagingOperation>,
+  operation: Exclude<
+    AccountPreferenceOperation,
+    StagingOperation | { kind: "run-release-draft-profile" }
+  >,
 ): PreferenceFieldRecord {
   switch (operation.kind) {
     case "pin-set":

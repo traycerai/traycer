@@ -672,6 +672,30 @@ describe("who owns a desktop draft's selection", () => {
     ).toEqual({});
   });
 
+  it("sends only the draft key on a move and cannot recreate a removed pick", () => {
+    remember(HOST_ID, CODEX_RUN);
+    openDraft();
+    const moveTo = mountStartPage();
+    typeComposerContent();
+    expect(draftSettings(true)).toEqual(AUTOMATIC);
+    const writes = vi.spyOn(preferences, "withPreferenceOperation");
+    try {
+      moveTo(CODEX_HOST);
+      const operations = writes.mock.calls
+        .map(([operation]) => operation)
+        .filter((operation) => "draftKey" in operation);
+      expect(operations).toEqual([
+        { kind: "run-release-draft-profile", draftKey: DRAFT_ID },
+      ]);
+      const operation = accountPreferenceOperationSchema.parse(operations[0]);
+      expect(
+        preferenceEditOutcome(null, { version: 2, fields: [], operation }),
+      ).toEqual({ kind: "unchanged" });
+    } finally {
+      writes.mockRestore();
+    }
+  });
+
   it("keeps another window's permission pick in either delivery order", () => {
     remember(HOST_ID, WIDER);
     openDraft();

@@ -61,6 +61,10 @@ export const accountPreferenceOperationSchema = z.discriminatedUnion("kind", [
     onlyIfMissing: z.literal(true).optional(),
   }),
   z.strictObject({
+    kind: z.literal("run-release-draft-profile"),
+    draftKey: z.string().min(1),
+  }),
+  z.strictObject({
     kind: z.literal("run-clear"),
     hostId: hostId.nullable(),
     epicIds: z.array(z.string()).readonly(),
