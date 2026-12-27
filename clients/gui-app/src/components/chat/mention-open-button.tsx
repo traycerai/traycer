@@ -47,6 +47,7 @@ import {
   openTaskArtifact,
   openTaskChat,
 } from "@/components/task-bots/task-panel/task-panel-open";
+import { useAssistantTaskOwnership } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -414,8 +415,12 @@ function TaskAccessCheck(props: {
   readonly taskId: string;
   readonly render: (access: TaskAccess) => ReactNode;
 }): ReactNode {
+  const assistantOwner = useAssistantTaskOwnership(props.taskId);
   const queryClient = useContext(QueryClientContext);
   const requester = useTaskRecordRequester(useOptionalHostClient());
+  if (assistantOwner === "other") {
+    return props.render({ kind: "refused", opening: TASK_UNAVAILABLE });
+  }
   if (queryClient === undefined || requester === null) {
     return props.render({ kind: "refused", opening: TASK_NOT_READY });
   }
