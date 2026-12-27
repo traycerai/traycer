@@ -177,6 +177,29 @@ describe("AD6 and AD7: what is picked on following", () => {
     );
   });
 
+  it.each([
+    {
+      held: "has a reserved name",
+      other: { reserved: true },
+      line: "These names are Traycer's. Rename the skills in the repository to follow it.",
+    },
+    {
+      held: "is reserved or in use",
+      other: { alreadyHere: true },
+      line: "These names are in use. Delete those skills to follow it.",
+    },
+  ])("says what helps where every name $held", async ({ other, line }) => {
+    const shell = shellFinding(
+      [scanned("traycer-own", { reserved: true }), scanned("notes", other)],
+      true,
+    );
+    mountSkillsPage(shell, "team", "admin");
+
+    const dialog = await findAcmeSkills(userEvent.setup());
+
+    expect(within(dialog).getByText(line)).toBeTruthy();
+  });
+
   it("locks a name that is in use and a reserved one, and counts only what comes", async () => {
     const shell = shellFinding(
       [
