@@ -46,6 +46,7 @@ import {
   isBotConnectorRead,
 } from "@/lib/query-keys";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import type { ServiceNames } from "./use-bot-service-name";
 import { useRecentBotRename } from "@/stores/task-bots/bot-rename-store";
 
 function linearClient(viewer: BotConnectorViewer) {
@@ -143,11 +144,18 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
         return isBotConnectorOutage(state.error)
           ? Math.min(300_000, 15_000 * 2 ** state.errorUpdateCount)
           : false;
-      return renamed &&
-        state.data?.state === "connected" &&
-        state.data.name !== renamed.title
-        ? 1_000
-        : interval(state.data);
+      const row = state.data;
+      if (!renamed || row?.state !== "connected" || row.name === renamed.title)
+        return interval(row);
+      // A pinned Linear name will not converge on the new bot title.
+      const names =
+        row.ref &&
+        client.getQueryData<ServiceNames | null>(
+          botConnectorQueryKeys.serviceName(viewer, bot, "linear", [
+            row.ref.installKey,
+          ]),
+        );
+      return names?.[0].followsDisplayName === false ? interval(row) : 1_000;
     },
     queryFn: async ({ signal, client }) => {
       const { linearApp } = await linearClient(viewer).getLinearApp(bot);
