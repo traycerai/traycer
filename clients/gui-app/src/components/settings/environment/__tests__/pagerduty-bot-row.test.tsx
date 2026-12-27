@@ -152,6 +152,8 @@ function service({
 
 interface Cloud {
   readonly provider: "pagerduty" | "sentry";
+  /** Whether Sentry is connected as well. */
+  readonly sentryToo: boolean;
   readonly role: "editor" | "viewer";
   bots: ConnectorUsageBot[];
   /** By the `before` asked with; the first page is under "". */
@@ -179,6 +181,7 @@ interface Cloud {
 
 const CLOUD: Cloud = {
   provider: "pagerduty",
+  sentryToo: false,
   role: "editor",
   bots: [],
   pages: {},
@@ -264,6 +267,18 @@ function botClient(cloud: Cloud) {
                   total: cloud.bots.length,
                   bots: cloud.bots,
                 },
+                ...(cloud.sentryToo
+                  ? [
+                      {
+                        provider: "sentry" as const,
+                        installKey: EVENTS_INSTALL_KEY,
+                        ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
+                        complete: true as const,
+                        total: 0,
+                        bots: [],
+                      },
+                    ]
+                  : []),
               ],
             },
           });
@@ -347,7 +362,12 @@ async function draw(
 ) {
   const cloud: Cloud = { ...CLOUD, ...given };
   const server = botClient(cloud);
-  const harness = mountServiceRows(cloud.role, () => [service(cloud)]);
+  const harness = mountServiceRows(cloud.role, () => [
+    service(cloud),
+    ...(cloud.sentryToo
+      ? [service({ provider: "sentry", accessEnded: false })]
+      : []),
+  ]);
   if (webhook !== null)
     harness.cloudResponses.set(`GET ${WEBHOOK}`, () => answered(webhook()));
   const router = createRouter({
@@ -382,15 +402,15 @@ async function openBot(connector: string): Promise<HTMLElement> {
   return item;
 }
 
-/** Opens "Add to a bot" and returns the one bot in it. */
+/** Opens "Add a bot" and returns the one bot in it. */
 async function botToPick(row: "option" | "menuitem"): Promise<HTMLElement> {
   await setupConnectorUser().click(
-    await screen.findByRole("button", { name: "Add to a bot" }),
+    await screen.findByRole("button", { name: "Add a bot" }),
   );
   return screen.findByRole(row, { name: /Build bot/u });
 }
 
-/** Picks the one bot in PagerDuty's "Add to a bot". */
+/** Picks the one bot in PagerDuty's "Add a bot". */
 async function addToBot(): Promise<void> {
   await setupConnectorUser().click(await botToPick("option"));
   const options = await screen.findAllByRole("option");
@@ -877,7 +897,7 @@ describe("a paused PagerDuty bot", () => {
     ).toEqual(left);
   });
 
-  it("has its tick in Add to a bot", async () => {
+  it("has its tick in Add a bot", async () => {
     await draw({ bots: [PAUSED] }, null);
     await openBot("PagerDuty");
 
@@ -895,7 +915,7 @@ describe("a paused PagerDuty bot", () => {
       screen.getByRole("button", { name: "More for PagerDuty" }),
     );
     await setupConnectorUser().click(
-      await screen.findByRole("menuitem", { name: "Disconnect" }),
+      await screen.findByRole("menuitem", { name: "Disconnect for Acme" }),
     );
 
     expect(
@@ -1075,7 +1095,7 @@ describe("adding PagerDuty to a bot", () => {
   it("asks for a service after the bot and keeps All services last", async () => {
     await draw({}, null);
     await setupConnectorUser().click(
-      await screen.findByRole("button", { name: "Add to a bot" }),
+      await screen.findByRole("button", { name: "Add a bot" }),
     );
     await setupConnectorUser().click(
       await screen.findByRole("option", { name: /Build bot/u }),
@@ -1199,7 +1219,7 @@ describe("adding PagerDuty to a bot", () => {
         query: { ...BOT_KEY, bindingId: created.binding.id },
       },
     ]);
-    expect(screen.getByRole("button", { name: "Add to a bot" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a bot" })).toBeTruthy();
   });
 
   it("keeps the list open through Undo until the bots are read again", async () => {
@@ -1269,7 +1289,7 @@ describe("adding PagerDuty to a bot", () => {
     });
 
     await waitFor(() => expect(screen.queryByText(BOT.title)).toBeNull());
-    expect(screen.getByRole("button", { name: "Add to a bot" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a bot" })).toBeTruthy();
   });
 
   it("waits on its button until the trigger is there", async () => {
@@ -1278,13 +1298,38 @@ describe("adding PagerDuty to a bot", () => {
 
     await addToBot();
 
-    const button = screen.getByRole("button", { name: /^Add to a bot/u });
+    const button = screen.getByRole("button", { name: /^Add a bot/u });
     await within(button).findByTestId("add-to-bot-opening");
     expect(button.getAttribute("aria-disabled")).toBe("true");
     expect(screen.queryByText("Added")).toBeNull();
 
     adding.resolve();
     await screen.findByText("Added");
+  });
+
+  it("leaves another service's picker open when the add ends after its own was closed", async () => {
+    const adding = Promise.withResolvers<void>();
+    await draw({ addHeld: adding.promise, sentryToo: true }, null);
+    const user = setupConnectorUser();
+    await screen.findAllByRole("button", { name: "Add a bot" });
+    const pagerduty = connectorNamed("PagerDuty");
+    const sentry = connectorNamed("Sentry");
+    await user.click(
+      within(pagerduty).getByRole("button", { name: "Add a bot" }),
+    );
+    await user.click(await screen.findByRole("option", { name: /Build bot/u }));
+    await user.click(
+      await screen.findByRole("option", { name: "checkout-api" }),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    await user.click(within(sentry).getByRole("button", { name: "Add a bot" }));
+    await screen.findByRole("menuitem", { name: /Build bot/u });
+
+    adding.resolve();
+    await within(pagerduty).findByText("Added");
+
+    expect(screen.getByRole("menuitem", { name: /Build bot/u })).toBeTruthy();
   });
 
   it("says a refused add failed, and leaves nothing behind", async () => {
@@ -1304,7 +1349,7 @@ describe("adding PagerDuty to a bot", () => {
     expect(screen.getByRole("option", { name: "checkout-api" })).toBeTruthy();
     expect(
       screen
-        .getByRole("button", { name: "Add to a bot" })
+        .getByRole("button", { name: "Add a bot" })
         .hasAttribute("disabled"),
     ).toBe(false);
   });
@@ -1339,7 +1384,7 @@ describe("adding PagerDuty to a bot", () => {
       null,
     );
     await setupConnectorUser().click(
-      await screen.findByRole("button", { name: "Add to a bot" }),
+      await screen.findByRole("button", { name: "Add a bot" }),
     );
     await setupConnectorUser().click(
       await screen.findByRole("option", { name: /Build bot/u }),

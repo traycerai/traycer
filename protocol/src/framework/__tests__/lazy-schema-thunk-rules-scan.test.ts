@@ -152,7 +152,7 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
-    "parse-runs-callbacks listeningLevelSchema.safeParse (protocol/src/environment/connector-places.ts)",
+    "parse-runs-callbacks placeLevelSchema.safeParse (protocol/src/environment/connector-places.ts)",
     {
       count: 1,
       reason:
@@ -1619,8 +1619,8 @@ describe("allow-list premises", () => {
         name: "rowReaderSchema",
       },
       {
-        file: "protocol/src/persistence/epic/outside-conversation.ts",
-        name: "listeningLevelSchema",
+        file: "protocol/src/environment/connector-places.ts",
+        name: "placeLevelSchema",
       },
       {
         file: "protocol/src/environment/connector-bot-settings.ts",

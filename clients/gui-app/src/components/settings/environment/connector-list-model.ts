@@ -3,6 +3,7 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
+  connectorOffered,
   connectorCatalogueProvider,
   isGithubMcpUrl,
   type ConnectorCatalogueEntry,
@@ -271,7 +272,9 @@ function foldedConnectorEntry(
   if (
     environmentId === null ||
     server.oauthConnected ||
-    !isOAuthCatalogueServer(server, entry)
+    !isOAuthCatalogueServer(server, entry) ||
+    // Its tile is not offered, so an unfinished one keeps a row of its own.
+    !connectorOffered(entry.id)
   ) {
     return null;
   }
@@ -754,6 +757,7 @@ export function connectorListings(input: {
         serviceStanding(service, need),
         service,
       );
+      if (standing === "absent" && !connectorOffered(id)) return [];
       return [
         {
           key: id,
@@ -1086,11 +1090,7 @@ export function withJiraBots(
 
 /** The bots to list under a row. */
 export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
-  return usedBy === null ||
-    usedBy === "unread" ||
-    usedBy.bots.length + usedBy.more === 0
-    ? null
-    : usedBy;
+  return usedBy === "unread" ? null : usedBy;
 }
 
 const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([

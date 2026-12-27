@@ -20,9 +20,10 @@ import { subscribeBotChoice } from "@/stores/settings/connectors-page-store";
 import { beginTeamsAdding } from "@/stores/task-bots/teams-adding-store";
 import { AddToBotPicker, type PickableBot } from "./add-to-bot-picker";
 import { newBotMessage } from "@/lib/new-bot-message";
+import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { useLiveFlag } from "./configuration-source";
 import type { AddingBots } from "./connector-added-bot";
-import { ADD_TO_A_BOT } from "./mcp-skills-copy";
+import type { FirstBotPicker } from "./use-first-bot-picker";
 import { useNewBotWindow } from "./new-bot-context";
 import { usePickableBots } from "./use-pickable-bots";
 import { useUsageBotLinks } from "./use-usage-bot-links";
@@ -49,15 +50,14 @@ export function AddToBotButton(props: {
   readonly using: readonly ConnectorUsageBot[];
   /** Null in a row that can't show what a pick added. */
   readonly adding: AddingBots | null;
-  readonly variant: "default" | "outline";
-  readonly size: "default" | "sm";
+  readonly picker?: FirstBotPicker | undefined;
   /** While its row is being written: it opens nothing. */
   readonly held: boolean;
 }): ReactNode {
   const { environmentId, catalogueId, triggersOn, using, adding } = props;
   const { editing, opened, edit } = useUsageBotLinks();
   const newBot = useNewBotWindow();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = usePickerOpen(props.picker, catalogueId);
   /** This button, once a pick from it opened a bot. */
   const [pickedFrom, setPickedFrom] = useState<HTMLElement | null>(null);
   const bots = usePickableBots(environmentId, open);
@@ -91,6 +91,7 @@ export function AddToBotButton(props: {
   }
   if (!available && choice !== null) setChoice(null);
   const mayAdd = useLiveFlag(available && !props.held && !editing);
+  const isOpen = useLiveFlag(open);
   const addAtOnce = async (serviceId: string | null): Promise<void> => {
     if (!mayAdd() || !chosen || installKey === null || adding === null) return;
     const release = slot.take("add");
@@ -107,7 +108,8 @@ export function AddToBotButton(props: {
         })
         .finally(release);
       adding.setAdded({ botKey: usageBotKey(chosen), bindingId, serviceId });
-      setOpen(false);
+      // Closed while it was adding, another service's picker may be open.
+      if (isOpen()) setOpen(false);
     } catch {
       toast.error(`Couldn't add PagerDuty to ${chosen.title}. Try again.`);
     }
@@ -173,14 +175,14 @@ export function AddToBotButton(props: {
       }
     >
       <Button
+        data-connector-add=""
         type="button"
-        size={props.size}
-        variant={props.variant}
+        variant="outline"
         // Not `disabled`, which would drop the focus until the bot is drawn.
         aria-disabled={busy || undefined}
         className="aria-disabled:opacity-50"
       >
-        {ADD_TO_A_BOT}
+        {COPY.addBot}
         {opening || slot.holder !== null ? (
           <AgentSpinningDots
             className={undefined}
@@ -191,4 +193,17 @@ export function AddToBotButton(props: {
       </Button>
     </AddToBotPicker>
   );
+}
+
+/** Its own state, unless the row shares its picker with its settings link. */
+function usePickerOpen(
+  picker: FirstBotPicker | undefined,
+  catalogueId: string | null,
+): readonly [boolean, (next: boolean) => void] {
+  const [localOpen, setLocalOpen] = useState(false);
+  if (picker === undefined) return [localOpen, setLocalOpen];
+  return [
+    picker.openFor !== null && picker.openFor === catalogueId,
+    (next) => picker.onOpenFor(next ? catalogueId : null),
+  ];
 }

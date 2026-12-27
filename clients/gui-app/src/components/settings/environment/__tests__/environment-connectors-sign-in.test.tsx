@@ -365,8 +365,8 @@ describe("Connector sign-in", () => {
     );
     if (suffixedRow === undefined)
       throw new Error("Suffixed Notion connector was not labeled.");
-    expect(offeredBy(customRow)).toContain("Disconnect");
-    expect(offeredBy(suffixedRow)).toContain("Disconnect");
+    expect(offeredBy(customRow)).toContain("Disconnect for Acme");
+    expect(offeredBy(suffixedRow)).toContain("Disconnect for Acme");
     expect(
       rows.filter(
         (row) =>
@@ -374,7 +374,7 @@ describe("Connector sign-in", () => {
           within(row).queryByRole("button", { name: "Connect" }) !== null,
       ),
     ).toHaveLength(0);
-    choose(customRow, "Disconnect");
+    choose(customRow, "Disconnect for Acme");
     confirmDisconnect();
     await waitFor(() => {
       expect(

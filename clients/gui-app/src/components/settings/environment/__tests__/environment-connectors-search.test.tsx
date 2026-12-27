@@ -28,6 +28,7 @@ import {
   rereadServices,
   serverDeclaration,
   settled,
+  startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
 import {
   connectorNamed,
@@ -84,6 +85,89 @@ function serviceWithWorkspace(
     },
   };
 }
+
+describe("a service that takes only the apps on its own list", () => {
+  const closed = ["vercel", "figma", "intercom", "circleci", "dropbox"];
+  const page = async (standing: "absent" | "unfinished" | "connected") => {
+    const added = standing !== "absent";
+    const connected = standing === "connected";
+    const vercel = serverDeclaration(
+      SELECTED_TOOLS_SERVER_ID,
+      "vercel",
+      catalogueEntryById("vercel").url,
+      { key: "vercel", revision: 1, toolToggles: {}, offFor: [] },
+    );
+    const harness = mountEnvPage({
+      servers: () => (added ? [vercel] : []),
+      hostServers: [],
+      revision: () => "1",
+      mcpServers: () => ({
+        servers: added
+          ? [
+              connected
+                ? connectedOAuthAuthnServer(vercel)
+                : startedOAuthAuthnServer(vercel),
+            ]
+          : [],
+      }),
+      services: () => ({
+        connectors: [...closed, "square", "posthog"].map((catalogueId) => {
+          const tools =
+            added && catalogueId === "vercel"
+              ? {
+                  status: connected ? "connected" : "disconnected",
+                  serverId: SELECTED_TOOLS_SERVER_ID,
+                }
+              : { status: "disconnected", serverId: null };
+          return {
+            catalogueId,
+            tools,
+            events: null,
+            actionSnapshot: {
+              tools:
+                tools.serverId === null
+                  ? null
+                  : {
+                      serverId: tools.serverId,
+                      updatedAt: "2026-12-12T08:30:00.000Z",
+                    },
+              install: null,
+            },
+          };
+        }),
+      }),
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() => connectorNamed("PostHog"));
+    await settled(harness);
+  };
+
+  it("is neither offered nor found", async () => {
+    await page("absent");
+
+    const { rows, tiles } = listedConnectors();
+    expect(rows).toEqual([]);
+    expect(tiles).toContain("PostHog");
+    expect(tiles).toContain("Square");
+    for (const id of closed)
+      expect(tiles).not.toContain(catalogueEntryById(id).name);
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search connectors" }),
+      { target: { value: "vercel" } },
+    );
+    expect(connectorsNamed("Vercel")).toEqual([]);
+  });
+
+  it.each(["connected", "unfinished"] as const)(
+    "keeps its row where it is %s",
+    async (standing) => {
+      await page(standing);
+
+      expect(listedConnectors().rows).toEqual(["Vercel"]);
+      expect(isTile(connectorNamed("Vercel"))).toBe(false);
+    },
+  );
+});
 
 describe("searching Connectors by a workspace name", () => {
   it.each([

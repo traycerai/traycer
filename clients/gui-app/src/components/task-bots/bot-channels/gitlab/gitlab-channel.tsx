@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
+import { useServiceListening } from "../listening/use-bot-listening";
 import { BOT_CHANNELS_COPY } from "../bot-channels-copy";
 import {
   ServiceRow,
@@ -392,11 +393,19 @@ function BotRow(
     disabled: channel.writes.holder !== null,
     onConnect: channel.openConnectors,
   });
+  const { pause } = useServiceListening({
+    bot: channel.bot,
+    provider: "gitlab",
+    installKey: null,
+    connected: true,
+    locked: !channel.editable || channel.writes.holder !== null,
+  });
   return (
     <>
       <ServiceRow
         provider="gitlab"
         menu={{
+          pause,
           expanded: open,
           disabled: false,
           setAnchor,
@@ -473,6 +482,7 @@ function BotMenu(props: {
               ...item,
               icon: Pencil,
               label: "Change name",
+              changesName: true,
               onSelect: () => setAsked("name"),
             },
           ]

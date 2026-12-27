@@ -280,7 +280,7 @@ describe("Guarded catalogue writes from the combined list", () => {
 
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await screen.findByText("Linear", { exact: true });
-    choose(serverRow("Work Linear custom"), "Disconnect");
+    choose(serverRow("Work Linear custom"), "Disconnect for Acme");
     confirmDisconnect();
 
     await waitFor(() => expect(postsTo(harness, customPath)).toHaveLength(1));

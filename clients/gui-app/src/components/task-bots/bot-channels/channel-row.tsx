@@ -6,6 +6,7 @@ import { ConnectorMarkImage } from "@/components/settings/environment/connector-
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { cn } from "@/lib/utils";
@@ -32,6 +33,8 @@ export function ChannelTitle(props: {
 
 /** What a row opens when it is pressed. */
 export interface ChannelRowMenu {
+  /** Shared by every row for the bot in this service. */
+  readonly pause?: ServicePause | null;
   readonly expanded: boolean;
   readonly disabled: boolean;
   /** Takes the open row's button: the menu hangs from it. */
