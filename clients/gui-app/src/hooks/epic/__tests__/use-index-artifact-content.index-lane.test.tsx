@@ -14,6 +14,9 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { useArtifactTabAnswer } from "@/components/epic-canvas/canvas/use-artifact-tab-answer";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useConfirmedArtifactRow } from "../use-confirmed-artifact-row";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
   useDisplayedIndexArtifactContent,
@@ -150,6 +153,37 @@ function mountHook() {
   });
 }
 
+function BoardBody(): ReactNode {
+  const content = useDisplayedIndexArtifactContent("page");
+  return content?.state === "shown" && content.shown.answered
+    ? content.shown.row.artifact.title
+    : "waiting";
+}
+
+function MarkdownBody(): ReactNode {
+  const { pin, confirmed } = useConfirmedArtifactRow(
+    useArtifactIndexSession(),
+    "page",
+  );
+  return confirmed && pin?.state === "live"
+    ? pin.row.artifact.title
+    : "waiting";
+}
+
+function SelectedTab({
+  kind,
+}: {
+  readonly kind: "canvas" | "spec" | "chat";
+}): ReactNode {
+  const answer = useArtifactTabAnswer(
+    { instanceId: kind, type: kind, id: kind === "chat" ? "chat" : "page" },
+    { isSelfDeleted: false, isPendingCreate: false, bodyHeld: false },
+  );
+  if (kind === "chat") return "chat";
+  if (answer !== "present") return answer;
+  return kind === "canvas" ? <BoardBody /> : <MarkdownBody />;
+}
+
 describe("useDisplayedIndexArtifactContent on the index lane", () => {
   beforeEach(() => {
     rig = createIndexLaneRig({
@@ -167,6 +201,47 @@ describe("useDisplayedIndexArtifactContent on the index lane", () => {
     resetSessionReads();
     mocks.client = null;
   });
+
+  it.each(["canvas", "spec"] as const)(
+    "mounts a restored %s body when its first row arrives after render",
+    async (kind) => {
+      const entry = entryOf("page", { kind, title: "Restored" });
+      rig.lane.upsert([
+        kind === "canvas"
+          ? {
+              artifact: { ...entry.artifact, layout: "folder" },
+              content: HEAD,
+            }
+          : entry,
+      ]);
+      rig.lane.mode = "queued";
+      const tab = (type: typeof kind | "chat") => (
+        <rig.Wrapper>
+          <WhenSessionOpen>
+            <SelectedTab kind={type} />
+          </WhenSessionOpen>
+        </rig.Wrapper>
+      );
+      const view = render(tab(kind));
+      await waitFor(() =>
+        expect(rig.lane.session.sentOfKind("pin")).toHaveLength(1),
+      );
+      expect(view.container.textContent).toBe("pending");
+      act(() => {
+        rig.lane.mode = "sync";
+        rig.lane.flush();
+      });
+      await waitFor(() => expect(view.container.textContent).toBe("Restored"));
+      act(() => rig.lane.setIndexConfirmed(false));
+      expect(view.container.textContent).toBe("waiting");
+      act(() => rig.lane.setIndexConfirmed(true));
+      await waitFor(() => expect(view.container.textContent).toBe("Restored"));
+      view.rerender(tab("chat"));
+      expect(view.container.textContent).toBe("chat");
+      view.rerender(tab(kind));
+      await waitFor(() => expect(view.container.textContent).toBe("Restored"));
+    },
+  );
 
   it("hands out one reader through confirmed, local and unavailable answers of one authority", async () => {
     rig.lane.upsert([headEntry(HEAD)]);
