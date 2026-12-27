@@ -7,19 +7,21 @@ If every bot starts by installing the same tools, put those steps in a setup scr
 
 <Steps>
   <Step title="Choose the environment and system">
-    Open **Settings**, select **Personal** or your team, then open **Sandboxes → Setup**. Choose **Linux** or **Windows**. Each system has its own setup.
+    Open **Settings**, select **Personal** or your team, then open **Sandboxes → Setup**. Choose **Linux** or **Windows**. Each system has its own setup script.
   </Step>
   <Step title="Prepare the script">
     Choose **Set up with an agent** to work on the script in a new Task. Review the proposed changes before saving. Keep credentials in [Secrets](/sandboxes-and-cloud/environments#secrets) and out of the script.
   </Step>
   <Step title="Check what will change">
-    Read **On save** for the effect on new and running sandboxes. Review the build cost before saving. Wait for **Image ready** before starting a sandbox that needs those tools.
+    Read **On save** for the effect on new and running sandboxes. Check the cost estimate if one appears. The first build uses credits even though there's no estimate yet. Wait for **Image ready** before starting a sandbox that needs those tools.
   </Step>
 </Steps>
 
 On a team, an Admin or Editor can change the setup.
 
 ## Add a Repository
+
+Selecting a repository immediately adds it to every approved setup in this environment. For example, if both Linux and Windows have approved setups, selecting a repository on Linux adds it on Windows too.
 
 Once you've saved a script, click **Add repository**. Search for a GitHub repository and select it. If the list is empty, check that you've linked your GitHub account and have access to the repository in this environment.
 
