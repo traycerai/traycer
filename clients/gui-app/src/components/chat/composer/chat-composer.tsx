@@ -1434,6 +1434,14 @@ function ChatComposerImpl(
       // of the submit intent a preparation has to re-check before delivering.
       queueEditTargetId: editingQueueItemId,
     });
+  const { clear: clearHandover } = handover;
+  const handleEditorInput = useCallback(
+    (wasEmpty: boolean) => {
+      clearHandover();
+      handleUserInput(wasEmpty);
+    },
+    [clearHandover, handleUserInput],
+  );
   const attachmentPending = composerAttachmentPending(
     pastePending,
     annotationPreparationPending,
@@ -1732,10 +1740,7 @@ function ChatComposerImpl(
                           onAuthoredDocumentChange={
                             handleAuthoredDocumentChange
                           }
-                          onUserInput={(wasEmpty) => {
-                            handover.clear();
-                            handleUserInput(wasEmpty);
-                          }}
+                          onUserInput={handleEditorInput}
                           onSelectionChange={saveEditorSelection}
                           onSubmit={handleSubmitDraft}
                           steerHintActive={steerHintActive}

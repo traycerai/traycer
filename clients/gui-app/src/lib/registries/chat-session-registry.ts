@@ -2001,6 +2001,7 @@ function useChatSessionBinding(
         },
       );
       return {
+        getHostInstanceId: () => result.client.getHostInstanceId(),
         sendAction: (frame) => result.client.sendAction(frame),
         close: result.close,
         sameTurnSteeringProtocolSupported: () =>

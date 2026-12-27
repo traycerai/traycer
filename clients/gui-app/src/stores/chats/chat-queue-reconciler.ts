@@ -229,6 +229,7 @@ export type ReconcileSnapshotInput = {
    * there is evidence only for a row this tail would hold.
    */
   readonly tailMessageIds: ReadonlySet<string> | null;
+  readonly hostInstanceId?: string | null;
   /** Only a current, writable snapshot can justify replay on absence. */
   readonly typedRetryCoverage?: "full" | "tail" | undefined;
   readonly nowMs: number;
@@ -314,6 +315,13 @@ function retryMissingSend(
   if (pending.resent || pending.messageConfirmedByHost) return false;
   if (pending.spoken) return true;
   if (pending.action !== "send" || pending.wireContent === null) return false;
+  // A prompt can have run and been deleted. After a host restart its
+  // in-memory action journal can no longer disambiguate that absence.
+  if (
+    !pending.sentToHostInstanceId ||
+    pending.sentToHostInstanceId !== input.hostInstanceId
+  )
+    return false;
   // A contiguous tail reaching a message we already saw before dispatch
   // covers every later append. A hydrated island elsewhere tells us nothing.
   return (

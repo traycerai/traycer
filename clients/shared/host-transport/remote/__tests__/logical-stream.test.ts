@@ -222,12 +222,18 @@ describe("LogicalStream", () => {
   it("drops the negotiated version when the connection goes away", () => {
     const stream = createStream([], []);
     stream.updateSchemaVersion({ major: 1, minor: 4 });
+    stream.recordHostInstanceId("initial");
+    expect(stream.getHostInstanceId()).toBe("initial");
 
     stream.notifyStatus("reconnecting", null, null);
+    expect(stream.getHostInstanceId()).toBeNull();
     expect(stream.getNegotiatedSchemaVersion()).toBeNull();
 
     // The resume re-establishes it; nothing else does.
     stream.updateSchemaVersion({ major: 1, minor: 2 });
+    expect(stream.getHostInstanceId()).toBeNull();
+    stream.recordHostInstanceId("restarted");
+    expect(stream.getHostInstanceId()).toBe("restarted");
     expect(stream.getNegotiatedSchemaVersion()).toEqual({
       major: 1,
       minor: 2,

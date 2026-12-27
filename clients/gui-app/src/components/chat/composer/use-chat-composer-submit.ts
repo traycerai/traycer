@@ -574,12 +574,14 @@ export function useChatComposerSubmit(
    * what the ref was for. The tick is consumed by a ref rather than cleared,
    * because clearing state inside an effect body is its own rule.
    */
-  const submitReentry = useRef<{
+  type SubmitReentry = {
+    readonly submittedAt: number;
     readonly source: ChatComposerSubmitSource;
     readonly account: ComposerSubmitAccount | null;
     readonly press: WritePress;
-  } | null>(null);
-  const startingReentryPress = useRef<WritePress | null>(null);
+  };
+  const submitReentry = useRef<SubmitReentry | null>(null);
+  const startingReentry = useRef<SubmitReentry | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
 
@@ -787,12 +789,12 @@ export function useChatComposerSubmit(
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       if (busy) return;
-      const submittedAt = Date.now();
+      const reentry = startingReentry.current;
+      startingReentry.current = null;
+      const submittedAt = reentry?.submittedAt ?? Date.now();
       // The account this Send is made as, taken at the press before any wait.
       // A re-entry is the same Send, so it keeps its press's.
-      const reentryPress = startingReentryPress.current;
-      startingReentryPress.current = null;
-      const press = reentryPress === null ? takeWritePress() : reentryPress;
+      const press = reentry?.press ?? takeWritePress();
       // The checks that decide whether there is a message to send at all. A
       // blocked submit runs them too, so an empty composer raises no notice.
       //
@@ -1382,6 +1384,7 @@ export function useChatComposerSubmit(
           // direct call this replaced could not be dropped, so the property is
           // new.
           submitReentry.current = {
+            submittedAt,
             source,
             account: submittedAccount,
             press,
@@ -1486,7 +1489,7 @@ export function useChatComposerSubmit(
       submitReentryAttempt.current = 0;
       return;
     }
-    startingReentryPress.current = reentry.press;
+    startingReentry.current = reentry;
     submitDraft(reentry.source);
   }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
 

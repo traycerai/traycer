@@ -622,6 +622,7 @@ export type ChatStreamClientHandle = Pick<
   Partial<
     Pick<
       ChatStreamClient,
+      | "getHostInstanceId"
       | "queuedSteerRestartConfirmationSupported"
       | "steerWithOtherSettingsEndsTurn"
       | "spokenSendProtocolSupported"
@@ -645,6 +646,10 @@ export type ChatStreamClientHandle = Pick<
       | "focusedIndexProtocolSupported"
     >
   >;
+
+function hostProcessOf(client: ChatStreamClientHandle | null): string | null {
+  return client?.getHostInstanceId?.() ?? null;
+}
 
 export type ChatStreamClientFactory = (
   epicId: string,
@@ -1113,7 +1118,6 @@ function deferredWindowedSnapshotAuxOf(
 type ChatSessionSetState = StoreApi<ChatSessionState>["setState"];
 type ChatSessionGetState = StoreApi<ChatSessionState>["getState"];
 type SendActionInput = {
-  readonly submittedAt?: number | undefined;
   readonly set: ChatSessionSetState;
   readonly get: ChatSessionGetState;
   readonly frame: ChatOwnerActionFrame;
@@ -1379,6 +1383,9 @@ export interface PendingChatAction {
    * as "Not sent" (`unsent-message-store`).
    */
   readonly resent?: true;
+  readonly sentToHostInstanceId?: string | null;
+  /** The original press owns the deadline even if image recovery replaces the action. */
+  readonly submittedAt?: number | undefined;
   /** A transcript message already visible when this send left. */
   readonly afterMessageId?: string | undefined;
   /** See {@link SendChatSessionMessageInput.spoken}. */
@@ -5982,6 +5989,7 @@ function buildChatSessionStore(
           };
     const pending: PendingChatAction = {
       ...input.pending,
+      sentToHostInstanceId: hostProcessOf(client),
       restore:
         input.pending.restore === null
           ? null
@@ -6044,7 +6052,7 @@ function buildChatSessionStore(
       armUnconfirmedSendDeadline(
         { get: input.get, set: input.set },
         input.frame.clientActionId,
-        input.submittedAt,
+        pending.submittedAt,
       );
     }
     return input.pending.clientActionId;
@@ -7856,7 +7864,6 @@ function buildChatSessionStore(
         get,
         frame,
         desktopAttempt: input.desktopAttempt,
-        submittedAt: input.submittedAt,
         ...(input.resent || input.parkedIdentity !== undefined
           ? { requiresConnectionGrant: true }
           : {}),
@@ -7890,6 +7897,7 @@ function buildChatSessionStore(
           // document. A retry rebuilt from the restore document delivered
           // the prompt with the annotation screenshot silently missing.
           wireContent: frame.content,
+          submittedAt: input.submittedAt ?? sentAt,
           afterMessageId: placementState.messages.at(-1)?.messageId,
           createdAt: sentAt,
         },
@@ -8672,6 +8680,7 @@ function buildChatSessionStore(
           deliveryViewMessageId,
           tailMessageIds,
           typedRetryCoverage: retryCoverage(state),
+          hostInstanceId: hostProcessOf(streamClient),
           nowMs: now,
         });
         // `reconcileSnapshotChange` only settles sends still awaiting their
@@ -15493,6 +15502,8 @@ function buildChatSessionStore(
           // The marker that makes this the LAST attempt: a second refusal of
           // this record surfaces instead of retrying again.
           hashOnlyRetry: true,
+          submittedAt: recovery.submittedAt,
+          afterMessageId: recovery.afterMessageId,
           ...(recovery.resent === true ? { resent: true } : {}),
           wireContent: content,
           createdAt: recovery.sentAt,
@@ -23161,6 +23172,8 @@ function draftWriteStillCurrent(lifetime: AccountWriteLifetime): boolean {
 }
 
 interface HashOnlyRecoveryState {
+  readonly submittedAt?: number | undefined;
+  readonly afterMessageId?: string | undefined;
   /** `PendingChatAction.resent` of the refused send, kept by its retry. */
   readonly resent?: true;
   readonly sentAt: number;
@@ -23383,6 +23396,8 @@ function hashOnlyRetryForRejection(
   return {
     clientActionId: frame.clientActionId,
     sentAt: pending.createdAt,
+    submittedAt: pending.submittedAt ?? pending.createdAt,
+    afterMessageId: pending.afterMessageId,
     lifetime: pending.worktreeWriteLifetime,
     messageId,
     wireContent,

@@ -2395,6 +2395,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     return this.negotiatedSchemaVersion;
   }
 
+  getHostInstanceId(): string | null {
+    return this.acknowledgedHostInstanceId ?? null;
+  }
+
   getHandshakeMethodSupport(method: string): boolean | null {
     if (this.activeSocket === null || this.handshakeManifests === null)
       return null;

@@ -119,6 +119,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
    * the "guessed high" failure the consumers of that value parse against.
    */
   private negotiated = false;
+  private hostInstanceId: string | null = null;
   private handshakeMethodSupport: ((method: string) => boolean) | null = null;
   private poolStreamHandshake: ReadonlyMap<string, SchemaVersion> | null = null;
   private readonly port: LogicalStreamPort;
@@ -288,6 +289,14 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     return this.negotiated ? this.schemaVersion : null;
   }
 
+  recordHostInstanceId(hostInstanceId: string | undefined): void {
+    this.hostInstanceId = hostInstanceId ?? null;
+  }
+
+  getHostInstanceId(): string | null {
+    return this.negotiated ? this.hostInstanceId : null;
+  }
+
   recordHandshakeMethodSupport(supports: (method: string) => boolean): void {
     this.handshakeMethodSupport = supports;
   }
@@ -405,6 +414,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
       // then this stream has no agreed version, exactly as before its first
       // open.
       this.negotiated = false;
+      this.hostInstanceId = null;
     }
     this.held = false;
     this.transition(status, reason, retryCause, null);

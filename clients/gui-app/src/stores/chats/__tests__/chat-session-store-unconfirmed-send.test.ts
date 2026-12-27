@@ -60,6 +60,7 @@ const SEEDED_MESSAGE: Message = {
 };
 
 interface Harness {
+  readonly host: { instanceId: string | null };
   readonly handle: ChatSessionStoreHandle;
   readonly sent: ChatSubscribeClientFrame[];
   readonly resnapshots: number[];
@@ -69,6 +70,7 @@ interface Harness {
 }
 
 function createHarness(): Harness {
+  const host: { instanceId: string | null } = { instanceId: "first" };
   const sent: ChatSubscribeClientFrame[] = [];
   const resnapshots: number[] = [];
   const factoryCalls: number[] = [];
@@ -99,12 +101,14 @@ function createHarness(): Harness {
         requestResnapshot: () => {
           resnapshots.push(resnapshots.length);
         },
+        getHostInstanceId: () => host.instanceId,
         heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
   });
   return {
+    host,
     handle,
     sent,
     resnapshots,
@@ -271,6 +275,18 @@ describe("a typed send at the end of the relay mask", () => {
     expect(sendFrames(harness)).toHaveLength(2);
     expect(readUnsentMessage(send.messageId)?.reason).toBeNull();
   });
+
+  it.each(["replacement", null])(
+    "leaves a missing prompt for manual recovery when the new process is %s",
+    (instanceId) => {
+      harness = openHarness();
+      const send = sendAtMaskBoundary(harness);
+      harness.host.instanceId = instanceId;
+      emitSnapshot(harness, null, true);
+      expect(sendFrames(harness)).toHaveLength(1);
+      expect(readUnsentMessage(send.messageId)?.content).toEqual(CONTENT);
+    },
+  );
 
   it("does not send a message the fresh snapshot names", () => {
     harness = openHarness();
