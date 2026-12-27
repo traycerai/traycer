@@ -82,3 +82,32 @@ describe("bytesToBase64Async", () => {
     expect(base64ToBytes(asyncResult)).toEqual(bytes);
   });
 });
+
+describe("base64ToBytes", () => {
+  it("returns fresh bytes or null with and without a native decoder", () => {
+    const original = Object.getOwnPropertyDescriptor(Uint8Array, "fromBase64");
+    const decode = vi.fn((text: string) =>
+      Uint8Array.from(atob(text), (char) => char.charCodeAt(0)),
+    );
+    try {
+      Object.defineProperty(Uint8Array, "fromBase64", {
+        configurable: true,
+        value: decode,
+      });
+      for (const native of [true, false]) {
+        if (!native) Reflect.deleteProperty(Uint8Array, "fromBase64");
+        const bytes = base64ToBytes(" /x\f");
+        expect(bytes).toEqual(new Uint8Array([255]));
+        expect(bytes?.buffer).toBeInstanceOf(ArrayBuffer);
+        const again = base64ToBytes(" /x\f");
+        expect(again).toEqual(bytes);
+        expect(bytes?.buffer).not.toBe(again?.buffer);
+        expect(base64ToBytes("a=b=")).toBeNull();
+      }
+      expect(decode).toHaveBeenCalledTimes(3);
+    } finally {
+      if (original) Object.defineProperty(Uint8Array, "fromBase64", original);
+      else Reflect.deleteProperty(Uint8Array, "fromBase64");
+    }
+  });
+});

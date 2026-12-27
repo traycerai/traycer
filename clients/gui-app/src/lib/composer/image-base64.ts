@@ -72,19 +72,20 @@ export function bytesToBase64Async(bytes: Uint8Array): Promise<string> {
  * The returned view owns a fresh `ArrayBuffer`, matching the `LandingImageWrite.put` contract.
  */
 export function base64ToBytes(base64: string): ImageBytes | null {
-  const binary = decodeBase64(base64);
-  if (binary === null) return null;
+  const decoder: Uint8ArrayConstructor & {
+    fromBase64?(text: string): ImageBytes;
+  } = Uint8Array;
+  let binary: string;
+  try {
+    if (typeof decoder.fromBase64 === "function")
+      return decoder.fromBase64(base64);
+    binary = atob(base64);
+  } catch {
+    return null;
+  }
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {
     bytes[index] = binary.charCodeAt(index);
   }
   return bytes;
-}
-
-function decodeBase64(base64: string): string | null {
-  try {
-    return atob(base64);
-  } catch {
-    return null;
-  }
 }
