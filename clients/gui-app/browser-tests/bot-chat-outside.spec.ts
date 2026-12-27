@@ -29,7 +29,7 @@ const PICTURES: ReadonlyArray<Picture> = [
   { view: "rows", long: true, press: null, ready: "Try again" },
   shown("fold", "Omar Farouk ·"),
   { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
-  shown("github", "no write access to acme/web"),
+  shown("github", "dan-kim"),
   { view: "github", long: true, press: null, ready: "dan-kim" },
   shown("m-mention", "Sent to"),
   { view: "m-mention", long: true, press: null, ready: "Sent to" },
