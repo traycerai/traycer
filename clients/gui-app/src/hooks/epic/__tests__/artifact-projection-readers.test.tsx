@@ -78,3 +78,73 @@ describe("the pin-or-projection readers with no index session", () => {
     );
   });
 });
+
+function TargetProbe(props: { id: string }): ReactElement {
+  const target = useArtifactCommentTarget(props.id, "file");
+  return (
+    <p role="status">
+      {`${String(target?.commentable)}|${String(target?.takesReaderComments)}`}
+    </p>
+  );
+}
+
+const PRESENTATION =
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+describe("who can comment on an artifact read from the projection", () => {
+  it.each([
+    { what: "a Markdown artifact", kind: "spec" as const, readers: true },
+    { what: "a page", kind: "html" as const, readers: false },
+    { what: "a canvas", kind: "canvas" as const, readers: false },
+  ])(
+    "offers comments on $what, and takes readers': $readers",
+    ({ kind, readers }) => {
+      render(
+        <QueryClientProvider client={createAppQueryClient()}>
+          {withArtifactEpicSession(
+            [projected({ id: "doc", kind })],
+            <TargetProbe id="doc" />,
+          )}
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByRole("status").textContent).toBe(
+        `true|${String(readers)}`,
+      );
+    },
+  );
+
+  it.each([
+    { name: "Report.PDF", mediaType: "application/pdf", shown: "true|true" },
+    { name: "deck.PpTx", mediaType: PRESENTATION, shown: "true|true" },
+    { name: "deck.bin", mediaType: PRESENTATION, shown: "true|false" },
+    { name: "scan", mediaType: "application/pdf", shown: "true|false" },
+    { name: "figures.xlsx", mediaType: "text/plain", shown: "false|false" },
+  ])(
+    "reads the file $name of $mediaType as $shown",
+    ({ name, mediaType, shown }) => {
+      render(
+        <QueryClientProvider client={createAppQueryClient()}>
+          {withArtifactEpicSession(
+            [
+              projected({
+                id: "doc",
+                kind: "file",
+                relativePath: name,
+                object: {
+                  sha256: "a".repeat(64),
+                  byteLength: 12,
+                  mediaType,
+                  status: "published",
+                },
+              }),
+            ],
+            <TargetProbe id="doc" />,
+          )}
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByRole("status").textContent).toBe(shown);
+    },
+  );
+});

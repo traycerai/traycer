@@ -42,6 +42,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { Mock } from "vitest";
 import type {
@@ -583,6 +584,7 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
+  useEpicCommentRoomAvailability: () => ({ kind: "available" }),
   useAncestorIds: () => new Set<string>(),
   useChildIds: (parentId: string) =>
     testState.tree.childrenByParent[parentId] ?? [],
@@ -628,6 +630,7 @@ function fakeEpicStoreState() {
     (record) => record.type === "chat",
   );
   return {
+    commentThreads: { byArtifactId: {} },
     // Whether the chat record list has answered, which decides how the
     // delete dialog words nested agents. Settled here: this suite is about
     // where focus lands after a delete, and the disclosure's own readings
@@ -746,13 +749,16 @@ import { EpicLeftPanelHost } from "@/components/epic-canvas/sidebar/epic-sidebar
 const TAB_ID = "tab-1";
 const EPIC_ID = "epic-1";
 
+/** The panel host reads comment threads over a query, so it needs a client. */
 function renderPanel() {
   render(
-    <SnapshotLoadingProvider
-      value={{ snapshotLoaded: true, snapshotFetchError: null }}
-    >
-      <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
-    </SnapshotLoadingProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+      </SnapshotLoadingProvider>
+    </QueryClientProvider>,
   );
 }
 

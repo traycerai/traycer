@@ -1012,6 +1012,7 @@ vi.mock("@/lib/epic-selectors", async () => {
     };
   };
   return {
+    useEpicCommentRoomAvailability: () => ({ kind: "available" }),
     useAncestorIds: () => new Set<string>(),
     useEpicChatPendingMove: () => false,
     useChildIds: (parentId: string) =>
@@ -1108,6 +1109,7 @@ function fakeEpicStoreState() {
     (record) => record.type === "chat",
   );
   return {
+    commentThreads: { byArtifactId: {} },
     snapshotLoaded: testState.snapshotLoaded,
     aheadTakenBack: null,
     installedArm: testState.installedArm,
