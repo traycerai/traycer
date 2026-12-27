@@ -101,6 +101,35 @@ export function holdsFirstScreen(
   return firstScreenOf(state, view, null).loaded;
 }
 
+function openingActivityScreen(
+  state: ChatSessionState,
+  view: FirstScreenView,
+): FirstScreen | null {
+  const ahead = state.openingTranscript;
+  // A mixed row can be the only body needed to draw the opening
+  // transcript. The list cannot hold it until this screen is ready.
+  if (
+    !state.snapshotLoaded &&
+    ahead !== null &&
+    !ahead.frozen &&
+    ahead.transcriptWindow.outsideView !== undefined &&
+    ahead.transcriptWindow.skeletonComplete
+  ) {
+    // The store already asks for the tail. Reporting it as a moving
+    // viewport would also fetch an older page before the list appears.
+    if (!isTailHydrated(ahead.transcriptWindow)) return notHereYet(false);
+    const screen = firstScreenOf(
+      { snapshotLoaded: true, transcriptWindow: ahead.transcriptWindow },
+      view,
+      null,
+    );
+    return screen.loaded
+      ? notHereYet(false)
+      : { ...screen, chatLoaded: false };
+  }
+  return null;
+}
+
 /**
  * Whether the first screen of a view has its rows, so that the view can be
  * drawn without a grey one. Until then it loads them, as the list would once it
@@ -142,28 +171,8 @@ export function useFirstScreenLoaded(
       if (holdsDrawnScreen(state.transcriptWindow, opening))
         return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
-      const ahead = state.openingTranscript;
-      // A mixed row can be the only body needed to draw the opening
-      // transcript. The list cannot hold it until this screen is ready.
-      if (
-        !state.snapshotLoaded &&
-        ahead !== null &&
-        !ahead.frozen &&
-        ahead.transcriptWindow.outsideView !== undefined &&
-        ahead.transcriptWindow.skeletonComplete
-      ) {
-        // The store already asks for the tail. Reporting it as a moving
-        // viewport would also fetch an older page before the list appears.
-        if (!isTailHydrated(ahead.transcriptWindow)) return notHereYet(false);
-        const screen = firstScreenOf(
-          { snapshotLoaded: true, transcriptWindow: ahead.transcriptWindow },
-          view,
-          null,
-        );
-        return screen.loaded
-          ? notHereYet(false)
-          : { ...screen, chatLoaded: false };
-      }
+      const ahead = openingActivityScreen(state, view);
+      if (ahead !== null) return ahead;
       const screen = firstScreenOf(state, view, held);
       // A hidden tile can still land a jump on a complete page. Defer only
       // the read for replies missing from its borrowed full window.
