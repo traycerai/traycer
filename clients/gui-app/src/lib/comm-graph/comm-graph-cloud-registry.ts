@@ -39,8 +39,7 @@ let knownDirectory: CommGraphDirectory = undefined;
 /**
  * Tells the feed of every task whose each computer is
  * (`CommGraphCloudSubscriptionManager.setDirectory`), also of those no surface
- * reads now: what they hold can be read again after a computer has changed
- * owners.
+ * reads now: the next to open one goes by it.
  */
 export function tellCommGraphCloudDirectory(
   directory: CommGraphDirectory,

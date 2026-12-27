@@ -5,20 +5,15 @@
  * The shared one keeps a single cursor whoever relays it, and its relays need
  * not all read one feed. What a frame says holds in the feed its computer read
  * as it came, also after that computer has changed owners. So the feed is noted
- * with the frame. Only one that was not known then is decided later, once: it is
- * the person's, or cannot be told any more.
+ * with the frame, and one that was not known then is not named later: a computer
+ * can have changed owners before the app first heard of one.
  */
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import {
-  isUnverifiedCommGraphFeed,
-  verifiedCommGraphFeed,
-  type CommGraphDirectory,
-} from "@/lib/comm-graph/comm-graph-feed";
 
 /** Frames of one feed, up to where the next run begins. */
 interface FeedRun {
-  /** `null` when it can no longer be said which feed they were read from. */
+  /** `null` when it was not known which feed they were read from. */
   readonly feed: string | null;
   /** Where the shared cursor stood before the first of them. */
   readonly after: HostCommunicationGraphCloudFeedCursor | null;
@@ -39,12 +34,19 @@ export interface CommGraphFeedEvidence {
 
 /** The rows the shared feed holds from the cloud, and what is known of them. */
 export interface CommGraphCloudLog {
+  /** The rows that the frames in `evidence` brought. */
   readonly events: ReadonlyArray<CommGraphEvent>;
+  /**
+   * Rows from before the history was read again from its start, that have not
+   * come again. They are drawn until that has come to its end, and tell nothing.
+   */
+  readonly standIns: ReadonlyArray<CommGraphEvent>;
   readonly evidence: CommGraphFeedEvidence;
 }
 
 export const EMPTY_COMM_GRAPH_LOG: CommGraphCloudLog = {
   events: [],
+  standIns: [],
   evidence: { runs: [], version: 0, deletedBelow: new Map() },
 };
 
@@ -91,31 +93,9 @@ export function withCommGraphDeletion(
   };
 }
 
-/** `evidence` with the feeds that were not known as `directory` names them. */
-export function namedCommGraphEvidence(
-  evidence: CommGraphFeedEvidence,
-  directory: CommGraphDirectory,
-): CommGraphFeedEvidence {
-  const name = (feed: string | null): string | null =>
-    feed === null ? null : verifiedCommGraphFeed(feed, directory);
-  const feeds = [
-    ...evidence.runs.map((run) => run.feed),
-    ...evidence.deletedBelow.keys(),
-  ];
-  if (feeds.every((feed) => name(feed) === feed)) return evidence;
-  return [...evidence.deletedBelow].reduce<CommGraphFeedEvidence>(
-    (named, [feed, below]) => withCommGraphDeletion(named, name(feed), below),
-    {
-      ...evidence,
-      runs: evidence.runs.map((run) => ({ ...run, feed: name(run.feed) })),
-      deletedBelow: new Map(),
-    },
-  );
-}
-
 /**
  * The one feed that `evidence.version` counts in, or `null` when the shared feed
- * has read more than one, if only of a deletion there, or one that is not known.
+ * has read more than one, if only of a deletion there, or one that was not known.
  */
 export function settledCommGraphFeed({
   runs,
@@ -126,12 +106,10 @@ export function settledCommGraphFeed({
     ...deletedBelow.keys(),
   ]);
   const [feed] = feeds;
-  return feeds.size === 1 && feed !== null && !isUnverifiedCommGraphFeed(feed)
-    ? feed
-    : null;
+  return feeds.size === 1 ? feed : null;
 }
 
-/** The feed that `event`, a row of the shared one, was read from. */
+/** The feed that `event`, a row of `events` in the log, was read from. */
 export function commGraphFeedOfRow(
   { runs }: CommGraphFeedEvidence,
   event: CommGraphEvent,

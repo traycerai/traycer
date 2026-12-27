@@ -4,18 +4,15 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphFeedOfRow,
   EMPTY_COMM_GRAPH_LOG,
-  namedCommGraphEvidence,
   settledCommGraphFeed,
   withCommGraphDeletion,
   withCommGraphProgress,
   type CommGraphFeedEvidence,
 } from "@/lib/comm-graph/comm-graph-feed-evidence";
-import { personComputer, teamComputer } from "./listed-computers";
 
 const EMPTY = EMPTY_COMM_GRAPH_LOG.evidence;
 const PERSON = "person";
 const TEAM = "team:launch";
-const COMPUTER = "computer:host-a";
 
 /** Evidence whose runs are of `feeds` in turn, one for each ten versions. */
 function readFrom(feeds: ReadonlyArray<string | null>): CommGraphFeedEvidence {
@@ -59,8 +56,7 @@ describe("settledCommGraphFeed", () => {
 
   it.each([
     { read: "from two feeds", feeds: [PERSON, TEAM] },
-    { read: "from a feed not known", feeds: [COMPUTER] },
-    { read: "from no feed that can be said", feeds: [null] },
+    { read: "from a feed not known", feeds: [null] },
   ])("counts in none once read $read", ({ feeds }) => {
     expect(settledCommGraphFeed(readFrom(feeds))).toBeNull();
   });
@@ -72,53 +68,11 @@ describe("settledCommGraphFeed", () => {
   });
 });
 
-describe("namedCommGraphEvidence", () => {
-  const directory = [personComputer("host-a")];
+describe("withCommGraphDeletion", () => {
+  it("keeps the highest boundary of a feed when a computer that lags says a lower one", () => {
+    const evidence = withCommGraphDeletion(EMPTY, PERSON, 9);
 
-  it("names the runs and boundaries of a computer once it is said to be the person's", () => {
-    const evidence = withCommGraphDeletion(readFrom([COMPUTER]), COMPUTER, 5);
-
-    const named = namedCommGraphEvidence(evidence, directory);
-
-    expect(named.runs.map((run) => run.feed)).toEqual([PERSON]);
-    expect(named.deletedBelow).toEqual(new Map([[PERSON, 5]]));
-  });
-
-  it.each([
-    { higher: "the named feed's", own: 9, computer: 5 },
-    { higher: "the computer's", own: 5, computer: 9 },
-  ])(
-    "joins two boundaries of one feed by the higher, $higher",
-    ({ own, computer }) => {
-      const evidence = withCommGraphDeletion(
-        withCommGraphDeletion(EMPTY, PERSON, own),
-        COMPUTER,
-        computer,
-      );
-
-      expect(namedCommGraphEvidence(evidence, directory).deletedBelow).toEqual(
-        new Map([[PERSON, 9]]),
-      );
-    },
-  );
-
-  it("has no feed for what was read through a computer that turns out to be a team's", () => {
-    const evidence = withCommGraphDeletion(readFrom([COMPUTER]), COMPUTER, 5);
-
-    const named = namedCommGraphEvidence(evidence, [
-      teamComputer("host-a", "launch"),
-    ]);
-
-    expect(named.runs.map((run) => run.feed)).toEqual([null]);
-    expect(named.deletedBelow).toEqual(new Map());
-  });
-
-  it("leaves known feeds as they are when their computer has another owner", () => {
-    const evidence = withCommGraphDeletion(readFrom([TEAM]), TEAM, 5);
-
-    expect(namedCommGraphEvidence(evidence, [personComputer("host-a")])).toBe(
-      evidence,
-    );
+    expect(withCommGraphDeletion(evidence, PERSON, 5)).toBe(evidence);
   });
 });
 

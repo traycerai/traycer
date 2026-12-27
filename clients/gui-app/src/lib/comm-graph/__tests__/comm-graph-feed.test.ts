@@ -114,9 +114,12 @@ describe("verifiedCommGraphFeed", () => {
     );
   });
 
-  it("names a computer's feed once the directory says that it is the person's", () => {
-    expect(verifiedCommGraphFeed(ownCommGraphFeed("mine"), DIRECTORY)).toBe(
-      knownFeed("mine"),
+  it.each([
+    { whose: "the person's", hostId: "mine" },
+    { whose: "a team's", hostId: "launch-1" },
+  ])("names the feed of a computer listed as $whose", ({ hostId }) => {
+    expect(verifiedCommGraphFeed(ownCommGraphFeed(hostId), DIRECTORY)).toBe(
+      knownFeed(hostId),
     );
   });
 
@@ -132,12 +135,9 @@ describe("verifiedCommGraphFeed", () => {
     expect(verifiedCommGraphFeed(feed, directory)).toBe(feed);
   });
 
-  it.each([
-    { of: "that a known directory does not list", hostId: "elsewhere" },
-    { of: "that turns out to be a team's", hostId: "launch-1" },
-  ])("has no feed for a computer $of", ({ hostId }) => {
+  it("has no feed for a computer that a known directory does not list", () => {
     expect(
-      verifiedCommGraphFeed(ownCommGraphFeed(hostId), DIRECTORY),
+      verifiedCommGraphFeed(ownCommGraphFeed("elsewhere"), DIRECTORY),
     ).toBeNull();
   });
 });

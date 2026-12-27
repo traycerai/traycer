@@ -41,12 +41,9 @@ const openTransportStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
 }));
-vi.mock("@/hooks/host/use-host-directory-list-query", async () => {
-  const { personComputer } =
-    await import("@/lib/comm-graph/__tests__/listed-computers");
-  const list = { data: [personComputer("origin-a")] };
-  return { useHostDirectoryList: () => list };
-});
+vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
+  useHostDirectoryList: () => ({ data: [] }),
+}));
 
 /**
  * The environments' arm: its messages, whether its history is in, and whether

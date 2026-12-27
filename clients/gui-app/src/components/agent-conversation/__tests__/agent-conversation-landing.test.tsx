@@ -131,8 +131,8 @@ vi.mock(
         const rows = useSyncExternalStore(subscribe, () => graph.events);
         const log = useMemo(
           () => ({
+            ...EMPTY_COMM_GRAPH_LOG,
             events: rows.map(normalize),
-            evidence: EMPTY_COMM_GRAPH_LOG.evidence,
           }),
           [rows],
         );

@@ -321,6 +321,7 @@ describe("comm-graph cloud subscription registry", () => {
 
     tellCommGraphCloudDirectory([personComputer("relay-a")]);
 
+    fillSharedFeed("epic-1");
     expect(settledFeedOf("epic-1")).toBe("person");
   });
 

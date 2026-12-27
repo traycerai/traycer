@@ -372,7 +372,7 @@ export function usePairConversation(args: {
   readonly readers: PairReaders;
 }): PairConversation {
   const { epicId, sides, read, relay, opener, visible, readers } = args;
-  const { feeds, earlier } = read;
+  const { feeds, earlier, standIns } = read;
   const { current, older, olderOut, asked } = useNextRead(read, relay);
   const opening = current?.opening ?? null;
   usePages({ epicId, relay, asked, opening, readers });
@@ -386,8 +386,8 @@ export function usePairConversation(args: {
     readers,
   });
   const shown = useMemo(
-    () => shownPairMessages({ feeds, earlier }),
-    [earlier, feeds],
+    () => shownPairMessages({ feeds, earlier, standIns }),
+    [earlier, feeds, standIns],
   );
   const askOlder = useCallback(() => {
     if (relay !== null) readers.onStep({ type: "askOlder", of: relay });

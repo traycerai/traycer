@@ -59,6 +59,7 @@ import {
   conversationSource,
   heldMessages,
   heldTeamMessages,
+  isPairOpened,
   messagesInLog,
   NOTHING_HELD,
   openedConversation,
@@ -233,7 +234,7 @@ function PairConversationBody(
 ): ReactNode {
   const { sidesKey, read, shownReach, dispatch, changeSource, ...view } = props;
   const { node, sides, visible } = view;
-  const opened = read.feeds.size > 0;
+  const opened = isPairOpened(read);
   const readers = useMemo(
     (): PairReaders => ({
       onStep: (step) => {

@@ -16,15 +16,12 @@ import {
 } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import {
   commGraphFeedOf,
-  ownCommGraphFeed,
-  verifiedCommGraphFeed,
   type CommGraphDirectory,
 } from "@/lib/comm-graph/comm-graph-feed";
 import {
   EMPTY_COMM_GRAPH_LOG,
   commGraphFeedOfRow,
   isCommGraphCursorAfter,
-  namedCommGraphEvidence,
   withCommGraphDeletion,
   withCommGraphProgress,
   type CommGraphCloudLog,
@@ -102,14 +99,17 @@ export class CommGraphCloudSubscriptionManager {
   private historyRead = false;
   private directory: CommGraphDirectory = undefined;
   /**
-   * The feed that the frames of the turn there is are read from, or `null` once
-   * its host has changed owners under it, when nothing says which one it is.
+   * The feed that the frames of the turn there is are read from, `null` when that
+   * was not known as it began.
    */
   private turnFeed: string | null = null;
   private evidence = EMPTY_COMM_GRAPH_LOG.evidence;
   private log = EMPTY_COMM_GRAPH_LOG;
   private availability: CommGraphCloudAvailability = "pending";
+  /** The rows that the frames in `evidence` brought. */
   private events: CommGraphEvent[] = [];
+  /** See `CommGraphCloudLog`. Those that have come again go as it publishes. */
+  private standIns: ReadonlyArray<CommGraphEvent> = [];
   private lastArrival: CommGraphEvent | null = null;
   private readonly dataCommitWindowMs: number;
   private dataCommitTimer: number | null = null;
@@ -164,37 +164,19 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   /**
-   * Whose each computer is, as the app now knows. It names the feeds of what was
-   * read while that was not known, and changes nothing about any other. A row
-   * and a deletion that are only now known to be of one feed meet here.
+   * Whose each computer is, as the app now knows. A turn is read under one feed:
+   * once its host is said to read another, or to have one at all, that turn is
+   * over and the next begins.
    */
   setDirectory(directory: CommGraphDirectory): void {
     if (this.disposed) return;
     this.directory = directory;
     const hostId = this.relay.getRelayHostId();
-    if (hostId !== null) {
-      this.turnFeed = laterTurnFeed(this.turnFeed, hostId, directory);
+    if (hostId === null) return;
+    const said = commGraphFeedOf(hostId, directory);
+    if (said !== null && said !== this.turnFeed) {
+      this.relay.redialHosts([hostId]);
     }
-    const evidence = namedCommGraphEvidence(this.log.evidence, directory);
-    const read =
-      this.evidence === this.log.evidence
-        ? evidence
-        : namedCommGraphEvidence(this.evidence, directory);
-    if (read !== this.evidence) {
-      this.evidence = read;
-      const isDeleted = (row: CommGraphEvent): boolean => {
-        const feed = commGraphFeedOfRow(read, row);
-        const below = feed === null ? 0 : (read.deletedBelow.get(feed) ?? 0);
-        return (row.ingestVersion ?? 0) < below;
-      };
-      if (this.prune(isDeleted)) {
-        this.commit();
-        return;
-      }
-    }
-    if (evidence === this.log.evidence) return;
-    this.log = { ...this.log, evidence };
-    this.notify();
   }
 
   setOriginHostIds(hostIds: ReadonlyArray<string>): void {
@@ -290,13 +272,21 @@ export class CommGraphCloudSubscriptionManager {
     return this.disposed;
   }
 
-  /** One relay's stream of the feed, from the last row applied. */
+  /**
+   * One relay's stream of the feed, from the last row applied. The first of a
+   * feed that is known reads from the start again when some of what is held came
+   * before one was.
+   */
   private openStream(
     turn: CommGraphRelayTurn,
   ): CommGraphCloudSubscriptionHandle {
-    this.turnFeed =
-      commGraphFeedOf(turn.hostId, this.directory) ??
-      ownCommGraphFeed(turn.hostId);
+    this.turnFeed = commGraphFeedOf(turn.hostId, this.directory);
+    if (
+      this.turnFeed !== null &&
+      this.evidence.runs.some(({ feed }) => feed === null)
+    ) {
+      this.startOver();
+    }
     return this.opener({
       hostId: turn.hostId,
       epicId: this.epicId,
@@ -324,6 +314,20 @@ export class CommGraphCloudSubscriptionManager {
         },
       },
     });
+  }
+
+  /**
+   * Lets the history be read again from its start. Nothing can ever say whose
+   * feed the rows from before an owner was known are of, so no deletion would
+   * reach them, and nothing would settle. They stay on screen until then.
+   */
+  private startOver(): void {
+    this.standIns = drawnRows(this.events, this.standIns);
+    this.events = [];
+    this.cursor = null;
+    this.evidence = EMPTY_COMM_GRAPH_LOG.evidence;
+    // As after `detach`: what comes again is no news.
+    this.historyBoundaryInitialized = false;
   }
 
   private applyAvailability(): void {
@@ -385,16 +389,41 @@ export class CommGraphCloudSubscriptionManager {
     }
   }
 
-  /** Takes out the rows that are deleted, open ones too. Whether any was. */
+  /** Takes out the rows that are deleted. Whether any was. */
   private prune(isDeleted: (row: CommGraphEvent) => boolean): boolean {
     const deleted = new Set(this.events.filter(isDeleted));
     if (deleted.size === 0) return false;
     this.events = this.events.filter((row) => !deleted.has(row));
-    if (this.lastArrival !== null && deleted.has(this.lastArrival)) {
+    this.forget([...deleted]);
+    return true;
+  }
+
+  /** Rows are gone: an open one is closed, and none of them is the news. */
+  private forget(rows: ReadonlyArray<CommGraphEvent>): void {
+    const rowKeys = new Set(rows.map(commGraphEventKey));
+    if (
+      this.lastArrival !== null &&
+      rowKeys.has(commGraphEventKey(this.lastArrival))
+    ) {
       this.lastArrival = null;
     }
-    this.onRowsPruned(new Set([...deleted].map(commGraphEventKey)));
-    return true;
+    this.onRowsPruned(rowKeys);
+  }
+
+  /**
+   * The history is in to its end. What has not come again is deleted, or was
+   * never of this feed, unless part of it was read from another.
+   */
+  private dropStandIns(): void {
+    const { turnFeed } = this;
+    if (
+      turnFeed === null ||
+      this.evidence.runs.some(({ feed }) => feed !== turnFeed)
+    ) {
+      return;
+    }
+    this.forget(notAmong(this.standIns, this.events));
+    this.standIns = [];
   }
 
   /**
@@ -426,6 +455,7 @@ export class CommGraphCloudSubscriptionManager {
     if (this.historyBoundaryInitialized && headVersion >= (boundary ?? 0)) {
       this.historyCaughtUp = true;
       this.historyRead = true;
+      if (this.standIns.length > 0) this.dropStandIns();
     }
     this.commit();
   }
@@ -552,11 +582,15 @@ export class CommGraphCloudSubscriptionManager {
     this.lastCommitAt = Date.now();
     this.publishedRelayStatus = this.relay.getRelayStatus();
     const { events, evidence } = this;
-    if (events !== this.log.events || evidence !== this.log.evidence) {
-      this.log = { events, evidence };
+    this.standIns = notAmong(this.standIns, events);
+    const { standIns } = this;
+    const movesRows =
+      events !== this.log.events || standIns !== this.log.standIns;
+    if (movesRows || evidence !== this.log.evidence) {
+      this.log = { events, standIns, evidence };
     }
     this.snapshot = {
-      events: this.events,
+      events: movesRows ? drawnRows(events, standIns) : this.snapshot.events,
       hosts: this.statusHostIds().map((hostId) => ({
         hostId,
         status: this.publishedRelayStatus,
@@ -576,21 +610,26 @@ export class CommGraphCloudSubscriptionManager {
   }
 }
 
-/**
- * The feed of a turn that read `feed`, once `directory` says whose `hostId` is:
- * named, when only its own stood for it until now (`verifiedCommGraphFeed`). A
- * host that has changed owners can go on under either.
- */
-function laterTurnFeed(
-  feed: string | null,
-  hostId: string,
-  directory: CommGraphDirectory,
-): string | null {
-  const said = commGraphFeedOf(hostId, directory);
-  if (said === null || said === feed) return feed;
-  return feed === ownCommGraphFeed(hostId)
-    ? verifiedCommGraphFeed(feed, directory)
-    : null;
+/** Those of `rows` that `others` do not have, `rows` itself when it has none. */
+function notAmong(
+  rows: ReadonlyArray<CommGraphEvent>,
+  others: ReadonlyArray<CommGraphEvent>,
+): ReadonlyArray<CommGraphEvent> {
+  if (rows.length === 0) return rows;
+  const keys = new Set(others.map(commGraphEventKey));
+  const left = rows.filter((row) => !keys.has(commGraphEventKey(row)));
+  return left.length === rows.length ? rows : left;
+}
+
+/** `events` and the stand-ins they do not have, in display order. */
+function drawnRows(
+  events: ReadonlyArray<CommGraphEvent>,
+  standIns: ReadonlyArray<CommGraphEvent>,
+): ReadonlyArray<CommGraphEvent> {
+  const left = notAmong(standIns, events);
+  return left.length === 0
+    ? events
+    : [...events, ...left].sort(compareCommGraphEvents);
 }
 
 /** A cloud feed event as the graph's row; shared by every cloud source. */

@@ -27,6 +27,7 @@ import {
   isListedTeamCommGraphFeed,
   isPersonCommGraphFeed,
   isTeamCommGraphFeed,
+  isUnverifiedCommGraphFeed,
   verifiedCommGraphFeed,
   type CommGraphDirectory,
 } from "@/lib/comm-graph/comm-graph-feed";
@@ -108,10 +109,25 @@ interface PagesSaid extends Pick<FeedRead, "opening" | "reads"> {
 }
 
 /**
+ * What was shown through a computer before its owner was known. It may be of any
+ * feed, so it tells nothing. It is drawn where the pages of `feed`, which that
+ * computer reads now, have not come back to yet.
+ */
+interface StandIn {
+  readonly feed: string;
+  readonly messages: Messages;
+  /**
+   * Whether it was shown for the sides there are now. What was shown for others
+   * goes with the first pages of `feed`, as in `earlier`.
+   */
+  readonly ofTheseSides: boolean;
+}
+
+/**
  * What a tab holds of its pair, by the feed it was read from, as that was known
  * when it was read. What was read through a computer whose feed was not known is
  * under one that stands for it (`ownCommGraphFeed`) until the directory names
- * whose the computer is (`withDirectory`).
+ * whose the computer is, and is only a stand-in from then on (`withDirectory`).
  */
 export interface HeldMessages {
   /** What each feed has brought, from its newest pages on. */
@@ -128,9 +144,8 @@ export interface HeldMessages {
    */
   readonly deletedBelow: ReadonlyMap<string, number>;
   /**
-   * What the pages of a feed said that are not in `feeds` any more, or were
-   * joined there with others. Kept, as the task's log can hold a message from
-   * before it was deleted.
+   * What the pages of a feed said that are not in `feeds` any more. Kept, as the
+   * task's log can hold a message from before it was deleted.
    */
   readonly pagesSaid: ReadonlyMap<string, ReadonlyArray<PagesSaid>>;
   /**
@@ -139,6 +154,8 @@ export interface HeldMessages {
    * before.
    */
   readonly refused: ReadonlySet<string>;
+  /** By the feed that stood for the computer they were read through. */
+  readonly standIns: ReadonlyMap<string, StandIn>;
 }
 
 export const NOTHING_HELD: HeldMessages = {
@@ -147,6 +164,7 @@ export const NOTHING_HELD: HeldMessages = {
   deletedBelow: new Map(),
   pagesSaid: new Map(),
   refused: new Set(),
+  standIns: new Map(),
 };
 
 /** What the pair read has brought, and what it is to read. */
@@ -288,9 +306,49 @@ function withoutMessages<T extends HeldMessages>(
     const left = remaining(shown, gone);
     if (left !== shown) earlier = new Map(earlier).set(feed, left);
   }
+  const left = withoutStandIns(held, feed, gone);
   return feeds === held.feeds && earlier === held.earlier
-    ? held
-    : { ...held, feeds, earlier };
+    ? left
+    : { ...left, feeds, earlier };
+}
+
+/** `held` without the stand-ins for messages of `feed` that are `gone`. */
+function withoutStandIns<T extends HeldMessages>(
+  held: T,
+  feed: string,
+  gone: (event: CommGraphEvent, eventId: string, there: StandIn) => boolean,
+): T {
+  const changed = [...held.standIns].flatMap(([computer, there]) => {
+    if (there.feed !== feed) return [];
+    const messages = remaining(there.messages, (event, eventId) =>
+      gone(event, eventId, there),
+    );
+    return messages === there.messages
+      ? []
+      : [{ computer, left: { ...there, messages } }];
+  });
+  if (changed.length === 0) return held;
+  const standIns = new Map(held.standIns);
+  for (const { computer, left } of changed) {
+    if (left.messages.size === 0) standIns.delete(computer);
+    else standIns.set(computer, left);
+  }
+  return { ...held, standIns };
+}
+
+/** `held` without the stand-ins that the pages read of `feed` take the place of. */
+function withoutCovered<T extends HeldMessages>(held: T, feed: string): T {
+  const read = held.feeds.get(feed);
+  if (read === undefined) return held;
+  const older = leastFarBack(read.reads);
+  return withoutStandIns(
+    held,
+    feed,
+    ({ timestamp }, eventId, { ofTheseSides }) =>
+      !ofTheseSides ||
+      older === null ||
+      !sentAfter(older.before, { capturedAt: timestamp, eventId }),
+  );
 }
 
 /**
@@ -355,16 +413,16 @@ function withNewest(state: PairState, { feed, pages }: NewestPages): PairState {
     pages.flatMap((page) => page.events),
     state.deletedBelow.get(feed) ?? 0,
   );
-  const { earlier, pagesSaid, refused } = withoutFeed(state, feed);
-  const allowed = new Set(refused);
-  allowed.delete(feed);
-  return {
-    ...state,
-    feeds: new Map(state.feeds).set(feed, read),
-    earlier,
-    pagesSaid,
-    refused: allowed,
-  };
+  const refused = new Set(state.refused);
+  refused.delete(feed);
+  return withoutCovered(
+    {
+      ...state,
+      feeds: new Map(state.feeds).set(feed, read),
+      refused,
+    },
+    feed,
+  );
 }
 
 /**
@@ -411,23 +469,42 @@ function messagesOf(kept: Iterable<Messages>): ReadonlyArray<CommGraphEvent> {
   return [...messages.values()].sort(compareCommGraphEvents);
 }
 
+/** What of `HeldMessages` is drawn. */
+type DrawnMessages = Pick<HeldMessages, "feeds" | "earlier" | "standIns">;
+
 /** The messages of `held` that can be shown, in display order. */
 export function heldMessages(
-  held: Pick<HeldMessages, "feeds" | "earlier">,
+  held: DrawnMessages,
 ): ReadonlyArray<CommGraphEvent> {
-  return messagesOf(keptPairMessages(held).values());
+  const standIns = [...held.standIns.values()].map(({ messages }) => messages);
+  return messagesOf([...keptPairMessages(held).values(), ...standIns]);
 }
 
-/** The messages the pair read draws: none until a feed's newest pages are in. */
+/**
+ * Whether a feed's newest pages for these sides have been in, if only stand-ins
+ * are left of them.
+ */
+export function isPairOpened({
+  feeds,
+  standIns,
+}: Pick<HeldMessages, "feeds" | "standIns">): boolean {
+  return (
+    feeds.size > 0 ||
+    [...standIns.values()].some(({ ofTheseSides }) => ofTheseSides)
+  );
+}
+
+/** The messages the pair read draws: none until it is opened. */
 export function shownPairMessages(
-  held: Pick<HeldMessages, "feeds" | "earlier">,
+  held: DrawnMessages,
 ): ReadonlyArray<CommGraphEvent> {
-  return held.feeds.size === 0 ? [] : heldMessages(held);
+  return isPairOpened(held) ? heldMessages(held) : [];
 }
 
 /**
  * Those of `held` that a team's computer brought, while `directory` lists one of
  * that team. A refusal to the person says nothing of what the team may read.
+ * Stand-ins can be the person's.
  */
 export function heldTeamMessages(
   held: HeldMessages,
@@ -480,9 +557,11 @@ function withStep(state: PairState, step: PairStep): PairState {
   const [feed, read] = opened;
   if (step.type === "deleted") return withDeletion(state, feed, step.below);
   const changed = withFeedStep(read, step, state.deletedBelow.get(feed) ?? 0);
-  return changed === read
-    ? asked
-    : { ...asked, feeds: new Map(state.feeds).set(feed, changed) };
+  if (changed === read) return asked;
+  return withoutCovered(
+    { ...asked, feeds: new Map(state.feeds).set(feed, changed) },
+    feed,
+  );
 }
 
 function withFeedStep(
@@ -549,7 +628,19 @@ function isSaidGone(
   );
 }
 
-/** `pagesSaid` with what the pages in `feeds` say, before those go or change. */
+/** Whether `held` knows that `event`, of `feed`, has been deleted. */
+function isDeleted(
+  held: HeldMessages,
+  feed: string,
+  event: CommGraphEvent,
+): boolean {
+  return (
+    (event.ingestVersion ?? 0) < (held.deletedBelow.get(feed) ?? 0) ||
+    isSaidGone(held, feed, event)
+  );
+}
+
+/** `pagesSaid` with what the pages in `feeds` say, before those go. */
 function withPagesOf(
   pagesSaid: HeldMessages["pagesSaid"],
   feeds: Iterable<readonly [string, FeedRead]>,
@@ -563,81 +654,64 @@ function withPagesOf(
 }
 
 /**
- * Two reads of one feed, made while it was not known that they were. Reading
- * goes on from the one that has come back the farther, which has the other's
- * later messages from it.
- */
-function joinedReads(one: FeedRead, other: FeedRead): FeedRead {
-  const [onward, rest] = isFartherBack(one, other)
-    ? [one, other]
-    : [other, one];
-  return {
-    ...onward,
-    events: new Map([...shownOf(rest), ...onward.events]),
-  };
-}
-
-function isFartherBack(one: FeedRead, other: FeedRead): boolean {
-  const ones = leastFarBack(one.reads);
-  const others = leastFarBack(other.reads);
-  if (ones === null || others === null) return ones === null;
-  return !sentAfter(ones.before, others.before);
-}
-
-/** `byFeed` under the names `name` gives its feeds, without those it has none for. */
-function renamed<T>(
-  byFeed: ReadonlyMap<string, T>,
-  name: (feed: string) => string | null,
-  join: (one: T, other: T) => T,
-): ReadonlyMap<string, T> {
-  const named = new Map<string, T>();
-  for (const [feed, value] of byFeed) {
-    const now = name(feed);
-    if (now === null) continue;
-    const there = named.get(now);
-    named.set(now, there === undefined ? value : join(there, value));
-  }
-  return named;
-}
-
-/**
- * `held` with what was read through a computer whose feed was not known under
- * the person's, if `directory` names the computer to be theirs, and without it
- * if nothing can say its feed any more (`verifiedCommGraphFeed`). A feed that is
- * known keeps its name, whoever its computers belong to now.
+ * `held` once `directory` is known to name an owner for a computer that it was
+ * read through before. Nothing says that the owner was the same then. So what
+ * was shown is only a stand-in for what the computer reads now, and the rest
+ * goes. All of it goes when the directory does not list the computer.
  */
 function withDirectory<T extends HeldMessages>(
   held: T,
   directory: CommGraphDirectory,
 ): T {
-  const name = (feed: string): string | null =>
-    verifiedCommGraphFeed(feed, directory);
   const { feeds, earlier, deletedBelow, pagesSaid } = held;
-  const byFeed = [feeds, earlier, deletedBelow, pagesSaid];
-  const names = byFeed.flatMap((of) => [...of.keys()]);
-  if (names.every((feed) => name(feed) === feed)) return held;
-  const joined: T = {
-    ...held,
-    feeds: renamed(feeds, name, joinedReads),
-    earlier: renamed(
-      earlier,
-      name,
-      (one, other) => new Map([...one, ...other]),
-    ),
-    deletedBelow: new Map(),
-    pagesSaid: renamed(withPagesOf(pagesSaid, feeds), name, (one, other) => [
-      ...one,
-      ...other,
-    ]),
-  };
-  const left = [...joined.pagesSaid.keys()].reduce(
-    (rest, feed) =>
-      withoutMessages(rest, feed, (event) => isSaidGone(joined, feed, event)),
-    joined,
+  const read = new Set(
+    [feeds, earlier, deletedBelow, pagesSaid]
+      .flatMap((byFeed) => [...byFeed.keys()])
+      .filter(isUnverifiedCommGraphFeed),
   );
-  return [...renamed(deletedBelow, name, Math.max)].reduce(
-    (rest, [feed, below]) => withDeletion(rest, feed, below),
-    left,
+  let left = held;
+  for (const computer of new Set([...read, ...held.standIns.keys()])) {
+    const feed = verifiedCommGraphFeed(computer, directory);
+    const isSaid =
+      feed === computer ||
+      (!read.has(computer) && held.standIns.get(computer)?.feed === feed);
+    if (!isSaid) left = withComputerNamed(left, computer, feed);
+  }
+  return left;
+}
+
+/** `held` once `computer`, a feed that stood for one, is said to read `feed`. */
+function withComputerNamed<T extends HeldMessages>(
+  held: T,
+  computer: string,
+  feed: string | null,
+): T {
+  const there = held.standIns.get(computer);
+  const messages = new Map([
+    ...(there?.messages ?? []),
+    ...(keptPairMessages(held).get(computer) ?? []),
+  ]);
+  const without = <V>(byFeed: ReadonlyMap<string, V>): Map<string, V> => {
+    const rest = new Map(byFeed);
+    rest.delete(computer);
+    return rest;
+  };
+  const standIns = without(held.standIns);
+  const left: T = {
+    ...held,
+    feeds: without(held.feeds),
+    earlier: without(held.earlier),
+    deletedBelow: without(held.deletedBelow),
+    pagesSaid: without(held.pagesSaid),
+    standIns,
+  };
+  if (feed === null || held.refused.has(feed) || messages.size === 0) {
+    return left;
+  }
+  const ofTheseSides = held.feeds.has(computer) || there?.ofTheseSides === true;
+  standIns.set(computer, { feed, messages, ofTheseSides });
+  return withoutStandIns(withoutCovered(left, feed), feed, (event) =>
+    isDeleted(left, feed, event),
   );
 }
 
@@ -666,30 +740,37 @@ export function withLog<T extends HeldMessages>(
 }
 
 /**
- * The log's messages between `sides`, without those that `held` knows to be
- * deleted or refused.
+ * The log's messages between `sides`, in display order, without those that `held`
+ * knows to be deleted or refused.
  */
 export function messagesInLog(
   held: HeldMessages,
-  { events, evidence }: CommGraphCloudLog,
+  { events, standIns, evidence }: CommGraphCloudLog,
   sides: AgentConversationSides,
 ): ReadonlyArray<CommGraphEvent> {
-  return events.filter((event) => {
+  const left = events.filter((event) => {
     if (!isConversationMessage(sides, event)) return false;
     const feed = commGraphFeedOfRow(evidence, event);
-    if (feed === null) return true;
     return (
-      !held.refused.has(feed) &&
-      (event.ingestVersion ?? 0) >= (held.deletedBelow.get(feed) ?? 0) &&
-      !isSaidGone(held, feed, event)
+      feed === null ||
+      (!held.refused.has(feed) && !isDeleted(held, feed, event))
     );
   });
+  if (standIns.length === 0) return left;
+  return [
+    ...left,
+    ...standIns.filter((event) => isConversationMessage(sides, event)),
+  ].sort(compareCommGraphEvents);
 }
 
-/** `held` without any message of `feed`. What is known to be deleted there stays. */
+/**
+ * `held` without any message of `feed`, or a stand-in for one. What is known to
+ * be deleted there stays.
+ */
 function withoutFeed<T extends HeldMessages>(held: T, feed: string): T {
+  const left = withoutStandIns(held, feed, () => true);
   const read = held.feeds.get(feed);
-  if (read === undefined && !held.earlier.has(feed)) return held;
+  if (read === undefined && !held.earlier.has(feed)) return left;
   const feeds = new Map(held.feeds);
   const earlier = new Map(held.earlier);
   feeds.delete(feed);
@@ -698,7 +779,7 @@ function withoutFeed<T extends HeldMessages>(held: T, feed: string): T {
     read === undefined
       ? held.pagesSaid
       : withPagesOf(held.pagesSaid, [[feed, read]]);
-  return { ...held, feeds, earlier, pagesSaid };
+  return { ...left, feeds, earlier, pagesSaid };
 }
 
 /** Whom the tab can ask for the pair's pages. */
@@ -776,6 +857,12 @@ export function openedConversation(
     feeds: new Map(),
     earlier: keptPairMessages(held),
     pagesSaid: withPagesOf(held.pagesSaid, held.feeds),
+    standIns: new Map(
+      [...held.standIns].map(([computer, there]): [string, StandIn] => [
+        computer,
+        { ...there, ofTheseSides: false },
+      ]),
+    ),
   };
   if (newest === null) return { kind: "feed", read };
   return {
@@ -802,8 +889,8 @@ function withHeld(
 
 /** What `read` holds, for a tab that has left the pair read. */
 function heldOf(read: HeldMessages): HeldMessages {
-  const { feeds, earlier, deletedBelow, pagesSaid, refused } = read;
-  return { feeds, earlier, deletedBelow, pagesSaid, refused };
+  const { feeds, earlier, deletedBelow, pagesSaid, refused, standIns } = read;
+  return { feeds, earlier, deletedBelow, pagesSaid, refused, standIns };
 }
 
 /**

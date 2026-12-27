@@ -460,13 +460,14 @@ describe("a conversation read through changing computers", () => {
       expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
     });
 
-    /** B's page, drawn while the directory is unknown, then A is listed first. */
+    /**
+     * B's page, drawn while the directory is unknown, and then A is listed first.
+     * Its page is out.
+     */
     async function listedAfterB(teamHostIds: ReadonlyArray<string>) {
+      const fromA = deferred<PairReadPageFixture>();
       configureFeed(["host-b"], undefined, "host-a", false);
-      pairReadFixture.pages = [
-        onlyPage("Row from B"),
-        pageAt([sent(80, "Row from A")], 80),
-      ];
+      pairReadFixture.pages = [onlyPage("Row from B"), fromA.promise];
       const { handle, view } = setup(true, true);
       await reads(1);
       await openedFeed(0);
@@ -475,29 +476,37 @@ describe("a conversation read through changing computers", () => {
       configureFeed(["host-b"], ["host-a", "host-b"], "host-a", false);
       feedConfiguration.teamHostIds = teamHostIds;
       view.rerender(tile(handle));
-    }
-
-    it("begins with B from the task's chats, the person's own, and goes on through A from where B left off once the directory lists it first", async () => {
-      await listedAfterB([]);
-      const feed = await openedFeed(1);
-      await settleLegendList();
-
-      expect(feed.hostId).toBe("host-a");
-      expect(feed.readSinceCursor()).toEqual(pairCursor(101));
-      expect(screen.getByText("Row from B")).toBeTruthy();
-      expect(pairReadFixture.askedHosts).toEqual(["host-b"]);
-    });
-
-    it("begins with B from the task's chats, a team's, and shows only A's own newest page once the directory lists it first", async () => {
-      await listedAfterB(["host-b"]);
       await reads(2);
-      const feed = await openedFeed(1);
-
       expect(pairReadFixture.askedHosts).toEqual(["host-b", "host-a"]);
       expect(pairReadFixture.requests[1]?.before).toBeNull();
-      expect(feed.readSinceCursor()).toEqual(pairCursor(80));
+      expect(screen.getByText("Row from B")).toBeTruthy();
+      return async (page: PairReadPageFixture) => {
+        await act(async () => {
+          fromA.resolve(page);
+          await fromA.promise;
+        });
+        const feed = await openedFeed(1);
+        await settleLegendList();
+        return feed;
+      };
+    }
+
+    it("begins with B from the task's chats, the person's own, and shows its row until A, listed first, has brought its newest page", async () => {
+      const answerFromA = await listedAfterB([]);
+      const feed = await answerFromA(pageAt([sent(102, "Row from A")], 102));
+
+      expect(feed.readSinceCursor()).toEqual(pairCursor(102));
       expect(screen.getByText("Row from A")).toBeTruthy();
       expect(screen.queryByText("Row from B")).toBeNull();
+    });
+
+    it("begins with B from the task's chats, a team's, and keeps its row beside the newest page of A, listed first", async () => {
+      const answerFromA = await listedAfterB(["host-b"]);
+      const feed = await answerFromA(pageAt([sent(80, "Row from A")], 80));
+
+      expect(feed.readSinceCursor()).toEqual(pairCursor(80));
+      expect(screen.getByText("Row from A")).toBeTruthy();
+      expect(screen.getByText("Row from B")).toBeTruthy();
     });
 
     it("asks a computer that failed again once it has been offline and is back", async () => {
@@ -1078,13 +1087,21 @@ describe("a conversation read through changing computers", () => {
       expect(screen.queryByText("Handed row")).toBeNull();
     });
 
-    it("goes once the shared feed has brought it and then deleted it, whoever relays", async () => {
+    it("stays when a computer without an owner says it was deleted, and goes once its owner is named and says so", async () => {
       feedConfiguration.unownedHostIds = ["host-a"];
-      const { whole } = await handedOver(8, []);
+      const { whole, handle, view } = await handedOver(8, []);
       act(() => whole.handlers.onSnapshot([sent(8, "Handed row")], 8, null));
       await publish();
-
       act(() => whole.handlers.onSnapshot([], 20, 9));
+      await publish();
+      expect(screen.getByText("Handed row")).toBeTruthy();
+
+      feedConfiguration.unownedHostIds = [];
+      view.rerender(tile(handle));
+      const again = await wholeFeed(2);
+      expect(again.readSinceCursor()).toBeNull();
+      expect(screen.getByText("Handed row")).toBeTruthy();
+      act(() => again.handlers.onSnapshot([], 20, 9));
       await publish();
 
       expect(screen.queryByText("Handed row")).toBeNull();

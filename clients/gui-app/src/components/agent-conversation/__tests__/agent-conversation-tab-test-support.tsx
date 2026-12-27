@@ -30,6 +30,7 @@ import {
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
   releaseCommGraphCloudSubscription,
+  tellCommGraphCloudDirectory,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
@@ -576,7 +577,9 @@ export async function claimSharedFeed(
 ): Promise<SharedFeed> {
   const opened = deferred<CommGraphCloudSubscriptionRequest>();
   const claim = {};
-  // As a surface does: made as it renders, observed once it is on screen.
+  // As a surface does: told the directory first, made as it renders, observed
+  // once it is on screen.
+  tellCommGraphCloudDirectory(directoryRows());
   getCommGraphCloudSubscriptionManager(EPIC_ID);
   observeCommGraphCloudSubscription(EPIC_ID, claim);
   acquireCommGraphCloudSubscription(
