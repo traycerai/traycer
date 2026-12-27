@@ -9668,6 +9668,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       state.keyAtIndex(state.end) !== listRows[state.end]?.key
     )
       return;
+    const tail = chatRows.at(-1);
     rememberDrawnScreen({
       rowStart: rowStartRef.current,
       owner: screenOwner,
@@ -9680,7 +9681,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       epoch: transcriptWindow.epoch,
       atEnd: resolvedRowSlice.start + state.end === chatRows.length - 1,
       rowCount: transcriptWindow.rowCount,
-      tail: renderedMessages.at(-1),
+      tail:
+        tail?.kind === "hydrated" && tail.activity
+          ? tail.model
+          : renderedMessages.at(-1),
       foldEnd: closedFoldEnd(chatRows),
     });
   }, [
