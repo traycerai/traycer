@@ -15,7 +15,13 @@ import {
   type ServiceRowStatus,
 } from "./service-row";
 import { TeamsPanel } from "./teams-panel";
-import { teamNames, type ConnectedTeamsApp, type TeamsRow } from "./teams-row";
+import {
+  allTeamsAdding,
+  teamNames,
+  type ConnectedTeamsApp,
+  type TeamsRow,
+} from "./teams-row";
+import { RowButton } from "./teams-row-buttons";
 import { TEAMS_ROW_COPY as COPY } from "./teams-row-copy";
 import {
   standingParts,
@@ -101,13 +107,19 @@ function TeamsRowFrame(props: {
   readonly buttons: ReactNode;
   /** The "⋯", or the way out. */
   readonly end: ReactNode;
+  readonly note?: ReactNode;
   readonly below: ReactNode;
 }): ReactNode {
   const { buttons, end, below } = props;
   const phone = useBotEditorSheet();
   return (
     <>
-      <ServiceRow provider="teams" status={props.status} menu={props.menu}>
+      <ServiceRow
+        provider="teams"
+        status={props.status}
+        menu={props.menu}
+        below={props.note}
+      >
         <div className="flex items-center gap-1.5 empty:hidden">
           {phone ? null : buttons}
           <div className="-ml-1 flex items-center empty:hidden">{end}</div>
@@ -159,6 +171,31 @@ function opensInRow(
   return line !== `@${menuApp.name}`;
 }
 
+/** While every team is pending, Cancel takes the place of the menu. */
+function ChangeTeamsWhileAdding({
+  teams,
+  canEdit,
+  disabled,
+}: TeamsAppChannelProps): ReactNode {
+  if (
+    !canEdit ||
+    teams.removalsOnly ||
+    teams.appStays ||
+    teams.connectedApp === null ||
+    !allTeamsAdding(teams.connectedApp)
+  )
+    return null;
+  return (
+    <RowButton
+      primary={false}
+      disabled={disabled}
+      onClick={() => teams.openPanel("change")}
+    >
+      {COPY.changeTeams}
+    </RowButton>
+  );
+}
+
 function TeamsStanding(
   props: TeamsAppChannelProps & { readonly row: TeamsRow },
 ): ReactNode {
@@ -170,7 +207,12 @@ function TeamsStanding(
   const menuApp = canEdit ? inTeams : null;
   const inTeamsUrl = inTeams?.openUrl ?? null;
   const openUrl = opensInRow(row, menuApp, phone) ? inTeamsUrl : null;
-  const { status, buttons, end } = standingParts({
+  const {
+    status,
+    buttons,
+    end,
+    below: note,
+  } = standingParts({
     teams,
     row,
     openUrl,
@@ -192,7 +234,12 @@ function TeamsStanding(
         <TeamsRowFrame
           status={teams.nameEditor.pending ?? status}
           menu={inTeams === null ? null : props.menu}
-          buttons={buttons}
+          buttons={
+            <>
+              {buttons}
+              <ChangeTeamsWhileAdding {...props} />
+            </>
+          }
           end={
             menuApp === null ? (
               wayOut
@@ -204,6 +251,7 @@ function TeamsStanding(
               />
             )
           }
+          note={note}
           below={teams.nameEditor.refusal}
         />
       </div>

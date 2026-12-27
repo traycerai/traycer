@@ -138,10 +138,17 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "The desktop's own browser-session stream bookkeeping",
     },
-  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::addressed":
+  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::routes":
     {
       class: "NOT-AN-ANSWER",
-      reason: "The desktop's own browser-session stream bookkeeping",
+      reason:
+        "For one Remove all request, main groups the account's original connections by computer. Before writing it rechecks the account, owner, client and uninterrupted open period.",
+    },
+  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::results":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Local write outcomes for one Remove all request prevent a second send to the same computer, even if ownership changes. They contain no host acknowledgement.",
     },
   "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::homes":
     {
@@ -159,6 +166,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason:
         "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
+    },
+  "desktop/src/electron-main/browser-sessions/direct-login-removals.ts::assignments":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Each Remove all request selects at most one original connection per computer across windows and tasks. The window rechecks the account used to connect and the exact open stream.",
     },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
     class: "NOT-AN-ANSWER",

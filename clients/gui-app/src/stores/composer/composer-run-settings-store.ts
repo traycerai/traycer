@@ -133,13 +133,39 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       legacyGlobalLastRunSettings: null,
       legacyEpicRunSettingsByEpicId: {},
       landingRunSettingsByDraftId: {},
-      setLandingDraftRunSelection: (draftId, selection) => {
+      releaseLandingDraftProfile: (draftKey) => {
+        const pick = selectLandingDraftRunSelection(get(), draftKey);
+        if (!pick?.followsDefault || pick.settings.profileId === null) return;
+        withPreferenceOperation(
+          { kind: "run-release-draft-profile", draftKey },
+          () =>
+            set((state) => ({
+              landingRunSettingsByDraftId: {
+                ...state.landingRunSettingsByDraftId,
+                [draftKey]: {
+                  ...pick,
+                  settings: { ...pick.settings, profileId: null },
+                },
+              },
+            })),
+        );
+      },
+      setLandingDraftRunSelection: (
+        draftId,
+        { onlyIfMissing, ...selection },
+      ) => {
+        if (
+          onlyIfMissing &&
+          selectLandingDraftRunSelection(get(), draftId) !== null
+        )
+          return;
         withPreferenceOperation(
           {
             kind: "run-draft",
             draftKey: draftId,
             settings: selection.settings,
             followsDefault: selection.followsDefault,
+            ...(onlyIfMissing ? { onlyIfMissing } : {}),
           },
           () =>
             set((state) => {

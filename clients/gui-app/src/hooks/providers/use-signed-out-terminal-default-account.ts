@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type {
@@ -32,12 +32,18 @@ import {
   providerIdToGuiHarnessId,
 } from "@/lib/provider-ordering";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import type {
+  ComposerToolbarStore,
+  DefaultAccount,
+} from "@/stores/composer/composer-toolbar-store";
 
 export const ACCOUNTS_LOADING_HINT = "Loading accounts";
 
 /** The most a first message waits, in all, for a computer's accounts to arrive. */
 export const DEFAULT_ACCOUNT_SETTLE_WAIT_MS = 5_000;
+
+/** Allow for a cold sign-in check (8–10 seconds) and the next provider poll. */
+export const ACCOUNT_PROBE_WAIT_MS = 15_000;
 
 type ProviderRow = ProvidersListResponse["providers"][number];
 
@@ -196,8 +202,12 @@ export function useSignedOutTerminalDefaultAccount(
   toolbarStore: ComposerToolbarStore,
   active: boolean,
   client: HostClient<HostRpcRegistry> | null,
-  hostId: string | null,
+  target: {
+    readonly hostId: string | null;
+    readonly waitFrom: "first-list" | "placement";
+  },
 ): boolean {
+  const { hostId, waitFrom } = target;
   const harnessId = useStore(
     toolbarStore,
     (state) => state.selection.harnessId,
@@ -252,19 +262,80 @@ export function useSignedOutTerminalDefaultAccount(
     catalogSignedOut: newerCatalogReportsLocalSignOut(evidence, harnessId),
   });
 
-  // Synchronize the imperative Send source before the picker paints.
+  const applying = useApplyDefaultAccount(
+    toolbarStore,
+    hostId,
+    harnessId,
+    defaultAccount,
+  );
+  // A cold list can arrive before either login has a verdict. A known
+  // default (including Local) can go ahead without waiting for other probes.
+  // Only enabled providers with authPending get the fast follow-up polls.
+  const probing = defaultAccount === undefined && pendingAuthCheck(provider);
+  // Only draft tiles used to send without a list. Bound their whole wait.
+  // Other composers still rely on the query retrying an unanswered first list.
+  const needsList = shouldResolve && data === undefined;
+  const waiting = useAccountWait(
+    shouldResolve && (!needsList || waitFrom === "placement")
+      ? JSON.stringify([hostId, harnessId])
+      : null,
+    ACCOUNT_PROBE_WAIT_MS,
+    needsList || probing || applying,
+  );
+  return !waiting && !(needsList && waitFrom === "first-list");
+}
+
+/** A prestart reads this render's selection, even if layout changes it before paint. */
+function useApplyDefaultAccount(
+  toolbarStore: ComposerToolbarStore,
+  hostId: string | null,
+  harnessId: GuiHarnessId,
+  profileId: string | null | undefined,
+): boolean {
+  const account = useMemo(
+    () =>
+      hostId !== null && profileId !== undefined
+        ? { hostId, harnessId, profileId }
+        : null,
+    [hostId, harnessId, profileId],
+  );
+  const differs = useStore(
+    toolbarStore,
+    (state) =>
+      account !== null &&
+      !state.accountChosen &&
+      state.selection.profileId !== account.profileId,
+  );
+  const [refused, setRefused] = useState<DefaultAccount | null>(null);
   useLayoutEffect(() => {
-    toolbarStore
-      .getState()
-      .setDefaultAccount(
-        hostId !== null && defaultAccount !== undefined
-          ? { hostId, harnessId, profileId: defaultAccount }
-          : null,
-      );
-  }, [defaultAccount, harnessId, hostId, toolbarStore]);
-  // The provider query already retries an initial failure. Keep waiting for
-  // that first result while the composer still needs an automatic account.
-  return !shouldResolve || data !== undefined;
+    toolbarStore.getState().setDefaultAccount(account);
+    // A pin or a concurrent pick can win. Respect the store's decision.
+    if (
+      account === null ||
+      toolbarStore.getState().selection.profileId === account.profileId
+    )
+      return;
+    let current = true;
+    queueMicrotask(() => {
+      if (current) setRefused(account);
+    });
+    return () => {
+      current = false;
+    };
+  }, [account, toolbarStore]);
+  return differs && refused !== account;
+}
+
+function pendingAuthCheck(provider: ProviderRow | undefined): boolean {
+  return provider?.enabled === true && provider.authPending;
+}
+
+/** Keep the first edit armed without starting an agent on a provisional login. */
+export function accountPrestartHostId(
+  hostId: string | null,
+  accountReady: boolean,
+): string | null {
+  return accountReady ? hostId : null;
 }
 
 function defaultAccountForComposer(input: {
@@ -439,7 +510,11 @@ export function useDeferredDefaultProfileId(
           local,
           explicit,
         })));
-  const waiting = useMessageWait(settling ? requestId : null);
+  const waiting = useAccountWait(
+    settling ? requestId : null,
+    DEFAULT_ACCOUNT_SETTLE_WAIT_MS,
+    settling,
+  );
   return {
     profileId: provider === undefined || seedIsHeld(pin) ? profileId : resolved,
     waiting,
@@ -447,19 +522,31 @@ export function useDeferredDefaultProfileId(
 }
 
 /** Whether `requestId` is still inside its one wait, which a pause does not extend. */
-function useMessageWait(requestId: string | null): boolean {
+function useAccountWait(
+  requestId: string | null,
+  budgetMs: number,
+  pending: boolean,
+): boolean {
   const deadline = useRef<{
     readonly requestId: string;
     readonly at: number;
   } | null>(null);
   const [expired, setExpired] = useState<string | null>(null);
+  const settled = requestId !== null && !pending;
+  if (settled && expired !== null) setExpired(null);
   const waitingFor = requestId === expired ? null : requestId;
   useEffect(() => {
+    // A definite answer ends the probe. A paused box or deferred message
+    // passes a null request instead and keeps its original deadline.
+    if (settled) {
+      deadline.current = null;
+      return;
+    }
     if (waitingFor === null) return;
     if (deadline.current?.requestId !== waitingFor)
       deadline.current = {
         requestId: waitingFor,
-        at: Date.now() + DEFAULT_ACCOUNT_SETTLE_WAIT_MS,
+        at: Date.now() + budgetMs,
       };
     const timer = window.setTimeout(
       () => {
@@ -468,6 +555,6 @@ function useMessageWait(requestId: string | null): boolean {
       Math.max(0, deadline.current.at - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [waitingFor]);
-  return waitingFor !== null;
+  }, [settled, waitingFor, budgetMs]);
+  return pending && waitingFor !== null;
 }

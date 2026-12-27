@@ -64,6 +64,7 @@ import {
   type WorkerState,
 } from "./bots-depth-model";
 import { BotsDepthWorkers } from "./bots-depth-workers";
+import { useOpenWorkerTile, type OpenWorkerTile } from "./use-open-worker-tile";
 
 const NO_WORKERS: RowWorkers = { live: [], archived: [] };
 
@@ -93,20 +94,29 @@ const TOP_HATCH =
  * A task's Bots list drawn as the front of a block, each row's workers
  * running back from it, with the selected row's workers listed beside it.
  */
-export function BotsDepthView(props: { readonly epicId: string }): ReactNode {
+export function BotsDepthView(props: {
+  readonly epicId: string;
+  readonly viewTabId: string;
+}): ReactNode {
   const chats = useOpenTaskChatRows();
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <BotsDepthBody epicId={props.epicId} chats={chats} />
+      <BotsDepthBody
+        epicId={props.epicId}
+        viewTabId={props.viewTabId}
+        chats={chats}
+      />
     </TaskChatIndicatorScope>
   );
 }
 
 function BotsDepthBody(props: {
   readonly epicId: string;
+  readonly viewTabId: string;
   readonly chats: ReadonlyArray<TaskChatRow>;
 }): ReactNode {
   const { epicId, chats } = props;
+  const openWorker = useOpenWorkerTile(epicId, props.viewTabId);
   const { uncheckedChatIds } = useOpenTaskHoldings();
   const activity = useEpicAgentActivity(epicId);
   const failures = useTaskChatFailures(epicId, chats);
@@ -210,6 +220,8 @@ function BotsDepthBody(props: {
                 archivedListed={selectedId === row.id && filter === "archived"}
                 activity={activity}
                 failures={failures}
+                onOpen={() => select(row.id, "all")}
+                onOpenWorker={openWorker}
                 onListArchived={() => select(row.id, "archived")}
               />
             ))
@@ -263,7 +275,6 @@ function BotsDepthBody(props: {
         <BotsDepthWorkers
           // A new row starts its list over: the search, the page.
           key={selected.id}
-          epicId={epicId}
           rows={rows}
           selected={selected}
           tree={tree}
@@ -272,6 +283,7 @@ function BotsDepthBody(props: {
           failures={failures}
           filter={filter}
           onFilterChange={setFilter}
+          onOpenWorker={openWorker}
           onFold={() => setListFolded(true)}
         />
       ) : null}
@@ -291,9 +303,24 @@ function RowLane(props: {
   readonly archivedListed: boolean;
   readonly activity: EpicAgentActivity;
   readonly failures: ReadonlyMap<string, boolean>;
+  /** A press on the lane while it is closed: its row is selected. */
+  readonly onOpen: () => void;
+  readonly onOpenWorker: OpenWorkerTile;
   readonly onListArchived: () => void;
 }): ReactNode {
   const { row, lane, depths, open } = props;
+  // A closed lane is one target, laid over each of its faces. The row's own
+  // button on the front face does the same for the keyboard and a reader.
+  const cover = open ? null : (
+    <button
+      type="button"
+      aria-hidden
+      tabIndex={-1}
+      data-testid="bots-depth-lane-open"
+      className="pointer-events-auto absolute inset-0 cursor-pointer outline-none hover:bg-foreground/6"
+      onClick={props.onOpen}
+    />
+  );
   const states = lane.drawn.map((worker) =>
     workerStateOf(worker, props.activity, props.failures),
   );
@@ -332,6 +359,7 @@ function RowLane(props: {
             backgroundImage: TOP_HATCH,
           }}
         />
+        {cover}
       </div>
       <div
         className="absolute top-0 left-0 flex origin-top-left border border-border bg-background"
@@ -341,26 +369,41 @@ function RowLane(props: {
         }}
       >
         <div className="bg-foreground/12" style={{ width: SLAB_DEPTH }} />
-        {lane.drawn.map((worker, index) => (
-          <div
-            key={worker.id}
-            className={cn(
-              "flex min-w-0 items-center gap-1.5 overflow-hidden border-s border-border transition-[width]",
-              open && "px-1.5",
-              SIDE_TONE[states[index]],
-            )}
-            style={{ width: depths.worker }}
-          >
-            {open ? (
-              <>
-                <WorkerMark className="size-3.5" />
-                <span className="min-w-0 truncate text-ui-xs text-foreground">
-                  {displayTitle(worker.title, "agent")}
-                </span>
-              </>
-            ) : null}
-          </div>
-        ))}
+        {cover}
+        {lane.drawn.map((worker, index) =>
+          open ? (
+            <button
+              key={worker.id}
+              type="button"
+              data-testid="bots-depth-lane-worker"
+              data-worker-id={worker.id}
+              className={cn(
+                "pointer-events-auto flex min-w-0 cursor-pointer items-center gap-1.5 overflow-hidden border-s border-border px-1.5 outline-none transition-[width] hover:ring-2 hover:ring-ring/50 hover:ring-inset focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset",
+                SIDE_TONE[states[index]],
+              )}
+              style={{ width: depths.worker }}
+              onClick={(event) => props.onOpenWorker(worker, event)}
+              // A middle press is no click: it reaches the placement as one.
+              onAuxClick={(event) => {
+                if (event.button === 1) props.onOpenWorker(worker, event);
+              }}
+            >
+              <WorkerMark className="size-3.5" />
+              <span className="min-w-0 truncate text-ui-xs text-foreground">
+                {displayTitle(worker.title, "agent")}
+              </span>
+            </button>
+          ) : (
+            <div
+              key={worker.id}
+              className={cn(
+                "border-s border-border transition-[width]",
+                SIDE_TONE[states[index]],
+              )}
+              style={{ width: depths.worker }}
+            />
+          ),
+        )}
         {lane.more === 0 ? null : (
           <div
             className="flex items-center overflow-hidden border-s border-border transition-[width]"
@@ -380,7 +423,7 @@ function RowLane(props: {
             aria-pressed={props.archivedListed}
             data-testid="bots-depth-archived"
             className={cn(
-              "pointer-events-auto flex cursor-pointer items-center overflow-hidden border-s border-border outline-none transition-[width] hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+              "pointer-events-auto relative flex cursor-pointer items-center overflow-hidden border-s border-border outline-none transition-[width] hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
               props.archivedListed && "ring-2 ring-ring",
             )}
             style={{ width: depths.archived, backgroundImage: SIDE_HATCH }}

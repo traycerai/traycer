@@ -1131,7 +1131,6 @@ describe("Settings - Layout", () => {
           phoneLayout: false,
           soundtrackOffered: false,
           soundtrackRecordingOffered: false,
-          soundtrackSetPiecesOffered: false,
           soundtrackOn: false,
           tracyOn: false,
         }).map((result) => result.entry.anchor);

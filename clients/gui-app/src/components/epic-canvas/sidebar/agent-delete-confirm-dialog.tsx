@@ -9,6 +9,7 @@ import {
   ConfirmDestructiveDialog,
   type ConfirmDestructiveDialogProps,
 } from "@/components/ui/confirm-destructive-dialog";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useRulesReturningToBot } from "@/hooks/bot-connectors/use-rules-returning-to-bot";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
@@ -65,16 +66,24 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
     ),
   );
   const blockedReason = useAgentSubtreeDeleteBlocker(ids);
-  const { known, description } = useEpicStore(
+  const { known, description, workers } = useEpicStore(
     useShallow((state) => {
       const known = selectNestedAgentsKnown(state);
+      const workers =
+        known &&
+        ids.length > 1 &&
+        chatTitleKindIn(state, props.nodeId) === "thread" &&
+        ids.every(
+          (id) => id === props.nodeId || chatTitleKindIn(state, id) === "agent",
+        );
       return {
         known,
+        workers,
         description:
           props.open && includeNestedAgents
             ? describeTreeDeleteDisclosure({
                 tree: state.tree,
-                kind: "agent",
+                kind: workers ? "thread" : "agent",
                 nodeIds: [props.nodeId],
                 nestedAgentsKnown: known,
                 includeNestedAgents: true,
@@ -109,6 +118,8 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
   ) {
     setIncludeNestedAgents(false);
   }
+  const cascadeAction =
+    ids.length === 2 ? "Delete both" : `Delete all ${ids.length}`;
   const nestedCount = ids.length === 0 ? 0 : ids.length - 1;
   return (
     <ConfirmDestructiveDialog
@@ -118,9 +129,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
         props.onOpenChange(open);
       }}
       description={withReturns(goesBack, description, returning)}
-      actionLabel={
-        includeNestedAgents ? `Delete ${ids.length} agents` : props.actionLabel
-      }
+      actionLabel={includeNestedAgents ? cascadeAction : props.actionLabel}
       isPending={pending}
       blockedReason={
         includeNestedAgents
@@ -167,6 +176,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
         checkboxId={checkboxId}
         checked={includeNestedAgents}
         known={known}
+        workers={workers}
         nestedCount={nestedCount}
         pending={pending}
         blockedReason={blockedReason}
@@ -188,10 +198,22 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
   );
 }
 
+function nestedDeleteLabel(
+  known: boolean,
+  workers: boolean,
+  count: number,
+): string {
+  if (!known) return "Also delete all nested agents";
+  if (workers)
+    return `Also delete ${count} ${count === 1 ? "worker" : "workers"}`;
+  return `Also delete all ${count} nested ${count === 1 ? "agent" : "agents"}`;
+}
+
 function AgentSubtreeDeleteOption(props: {
   readonly checkboxId: string;
   readonly checked: boolean;
   readonly known: boolean;
+  readonly workers: boolean;
   readonly nestedCount: number;
   readonly pending: boolean;
   readonly blockedReason: string | null;
@@ -213,9 +235,7 @@ function AgentSubtreeDeleteOption(props: {
             onCheckedChange={(value) => props.onCheckedChange(value === true)}
           />
           <Label htmlFor={props.checkboxId}>
-            {props.known
-              ? `Also delete all ${props.nestedCount} nested ${props.nestedCount === 1 ? "agent" : "agents"}`
-              : "Also delete all nested agents"}
+            {nestedDeleteLabel(props.known, props.workers, props.nestedCount)}
           </Label>
         </div>
       ) : null}
