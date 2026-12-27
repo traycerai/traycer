@@ -1,4 +1,8 @@
 import {
+  outsideTurnInputs,
+  outsideBlockRows,
+} from "@traycer/protocol/persistence/chat-transcript/outside-activity";
+import {
   codexRetryVisibility,
   codexRetryTitle,
 } from "@traycer/protocol/host/agent/gui/retry-feedback";
@@ -529,6 +533,7 @@ function toolCallBlockContentVersion(
   const requestVersion = requestStampVersion(block);
   const outside = [
     block.connectorPost,
+    block.reading,
     block.connectorLine,
     block.answersEvent,
   ].filter((stamp) => stamp !== undefined);
@@ -709,6 +714,7 @@ function checkpointSignature(view: CheckpointManifestView | null): string {
 type TurnStoppedEventInfo = TurnStoppedInfo;
 
 interface TurnLifecycleTiming {
+  readonly first: string | null;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
   /** The turn ended by itself: not stopped, interrupted or failed. */
@@ -738,23 +744,31 @@ function turnLifecycleTimingFromEvents(
   for (const event of events) {
     if (event.turnId === null) continue;
     switch (event.type) {
-      case "turn.started":
+      case "turn.started": {
+        const previous = out.get(event.turnId);
         out.set(event.turnId, {
+          first:
+            previous && previous.first !== event.messageId
+              ? null
+              : event.messageId,
           startedAt: event.timestamp,
           endedAt: null,
           completed: false,
         });
         break;
+      }
       case "turn.completed":
       case "turn.stopped":
       case "turn.interrupted": {
         const current = out.get(event.turnId) ?? {
+          first: null,
           startedAt: null,
           endedAt: null,
           completed: false,
         };
         if (current.endedAt === null) {
           out.set(event.turnId, {
+            first: current.first,
             startedAt: current.startedAt,
             endedAt: event.timestamp,
             completed: event.type === "turn.completed",
@@ -972,6 +986,7 @@ function nestedSteeredUsersSignature(
       [
         message.messageId,
         message.timestamp,
+        outsideInputSignature(message),
         extractPlainTextFromComposerJSONContent(message.message.content),
       ].join(":"),
     ];
@@ -1936,6 +1951,11 @@ export function useRenderedMessages(
   const live = useMemo(
     () =>
       renderLiveAssistant({
+        first:
+          liveAssistant === null
+            ? null
+            : (turnLifecycleTimingByTurnKey.get(liveAssistant.turnId)?.first ??
+              null),
         liveAssistant,
         userMessagesById,
         profileLabelsByTurnKey,
@@ -1949,6 +1969,7 @@ export function useRenderedMessages(
       }),
     [
       liveAssistant,
+      turnLifecycleTimingByTurnKey,
       userMessagesById,
       profileLabelsByTurnKey,
       liveMergesIntoPersisted,
@@ -2978,6 +2999,7 @@ interface PersistedMessagesRenderInput {
 }
 
 interface RenderLiveAssistantInput {
+  readonly first: string | null;
   readonly liveAssistant: LiveAssistantMessage | null;
   /** Snapshot-wide user lookup for steer rows nested in the live turn. */
   readonly userMessagesById: ReadonlyMap<string, OpenUserMessage>;
@@ -3375,6 +3397,29 @@ function legacyRowAnchorFor(
   return contextByTurnKey.get(turnKey)?.legacyRowAnchorAt ?? null;
 }
 
+function outsideInputSignature(record: OpenUserMessage | undefined): string {
+  if (record?.message.kind !== "external") return "";
+  return JSON.stringify([
+    record.messageId,
+    record.providerHistory === "excluded",
+    record.message.webhook?.test,
+    record.message.note?.kind,
+  ]);
+}
+
+function turnStarter(
+  timing: TurnLifecycleTiming | null,
+  users: ReadonlyMap<string, OpenUserMessage>,
+) {
+  const first = timing?.first ?? null;
+  return {
+    first,
+    signature: outsideInputSignature(
+      first === null ? undefined : users.get(first),
+    ),
+  };
+}
+
 function renderPersistedAssistantMessageTurn(
   args: PersistedAssistantTurnRenderInput,
 ): ReadonlyArray<ChatMessageModel> {
@@ -3425,6 +3470,10 @@ function renderPersistedAssistantMessageTurn(
     notificationOnlyAutonomousResume,
     acc.timestamp,
   );
+  const { first, signature } = turnStarter(
+    lifecycleTiming,
+    args.userMessagesById,
+  );
   const cacheKey = [
     acc.messageId,
     turnBlocksSignature(acc),
@@ -3433,6 +3482,7 @@ function renderPersistedAssistantMessageTurn(
     completionToken,
     String(retryTurnEnded),
     timing.cacheToken,
+    signature,
     runState ?? "none",
     String(timing.rowAnchorAt),
     String(timing.elapsedStartedAt),
@@ -3454,6 +3504,7 @@ function renderPersistedAssistantMessageTurn(
     return cached.models;
   }
   const models = renderAssistantTurnRows({
+    first,
     acc,
     turnKey,
     checkpointView,
@@ -3872,6 +3923,7 @@ function turnBlocksSignature(acc: AssistantTurnAccumulator): string {
 }
 
 interface AssistantTurnRenderInput {
+  readonly first: string | null;
   readonly acc: AssistantTurnAccumulator;
   readonly turnKey: string;
   readonly checkpointView: CheckpointManifestView | null;
@@ -3920,6 +3972,29 @@ function resolveResumeDeliveryPlacements(
   });
 }
 
+function activityInputs(
+  input: AssistantTurnRenderInput,
+  blocks: readonly OpenContentBlock[],
+  plan: AssistantTurnRowPlan,
+  homed: boolean,
+): ChatMessageModel["outsideInputs"] {
+  const first = input.first;
+  const origins = homed
+    ? outsideBlockRows(input.turnKey, blocks, plan)
+    : undefined;
+  // The first message can still be cold when a later child moves across a steer.
+  if (
+    first === null ||
+    input.userMessagesById.get(first)?.message.kind !== "external"
+  )
+    return origins ? { origins, byRow: new Map() } : undefined;
+  const facts = outsideTurnInputs(first, blocks, input.userMessagesById, plan);
+  const byRow = new Map<string, { outsideOnly: boolean; target?: string }>();
+  for (const [chunkIndex, fact] of facts)
+    byRow.set(assistantSliceRowId(input.turnKey, chunkIndex, plan.split), fact);
+  return { origins, byRow };
+}
+
 /**
  * Renders one turn's rows from the SHARED plan.
  *
@@ -3943,6 +4018,12 @@ function renderAssistantTurnRows(
     input.turnKey,
   );
 
+  const outsideInputs = activityInputs(
+    input,
+    blocks,
+    plan,
+    homedSlices.size > 0,
+  );
   const hiddenSliceIds = new Set<string>();
   const rows = plan.entries.map((entry): ChatMessageModel => {
     if (entry.kind === "steer") {
@@ -3996,7 +4077,7 @@ function renderAssistantTurnRows(
         assistantSliceRowId(input.turnKey, entry.chunkIndex, plan.split),
       );
     }
-    return renderAssistantTurnSlice({
+    const slice = renderAssistantTurnSlice({
       acc: input.acc,
       turnKey: input.turnKey,
       checkpointView: input.checkpointView,
@@ -4016,6 +4097,7 @@ function renderAssistantTurnRows(
       elapsedStartedAt: input.elapsedStartedAt,
       rowIdByBlockId,
     });
+    return outsideInputs ? { ...slice, outsideInputs } : slice;
   });
 
   // Visibility never renumbers the shared plan. A hidden trailing slice must
@@ -4746,6 +4828,9 @@ function renderUserMessage(
           // clock. `sentAt` is an admission-ordered instant (a steer), and
           // Courier's day dividers, floor and seen-watermark read it as one.
           externalMessage: message.message,
+          ...(message.providerHistory === "excluded"
+            ? { excludedOutside: true }
+            : {}),
         }
       : {}),
   };
@@ -5198,6 +5283,7 @@ function renderLiveAssistant(
   };
   addLiveAssistantImageProjection(acc, liveAssistant);
   return renderAssistantTurnRows({
+    first: input.first,
     acc,
     turnKey: liveAssistant.turnId,
     checkpointView: input.checkpointViews.get(liveAssistant.turnId) ?? null,
@@ -6441,9 +6527,13 @@ function toolCallSandboxField(
 /** What a call did in a service outside, each field absent where it did none. */
 function toolCallOutsideFields(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
-): Pick<ToolSegment, "connectorPost" | "connectorLine" | "answersEvent"> {
+): Pick<
+  ToolSegment,
+  "connectorPost" | "connectorLine" | "answersEvent" | "reading"
+> {
   const { connectorPost, connectorLine, answersEvent } = block;
   return {
+    ...(block.reading === undefined ? {} : { reading: block.reading }),
     ...(connectorPost === undefined ? {} : { connectorPost }),
     ...(connectorLine === undefined ? {} : { connectorLine }),
     ...(answersEvent === undefined ? {} : { answersEvent }),

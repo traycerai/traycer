@@ -27,14 +27,19 @@ function shown(view: string, ready: string): Picture {
 const PICTURES: ReadonlyArray<Picture> = [
   shown("rows", "Try again"),
   { view: "rows", long: true, press: null, ready: "Try again" },
-  shown("fold", "Omar Farouk ·"),
-  { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
+  shown("fold", "Why did the nightly run stop?"),
+  {
+    view: "fold",
+    long: true,
+    press: null,
+    ready: "Why did the nightly run stop?",
+  },
   shown("github", "dan-kim"),
   { view: "github", long: true, press: null, ready: "dan-kim" },
-  shown("m-mention", "Sent to"),
-  { view: "m-mention", long: true, press: null, ready: "Sent to" },
-  shown("m-mention-fold", "Sam Rivera ·"),
-  { view: "m-mention-fold", long: true, press: null, ready: "Sam Rivera ·" },
+  shown("m-mention", "Sam Rivera"),
+  { view: "m-mention", long: true, press: null, ready: "Sam Rivera" },
+  shown("m-mention-fold", "Sam Rivera"),
+  { view: "m-mention-fold", long: true, press: null, ready: "Sam Rivera" },
   shown("incidents", "Four are still open."),
   shown("incidents-resolved", "Checkout errors started"),
   shown("notes", "Added a note on 5 incidents"),
@@ -82,11 +87,8 @@ const OPEN_CARDS: ReadonlyArray<string> = [
   "raise",
 ];
 
-/**
- * The `github` view with its fold open: the divider, three head lines and three
- * "Sent to" lines.
- */
-const GITHUB_NUMBERS = 7;
+// Each of the three comments in the expanded GitHub thread has a head line.
+const GITHUB_NUMBERS = 3;
 
 const FORMS = [
   { width: 1280, height: 1000, touch: false },
@@ -198,6 +200,14 @@ for (const form of FORMS) {
           await expect(button).toBeEnabled();
           await button.click();
         }
+        const dividers = page.getByTestId("outside-fold").getByRole("button");
+        const cards = page.getByTestId("outside-activity-cards");
+        if (
+          ["rows", "fold", "github", "m-mention", "m-mention-fold"].includes(
+            view,
+          )
+        )
+          await dividers.click();
         await expect(page.getByText(ready).first()).toBeVisible();
         if (view.startsWith("lines")) {
           await expect(page.getByText("Are you there?")).toBeVisible();
@@ -210,7 +220,7 @@ for (const form of FORMS) {
         expect(await runsPast(page)).toEqual([]);
 
         if (view === "github") {
-          await page.getByTestId("outside-fold").getByRole("button").click();
+          await cards.getByRole("button", { name: /dan-kim/ }).click();
           await expect(
             page.getByText("Why does checkout crash?"),
           ).toBeVisible();
@@ -226,7 +236,10 @@ for (const form of FORMS) {
           ]);
           if (!long) {
             await expect(page.getByText(/write access/i)).toHaveCount(0);
-            const writer = page.getByRole("button", { name: "dan-kim" });
+            const writer = page.getByRole("button", {
+              name: "dan-kim",
+              exact: true,
+            });
             if (form.touch) await writer.tap();
             else await writer.click();
             await expect(
@@ -234,15 +247,14 @@ for (const form of FORMS) {
             ).toHaveText("No write access to acme/web.");
           }
         }
-        if (view.startsWith("m-mention"))
-          await expectGitlabNumbers(page, view, long);
+        await expectGitlabNumbers(page, view, long);
 
         if (view === "fold") {
-          const dividers = page.getByTestId("outside-fold").getByRole("button");
-          await expect(dividers).toHaveCount(2);
-          await dividers.nth(1).click();
-          await dividers.nth(0).click();
-          await expect(page.getByText("The papaya run passed.")).toBeVisible();
+          await expect(dividers).toHaveCount(1);
+          await cards.getByRole("button", { name: /Omar Farouk/ }).click();
+          await expect(
+            page.getByText(/The build box ran out of memory/),
+          ).toBeVisible();
           await picture(
             page,
             testInfo,
@@ -252,20 +264,30 @@ for (const form of FORMS) {
         }
 
         if (view === "incidents") {
-          // One of five is resolved: the card stays, with every incident it names.
-          await expect(page.getByTestId("outside-fold")).toHaveCount(0);
-          await expect(page.getByText(/^2 more incidents/)).toBeVisible();
+          await expect(dividers).toHaveCount(2);
+          await dividers.first().click();
+          await expect(
+            cards.getByRole("button", { name: "Show all 5" }),
+          ).toBeVisible();
+          await dividers.last().click();
+          await cards
+            .last()
+            .getByRole("button", { name: /PagerDuty/ })
+            .click();
+          await expect(
+            page.getByRole("button", { name: "Open in PagerDuty" }),
+          ).toHaveCount(1);
         }
         if (view === "incidents-resolved") {
-          const dividers = page.getByTestId("outside-fold").getByRole("button");
-          await expect(dividers).toHaveText([
-            "PagerDuty · search",
-            "PagerDuty · 5 incidents",
-            "PagerDuty · checkout-api · 5",
-          ]);
-          await expect(page.getByText(/more incidents/)).toHaveCount(0);
-          await dividers.nth(1).click();
-          await expect(page.getByText(/^2 more incidents/)).toBeVisible();
+          await expect(dividers).toHaveCount(4);
+          await dividers.last().click();
+          await expect(
+            cards.getByRole("button", { name: "Show all 6" }),
+          ).toBeVisible();
+          await cards
+            .getByRole("button", { name: /Checkout API error rate/ })
+            .click();
+          await expect(page.getByTestId("external-event")).toBeVisible();
           await picture(
             page,
             testInfo,
@@ -297,6 +319,11 @@ for (const form of FORMS) {
       page,
     }) => {
       await page.goto(`${fixture("bot-chat-outside")}?view=rows&provider=jira`);
+      await page.getByTestId("outside-fold").getByRole("button").click();
+      await page
+        .getByTestId("outside-activity-cards")
+        .getByRole("button", { expanded: false })
+        .click();
       await expect(page.getByText("And the changelog?")).toBeVisible();
       const query = "Dana Lee · KAN-12";
       expect(await foundInHeadLines(page, query)).toEqual([query, query]);
@@ -344,17 +371,22 @@ async function expectGitlabNumbers(
   view: string,
   long: boolean,
 ): Promise<void> {
-  // Each number stands whole, however long the project: in the line
-  // over a comment and in the one under its answer, or in the one both
-  // fold into, before how many it counts.
+  if (!view.startsWith("m-mention")) return;
+  const comments = page
+    .getByTestId("outside-activity-cards")
+    .getByRole("button", { name: /Sam Rivera/ });
+  await comments.nth(1).click();
+  await comments.first().click();
+
+  // Each incoming comment keeps its issue number even on a long project.
   const fold = view === "m-mention-fold";
   if (!fold && !long) {
     const query = "Sam Rivera · acme/web !42";
     expect(await foundInHeadLines(page, query)).toEqual([query]);
   }
-  for (const number of ["!42", "#7", ...(fold ? ["· 2"] : [])]) {
+  for (const number of ["!42", "#7"]) {
     const shownNumbers = page.getByText(number, { exact: true });
-    await expect(shownNumbers).toHaveCount(fold ? 1 : 2);
+    await expect(shownNumbers).toHaveCount(fold && number === "#7" ? 2 : 1);
     for (const one of await shownNumbers.all())
       expect(
         await one.evaluate((element) => {

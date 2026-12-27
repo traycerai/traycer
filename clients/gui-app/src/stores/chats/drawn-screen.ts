@@ -217,6 +217,17 @@ function captureRows({ rows, pinned }: Capture, begin: number, end: number) {
   return { picture, seats };
 }
 
+// A line's marker is dated by the first preview, which need not be the
+// newest part. A later fragment of the same line is still history.
+function tailTime(rows: DrawnScreen["rows"], time: number) {
+  const activity = rows.at(-1)?.activity;
+  if (!activity) return time;
+  return activity.line.conversations.reduce(
+    (latest, group) => Math.max(latest, group.at),
+    time,
+  );
+}
+
 export function rememberDrawnScreen(input: Capture): void {
   const bounds = captureBounds(input);
   if (!bounds) return;
@@ -259,7 +270,7 @@ export function rememberDrawnScreen(input: Capture): void {
     atStart: rows[begin].ordinal === 0,
     visibleCount: last - first + 1,
     tailId: tailModel?.id,
-    tailTime: tailModel?.createdAt ?? 0,
+    tailTime: tailTime(picture, tailModel?.createdAt ?? 0),
     rowCount: input.rowCount ?? rows.length,
     foldEnd: input.foldEnd ?? 0,
     seats,
