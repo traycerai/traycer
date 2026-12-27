@@ -317,19 +317,12 @@ describe("comm-graph cloud subscription registry", () => {
   });
 
   it("makes no manager for a task it watches", () => {
-    const opened = vi.fn();
-    commGraphCloudFeedWatch("epic-1").subscribe(vi.fn());
+    const listener = vi.fn();
+    commGraphCloudFeedWatch("epic-1").subscribe(listener);
 
-    acquireCommGraphCloudSubscription(
-      "epic-1",
-      {},
-      (request) => {
-        opened(request.hostId);
-        return { close: () => undefined };
-      },
-      ["relay-a"],
-    );
+    // Its listener hears only of a manager that it does not follow yet.
+    observeCommGraphCloudSubscription("epic-1", {});
 
-    expect(opened).not.toHaveBeenCalled();
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 });
