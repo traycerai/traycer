@@ -4988,9 +4988,7 @@ function renderPendingRows(
       : [renderUnstoredUserRow(opening.message, null, ctx)]),
     ...opening.followUps
       .filter((message) => !drawn.has(message.messageId))
-      .map((message) =>
-        renderUnstoredUserRow(message, WAITING_STATUS_LABEL, ctx),
-      ),
+      .map((message) => renderUnstoredUserRow(message, "Sending", ctx)),
   ];
   return undrawn.length === 0 ? rows : [...rows, ...undrawn];
 }
