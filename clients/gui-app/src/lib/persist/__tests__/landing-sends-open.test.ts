@@ -14,7 +14,9 @@ import { DesktopStateTestAuthSession } from "./desktop-state-test-bridge";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
 import { ManualSendsClock } from "./undelivered-sends-test-main";
 import {
+  claimDesktopChatSendRetry,
   installDesktopLandingSends,
+  trackDesktopChatDraftSend,
   desktopLandingDraftPresentation,
   useLandingSendStamps,
 } from "../landing-sends-port";
@@ -62,6 +64,69 @@ it.each(["combined", "lost", "snapshot only", "held"])(
     );
   },
 );
+
+it("binds a retry to the tracked payload and original witness and never guesses after a lost reply", async () => {
+  const main = await LandingSendsTestMain.start(null);
+  onTestFinished(() => main.remove());
+  const bridge = main.openWindow("writer").landingSends;
+  installDesktopLandingSends(bridge);
+  const scope = { accountId: "u", hostId: "h", epicId: "e", chatId: "c" };
+  const target = { messageId: "m", clientActionId: "a" };
+  const journal = { seq: 3, token: "original" };
+  const onClaimed = vi.fn();
+  const submission = {
+    clientActionId: target.clientActionId,
+    content: { type: "doc" },
+    settings: {},
+    worktreeIntent: null,
+    sendJournal: journal,
+    liveVersion: 0,
+    onClaimed,
+  };
+  const call = vi.spyOn(bridge, "call");
+  trackDesktopChatDraftSend(scope, target.messageId, [], submission);
+  const tracked = call.mock.calls[0][0];
+  if (tracked.kind !== "track-chat-draft-send")
+    throw new Error("expected initial admission");
+  call.mockClear();
+  expect(
+    claimDesktopChatSendRetry(
+      scope,
+      target,
+      { ...journal, seq: 4 },
+      submission,
+    ),
+  ).toBe(false);
+  expect(
+    claimDesktopChatSendRetry(scope, target, journal, {
+      ...submission,
+      liveVersion: undefined,
+    }),
+  ).toBe(false);
+  expect(call).not.toHaveBeenCalled();
+
+  call.mockImplementationOnce(() => {
+    throw new Error("reply lost");
+  });
+  expect(claimDesktopChatSendRetry(scope, target, journal, submission)).toBe(
+    false,
+  );
+  expect(onClaimed).not.toHaveBeenCalled();
+  expect(call).toHaveBeenCalledExactlyOnceWith({
+    kind: "claim-chat-send",
+    scope,
+    ...target,
+    action: "automatic",
+    journal,
+    version: 0,
+    submissionFingerprint: tracked.send.submissionFingerprint,
+  });
+  call.mockReturnValueOnce({ kind: "chat-send-claimed", version: 2 });
+  expect(claimDesktopChatSendRetry(scope, target, journal, submission)).toBe(
+    true,
+  );
+  expect(onClaimed).toHaveBeenCalledExactlyOnceWith(2);
+});
 
 class ListenerCountingSession extends DesktopStateTestAuthSession {
   private readonly changeListeners = new Set<

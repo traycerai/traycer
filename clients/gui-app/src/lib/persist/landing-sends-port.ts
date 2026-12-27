@@ -20,6 +20,7 @@ import type {
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
+  LiveChatSend,
   QueueEditDraftEvidence,
   QueueEditDraftProof,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -518,23 +519,22 @@ export interface DesktopDraftAttempt {
   readonly onRefused: () => void;
 }
 
-export function trackDesktopChatDraftSend(
-  scope: ChatDraftSendScope | null,
-  messageId: string,
-  drafts: readonly DesktopDraftDelivery[] | undefined,
-  submission: {
-    readonly clientActionId: string;
-    readonly content: JsonContent;
-    readonly browserAnnotations?: readonly unknown[] | undefined;
-    readonly settings: unknown;
-    readonly worktreeIntent: unknown;
-    readonly deliveryPolicy?: string | undefined;
-    readonly fallbackDeliveryPolicy?: string | undefined;
-    readonly accountContext?: unknown;
-    readonly retriesActionId?: string | undefined;
-  },
-): boolean {
-  if (bridge === null) return true;
+export interface DesktopChatSendSubmission {
+  readonly clientActionId: string;
+  readonly content: JsonContent;
+  readonly browserAnnotations?: readonly unknown[] | undefined;
+  readonly settings: unknown;
+  readonly worktreeIntent: unknown;
+  readonly deliveryPolicy?: string | undefined;
+  readonly fallbackDeliveryPolicy?: string | undefined;
+  readonly accountContext?: unknown;
+  readonly retriesActionId?: string | undefined;
+  readonly liveVersion?: number | undefined;
+  readonly onClaimed?: (version: number) => void;
+  readonly sendJournal?: LiveChatSend["journal"] | undefined;
+}
+
+function submissionProof(submission: DesktopChatSendSubmission) {
   const fingerprintInput = {
     content: submission.content,
     browserAnnotations: submission.browserAnnotations ?? [],
@@ -544,11 +544,7 @@ export function trackDesktopChatDraftSend(
       submission.accountContext ??
       useAccountContextStore.getState().accountContext,
   };
-  return trackChatDraft(scope, messageId, drafts, {
-    clientActionId: submission.clientActionId,
-    ...(submission.retriesActionId === undefined
-      ? {}
-      : { retriesActionId: submission.retriesActionId }),
+  return {
     submissionFingerprint: chatDraftSubmissionFingerprint({
       ...fingerprintInput,
       deliveryPolicy: submission.deliveryPolicy ?? "auto",
@@ -561,6 +557,53 @@ export function trackDesktopChatDraftSend(
             deliveryPolicy: submission.fallbackDeliveryPolicy,
           }),
         }),
+  };
+}
+
+export function claimDesktopChatSendRetry(
+  scope: ChatDraftSendScope | null,
+  target: Pick<LiveChatSend, "messageId" | "clientActionId">,
+  journal: NonNullable<LiveChatSend["journal"]>,
+  submission: DesktopChatSendSubmission,
+): boolean {
+  const { liveVersion, sendJournal } = submission;
+  if (
+    bridge === null ||
+    scope === null ||
+    liveVersion === undefined ||
+    target.clientActionId !== submission.clientActionId ||
+    sendJournal?.seq !== journal.seq ||
+    sendJournal.token !== journal.token
+  )
+    return false;
+  const answer = callLandingRetirement({
+    kind: "claim-chat-send",
+    action: "automatic",
+    scope,
+    messageId: target.messageId,
+    clientActionId: target.clientActionId,
+    submissionFingerprint: submissionProof(submission).submissionFingerprint,
+    version: liveVersion,
+    journal,
+  });
+  if (answer.kind !== "chat-send-claimed") return false;
+  submission.onClaimed?.(answer.version);
+  return true;
+}
+
+export function trackDesktopChatDraftSend(
+  scope: ChatDraftSendScope | null,
+  messageId: string,
+  drafts: readonly DesktopDraftDelivery[] | undefined,
+  submission: DesktopChatSendSubmission,
+): boolean {
+  if (bridge === null) return true;
+  return trackChatDraft(scope, messageId, drafts, {
+    clientActionId: submission.clientActionId,
+    ...(submission.retriesActionId === undefined
+      ? {}
+      : { retriesActionId: submission.retriesActionId }),
+    ...submissionProof(submission),
   });
 }
 

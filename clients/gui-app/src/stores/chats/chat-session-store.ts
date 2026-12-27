@@ -1384,6 +1384,8 @@ export interface InterviewDeliveryRetryIdentity {
 }
 
 export interface PendingChatAction {
+  /** The version admitted by desktop main for this specific attempt. */
+  readonly liveVersion?: number | undefined;
   /** Local to one typed attempt. A later press can reuse both wire ids. */
   readonly withdrawal?: AbortController;
   readonly clientActionId: string;

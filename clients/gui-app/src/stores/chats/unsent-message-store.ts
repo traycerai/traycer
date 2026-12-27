@@ -38,6 +38,8 @@ import {
 } from "@/lib/persist/undelivered-sends-port";
 
 export interface UnsentMessage {
+  /** The version admitted by desktop main for this specific attempt. */
+  readonly liveVersion?: number | undefined;
   /** Retain the original action for unknown delivery. A confirmed refusal needs a new action. */
   readonly unconfirmedActionId?: string;
   /** Main may already have put this message in the draft. Only finish that Edit. */
