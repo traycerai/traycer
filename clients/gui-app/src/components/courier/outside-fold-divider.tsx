@@ -514,6 +514,21 @@ export function OutsideActivityRow({
   }
 }
 
+function conversationLink(group: Conversation): string | null {
+  for (const part of group.parts) {
+    const url = partUrl(part);
+    if (!url) continue;
+    // An event card already links to its incident or issue.
+    if (
+      part.row.kind === "hydrated" &&
+      part.row.model.externalMessage?.event?.url === url
+    )
+      return null;
+    return url;
+  }
+  return null;
+}
+
 export function OutsideConversationMessage({
   message,
   group,
@@ -527,7 +542,7 @@ export function OutsideConversationMessage({
   const last = group.parts.at(-1)?.row;
   const url =
     last?.kind === "hydrated" && last.model === message
-      ? group.parts.map(partUrl).find(Boolean)
+      ? conversationLink(group)
       : null;
   const part = group.parts.find(
     (p) => p.row.kind === "hydrated" && p.row.model === message,
