@@ -174,7 +174,7 @@ export async function changeChatRole(
       }
       const { mark } = foreseen;
       if ((await endsUnsent(press, kinds, foreseen)) || mark === null) {
-        await sayConnected(press, change, connection);
+        await sayConnected(press, change);
         return;
       }
       const bots = foreseen.chats.flatMap((chat) =>
@@ -196,7 +196,7 @@ export async function changeChatRole(
         mayAskAgain,
       });
       if (how === "not-sent") refuseUnsent(press);
-      if (how === "shown") await sayConnected(press, change, connection);
+      if (how === "shown") await sayConnected(press, change);
       if (how !== "outdated") return;
       for (const id of chatIds) press.ends.set(id, null);
       changePress(press, { sentAt: null });
@@ -570,16 +570,15 @@ function connectedChat({ ends, epicId, place }: Press): string | null {
   return connected?.[0] ?? null;
 }
 
-async function sayConnected(
-  press: Press,
-  change: RoleChange,
-  connection: AbortSignal,
-): Promise<void> {
+/** A repeat can be answered on a later connection than the press began on. */
+async function sayConnected(press: Press, change: RoleChange): Promise<void> {
+  const { ends, hostId, over } = press;
   const chatId = connectedChat(press);
-  if (chatId === null) return;
-  const connections = press.ends.get(chatId)?.cause?.connections ?? [];
+  const connection = holdConnection(hostId, over);
+  if (chatId === null || connection === null) return;
+  const connections = ends.get(chatId)?.cause?.connections ?? [];
   const about = { kind: "connected", chatId, connections } as const;
-  await askPerson(press, change, about, connection);
+  await askPerson(press, change, about, AbortSignal.any([over, connection]));
 }
 
 /** Resolves with the answer, a no when nobody is there to give one. */
@@ -770,12 +769,7 @@ async function readListsAgain(press: Press): Promise<void> {
       { cancelRefetch: false },
     ),
   );
-  const wereRead = new AbortController();
-  await Promise.race([
-    Promise.all(reads),
-    sleep(AGAIN_AFTER_MS, AbortSignal.any([over, wereRead.signal])),
-  ]);
-  wereRead.abort();
+  await Promise.race([Promise.all(reads), sleep(AGAIN_AFTER_MS, over)]);
 }
 
 /** Resolves after the time, or at once when `signal` is aborted. */

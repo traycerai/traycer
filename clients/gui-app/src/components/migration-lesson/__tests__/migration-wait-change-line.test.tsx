@@ -113,12 +113,11 @@ function installAvailability(task: OpenedTask): () => void {
 }
 
 function supported(
-  changes: Extract<
-    PreviewChatRoleChangeResponse,
-    { kind: "supported" }
-  >["changes"],
+  changes: Readonly<
+    Extract<PreviewChatRoleChangeResponse, { kind: "supported" }>["changes"]
+  >,
 ): Extract<PreviewChatRoleChangeResponse, { kind: "supported" }> {
-  return { kind: "supported", changes, undo: true };
+  return { kind: "supported", changes: [...changes], undo: true };
 }
 
 function currentAnswer(
@@ -126,7 +125,7 @@ function currentAnswer(
 ): Extract<PreviewChatRoleChangeResponse, { kind: "supported" }> | null {
   return (
     task.queryClient
-      .getQueriesData<PreviewChatRoleChangeResponse>()
+      .getQueriesData<PreviewChatRoleChangeResponse>({})
       .map(([, answer]) => answer)
       .find((answer) => answer?.kind === "supported") ?? null
   );

@@ -185,14 +185,14 @@ function watchConnection(
 /**
  * The connection the computer was asked on, as a signal that the next one
  * aborts. It is watched until `over`, also when the window has gone. `null`
- * for a computer that nobody asks.
+ * for a computer that nobody asks, and once it is over.
  */
 export function holdConnection(
   hostId: string,
   over: AbortSignal,
 ): AbortSignal | null {
   const connection = connections.get(hostId);
-  if (connection === undefined) return null;
+  if (connection === undefined || over.aborted) return null;
   over.addEventListener("abort", hold(connection), { once: true });
   return connection.current.signal;
 }
