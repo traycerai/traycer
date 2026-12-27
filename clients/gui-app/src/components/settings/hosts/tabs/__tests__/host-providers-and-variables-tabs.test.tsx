@@ -228,7 +228,7 @@ function seedOverridesEndpoint(
   );
 }
 
-describe("HostProvidersTab & HostVariablesTab offline safety, 6 segments, online discovery, and focus transfer", () => {
+describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online discovery, and focus transfer", () => {
   it("uses the enabled provider rail in list layout and keeps a compatible segment", async () => {
     const hostId = "host-provider-list";
     const items = [
@@ -366,7 +366,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 6 segments, online
     expect(screen.getByRole("navigation", { name: "Providers" })).toBeTruthy();
   });
 
-  it("never dials or wakes offline computers or suspended sandboxes across all 6 segments and HostVariablesTab", async () => {
+  it("never dials or wakes offline computers or suspended sandboxes across all 7 segments and HostVariablesTab", async () => {
     let rpcCalls = 0;
     const countRpc = () => {
       rpcCalls += 1;
@@ -535,7 +535,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 6 segments, online
 
     // OpenCode is on via the environment's provider_enabled item. The segment
     // row follows that item, which arrives after the offline note. Offline,
-    // with zero dials, the menu lists OpenCode and its segments are the six,
+    // with zero dials, the menu lists OpenCode and its segments are the seven,
     // including Model Providers.
     await waitFor(() => {
       const segmentTabs = within(
@@ -544,6 +544,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 6 segments, online
       expect(
         segmentTabs.map((tab) => tab.querySelector("span")?.textContent.trim()),
       ).toEqual([
+        "Local sign-in",
         "CLI & Args",
         "Env",
         "Permissions",
@@ -574,6 +575,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 6 segments, online
 
     async function walkRemainingSegments(variable: string) {
       for (const segment of [
+        "sign-in",
         "env",
         "permissions",
         "model-providers",
@@ -681,7 +683,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 6 segments, online
     });
   });
 
-  it("renders 6 ordered segments with badges, menu search > 8 providers, Antigravity bar, OpenCode model providers, and Cloud vs Local labels", async () => {
+  it("renders 7 ordered segments with badges, menu search > 8 providers, Antigravity bar, OpenCode model providers, and Cloud vs Local labels", async () => {
     const nineEnabled: EnvironmentConfigurationItem[] = [
       "opencode",
       "codex",
@@ -924,15 +926,16 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 6 segments, online
     const user = userEvent.setup();
     render(<LiveHostHarness />, { wrapper: harness.Wrapper });
 
-    // 6 segments in exact product order on OpenCode with override count badges.
+    // 7 segments in exact product order on OpenCode with override count badges.
     const segmentBar = await screen.findByTestId("host-provider-segments");
     await waitFor(() => {
-      expect(within(segmentBar).getAllByRole("tab")).toHaveLength(6);
+      expect(within(segmentBar).getAllByRole("tab")).toHaveLength(7);
     });
     const tabs = within(segmentBar).getAllByRole("tab");
     expect(
       tabs.map((tab) => tab.querySelector("span")?.textContent.trim()),
     ).toEqual([
+      "Local sign-in",
       "CLI & Args",
       "Env",
       "Permissions",
