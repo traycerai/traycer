@@ -8,6 +8,7 @@ import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/des
 
 const FINISHED = {
   completedAt: 1_700_000_000_000,
+  completedInVersion2: true,
   setupReminderDismissed: true,
   moveInvitationAnswered: true,
   setupProgress: { agents: 2, appearance: 4, cookies: 1 },
