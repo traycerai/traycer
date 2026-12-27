@@ -876,6 +876,8 @@ function ComposerAreaImpl({
             className={cn(
               "absolute right-3 top-0 z-40 -translate-y-1/2 empty:hidden",
               mode.expanded && "hidden",
+              // It stands on the edge the skills to review fold out over.
+              "group-has-[[data-skill-review-card][data-state=open]]/composer-shell:invisible",
             )}
           >
             {utilityRail}

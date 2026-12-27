@@ -463,7 +463,11 @@ describe("focused-copies tool calls", () => {
     expect(pathNamed.toolName).toBe("tool");
     expect(JSON.stringify(pathNamed)).not.toContain("src/editor.ts");
 
-    for (const toolName of ["image_generation", "traycer_reconcile_skill"])
+    for (const toolName of [
+      "image_generation",
+      "traycer_finish_skill_review",
+      "traycer_reconcile_skill",
+    ])
       expect(
         toolCallCopy(parseTool({ blockId: `t-${toolName}`, toolName }))
           .toolName,
