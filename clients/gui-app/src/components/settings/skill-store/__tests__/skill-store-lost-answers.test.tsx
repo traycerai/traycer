@@ -38,6 +38,7 @@ import {
   turnable,
   type ListedSkill,
   unmountSkillsPage,
+  waitingChange,
   whoChoice,
 } from "./skill-store-test-support";
 
@@ -236,7 +237,7 @@ describe("a write on a skill whose answer is lost", () => {
     },
   );
 
-  it("the switch of one of Traycer's: says it may have been made where the skills can't be read either, and nothing where it was made", async () => {
+  it("the switch of one of Traycer's: says it may have been made where the skills can't be read either and where it never arrived, and nothing where it was made", async () => {
     const shell = new SkillStoreShell();
     shell.traycerSkills = [traycerSkill({ name: "traycer-review" })];
     const { press, shown } = await switchOf(shell, "traycer-review");
@@ -245,12 +246,16 @@ describe("a write on a skill whose answer is lost", () => {
     await press();
     await saysNotKnown();
     await dismissNotices();
+    loseBeforeArrival(shell, "traycer-skill", []);
+    await press();
+    await saysNotKnown();
+    await dismissNotices();
     loseAnswersOnly(shell, "traycer-skill");
     await press();
     await shown();
 
     expect(document.body.textContent).not.toContain(NO_REACH);
-    expect(shell.callsTo("traycer-skill")).toHaveLength(2);
+    expect(shell.callsTo("traycer-skill")).toHaveLength(3);
   });
 });
 
@@ -329,9 +334,14 @@ describe("a restore of a deleted skill whose answer is lost", () => {
 
   it("says no Restored in Personal where the restore never arrived, the team's version unchanged and the skill still not in use there", async () => {
     const shell = shellWithNotesDeleted();
-    // Deleted by this person for themselves: the team's version stands.
+    // Deleted by this person for themselves: the team's version stands, and the
+    // skill is listed for the change that waits on it, with nothing in use.
     shell.skills = [
-      { ...listedSkill({ skillId: "notes", shared: "v1" }), inUse: null },
+      {
+        ...listedSkill({ skillId: "notes", shared: "v1" }),
+        inUse: null,
+        waiting: [waitingChange({ version: "w1", name: "notes" })],
+      },
     ];
     const press = await openRestore(shell, "personal");
 
