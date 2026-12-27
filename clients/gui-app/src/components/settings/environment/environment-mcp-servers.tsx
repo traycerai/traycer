@@ -1995,9 +1995,10 @@ function askedProviders(
   providers: readonly ProviderId[],
 ): readonly ProviderId[] {
   const servers = listings.flatMap((listing) => reachedServer(listing) ?? []);
-  return providers.filter((provider) =>
-    servers.some((server) => providersUsing(server, [provider]).length > 0),
+  const asked = new Set(
+    servers.flatMap((server) => providersUsing(server, providers)),
   );
+  return providers.filter((provider) => asked.has(provider));
 }
 
 /** The list once its servers are read, settled while nothing is on its way. */
