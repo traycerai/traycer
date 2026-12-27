@@ -60,6 +60,7 @@ function createSource(
     reprojectForViewerChange: () => {},
     discardUnsyncedEdits: () => {},
     requestFreshSnapshot: () => {},
+    refreshArtifactMembership: () => {},
     retryMigration: () => {},
     retryChatMigration: () => {},
     retryWriteCommand: () => {},

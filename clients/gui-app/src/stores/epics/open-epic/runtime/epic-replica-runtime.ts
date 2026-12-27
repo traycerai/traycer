@@ -262,6 +262,7 @@ export interface EpicReplicaRuntime {
   // ── Local writes ────────────────────────────────────────────────────────
   discardUnsyncedEdits(): void;
   requestFreshSnapshot(hostChanged: boolean): void;
+  refreshArtifactMembership(): void;
   retryMigration(): void;
   /**
    * Ask the status lane's host to run the chat migration again. Pending until
@@ -540,6 +541,7 @@ export function createEpicReplicaRuntime(
   let statusRole: GrantedPermissionRole | null = null;
   let statusAuthority: string | null = null;
   let recordsAuthority: string | null = null;
+  let artifactMembershipNeedsSnapshot = false;
   let needsRecordsAfterSecurityReset = false;
   let taskReady = false;
   let poolOpenRecordsDenied = false;
@@ -882,6 +884,15 @@ export function createEpicReplicaRuntime(
         }
         const hostId = writeCommandSender.currentHostId();
         if (hostId === null) {
+          throw new EpicWriteCommandTransportUnavailableError();
+        }
+        if (
+          artifactMembershipNeedsSnapshot &&
+          command.intent.kind === "delete-artifact" &&
+          command.intent.confirmedWitness !== undefined &&
+          command.mayHaveRun !== true
+        ) {
+          refreshArtifactMembership();
           throw new EpicWriteCommandTransportUnavailableError();
         }
         if (!laneModeHolds(command) || !prepareWriteSend(command)) {
@@ -1743,11 +1754,16 @@ export function createEpicReplicaRuntime(
         records.applyLaneState(slices);
       });
     },
-    onStateLeadSnapshot: (authorityEpoch, resumed) => {
+    onStateLeadSnapshot: (authorityEpoch, resumed, wholeList) => {
       if (taskFenced) return;
       // Carried writes need the full records answer requested above.
       if (resumed && onPool && hasCarriedWritesToSend()) return;
       delivery.batch(() => {
+        const membershipNeedsSnapshot = resumed && wholeList;
+        if (artifactMembershipNeedsSnapshot !== membershipNeedsSnapshot) {
+          artifactMembershipNeedsSnapshot = membershipNeedsSnapshot;
+          delivery.publish({ artifactMembershipNeedsSnapshot });
+        }
         if (!resumed) records.publishLaneSnapshotLoaded();
         recordsAuthority = authorityEpoch;
         if (hasUsedState2Records && !laneArm.requiresMatchedArtifactMode())
@@ -2514,6 +2530,11 @@ export function createEpicReplicaRuntime(
     });
   }
 
+  function refreshArtifactMembership(): void {
+    if (artifactMembershipNeedsSnapshot && !transportDetached && !taskFenced)
+      laneArm.refreshArtifactMembership();
+  }
+
   /**
    * Discard the replica and re-subscribe from scratch.
    *
@@ -2617,6 +2638,7 @@ export function createEpicReplicaRuntime(
     },
 
     requestFreshSnapshot,
+    refreshArtifactMembership,
 
     retryMigration(): void {
       if (disposed || taskFenced || transportDetached) return;

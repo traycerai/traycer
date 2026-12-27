@@ -12,6 +12,7 @@ import {
   grantOwner,
   openOn,
   openRecordsWorkerWith,
+  resumeState,
   stateSnapshot,
   statusSnapshot,
   type MethodSupportControl,
@@ -475,4 +476,49 @@ describe("the shipped task-state offer", () => {
     expect(worker.sessions(RECORDS)).toHaveLength(0);
     expect(worker.view().artifactRecordMode).toBeNull();
   });
+});
+
+it("refreshes whole-list membership only on demand after a resume", async () => {
+  const { worker } = await openTaskWorker();
+  attest(worker, EPOCH, "state1");
+  await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
+  const first = worker.latest(RECORDS);
+  openOn(first, 1, 7);
+  first.emitFrame({ ...stateSnapshot(EPOCH, "Held"), ...LEGACY_ROWS }, null);
+  await worker.settle();
+  expect(worker.view().artifactMembershipNeedsSnapshot ?? false).toBe(false);
+
+  first.emitStatus("reconnecting", null);
+  await worker.settle();
+  expect(first.declare()).toMatchObject({ resume: { position: 4 } });
+  openOn(first, 1, 7);
+  resumeState(first, EPOCH, 4);
+  await worker.settle();
+  expect(worker.view().artifactRecordMode?.pair).toBe("state1");
+  expect(worker.view().artifactMembershipNeedsSnapshot).toBe(true);
+  expect(worker.sessions(RECORDS)).toHaveLength(1);
+
+  worker.handle.command({ kind: "refresh-artifact-membership", payload: {} });
+  worker.handle.command({ kind: "refresh-artifact-membership", payload: {} });
+  await worker.settle();
+  expect(worker.sessions(RECORDS)).toHaveLength(2);
+  const fresh = worker.latest(RECORDS);
+  openOn(fresh, 1, 7);
+  expect(fresh.declare()).toMatchObject({ resume: null });
+  resumeState(fresh, EPOCH, 4);
+  await worker.settle();
+  expect(worker.view().artifactMembershipNeedsSnapshot).toBe(true);
+
+  fresh.emitFrame(
+    {
+      ...stateSnapshot(EPOCH, "Fresh"),
+      ...LEGACY_ROWS,
+      position: 5,
+      epicMeta: { revision: 5, meta: { title: "Fresh", updatedAt: 5 } },
+    },
+    null,
+  );
+  await worker.settle();
+  expect(worker.view().epic?.title).toBe("Fresh");
+  expect(worker.view().artifactMembershipNeedsSnapshot).toBe(false);
 });

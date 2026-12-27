@@ -866,6 +866,7 @@ export interface RuntimeCommandMap {
     readonly nextBinding?: WriteBinding;
   };
   "request-fresh-snapshot": { readonly hostChanged?: true };
+  "refresh-artifact-membership": Record<string, never>;
   "retry-migration": Record<string, never>;
   "retry-chat-migration": Record<string, never>;
   "retry-artifact-body": {
@@ -936,6 +937,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "reproject-for-viewer-change": true,
   "discard-unsynced-edits": true,
   "request-fresh-snapshot": true,
+  "refresh-artifact-membership": true,
   "retry-migration": true,
   "retry-chat-migration": true,
   "retry-artifact-body": true,
