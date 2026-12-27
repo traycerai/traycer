@@ -14,6 +14,7 @@ import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { heldOrdinalLookup } from "@/stores/chats/transcript-list-rows";
 import {
   isOrdinalSeated,
+  isTailHydrated,
   MAX_HISTORY_READ_ROWS,
   transcriptHydrationGaps,
   type OrdinalRange,
@@ -148,6 +149,9 @@ export function useFirstScreenLoaded(
         ahead.transcriptWindow.outsideView !== undefined &&
         ahead.transcriptWindow.skeletonComplete
       ) {
+        // The store already asks for the tail. Reporting it as a moving
+        // viewport would also fetch an older page before the list appears.
+        if (!isTailHydrated(ahead.transcriptWindow)) return notHereYet(false);
         const screen = firstScreenOf(
           { snapshotLoaded: true, transcriptWindow: ahead.transcriptWindow },
           view,

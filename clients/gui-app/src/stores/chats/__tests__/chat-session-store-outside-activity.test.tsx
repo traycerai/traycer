@@ -46,7 +46,7 @@ function coldChat(
   index: TranscriptIndex,
   kind: "agent" | "bot",
   minor: number,
-  mixed: readonly number[],
+  mixed: readonly number[] | null,
 ) {
   const session = fakeStreams(true, minor);
   const handle = createChatSessionStore({
@@ -61,7 +61,7 @@ function coldChat(
   connect(stream);
   const base = chatOf(80, () => false);
   const entries = base.entries.map((entry, ordinal): RowSkeletonEntry => {
-    if (minor < current) return entry;
+    if (minor < current || mixed === null) return entry;
     if (mixed.includes(ordinal))
       return { ...entry, outside: { kind: "mixed", outsideOnly: true } };
     if (ordinal % 2 === 1)
@@ -271,3 +271,30 @@ it("finishes a mixed tail even when a carried viewport only names an older conve
   expect(chat.state().snapshotLoaded).toBe(true);
   expect(chat.asked()).toEqual([[79, 79], [38, 38]]);
 });
+
+it.each([
+  { index: "focused", kind: "bot", mixed: [51], request: [51, 51] },
+  { index: "focused", kind: "bot", mixed: [79], request: [79, 79] },
+  { index: "focused", kind: "bot", mixed: null, request: [60, 79] },
+  { index: "detailed", kind: "agent", mixed: null, request: [60, 79] },
+] satisfies {
+  index: TranscriptIndex;
+  kind: "agent" | "bot";
+  mixed: number[] | null;
+  request: number[];
+}[])(
+  "adopts the outstanding opening read $request in $kind $index",
+  ({ index, kind, mixed, request }) => {
+    const chat = coldChat(index, kind, current, mixed);
+    chat.open();
+    const loaded = chat.draw(AT_THE_NEWEST);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([request]);
+    act(chat.live);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([request]);
+    act(chat.serve);
+    expect(loaded.current).toBe(true);
+    expect(chat.asked()).toEqual([request]);
+  },
+);
