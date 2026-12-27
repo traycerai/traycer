@@ -18,7 +18,6 @@ import {
   NEW_FROM_TRAYCER,
   NO_ANSWER,
   TRAYCER_SOURCE,
-  UNREACHABLE,
   agentsSwitch,
   changesAsked,
   isDisabled,
@@ -38,6 +37,7 @@ import {
   sourceNames,
   sourceRow,
   sourcesTable,
+  REFUSED,
 } from "./skill-settings-test-support";
 import {
   ACME_PLACE,
@@ -355,7 +355,7 @@ describe("a change on Sources while it is slow, and when it fails", () => {
       await openSources(shell, "admin");
       const user = userEvent.setup();
       const release = shell.hold("settings");
-      shell.failing.set("settings", NO_ANSWER);
+      shell.failing.set("settings", REFUSED);
       expect(shows()).toBe(before);
 
       await press(user);
@@ -370,7 +370,9 @@ describe("a change on Sources while it is slow, and when it fails", () => {
       release();
 
       const notice = await findNotice(failure);
-      expect(within(notice).getByText(UNREACHABLE)).toBeTruthy();
+      expect(
+        within(notice).getByText("Only an admin can do this."),
+      ).toBeTruthy();
       await waitFor(() => {
         expect(shows()).toBe(before);
         expect(isSpinning(region())).toBe(false);

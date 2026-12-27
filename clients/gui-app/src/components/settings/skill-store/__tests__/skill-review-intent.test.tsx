@@ -590,12 +590,15 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     await expectNoChangedNotice();
   });
 
-  it("says it changed, and opens nothing, when the skill is not in the list", async () => {
+  it("opens the page's History, with no notice, when the skill is not in the list", async () => {
     await mountRead(shellWith([]));
 
     ask("never-listed", { kind: "skill" });
 
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(
+      await screen.findByRole("tab", { name: /^History/, selected: true }),
+    ).toBeTruthy();
+    await expectNoChangedNotice();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
@@ -749,14 +752,17 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
     await expectNoChangedNotice();
   });
 
-  it("says it changed, and opens nothing, once the deleted skills are read and hold no such skill either", async () => {
+  it("opens the page's History, with no notice, once the deleted skills are read and hold no such skill either", async () => {
     const shell = shellWithNotesDeleted([], "v1");
     shell.deleted = [];
     await mountRead(shell);
 
     askHistoryOf("notes", "notes-gone");
 
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(
+      await screen.findByRole("tab", { name: /^History/, selected: true }),
+    ).toBeTruthy();
+    await expectNoChangedNotice();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 

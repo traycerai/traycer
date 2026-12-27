@@ -3,19 +3,31 @@ import { screen, waitFor, within } from "@testing-library/react";
 import type { SkillsRoute } from "@traycer-clients/shared/host-client/skills-request";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  deletion,
+  openHistory,
+  openRow,
+  rowsOf,
+  skillLine,
+} from "./history-test-support";
 import { TEN_MINUTES_AGO, notes } from "./skill-store-actions-test-support";
 import {
+  NO_REACH,
   dismissNotices,
   loseAnswersOnly,
   loseBeforeArrival,
-  saysFailed,
   saysNotKnown,
-  storeVersion,
 } from "./skill-store-lost-answers-test-support";
 import {
   PICKER_NAME,
   SkillStoreShell,
+  RESTORE_NAME,
   answered,
+  byPerson,
+  listedSkill,
+  logEntry,
+  minutesAgo,
+  noticeIsShown,
   appliesToButton,
   binOf,
   chooseSkillMode,
@@ -24,6 +36,7 @@ import {
   mountSkillsPage,
   traycerSkill,
   turnable,
+  type ListedSkill,
   unmountSkillsPage,
   whoChoice,
 } from "./skill-store-test-support";
@@ -152,47 +165,6 @@ async function whoGetsIt(): Promise<Control> {
   };
 }
 
-async function anEdit(): Promise<Control> {
-  const shell = shellOfNotes();
-  // What Save will send, there for the page to find once it is made.
-  await storeVersion(shell, "v2", "notes", `${SKILL_MD}Date them.`);
-  shell.onWrite = () => {
-    shell.skills = [
-      turnable(
-        notes({
-          shared: "v2",
-          inUse: {
-            version: "v2",
-            name: "notes",
-            description: null,
-            places: [{ kind: "environment" }],
-            changedAt: TEN_MINUTES_AGO,
-          },
-        }),
-        true,
-      ),
-    ];
-    return answered({ outcome: "live", skillId: "notes", version: "v2" });
-  };
-  const { user, dialog } = await openNotes(shell);
-  await user.click(await within(dialog).findByRole("button", { name: "Edit" }));
-  await user.type(
-    within(dialog).getByRole("textbox", { name: "Text of SKILL.md" }),
-    "Date them.",
-  );
-  return {
-    shell,
-    press: async () => {
-      const save = within(dialog).getByRole("button", { name: /^Save/ });
-      await isBack(save);
-      await user.click(save);
-    },
-    shown: async () => {
-      await findNotice("Saved");
-    },
-  };
-}
-
 async function aDeletion(): Promise<Control> {
   const shell = shellOfNotes();
   shell.onWrite = () => {
@@ -224,58 +196,47 @@ describe("a write on a skill whose answer is lost", () => {
     readonly what: string;
     readonly open: () => Promise<Control>;
     readonly route: SkillsRoute;
-    readonly line: string;
   }>([
     {
       what: "its switch",
       open: () => switchOf(shellOfNotes(), "notes"),
       route: "write",
-      line: "Couldn't turn notes off.",
     },
     {
       what: "its mode",
       open: theMode,
       route: "write",
-      line: "Couldn't update notes.",
     },
     {
       what: "who gets it",
       open: whoGetsIt,
       route: "write",
-      line: "Couldn't change where notes applies.",
-    },
-    {
-      what: "an edit",
-      open: anEdit,
-      route: "write",
-      line: "Couldn't save notes.",
     },
     {
       what: "a deletion",
       open: aDeletion,
       route: "write",
-      line: "Couldn't delete notes.",
     },
   ])(
-    "$what: says it failed where nothing was made, and what a success says where only the answer was lost",
-    async ({ open, route, line }) => {
+    "$what: says it may have been made where it never arrived, and what a success says where only the answer was lost",
+    async ({ open, route }) => {
       const { shell, press, shown } = await open();
 
       loseBeforeArrival(shell, route, []);
       await press();
-      await saysFailed(line);
+      await saysNotKnown();
       await dismissNotices();
       loseAnswersOnly(shell, route);
       await press();
       await shown();
 
-      expect(document.body.textContent).not.toContain(line);
+      expect(document.body.textContent).not.toContain(NO_REACH);
       // Each press was sent once.
       expect(shell.callsTo(route)).toHaveLength(2);
     },
   );
 
-  it("the switch of one of Traycer's: says nobody knows where the skills can't be read, then that it failed, then nothing where it was made", async () => {
+  it("the switch of one of Traycer's: says it may have been made where the skills can't be read either, and nothing where it was made", async () => {
     const shell = new SkillStoreShell();
     shell.traycerSkills = [traycerSkill({ name: "traycer-review" })];
     const { press, shown } = await switchOf(shell, "traycer-review");
@@ -284,15 +245,101 @@ describe("a write on a skill whose answer is lost", () => {
     await press();
     await saysNotKnown();
     await dismissNotices();
-    loseBeforeArrival(shell, "traycer-skill", []);
-    await press();
-    await saysFailed("Couldn't turn traycer-review off.");
-    await dismissNotices();
     loseAnswersOnly(shell, "traycer-skill");
     await press();
     await shown();
 
-    expect(document.body.textContent).not.toContain("Couldn't");
-    expect(shell.callsTo("traycer-skill")).toHaveLength(3);
+    expect(document.body.textContent).not.toContain(NO_REACH);
+    expect(shell.callsTo("traycer-skill")).toHaveLength(2);
+  });
+});
+
+/** `notes` in use and shared at `version`. */
+function settledNotes(version: string): ListedSkill {
+  return notes({
+    shared: version,
+    inUse: {
+      version,
+      name: "notes",
+      description: null,
+      places: [{ kind: "environment" }],
+      changedAt: TEN_MINUTES_AGO,
+    },
+  });
+}
+
+/** The team's `notes` as History lists it once deleted: what it held, and the version that took it away. */
+function shellWithNotesDeleted(): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.addVersion("v1", { "SKILL.md": "the steps\n" }, { name: "notes" });
+  shell.addVersion("gone-1", {}, { name: "notes", gone: true });
+  shell.log = [
+    logEntry({
+      at: minutesAgo(20),
+      by: byPerson("Dana"),
+      lines: [
+        skillLine(
+          "notes",
+          deletion("v1", { state: "open", base: "gone-1", version: "v1" }),
+        ),
+      ],
+    }),
+  ];
+  return shell;
+}
+
+/** Restore on the one row of History, pressed once the window offers it. */
+async function openRestore(
+  shell: SkillStoreShell,
+  kind: "team" | "personal",
+): Promise<() => Promise<void>> {
+  mountSkillsPage(shell, kind, kind === "team" ? "admin" : "owner");
+  const user = userEvent.setup();
+  const table = await openHistory(user);
+  const dialog = await openRow(user, rowsOf(table)[0]);
+  return async () => {
+    const restore = await within(dialog).findByRole("button", {
+      name: RESTORE_NAME,
+    });
+    await isBack(restore);
+    await user.click(restore);
+  };
+}
+
+describe("a restore of a deleted skill whose answer is lost", () => {
+  it("says it may have been made where it never arrived, and Restored where only the answer was lost", async () => {
+    const shell = shellWithNotesDeleted();
+    shell.onWrite = () => {
+      shell.addVersion("v3", { "SKILL.md": "the steps\n" }, { name: "notes" });
+      shell.skills = [settledNotes("v3")];
+      return answered({ outcome: "live", skillId: "notes", version: "v3" });
+    };
+    const press = await openRestore(shell, "team");
+
+    loseBeforeArrival(shell, "write", []);
+    await press();
+    await saysNotKnown();
+    await dismissNotices();
+    loseAnswersOnly(shell, "write");
+    await press();
+
+    expect(await findNotice("Restored")).toBeTruthy();
+    expect(shell.writes()).toHaveLength(2);
+  });
+
+  it("says no Restored in Personal where the restore never arrived, the team's version unchanged and the skill still not in use there", async () => {
+    const shell = shellWithNotesDeleted();
+    // Deleted by this person for themselves: the team's version stands.
+    shell.skills = [
+      { ...listedSkill({ skillId: "notes", shared: "v1" }), inUse: null },
+    ];
+    const press = await openRestore(shell, "personal");
+
+    loseBeforeArrival(shell, "write", []);
+    await press();
+
+    await saysNotKnown();
+    expect(noticeIsShown("Restored")).toBe(false);
+    expect(shell.writes()).toHaveLength(1);
   });
 });

@@ -35,6 +35,12 @@ export const NO_NEW_ARRIVE = "New skills don't arrive by themselves.";
 
 export const ADMINS_ONLY = "Only admins change this.";
 export const NO_ANSWER: SkillsRequestResult = { kind: "no_response" };
+/** The store's refusal of somebody who is no admin any more. */
+export const REFUSED: SkillsRequestResult = {
+  kind: "answered",
+  status: 403,
+  text: JSON.stringify({ code: "skill_reviewer_only" }),
+};
 export const UNREACHABLE = "Couldn't reach Traycer. Try again in a moment.";
 
 /** Calls that change nothing about a skill or a setting: the reads, and the seen moment. */
