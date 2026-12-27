@@ -38,21 +38,24 @@ function chatNode(instanceId: string): EpicArtifactRef {
 }
 
 /** The destination header tab holds the chat's tile `inst-held`, tagged with `owner` (untagged for `null`). */
-function holdChatTile(owner: string | null): void {
+function holdChatTile(owner: string | null, publicId: string | null): void {
   const store = useEpicCanvasStore.getState();
   store.openEpicTabWithId(TAB_ID, EPIC_ID, "Task");
   store.openTileInTab(
     TAB_ID,
     owner === null
       ? chatNode("inst-held")
-      : { ...chatNode("inst-held"), ownerUserId: owner },
+      : { ...chatNode("inst-held"), ownerUserId: owner, publicId },
   );
 }
 
 /** An open by address that verified `owner`, as a chip or a route opens it. */
-function openByAddress(owner: string | null): TileOpenIntent {
+function openByAddress(
+  owner: string | null,
+  publicId: string | null,
+): TileOpenIntent {
   const intent = tileIntent(
-    chatNode("inst-new"),
+    { ...chatNode("inst-new"), publicId },
     { epicId: EPIC_ID },
     "explicit",
     "direct_ui",
@@ -76,9 +79,9 @@ afterEach(() => {
 });
 
 describe("an open by address, with the header tab holding a tile at the address", () => {
-  it("places nothing and focuses nothing, when the held tile is tagged with another owner than the one verified: the resolver guard refuses it", () => {
-    holdChatTile(OWNER_A);
-    const intent = openByAddress(OWNER_B);
+  it("places nothing when a different owner holds the storage address", () => {
+    holdChatTile(OWNER_A, null);
+    const intent = openByAddress(OWNER_B, "other-chat");
 
     expect(openTileLandsOnOpenTile(intent)).toBe(false);
     const { placement } = openTileReportingPlacement(
@@ -93,9 +96,24 @@ describe("an open by address, with the header tab holding a tile at the address"
     );
   });
 
+  it("refuses a different stated public ID at the same owner and computer", () => {
+    holdChatTile(OWNER_A, "held-public-id");
+    const intent = openByAddress(OWNER_A, "different-public-id");
+
+    expect(openTileLandsOnOpenTile(intent)).toBe(false);
+    const { placement } = openTileReportingPlacement(
+      intent,
+      commitWithoutNavigation,
+      OPEN_OPTIONS,
+    );
+
+    expect(placement).toEqual({ kind: "not-placed" });
+    expect(chatTiles().map((ref) => ref.instanceId)).toEqual(["inst-held"]);
+  });
+
   it("places nothing either when the open does not dedupe", () => {
-    holdChatTile(OWNER_A);
-    const intent = { ...openByAddress(OWNER_B), dedupe: false };
+    holdChatTile(OWNER_A, null);
+    const intent = { ...openByAddress(OWNER_B, "other-chat"), dedupe: false };
 
     const { placement } = openTileReportingPlacement(
       intent,
@@ -113,8 +131,8 @@ describe("an open by address, with the header tab holding a tile at the address"
   ])(
     "focuses the held tile as it always did when it is %s: nothing is added",
     (_name, tag) => {
-      holdChatTile(tag);
-      const intent = openByAddress(OWNER_B);
+      holdChatTile(tag, null);
+      const intent = openByAddress(OWNER_B, null);
 
       expect(openTileLandsOnOpenTile(intent)).toBe(true);
       const { placement } = openTileReportingPlacement(
@@ -132,8 +150,8 @@ describe("an open by address, with the header tab holding a tile at the address"
   );
 
   it("is not an open by address when it names no owner: a held tile of any tag is focused as before", () => {
-    holdChatTile(OWNER_A);
-    const intent = openByAddress(null);
+    holdChatTile(OWNER_A, null);
+    const intent = openByAddress(null, null);
 
     const { placement } = openTileReportingPlacement(
       intent,
@@ -149,7 +167,7 @@ describe("an open by address, with the header tab holding a tile at the address"
 
   it("creates the tile untagged when the tab holds none: the placed ref carries no owner", () => {
     useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Task");
-    const intent = openByAddress(OWNER_B);
+    const intent = openByAddress(OWNER_B, null);
 
     const { placement } = openTileReportingPlacement(
       intent,
@@ -178,7 +196,7 @@ describe("a focus-only open by address whose dedupe hit is in a header tab the p
   };
 
   function focusOnlyOpen(): TileOpenIntent {
-    return { ...openByAddress(null), addressAuthority: focusOnly };
+    return { ...openByAddress(null, null), addressAuthority: focusOnly };
   }
 
   /** The header tab holds the chat's tile under an instance id no other test wakes. */

@@ -24,7 +24,6 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readAddressServingHost } from "@/lib/chats/address-open-serving";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
-import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useAgentReferenceReask } from "@/hooks/agent/use-agent-reference-query";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
@@ -40,6 +39,7 @@ import {
 } from "@/lib/canvas/tile-open/intent";
 import {
   openTileExistingInstanceId,
+  openTileExistingInstanceIn,
   openTileLandsOnOpenTile,
 } from "@/lib/canvas/tile-open/open-tile";
 import {
@@ -144,7 +144,7 @@ function hasUnprovenAgentOccupant(agent: ReferencedAgent): boolean {
   return hasUnprovenChatOccupant(
     useEpicCanvasStore.getState(),
     addressOf(agent),
-    agent.identity.ownerUserId,
+    { ownerUserId: agent.identity.ownerUserId, publicId: agent.publicId },
   );
 }
 
@@ -299,6 +299,7 @@ export function useAgentAddressOpen(args: {
           type: "chat",
           name: label,
           hostId: agent.ownerHostId,
+          ...(agent.publicId === null ? {} : { publicId: agent.publicId }),
         },
         target: { epicId: agent.identity.taskId },
         // A chip is a button: there is no double-click on it to promote a
@@ -429,12 +430,11 @@ export function useAgentAddressOpen(args: {
               );
             }
             if (joinConnection) return false;
-            const canvas = canvasState.canvasByTabId[tabId];
             return (
               listed === "same" &&
-              canvas !== undefined &&
               placement.instanceId === existing &&
-              openTileHit(intent, canvas)?.instanceId === existing
+              openTileExistingInstanceIn(intent, canvasState, tabId) ===
+                existing
             );
           },
         });

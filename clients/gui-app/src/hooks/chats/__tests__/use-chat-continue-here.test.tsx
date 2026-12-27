@@ -1,5 +1,6 @@
 import { writeTransferDraft } from "@/lib/drafts/__tests__/chat-transfer-draft.fixture";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ReactNode } from "react";
 import {
   QueryClient,
@@ -13,7 +14,15 @@ import {
   waitFor,
   type RenderHookResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  onTestFinished,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
@@ -54,6 +63,7 @@ import {
   getChatSessionRegistry,
 } from "@/lib/registries/chat-session-registry";
 import {
+  __getOpenEpicRegistryForTests,
   EpicSessionContext,
   getOpenEpicRegistry,
   releaseOpenEpicSession,
@@ -1230,9 +1240,46 @@ describe("in-place tab replacement", () => {
     });
   });
 
-  it("closes the old tab and keeps the existing destination tab when already open", async () => {
+  it("closes the old tab and keeps the existing destination tab under the claimed public ID", async () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
-    const sourceId = openEpicWithChat("chat-1", SOURCE_HOST_ID, tabId);
+    const publicId = "claimed-chat-1";
+    const handle = openStoreForTest({
+      epicId: "epic-1",
+      userId: VIEWER_ID,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    const registry = __getOpenEpicRegistryForTests();
+    registry.acquire("epic-1", () => handle);
+    onTestFinished(() => {
+      registry.disposeAll();
+      handle.dispose();
+    });
+    handle.store.getState().applyChatRecordRefs(
+      [
+        {
+          chatId: "chat-1",
+          title: "Agent",
+          ownerUserId: VIEWER_ID,
+          originHostId: SOURCE_HOST_ID,
+          pendingMove: false,
+          runSettingsSummary: null,
+          ownerEpoch: 0,
+          publicId,
+        },
+      ],
+      null,
+      true,
+      useAuthStore.getState().contextMetadata?.userId ?? "",
+    );
+    useEpicCanvasStore.getState().openTileInTab(tabId, {
+      id: "chat-1",
+      instanceId: "source-chat-1",
+      type: "chat",
+      name: "Agent",
+      hostId: SOURCE_HOST_ID,
+      publicId,
+    });
     const initialCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     const [initialPane] = collectPanes(initialCanvas?.root ?? null);
     useEpicCanvasStore
@@ -1243,6 +1290,7 @@ describe("in-place tab replacement", () => {
         type: "chat",
         name: "Agent",
         hostId: TARGET_HOST_ID,
+        publicId,
       });
     const beforeCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (beforeCanvas === undefined) throw new Error("expected canvas");
@@ -1264,7 +1312,7 @@ describe("in-place tab replacement", () => {
     const panes = collectPanes(afterCanvas.root);
     expect(panes).toHaveLength(1);
     expect(panes[0].tabInstanceIds).toEqual([destTile.instanceId]);
-    expect(afterCanvas.tilesByInstanceId[sourceId]).toBeUndefined();
+    expect(Object.values(afterCanvas.tilesByInstanceId)).toEqual([destTile]);
   });
 
   it("leaves a terminal tile with the same id untouched and falls back to openTile", async () => {

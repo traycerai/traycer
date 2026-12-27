@@ -107,6 +107,7 @@ export function usePublishedChatLiveConversion(input: {
     const chat = makeChatOpenTileRef({
       taskId: node.taskId,
       chatId: node.chatId,
+      publicId: node.publicId,
       name: node.name,
       ownerHostId,
       ownerUserId: node.ownerUserId,
@@ -128,6 +129,7 @@ export function usePublishedChatLiveConversion(input: {
     node.instanceId,
     node.taskId,
     node.chatId,
+    node.publicId,
     node.name,
     node.ownerUserId,
     node.hostId,

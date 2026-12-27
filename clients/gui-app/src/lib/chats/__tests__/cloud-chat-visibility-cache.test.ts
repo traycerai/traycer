@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
@@ -8,6 +8,11 @@ import {
   reconcileCloudChatSummary,
 } from "@/lib/chats/cloud-chat-visibility-cache";
 import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
+
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const HOST_ID = "host-1";
 const VIEWER = "user-1";
@@ -112,6 +117,81 @@ describe("reconcileCloudChatSummary", () => {
           threadOf: "bot-1",
           ownVisibility: "task",
         },
+      ],
+    });
+  });
+
+  it("stamps inserted rows only from their exact held record", () => {
+    const queryClient = new QueryClient();
+    const kept = summary("kept", "private", VIEWER);
+    const matching = summary("matching", "task", VIEWER);
+    const otherHost = summary("other-host", "task", VIEWER);
+    const otherOwner = summary("other-owner", "task", VIEWER);
+    queryClient.setQueryData(listKey(), {
+      chats: [{ ...kept, publicId: "kept-public" }],
+    });
+
+    const auth = useAuthStore.getState();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: VIEWER, username: VIEWER },
+    });
+    onTestFinished(() => useAuthStore.setState(auth, true));
+    const registry = __getOpenEpicRegistryForTests();
+    const handle = openStoreForTest({
+      epicId: TASK,
+      userId: VIEWER,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    registry.acquire(TASK, () => handle);
+    onTestFinished(() => {
+      registry.disposeAll();
+      handle.dispose();
+    });
+    handle.store.getState().applyChatRecordRefs(
+      [
+        {
+          chatId: matching.identity.chatId,
+          originHostId: HOST_ID,
+          ownerUserId: VIEWER,
+        },
+        {
+          chatId: otherHost.identity.chatId,
+          originHostId: "host-2",
+          ownerUserId: VIEWER,
+        },
+        {
+          chatId: otherOwner.identity.chatId,
+          originHostId: HOST_ID,
+          ownerUserId: "user-2",
+        },
+      ].map((record) => ({
+        ...record,
+        title: record.chatId,
+        publicId: `${record.chatId}-public`,
+        ownerEpoch: 0,
+        pendingMove: false,
+        runSettingsSummary: null,
+      })),
+      null,
+      true,
+      VIEWER,
+    );
+
+    reconcileCloudChatSummary(queryClient, {
+      hostId: HOST_ID,
+      viewerUserId: VIEWER,
+      taskId: TASK,
+      chats: [{ ...kept, visibility: "task" }, matching, otherHost, otherOwner],
+    });
+
+    expect(queryClient.getQueryData(listKey())).toEqual({
+      chats: [
+        { ...kept, visibility: "task", publicId: "kept-public" },
+        { ...matching, publicId: "matching-public" },
+        { ...otherHost, publicId: null },
+        { ...otherOwner, publicId: null },
       ],
     });
   });
