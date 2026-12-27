@@ -14,6 +14,7 @@ import {
   eventRow,
   outsideRow,
   ownerRow,
+  post,
   priya,
   turn,
   type Drawn,
@@ -111,6 +112,40 @@ describe("mixed connector activity intervals", () => {
     if (!quiet || quiet.kind !== "hydrated")
       throw new Error("expected the quiet assistant row");
     expect(drawn.rows.some((row) => row.key === quiet.key)).toBe(true);
+  });
+
+  it("counts and targets each helper post without taking its other work out of the card", () => {
+    const nested = {
+      ...post("nested-post", DAY_ONE + 3, "ask", {
+        status: "failed",
+        cause: "no_answer",
+        dismissed: false,
+      }),
+      parentBlockId: "helper",
+    };
+    const drawn = drawWorker(
+      [
+        outsideRow(priya("ask", DAY_ONE)),
+        turn("worker", DAY_ONE + 1, [
+          call("helper", DAY_ONE + 1),
+          { ...call("check", DAY_ONE + 2), parentBlockId: "helper" },
+          nested,
+        ]),
+      ],
+      [],
+    );
+    const [line] = drawn.lines.values();
+    expect(line.counts).toEqual(["1 message", "1 not sent"]);
+    expect(drawn.targets.get(nested.blockId)).toMatchObject({
+      line: line.id,
+      conversation: drawn.targets.get("ask")?.conversation,
+    });
+    const visible = drawn.rows.flatMap((row) =>
+      row.kind === "hydrated" ? row.model.segments : [],
+    );
+    expect(visible).toMatchObject([
+      { id: "helper", kind: "subagent", children: [{ id: "check" }] },
+    ]);
   });
 
   it("keeps a worker's parent message visible without ending outside activity", () => {

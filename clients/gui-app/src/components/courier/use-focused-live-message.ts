@@ -14,7 +14,10 @@ function sameDraft(before: OpenContentBlock, after: OpenContentBlock): boolean {
   if (before.type !== "text" || after.type !== "text") return false;
   if (after.externalReply || after.providerNotice || after.browserSession)
     return false;
-  return shallow({ ...before, text: after.text }, after);
+  return shallow(
+    { ...before, text: after.text, timestamp: after.timestamp },
+    after,
+  );
 }
 
 function sameFocusedMessage(

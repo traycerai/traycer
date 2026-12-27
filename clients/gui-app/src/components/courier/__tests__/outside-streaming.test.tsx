@@ -50,7 +50,7 @@ function streamToken(text: string): OpenContentBlock {
     type: "text",
     blockId: "streaming-text",
     status: "streaming",
-    timestamp: AT,
+    timestamp: AT + text.length,
     text,
     providerNotice: null,
   };

@@ -41,7 +41,11 @@ import {
 } from "./outside-activity";
 import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import type { MessageSegment } from "@/stores/composer/chat-store";
+import type {
+  MessageSegment,
+  SubagentChildSegment,
+  SubagentSegment,
+} from "@/stores/composer/chat-store";
 import {
   skeletonOrdinalByRowId,
   type TranscriptWindow,
@@ -136,7 +140,8 @@ function piece(
     row.part === null &&
     !row.model.stopped &&
     !row.model.showCompletionFooter &&
-    segments.length === row.model.segments.length
+    segments.length === row.model.segments.length &&
+    segments[0] === row.model.segments[0]
   )
     return row;
   const key =
@@ -351,6 +356,44 @@ function postAt(
   return outsidePost(segment.connectorPost, segment.id, at, answers);
 }
 
+function delivery(segment: SubagentChildSegment): boolean {
+  if (segment.kind === "tool" && segment.agentMessageSend) return true;
+  return (
+    (segment.kind === "tool" || segment.kind === "text") &&
+    Boolean(segment.connectorPost || segment.externalReply)
+  );
+}
+
+// A helper can own calls made after a steer. Give each delivery its own
+// position and original input facts, leaving unrelated work in the card.
+function helperParts(card: SubagentSegment): readonly SubagentChildSegment[] {
+  const kept: SubagentChildSegment[] = [];
+  const calls: SubagentChildSegment[] = [];
+  let position: number | null = null;
+  for (const child of card.children) {
+    const nested = child.kind === "subagent" ? helperParts(child) : [child];
+    for (const item of nested) {
+      if (delivery(item)) calls.push(item);
+      else {
+        position ??= calls.length;
+        kept.push(item);
+      }
+    }
+  }
+  if (!calls.length) return [card];
+  calls.splice(position ?? 0, 0, { ...card, children: kept });
+  return calls;
+}
+
+function activitySegments(
+  segments: readonly MessageSegment[],
+): readonly MessageSegment[] {
+  if (!segments.some((segment) => segment.kind === "subagent")) return segments;
+  return segments.flatMap<MessageSegment>((segment) =>
+    segment.kind === "subagent" ? helperParts(segment) : [segment],
+  );
+}
+
 function assistant(
   walk: Walk,
   row: Loaded,
@@ -360,7 +403,7 @@ function assistant(
   const model = row.model;
   const segments = assistantTurnPartSegments(model.segments, row.part);
   let at = courierRowTime(model);
-  const parts = segments.map((segment) => {
+  const parts = activitySegments(segments).map((segment) => {
     const { outsideOnly, target } = inputsAt(input, row, segment, fact);
     const answers = courierAnsweredEvent(segment) ?? target;
     if (
