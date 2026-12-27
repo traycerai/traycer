@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  ChatCheckSend,
+  ChatSendStatus,
   ChatRunSettings,
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
+  chatSendConfirmed,
   chatSendSettled,
   createChatSessionStore,
   unconfirmedSendActionIdsOf,
@@ -15,9 +18,14 @@ import { UNCONFIRMED_SEND_DISPLAY_DEADLINE_MS } from "@/stores/chats/queue-edit-
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import {
+  keepUnsentMessage,
   readUnsentMessage,
   useUnsentMessageStore,
 } from "@/stores/chats/unsent-message-store";
+import {
+  hostWithdrawal,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { windowedSnapshotWith } from "./request-test-support";
 import { appLogger } from "@/lib/logger";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
@@ -61,6 +69,7 @@ const SEEDED_MESSAGE: Message = {
 };
 
 interface Harness {
+  readonly line: { checks: boolean; fail: boolean };
   readonly handle: ChatSessionStoreHandle;
   readonly sent: ChatSubscribeClientFrame[];
   readonly resnapshots: number[];
@@ -70,6 +79,7 @@ interface Harness {
 }
 
 function createHarness(): Harness {
+  const line = { checks: false, fail: false };
   const sent: ChatSubscribeClientFrame[] = [];
   const resnapshots: number[] = [];
   const factoryCalls: number[] = [];
@@ -92,8 +102,11 @@ function createHarness(): Harness {
       factoryCalls.push(factoryCalls.length);
       return {
         sendAction: (frame) => {
+          if (line.fail && frame.kind === "checkSend")
+            throw new Error("closed");
           sent.push(frame);
         },
+        sendCheckProtocolSupported: () => line.checks,
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
@@ -107,6 +120,7 @@ function createHarness(): Harness {
   });
   return {
     handle,
+    line,
     sent,
     resnapshots,
     factoryCalls,
@@ -580,5 +594,307 @@ describe("checkSendDelivery", () => {
     expect(pendingBefore.messageId).toBe(send.messageId);
     // No re-subscribe either: a retry would have built a new stream client.
     expect(harness.factoryCalls).toHaveLength(factoryCallsBefore);
+  });
+});
+
+function ready(chat: Harness) {
+  const frame = windowedSnapshotWith(
+    { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID },
+    { role: "owner", canAct: true },
+    [],
+  );
+  chat.callbacks().onWindowedSnapshot({
+    ...frame,
+    snapshot: {
+      ...frame.snapshot,
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+    },
+  });
+}
+
+function openCurrent() {
+  harness = createHarness();
+  harness.line.checks = true;
+  harness.callbacks().onConnectionStatus("open", null, null, null);
+  ready(harness);
+  return harness;
+}
+
+function reconnect(chat: Harness) {
+  chat.callbacks().onConnectionStatus("reconnecting", null, null, null);
+  chat.callbacks().onConnectionStatus("open", null, null, null);
+  ready(chat);
+}
+
+function lastCheck(chat: Harness) {
+  const check = chat.sent.findLast((frame) => frame.kind === "checkSend");
+  if (!check) throw new Error("Expected a delivery check");
+  return check;
+}
+
+function answer(
+  chat: Harness,
+  check: ChatCheckSend,
+  status: ChatSendStatus["status"],
+) {
+  chat.callbacks().onSendStatus?.({
+    kind: "sendStatus",
+    hasBinaryPayload: false,
+    epicId: check.epicId,
+    chatId: check.chatId,
+    requestId: check.requestId,
+    target: check.target,
+    status,
+  });
+}
+
+describe("read-only settlement of a lost send", () => {
+  it.each(["accepted", "changed"] as const)(
+    "retires only the proven %s send and preserves applicable setup recovery",
+    async (status) => {
+      const chat = openCurrent();
+      const target = dispatchSend(chat);
+      const original = chat.sent.find((frame) => frame.kind === "send");
+      if (!original) throw new Error("missing original");
+      reconnect(chat);
+      expect(hostWithdrawal(original)?.aborted).toBe(true);
+      expect(hostDispatchIsCurrent(original)).toBe(false);
+      const check = lastCheck(chat);
+      expect(check.target).toEqual(target);
+      const state = chat.handle.store.getState;
+      expect(readUnsentMessage(target.messageId)?.content).toEqual(CONTENT);
+      answer(chat, check, status);
+      await vi.waitFor(() =>
+        expect(readUnsentMessage(target.messageId)).toBeNull(),
+      );
+      expect(chatSendConfirmed(state(), target.messageId)).toBe(true);
+      expect(state().pendingUserMessages).toHaveLength(0);
+      expect(state().failedSendRestoration).toBeNull();
+      expect(state().peekSetupFailedRestoration(target.messageId)).toEqual(
+        status === "accepted" ? CONTENT : null,
+      );
+      expect(sendFrames(chat)).toHaveLength(1);
+    },
+  );
+
+  it("retains an ack without a durable row for a check after reconnect", async () => {
+    const chat = openCurrent();
+    const target = dispatchSend(chat);
+    ackSend(chat, target, "accepted");
+    reconnect(chat);
+    const check = lastCheck(chat);
+    expect(check.target).toEqual(target);
+    answer(chat, check, "changed");
+    await vi.waitFor(() =>
+      expect(readUnsentMessage(target.messageId)).toBeNull(),
+    );
+    expect(chat.handle.store.getState().failedSendRestoration).toBeNull();
+  });
+
+  it("does not treat a previous connection or a different target as proof", async () => {
+    const chat = openCurrent();
+    const target = dispatchSend(chat);
+    reconnect(chat);
+    const stale = lastCheck(chat);
+    reconnect(chat);
+    const check = lastCheck(chat);
+    expect(check.requestId).not.toBe(stale.requestId);
+    answer(chat, stale, "changed");
+    answer(
+      chat,
+      { ...check, target: { ...target, clientActionId: "other" } },
+      "accepted",
+    );
+    expect(readUnsentMessage(target.messageId)?.content).toEqual(CONTENT);
+    answer(chat, check, "accepted");
+    await vi.waitFor(() =>
+      expect(readUnsentMessage(target.messageId)).toBeNull(),
+    );
+  });
+
+  it.each([
+    "unknown",
+    "access",
+    "authority",
+    "epoch",
+    "timeout",
+    "downgrade",
+    "replacement",
+    "edit",
+    "remove",
+  ])("preserves recovery and ignores a late answer after %s", async (why) => {
+    const chat = openCurrent();
+    const { messageId } = dispatchSend(chat);
+    reconnect(chat);
+    const check = lastCheck(chat);
+    const { store } = chat.handle;
+    const original = readUnsentMessage(messageId);
+    if (!original) throw new Error("missing manual recovery");
+    if (why === "unknown") answer(chat, check, "unknown");
+    if (why === "downgrade") chat.line.checks = false;
+    if (why === "access") {
+      store.setState({ accessVerdict: { kind: "refused", code: "not-owner" } });
+      store.setState({ accessVerdict: { kind: "allowed" } });
+    }
+    if (why === "authority") {
+      const { access } = store.getState();
+      if (!access) throw new Error("expected authority");
+      store.setState({ access: { ...access, ownerUserId: "another" } });
+      store.setState({ access });
+    }
+    if (why === "epoch") {
+      const { transcriptWindow } = store.getState();
+      store.setState({
+        transcriptWindow: {
+          ...transcriptWindow,
+          epoch: transcriptWindow.epoch + 1,
+        },
+      });
+      store.setState({ transcriptWindow });
+    }
+    if (why === "timeout")
+      vi.advanceTimersByTime(UNCONFIRMED_SEND_DISPLAY_DEADLINE_MS);
+    if (why === "replacement") keepUnsentMessage({ ...original });
+    if (why === "edit") keepUnsentMessage({ ...original, editing: true });
+    if (why === "remove")
+      expect(
+        await store
+          .getState()
+          .recoverUnsentMessage(messageId, { kind: "remove" }),
+      ).toBe(true);
+    const current = readUnsentMessage(messageId);
+    answer(chat, check, "accepted");
+    await vi.waitFor(() => expect(hostWithdrawal(check)?.aborted).toBe(true));
+    expect(readUnsentMessage(messageId)).toBe(current);
+    expect(chatSendConfirmed(store.getState(), messageId)).toBe(false);
+    expect(sendFrames(chat)).toHaveLength(1);
+    if (why === "unknown" || why === "timeout") {
+      expect(
+        await store.getState().recoverUnsentMessage(messageId, {
+          kind: "retry",
+          prepare: (dispatch) => dispatch(sendable(CONTENT)),
+        }),
+      ).toBe(true);
+      expect(sendFrames(chat)[1]).toMatchObject(check.target);
+    }
+  });
+
+  it("checks a snapshot that arrived before open only after this connection opens", () => {
+    const chat = openCurrent();
+    const target = dispatchSend(chat);
+    chat.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    ready(chat);
+    expect(chat.sent.some((frame) => frame.kind === "checkSend")).toBe(false);
+    chat.callbacks().onConnectionStatus("open", null, null, null);
+    expect(lastCheck(chat).target).toEqual(target);
+  });
+
+  it("keeps independent reads alive when retiring another offer reloads storage", async () => {
+    const chat = openCurrent();
+    const first = dispatchSend(chat);
+    const second = dispatchSend(chat);
+    reconnect(chat);
+    const checks = chat.sent.filter((frame) => frame.kind === "checkSend");
+    const one = checks.find(
+      (frame) => frame.target.messageId === first.messageId,
+    );
+    const two = checks.find(
+      (frame) => frame.target.messageId === second.messageId,
+    );
+    if (!one || !two) throw new Error("Expected both checks");
+    answer(chat, two, "changed");
+    await vi.waitFor(() =>
+      expect(readUnsentMessage(second.messageId)).toBeNull(),
+    );
+    expect(hostDispatchIsCurrent(one)).toBe(true);
+    answer(chat, one, "accepted");
+    await vi.waitFor(() =>
+      expect(readUnsentMessage(first.messageId)).toBeNull(),
+    );
+    expect(sendFrames(chat)).toHaveLength(2);
+  });
+
+  it("rejects an old answer after reopening the same saved send", async () => {
+    const chat = openCurrent();
+    const target = dispatchSend(chat);
+    reconnect(chat);
+    const previous = lastCheck(chat);
+    chat.handle.dispose();
+    const next = openCurrent();
+    const fresh = lastCheck(next);
+    expect(fresh.target).toEqual(target);
+    answer(next, previous, "accepted");
+    expect(readUnsentMessage(target.messageId)?.content).toEqual(CONTENT);
+    answer(next, fresh, "changed");
+    await vi.waitFor(() =>
+      expect(readUnsentMessage(target.messageId)).toBeNull(),
+    );
+    expect(sendFrames(next)).toHaveLength(0);
+  });
+
+  it("leaves the existing controls usable after a failed check write", async () => {
+    const chat = openCurrent();
+    const target = dispatchSend(chat);
+    chat.line.fail = true;
+    reconnect(chat);
+    const state = chat.handle.store.getState();
+    expect(state.checkingOffers?.size).toBe(0);
+    expect(readUnsentMessage(target.messageId)?.content).toEqual(CONTENT);
+    expect(
+      await state.recoverUnsentMessage(target.messageId, { kind: "remove" }),
+    ).toBe(true);
+    expect(readUnsentMessage(target.messageId)).toBeNull();
+    expect(sendFrames(chat)).toHaveLength(1);
+  });
+
+  it("leaves an independent handback untouched when the host confirms a different send", async () => {
+    const chat = openCurrent();
+    const target = dispatchSend(chat);
+    reconnect(chat);
+    const check = lastCheck(chat);
+    const { store } = chat.handle;
+    const other = dispatchSend(chat);
+    ackSend(chat, other, "rejected");
+    const handback = store.getState().failedSendRestoration;
+    expect(handback?.clientActionId).toBe(other.clientActionId);
+    answer(chat, check, "changed");
+    await vi.waitFor(() =>
+      expect(readUnsentMessage(target.messageId)).toBeNull(),
+    );
+    expect(store.getState().failedSendRestoration).toBe(handback);
+  });
+
+  it("does not check a refused send or a downgraded stream", () => {
+    const chat = openCurrent();
+    const refused = dispatchSend(chat);
+    ackSend(chat, refused, "rejected");
+    reconnect(chat);
+    expect(chat.sent.some((frame) => frame.kind === "checkSend")).toBe(false);
+    const send = dispatchSend(chat);
+    chat.line.checks = false;
+    reconnect(chat);
+    expect(chat.sent.some((frame) => frame.kind === "checkSend")).toBe(false);
+    expect(readUnsentMessage(send.messageId)?.unconfirmedActionId).toBe(
+      send.clientActionId,
+    );
+  });
+
+  it("does not replay a spoken send on the receipt line", () => {
+    const chat = openCurrent();
+    chat.handle.store.getState().sendMessage({
+      content: sendable(CONTENT),
+      sender: { type: "user", userId: OWNER_ID },
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: null,
+      spoken: true,
+    });
+    reconnect(chat);
+    expect(sendFrames(chat)).toHaveLength(1);
+    answer(chat, lastCheck(chat), "unknown");
+    expect(sendFrames(chat)).toHaveLength(1);
   });
 });

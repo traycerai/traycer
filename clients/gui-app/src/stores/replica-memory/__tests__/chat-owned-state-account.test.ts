@@ -99,6 +99,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
   EMPTY_COLD_REWRITTEN_IDS: "shared immutable empty singleton",
   EMPTY_UNCONFIRMED_SEND_ACTION_IDS: "shared immutable empty singleton",
   NO_SWEPT_ACTION_IDS: "shared immutable empty singleton",
+  checkingOffers:
+    "Temporary copy of the receipt presentation map charged to chat state.",
   unconfirmedSendTimers:
     "one timer handle per send dispatched in the last 30 seconds",
   opened: "temporary copy of a charged state collection",

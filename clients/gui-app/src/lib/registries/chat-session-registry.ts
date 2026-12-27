@@ -2340,6 +2340,8 @@ function useChatSessionBinding(
           result.client.sameTurnSteeringProtocolSupported(),
         draftBlobBridgeSupported: () =>
           result.client.draftBlobBridgeSupported(),
+        sendCheckProtocolSupported: () =>
+          result.client.sendCheckProtocolSupported(),
         heldRecordsLine: () => result.client.heldRecordsLine(),
         requestTranscriptRange: (request) =>
           result.client.requestTranscriptRange(request),

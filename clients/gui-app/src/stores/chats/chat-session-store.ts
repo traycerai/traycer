@@ -433,6 +433,8 @@ import {
   type JsonContent,
 } from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import { subscribeDraftOwnerLifetime } from "@/lib/persist/draft-owner";
+import { ChatSendReceipts } from "./chat-send-receipts";
 import { createMessageRecovery } from "./unsent-message-recovery";
 import {
   beginUnsentEdit,
@@ -442,6 +444,8 @@ import {
   dropUnsentMessages,
   keepUnsentMessage,
   readUnsentMessage,
+  useUnsentMessageStore,
+  retireCheckedOffer,
   unsentFolders,
   type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
@@ -656,6 +660,7 @@ export type ChatStreamClientHandle = Pick<
       | "historyFactProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
       | "accessPublicationProtocolSupported"
+      | "sendCheckProtocolSupported"
       | "focusedIndexProtocolSupported"
     >
   >;
@@ -668,7 +673,7 @@ export type ChatStreamClientFactory = (
 
 type ChatOwnerActionFrame = Exclude<
   ChatSubscribeClientFrame,
-  { readonly kind: "ping" }
+  { readonly kind: "ping" | "checkSend" }
 >;
 
 export type RequestDecision = Extract<
@@ -1384,7 +1389,9 @@ export interface InterviewDeliveryRetryIdentity {
 }
 
 export interface PendingChatAction {
-  /** Local to one typed attempt. A later press can reuse both wire ids. */
+  /** The authority can be a Team computer, distinct from the signed-in sender. */
+  readonly sendOwnerUserId?: string | undefined;
+  /** Local to one withdrawable attempt. A later press can reuse both wire ids. */
   readonly withdrawal?: AbortController;
   readonly clientActionId: string;
   readonly action: ChatOwnerActionFrame["kind"];
@@ -1700,6 +1707,8 @@ export interface AcceptedChatAction {
    * in the chat as "Not sent".
    */
   readonly spokenSend?: PendingChatAction;
+  /** The ack alone cannot prove custody after a reconnect. */
+  readonly unconfirmedSend?: PendingChatAction | undefined;
   /**
    * The rest of the recovery tuple, for `send` records only.
    *
@@ -2162,6 +2171,8 @@ export interface ChatSessionState {
    * nothing about it.
    */
   readonly takesSpokenMessages: () => boolean;
+  /** Negotiation can precede the open callback on a replacement stream. */
+  readonly supportsSendCheck: () => boolean;
   /** `chat.subscribe@1.7` support for detached interview delivery retries. */
   readonly interviewDeliveryRetryProtocolSupported: boolean;
   /**
@@ -2823,6 +2834,8 @@ export interface ChatSessionState {
    * been answered.
    */
   readonly unconfirmedSendActionIds: ReadonlySet<string>;
+  /** Presentation of an active receipt read, keyed by the saved offer. */
+  readonly checkingOffers?: ReadonlyMap<string, "waiting" | "sending">;
   /**
    * Refused hash-only sends this client is quietly re-inlining and resending,
    * keyed by the SETTLED action id each replaces.
@@ -5861,6 +5874,11 @@ function buildChatSessionStore(
     triggerMayAct = false;
     waitingTriggers.reset();
     savedSecrets.paused(false);
+    if (storeReady) {
+      for (const pending of Object.values(store.getState().pendingActions)) {
+        if (pending.action === "send") pending.withdrawal?.abort();
+      }
+    }
     connectionEpoch += 1;
     // No answer crosses a connection.
     retiredReads.clear();
@@ -6132,12 +6150,18 @@ function buildChatSessionStore(
     pending: PendingChatAction,
   ): ChatOwnerActionFrame => {
     // Losing access alone cannot recall a submitted action.
-    const typed = input.frame.kind === "send" && !pending.spoken;
-    if (!typed && input.transportIsCurrent === undefined) return input.frame;
+    const withdrawable =
+      input.frame.kind === "send" && pending.withdrawal !== undefined;
+    if (!withdrawable && input.transportIsCurrent === undefined)
+      return input.frame;
     const { clientActionId, submittedAt } = pending;
     return withHostWithdrawal(
       guardHostDispatch({ ...input.frame }, () => {
-        if (typed && !stillPending(input.get, clientActionId, submittedAt))
+        if (
+          withdrawable &&
+          (pending.withdrawal.signal.aborted ||
+            !stillPending(input.get, clientActionId, submittedAt))
+        )
           return false;
         if (input.transportIsCurrent?.() !== false) return true;
         // The scheduler drops the frame unsent. Settle the expired account
@@ -6155,7 +6179,11 @@ function buildChatSessionStore(
   ): PendingChatAction => {
     return {
       ...input.pending,
-      ...(input.frame.kind === "send" && !input.pending.spoken
+      ...(input.frame.kind === "send" && input.retriesActionId === undefined
+        ? { sendOwnerUserId: input.get().access?.ownerUserId }
+        : {}),
+      ...(input.frame.kind === "send" &&
+      (!input.pending.spoken || input.get().supportsSendCheck())
         ? { withdrawal: new AbortController() }
         : {}),
       restore:
@@ -8268,7 +8296,8 @@ function buildChatSessionStore(
             },
             () =>
               source === "speech" ||
-              stillPending(get, clientActionId, submittedAt),
+              (!withdrawal?.signal.aborted &&
+                stillPending(get, clientActionId, submittedAt)),
           ),
           withdrawal?.signal,
         ),
@@ -8350,6 +8379,182 @@ function buildChatSessionStore(
       chatSendSettled(store, id, "custody"),
     );
 
+    // A lost send follows the normal handoff to the recoverable row. Only
+    // that row can be retired here. Draft takes and setup failures have
+    // independent owners and cannot be cleared by a message ID.
+    let stopReceiptReads: (() => void) | null = null;
+    let receiptEpoch: number | null = null;
+    let receiptProof: SnapshotProof | null = null;
+    const receipts = new ChatSendReceipts((offerId, phase) => {
+      const checkingOffers = new Map(get().checkingOffers);
+      if (phase === null) checkingOffers.delete(offerId);
+      else checkingOffers.set(offerId, phase);
+      if (checkingOffers.size === 0) {
+        stopReceiptReads?.();
+        stopReceiptReads = null;
+      }
+      rawSet({ checkingOffers });
+    });
+
+    const receiptStreamReady = (proof: SnapshotProof): boolean =>
+      namedOwner &&
+      proof.connectionEpoch === connectionEpoch &&
+      receiptEpoch !== connectionEpoch &&
+      proof.access.canAct &&
+      canSendAction(get) &&
+      connectionChatAccessVerdict(get()).kind === "allowed" &&
+      proof.chat.id === options.chatId &&
+      proof.chat.hostId === servingHostId &&
+      proof.chat.userId === proof.access.ownerUserId;
+
+    const canCheckOffer = (offer: UnsentMessage, proof: SnapshotProof) =>
+      !!offer.offerId &&
+      !offer.editing &&
+      offer.reason === null &&
+      !useUnsentMessageStore.getState().unsavedIds.has(offer.messageId) &&
+      offer.sendOwnerUserId === proof.access.ownerUserId &&
+      offer.userId === ownerUserId &&
+      offer.hostId === options.hostId &&
+      offer.epicId === options.epicId &&
+      offer.chatId === options.chatId &&
+      offer.sender.type === "user" &&
+      offer.sender.userId === ownerUserId;
+
+    // The open event and the authenticated snapshot can arrive in either order.
+    const checkUnconfirmedSends = () => {
+      const proof = receiptProof;
+      const client = streamClient;
+      if (
+        !proof ||
+        !ownerUserId ||
+        !client ||
+        !get().supportsSendCheck() ||
+        !receiptStreamReady(proof)
+      )
+        return;
+      receiptEpoch = connectionEpoch;
+      receiptProof = null;
+      const epoch = get().transcriptWindow.epoch;
+      const lifetime = captureAccountWriteLifetime();
+      if (lifetime.accountId !== null && lifetime.accountId !== ownerUserId)
+        return;
+      const live = () => {
+        const state = get();
+        return (
+          !disposed &&
+          streamClient === client &&
+          proof.connectionEpoch === connectionEpoch &&
+          state.supportsSendCheck() &&
+          canSendAction(get) &&
+          state.transcriptBaselineEpoch === connectionEpoch &&
+          state.transcriptWindow.epoch === epoch &&
+          state.access?.ownerUserId === proof.access.ownerUserId &&
+          state.chat?.hostId === servingHostId &&
+          state.chat.userId === proof.chat.userId &&
+          state.chat.id === options.chatId &&
+          connectionChatAccessVerdict(state).kind === "allowed" &&
+          accountWriteLifetimeCurrent(lifetime)
+        );
+      };
+      const { messages } = useUnsentMessageStore.getState();
+      for (const offer of Object.values(messages)) {
+        const { messageId, unconfirmedActionId: clientActionId } = offer;
+        if (!clientActionId || !canCheckOffer(offer, proof)) continue;
+        const available = () => {
+          const state = get();
+          return (
+            live() &&
+            !messageDeliveryNames(state.messageDelivery, messageId) &&
+            !Object.hasOwn(state.acceptedActions, clientActionId) &&
+            !Object.values(state.pendingActions).some(
+              (row) =>
+                row.messageId === messageId ||
+                row.clientActionId === clientActionId,
+            ) &&
+            !Object.values(state.hashOnlyRecoveries).some(
+              (row) => row.messageId === messageId,
+            ) &&
+            !chatSendConfirmed(state, messageId)
+          );
+        };
+        const current = () =>
+          readUnsentMessage(messageId) === offer && available();
+        if (!current()) continue;
+        const expected = JSON.stringify(offer);
+        if (!stopReceiptReads) {
+          const invalidate = () => receipts.invalidate();
+          const unlisten = store.subscribe(invalidate);
+          const unwatch = useUnsentMessageStore.subscribe(invalidate);
+          const unbind = subscribeDraftOwnerLifetime(() => receipts.close());
+          stopReceiptReads = () => {
+            unlisten();
+            unwatch();
+            unbind();
+          };
+        }
+        receipts.check({
+          offer,
+          current,
+          send: (request) => client.sendAction(request),
+          confirm: (status, stillReading) =>
+            withRecovery(messageId, (owns) => {
+              const granted = () =>
+                owns() && stillReading() && draftWriteStillCurrent(lifetime);
+              if (
+                !retireCheckedOffer(
+                  offer,
+                  expected,
+                  lifetime.clearRevision,
+                  granted,
+                )
+              )
+                return false;
+              // Reloading the saved rows can notify a new owner synchronously.
+              if (
+                !owns() ||
+                !available() ||
+                readUnsentMessage(messageId) !== null
+              )
+                return false;
+              // Preserve the ordinary setup.failed handback for a live prompt.
+              // A deleted or edited prompt must never restore the original text.
+              const confirmed: PendingChatAction = {
+                ...basicPending(clientActionId, "send"),
+                messageId,
+                connectionEpoch,
+                createdAt: offer.sentAt,
+                restore:
+                  status === "accepted" && !offer.spoken
+                    ? {
+                        content: offer.restoreContent,
+                        browserAnnotations: offer.browserAnnotations,
+                        lifetime,
+                      }
+                    : null,
+                sender: offer.sender,
+                settings: offer.settings,
+                deliveryPolicy: offer.deliveryPolicy,
+                accountContext: offer.accountContext,
+                restoreWorktreeIntent: offer.worktreeIntent,
+                worktreeWriteLifetime: lifetime,
+              };
+              set((state) => ({
+                acceptedActions: addAcceptedAction(
+                  state.acceptedActions,
+                  confirmed,
+                  Date.now(),
+                  {
+                    confirmedByHost: true,
+                    messageConfirmedByHost: true,
+                  },
+                ),
+              }));
+              return true;
+            }),
+        });
+      }
+    };
+
     const recoverUnsentMessage: ChatSessionState["recoverUnsentMessage"] = (
       messageId,
       action,
@@ -8388,6 +8593,7 @@ function buildChatSessionStore(
       )
         return Promise.resolve(false);
 
+      receipts.cancel(messageId);
       return withRecovery(messageId, (owns) => {
         // A lost ack can become a new saved offer under the very same wire ids.
         // Never spend consent for a pending frame on that replacement.
@@ -8582,8 +8788,21 @@ function buildChatSessionStore(
     const settleLostSends = (lost: LostSends | undefined): void => {
       if (lost === undefined) return;
       for (const send of lost.unsent) {
+        send.withdrawal?.abort();
         retireSweptEvidence(send.clientActionId);
-        keepUnsentSend(send, null);
+        const message = recoverableSend(send, null);
+        if (message === null) continue;
+        if (
+          get().supportsSendCheck() &&
+          !send.messageConfirmedByHost &&
+          send.sendOwnerUserId
+        ) {
+          keepUnsent({
+            ...message,
+            sendOwnerUserId: send.sendOwnerUserId,
+            unconfirmedActionId: send.clientActionId,
+          });
+        } else keepUnsent(message);
       }
       for (const send of lost.resent) resendPending(send, "speech");
     };
@@ -9072,6 +9291,7 @@ function buildChatSessionStore(
       const transcriptBaselineEpoch =
         proof?.connectionEpoch ?? get().transcriptBaselineEpoch;
       const { mayReplay, status } = computerSnapshotAccess(proof, extra, get());
+      const readSendReceipts = get().supportsSendCheck();
       set((state) => {
         const previousTurnId = snapshotPreviousTurnId(
           state.activeTurn,
@@ -9114,6 +9334,7 @@ function buildChatSessionStore(
         // evidence they were lost).
         const pending = reconcileSnapshotChange({
           mayResend: mayReplay,
+          readSendReceipts,
           pendingActions: sweep.pendingActions,
           pendingUserMessages: state.pendingUserMessages,
           messages,
@@ -9520,6 +9741,11 @@ function buildChatSessionStore(
       reviewResumedDraftTakes();
       returnReconciledDraftSends(returnedDraftSends);
       settleLostSends(lostSends);
+      if (proof && receiptEpoch !== connectionEpoch && readSendReceipts) {
+        const { id, hostId, userId } = proof.chat;
+        receiptProof = { ...proof, chat: { id, hostId, userId } };
+        checkUnconfirmedSends();
+      }
       sendSpokenWhileAway();
       returnReconciledQueueEdits(queueEditSettlement.settlements);
       replayAcceptedRestores(retransmitRestoreActions);
@@ -15904,6 +16130,7 @@ function buildChatSessionStore(
           interviewBlockId: null,
           interviewDeliveryRetry: null,
           messageId: recovery.messageId,
+          sendOwnerUserId: recovery.sendOwnerUserId,
           restore: recovery.restore,
           sender: recovery.sender,
           settings: recovery.settings,
@@ -18778,8 +19005,8 @@ function buildChatSessionStore(
             }
           }
           // Frames dispatched on the lost connection can no longer be
-          // answered. Only stamps get older here - nothing is cancelled
-          // until an authoritative post-reconnect snapshot arrives.
+          // answered. Withdraw any buffered writes now. Keep their local
+          // copies until an authoritative post-reconnect snapshot arrives.
           bumpConnectionEpoch();
         }
         if (status === "open")
@@ -18950,6 +19177,7 @@ function buildChatSessionStore(
         if (status === "closed") {
           advanceDeferredSnapshotAux(() => ({ retirementHold: null }));
         }
+        checkUnconfirmedSends();
         noteAttentionConnection(event, get);
         resumeSpoken(event);
         if (
@@ -19175,6 +19403,7 @@ function buildChatSessionStore(
             callbacks.openingTranscript?.onState(frame),
           ),
         },
+        onSendStatus: guarded((frame) => receipts.receive(frame)),
         onActionAck: guarded(callbacks.onActionAck),
         onMessageAccepted: guarded((frame) => {
           transcripts?.acceptMessage(frame);
@@ -19504,6 +19733,8 @@ function buildChatSessionStore(
         !disposed &&
         get().connectionStatus === "open" &&
         streamClient?.steerWithOtherSettingsEndsTurn?.() === true,
+      supportsSendCheck: () =>
+        !disposed && streamClient?.sendCheckProtocolSupported?.() === true,
       takesSpokenMessages: () =>
         !disposed &&
         get().connectionStatus === "open" &&
@@ -19593,6 +19824,7 @@ function buildChatSessionStore(
       queueEditRecords: {},
       steerRestartRefusals: [],
       unconfirmedSendActionIds: EMPTY_UNCONFIRMED_SEND_ACTION_IDS,
+      checkingOffers: new Map(),
       hashOnlyRecoveries: {},
       currentComposerSettings: null,
       liveAssistantMessage: null,
@@ -21505,6 +21737,7 @@ function buildChatSessionStore(
                   ...state.acceptedActions,
                   [acceptedActionMatch.entry.clientActionId]: {
                     ...acceptedActionMatch.entry,
+                    unconfirmedSend: undefined,
                     restore: null,
                   },
                 },
@@ -21643,6 +21876,8 @@ function buildChatSessionStore(
           });
         }
         stopExchangePeers();
+        stopReceiptReads?.();
+        receipts.close();
         stopDisplacedRecovery?.();
         stopResumedHandBackReview();
         if (resumedDraftDeadlineTimer !== null)
@@ -23682,6 +23917,7 @@ function draftWriteStillCurrent(lifetime: AccountWriteLifetime): boolean {
 }
 
 interface HashOnlyRecoveryState {
+  readonly sendOwnerUserId?: string | undefined;
   readonly submittedAt?: number | undefined;
   readonly afterMessageId?: string | undefined;
   /** `PendingChatAction.resent` of the refused send, kept by its retry. */
@@ -23905,6 +24141,7 @@ function hashOnlyRetryForRejection(
   }
   return {
     clientActionId: frame.clientActionId,
+    sendOwnerUserId: pending.sendOwnerUserId,
     sentAt: pending.createdAt,
     submittedAt: pending.submittedAt ?? pending.createdAt,
     afterMessageId: pending.afterMessageId,

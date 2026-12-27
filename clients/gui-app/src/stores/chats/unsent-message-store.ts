@@ -4,6 +4,8 @@
  * them. Saved with the app's other undelivered sends, so they outlive a
  * restart.
  */
+import { v4 as uuidv4 } from "uuid";
+import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ChatQueueDeliveryPolicy } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -34,10 +36,15 @@ import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import {
   desktopUndeliveredSends,
   readUndeliveredSend,
+  readUndeliveredSendAt,
+  writeUndeliveredSends,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
 
 export interface UnsentMessage {
+  /** A new loss can produce another offer under both original wire IDs. */
+  readonly offerId?: string;
+  readonly sendOwnerUserId?: string;
   /** Retain the original action for unknown delivery. A confirmed refusal needs a new action. */
   readonly unconfirmedActionId?: string;
   /** Main may already have put this message in the draft. Only finish that Edit. */
@@ -100,10 +107,20 @@ export const useUnsentMessageStore = create<UnsentMessageState>()(
       const unsaved = Object.entries(current.messages).filter(([id]) =>
         current.unsavedIds.has(id),
       );
-      return {
-        ...current,
-        messages: { ...saved, ...Object.fromEntries(unsaved) },
-      };
+      const messages = { ...saved, ...Object.fromEntries(unsaved) };
+      // Settling one receipt reloads the map. Do not invalidate a sibling
+      // read when its unique offer and all its bytes survived that reload.
+      for (const [id, offer] of Object.entries(messages)) {
+        const before = current.messages[id];
+        if (
+          offer.offerId &&
+          Object.hasOwn(current.messages, id) &&
+          offer.offerId === before.offerId &&
+          JSON.stringify(before) === JSON.stringify(offer)
+        )
+          messages[id] = before;
+      }
+      return { ...current, messages };
     },
   }),
 );
@@ -165,6 +182,9 @@ export function keepUnsentMessage(message: UnsentMessage): boolean {
     ...held,
     [messageId]: {
       ...message,
+      ...(message.sendOwnerUserId && message.unconfirmedActionId
+        ? { offerId: uuidv4() }
+        : {}),
       content: withImagesByHash(message.content, message.restoreContent),
     },
   };
@@ -220,6 +240,51 @@ function storedOffer(messageId: string): string | null {
   return desktopUndeliveredSends()
     ? readUndeliveredSend(key)
     : localStorage.getItem(key);
+}
+
+/**
+ * Called with the same per-message grant as Edit, Remove and Send again.
+ * Compare the original bytes inside the desktop write too. Main may have
+ * replaced the offer before this window heard about the change.
+ */
+export function retireCheckedOffer(
+  offer: UnsentMessage,
+  expected: string,
+  clearRevision: number,
+  current: () => boolean,
+): boolean {
+  const { messageId } = offer;
+  const key = recordMapStorageKey(
+    persistKey(STORE_KEYS.unsentMessages),
+    messageId,
+  );
+  const owns = () =>
+    current() &&
+    readUnsentMessage(messageId) === offer &&
+    JSON.stringify(offer) === expected &&
+    !useUnsentMessageStore.getState().unsavedIds.has(messageId);
+  if (!offer.offerId || !owns()) return false;
+  try {
+    if (desktopUndeliveredSends()) {
+      const { value, revision } = readUndeliveredSendAt(key);
+      if (value !== expected || revision !== clearRevision || !owns())
+        return false;
+      const result = writeUndeliveredSends(
+        [{ kind: "put", key, expected, value: UNDELIVERED_SEND_TOMBSTONE }],
+        revision,
+      );
+      return (
+        result.kind === "written" &&
+        result.revision === revision &&
+        result.outcomes[0] === "written"
+      );
+    }
+    if (localStorage.getItem(key) !== expected || !owns()) return false;
+    localStorage.setItem(key, UNDELIVERED_SEND_TOMBSTONE);
+    return localStorage.getItem(key) === UNDELIVERED_SEND_TOMBSTONE;
+  } finally {
+    void useUnsentMessageStore.persist.rehydrate();
+  }
 }
 
 /** Closing a tile can leave an Edit awaiting the account grant. Only a

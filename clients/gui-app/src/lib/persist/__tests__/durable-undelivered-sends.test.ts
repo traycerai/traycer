@@ -39,7 +39,76 @@ import {
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
+const message = {
+  messageId: "message-1",
+  userId: USER,
+  hostId: "host-1",
+  epicId: "epic-1",
+  chatId: "chat-1",
+  content: MESSAGE_CONTENT,
+  restoreContent: MESSAGE_CONTENT,
+  browserAnnotations: [],
+  sender: { type: "user" as const, userId: USER },
+  settings: PICKED_SETTINGS,
+  accountContext: { type: "PERSONAL" as const },
+  sentFromHostId: null,
+  deliveryPolicy: "auto" as const,
+  worktreeIntent: null,
+  sentAt: 1_000,
+  reason: null,
+};
+
 describe("undelivered sends on the desktop", () => {
+  it("cannot retire a replacement offer that arrived between reading and writing a receipt", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    await openWindow(main, "w1");
+    const port = await import("@/lib/persist/undelivered-sends-port");
+    const { keepUnsentMessage, readUnsentMessage, retireCheckedOffer } =
+      await import("@/stores/chats/unsent-message-store");
+    const key = recordKey("traycer-gui-app:unsent-messages", message.messageId);
+    expect(
+      keepUnsentMessage({
+        ...message,
+        unconfirmedActionId: "same",
+        offerId: "first",
+      }),
+    ).toBe(true);
+    const offer = readUnsentMessage(message.messageId);
+    if (!offer) throw new Error("expected a saved send");
+    const before = JSON.stringify(offer);
+    const replacement = JSON.stringify({ ...offer, offerId: "second" });
+    const { revision } = port.readUndeliveredSendAt(key);
+    expect(retireCheckedOffer(offer, before, revision + 1, () => true)).toBe(
+      false,
+    );
+    expect(main.read(key)).toBe(before);
+    const writer = port.writeUndeliveredSends;
+    const competing = vi
+      .spyOn(port, "writeUndeliveredSends")
+      .mockImplementationOnce((writes, revision) => {
+        writer(
+          [{ kind: "put", key, expected: before, value: replacement }],
+          revision,
+        );
+        return writer(writes, revision);
+      });
+    try {
+      expect(retireCheckedOffer(offer, before, revision, () => true)).toBe(
+        false,
+      );
+      expect(main.read(key)).toBe(replacement);
+      const next = readUnsentMessage(message.messageId);
+      if (!next) throw new Error("expected the newer offer");
+      expect(retireCheckedOffer(next, replacement, revision, () => true)).toBe(
+        true,
+      );
+      expect(main.read(key)).toBe(UNDELIVERED_SEND_TOMBSTONE);
+      expect(readUnsentMessage(message.messageId)).toBeNull();
+    } finally {
+      competing.mockRestore();
+    }
+  });
+
   it("keeps a claimed send and its create key across a Chromium wipe and a relaunch", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const first = await openWindow(main, "w1");
@@ -76,24 +145,6 @@ describe("undelivered sends on the desktop", () => {
     await openWindow(main, "w1");
     const { keepUnsentMessage } =
       await import("@/stores/chats/unsent-message-store");
-    const message = {
-      messageId: "message-1",
-      userId: USER,
-      hostId: "host-1",
-      epicId: "epic-1",
-      chatId: "chat-1",
-      content: MESSAGE_CONTENT,
-      restoreContent: MESSAGE_CONTENT,
-      browserAnnotations: [],
-      sender: { type: "user" as const, userId: USER },
-      settings: PICKED_SETTINGS,
-      accountContext: { type: "PERSONAL" as const },
-      sentFromHostId: null,
-      deliveryPolicy: "auto" as const,
-      worktreeIntent: null,
-      sentAt: 1_000,
-      reason: null,
-    };
     expect(keepUnsentMessage(message)).toBe(true);
 
     localStorage.clear();

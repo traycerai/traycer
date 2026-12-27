@@ -6540,6 +6540,7 @@ function useChatTileSessionViewModel(
       pendingActions: s.pendingActions,
       hashOnlyRecoveries: s.hashOnlyRecoveries,
       unconfirmedSendActionIds: s.unconfirmedSendActionIds,
+      checkingOffers: s.checkingOffers,
       acceptedActions: s.acceptedActions,
       pendingUserMessages: s.pendingUserMessages,
       pendingTurn: s.pendingTurn,
@@ -8549,8 +8550,21 @@ function useChatTileSessionViewModel(
     !state.pendingResume;
   const unsentSends = useMemo(() => {
     const waiting = evictedSend !== null && reconnectingQueue;
-    if (!waiting) return undelivered;
+    if (!waiting && !state.checkingOffers?.size) return undelivered;
     const rows = new Map<string, LocalSend>(undelivered);
+    unsentMessages.forEach(({ messageId, offerId }) => {
+      if (!offerId) return;
+      const phase = state.checkingOffers?.get(offerId);
+      const actions = undelivered?.get(messageId);
+      if (phase === "sending") rows.delete(messageId);
+      else if (phase === "waiting" && actions)
+        rows.set(messageId, {
+          waiting: true,
+          edit: actions.editWaiting,
+          remove: actions.remove,
+        });
+    });
+    if (!waiting) return rows;
     for (const send of evictedSend.parked) {
       const withdraw = (edit: boolean) => {
         if (edit && isQueueEditOpen()) {
@@ -8585,6 +8599,8 @@ function useChatTileSessionViewModel(
     firstWaiting,
     isQueueEditOpen,
     reconnectingQueue,
+    state.checkingOffers,
+    unsentMessages,
     undelivered,
   ]);
 

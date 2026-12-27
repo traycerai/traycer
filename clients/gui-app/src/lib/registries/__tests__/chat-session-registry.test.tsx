@@ -1397,6 +1397,7 @@ type HandleProbe = Extract<keyof ChatStreamClientHandle, `${string}Supported`>;
 const PROBE_NAMES = [
   "sameTurnSteeringProtocolSupported",
   "draftBlobBridgeSupported",
+  "sendCheckProtocolSupported",
   "interviewSettlementActionsProtocolSupported",
   "autoPermissionModeProtocolSupported",
   "ultracodeProtocolSupported",
@@ -1430,6 +1431,7 @@ const STORE_READS: Record<
   sameTurnSteeringProtocolSupported: (h) =>
     h.store.getState().steerProtocolSupported,
   draftBlobBridgeSupported: (h) => h.store.getState().draftBlobBridgeSupported,
+  sendCheckProtocolSupported: (h) => h.store.getState().supportsSendCheck(),
   interviewSettlementActionsProtocolSupported: (h) =>
     h.store.getState().interviewDeliveryRetryProtocolSupported,
   autoPermissionModeProtocolSupported: (h) =>
