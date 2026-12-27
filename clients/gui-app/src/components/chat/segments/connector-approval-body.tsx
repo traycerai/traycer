@@ -32,9 +32,13 @@ function fieldValue(value: unknown): ReactNode {
 
 function Fields({ values }: { readonly values: object }): ReactNode {
   return (
-    <dl className="m-0 grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-3 gap-y-1 wrap-anywhere">
+    // Each nested list only has the space left by its parent's value column.
+    <dl className="@container m-0 grid min-w-0 gap-y-1 wrap-anywhere">
       {Object.entries(values).map(([key, value]) => (
-        <div className="contents" key={key}>
+        <div
+          key={key}
+          className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-3 @max-[12rem]:grid-cols-1"
+        >
           <dt className="text-muted-foreground">{fieldLabel(key)}</dt>
           <dd className="m-0 whitespace-pre-wrap">{fieldValue(value)}</dd>
         </div>

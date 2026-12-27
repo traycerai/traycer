@@ -1491,7 +1491,7 @@ test.describe("the hold beside the list's own anchoring", () => {
   }) => {
     const run = async (
       anchored: boolean,
-    ): Promise<{ readonly at: number | null; readonly writes: number }> => {
+    ): Promise<{ readonly at: number; readonly writes: number }> => {
       const { start, heightBefore } = await armUnderLock(
         page,
         "retire-and-scroll",
@@ -1502,13 +1502,18 @@ test.describe("the hold beside the list's own anchoring", () => {
         .toBeGreaterThan(heightBefore);
       await nextFrames(page, 10);
       expect(await heldSince(page, start)).toEqual([]);
+      const at = await reading(page, "c40");
+      if (at === null) throw new Error("c40 is not mounted");
       return {
-        at: await reading(page, "c40"),
+        at,
         writes: (await writesSince(page, start)).length,
       };
     };
     const plain = await run(false);
-    expect(await run(true)).toEqual(plain);
+    const retired = await run(true);
+    expect(retired.writes).toBe(plain.writes);
+    // Each placement can round by half a CSS pixel. A whole pixel of drift fails.
+    expect(Math.abs(retired.at - plain.at)).toBeLessThan(POSITION_TOLERANCE);
   });
 
   test("a width round trip writes once a frame, and after a retirement the list holds the view from where the hold left it", async ({

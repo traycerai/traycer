@@ -2910,6 +2910,10 @@ export interface ChatSessionState {
   retryFromUser: () => void;
   /** Keep the cached transcript readable and report whether a live read started. */
   retryKeepingTranscript: () => boolean | void;
+  /** Wait for the computer to grant writes again after a terminal close. */
+  retryAfterComputerReturn: () => boolean | void;
+  /** A replacement socket opened but has not proved access with its own snapshot. */
+  isComputerSnapshotHeld: () => boolean;
   retryHistoryBackfill: () => void;
   /**
    * Stops this session's transport waiting out its backoff and re-dials now.
@@ -5187,6 +5191,15 @@ function retireMissingScreenRows(window: TranscriptWindow): void {
   }
 }
 
+// A wake retry can rebuild a terminal subscription before the tile sees it.
+function needsFreshChatAccess(state: ChatSessionState): boolean {
+  return (
+    state.snapshotLoaded &&
+    (state.fatalClose?.code === "TEAM_MEMBER_REMOVED" ||
+      state.fatalClose?.code === "UNAUTHORIZED")
+  );
+}
+
 function buildChatSessionStore(
   options: ChatSessionStoreOptions,
   shared: ChatStoreShared,
@@ -5471,6 +5484,42 @@ function buildChatSessionStore(
   // epoch - their ack can never arrive. Never acted on at the connection
   // event itself: a wobble that reconnects cancels nothing by itself.
   let connectionEpoch = 0;
+  // After a terminal close the retained transcript is for display only.
+  // Publish open with the replacement's own snapshot, never its socket alone.
+  let returningComputer = false;
+  let heldOpenEpoch: number | null = null;
+  const computerConnectionStatus = (
+    status: StreamConnectionStatus,
+    state: ChatSessionState,
+  ): StreamConnectionStatus => {
+    const wait =
+      returningComputer &&
+      status === "open" &&
+      state.transcriptBaselineEpoch !== connectionEpoch;
+    heldOpenEpoch = wait ? connectionEpoch : null;
+    return wait ? "connecting" : status;
+  };
+  const computerSnapshotAccess = (
+    proof: SnapshotProof | null,
+    extra: Partial<ChatSessionState> | null,
+    state: ChatSessionState,
+  ) => {
+    if (!returningComputer) return { mayReplay: true, status: {} };
+    const fresh = proof?.connectionEpoch === connectionEpoch;
+    const releaseOpen = fresh && heldOpenEpoch === connectionEpoch;
+    const mayReplay =
+      fresh &&
+      proof.access.canAct &&
+      (extra?.accessVerdictEpoch ?? state.accessVerdictEpoch) ===
+        connectionEpoch &&
+      (extra?.accessVerdict ?? state.accessVerdict).kind === "allowed";
+    if (releaseOpen) heldOpenEpoch = null;
+    if (mayReplay) returningComputer = false;
+    return {
+      mayReplay,
+      status: releaseOpen ? { connectionStatus: "open" as const } : {},
+    };
+  };
   const poolSessionId = options.poolRead === undefined ? null : uuidv4();
   // A checked window can change under an open connection. Count accepted
   // index changes, including hidden-only ones. A reindex can reuse revision
@@ -5818,6 +5867,11 @@ function buildChatSessionStore(
     if (disposed) return false;
     if (streamClient === null) return false;
     const state = get();
+    if (
+      returningComputer &&
+      connectionChatAccessVerdict(state).kind !== "allowed"
+    )
+      return false;
     return state.connectionStatus === "open" && state.access?.canAct === true;
   };
 
@@ -8503,6 +8557,7 @@ function buildChatSessionStore(
       // while its tail loaded. Only that transcript establishes a baseline.
       const transcriptBaselineEpoch =
         proof?.connectionEpoch ?? get().transcriptBaselineEpoch;
+      const { mayReplay, status } = computerSnapshotAccess(proof, extra, get());
       set((state) => {
         const previousTurnId = snapshotPreviousTurnId(
           state.activeTurn,
@@ -8544,6 +8599,7 @@ function buildChatSessionStore(
         // waiting for their ack (a steady-state refresh snapshot is not
         // evidence they were lost).
         const pending = reconcileSnapshotChange({
+          mayResend: mayReplay,
           pendingActions: sweep.pendingActions,
           pendingUserMessages: state.pendingUserMessages,
           messages,
@@ -8693,6 +8749,7 @@ function buildChatSessionStore(
         const restoreRetransmits = retransmittableRestoreActions(
           restoreSettlement.acceptedActions,
           connectionEpoch,
+          mayReplay,
         );
         retransmitRestoreActions = restoreRetransmits;
         // The resolved-cancellation retirement runs on BOTH doors now. It used
@@ -8941,6 +8998,7 @@ function buildChatSessionStore(
           // Last, on purpose: the caller's atomically-co-published state (see
           // the function doc) wins over anything the fold computed.
           ...extra,
+          ...status,
         };
       });
       acceptOwnerStoreProof(proof);
@@ -18218,6 +18276,7 @@ function buildChatSessionStore(
           // until an authoritative post-reconnect snapshot arrives.
           bumpConnectionEpoch();
         }
+        const visibleStatus = computerConnectionStatus(status, get());
         const resetHistoryRetry =
           status === "open" ? null : { retryingHistoryFromRevision: null };
         set((state) => {
@@ -18324,7 +18383,7 @@ function buildChatSessionStore(
             );
           };
           return {
-            connectionStatus: status,
+            connectionStatus: visibleStatus,
             ...resetHistoryRetry,
             ...(lostConnection
               ? sessionWithoutOpening(state, options.chatId)
@@ -18722,6 +18781,7 @@ function buildChatSessionStore(
     ): boolean => {
       if (disposed) return false;
       const prior = get();
+      if (needsFreshChatAccess(prior)) returningComputer = true;
       closeStreamClient();
       clearBufferedDeltas();
       set({
@@ -19171,6 +19231,16 @@ function buildChatSessionStore(
         retryStream(undefined, notificationAttempt?.mayNotify === false, false),
       retryKeepingTranscript: () =>
         retryStream(undefined, notificationAttempt?.mayNotify === false, true),
+      isComputerSnapshotHeld: () =>
+        returningComputer && heldOpenEpoch === connectionEpoch,
+      retryAfterComputerReturn: () => {
+        returningComputer = true;
+        return retryStream(
+          undefined,
+          notificationAttempt?.mayNotify === false,
+          true,
+        );
+      },
       retryPoolStream: (handshake) => retryStream(handshake, true, false),
       refreshMissingWorktreePaths: (update) => {
         if (disposed) return;

@@ -334,6 +334,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listUserSessions: () => Promise.resolve({ kind: "network-error" as const }),
     revokeUserSession: () =>
       Promise.resolve({ kind: "network-error" as const }),
+    claimWhatsNew: () => Promise.resolve({ kind: "network-error" as const }),
     revokeAllSessions: () =>
       Promise.resolve({ kind: "network-error" as const }),
     mintHostCredential: () =>

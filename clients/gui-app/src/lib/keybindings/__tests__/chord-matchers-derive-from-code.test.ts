@@ -276,6 +276,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Enter repeats are ignored in the open form and Escape dismisses it;
   // both are named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
+  // Shift+Tab from the first choice goes round to the last button: a named
+  // key, not a registered chord.
+  "gui-app/src/components/settings/skill-store/applies-to-panel.tsx": 1,
   // A closed list that saves what is picked swallows a typed letter: any
   // printable key and Space, not registered shortcut identity.
   "gui-app/src/components/task-bots/ignore-typed-letter.ts": 2,
@@ -283,6 +286,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
   "gui-app/src/components/ui/select.tsx": 1,
+  // Escape leaves the What's new tour and the arrows move through it: named
+  // keys, not registered shortcut identity.
+  "gui-app/src/components/whats-new/whats-new-page.tsx": 3,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
   // Escape is left to the list that holds focus instead of the overlay around

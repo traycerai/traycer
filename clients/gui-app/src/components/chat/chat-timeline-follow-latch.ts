@@ -398,45 +398,33 @@ function scrollerMoveOf(event: Event): ChatTimelineScrollerMove | null {
 }
 
 /**
- * The clamp a viewport that just grew forces on the view, as a delta, or null
- * when this observation is not one.
+ * The browser can clamp scrollTop between two layout changes. A taller
+ * viewport meets the old content before rows remeasure. When narrowing a
+ * pane, the responsive header can shrink against the old viewport before
+ * the shell makes the pane shorter. Neither intermediate layout is observed.
  *
- * A taller viewport leaves less to scroll through, so the end comes up to meet
- * the view and the browser brings the view down onto it. Nothing writes the
- * offset and nothing announces it: the keyboard closing over a phone's
- * transcript moves a following reader off the tail without a finger moving.
- *
- * The end is computed from the content height at the REFERENCE, not the one
- * this observation sees. The clamp was forced when the viewport grew, against
- * the content as it stood then, and a row remeasuring afterwards grows the end
- * back over the clamped view - which is exactly the frame the reader is judged
- * in. Measured against the live height, the clamp would look like an offset no
- * clamp could explain, and the drop would be charged to the reader.
- *
- * The last clause is the whole of the safety argument: a reader whose own
- * scroll moved the view in the same unobserved frame does not land on the
- * clamp's offset - below it scrolling away, above it scrolling toward the end -
- * so their movement still counts as theirs.
- *
- * The viewport is tested for growth even though the clamp coming out below the
- * reference nearly implies it, because iOS WebKit's rubber-band breaks the
- * premise that implication rests on: during an overscroll bounce `scrollTop`
- * reads PAST the end, so a reference taken mid-bounce is already outside its
- * own range, and the bounce settling back onto the end would read here as a
- * clamp with no viewport change at all. The bounce is not this function's to
- * absorb - the contact machinery owns it, and a settle lands on the strict
- * end, where both observation paths reconcile before any of this is consulted.
+ * Only credit a landing on that exact intermediate end. A different offset
+ * still belongs to the reader, and a bounce past the end is not a resize.
  */
-function viewportGrowthClamp(
+function viewportResizeClamp(
   reference: ChatTimelineScrollGeometry,
   geometry: ChatTimelineScrollGeometry,
+  readerTravelPending: () => boolean,
 ): number | null {
   const epsilon = CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
-  if (geometry.clientHeight <= reference.clientHeight + epsilon) return null;
-  const clamped = Math.min(
-    reference.scrollTop,
-    Math.max(0, reference.scrollHeight - geometry.clientHeight),
-  );
+  const grew = geometry.clientHeight > reference.clientHeight + epsilon;
+  // If the pane shrank first there was no clamp. A drag can land on
+  // the same offset, so let the pending reader movement account for it.
+  const shrankAtEnd =
+    geometry.clientHeight < reference.clientHeight - epsilon &&
+    geometry.scrollHeight < reference.scrollHeight &&
+    Math.abs(reference.scrollTop - maxScrollTop(reference)) <= epsilon &&
+    !readerTravelPending();
+  if (!grew && !shrankAtEnd) return null;
+  const end = grew
+    ? reference.scrollHeight - geometry.clientHeight
+    : geometry.scrollHeight - reference.clientHeight;
+  const clamped = Math.max(0, end);
   if (clamped >= reference.scrollTop - epsilon) return null;
   if (Math.abs(geometry.scrollTop - clamped) > epsilon) return null;
   return clamped - reference.scrollTop;
@@ -1345,16 +1333,17 @@ function isTypedFieldLeft(typed: TypedField, node: HTMLElement): boolean {
   return active !== null && active !== document.body && !node.contains(active);
 }
 
-/** Whether a nested scroller between the wheel's target and the transcript
- *  takes it: the browser scrolls that element, and the transcript does not
- *  move. */
-function nestedScrollerTakesWheel(
+/** Whether a nested scroller between the target of a wheel or a finger and the
+ *  transcript takes it: the browser scrolls that element, and the transcript
+ *  does not move. */
+function nestedScrollerTakes(
   target: EventTarget | null,
   scrollNode: HTMLElement,
   direction: ChatTimelineReaderScrollDirection,
 ): boolean {
   for (
-    let element = target instanceof Element ? target : null;
+    let element =
+      target instanceof Element && scrollNode.contains(target) ? target : null;
     element !== null && element !== scrollNode;
     element = element.parentElement
   ) {
@@ -2212,7 +2201,7 @@ function touchStep(
 
 /** An armed departure's references carried by a view movement that was none of
  *  the reader's, announced (`noteScrollerMoved`) or recognised
- *  (`noteViewportGrowthClamp`).
+ *  (`noteViewportResizeClamp`).
  *
  *  A gesture's geometry is a view offset and owes every such movement. A
  *  finger's references owe only a RANGE move: measured against the content,
@@ -2478,10 +2467,10 @@ export function useChatTimelineFollowLatch(
     expectedScrollTopRef.current = null;
   }, []);
   // The whole geometry this latch last saw, which the ledger above keeps only
-  // the offset of. A viewport growing clamps the view with nothing to announce
+  // the offset of. A viewport resize can clamp the view with nothing to announce
   // it, and the only way to know the browser did that is to compare the end
   // the content and the viewport reached then against the one they reach now
-  // (`viewportGrowthClamp`).
+  // (`viewportResizeClamp`).
   const lastObservedGeometryRef = useRef<ChatTimelineScrollGeometry | null>(
     null,
   );
@@ -3513,8 +3502,19 @@ export function useChatTimelineFollowLatch(
     return correction;
   }, [cancelActiveCorrection]);
 
+  // A native pan can own the whole contact without delivering touchmove.
+  // Its scroll reports may keep arriving after the lift until the list settles.
+  const readerTravelPending = useCallback(
+    (): boolean =>
+      armBlocksAutomaticCorrection(armedReaderDepartureRef.current) ||
+      pressIsDownRef.current ||
+      readerAnchorTravelRef.current !== null ||
+      readerMomentumEndRef.current !== null,
+    [],
+  );
+
   /**
-   * The browser clamping the view because the viewport grew, absorbed as the
+   * The browser clamping the view during resize, absorbed as the
    * announced writes above are: every reference that judges the reader against
    * a stored offset moves by what the clamp moved the view, and this
    * observation charges the reader with none of it.
@@ -3526,7 +3526,7 @@ export function useChatTimelineFollowLatch(
    * The ends a reader is headed for are left, here as at an announced write:
    * they name content, and the clamp moved none.
    */
-  const noteViewportGrowthClamp = useCallback(
+  const noteViewportResizeClamp = useCallback(
     (geometry: ChatTimelineScrollGeometry): void => {
       const reference = lastObservedGeometryRef.current;
       lastObservedGeometryRef.current = geometry;
@@ -3558,7 +3558,11 @@ export function useChatTimelineFollowLatch(
         readerEndCandidateRef.current = null;
         shortReaderGestureRef.current = readerGestureGenerationRef.current;
       }
-      const delta = viewportGrowthClamp(reference, geometry);
+      const delta = viewportResizeClamp(
+        reference,
+        geometry,
+        readerTravelPending,
+      );
       if (delta === null) return;
       accountReaderAnchorViewportClamp(
         readerAnchorTravelRef.current,
@@ -3594,7 +3598,7 @@ export function useChatTimelineFollowLatch(
         expectedScrollTopRef.current = expected + delta;
       }
     },
-    [isReattachSuppressed, isTailOutsideList, listRef],
+    [isReattachSuppressed, isTailOutsideList, listRef, readerTravelPending],
   );
 
   // Puts a field the person types in back where it stood with the view at the
@@ -3667,7 +3671,7 @@ export function useChatTimelineFollowLatch(
         // is a third observation of the geometry and owes the same absorption
         // the other two do - and it is the one most likely to see a viewport
         // change, running two frames after a write while the layout settles.
-        noteViewportGrowthClamp(liveGeometry);
+        noteViewportResizeClamp(liveGeometry);
         const movedAway = noteViewRead(liveGeometry);
         if (isChatTimelineAtStrictBottom(liveGeometry)) {
           cancelActiveCorrection();
@@ -3754,7 +3758,7 @@ export function useChatTimelineFollowLatch(
       keepTypedFieldInPlace,
       moveOwnerGeneration,
       noteViewRead,
-      noteViewportGrowthClamp,
+      noteViewportResizeClamp,
       publishUnannouncedDeparture,
       setExplicitFollowIntent,
       supersedePendingEndCorrection,
@@ -4622,10 +4626,8 @@ export function useChatTimelineFollowLatch(
     const geometry = readScrollGeometry(node);
     if (!isChatTimelineGeometryMeasurable(geometry)) return;
     const observedReaderTravel = readerTraveledToEnd(geometry);
-    // Before the ledger reads this offset: a viewport that grew since the last
-    // observation took the view down with the end, and that is the browser's
-    // move, not the reader's.
-    noteViewportGrowthClamp(geometry);
+    // A resize can move the browser's offset before this report arrives.
+    noteViewportResizeClamp(geometry);
     noteReportAfterLiftLanding(geometry);
     const movedAway = noteReportMovement(geometry);
     noteObservedTravel(geometry, movedAway);
@@ -4689,7 +4691,7 @@ export function useChatTimelineFollowLatch(
     noteReportAfterDeparture,
     noteReportAfterLiftLanding,
     noteReportMovement,
-    noteViewportGrowthClamp,
+    noteViewportResizeClamp,
     notePressView,
     publishArmedReport,
     publishFreeTouchWhileSuppressed,
@@ -4907,10 +4909,9 @@ export function useChatTimelineFollowLatch(
       forgetCollapsedView();
       return;
     }
-    // As on the report path: the clamp a grown viewport forced is absorbed
-    // before this read can charge it to the reader.
+    // A maintenance read can observe the resize before the scroll event.
     const observedReaderTravel = readerTraveledToEnd(geometry);
-    noteViewportGrowthClamp(geometry);
+    noteViewportResizeClamp(geometry);
     const movedAway = noteViewRead(geometry);
     noteObservedTravel(geometry, movedAway);
     // A press's step, or the clamp of an end that dropped under it, can be
@@ -4978,7 +4979,7 @@ export function useChatTimelineFollowLatch(
     noteReaderMomentum,
     notePressView,
     noteViewRead,
-    noteViewportGrowthClamp,
+    noteViewportResizeClamp,
     publishArmedDeparture,
     publishUnannouncedDeparture,
     readerTraveledToEnd,
@@ -5312,7 +5313,7 @@ export function useChatTimelineFollowLatch(
       // The wheel scrolls a nested element, not the transcript: no gesture
       // of the transcript's, and no arm waiting for a scroll that will not
       // come.
-      if (nestedScrollerTakesWheel(event.target, node, direction)) return;
+      if (nestedScrollerTakes(event.target, node, direction)) return;
       noteWheelGesture(direction, event);
       if (
         direction === "toward-end" &&
@@ -5418,7 +5419,13 @@ export function useChatTimelineFollowLatch(
         grantFollow("reader-wheel-at-end");
       }
     };
+    // Whether the finger scrolls a nested element (a long answer in its field),
+    // decided at its first move: the browser keeps to that element until the
+    // lift, also past its edge. Should the transcript move after all, its
+    // scroll report says so.
+    let nestedTakesTouch: boolean | null = null;
     const handleTouchStart = (event: TouchEvent): void => {
+      nestedTakesTouch = null;
       lastTouchClientYRef.current = event.touches.item(0)?.clientY ?? null;
       fingerDownRef.current = true;
       armContact();
@@ -5459,6 +5466,10 @@ export function useChatTimelineFollowLatch(
       if (clientY === undefined || previousClientY === null) return;
       lastTouchClientYRef.current = clientY;
       if (clientY === previousClientY) return;
+      const direction =
+        clientY < previousClientY ? "toward-end" : "away-from-end";
+      nestedTakesTouch ??= nestedScrollerTakes(event.target, node, direction);
+      if (nestedTakesTouch) return;
       const liveNode = listRef.current?.getScrollableNode();
       const liveGeometry = liveNode ? readScrollGeometry(liveNode) : null;
       // This frame's scroll has not applied yet: the view is where the finger
@@ -5470,7 +5481,7 @@ export function useChatTimelineFollowLatch(
           ? restingScrollTop(liveGeometry)
           : null;
       noteReaderGesture({
-        direction: clientY < previousClientY ? "toward-end" : "away-from-end",
+        direction,
         freezeInFlightScroll: true,
         publishesReaderPosition: true,
       });

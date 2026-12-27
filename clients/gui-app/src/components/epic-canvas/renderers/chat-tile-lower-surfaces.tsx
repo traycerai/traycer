@@ -44,6 +44,8 @@ import {
   type NoticeChat,
 } from "./older-computer-clone-action";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
+import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import { CHAT_COMPUTER_RETURN } from "./use-chat-computer-return";
 import { MessageBotButton } from "./message-bot-button";
 import {
   ChatReadOnlyReasonContext,
@@ -1729,7 +1731,9 @@ function ComposerSurface(props: {
   const stateLine = useContext(ChatStateLineContext);
   const topJoin = useContext(ComposerTopJoinContext);
   const courierQuestion = useCourierQuestionCard(model);
-  const ownerUnavailable = usePoolComputerUnavailable(model.ownerHostId);
+  const { waitingForComputer } = useContext(QueuedMessageStagesContext);
+  const ownerUnavailable =
+    usePoolComputerUnavailable(model.ownerHostId) && !waitingForComputer;
   const footerBlocksComposer = useContext(
     ChatSandboxFooterBlocksComposerContext,
   );
@@ -2369,7 +2373,8 @@ function ViewerComposerSurface(props: {
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
-            assistantTask ? null : (
+            assistantTask ||
+            model.access.readOnlyNotice === CHAT_COMPUTER_RETURN ? null : (
               <Button
                 type="button"
                 variant="outline"

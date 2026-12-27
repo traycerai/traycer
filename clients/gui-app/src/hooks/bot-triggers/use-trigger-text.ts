@@ -109,6 +109,7 @@ function useStoredChoices(
     source,
     filter?.choices.scopeKind ?? "",
     read && filter !== undefined && filter.entries.length > 0,
+    false,
   );
   if (filter === undefined) return { entries: [], gone: null };
   const { choices } = filter;

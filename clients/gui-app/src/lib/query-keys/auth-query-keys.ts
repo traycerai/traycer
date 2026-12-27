@@ -2,6 +2,16 @@
  * Query-key builders for non-Traycer Host `AuthService` reads.
  */
 export const authQueryKeys = {
+  whatsNewClaim: (userId: string | null): readonly unknown[] => [
+    "auth",
+    "whats-new-claim",
+    userId,
+  ],
+  whatsNewOpenedByHand: (userId: string | null): readonly unknown[] => [
+    "auth",
+    "whats-new-opened-by-hand",
+    userId,
+  ],
   hostOwnership: (
     auth: object | null,
     userId: string | null,

@@ -123,6 +123,43 @@ test("at phone width the queue's header wraps inside its card with a mixed batch
   ).toBeInViewport({ ratio: 1 });
 });
 
+test("only rows in a narrow list stack their approval fields", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("bot-chat-approval-card")}?scene=nested`);
+  const card = page.getByTestId("approval-prompt");
+  await expect(card).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [400, 420, 640]) {
+    await page.setViewportSize({ width, height: 860 });
+    await nextFrames(page, 2);
+    for (const [field, value] of [
+      ["Title", "Comment on EXAMPLE-123"],
+      ["Service", "Sentry"],
+      ["Project", "example-web-dashboard"],
+    ] as const) {
+      const [key, answer] = await Promise.all(
+        [field, value].map((text) =>
+          card.getByText(text, { exact: true }).boundingBox(),
+        ),
+      );
+      if (!key || !answer) throw new Error(`Missing approval field ${field}`);
+      if (field !== "Title" && width <= 420) {
+        expect(answer.y).toBeGreaterThanOrEqual(key.y + key.height - 1);
+        expect(answer.x).toBeCloseTo(key.x, 0);
+      } else {
+        expect(answer.x).toBeGreaterThanOrEqual(key.x + key.width - 1);
+        expect(answer.y).toBeCloseTo(key.y, 0);
+      }
+    }
+    expect(
+      await card.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBe(0);
+  }
+});
+
 test("Approve all approves the two answerable approvals and leaves the cautious one and the judge's", async ({
   page,
 }, testInfo) => {

@@ -51,6 +51,11 @@ export interface AccountWidePeerOptions {
   readonly computerServes: boolean;
   readonly computerManifest: Record<string, SchemaVersion> | null;
   readonly poolManifest: Record<string, SchemaVersion>;
+  /** Other computers a window may move to during an identity-change case. */
+  readonly additionalComputers?: ReadonlyArray<{
+    readonly hostId: string;
+    readonly manifest: Record<string, SchemaVersion>;
+  }>;
   readonly handlers: ConstructorParameters<
     typeof MockHostMessenger<HostRpcRegistry>
   >[0]["handlers"];
@@ -77,22 +82,36 @@ export function mountAccountWidePeers(
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   mountTestSelectionAuthority({
-    hosts: options.computerServes
-      ? [
-          {
-            hostId: COMPUTER_HOST_ID,
-            kind: "local",
-            teamOwned: false,
-            route: "relay",
-          },
-        ]
-      : [],
-    readyComputers: options.computerServes ? [COMPUTER_HOST_ID] : [],
+    hosts: [
+      ...(options.computerServes
+        ? [
+            {
+              hostId: COMPUTER_HOST_ID,
+              kind: "local" as const,
+              teamOwned: false,
+              route: "relay" as const,
+            },
+          ]
+        : []),
+      ...(options.additionalComputers ?? []).map(({ hostId }) => ({
+        hostId,
+        kind: "remote" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      })),
+    ],
+    readyComputers: [
+      ...(options.computerServes ? [COMPUTER_HOST_ID] : []),
+      ...(options.additionalComputers ?? []).map(({ hostId }) => hostId),
+    ],
     pool: "ready",
   });
   const plan = createHostRpcTierPlan(poolEntry);
   const findHostById = (hostId: string): HostDirectoryEntry | null => {
     if (hostId === COMPUTER_HOST_ID) return mockLocalHostEntry;
+    if (options.additionalComputers?.some((host) => host.hostId === hostId)) {
+      return { ...mockLocalHostEntry, hostId };
+    }
     return hostId === poolEntry.hostId ? poolEntry : null;
   };
   const messenger = new MockHostMessenger<HostRpcRegistry>({
@@ -127,6 +146,9 @@ export function mountAccountWidePeers(
   recordNegotiatedHostManifest(poolEntry.hostId, options.poolManifest);
   if (options.computerManifest !== null) {
     recordNegotiatedHostManifest(COMPUTER_HOST_ID, options.computerManifest);
+  }
+  for (const computer of options.additionalComputers ?? []) {
+    recordNegotiatedHostManifest(computer.hostId, computer.manifest);
   }
   return {
     queryClient,

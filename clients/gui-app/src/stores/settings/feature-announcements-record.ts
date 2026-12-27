@@ -5,12 +5,14 @@
 export type FeatureAnnouncementId =
   | "login-import"
   | "session-import"
-  | "permission-modes-removed";
+  | "permission-modes-removed"
+  | "whats-new-2.0";
 
 const FEATURE_ANNOUNCEMENT_IDS: ReadonlyArray<FeatureAnnouncementId> = [
   "login-import",
   "session-import",
   "permission-modes-removed",
+  "whats-new-2.0",
 ];
 
 export type ConsumedAnnouncements = Readonly<
