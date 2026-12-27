@@ -693,8 +693,12 @@ test.describe("a canvas that a panel covers", () => {
 });
 
 const list = (page: Page) => panel(page).getByTestId(/-events$/);
-const listNote = (page: Page) =>
-  panel(page).locator("[data-comm-graph-list-note]");
+const listTitle = (page: Page) =>
+  panel(page)
+    .locator("[data-comm-graph-list-note]")
+    .filter({
+      has: page.getByText("Bot a", { exact: true }),
+    });
 const newestToggle = (page: Page) =>
   panel(page)
     .getByTestId(/^comm-graph-detail-toggle-/)
@@ -924,7 +928,7 @@ test.describe("the detail panel", () => {
       { height: 169, notes: 0 },
     ]) {
       await setTileSize(page, 240, height);
-      await expect(listNote(page)).toHaveCount(notes);
+      await expect(listTitle(page)).toHaveCount(notes);
 
       const now = await readersRow();
       expect(now.id).toBe(before.id);
@@ -932,9 +936,9 @@ test.describe("the detail panel", () => {
     }
 
     await setTileSize(page, 240, 167);
-    await expect(listNote(page)).toHaveCount(1);
+    await expect(listTitle(page)).toHaveCount(1);
     await scrollToStart(page, list(page));
-    expect(await isInView(listNote(page).getByText("Bot a"))).toBe(true);
+    expect(await isInView(listTitle(page).getByText("Bot a"))).toBe(true);
     await scrollToEnd(page, list(page));
     const last = list(page).getByText("Line 12 of the newest message.");
     expect((await linesInView(last)).at(-1)).toBe(true);
@@ -943,7 +947,10 @@ test.describe("the detail panel", () => {
   test("in its low form with 20px text, for an agent without activity, can be read to its last line above the bar", async ({
     page,
   }) => {
-    await openTile(page, { mode: "office", width: 240, height: 195, font: 20 });
+    await openPage(
+      page,
+      "mode=office&width=240&height=195&font=20&view=mission-control&bar&first-message-held",
+    );
     await openPanel(page, "office");
     const empty = panel(page).getByTestId(/-empty$/);
     expect(

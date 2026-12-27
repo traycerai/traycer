@@ -56,7 +56,7 @@ import "@/index.css";
  * position to before Bot a was there and back; and a text box is there. More
  * buttons ask for the messages around a time, and set the feed loading, failed
  * or held. `?retry-loads` has Try again set it loading. Two buttons set the
- * interface font size.
+ * interface font size. With `?first-message-held` there is no older page.
  *
  * `?names=pair` names a with 60 letters and b `Sam`, has the messages of
  * `?messages` go both ways, with a sender to scroll to in every other one, and
@@ -205,7 +205,7 @@ function NoticeOnCanvas(): ReactNode {
   const [feedState, setFeedState] = useState<CommGraphHeldState>("failed");
   const held = heldFeedOf({
     events: numberedMessages(1, 8),
-    older: "more",
+    older: query.has("first-message-held") ? "end" : "more",
     newer: "more",
     state: feedState,
     retry: () => {
