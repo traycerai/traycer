@@ -190,11 +190,13 @@ function ProjectedObjectArtifactTile(props: {
   const viewTabId = useEpicViewTabId();
   const canvas = useCanvasPlatform();
   const artifact = useArtifactById(props.node.id);
+  const readSpan = useTabHostReadSpan(props.epicId);
   const version = useEpicHtmlArtifactVersion({
     epicId: props.epicId,
     node: props.node,
     html: artifact?.kind === "html",
     live: projectedHtmlArtifactSelection(artifact),
+    readers: { captured: readSpan, live: readSpan },
   });
   const fileVersion = useEpicFileArtifactVersion({
     epicId: props.epicId,
@@ -216,7 +218,6 @@ function ProjectedObjectArtifactTile(props: {
   // A canvas gets layout and presence from its task subscription.
   useEpicArtifactBodyLease(artifact?.kind === "html" ? artifact.id : null);
   const artifacts = useEpicStore((state) => state.artifacts);
-  const readSpan = useTabHostReadSpan(props.epicId);
   const latest = version.selectedVersion === null;
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     artifacts,
@@ -479,11 +480,13 @@ function IndexedHtmlTile(props: {
           },
     [latest, served, capturedAt],
   );
+  const tabReadSpan = useTabHostReadSpan(epicId);
   const version = useEpicHtmlArtifactVersion({
     epicId,
     node,
     html: true,
     live,
+    readers: { captured: tabReadSpan, live: served?.readSpan ?? tabReadSpan },
   });
   const selected = version.selectedVersion;
   gap.settle(selected === null);
@@ -493,11 +496,7 @@ function IndexedHtmlTile(props: {
     outsideLookupFor(selected === null, answered),
   );
   const row = rowOf(content);
-  const captured = useCapturedVersion(
-    selected,
-    row,
-    useTabHostReadSpan(epicId),
-  );
+  const captured = useCapturedVersion(selected, row, tabReadSpan);
   const chosen = selected === null ? served : captured;
   const source = useMemo(
     (): ArtifactSource | null =>

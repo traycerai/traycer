@@ -1,3 +1,4 @@
+import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type {
   WebhookRequestDrawing,
@@ -792,6 +793,7 @@ function webhookRequestFolds(
 function isOwnWords(segment: MessageSegment): boolean {
   return (
     segment.kind === "text" &&
+    isReplyBubble(segment) &&
     segment.connectorPost === undefined &&
     segment.externalReply === undefined &&
     !isCourierPersonSend(segment)

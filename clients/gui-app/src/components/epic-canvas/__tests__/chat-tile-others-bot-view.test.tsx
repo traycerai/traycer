@@ -23,8 +23,8 @@ import {
 import { act, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
-  CloudChatSummaryV16,
-  ListCloudChatsResponseV16,
+  CloudChatSummaryV17,
+  ListCloudChatsResponseV17,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   HostRpcError,
@@ -74,7 +74,7 @@ function unsupportedRead(): CloudChatList {
 }
 
 describe("a bot's chat the task has no record of", () => {
-  it.each<readonly [string, string, Partial<CloudChatSummaryV16>]>([
+  it.each<readonly [string, string, Partial<CloudChatSummaryV17>]>([
     ["a colleague's bot", COLLEAGUE, {}],
     ["a team's bot a colleague started", TEAM, { isOwnedByViewer: false }],
     ["a team's bot the viewer started", TEAM, { isOwnedByViewer: true }],
@@ -112,7 +112,7 @@ describe("a bot's chat the task has no record of", () => {
     });
     await expectAsItWas();
 
-    const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+    const answer = Promise.withResolvers<ListCloudChatsResponseV17>();
     serveTaskFrom("other-computer", () => answer.promise);
     rerender();
     await expectAsItWas();
@@ -127,7 +127,7 @@ describe("a bot's chat the task has no record of", () => {
   ])(
     "waits two seconds from the snapshot for the list where %s names the owner, and moves nothing for a later answer",
     async (_namedBy, tagged) => {
-      const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+      const answer = Promise.withResolvers<ListCloudChatsResponseV17>();
       hostState.firstSnapshotAfterMs = 1_000;
       openChatOf(COLLEAGUE, { tagged, list: () => answer.promise });
       await advanceLegendListTime(2_900);
@@ -160,7 +160,7 @@ describe("a bot's chat the task has no record of", () => {
     "waits for no list for one who sees bots in Detailed view %s",
     async (_how, seeInDetail) => {
       seeInDetail();
-      const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+      const answer = Promise.withResolvers<ListCloudChatsResponseV17>();
       openChatOf(COLLEAGUE, { tagged: true, list: () => answer.promise });
       await settleLegendList();
       expect(drawn()).toBe("transcript");
@@ -176,7 +176,7 @@ describe("a bot's chat the task has no record of", () => {
   it("waits for the list for one who chose this conversation on a device that shows bots in Detailed view", async () => {
     setDefaultDetailedView(true);
     setCourierDetailedView(CHAT_ARTIFACT.id, false);
-    const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+    const answer = Promise.withResolvers<ListCloudChatsResponseV17>();
     openChatOf(COLLEAGUE, { tagged: true, list: () => answer.promise });
     await settleLegendList();
     expect(drawn()).toBe("loading");
@@ -188,7 +188,7 @@ describe("a bot's chat the task has no record of", () => {
 
   it("turns to the conversation they chose for this chat once a late list says it is a bot's", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, false);
-    const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+    const answer = Promise.withResolvers<ListCloudChatsResponseV17>();
     openChatOf(COLLEAGUE, { tagged: true, list: () => answer.promise });
     await advanceLegendListTime(2_100);
     await settleLegendList();
@@ -249,7 +249,7 @@ describe("a bot's chat the task has no record of", () => {
     expect(drawn()).toBe("transcript");
     const list = transcriptList();
 
-    const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+    const answer = Promise.withResolvers<ListCloudChatsResponseV17>();
     serveTaskFrom("other-computer", () => answer.promise);
     rerender();
     await settleLegendList();
