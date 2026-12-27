@@ -126,16 +126,10 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
         onCancel={onClose}
         onDone={replaced}
       />
-      <WebhookQuestion
+      <WebhookRemoveQuestion
         {...shared}
         open={dialog === "remove"}
-        pending={actions.writing === "remove"}
-        title={`Remove ${webhook.name}?`}
-        line="Its address stops working."
-        action="Remove"
-        refused="Couldn’t remove"
-        replaces={null}
-        ask={actions.remove}
+        actions={actions}
         onCancel={onClose}
         onDone={() => {
           onClose();
@@ -143,6 +137,30 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
         }}
       />
     </>
+  );
+}
+
+export function WebhookRemoveQuestion(props: {
+  readonly webhook: ConnectorWebhook;
+  readonly actions: WebhookActions;
+  readonly open: boolean;
+  readonly opener: HTMLElement | null;
+  readonly onCancel: () => void;
+  readonly onDone: () => void;
+  readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
+}) {
+  const { actions, webhook } = props;
+  return (
+    <WebhookQuestion
+      {...props}
+      pending={actions.writing === "remove"}
+      title={`Remove ${webhook.name}?`}
+      line="Its address stops working."
+      action="Remove"
+      refused="Couldn’t remove"
+      replaces={null}
+      ask={actions.remove}
+    />
   );
 }
 

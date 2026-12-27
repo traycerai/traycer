@@ -58,6 +58,7 @@ const row = () => connectorNamed("GitLab");
 
 describe("GitLab's row", () => {
   it.each([
+    { bots: 0, words: "0 bots" },
     { bots: 1, words: "1 bot" },
     { bots: 3, words: "3 bots" },
   ])(
@@ -70,7 +71,15 @@ describe("GitLab's row", () => {
       );
 
       expect(standingOf(row())).toBe("Connected · sam-acme");
-      expect(within(row()).getByRole("button", { name: words })).toBeTruthy();
+      const count = within(row()).getByRole("button", { name: words });
+      expect(count).toBeTruthy();
+      if (bots === 0) {
+        fireEvent.click(count);
+        expect(within(row()).getByText("No bots yet")).toBeTruthy();
+      }
+      expect(
+        within(row()).getByRole("button", { name: "Add a bot" }),
+      ).toBeTruthy();
     },
   );
 
@@ -79,7 +88,9 @@ describe("GitLab's row", () => {
     linkAnswers(harness, "sam-gl");
     await renderRow(harness, "editor", 3);
 
-    await waitForOffer(() => expect(menuOf(row())).toContain("Unlink sam-gl"));
+    await waitForOffer(() =>
+      expect(menuOf(row())).toContain("Unlink my account"),
+    );
     fireEvent.keyDown(
       within(row()).getByRole("button", { name: "More for GitLab" }),
       { key: "Enter" },
@@ -88,7 +99,7 @@ describe("GitLab's row", () => {
     const menu = screen.getByRole("menu");
     const items = within(menu).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent).slice(-2)).toEqual([
-      "Unlink sam-gl",
+      "Unlink my account",
       "Disconnect for Acme",
     ]);
     expect(items[0].textContent).toBe("Tools");
@@ -102,7 +113,9 @@ describe("GitLab's row", () => {
     linkAnswers(harness, null);
     await renderRow(harness, "editor", 0);
 
-    await waitForOffer(() => expect(menuOf(row())).toContain("Unlink GitLab"));
+    await waitForOffer(() =>
+      expect(menuOf(row())).toContain("Unlink my account"),
+    );
   });
 
   it.each([
@@ -309,10 +322,12 @@ async function askUnlink() {
     json(200, { linked: false, username: null }),
   );
   await renderRow(harness, "editor", 0);
-  await waitForOffer(() => expect(menuOf(row())).toContain("Unlink sam-gl"));
-  choose(row(), "Unlink sam-gl");
+  await waitForOffer(() =>
+    expect(menuOf(row())).toContain("Unlink my account"),
+  );
+  choose(row(), "Unlink my account");
   const question = await screen.findByRole("dialog", {
-    name: "Unlink GitLab?",
+    name: "Unlink my account?",
   });
   const confirm = within(question).getByRole("button", { name: "Unlink" });
   return { harness, question, confirm };
@@ -333,7 +348,7 @@ describe("unlinking one's own GitLab account", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await settled(harness);
     expect(requestsTo(harness, "DELETE", LINK_PATH)).toHaveLength(1);
-    expect(menuOf(row())).not.toContain("Unlink sam-gl");
+    expect(menuOf(row())).not.toContain("Unlink my account");
   });
 
   it("takes no second press while the first is on its way", async () => {

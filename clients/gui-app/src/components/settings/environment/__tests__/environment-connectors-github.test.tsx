@@ -559,7 +559,7 @@ describe("GitHub beside the tools read", () => {
     const read = await githubItem();
     await waitForOffer(() =>
       expect(offeredBy(accountItem(read, "octo-1"))).toContain(
-        "Disconnect from Acme",
+        "Disconnect for Acme",
       ),
     );
   });

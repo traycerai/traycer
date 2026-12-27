@@ -147,7 +147,10 @@ async function awayOnAdd(accounts: GithubConnectorAccount[]): Promise<Page> {
   if (accounts.length === 0) await leaveForGithub(page);
   else {
     await setupConnectorUser().click(
-      within(github()).getByRole("button", { name: "Add account" }),
+      within(github()).getByRole("button", { name: "More for GitHub" }),
+    );
+    await setupConnectorUser().click(
+      screen.getByRole("menuitem", { name: "Add account" }),
     );
     await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
     await settled(page.harness);
@@ -548,7 +551,9 @@ describe("a window over the list in the phone's drawer", () => {
     });
     menu.focus();
     fireEvent.keyDown(menu, { key: "Enter" });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Unlink octocat" }));
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Unlink my account" }),
+    );
     await screen.findByRole("dialog", { name: "Unlink octocat?" });
     press("Add a connector");
 
