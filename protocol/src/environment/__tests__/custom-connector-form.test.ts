@@ -701,7 +701,7 @@ describe("what is in the box", () => {
   it.each([
     ['cmd /c "exit 1"', ""],
     ["cmd /c npx -y acme-mcp", "Acme"],
-    ["cmd.exe /d /c npx -y acme-mcp", "Acme"],
+    ["cmd.exe /d /v:on /c npx -y acme-mcp", "Acme"],
     ['CMD /C "npx -y acme-mcp"', ""],
     ["powershell -NoProfile -File C:/tools/acme.ps1", "Acme"],
     ['powershell.exe -File "C:\\My Files\\acme.ps1"', ""],
@@ -717,13 +717,15 @@ describe("what is in the box", () => {
     }
   });
 
-  it.each(["PowerShell is a useful tool", "cmd is the command prompt"])(
-    "takes no sentence for a Windows command: %s",
-    (text) => {
-      for (const form of [pasted(text), typed(openAddForm(SERVICES), text)])
-        expect(submit(form).step).toBe("stopped");
-    },
-  );
+  it.each([
+    "PowerShell is a useful tool",
+    "PowerShell cannot run scripts.ps1",
+    "cmd is the command prompt",
+    "cmd uses /c to execute a command",
+  ])("takes no sentence for a Windows command: %s", (text) => {
+    for (const form of [pasted(text), typed(openAddForm(SERVICES), text)])
+      expect(form.target).toBeNull();
+  });
 
   it("allows an operator inside quotes", () => {
     expect(submit(pasted('npx -y acme-mcp --filter "a|b"')).step).toBe("save");
@@ -1268,11 +1270,27 @@ describe("a command's password, in the list and in Edit", () => {
   it.each(["sh -c", "pwsh -Command", "cmd /c"])(
     "is hidden between a script's own quotes, typed after %s",
     (shell) => {
-      const line = `${shell} "acme --token \\"hunter2 x\\" --stdio"`;
+      const line = `${shell} "acme --token \\"hunter'2 x\\" --stdio"`;
       const { box } = typed(openAddForm(SERVICES), line);
       expect(box).toBe(`${shell} "acme --token \\"••••\\" --stdio"`);
     },
   );
+
+  it("is hidden in JSON inside quotes, as it is typed", () => {
+    const line =
+      'npx acme --config "{\\"token\\":\\"hunter2\\",\\"mode\\":\\"on\\"}"';
+    expect(typed(openAddForm(SERVICES), line).box).toBe(
+      line.replace("hunter2", "••••"),
+    );
+  });
+
+  it("leaves the folder after git -C readable", () => {
+    const line = 'git -C "/tmp/demo -p backup" status';
+    expect(shownIn("git", ["-C", "/tmp/demo -p backup", "status"])).toEqual([
+      line,
+      line,
+    ]);
+  });
 
   it("is hidden in the script of cmd /c", () => {
     const line = 'cmd /c "npx acme -p ••••"';

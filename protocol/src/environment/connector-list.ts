@@ -356,6 +356,8 @@ const OWN_OPTIONS_AFTER: Readonly<Record<string, string>> = {
   docker: "compose",
 };
 
+const POWERSHELL = /^(?:powershell|pwsh)$/i;
+
 function programName(word: string): string {
   return (word.split(/[\\/]/).at(-1) ?? "").replace(/\.(?:cmd|exe)$/i, "");
 }
@@ -372,6 +374,7 @@ function shownWords(
   const shown: string[] = [];
   let previous = before.at(-1) ?? "";
   let ownOptions = startsOwnOptions(before.at(-2) ?? "", previous);
+  let inPowerShell = POWERSHELL.test(programName(previous));
   for (const word of args) {
     const kept =
       ownOptions &&
@@ -382,7 +385,9 @@ function shownWords(
     shown.push(kept || afterOwn ? word : shownWord(previous, word, hide));
     ownOptions =
       startsOwnOptions(previous, word) || (ownOptions && (kept || afterOwn));
-    previous = word;
+    inPowerShell ||= POWERSHELL.test(programName(word));
+    // PowerShell takes `-C` for `-c`. Elsewhere, as in git, it is a folder.
+    previous = inPowerShell && word === "-C" ? "-c" : word;
   }
   return shown;
 }
@@ -435,7 +440,7 @@ const INLINE_CALL = "--call=";
 
 /** Whether the word after this one is a script: `sh -c`, `cmd /c`, `--call`. */
 function takesScript(word: string): boolean {
-  return /^(?:-\w*c|--call|-command|\/[ck])$/i.test(word);
+  return /^-\w*c$/.test(word) || /^(?:--call|-command|\/[ck])$/i.test(word);
 }
 
 /** One word of a command, without the password that a one-letter option holds. */

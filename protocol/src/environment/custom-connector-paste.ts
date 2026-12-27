@@ -248,8 +248,13 @@ function valueAt(text: string, label: number, at: number): string {
   const first = text.charAt(at);
   if (/["'`]/.test(first)) return quotedAt(text, at + 1, first);
   // `sh -c "acme --token \"value\""`: the quote of a script inside a quote.
-  if (/^\\["'`]/.test(text.slice(at, at + 2)))
-    return readAt(text, at + 2, /(?:[^"'`\\\n]|\\(?!["'`]))+/);
+  const [, inner] = /^\\(["'`])/.exec(text.slice(at, at + 2)) ?? [];
+  if (inner !== undefined)
+    return readAt(
+      text,
+      at + 2,
+      new RegExp(`(?:[^${inner}\\\\\\n]|\\\\(?!${inner}))+`),
+    );
   if (
     /["'`]/.test(before) &&
     !text.slice(label, at).includes(before) &&
@@ -321,7 +326,7 @@ function secretsAndPlaces(text: string): {
     }
   };
   addLabelled(
-    /(?<![\w-])([\w-]+)["']?\s*(?:=|:(?!\/\/))\s*(?:(?:bearer|basic|token)\s+)?/gi,
+    /(?<![\w-])([\w-]+)\\?["']?\s*(?:=|:(?!\/\/))\s*(?:(?:bearer|basic|token)\s+)?/gi,
     (value) => value.replace(AUTH_SCHEME, ""),
   );
   addLabelled(/(?<![\w-])([\w-]+)\s+is\s+/gi, (value) =>
@@ -733,10 +738,11 @@ function withoutAssignments(words: readonly string[]): readonly string[] {
 /** `cmd /c …` or `powershell -File …`, and not a sentence about them. */
 function startsWindowsShell(words: readonly string[]): boolean {
   const [program = "", ...rest] = words;
-  return (
-    WINDOWS_SHELL.test(program) &&
-    rest.some((word) => /^(?:\/[ck]|-[a-z]+)$|\.ps1$/i.test(word))
-  );
+  if (!WINDOWS_SHELL.test(program)) return false;
+  if (!/^cmd/i.test(program)) return /^-[a-z]+$|\.ps1$/i.test(rest[0] ?? "");
+  // `/c` or `/k`, after nothing but other switches: `/d`, `/v:on`.
+  const first = rest.find((word) => !/^\/(?![ck]$)[a-z](?::\w+)?$/i.test(word));
+  return /^\/[ck]$/i.test(first ?? "");
 }
 
 /** Whether a line starts a program this form knows, or names one by its path. */
