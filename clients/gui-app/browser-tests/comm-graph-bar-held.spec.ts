@@ -1,6 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { barFaults, readBarTexts } from "./support/comm-graph-bar.ts";
-import { boxOf, centreOf, fixture, type Box } from "./support/fixtures.ts";
+import {
+  boxOf,
+  centreOf,
+  fixture,
+  type Box,
+  type Point,
+} from "./support/fixtures.ts";
 
 /** One playback step at the speed the bar starts at. */
 const STEP_MS = 700;
@@ -784,6 +790,64 @@ test.describe("a text size set in another window while the track is held", () =>
   }
 });
 
+/** Touches as a touch screen sends them, and what the track hears of them. */
+async function fingerOnTrack(page: Page) {
+  const seen = await track(page).evaluateHandle((element) => {
+    const types: string[] = [];
+    for (const type of [
+      "pointerdown",
+      "pointermove",
+      "pointerup",
+      "pointercancel",
+      "lostpointercapture",
+    ]) {
+      element.addEventListener(type, (event) => {
+        if (event instanceof PointerEvent && event.pointerType === "touch")
+          types.push(type);
+      });
+    }
+    return types;
+  });
+  const devtools = await page.context().newCDPSession(page);
+  return {
+    events: () => seen.jsonValue(),
+    send: async (
+      type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+      touchPoints: Point[],
+    ) => {
+      await devtools.send("Input.dispatchTouchEvent", { type, touchPoints });
+    },
+  };
+}
+
+test.describe("a finger alone on the track", () => {
+  test.use({ hasTouch: true, viewport: { width: 1000, height: 600 } });
+
+  for (const { width, row } of [
+    { width: 800, row: "beside the controls" },
+    { width: 300, row: "in a row of its own" },
+  ]) {
+    test(`drags along it to the message under it, ${row}`, async ({ page }) => {
+      await openBar(page, `?width=${String(width)}`);
+      const finger = await fingerOnTrack(page);
+
+      await finger.send("touchStart", [await pointOn(page, 13)]);
+      await expect(asked(page)).toHaveText("message 13");
+      for (const id of [14, 16, 19, 17, 12]) {
+        await finger.send("touchMove", [await pointOn(page, id)]);
+        await expect(asked(page)).toHaveText(`message ${String(id)}`);
+      }
+      await finger.send("touchEnd", []);
+
+      await expect
+        .poll(async () => (await finger.events()).slice(-2))
+        .toEqual(["pointerup", "lostpointercapture"]);
+      expect(await finger.events()).not.toContain("pointercancel");
+      await expect(asked(page)).toHaveText("message 12");
+    });
+  }
+});
+
 test.describe("a finger on the track while the mouse holds it", () => {
   test.use({ hasTouch: true, viewport: { width: 1000, height: 600 } });
 
@@ -834,30 +898,14 @@ test.describe("a finger on the track while the mouse holds it", () => {
       await feed(page, "Next message arrives");
       await feed(page, "Next message arrives");
 
-      const finger = await track(page).evaluateHandle((element) => {
-        const seen: string[] = [];
-        for (const type of [
-          "pointerdown",
-          "pointermove",
-          "pointerup",
-          "pointercancel",
-          "lostpointercapture",
-        ]) {
-          element.addEventListener(type, (event) => {
-            if (event instanceof PointerEvent && event.pointerType === "touch")
-              seen.push(type);
-          });
-        }
-        return seen;
-      });
-      const devtools = await page.context().newCDPSession(page);
+      const finger = await fingerOnTrack(page);
       for (const { type, at } of touches) {
-        await devtools.send("Input.dispatchTouchEvent", {
+        await finger.send(
           type,
-          touchPoints: at.map((fraction) => ({ x: x(fraction), y })),
-        });
+          at.map((fraction) => ({ x: x(fraction), y })),
+        );
       }
-      await expect.poll(() => finger.jsonValue()).toEqual(events);
+      await expect.poll(finger.events).toEqual(events);
       await frames(page);
 
       await expectHeld();

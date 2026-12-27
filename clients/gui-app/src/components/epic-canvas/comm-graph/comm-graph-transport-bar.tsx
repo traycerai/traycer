@@ -606,7 +606,9 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       data-empty="false"
       className={cn(
         TRACK_BOX,
-        "cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        // Else the browser takes a finger that moves here for a scroll, and ends
+        // its drag.
+        "cursor-pointer touch-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
       )}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
