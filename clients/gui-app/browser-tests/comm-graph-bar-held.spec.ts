@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { barFaults, readTimeAndLive } from "./support/comm-graph-bar.ts";
+import { barFaults, readBarTexts } from "./support/comm-graph-bar.ts";
 import { boxOf, centreOf, fixture } from "./support/fixtures.ts";
 
 /** One playback step at the speed the bar starts at. */
@@ -537,6 +537,8 @@ async function expectHeldThroughFont(
   },
 ): Promise<void> {
   const letFontIn = await openBeforeFont(page, before);
+  // The longest speed there is.
+  await playAt(page, 0.5);
   await page.mouse.move(point.x, point.y);
   await page.mouse.down();
   await expect(asked(page)).not.toHaveText("live");
@@ -550,7 +552,7 @@ async function expectHeldThroughFont(
   expect(await textWidth(page)).not.toBe(textAtPress);
   expect(await markPlaces(page)).toEqual(marksAtPress);
   expect(await boxesBesideTrack(page)).toEqual(boxesAtPress);
-  expect(barFaults(await readTimeAndLive(page))).toEqual([]);
+  expect(barFaults(await readBarTexts(page))).toEqual([]);
   await page.mouse.move(point.x, point.y + 1);
   await expect(asked(page)).toHaveText(pressed);
 

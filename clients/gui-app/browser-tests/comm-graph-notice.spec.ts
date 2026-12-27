@@ -8,7 +8,7 @@ import {
 import { boxOf, fixture, type Box } from "./support/fixtures.ts";
 import {
   barFaults,
-  readTimeAndLive,
+  readBarTexts,
   switchFaults,
 } from "./support/comm-graph-bar.ts";
 
@@ -2307,7 +2307,7 @@ test.describe("a time twice as wide", () => {
     ).toHaveText(/^\d\d h \d\d min \d\d s$/);
 
     await expect
-      .poll(async () => barFaults(await readTimeAndLive(page)))
+      .poll(async () => barFaults(await readBarTexts(page)))
       .toEqual([]);
   });
 });

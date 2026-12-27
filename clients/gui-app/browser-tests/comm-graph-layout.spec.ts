@@ -20,7 +20,7 @@ import {
 import {
   barFaults,
   barFaultsAt,
-  readTimeAndLive,
+  readBarTexts,
   wordsFrom,
 } from "./support/comm-graph-bar.ts";
 import { boxOf, fixture } from "./support/fixtures.ts";
@@ -506,7 +506,7 @@ async function timeFaults(page: Page): Promise<string[]> {
   const bar = page.getByTestId("comm-graph-transport");
   if ((await bar.count()) === 0) return ["no bar"];
   if (!(await bar.isVisible())) return [];
-  return barFaults(await readTimeAndLive(page)).map((fault) => `bar: ${fault}`);
+  return barFaults(await readBarTexts(page)).map((fault) => `bar: ${fault}`);
 }
 
 async function cellFaults(page: Page, cell: Cell): Promise<string[]> {
