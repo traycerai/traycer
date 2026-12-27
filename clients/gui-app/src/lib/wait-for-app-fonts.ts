@@ -26,6 +26,9 @@ export function waitForAppFonts(
       clearTimeout(limit);
       resolve();
     };
-    void fonts.load('1em "Figtree Variable"', APP_FONT_SAMPLE).then(done, done);
+    // Called from a callback, so a load that throws at once ends the wait too.
+    void Promise.resolve()
+      .then(() => fonts.load('1em "Figtree Variable"', APP_FONT_SAMPLE))
+      .then(done, done);
   });
 }

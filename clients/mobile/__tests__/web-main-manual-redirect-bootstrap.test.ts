@@ -71,6 +71,8 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
     typeof import("@/lib/host/window-lineage")
   >("@/lib/host/window-lineage");
   vi.doMock("@traycer-clients/gui-app", () => ({
+    APP_FONT_WAIT_LIMIT_MS: 0,
+    waitForAppFonts: () => Promise.resolve(),
     DESKTOP_RETENTION_PROFILE: {},
     MOBILE_RETENTION_PROFILE: {},
     TraycerApp: () => null,
@@ -88,6 +90,8 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
 }
 
 vi.mock("@traycer-clients/gui-app", () => ({
+  APP_FONT_WAIT_LIMIT_MS: 0,
+  waitForAppFonts: () => Promise.resolve(),
   DESKTOP_RETENTION_PROFILE: {},
   MOBILE_RETENTION_PROFILE: {},
   TraycerApp: () => null,

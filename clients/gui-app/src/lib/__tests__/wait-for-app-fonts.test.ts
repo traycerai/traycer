@@ -57,3 +57,29 @@ it("ends the wait when the font fails to load", async () => {
 
   expect(ended).toHaveBeenCalledOnce();
 });
+
+it("ends the wait when the load throws at once", async () => {
+  const ended = vi.fn();
+  void waitForAppFonts(
+    {
+      load: () => {
+        throw new Error("not a font shorthand");
+      },
+    },
+    1000,
+  ).then(ended);
+
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(ended).toHaveBeenCalledOnce();
+});
+
+it("ends the wait where the page has no font set", async () => {
+  const ended = vi.fn();
+  // jsdom has no `document.fonts`.
+  void waitForAppFonts(document.fonts, 1000).then(ended);
+
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(ended).toHaveBeenCalledOnce();
+});
