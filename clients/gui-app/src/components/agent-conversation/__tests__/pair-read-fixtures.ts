@@ -1,7 +1,7 @@
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
-  HostCommunicationGraphPairPageResponseV10,
+  HostCommunicationGraphPairPageResponseV20,
 } from "@traycer/protocol/host/epic/communication-graph";
 
 export function pairCursor(id: number): HostCommunicationGraphCloudFeedCursor {
@@ -12,7 +12,7 @@ export function pairCursor(id: number): HostCommunicationGraphCloudFeedCursor {
 }
 
 export type PairPage = Extract<
-  HostCommunicationGraphPairPageResponseV10,
+  HostCommunicationGraphPairPageResponseV20,
   { readonly result: "page" }
 >;
 export type PairPosition = NonNullable<PairPage["next"]>;

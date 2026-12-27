@@ -32,6 +32,7 @@ import {
   catchUp,
   relist,
   failRead,
+  deliver,
 } from "./agent-conversation-tab-test-support";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -57,6 +58,32 @@ describe("a conversation read through changing computers", () => {
 
     expectBubble("Failover row");
     expectNotice("");
+    expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b"]);
+  });
+
+  it("draws the messages through the next host when the first still serves the older page", async () => {
+    configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
+    pairReadFixture.pages = ["outdated", onlyPage("Failover row")];
+    setup(true, true);
+    await reads(2);
+    const feed = await openedFeed(0);
+
+    expectBubble("Failover row");
+    expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b"]);
+    // The pair's own tail, from where its page left it.
+    expect(feed.readSinceCursor()).toEqual(pairCursor(101));
+    expect(openerCalls.calls).toHaveLength(1);
+  });
+
+  it("shows the whole feed's messages when every host still serves the older page", async () => {
+    configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
+    pairReadFixture.pages = ["outdated", "outdated"];
+    setup(true, true);
+    await reads(2);
+
+    await deliver(await wholeFeed(0), [liveMessage("Whole feed row")]);
+
+    expectBubble("Whole feed row");
     expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b"]);
   });
 

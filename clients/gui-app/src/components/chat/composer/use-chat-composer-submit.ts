@@ -7,6 +7,12 @@ import {
   useState,
 } from "react";
 import type { RefObject } from "react";
+import { useStore } from "zustand";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import {
+  captureDraftOwnerLifetime,
+  draftOwnerLifetimeCurrent,
+} from "@/lib/persist/draft-owner";
 import type {
   ChatActiveTurn,
   ChatQueueDeliveryPolicy,
@@ -89,10 +95,7 @@ import {
   type SideChatCommandName,
 } from "@/lib/chats/side-chat-command";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
-import type {
-  ComposerToolbarStore,
-  ComposerToolbarStoreState,
-} from "@/stores/composer/composer-toolbar-store";
+import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { Attachment } from "@/lib/composer/types";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -134,7 +137,12 @@ export type ComposerFilesSupply = (
   toSideChat: boolean,
 ) => Promise<MessageFilesOutcome> | null;
 
+const UNCONFIRMED_SEND = "Couldn't confirm the send. Try again.";
+
 interface UseChatComposerSubmitArgs {
+  readonly editorReadyTick?: number;
+  readonly activeBox?: boolean;
+  readonly readBoxRevision?: () => number;
   readonly taskId: string;
   /** This composer's chat in its task: where its draft is kept. */
   readonly draftAddress: ChatDraftAddress;
@@ -383,6 +391,9 @@ export function useChatComposerSubmit(
 ): ChatComposerSubmitResult {
   const {
     taskId,
+    activeBox,
+    readBoxRevision,
+    editorReadyTick,
     draftAddress,
     draftStored,
     textOnly,
@@ -418,74 +429,71 @@ export function useChatComposerSubmit(
   const appendMessage = useChatStore((state) => state.appendMessage);
   const takeWritePress = useWritePress();
   const { connectionStatus } = use(QueuedMessageStagesContext);
+  const gate = composerSendRefusal({
+    activeTurnStatus,
+    hasPendingApprovals,
+    sendDisabled,
+    workspaceBlocked,
+    imagesUnsupported,
+    attachmentPreparationPending,
+  });
   // LIVE, for the same reason `submitBlockedRef` is: the re-checks that run
   // after an awaited read log from a continuation that holds the closure of the
   // render that started it, and the stream going away is exactly what it is
   // there to name.
   const liveSendBlockRef = useRef({
     connectionStatus,
-    sendDisabled,
+    gate,
     sendDisabledHint,
-    workspaceBlocked,
   });
   useLayoutEffect(() => {
     liveSendBlockRef.current = {
       connectionStatus,
-      sendDisabled,
+      gate,
       sendDisabledHint,
-      workspaceBlocked,
     };
-  }, [connectionStatus, sendDisabled, sendDisabledHint, workspaceBlocked]);
+  }, [connectionStatus, gate, sendDisabledHint]);
   // When the last refused-submit line was written, for the window above.
   const lastRefusedSubmitLogAt = useRef<number | null>(null);
   const refusedSubmitLogDue = useCallback((): boolean => {
     const last = lastRefusedSubmitLogAt.current;
     return last === null || Date.now() - last >= REFUSED_SUBMIT_LOG_WINDOW_MS;
   }, []);
-  // Whether a refusal now has anything to do, checked before the draft is read
-  // for it: Send's tooltip opens for each one, the line and the toast wait for
-  // their window.
-  const refusedSubmitDue = useCallback((): boolean => {
-    const { sendDisabled, workspaceBlocked } = liveSendBlockRef.current;
-    if (sendDisabled !== true && !workspaceBlocked) return false;
-    return (sendNoticeRef?.current ?? null) !== null || refusedSubmitLogDue();
-  }, [refusedSubmitLogDue, sendNoticeRef]);
   const noteRefusedSubmit = useCallback(
     (stage: RefusedSubmitStage): void => {
-      if (!refusedSubmitDue()) return;
-      const tooltip = sendNoticeRef?.current ?? null;
+      const live = liveSendBlockRef.current;
+      const tooltip =
+        live.sendDisabledHint === null
+          ? null
+          : (sendNoticeRef?.current ?? null);
       tooltip?.open();
       if (!refusedSubmitLogDue()) return;
       lastRefusedSubmitLogAt.current = Date.now();
-      const live = liveSendBlockRef.current;
+      let reason: string | null = live.gate;
+      if (stage === "not-accepted" || stage === "preparing") reason = stage;
+      else if (
+        live.gate === "send-disabled" &&
+        live.connectionStatus !== "open"
+      )
+        reason = "stream-not-open";
       // Ids and a status only - never the draft, and no account identifier.
       appLogger.info("[composer] submit refused: send disabled", {
         chatId: taskId,
         hostId: targetHostId,
         connectionStatus: live.connectionStatus,
-        reason:
-          live.connectionStatus === "open"
-            ? "send-disabled"
-            : "stream-not-open",
+        reason,
         stage,
       });
       // The same refusal, said to the user where no tooltip says it. Shares
       // the log's window, so a held Enter raises one notice, and the id makes
-      // a repeat replace it in place instead of stacking. Nothing to say when
-      // the composer gave no reason.
-      if (live.sendDisabledHint !== null && tooltip === null) {
-        toast.info(live.sendDisabledHint, {
+      // a repeat replace it in place instead of stacking.
+      if (tooltip === null) {
+        toast.info(live.sendDisabledHint ?? UNCONFIRMED_SEND, {
           id: `chat-composer-send-disabled:${taskId}`,
         });
       }
     },
-    [
-      refusedSubmitDue,
-      refusedSubmitLogDue,
-      sendNoticeRef,
-      targetHostId,
-      taskId,
-    ],
+    [refusedSubmitLogDue, sendNoticeRef, targetHostId, taskId],
   );
   // The LIVE queue-edit target, for the continuation to re-check. A captured
   // value cannot answer "is this still the submit the user asked for" - that is
@@ -637,58 +645,43 @@ export function useChatComposerSubmit(
               settings: input.settings,
             }),
             true);
-      if (accepted === false) return false;
+      if (accepted === false) {
+        noteRefusedSubmit("not-accepted");
+        return false;
+      }
       const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
       if (accepted === true) {
         clearAcceptedDraft(deferHostDelete);
         return true;
       }
-      // Deferred behind the tile's consent dialog. The text stays in place
-      // while it is open, exactly as a refusal leaves it; a confirmed send
-      // then clears it as an immediate accept would, and a dismissed one
-      // keeps it. Without this the confirmed send left its text behind as a
-      // second copy of the queued message.
-      //
-      // Cleared only while the draft is still the one that was sent. The
-      // dialog is modal, so this editor cannot move it, but another window's
-      // mirror can replace it meanwhile; `revision` moves on every real
-      // change (see `DraftState.revision`), and a newer draft is not the
-      // sent text, so it stays.
+      // The tile can defer for consent or for the opening queue's storage
+      // lock. The queue reports its own refusal; dismissing consent is quiet.
+      // Neither path may clear an edit made while the answer was pending.
+      const sentEdits = readBoxRevision?.();
       const sentRevision = readComposerDraftSnapshot(storedDraft).revision;
       void accepted.then((confirmed) => {
-        if (!confirmed) return;
+        if (!confirmed || sentEdits !== readBoxRevision?.()) return;
         if (readComposerDraftSnapshot(storedDraft).revision !== sentRevision)
           return;
         clearAcceptedDraft(deferHostDelete);
       });
       return true;
     },
-    [appendMessage, clearAcceptedDraft, onSubmitMessage, storedDraft, taskId],
+    [
+      appendMessage,
+      readBoxRevision,
+      clearAcceptedDraft,
+      noteRefusedSubmit,
+      onSubmitMessage,
+      storedDraft,
+      taskId,
+    ],
   );
 
   // The conditions that block a live submit, shared verbatim between the live
   // `submitDraft` path and the deferred `onRestart` confirm so a guard added to
   // one path can never miss the other.
-  const submitBlocked = useCallback(
-    (): boolean =>
-      composerSendRefusal({
-        activeTurnStatus,
-        hasPendingApprovals,
-        sendDisabled,
-        workspaceBlocked,
-        imagesUnsupported,
-        attachmentPreparationPending,
-      }) !== null,
-    [
-      activeTurnStatus,
-      attachmentPreparationPending,
-      hasPendingApprovals,
-      imagesUnsupported,
-      sendDisabled,
-      workspaceBlocked,
-    ],
-  );
-
+  const submitBlocked = useCallback(() => gate !== null, [gate]);
   // The LIVE blocking predicate, for the deferred confirmation's continuation.
   // `submitBlocked` is rebuilt per render from props; a continuation holds the
   // one from the render it started in, which is the render before the block.
@@ -740,6 +733,84 @@ export function useChatComposerSubmit(
     steerProtocolSupported,
   ]);
 
+  // This is an intent to send the visible document. It never owns a copy
+  // to dispatch later. Readiness must still find the very same box and text.
+  const pendingPress = useRef<{
+    readonly source: ChatComposerSubmitSource;
+    readonly press: WritePress;
+    readonly current: (
+      editor: ComposerPromptEditorHandle,
+      stored: boolean,
+    ) => boolean;
+  } | null>(null);
+  const selection = useStore(toolbarStore, (state) => state.selection);
+  useLayoutEffect(
+    () => () => {
+      pendingPress.current = null;
+    },
+    [
+      activeBox,
+      taskId,
+      draftAddress.epicId,
+      draftAddress.chatId,
+      targetHostId,
+      queueEditTargetId,
+      toolbarStore,
+      selection.harnessId,
+      selection.profileId,
+    ],
+  );
+
+  const waitForReady = useCallback(
+    (
+      press: WritePress,
+      source: ChatComposerSubmitSource,
+      editor: ComposerPromptEditorHandle | null,
+      editorContent: JsonContent,
+    ) => {
+      if (activeBox === false) {
+        noteRefusedSubmit("not-accepted");
+        return;
+      }
+      const lifetime = captureDraftOwnerLifetime();
+      const edits = readBoxRevision?.();
+      const generation = captureComposerSubmitGeneration(
+        () => readComposerDraftSnapshot(storedDraft).revision,
+      );
+      const incarnation = editor?.getEditorIncarnation() ?? null;
+      const model = toolbarStore.getState().selection.modelSlug;
+      pendingPress.current = {
+        press,
+        source,
+        current: (live, stored) =>
+          !writePressEnded(press) &&
+          (lifetime === null
+            ? captureDraftOwnerLifetime() === null
+            : draftOwnerLifetimeCurrent(lifetime)) &&
+          edits === readBoxRevision?.() &&
+          (!draftStored || (stored && generation.stillCurrent())) &&
+          (incarnation === null ||
+            live.getEditorIncarnation() === incarnation) &&
+          (composerModelUnresolved(model) ||
+            toolbarStore.getState().selection.modelSlug === model) &&
+          jsonValuesEqual(live.getJSON(), editorContent),
+      };
+      appLogger.info("[composer] submit waiting", {
+        chatId: taskId,
+        reason: !editor?.isReady() ? "editor" : "model",
+      });
+    },
+    [
+      activeBox,
+      readBoxRevision,
+      draftStored,
+      noteRefusedSubmit,
+      storedDraft,
+      taskId,
+      toolbarStore,
+    ],
+  );
+
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       // The account this Send is made as, taken at the press before any wait.
@@ -754,48 +825,35 @@ export function useChatComposerSubmit(
       // not answered yet, which a fresh tab on a reconnecting host is) says
       // nothing about whether the user typed a message, and a refused send
       // with a typed message is exactly what the notice is for.
-      const readDraftToSend = (): ReadDraft | null => {
-        const toolbar = toolbarStore.getState();
-        const editor = editorRef.current;
-        // A handle exists from the owner's first commit, before Tiptap's async
-        // `useEditor` resolves - `getJSON()`/`clear()` silently no-op until
-        // then, so a submit in that window would read the fallback initial JSON
-        // and clear nothing, letting the just-submitted text resurrect once the
-        // editor finishes initializing from that same stale initial content.
-        if (editor === null || !editor.isReady()) return null;
-        if (annotationPrepFlight.current) return null;
-        const { annotationRecords } = readDraftSidecars(storedDraft);
-        const editorContent = editor.getJSON();
-        const contentText =
-          extractPlainTextFromComposerJSONContent(editorContent);
-        if (
-          isEmptyComposerSubmit({
-            contentText,
-            editorContent,
-            annotationRecords,
-          })
-        ) {
-          return null;
-        }
-        return { toolbar, editor, annotationRecords, editorContent };
-      };
-      const readSendableDraft = (): ReadDraft | null => {
-        if (
-          composerModelUnresolved(toolbarStore.getState().selection.modelSlug)
-        ) {
-          return null;
-        }
-        return readDraftToSend();
-      };
+      pendingPress.current = null;
+      const toolbar = toolbarStore.getState();
+      const editor = editorRef.current;
+      const { annotationRecords } = readDraftSidecars(storedDraft);
+      const editorContent =
+        editor?.getJSON() ?? readComposerDraftSnapshot(storedDraft).content;
+      if (
+        isEmptyComposerSubmit({
+          contentText: extractPlainTextFromComposerJSONContent(editorContent),
+          editorContent,
+          annotationRecords,
+        })
+      )
+        return;
       if (submitBlocked()) {
-        if (refusedSubmitDue() && readDraftToSend() !== null) {
-          noteRefusedSubmit("initial");
-        }
+        noteRefusedSubmit("initial");
         return;
       }
-      const draft = readSendableDraft();
-      if (draft === null) return;
-      const { toolbar, editor, annotationRecords, editorContent } = draft;
+      if (annotationPrepFlight.current) {
+        noteRefusedSubmit("preparing");
+        return;
+      }
+      if (
+        !editor?.isReady() ||
+        composerModelUnresolved(toolbar.selection.modelSlug)
+      ) {
+        waitForReady(press, source, editor, editorContent);
+        return;
+      }
 
       const submitPreparedDraft = (
         annotationImages: ReadonlyArray<AnnotationImageAtom>,
@@ -1380,13 +1438,36 @@ export function useChatComposerSubmit(
       getQueuedSteerRestartConfirmationSupported,
       getSteerWithOtherSettingsEndsTurn,
       noteRefusedSubmit,
-      refusedSubmitDue,
+      waitForReady,
       submitBlocked,
       targetHostId,
       taskId,
       toolbarStore,
     ],
   );
+  // Both editor readiness and catalogue resolution are observable. Consume
+  // before re-entry so another render cannot send the same press twice.
+  useLayoutEffect(() => {
+    const pending = pendingPress.current;
+    const editor = editorRef.current;
+    if (
+      !pending ||
+      !editor?.isReady() ||
+      composerModelUnresolved(selection.modelSlug)
+    )
+      return;
+    pendingPress.current = null;
+    if (!pending.current(editor, draftStored)) return;
+    startingReentryPress.current = pending.press;
+    submitDraft(pending.source);
+  }, [
+    draftStored,
+    editorReadyTick,
+    selection.modelSlug,
+    editorRef,
+    submitDraft,
+  ]);
+
   // The re-entry itself. Declared AFTER `submitDraft` so it can name it
   // directly - that is the whole point of routing through state instead of a
   // ref. The source is taken and cleared before the call, so a `submitDraft`
@@ -1654,12 +1735,6 @@ export function useChatComposerSubmit(
 type ConflictAnswer = "restart" | "wait";
 
 /** A composer draft with something in it, read for a submit. */
-interface ReadDraft {
-  readonly toolbar: ComposerToolbarStoreState;
-  readonly editor: ComposerPromptEditorHandle;
-  readonly annotationRecords: ReadonlyArray<BrowserAnnotationRecord>;
-  readonly editorContent: JsonContent;
-}
 
 /**
  * At most one refused-submit line (and toast) per this window, counted from
@@ -1670,6 +1745,8 @@ const REFUSED_SUBMIT_LOG_WINDOW_MS = 2_000;
 
 /** Which of the submit's block checks refused: the first, or a live re-check. */
 type RefusedSubmitStage =
+  | "preparing"
+  | "not-accepted"
   | "initial"
   | "after-attachments"
   | "after-confirmation";

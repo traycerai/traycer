@@ -749,7 +749,7 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
   });
 
 /**
- * # `host.communicationGraph.readPairPage@1.0` - one page of a pair's messages
+ * # `host.communicationGraph.readPairPage@2.0` - one page of a pair's messages
  *
  * The messages two sides of a task sent each other, from the newest back, one
  * bounded page at a time: what a view of one conversation shows at once,
@@ -793,6 +793,10 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  *   when the feed had no events in the snapshot: open it from the start.
  * - It takes no idempotency key: a kept answer would hide the messages that
  *   arrived since. A peer refuses a call with one.
+ * - No peer serves `@1.0` beside it. That version pages by arrival, and its
+ *   first request has the same shape as this one's, so only the major tells the
+ *   two apart. Between a caller of one and a peer of the other the call fails,
+ *   and the caller reads the feed as before.
  * - A view reads this method only through `readCommunicationGraphPairPage`
  *   (`clients/shared/host-client/communication-graph-reads.ts`), which parses
  *   what a peer of its own version hands on unread.
@@ -856,7 +860,7 @@ const hostCommunicationGraphPairEventSchemaV10 = lazySchema(() =>
   }),
 );
 
-export const hostCommunicationGraphPairPageRequestSchemaV10 = lazySchema(() =>
+export const hostCommunicationGraphPairPageRequestSchemaV20 = lazySchema(() =>
   z.object({
     epicId: z.string().min(1).max(191),
     sides: z.object({
@@ -877,7 +881,7 @@ export const hostCommunicationGraphPairPageRequestSchemaV10 = lazySchema(() =>
   }),
 );
 
-export const hostCommunicationGraphPairPageResponseSchemaV10 = lazySchema(() =>
+export const hostCommunicationGraphPairPageResponseSchemaV20 = lazySchema(() =>
   z.discriminatedUnion("result", [
     z.object({
       result: z.literal("page"),
@@ -901,15 +905,15 @@ export const hostCommunicationGraphPairPageResponseSchemaV10 = lazySchema(() =>
     }),
   ]),
 );
-export type HostCommunicationGraphPairPageResponseV10 = z.infer<
-  typeof hostCommunicationGraphPairPageResponseSchemaV10
+export type HostCommunicationGraphPairPageResponseV20 = z.infer<
+  typeof hostCommunicationGraphPairPageResponseSchemaV20
 >;
 
-export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
+export const hostCommunicationGraphReadPairPageV20 = defineRpcContract({
   method: "host.communicationGraph.readPairPage",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: hostCommunicationGraphPairPageRequestSchemaV10,
-  responseSchema: hostCommunicationGraphPairPageResponseSchemaV10,
+  schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: hostCommunicationGraphPairPageRequestSchemaV20,
+  responseSchema: hostCommunicationGraphPairPageResponseSchemaV20,
 });
 
 /**
@@ -921,7 +925,7 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  */
 export const environmentCommunicationGraphPairPageRequestSchemaV10 = lazySchema(
   () =>
-    hostCommunicationGraphPairPageRequestSchemaV10.extend({
+    hostCommunicationGraphPairPageRequestSchemaV20.extend({
       environmentId: z.string().min(1).max(36),
     }),
 );
@@ -930,7 +934,7 @@ export const environmentCommunicationGraphReadPairPageV10 = defineRpcContract({
   method: "environment.communicationGraph.readPairPage",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: environmentCommunicationGraphPairPageRequestSchemaV10,
-  responseSchema: hostCommunicationGraphPairPageResponseSchemaV10,
+  responseSchema: hostCommunicationGraphPairPageResponseSchemaV20,
 });
 
 /**

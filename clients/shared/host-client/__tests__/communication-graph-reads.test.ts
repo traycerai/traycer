@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   SERVES_EVERY_INSTALLED_MAJOR,
+  type SchemaVersion,
   splitConnectionManifest,
 } from "@traycer/protocol/framework/index";
 import type { HostFrame } from "@traycer/protocol/framework/ws-protocol";
@@ -25,6 +26,13 @@ const REQUEST_ID = "req-graph-read";
 const A = "018f2e34-1234-7abc-8def-000000000001";
 const B = "018f2e34-1234-7abc-8def-000000000002";
 const C = "018f2e34-1234-7abc-8def-000000000003";
+
+/** What a peer of this client's own versions lists. */
+const PEER_MANIFEST = splitConnectionManifest(
+  hostRpcRegistry,
+  RELEASED_FLOOR_METHOD_NAMES,
+  SERVES_EVERY_INSTALLED_MAJOR,
+);
 
 /**
  * A `HostClient` over the real socket client, and a peer that lists every
@@ -56,32 +64,35 @@ function hostAnswering() {
   client.setRequestContext(createRendererContextFixture({}));
   const socketCreated = nextSocket();
 
-  /** Opens the connection, up to the request frame being sent. */
-  async function requested(): Promise<void> {
+  /** Opens the connection, up to the open frame being sent. */
+  async function opened() {
     await socketCreated;
     const { socket } = sockets[0];
     const openSent = socket.nextSend();
     socket.fireOpen();
     await openSent;
+    return socket;
+  }
+
+  /** Opens the connection, up to the request frame being sent. */
+  async function requested(): Promise<void> {
+    const socket = await opened();
     const requestSent = socket.nextSend();
-    socket.fireMessage({
-      kind: "openAck",
-      ...splitConnectionManifest(
-        hostRpcRegistry,
-        RELEASED_FLOOR_METHOD_NAMES,
-        SERVES_EVERY_INSTALLED_MAJOR,
-      ),
-    });
+    socket.fireMessage({ kind: "openAck", ...PEER_MANIFEST });
     await requestSent;
   }
 
-  async function answer(method: string, result: unknown): Promise<void> {
+  async function answer(
+    method: string,
+    schemaVersion: SchemaVersion,
+    result: unknown,
+  ): Promise<void> {
     await requested();
     const frame: HostFrame = {
       kind: "response",
       requestId: REQUEST_ID,
       method,
-      schemaVersion: { major: 1, minor: 0 },
+      schemaVersion,
       result,
       error: null,
     };
@@ -91,6 +102,7 @@ function hostAnswering() {
   return {
     reader: client.createRequester(mockLocalHostEntry),
     messenger,
+    opened,
     requested,
     answer,
   };
@@ -147,13 +159,15 @@ const PAIR_ANSWER = {
 describe.each([
   {
     method: "host.communicationGraph.readPairPage" as const,
+    schemaVersion: { major: 2, minor: 0 },
     params: PAIR_PARAMS,
   },
   {
     method: "environment.communicationGraph.readPairPage" as const,
+    schemaVersion: { major: 1, minor: 0 },
     params: { ...PAIR_PARAMS, environmentId: "environment-1" },
   },
-])("$method read", ({ method, params }) => {
+])("$method read", ({ method, schemaVersion, params }) => {
   async function read(result: unknown) {
     const peer = hostAnswering();
     const settled = readCommunicationGraphPairPage(
@@ -165,7 +179,7 @@ describe.each([
       (value) => ({ value, error: null }),
       (error: unknown) => ({ value: null, error }),
     );
-    await peer.answer(method, result);
+    await peer.answer(method, schemaVersion, result);
     return settled;
   }
 
@@ -179,11 +193,10 @@ describe.each([
     expect(outcome.value).toStrictEqual(PAIR_ANSWER);
   });
 
-  it("refuses an older peer's answer with before and no next", async () => {
+  it("refuses an answer without next", async () => {
     const outcome = await read({
       result: "page",
       events: [PAIR_EVENT],
-      before: { ingestVersion: 1, eventId: A },
       resumeCursor: null,
     });
 
@@ -232,7 +245,7 @@ describe.each([
       params,
       OPTIONS,
     );
-    await peer.answer(method, PAIR_ANSWER);
+    await peer.answer(method, schemaVersion, PAIR_ANSWER);
     await pending;
 
     expect(sent).toHaveBeenCalledWith(
@@ -257,5 +270,32 @@ describe.each([
     caller.abort();
 
     await expect(pending).rejects.toBeInstanceOf(HostRequestControlFlowError);
+  });
+});
+
+describe("host.communicationGraph.readPairPage against a relay at 1.0", () => {
+  it("is refused before a request frame is sent", async () => {
+    const peer = hostAnswering();
+    const pending = readCommunicationGraphPairPage(
+      peer.reader,
+      "host.communicationGraph.readPairPage",
+      PAIR_PARAMS,
+      OPTIONS,
+    );
+    const socket = await peer.opened();
+    const sent = socket.nextSend().then(() => "a request was sent");
+    socket.fireMessage({
+      kind: "openAck",
+      manifest: PEER_MANIFEST.manifest,
+      optionalManifest: {
+        ...PEER_MANIFEST.optionalManifest,
+        "host.communicationGraph.readPairPage": { major: 1, minor: 0 },
+      },
+    });
+
+    await expect(Promise.race([pending, sent])).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof HostRpcError && error.code === "DOWNGRADE_UNSUPPORTED",
+    );
   });
 });

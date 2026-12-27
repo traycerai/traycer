@@ -8,7 +8,7 @@
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
-  HostCommunicationGraphPairPageResponseV10,
+  HostCommunicationGraphPairPageResponseV20,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { AgentConversationSides } from "@/components/agent-conversation/agent-conversation-rows";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
@@ -19,7 +19,7 @@ import {
 import { ownCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
 
 export type PairPageOf = Extract<
-  HostCommunicationGraphPairPageResponseV10,
+  HostCommunicationGraphPairPageResponseV20,
   { readonly result: "page" }
 >;
 /** A place in the order of the pages: when a message was sent, and its event id. */

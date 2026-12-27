@@ -4,9 +4,9 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import {
   environmentCommunicationGraphPairPageRequestSchemaV10,
   environmentCommunicationGraphReadPairPageV10,
-  hostCommunicationGraphPairPageRequestSchemaV10,
-  hostCommunicationGraphPairPageResponseSchemaV10,
-  hostCommunicationGraphReadPairPageV10,
+  hostCommunicationGraphPairPageRequestSchemaV20,
+  hostCommunicationGraphPairPageResponseSchemaV20,
+  hostCommunicationGraphReadPairPageV20,
 } from "@traycer/protocol/host/epic/communication-graph";
 
 const METHOD = "host.communicationGraph.readPairPage" as const;
@@ -50,19 +50,25 @@ const cloudFeedEvent = {
 };
 
 describe.each([
-  { method: METHOD, contract: hostCommunicationGraphReadPairPageV10 },
+  {
+    method: METHOD,
+    major: 2,
+    line: hostRpcRegistry[METHOD][2],
+    contract: hostCommunicationGraphReadPairPageV20,
+  },
   {
     method: "environment.communicationGraph.readPairPage" as const,
+    major: 1,
+    line: hostRpcRegistry["environment.communicationGraph.readPairPage"][1],
     contract: environmentCommunicationGraphReadPairPageV10,
   },
-])("$method registration", ({ method, contract }) => {
-  it("registers as optional 1.0 and stays off the released floor", () => {
-    const entry = hostRpcRegistry[method];
-    expect(entry.degrade).toEqual({ kind: "unsupported" });
-    expect(entry[1].latestMinor).toBe(0);
-    expect(entry[1].versions[0].contract).toBe(contract);
-    expect(entry[1].versions[0].contract.schemaVersion).toEqual({
-      major: 1,
+])("$method registration", ({ method, major, line, contract }) => {
+  it("registers as optional at its own major and stays off the released floor", () => {
+    expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
+    expect(line.latestMinor).toBe(0);
+    expect(line.versions[0].contract).toBe(contract);
+    expect(line.versions[0].contract.schemaVersion).toEqual({
+      major,
       minor: 0,
     });
     expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
@@ -70,9 +76,13 @@ describe.each([
 });
 
 describe(METHOD, () => {
+  it("serves no 1.0", () => {
+    expect(hostRpcRegistry[METHOD]).not.toHaveProperty("1");
+  });
+
   it("accepts side, identifier, row and byte boundaries", () => {
     expect(
-      hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+      hostCommunicationGraphPairPageRequestSchemaV20.safeParse({
         ...request,
         epicId: "e".repeat(191),
         sides: { a: ["x".repeat(191)], b: ["y".repeat(191)] },
@@ -81,7 +91,7 @@ describe(METHOD, () => {
       }).success,
     ).toBe(true);
     expect(
-      hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+      hostCommunicationGraphPairPageRequestSchemaV20.safeParse({
         ...request,
         sides: {
           a: Array.from({ length: 32 }, () => "a"),
@@ -96,13 +106,13 @@ describe(METHOD, () => {
 
   it("pages by a stored position and refuses an arrival cursor", () => {
     expect(
-      hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+      hostCommunicationGraphPairPageRequestSchemaV20.safeParse({
         ...request,
         before: position,
       }).success,
     ).toBe(true);
     expect(
-      hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+      hostCommunicationGraphPairPageRequestSchemaV20.safeParse({
         ...request,
         before: cursor,
       }).success,
@@ -149,7 +159,7 @@ describe(METHOD, () => {
     ];
     for (const candidate of invalid) {
       expect(
-        hostCommunicationGraphPairPageRequestSchemaV10.safeParse(candidate)
+        hostCommunicationGraphPairPageRequestSchemaV20.safeParse(candidate)
           .success,
       ).toBe(false);
     }
@@ -157,19 +167,19 @@ describe(METHOD, () => {
 
   it("refuses empty and oversized sides on side B", () => {
     expect(
-      hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+      hostCommunicationGraphPairPageRequestSchemaV20.safeParse({
         ...request,
         sides: { a: ["a"], b: [] },
       }).success,
     ).toBe(false);
     expect(
-      hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+      hostCommunicationGraphPairPageRequestSchemaV20.safeParse({
         ...request,
         sides: { a: ["a"], b: Array.from({ length: 33 }, () => "b") },
       }).success,
     ).toBe(false);
     expect(
-      hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+      hostCommunicationGraphPairPageRequestSchemaV20.safeParse({
         ...request,
         sides: { a: ["a"], b: [""] },
       }).success,
@@ -183,14 +193,14 @@ describe(METHOD, () => {
       "event-4",
     ]) {
       expect(
-        hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+        hostCommunicationGraphPairPageRequestSchemaV20.safeParse({
           ...request,
           before: { capturedAt: 4, eventId },
         }).success,
       ).toBe(false);
     }
     expect(
-      hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+      hostCommunicationGraphPairPageRequestSchemaV20.safeParse({
         ...request,
         before: { capturedAt: -1, eventId: cursor.eventId },
       }).success,
@@ -199,7 +209,7 @@ describe(METHOD, () => {
 
   it("requires before to be present even when there is no previous page", () => {
     expect(
-      hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+      hostCommunicationGraphPairPageRequestSchemaV20.safeParse({
         epicId: request.epicId,
         sides: request.sides,
         maxRows: request.maxRows,
@@ -210,7 +220,7 @@ describe(METHOD, () => {
 
   it("parses an empty page", () => {
     expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
+      hostCommunicationGraphPairPageResponseSchemaV20.safeParse({
         result: "page",
         events: [],
         next: null,
@@ -221,7 +231,7 @@ describe(METHOD, () => {
 
   it("defaults a missing peer epic on a cloud-feed a2a event", () => {
     expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.parse({
+      hostCommunicationGraphPairPageResponseSchemaV20.parse({
         result: "page",
         events: [cloudFeedEvent],
         next: null,
@@ -242,7 +252,7 @@ describe(METHOD, () => {
       { result: "page", events: [], next: position, resumeCursor: null },
     ]) {
       expect(
-        hostCommunicationGraphPairPageResponseSchemaV10.parse(answer),
+        hostCommunicationGraphPairPageResponseSchemaV20.parse(answer),
       ).toEqual(answer);
     }
   });
@@ -254,7 +264,7 @@ describe(METHOD, () => {
       { result: "page", events: [], before: null, resumeCursor: null },
     ]) {
       expect(
-        hostCommunicationGraphPairPageResponseSchemaV10.safeParse(answer)
+        hostCommunicationGraphPairPageResponseSchemaV20.safeParse(answer)
           .success,
       ).toBe(false);
     }
@@ -266,7 +276,7 @@ describe(METHOD, () => {
       eventId: `event-${index}`,
     }));
     expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
+      hostCommunicationGraphPairPageResponseSchemaV20.safeParse({
         result: "page",
         events,
         next: null,
@@ -274,7 +284,7 @@ describe(METHOD, () => {
       }).success,
     ).toBe(true);
     expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
+      hostCommunicationGraphPairPageResponseSchemaV20.safeParse({
         result: "page",
         events: [...events, { ...cloudFeedEvent, eventId: "event-200" }],
         next: null,
@@ -285,7 +295,7 @@ describe(METHOD, () => {
 
   it("refuses notice events in pair pages", () => {
     expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
+      hostCommunicationGraphPairPageResponseSchemaV20.safeParse({
         result: "page",
         events: [{ ...cloudFeedEvent, kind: "a2a_notice" }],
         next: null,
@@ -301,10 +311,10 @@ describe(METHOD, () => {
       next: null,
     };
     expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.safeParse(base).success,
+      hostCommunicationGraphPairPageResponseSchemaV20.safeParse(base).success,
     ).toBe(false);
     expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
+      hostCommunicationGraphPairPageResponseSchemaV20.safeParse({
         ...base,
         resumeCursor: { ingestVersion: 1, eventId: "bad-cursor" },
       }).success,
@@ -313,7 +323,7 @@ describe(METHOD, () => {
 
   it("keeps a single oversized message representable", () => {
     expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
+      hostCommunicationGraphPairPageResponseSchemaV20.safeParse({
         result: "page",
         events: [
           { ...cloudFeedEvent, messageText: "x".repeat(2 * 1024 * 1024) },
@@ -332,20 +342,20 @@ describe(METHOD, () => {
       "upgrade-required",
     ]) {
       expect(
-        hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
+        hostCommunicationGraphPairPageResponseSchemaV20.safeParse({
           result: "unavailable",
           reason,
         }).success,
       ).toBe(true);
     }
     expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
+      hostCommunicationGraphPairPageResponseSchemaV20.safeParse({
         result: "unavailable",
         reason: "cloud-error",
       }).success,
     ).toBe(false);
     expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
+      hostCommunicationGraphPairPageResponseSchemaV20.safeParse({
         result: "future-result",
       }).success,
     ).toBe(false);

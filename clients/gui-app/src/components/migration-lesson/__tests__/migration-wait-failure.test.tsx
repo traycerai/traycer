@@ -256,13 +256,10 @@ describe("migration failure window", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     task.leave();
 
-    let listCanLoad = false;
     const movedTask = await openTask({
       ...defaultTask(),
       listAnswer: () =>
-        listCanLoad
-          ? Promise.resolve(listOf([]))
-          : Promise.reject(new Error("The list is not complete yet")),
+        Promise.reject(new Error("The list is not complete yet")),
     });
     await movedTask.saySnapshot(
       { state: "due", migratedAt: 81, hideForOtherTasks: "off" },
@@ -274,10 +271,10 @@ describe("migration failure window", () => {
       "authorityEpochChanged",
       1,
     );
-    await movedTask.refreshList();
+    await movedTask.waitForListFailure();
     expect(movedTask.windowNode()).toBeNull();
 
-    listCanLoad = true;
+    movedTask.setListAnswer(() => Promise.resolve(listOf([])));
     await movedTask.refreshList();
     expect(movedTask.windowNode()).not.toBeNull();
     expect(movedTask.windowNode()?.getAttribute("data-layout")).toBe("banded");

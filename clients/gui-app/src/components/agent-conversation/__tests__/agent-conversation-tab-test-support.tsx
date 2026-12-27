@@ -185,12 +185,16 @@ export type PairReadAnswerFixture =
   | PairReadPageFixture
   | PairReadUnavailableFixture;
 
-/** `fail` is a read that throws, `denied` one the cloud forbids. */
+/**
+ * `fail` is a read that throws, `denied` one the cloud forbids, `outdated` one
+ * the app refuses to send to a computer that serves only the older version.
+ */
 export type PairReadQueued =
   | PairReadAnswerFixture
   | Promise<PairReadAnswerFixture>
   | "fail"
-  | "denied";
+  | "denied"
+  | "outdated";
 
 interface PairReadRequestFixture {
   readonly before: PairPosition | null;
@@ -234,6 +238,7 @@ const pairReadFixture = vi.hoisted(() => {
           reads.reached(fixture.requests.length);
           const response = fixture.pages.shift();
           if (response === "denied") return Promise.reject(forbidden());
+          if (response === "outdated") return Promise.reject(unservedVersion());
           return response === undefined || response === "fail"
             ? Promise.reject(new Error("pair read unavailable"))
             : Promise.resolve(response);
@@ -256,6 +261,16 @@ export function forbidden(): HostRpcError {
     code: "FORBIDDEN",
     message: "not allowed",
     requestId: "pair-read-forbidden",
+    method: "host.communicationGraph.readPairPage",
+    fatalDetails: null,
+  });
+}
+
+function unservedVersion(): HostRpcError {
+  return new HostRpcError({
+    code: "DOWNGRADE_UNSUPPORTED",
+    message: "Host serves no allowed wire version",
+    requestId: "pair-read-outdated",
     method: "host.communicationGraph.readPairPage",
     fatalDetails: null,
   });
