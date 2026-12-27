@@ -22,14 +22,14 @@ import { AdminOnly } from "./admin-only";
 import { ChoiceSelect } from "./choice-select";
 import { LATER_SKILLS_ON_OR_OFF } from "./skill-starts";
 import { focusOpenTab } from "./focus-open-tab";
-import { MadeHereRow } from "./made-here-row";
+import { NewSkillsFromAgents } from "./new-skills-from-agents";
 import { PausedMark } from "./paused-mark";
 import { RepositoryRow } from "./repository-row";
 import { LOCK_TOOLTIP_MEMBER } from "./skill-dialog-words";
 import { listRows, sourceKey, type ListRow } from "./skill-list-model";
 import { skillCount } from "./skill-count";
 import { SkillListRead } from "./skill-list-read";
-import { MADE_HERE, TRAYCER } from "./skill-table-model";
+import { TRAYCER } from "./skill-table-model";
 import { TableBox } from "./skill-table-parts";
 import { SkillsFrom, SourceRow } from "./source-row";
 import { unavailableAria } from "./unavailable-aria";
@@ -63,10 +63,10 @@ export function SourcesTab(props: {
               repositories={repositories}
             />
           )}
-          <AgentsSwitch
+          <Agents
             environmentId={environment.environmentId}
-            reviewer={list.reviewer}
-            on={list.agentsChangeSkills}
+            list={list}
+            repositories={repositories.data ?? null}
           />
           <SourcesTable
             environment={environment}
@@ -80,7 +80,7 @@ export function SourcesTab(props: {
   );
 }
 
-/** Says that the repositories cannot be read, until they are. Without any read before, their rows and how agents' new skills start are missing below. */
+/** Says that the repositories cannot be read, until they are. Without any read before, their rows and how agents' new skills start are missing. */
 function RepositoriesRead(props: {
   readonly environmentName: string;
   readonly repositories: UseQueryResult<readonly SkillRepository[]>;
@@ -109,14 +109,43 @@ function RepositoriesRead(props: {
 
 const AGENTS_CHANGE = "Agents can add and edit skills";
 
-/** Whether agents may change skills. It stands over the table, since it is about all skills and not about one source. */
-function AgentsSwitch(props: {
+/** What agents may do, and how the skills start that they add. It stands over the table, since neither is about one source. */
+function Agents(props: {
   readonly environmentId: string;
+  readonly list: SkillList;
+  /** Null while they cannot be read, and with them how new skills start. */
+  readonly repositories: readonly SkillRepository[] | null;
+}): ReactNode {
+  const { environmentId, list, repositories } = props;
+  const turn = useSkillsSwitch(environmentId);
+  const on = turn.isPending ? turn.variables : list.agentsChangeSkills;
+  return (
+    <div className="flex flex-col gap-1">
+      <AgentsSwitch
+        reviewer={list.reviewer}
+        on={on}
+        isPending={turn.isPending}
+        onTurn={(next) => turn.mutate(next)}
+      />
+      {repositories === null ? null : (
+        <NewSkillsFromAgents
+          environmentId={environmentId}
+          list={list}
+          repositories={repositories}
+          agentsAdd={on}
+        />
+      )}
+    </div>
+  );
+}
+
+function AgentsSwitch(props: {
   readonly reviewer: boolean;
   readonly on: boolean;
+  readonly isPending: boolean;
+  readonly onTurn: (on: boolean) => void;
 }): ReactNode {
-  const turn = useSkillsSwitch(props.environmentId);
-  const on = turn.isPending ? turn.variables : props.on;
+  const { on, isPending } = props;
   return (
     <div className="flex items-center justify-between gap-4 text-ui-sm">
       {/* Both take the same place, so what is under them stays where it is also where the longer one wraps. */}
@@ -139,16 +168,16 @@ function AgentsSwitch(props: {
         </span>
       </p>
       <span className="inline-flex shrink-0 items-center gap-2">
-        {turn.isPending ? <MutedAgentSpinner /> : null}
+        {isPending ? <MutedAgentSpinner /> : null}
         <AdminOnly reviewer={props.reviewer}>
           <Switch
             aria-label={AGENTS_CHANGE}
             checked={on}
             // Not `disabled`: the keyboard stays on it while its press is on its way.
-            aria-disabled={turn.isPending || undefined}
+            aria-disabled={isPending || undefined}
             {...unavailableAria(props.reviewer ? null : LOCK_TOOLTIP_MEMBER)}
             onCheckedChange={(next) => {
-              if (props.reviewer && !turn.isPending) turn.mutate(next);
+              if (props.reviewer && !isPending) props.onTurn(next);
             }}
           />
         </AdminOnly>
@@ -166,20 +195,11 @@ function SourcesTable(props: {
 }): ReactNode {
   const { environment, list, onShowSkills } = props;
   const rows = listRows(environment, list);
-  const rowsOf = (source: string): readonly ListRow[] =>
-    rows.filter((row) => sourceKey(environment, row) === source);
   const repositories = props.repositories ?? [];
   return (
-    <TableBox label="Sources" rowCount={repositories.length + 2}>
+    <TableBox label="Sources" rowCount={repositories.length + 1}>
       {/* The line over the first row goes under the box's own. */}
       <div role="rowgroup" className="-mt-px">
-        <MadeHereRow
-          environmentId={environment.environmentId}
-          list={list}
-          repositories={props.repositories}
-          rows={rowsOf(MADE_HERE.key)}
-          onShow={() => onShowSkills([MADE_HERE.key])}
-        />
         {repositories.map((repository, index) => {
           const theirs = rows.filter(({ skill }) =>
             repository.skills.some(({ skillId }) => skillId === skill?.skillId),
@@ -187,7 +207,7 @@ function SourcesTable(props: {
           return (
             <RepositoryRow
               key={repository.sourceId}
-              rowIndex={index + 2}
+              rowIndex={index + 1}
               environment={environment}
               repository={repository}
               repositories={repositories}
@@ -203,10 +223,10 @@ function SourcesTable(props: {
           );
         })}
         <TraycerRow
-          rowIndex={repositories.length + 2}
+          rowIndex={repositories.length + 1}
           environmentId={environment.environmentId}
           list={list}
-          rows={rowsOf(TRAYCER.key)}
+          rows={rows.filter(({ skill }) => skill === null)}
           onShow={() => onShowSkills([TRAYCER.key])}
         />
       </div>

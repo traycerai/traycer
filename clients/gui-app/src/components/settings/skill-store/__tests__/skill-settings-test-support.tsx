@@ -26,7 +26,7 @@ import {
 export const AGENTS_SWITCH = "Agents can add and edit skills";
 export const AGENTS_OFF_LINE =
   "Agents can use skills, but not add or edit them.";
-export const AGENTS_ADD_NONE = "Agents add no skills right now.";
+export const STILL_ARRIVE = "Updates from GitHub still arrive.";
 export const NEW_FROM_AGENTS = "How new skills from agents start";
 export const NEW_FROM_TRAYCER = "What becomes of new skills from Traycer";
 export const newFrom = (repository: string): string =>
@@ -106,6 +106,15 @@ export function sourceRow(name: string): HTMLElement {
   const at = sourceNames().indexOf(name);
   if (at === -1) throw new Error(`No source is called ${name}.`);
   return within(sourcesTable()).getAllByRole("row")[at];
+}
+
+/** Under the switch: how agents' new skills start, or what still arrives while they add none. */
+export function underSwitch(): HTMLElement {
+  const over = agentsSwitch().closest("div")?.parentElement ?? null;
+  const under = over?.lastElementChild;
+  if (!(under instanceof HTMLElement) || under.contains(agentsSwitch()))
+    throw new Error("Nothing stands under the switch.");
+  return under;
 }
 
 /** Drawn, and said to a screen reader: not the one of two sentences that waits. */

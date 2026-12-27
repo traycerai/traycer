@@ -397,6 +397,9 @@ export function ownerEnvironmentName(owner: SkillOwner): string {
 /** Of a deletion that counts where it was made: the rest are the other places the skill reaches. */
 export const DECIDES_FOR_THE_REST = "An admin decides for the rest.";
 
+/** The source of the skills that the environment has of its own, from no repository. */
+export const OWN_SOURCE_NAME = "Custom";
+
 /** The environment whose skills the page shows, as in "Deleted in your Personal". */
 export function whereShown(environment: SkillsPickEnvironment): string {
   return environment.personal ? `your ${PERSONAL}` : environment.name;

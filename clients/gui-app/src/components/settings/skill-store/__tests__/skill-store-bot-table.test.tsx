@@ -1,4 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
+import { OWN_SOURCE_NAME } from "@/lib/skill-store/skill-store-words";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -235,7 +236,7 @@ describe("a bot's table", () => {
     await findListRow("epsilon");
     await user.type(searchBox(), "eps");
     await groupBy(user, "Source");
-    await user.click(box(await openFilter(user), "Made here"));
+    await user.click(box(await openFilter(user), OWN_SOURCE_NAME));
     await user.keyboard("{Escape}");
 
     await browseReleaseBot(user, "Acme");
@@ -254,15 +255,17 @@ describe("a bot's table", () => {
     expect(wholeListLink("Acme")).toBeNull();
     expect(searchBoxText()).toBe("eps");
     expect(columnHead("Who gets it")).toBeTruthy();
-    expect(chips()).toEqual(["Made here"]);
-    expect(heading("Made here")).toBeTruthy();
+    expect(chips()).toEqual([OWN_SOURCE_NAME]);
+    expect(heading(OWN_SOURCE_NAME)).toBeTruthy();
 
     await browseReleaseBot(user, "Acme");
 
     expect(searchBoxText()).toBe("");
     await showsRows("delta", "alpha", "gamma", "beta");
     expect(
-      within(table()).queryByRole("button", { name: /^Made here/ }),
+      within(table()).queryByRole("button", {
+        name: new RegExp(`^${OWN_SOURCE_NAME}`),
+      }),
     ).toBeNull();
   });
 

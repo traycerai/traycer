@@ -1541,8 +1541,10 @@ on the skill, never here. A row's count opens Shared with that source ticked.
   they go on using every skill. A line over the other tabs says so
   (`skills-off-note.tsx`), and a pause sign stands beside each mode it overrides
   (`paused-mark.tsx`).
-- **Made here** (`made-here-row.tsx`): what a skill an agent adds starts as. It
-  can be a pull request while Traycer may raise one in a followed repository.
+- Under the switch (`new-skills-from-agents.tsx`): what a skill an agent adds
+  starts as. It can be a pull request while Traycer may raise one in a followed
+  repository. With the switch off, its place says that updates from GitHub still
+  arrive, where there is a repository.
 - **A repository** (`repository-row.tsx`), followed or imported: what a skill that
   a followed one adds starts as and whom it reaches. **Stop following…** keeps a
   copy of its skills or deletes them (`stop-following-dialog.tsx`).

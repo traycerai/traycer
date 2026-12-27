@@ -117,14 +117,12 @@ describe("SO4: how many skills came from each source", () => {
       ];
     };
 
-    expect(counted("Made here")).toEqual(["1 skill", null]);
     expect(counted(HANDLE)).toEqual(["2 skills", "1 off"]);
     expect(counted("acme/library")).toEqual(["1 of 40 skills imported", null]);
     expect(counted(TRAYCER_SOURCE)).toEqual(["2 skills", "1 off"]);
   });
 
   it.each([
-    { source: "Made here", count: "1 skill", shown: ["notes"] },
     { source: HANDLE, count: "2 skills", shown: ["held-1", "held-2"] },
     { source: "acme/library", count: "1 of 40", shown: ["taken"] },
     { source: TRAYCER_SOURCE, count: "2 skills", shown: ["plan", "debug"] },
@@ -184,10 +182,10 @@ describe("SO4: how many skills came from each source", () => {
 });
 
 describe("SO10 and SO11: what each source says", () => {
-  it("has a row for Made here and Traycer alone where no repository is followed, with no way to add one there", async () => {
+  it("has a row for Traycer alone where no repository is followed, with no way to add one there", async () => {
     await openSources(new SkillStoreShell(), "admin");
 
-    expect(sourceNames()).toEqual(["Made here", TRAYCER_SOURCE]);
+    expect(sourceNames()).toEqual([TRAYCER_SOURCE]);
     expect(
       within(sourcesTable()).queryByRole("button", { name: /repository/i }),
     ).toBeNull();

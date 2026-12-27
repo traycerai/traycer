@@ -7,8 +7,8 @@ import { noPullRequestsIn } from "./skill-dialog-words";
 export const LATER_SKILLS_ON_OR_OFF: readonly [Choice<"on">, Choice<"off">] = [
   {
     value: "on",
-    label: "Used right away",
-    inText: "used right away",
+    label: "On from the start",
+    inText: "on from the start",
     description: null,
     off: false,
   },

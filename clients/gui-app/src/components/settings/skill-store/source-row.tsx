@@ -88,36 +88,46 @@ export function FactForNow(props: {
   );
 }
 
-/** What is wrong with a source, and why on hover, or on a press where a finger has none. */
+/** What is wrong with a source, among its facts. */
 export function SourceMark(props: {
+  readonly label: string;
+  readonly why: string | null;
+}): ReactNode {
+  return (
+    <Fact>
+      <WarningMark {...props} />
+    </Fact>
+  );
+}
+
+/** What is wrong, and why on hover, or on a press where a finger has none. */
+export function WarningMark(props: {
   readonly label: string;
   readonly why: string | null;
 }): ReactNode {
   const [saysWhy, setSaysWhy] = useState(false);
   return (
-    <Fact>
-      <TooltipWrapper
-        open={saysWhy}
-        onOpenChange={setSaysWhy}
-        label={props.why}
-        side="top"
-        sideOffset={undefined}
-        align="center"
-      >
-        <Badge variant="warning" asChild>
-          <button
-            type="button"
-            onClick={(event) => {
-              // Else the tooltip takes it as a press to close on.
-              event.preventDefault();
-              setSaysWhy(true);
-            }}
-          >
-            {props.label}
-          </button>
-        </Badge>
-      </TooltipWrapper>
-    </Fact>
+    <TooltipWrapper
+      open={saysWhy}
+      onOpenChange={setSaysWhy}
+      label={props.why}
+      side="top"
+      sideOffset={undefined}
+      align="center"
+    >
+      <Badge variant="warning" asChild>
+        <button
+          type="button"
+          onClick={(event) => {
+            // Else the tooltip takes it as a press to close on.
+            event.preventDefault();
+            setSaysWhy(true);
+          }}
+        >
+          {props.label}
+        </button>
+      </Badge>
+    </TooltipWrapper>
   );
 }
 
