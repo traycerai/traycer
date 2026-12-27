@@ -1,7 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   choice,
   findAcmeSkills,
@@ -16,7 +16,11 @@ import {
   pickMore,
   shellWith,
 } from "./skill-settings-test-support";
-import { toldAsUnknown } from "./skill-store-lost-answers-test-support";
+import {
+  MAY_BE_MADE,
+  NO_REACH,
+  toldAsUnknown,
+} from "./skill-store-lost-answers-test-support";
 import { writableRepository } from "./skill-repository-world";
 import {
   answered,
@@ -57,7 +61,7 @@ describe("a write on a repository whose answer is lost, though the store made it
     );
   });
 
-  it("Follow says it may have been made, and not that it follows", async () => {
+  it("Follow says it may have been made, and not that it follows, over the Close that takes the keyboard", async () => {
     const shell = shellFinding([scanned("deploy", {})], true);
     shell.onRepositoryFollow = () => {
       shell.repositories = [{ follow: {}, skills: [{ skillId: "deploy" }] }];
@@ -73,6 +77,18 @@ describe("a write on a repository whose answer is lost, though the store made it
       "Following acme/skills.",
       () => user.click(followButton(dialog)),
     );
+
+    // The repository turns out to be followed, so the form and Follow are gone.
+    expect(
+      await within(dialog).findByText(/^Acme already follows acme\/skills\./),
+    ).toBeTruthy();
+    const line = within(dialog).getByRole("alert");
+    expect(line.textContent).toBe(`${NO_REACH} ${MAY_BE_MADE}`);
+    const [close] = within(dialog).getAllByRole("button", { name: "Close" });
+    expect(
+      line.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    await waitFor(() => expect(document.activeElement).toBe(close));
   });
 
   it("Stop following says it may have been made, and not that it stopped", async () => {
