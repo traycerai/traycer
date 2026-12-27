@@ -1343,9 +1343,10 @@ window.__eyeProbe = {
     currentHistory = state;
     currentHistoryRevision++;
     if (initialKind !== null) {
-      const updating = initialKind === "updating";
+      const saidAnotherRole =
+        initialKind === "updating" || initialKind === "agent";
       initialKind = PARAMS.get("afterKind");
-      if (updating) {
+      if (saidAnotherRole) {
         liveCallbacks.onAccessPublicationChanged({
           kind: "accessPublicationChanged",
           hasBinaryPayload: false,
