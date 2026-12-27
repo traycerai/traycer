@@ -770,6 +770,12 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  *   covered up to: send it back as `before` for the next older page. Null alone
  *   means that there is nothing older. A page can be short, or empty, and still
  *   have a `next`, and nothing says what was left out.
+ * - Paging back by `next` gives, once each, every message the feed held when
+ *   the first page was read and the caller may still read. One uploaded later
+ *   may fall in a stretch already read; only the live feed, read without a gap
+ *   from the first page's `resumeCursor`, brings it. The same message can come
+ *   from both, so go by `eventId`. One that becomes readable only after a page
+ *   has passed it is not given to a caller who goes on from there.
  * - Of the messages a read judged, the newest one the caller may read is in the
  *   page whatever its size. Two or more never exceed `maxBytes`.
  * - Every page returns `resumeCursor`, a position in the live feed's order and
