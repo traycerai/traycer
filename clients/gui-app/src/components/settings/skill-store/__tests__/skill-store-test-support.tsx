@@ -837,7 +837,13 @@ export class SkillStoreShell {
   onRepositoryImport: (body: Record<string, unknown>) => ShellAnswer = () =>
     answered({ outcome: "imported", skills: [], skipped: [] });
   onRepositoryCheck: (body: Record<string, unknown>) => ShellAnswer = () =>
-    answered({ failures: [] });
+    answered({
+      added: 0,
+      updated: 0,
+      removed: 0,
+      waiting: 0,
+      failures: [],
+    });
   /** By itself the repository goes, and new skills that went there wait again. */
   onRepositoryStop: (body: Record<string, unknown>) => ShellAnswer = (body) => {
     this.repositories = this.repositories.filter(
