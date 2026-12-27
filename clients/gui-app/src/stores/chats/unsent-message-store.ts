@@ -28,10 +28,12 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import {
   desktopUndeliveredSends,
+  readUndeliveredSend,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
 
@@ -189,6 +191,25 @@ export function unsentFolders(
 export function readUnsentMessage(messageId: string): UnsentMessage | null {
   const { messages } = useUnsentMessageStore.getState();
   return Object.hasOwn(messages, messageId) ? messages[messageId] : null;
+}
+
+/** A web lock may be granted before the previous holder's change notice
+ * reaches this window. Check the saved row itself while holding the lock. */
+export function unsentOfferCurrent(message: UnsentMessage): boolean {
+  const { messageId } = message;
+  const { messages, unsavedIds } = useUnsentMessageStore.getState();
+  if (messages[messageId] !== message) return false;
+  if (unsavedIds.has(messageId)) return true;
+  const key = recordMapStorageKey(
+    persistKey(STORE_KEYS.unsentMessages),
+    messageId,
+  );
+  const stored = desktopUndeliveredSends()
+    ? readUndeliveredSend(key)
+    : localStorage.getItem(key);
+  if (stored === JSON.stringify(message)) return true;
+  void useUnsentMessageStore.persist.rehydrate();
+  return false;
 }
 
 /** Drops each of these the store holds: sent after all, edited or deleted. */

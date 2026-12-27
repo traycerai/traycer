@@ -17,7 +17,7 @@ import {
   captureAccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { observeDesktopChatDraftSends } from "@/lib/persist/landing-sends-port";
-import { runExclusiveRetry } from "./reconnect-send-order";
+import { runExclusiveRecovery } from "./reconnect-send-order";
 import {
   chatSendSettled,
   retireSendReturnedToDraft,
@@ -29,6 +29,7 @@ import {
 import {
   dropUnsentMessages,
   readUnsentMessage,
+  unsentOfferCurrent,
   unsentFolders,
   useUnsentMessageStore,
   type UnsentMessage,
@@ -134,6 +135,17 @@ export function useUnsentMessages(
   ]);
 }
 
+function localUnconfirmed(
+  store: ChatSessionStoreHandle["store"],
+  message: UnsentMessage,
+) {
+  const id = message.unconfirmedActionId;
+  const state = store.getState();
+  return id !== undefined && unconfirmedSendActionIdsOf(state).has(id)
+    ? state.pendingActions[id]
+    : null;
+}
+
 /** What each unsent message offers, by message id. */
 export function useUnsentSends(
   input: UnsentSendsInput,
@@ -173,32 +185,45 @@ export function useUnsentSends(
         if ((await sent) && !message.spoken)
           await chatSendSettled(handle.store, messageId, "retry");
       };
-      const attempt = message.spoken
-        ? prepareAndSend()
-        : runExclusiveRetry(messageId, prepareAndSend);
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        pressed.current.delete(messageId);
+        setRetrying(new Set(pressed.current));
+      };
+      const pending = localUnconfirmed(handle.store, message);
+      // A timed-out retry is still owned by this store. Its controls can
+      // reappear here while the saved copy stays locked in other windows.
+      const attempt =
+        message.spoken || pending?.resent
+          ? prepareAndSend()
+          : runExclusiveRecovery(messageId, async () => {
+              if (
+                pending === null
+                  ? !unsentOfferCurrent(message)
+                  : localUnconfirmed(handle.store, message) !== pending
+              )
+                return;
+              await prepareAndSend();
+              finish();
+              await chatSendSettled(handle.store, messageId, "custody");
+            });
       void attempt
         .catch(() => {
           toast(
             "Couldn't retry this message. Check the chat before trying again.",
           );
         })
-        .finally(() => {
-          pressed.current.delete(messageId);
-          setRetrying(new Set(pressed.current));
-        });
+        .finally(finish);
     },
     [handle.store, hostId, supplyFiles],
   );
 
   const remove = useCallback(
     (message: UnsentMessage): void => {
-      const { messageId, unconfirmedActionId, userId } = message;
-      if (
-        unconfirmedActionId !== undefined &&
-        unconfirmedSendActionIdsOf(handle.store.getState()).has(
-          unconfirmedActionId,
-        )
-      ) {
+      const { messageId, userId } = message;
+      if (localUnconfirmed(handle.store, message) !== null) {
         retireSendReturnedToDraft(handle.store, messageId);
         if (userId !== null)
           observeDesktopChatDraftSends(
@@ -211,16 +236,10 @@ export function useUnsentSends(
   );
 
   const edit = useCallback(
-    (offered: UnsentMessage): void => {
-      const { messageId, unconfirmedActionId } = offered;
-      const pending =
-        unconfirmedActionId !== undefined &&
-        unconfirmedSendActionIdsOf(handle.store.getState()).has(
-          unconfirmedActionId,
-        );
-      const message = pending ? offered : readUnsentMessage(messageId);
+    (message: UnsentMessage): void => {
+      const { messageId } = message;
       const address = draftTarget.resolve();
-      if (message === null || address === null) return;
+      if (address === null) return;
       if (isQueueEditOpen()) {
         toast("Finish editing the queued message first.");
         return;
@@ -276,6 +295,25 @@ export function useUnsentSends(
     ],
   );
 
+  const withdraw = useCallback(
+    (message: UnsentMessage, action: (held: UnsentMessage) => void) => {
+      if (pressed.current.has(message.messageId)) return;
+      if (message.spoken) {
+        const current = readUnsentMessage(message.messageId);
+        if (current !== null) action(current);
+        return;
+      }
+      if (localUnconfirmed(handle.store, message) !== null) {
+        action(message);
+        return;
+      }
+      void runExclusiveRecovery(message.messageId, () => {
+        if (unsentOfferCurrent(message)) action(message);
+      }).catch(() => toast("Couldn't change this message. Try again."));
+    },
+    [handle.store],
+  );
+
   return useMemo(() => {
     if (messages.length === 0) return null;
     return new Map(
@@ -286,10 +324,10 @@ export function useUnsentSends(
           reason: message.reason,
           retry: canAct ? () => retry(message) : null,
           retrying: retrying.has(message.messageId),
-          edit: () => edit(message),
-          remove: () => remove(message),
+          edit: () => withdraw(message, edit),
+          remove: () => withdraw(message, remove),
         },
       ]),
     );
-  }, [canAct, edit, messages, remove, retry, retrying]);
+  }, [canAct, edit, messages, remove, retry, retrying, withdraw]);
 }

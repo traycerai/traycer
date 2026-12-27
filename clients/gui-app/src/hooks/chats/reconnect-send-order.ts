@@ -119,11 +119,11 @@ export function reserveReconnectTurn(
 
 const localRetries = new Set<string>();
 
-/** A second click from a different window must not wait its turn and replay
- * a retry. The first press owns this id until the host answers. */
-export async function runExclusiveRetry(
+/** Retry, Edit and Remove compete for the same saved copy. Never queue
+ * a losing press to run after a different window has already used it. */
+export async function runExclusiveRecovery(
   messageId: string,
-  send: () => Promise<void>,
+  act: () => Promise<void> | void,
 ): Promise<void> {
   const browser: { readonly locks?: LockManager } = navigator;
   if (browser.locks !== undefined) {
@@ -131,7 +131,7 @@ export async function runExclusiveRetry(
       scopedPersistKey("retry-unsent", messageId),
       { ifAvailable: true },
       async (lock) => {
-        if (lock !== null) await send();
+        if (lock !== null) await act();
       },
     );
     return;
@@ -139,7 +139,7 @@ export async function runExclusiveRetry(
   if (localRetries.has(messageId)) return;
   localRetries.add(messageId);
   try {
-    await send();
+    await act();
   } finally {
     localRetries.delete(messageId);
   }

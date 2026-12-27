@@ -4862,13 +4862,13 @@ export function chatSendConfirmed(
 export function chatSendSettled(
   store: ChatSessionStoreHandle["store"],
   messageId: string,
-  waitFor: "owner" | "retry",
+  waitFor: "owner" | "retry" | "custody",
 ): Promise<"accepted" | "refused"> {
   return new Promise((resolve) => {
     function check(state: ChatSessionState): void {
       if (
         !liveChatSessionStores.has(store) ||
-        state.connectionStatus === "closed"
+        (waitFor !== "custody" && state.connectionStatus === "closed")
       ) {
         unsubscribe();
         resolve("refused");
@@ -4881,7 +4881,7 @@ export function chatSendSettled(
             action.messageId === messageId &&
             // A retry can be offered again at its deadline. Only a real
             // settlement releases the owner's next waiting message.
-            (waitFor === "owner" ||
+            (waitFor !== "retry" ||
               !state.unconfirmedSendActionIds.has(action.clientActionId)),
         ) ||
         Object.values(state.hashOnlyRecoveries).some(
@@ -5960,6 +5960,36 @@ function buildChatSessionStore(
     settleOwnedStateBudget();
   };
 
+  // The relay can pause before a frame's first byte. A handback retires
+  // the action, and an explicit retry reuses its ids with a new press time.
+  const stillPending = (
+    get: () => ChatSessionState,
+    id: string,
+    submittedAt: number | undefined,
+  ): boolean => {
+    const live = pendingActionForId(get().pendingActions, id);
+    return live !== null && live.submittedAt === submittedAt;
+  };
+
+  const guardedActionFrame = (
+    input: SendActionInput,
+    pending: PendingChatAction,
+  ): ChatOwnerActionFrame => {
+    // Losing access alone cannot recall a submitted action.
+    const typed = input.frame.kind === "send" && !pending.spoken;
+    if (!typed && input.transportIsCurrent === undefined) return input.frame;
+    const { clientActionId, submittedAt } = pending;
+    return guardHostDispatch({ ...input.frame }, () => {
+      if (typed && !stillPending(input.get, clientActionId, submittedAt))
+        return false;
+      if (input.transportIsCurrent?.() !== false) return true;
+      // The scheduler drops the frame unsent. Settle the expired account
+      // write outside its queue scan so a subscriber cannot end the stream.
+      queueMicrotask(() => settleWithdrawnAction(input, clientActionId));
+      return false;
+    });
+  };
+
   const sendAction = (input: SendActionInput): string | null => {
     if (!canSendInput(input)) return null;
     const client = streamClient;
@@ -6050,24 +6080,7 @@ function buildChatSessionStore(
       }));
       return null;
     }
-    // The stream owns the action after submission. A later access update
-    // cannot silently cancel its queued frame before the host settles it.
-    const transportIsCurrent = input.transportIsCurrent;
-    const frame =
-      transportIsCurrent === undefined
-        ? input.frame
-        : guardHostDispatch({ ...input.frame }, () => {
-            if (transportIsCurrent()) return true;
-            // A transport asks just before the frame's first byte and drops
-            // it unsent on `false`; an ended write lifetime never comes back.
-            // It asks from inside its queue scan, where a throw would end
-            // the connection, so the settle runs once the scan is over.
-            queueMicrotask(() => {
-              settleWithdrawnAction(input, pending.clientActionId);
-            });
-            return false;
-          });
-    client.sendAction(frame);
+    client.sendAction(guardedActionFrame(input, pending));
     if (input.frame.kind === "send") {
       sendTimings.mark(input.frame.messageId, "dispatched");
       armUnconfirmedSendDeadline(
@@ -8000,17 +8013,24 @@ function buildChatSessionStore(
           ),
         }));
       }
-      client.sendAction({
-        ...sentWith,
-        kind: "send",
-        hasBinaryPayload: false,
-        epicId: options.epicId,
-        chatId: options.chatId,
-        clientActionId,
-        content: wireContent,
-        worktreeIntent: send.restoreWorktreeIntent,
-        browserAnnotations: [...restoreAnnotationsOf(restore)],
-      });
+      client.sendAction(
+        guardHostDispatch(
+          {
+            ...sentWith,
+            kind: "send",
+            hasBinaryPayload: false,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            clientActionId,
+            content: wireContent,
+            worktreeIntent: send.restoreWorktreeIntent,
+            browserAnnotations: [...restoreAnnotationsOf(restore)],
+          },
+          () =>
+            source === "speech" ||
+            stillPending(get, clientActionId, submittedAt),
+        ),
+      );
       armUnconfirmedSendDeadline({ get, set }, clientActionId, submittedAt);
       return true;
     };

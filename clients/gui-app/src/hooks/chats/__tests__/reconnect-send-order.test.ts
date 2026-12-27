@@ -6,7 +6,7 @@ import {
 } from "@/lib/persist/test-support/fake-web-locks";
 import {
   reserveReconnectTurn,
-  runExclusiveRetry,
+  runExclusiveRecovery,
   type ReconnectTurn,
 } from "../reconnect-send-order";
 
@@ -155,7 +155,7 @@ describe("reserveReconnectTurn", () => {
   });
 });
 
-describe("runExclusiveRetry", () => {
+describe("runExclusiveRecovery", () => {
   it("drops a sibling retry while the first waits for its acknowledgement, then allows a later press", async () => {
     const acknowledgement = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
@@ -163,12 +163,12 @@ describe("runExclusiveRetry", () => {
       started.resolve();
       await acknowledgement.promise;
     };
-    const first = runExclusiveRetry("message-a", firstSend);
+    const first = runExclusiveRecovery("message-a", firstSend);
     await started.promise;
 
     nextFakeWebLocksClient();
     let siblingSendCalls = 0;
-    await runExclusiveRetry("message-a", () => {
+    await runExclusiveRecovery("message-a", () => {
       siblingSendCalls++;
       return Promise.resolve();
     });
@@ -179,7 +179,7 @@ describe("runExclusiveRetry", () => {
 
     nextFakeWebLocksClient();
     let laterSendCalls = 0;
-    await runExclusiveRetry("message-a", () => {
+    await runExclusiveRecovery("message-a", () => {
       laterSendCalls++;
       return Promise.resolve();
     });
