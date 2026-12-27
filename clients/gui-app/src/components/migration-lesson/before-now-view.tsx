@@ -336,9 +336,10 @@ function changeOf(
   groups: readonly NowGroup[],
   { lit }: BeforeNowState,
 ): string | null {
+  if (lit === null) return null;
   for (const { top, threads, workers } of groups) {
     const chat = [top, ...[...threads, ...workers].map((row) => row.chat)].find(
-      ({ id }) => id === lit?.chatId,
+      ({ id }) => id === lit.chatId,
     );
     if (chat === undefined) continue;
     const role = roleNow(chat, top);
