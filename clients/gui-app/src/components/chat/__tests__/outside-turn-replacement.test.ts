@@ -737,7 +737,7 @@ it.each(cases)(
       const snapshotRows = picture();
       publish();
       const indexed = picture();
-      const first = expect.objectContaining({ count: 1 });
+      const first: unknown = expect.objectContaining({ count: 1 });
       const prefix = starter.messageId === "owner" ? [first, "owner"] : [first];
       expect(before).toEqual(prefix);
       for (const rows of [accepted, snapshotRows, indexed]) {
