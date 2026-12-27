@@ -1,5 +1,9 @@
 import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
-import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
+import {
+  issueRow,
+  outsideRow,
+  priya,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -766,6 +770,19 @@ function botSendRecords(): Message[] {
   });
 }
 
+/** Finished messages across writers, straddling the snapshot’s first loaded row. */
+function outsideRecords(): Message[] {
+  return Array.from(
+    { length: Number(params.get("outsideMessages") ?? 0) },
+    (_, i) => {
+      const message = priya(`outside-${String(i)}`, 900_000 + i);
+      return outsideRow(
+        i % 2 === 0 ? message : { ...message, name: "Omar Farouk" },
+      );
+    },
+  );
+}
+
 /** Varied heights: one to six paragraphs, and every ninth reply a long one. */
 function initialRecords(): Message[] {
   return Array.from({ length: TURNS }, (_unused, turn) => {
@@ -804,7 +821,11 @@ interface PendingSend {
  * transcript; every frame it sends is derived from them at send time.
  */
 class WindowedHostDouble {
-  private records: Message[] = [...initialRecords(), ...botSendRecords()];
+  private records: Message[] = [
+    ...initialRecords(),
+    ...outsideRecords(),
+    ...botSendRecords(),
+  ];
   private digestReviewChanged = false;
   private unavailableTailActive = false;
   private callbacks: ChatStreamCallbacks | null = null;

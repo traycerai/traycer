@@ -28,7 +28,7 @@ export function OutsideFoldDivider(props: {
   const setOpen = useSetActivityGroupOpen();
   const Chevron = open ? ChevronDown : ChevronRight;
   const counted =
-    count > 1 ? (
+    count !== null && count > 1 ? (
       <span className="shrink-0 whitespace-pre text-muted-foreground/80">{` · ${String(count)}${unit === undefined ? "" : ` ${unit}`}`}</span>
     ) : null;
   return (

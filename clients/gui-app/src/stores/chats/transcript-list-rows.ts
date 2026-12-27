@@ -163,8 +163,8 @@ export interface OutsideFoldHead {
   readonly label: string;
   /** After the label, "!42": which merge request or issue of the project it is. */
   readonly number: string | null;
-  /** How many messages it stands for. */
-  readonly count: number;
+  /** How many messages it stands for, unknown beside an unloaded row. */
+  readonly count: number | null;
   /** What they are, where the label doesn't say it: "PagerDuty · 4 incidents". */
   readonly noun?: string;
   /**

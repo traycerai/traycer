@@ -9,6 +9,7 @@ import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcri
 import {
   drawsExternalEvent,
   externalEventName,
+  externalHead,
   externalWriterAndPlace,
   isConnectionNote,
   isExternalNoteLine,
@@ -111,11 +112,9 @@ interface WebhookExchange {
 
 /**
  * `rows`, as the list would draw them, with each finished outside exchange
- * folded into one divider naming its writer and place: the message, and what
- * the bot did with it, wherever in the transcript that stands. Finished
- * exchanges one after another, of one writer in one place on one day, share a
- * divider while none of them posted anything. On GitHub each conversation of a
- * repository is a place of its own.
+ * folded together with the next finished messages of the day. The divider
+ * names only what those messages share. An unloaded neighbour can extend
+ * the group, so the divider omits its count until both ends are known.
  *
  * An exchange stays in full while its work goes on, while a card in it waits
  * for the person, while a post of it is not confirmed or did not go out, when
@@ -162,7 +161,7 @@ export function foldOutsideExchanges(input: {
     [...exchanges.values()].filter((exchange) =>
       exchange.issue
         ? issueFolds(exchange, { latest, resolved, waitingEvents })
-        : folds(exchange),
+        : !waitingEvents.has(exchange.event.model.id) && folds(exchange),
     ),
   );
   const keptOpen = issuesKeptOpen({ ...input, folding });
@@ -178,7 +177,8 @@ export function foldOutsideExchanges(input: {
   const drawn: TranscriptListRow[] = [];
   const closedOver = new Map<string, string>();
   let group: Exchange[] = [];
-  const closeGroup = (next: Exchange | null): void => {
+  let gapBefore = false;
+  const closeGroup = (next: Exchange | null, gapAfter: boolean): void => {
     // The rules of the divider that follows an open issue close it.
     const closingLine = group[0]?.issue ? next : null;
     const closingRule = closingLine === null;
@@ -186,17 +186,24 @@ export function foldOutsideExchanges(input: {
       closingLine !== null && openEvents.has(closingLine.event.model.id);
     for (const divider of dividersOver(group)) {
       drawGroup(
-        { divider, closingRule, endsAtLine, openEvents },
+        {
+          divider,
+          closingRule,
+          endsAtLine,
+          openEvents,
+          partial: gapBefore || gapAfter,
+        },
         drawn,
         closedOver,
       );
     }
     group = [];
+    gapBefore = gapAfter;
   };
   for (const [index, row] of rows.entries()) {
     const owner = owners[index];
     if (owner === null || !folding.has(owner)) {
-      closeGroup(null);
+      closeGroup(null, row.kind !== "hydrated");
       drawn.push(row);
       continue;
     }
@@ -208,11 +215,11 @@ export function foldOutsideExchanges(input: {
         keptOpen.has(owner.event.model.id) ||
         !sharesDivider(last, owner))
     ) {
-      closeGroup(owner);
+      closeGroup(owner, false);
     }
     group.push(owner);
   }
-  closeGroup(null);
+  closeGroup(null, false);
   return {
     rows: drawn,
     closedOver,
@@ -847,18 +854,55 @@ function webhookAsksPerson(webhook: WebhookStamp): boolean {
 }
 
 function sharesDivider(earlier: Exchange, later: Exchange): boolean {
-  return (
-    earlier.placeKey === later.placeKey &&
-    courierLocalDay(courierRowTime(earlier.event.model)) ===
-      courierLocalDay(courierRowTime(later.event.model)) &&
-    ![earlier, later].some(({ items }) =>
-      items.flatMap(rowSegments).some(isPost),
+  if (
+    courierLocalDay(courierRowTime(earlier.event.model)) !==
+    courierLocalDay(courierRowTime(later.event.model))
+  )
+    return false;
+  if (earlier.issue || later.issue || earlier.webhook || later.webhook) {
+    return (
+      earlier.placeKey === later.placeKey &&
+      ![earlier, later].some(({ items }) =>
+        items.flatMap(rowSegments).some(isPost),
+      )
+    );
+  }
+  return true;
+}
+
+/** Never attribute a whole group to the first writer or conversation. */
+function groupName(
+  group: readonly Exchange[],
+): Pick<Exchange, "label" | "number" | "noun"> {
+  const first = group[0];
+  const external = first.event.model.externalMessage;
+  if (!external || group.every((item) => item.placeKey === first.placeKey))
+    return { label: first.label, number: first.number, noun: first.noun };
+  const provider = external.sender.provider;
+  const head = externalHead(external);
+  let samePlace = true;
+  for (const item of group) {
+    const other = item.event.model.externalMessage;
+    if (other?.sender.provider !== provider)
+      return { label: "Activity", number: null, noun: "messages" };
+    const next = externalHead(other);
+    if (
+      external.place?.id !== other.place?.id ||
+      head.place !== next.place ||
+      head.number !== next.number
     )
-  );
+      samePlace = false;
+  }
+  return {
+    label: connectorProviderLabel(provider) + (samePlace ? head.place : ""),
+    number: samePlace ? head.number : null,
+    noun: "messages",
+  };
 }
 
 /** The exchanges one divider stands for, and what it says. */
 interface FoldDivider {
+  readonly noun?: string;
   readonly exchanges: ReadonlyArray<Exchange>;
   readonly label: string;
   readonly number: string | null;
@@ -867,7 +911,7 @@ interface FoldDivider {
 }
 
 /**
- * The dividers over exchanges next to each other of one writer and place. A
+ * The dividers over adjacent finished exchanges. A
  * webhook's requests share one when a turn answered them together, or when
  * those next to each other are equal.
  */
@@ -876,8 +920,7 @@ function dividersOver(
 ): ReadonlyArray<FoldDivider> {
   if (group.length === 0) return [];
   if (group[0].webhook === null) {
-    const { label, number } = group[0];
-    return [{ exchanges: group, label, number, requests: false }];
+    return [{ exchanges: group, ...groupName(group), requests: false }];
   }
   const dividers: FoldDivider[] = [];
   for (const exchanges of webhookTurns(group)) {
@@ -932,6 +975,7 @@ function webhookTurns(
 function drawGroup(
   input: {
     readonly divider: FoldDivider;
+    readonly partial: boolean;
     /** Whether a rule closes the group when it is open. */
     readonly closingRule: boolean;
     /** Whether the line of the next open fold does. */
@@ -957,8 +1001,10 @@ function drawGroup(
     events,
     label: divider.label,
     number: divider.number,
-    ...(group[0].noun === undefined ? {} : { noun: group[0].noun }),
-    count: messages.flatMap(({ event }) => messagesOf(event)).length,
+    ...(divider.noun === undefined ? {} : { noun: divider.noun }),
+    count: input.partial
+      ? null
+      : messages.flatMap(({ event }) => messagesOf(event)).length,
     // Nobody writes a webhook's request.
     written: group.some(
       ({ event: { model }, webhook }) =>
