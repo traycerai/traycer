@@ -735,7 +735,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     toolbarStore,
     focused && input.defaultsSignedOutAccount === true,
     hostClient,
-    input.hostId,
+    { hostId: input.hostId, waitFrom: "first-list" },
   );
   const confirmedSelection = useStore(toolbarStore, (state) =>
     input.defaultsSignedOutAccount === true && state.selectionCatalogConfirmed

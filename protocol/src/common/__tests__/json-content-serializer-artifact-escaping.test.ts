@@ -1489,6 +1489,36 @@ describe("artifact link destinations", () => {
     );
   });
 
+  it("preserves a link title when the label would otherwise become an autolink", () => {
+    const href = "https://a.example/";
+    expect(
+      artifact(
+        paragraphDoc([
+          text(href, [{ type: "link", attrs: { href, title: "A title" } }]),
+        ]),
+      ),
+    ).toBe('[https\\://a.example/](https://a.example/ "A title")');
+  });
+
+  it("escapes a link title and its destination once in a table cell", () => {
+    const label = text("Map", [
+      { type: "link", attrs: { href: "a|b", title: 'A "map" | C:\\Maps' } },
+    ]);
+    expect(artifact(inCell([label]))).toBe(
+      '| h |\n| --- |\n| [Map](a\\|b "A \\"map\\" \\| C:\\\\Maps") |',
+    );
+  });
+
+  it("writes an empty destination explicitly before a link title", () => {
+    expect(
+      artifact(
+        paragraphDoc([
+          text("A", [{ type: "link", attrs: { href: "", title: "A title" } }]),
+        ]),
+      ),
+    ).toBe('[A](<> "A title")');
+  });
+
   it("still writes a link whose text is its own URL as an autolink", () => {
     expect(
       artifact(

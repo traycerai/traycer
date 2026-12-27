@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { toast } from "sonner";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -8,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Toaster } from "@/components/ui/sonner";
 import { WhatsNewTour } from "@/components/whats-new/whats-new-tour";
 import { WhatsNewDialog } from "@/routes/root-route-components";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -19,6 +21,7 @@ import "@/index.css";
  * The What's new tour, drawn by the real canvas: at launch, alone in the
  * window, and with `?over` opened again from a dialog over a page, as the
  * Settings button opens it. `?opening=new` is the one for somebody new.
+ * `?notice` has a notice up that waits for an answer.
  */
 const query = new URLSearchParams(window.location.search);
 const USER_ID = "whats-new-fixture-user";
@@ -39,6 +42,13 @@ useWhatsNewStore.setState({ phase: query.has("over") ? "closed" : "launch" });
 export function Fixture(): ReactNode {
   const phase = useWhatsNewStore((state) => state.phase);
   const [settings, setSettings] = useState(query.has("over"));
+  useEffect(() => {
+    if (!query.has("notice")) return;
+    toast("A notice that waits", {
+      description: "It stays up until somebody answers it.",
+      duration: Infinity,
+    });
+  }, []);
   if (phase === "launch") {
     return (
       <div className="fixed inset-0">
@@ -49,6 +59,7 @@ export function Fixture(): ReactNode {
   return (
     <>
       <p>The app</p>
+      <Toaster />
       <Dialog open={settings} onOpenChange={setSettings}>
         <DialogContent aria-describedby={undefined}>
           <DialogTitle>Settings</DialogTitle>

@@ -178,6 +178,7 @@ interface RenderableMark {
   close: string;
   // A link's destination, so the run's escaping can write its `](href)`.
   href: string | null;
+  title: string | null;
 }
 
 function markDelimiters(mark: {
@@ -202,7 +203,11 @@ function markDelimiters(mark: {
     }
     case "link": {
       const href = mark.attrs?.href;
-      if (typeof href === "string" && href.length > 0) {
+      const title = mark.attrs?.title;
+      if (
+        typeof href === "string" &&
+        (href.length > 0 || (typeof title === "string" && title.length > 0))
+      ) {
         return { open: "[", close: `](${href})` };
       }
       return null;
@@ -228,6 +233,10 @@ function renderableMarks(
         key: `${mark.type}:${JSON.stringify(mark.attrs ?? {})}`,
         type: mark.type,
         ...delimiters,
+        title:
+          mark.type === "link" && typeof mark.attrs?.title === "string"
+            ? mark.attrs.title
+            : null,
         href:
           mark.type === "link" && typeof mark.attrs?.href === "string"
             ? mark.attrs.href
@@ -248,7 +257,7 @@ interface TextRunEscaping {
   // contain nothing a cell escape touches, so this is a no-op for them.
   delimiter: (delimiter: string) => string;
   // A link's closing `](href)`, passed through `delimiter` by the caller.
-  linkClose: (href: string) => string;
+  linkClose: (href: string, title: string | null) => string;
   // Whether a code span's backticks are sized to its text. A fixed single
   // backtick closes early on a backtick in the text, and CommonMark strips a
   // space from each end of a span that has one at both.
@@ -474,7 +483,10 @@ const artifactTextEscaping: TextRunEscaping = {
   delimiter: (delimiter) => delimiter,
   // Written like an image's destination: a bare `](a)b)` or `](a b)` would
   // end the destination early or not be a link at all.
-  linkClose: (href) => `](${markdownDestination(href)})`,
+  linkClose: (href, title) => {
+    const suffix = title ? ' "' + title.replace(/["\\]/g, "\\$&") + '"' : "";
+    return `](${markdownDestination(href) || "<>"}${suffix})`;
+  },
   sizeCodeSpans: true,
 };
 
@@ -499,7 +511,8 @@ const artifactTableCellEscaping: TextRunEscaping = {
   // more makes it odd, and the splitter takes exactly that one off again.
   delimiter: (delimiter) =>
     delimiter.startsWith("](") ? delimiter : escapeTableCellText(delimiter),
-  linkClose: (href) => `](${markdownDestination(href).replace(/\|/g, "\\|")})`,
+  linkClose: (href, title) =>
+    artifactTextEscaping.linkClose(href, title).replace(/\|/g, "\\|"),
   sizeCodeSpans: true,
 };
 
@@ -816,7 +829,7 @@ function delimitedFor(
   escaping: TextRunEscaping,
 ): RenderableMark {
   if (mark.type === "link" && mark.href !== null) {
-    return { ...mark, close: escaping.linkClose(mark.href) };
+    return { ...mark, close: escaping.linkClose(mark.href, mark.title) };
   }
   if (mark.type !== "code" || !escaping.sizeCodeSpans) return mark;
   const runs = new Set<number>();
@@ -2114,6 +2127,7 @@ function asAutolink(node: JsonContent): JsonContent {
     (mark) =>
       mark.type === "link" &&
       mark.attrs?.href === text &&
+      !mark.attrs?.title &&
       AUTOLINK_URI.test(text),
   );
   if (link === undefined) return node;
@@ -2496,7 +2510,8 @@ function markdownSerializer(
         !marks.some(
           (mark) =>
             mark.type === "autolink" ||
-            (mark.href && /[\r\n\u2028\u2029]/.test(mark.href)),
+            (mark.href && /[\r\n\u2028\u2029]/.test(mark.href)) ||
+            (mark.title && /[\r\n\u2028\u2029]/.test(mark.title)),
         )
       ) {
         textParagraph(only.text, marks);

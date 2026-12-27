@@ -257,3 +257,28 @@ test("covers the window from inside another dialog, and gives it back", async ({
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
   await expect(openTour).toBeFocused();
 });
+
+test("a notice stands clear of the tour's words and buttons", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 700, height: 800 });
+  await page.goto(`${fixture("whats-new-tour")}?over&notice`);
+  const notice = page.getByText("A notice that waits");
+  await expect(notice).toBeVisible();
+  await page.getByRole("button", { name: "Open the tour" }).click();
+  const expectClear = (): Promise<void> =>
+    expect(async () => {
+      const words = await boxOf(page.locator(".whats-new-copy"));
+      const { y, height } = await boxOf(
+        page.locator("[data-sonner-toast]").first(),
+      );
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y + height).toBeLessThanOrEqual(words.y);
+    }).toPass({ timeout: 10_000 });
+  await expectClear();
+  await picture(page, info, "notice-intro");
+  await page.getByRole("button", { name: "Show me around" }).click();
+  await expect(page.locator(".whats-new")).toHaveAttribute("data-step", "0");
+  await expectClear();
+  await picture(page, info, "notice-floor");
+});
