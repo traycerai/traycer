@@ -75,7 +75,7 @@ export const MAX_ACTIVITY_GROUP_OPEN_IDS = 256;
 export const ActivityGroupOpenStoreContext =
   createContext<StoreApi<ActivityGroupOpenState> | null>(null);
 
-function useActivityGroupStoreFromContext(): StoreApi<ActivityGroupOpenState> {
+export function useActivityGroupStoreFromContext(): StoreApi<ActivityGroupOpenState> {
   const store = use(ActivityGroupOpenStoreContext);
   if (store === null) {
     throw new Error(

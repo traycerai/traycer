@@ -1,4 +1,4 @@
-import { use, useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
 import { ChatMessage } from "@/components/chat/chat-message";
@@ -7,7 +7,7 @@ import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { formatCount } from "@/lib/format-count";
 import { cn } from "@/lib/utils";
 import { A2AOpenStoreProvider } from "@/stores/chats/a2a-open-store";
-import { ActivityGroupOpenStoreContext } from "@/stores/chats/activity-group-open-store-context";
+import { useActivityGroupStoreFromContext } from "@/stores/chats/activity-group-open-store-context";
 import { useStore } from "zustand";
 import { ChatFindForceStoreProvider } from "@/stores/chats/chat-find-force-store";
 import { ChatOpenStoreScopeProvider } from "@/stores/chats/open-store-scope";
@@ -167,8 +167,7 @@ export function OutsideActivityView(props: {
     [props.line, node.place],
   );
   const { filter, instanceId } = node;
-  const choices = use(ActivityGroupOpenStoreContext);
-  if (choices === null) throw new Error("Missing activity tab choices");
+  const choices = useActivityGroupStoreFromContext();
   const opened = useStore(choices, (state) => state.openIds);
   // Keep an open thread in sight when its pending reply arrives.
   const groups = useMemo(
@@ -223,22 +222,28 @@ export function OutsideActivityView(props: {
                 keyExtractor={(group) => group.id}
                 estimatedItemSize={52}
                 maintainVisibleContentPosition={{ data: true, size: true }}
-                renderItem={({ item, index }) => (
-                  <ConversationRow
-                    group={item}
-                    heading={
-                      severalPlaces &&
-                      !item.failed &&
-                      (groups[index - 1]?.failed > 0 ||
-                        item.place !== groups[index - 1]?.place)
-                    }
-                    expanded={opened.has(item.id)}
-                    toggle={() =>
-                      choices.getState().setOpen(item.id, !opened.has(item.id))
-                    }
-                    onDemand={onDemand}
-                  />
-                )}
+                renderItem={({ item, index }) => {
+                  const previous = groups[index - 1];
+                  const heading =
+                    severalPlaces &&
+                    !item.failed &&
+                    (index === 0 ||
+                      previous.failed > 0 ||
+                      previous.place !== item.place);
+                  return (
+                    <ConversationRow
+                      group={item}
+                      heading={heading}
+                      expanded={opened.has(item.id)}
+                      toggle={() =>
+                        choices
+                          .getState()
+                          .setOpen(item.id, !opened.has(item.id))
+                      }
+                      onDemand={onDemand}
+                    />
+                  );
+                }}
               />
             </div>
           </A2AOpenStoreProvider>

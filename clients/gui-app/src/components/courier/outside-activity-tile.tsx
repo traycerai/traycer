@@ -59,8 +59,12 @@ import {
 import { TranscriptOnScreenContext } from "@/stores/chats/use-transcript-on-screen";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OutsideActivityTileRef } from "@/stores/epics/canvas/types";
-import { createActivityProjection } from "./courier-outside-folds";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { useActivityGroupStoreFromContext } from "@/stores/chats/activity-group-open-store-context";
+import { outsideActivityView } from "@/stores/chats/outside-activity-view";
+import { useFoldedOutsideRows } from "./use-folded-outside-rows";
 import { useFocusedLiveMessage } from "./use-focused-live-message";
+import { ChatSessionHandleContext } from "./chat-history-fact";
 import { CourierChatScopeContext } from "./courier-chat-scope";
 import { useCourierChatScopeValue } from "./use-courier-chat-scope";
 import {
@@ -73,7 +77,6 @@ import { ActivityGone, OutsideActivityView } from "./outside-activity-view";
 import { useChatExchangePeers } from "./use-courier-exchange-peers";
 
 const EMPTY_WINDOWS: RenderedMessagesInput["setupCardWindows"] = [];
-const NONE: ReadonlySet<string> = new Set();
 
 interface TileProps {
   readonly node: OutsideActivityTileRef;
@@ -99,7 +102,11 @@ export function OutsideActivityTile(props: TileProps): ReactNode {
   );
   if (hostCannotOpen || epicId !== node.epicId) return <ActivityGone />;
   if (binding === null) return <ActivityLoading />;
-  return <ActivitySession {...props} binding={binding} hostId={hostId} />;
+  return (
+    <ChatSessionHandleContext value={binding.handle}>
+      <ActivitySession {...props} binding={binding} hostId={hostId} />
+    </ChatSessionHandleContext>
+  );
 }
 
 function ActivityLoading(): ReactNode {
@@ -346,20 +353,19 @@ function RestoredActivity({
       ),
     [rows, mixed],
   );
-  const project = useMemo(() => createActivityProjection(), []);
-  const line = useMemo(
-    () =>
-      project({
-        rows,
-        turnEvents: outsideEvents,
-        skeleton: window?.skeleton ?? [],
-        carried: window?.carriedSkeleton,
-        awaitingIndex:
-          window !== null && window.rowCount > 0 && !window.skeletonComplete,
-        opened: NONE,
-      }).lines.get(lineId),
-    [project, rows, outsideEvents, window, lineId],
-  );
+  const openStore = useActivityGroupStoreFromContext();
+  const worker = useChatTitleKind(chatId) === "agent";
+  const { lines } = useFoldedOutsideRows({
+    enabled: outsideActivityView(worker, projectBotRows) !== undefined,
+    rows,
+    turnEvents: outsideEvents,
+    skeleton,
+    carried: window?.carriedSkeleton,
+    awaitingIndex:
+      window !== null && window.rowCount > 0 && !window.skeletonComplete,
+    openStore,
+  });
+  const line = lines.get(lineId);
   const setFilter = useEpicCanvasStore(
     (s) => s.updateOutsideActivityFilterInTab,
   );
