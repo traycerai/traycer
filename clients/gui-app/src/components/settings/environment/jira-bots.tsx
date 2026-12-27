@@ -19,6 +19,8 @@ import {
   useJiraAppActions,
 } from "@/components/task-bots/bot-channels/jira-app-view";
 import { ServiceRowActions } from "@/components/task-bots/bot-channels/service-row";
+import { newBotMessage } from "@/lib/new-bot-message";
+import { connectorShownAccount } from "./connector-selection";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -110,6 +112,7 @@ export function AskedJiraBot(props: {
   const listing = props.listings.find(({ key }) => key === asked.key);
   return (
     <AddBotToJiraDialog
+      place={connectorShownAccount(listing?.service)}
       environmentId={environmentId}
       opener={asked.opener}
       onConnectTools={
@@ -129,6 +132,7 @@ export function AskedJiraBot(props: {
 
 /** Asks which bot should be in Jira, then puts it there. */
 function AddBotToJiraDialog(props: {
+  readonly place: string | null;
   readonly environmentId: string;
   readonly opener: HTMLElement;
   /** Today's sign-in, for the tools alone. Null where they are connected. */
@@ -162,7 +166,7 @@ function AddBotToJiraDialog(props: {
                     onClose();
                     newBot.open({
                       environmentId,
-                      message: "Add yourself to Jira",
+                      message: newBotMessage("jira", props.place),
                       opener,
                     });
                   }

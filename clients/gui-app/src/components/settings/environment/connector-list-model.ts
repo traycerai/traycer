@@ -920,6 +920,8 @@ export function botCount(count: number, more: boolean): string {
 export interface ConnectorUse {
   readonly configuredOnly?: boolean;
   readonly environmentId: string;
+  /** The connected account shown on the service row, when known. */
+  readonly place?: string | null;
   /** Null for several GitHub accounts, which are an install each. */
   readonly installKey: string | null;
   /** The account ID of who connected it, where that is known. */
@@ -1015,6 +1017,7 @@ function connectorUse(
   const only = installs.length === 1 ? installs[0] : undefined;
   return {
     environmentId: usage.environmentId,
+    place: connectorShownAccount(service),
     installKey: only?.installKey ?? null,
     ...(installs.some(
       (row) => row.complete && row.githubNamedBots === null,
@@ -1046,6 +1049,7 @@ export function withJiraBots(
   if (inChannels.size === 0) return shared;
   return {
     environmentId,
+    place: shared?.place ?? null,
     installKey: shared?.installKey ?? null,
     connectedBy: shared?.connectedBy ?? null,
     connected: shared?.connected ?? false,
@@ -1072,18 +1076,6 @@ const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([
 /** What the picker is called for a connector that its row adds to a bot. */
 export function addToBotTitle(catalogueId: string | null): string | null {
   return ADD_TO_BOT_TITLES.get(catalogueId) ?? null;
-}
-
-const NEW_BOT_MESSAGES: ReadonlyMap<string | null, string> = new Map([
-  ["sentry", "Look into every new Sentry issue"],
-  ["pagerduty", "Look into every new PagerDuty incident"],
-  ["teams", "Answer questions in Microsoft Teams"],
-  ["telegram", "Add yourself to Telegram"],
-]);
-
-/** The first message written for the person when making a bot for a connector. */
-export function newBotMessage(catalogueId: string | null): string {
-  return NEW_BOT_MESSAGES.get(catalogueId) ?? "";
 }
 
 /** Every bot that stops with a service. Null where the read can't tell. */

@@ -461,7 +461,7 @@ describe("Atlassian with no bot in Jira yet", () => {
     // The window over it would hide the picker from a query by role.
     expect(picker.isConnected).toBe(false);
     await user.click(screen.getByRole("button", { name: "Ship the release" }));
-    expect(screen.getByDisplayValue("Add yourself to Jira")).toBeTruthy();
+    expect(screen.getByDisplayValue("Add yourself to Jira.")).toBeTruthy();
 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();

@@ -715,11 +715,15 @@ describe("Teams that is connected", () => {
       await screen.findByRole("button", { name: "Ship the release" }),
     );
 
-    expect(
-      await screen.findByRole<HTMLTextAreaElement>("textbox", {
-        name: "First message",
-      }),
-    ).toHaveProperty("value", "Answer questions in Microsoft Teams");
+    const firstMessage = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "First message" },
+    );
+    expect(firstMessage.value).toBe(
+      "Add yourself to Microsoft Teams, in Acme Corp.",
+    );
+    expect(firstMessage.selectionStart).toBe(0);
+    expect(firstMessage.selectionEnd).toBe(firstMessage.value.length);
   });
 
   it("still adds a bot while full access is asked for", async () => {
