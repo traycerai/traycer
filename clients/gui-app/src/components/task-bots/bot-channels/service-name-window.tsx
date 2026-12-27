@@ -99,7 +99,7 @@ function NameField({
           align="end"
           sideOffset={undefined}
         >
-          <span className="max-w-1/2 truncate">{suffix}</span>
+          <span className="max-w-1/2 shrink-0 truncate">{suffix}</span>
         </TooltipWrapper>
       ) : null}
     </div>

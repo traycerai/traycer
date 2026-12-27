@@ -17,6 +17,7 @@ import {
   threadPlace,
   withoutRepeats,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
+import { usePlaceLevelLines } from "./place-level-lines";
 import { focusOnMount } from "./focus-on-mount";
 import {
   ReceiverLine,
@@ -292,6 +293,21 @@ const NOTHING_SET: ConnectorPlacesResponse = {
   nextCursor: null,
 };
 
+/** Linear shows teams in this list, with no separate "all" view. */
+function OtherTeams(props: {
+  readonly bot: ConnectorBotKey;
+  readonly locked: boolean;
+  readonly shown: readonly ConnectorPlaceRow[];
+}): ReactNode {
+  const { others, failure } = usePlaceLevelLines(
+    props.bot,
+    "linear",
+    props.locked,
+    new Set(props.shown.map((row) => row.place)),
+  );
+  return failure ? <li>{failure}</li> : others;
+}
+
 function SetPlaces(
   props: PlacesProps & {
     readonly teams: number | null;
@@ -326,6 +342,9 @@ function SetPlaces(
         levels={page.levels}
         dense={false}
       >
+        {provider === "linear" ? (
+          <OtherTeams bot={bot} locked={locked} shown={page.places} />
+        ) : null}
         <Everywhere
           bot={bot}
           provider={provider}
@@ -468,6 +487,7 @@ function PlaceNames(props: {
     props.bot,
     props.provider,
     props.installKey,
+    true,
   );
   const names = (read.data?.pages[0].places ?? []).map((row) =>
     fullRowName(row, props.provider),
@@ -520,7 +540,7 @@ function AllPlaces(props: PlacesProps): ReactNode {
   const { bot, provider, installKey } = props;
   const words = listeningWords(provider);
   const [search, setSearch] = useState("");
-  const read = useBotAllPlacesQuery(bot, provider, installKey);
+  const read = useBotAllPlacesQuery(bot, provider, installKey, true);
   useRefetchOnWindowFocus(read.refetch);
   if (read.data === undefined)
     return (

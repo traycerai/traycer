@@ -190,7 +190,7 @@ function TeamsStanding(
         )}
       >
         <TeamsRowFrame
-          status={status}
+          status={teams.nameEditor.pending ?? status}
           menu={inTeams === null ? null : props.menu}
           buttons={buttons}
           end={
@@ -204,9 +204,10 @@ function TeamsStanding(
               />
             )
           }
-          below={null}
+          below={teams.nameEditor.refusal}
         />
       </div>
+      {teams.nameEditor.dialog}
       {teams.panel === null || anchor === null ? null : (
         <TeamsPanel
           key={teams.panel}
@@ -285,6 +286,7 @@ function TeamsMenu(
             onSelect: () => void openLink(addUrl, "app", null),
           },
         ]),
+    ...teams.nameEditor.actions,
     {
       icon: Trash2,
       label: COPY.remove,

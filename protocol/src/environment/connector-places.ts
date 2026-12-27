@@ -140,8 +140,6 @@ export const connectorPlacesResponseSchema = lazySchema(() =>
 
 const rowReaderSchema = lazySchema(() =>
   connectorPlaceRowSchema.strip().extend({
-    // A reader without an Off control skips an Off row and its choice.
-    level: listeningLevelSchema,
     setBy: z
       .object({
         how: z.enum(["set", "asked"]),
@@ -166,7 +164,7 @@ const rowsReader = lazySchema(() =>
 const levelsReader = lazySchema(() =>
   z.array(z.unknown()).transform((choices) =>
     choices.flatMap((choice) => {
-      const parsed = listeningLevelSchema.safeParse(choice);
+      const parsed = placeLevelSchema.safeParse(choice);
       return parsed.success ? [parsed.data] : [];
     }),
   ),
@@ -206,11 +204,8 @@ export type ConnectorPlaceLevelWrite = z.infer<
   typeof connectorPlaceLevelWriteSchema
 >;
 
-/** Writes from an app that knows only the listening levels. */
-export const connectorPlaceWriteSchema = lazySchema(() =>
-  connectorPlaceLevelWriteSchema.extend({ level: listeningLevelSchema }),
-);
-export type ConnectorPlaceWrite = z.infer<typeof connectorPlaceWriteSchema>;
+export const connectorPlaceWriteSchema = connectorPlaceLevelWriteSchema;
+export type ConnectorPlaceWrite = ConnectorPlaceLevelWrite;
 
 export const connectorPlaceAnswerSchema = lazySchema(() =>
   z.strictObject({ place: connectorPlaceRowSchema }),

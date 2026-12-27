@@ -76,15 +76,12 @@ export function listeningLook(
     : look;
 }
 
-/** A footer action: 44px tall on a narrow column, where it is tapped. */
-export const REQUEST_TARGET = "@max-md:min-h-11 @max-md:flex-1";
 /**
- * The far-end action of a footer: pushed to the end, 44px on a narrow column,
- * and only as wide as its label there, so it never reads as a second primary.
+ * A narrow card gives each action its own row. Measure the card, because a
+ * desktop chat between two panels can be narrower than a phone.
  */
-export const REQUEST_END_TARGET =
-  "ml-auto @max-md:min-h-11 @max-md:flex-none @max-md:px-4";
-/** A proposal's action: as wide as its label, 44px tall on a narrow column. */
-export const REQUEST_PROPOSAL_TARGET = "@max-md:min-h-11";
-/** The primary action: first, and the whole row on a narrow column. */
-export const REQUEST_PRIMARY_TARGET = "@max-md:min-h-11 @max-md:basis-full";
+export const REQUEST_TARGET =
+  "@max-md:h-auto @max-md:min-h-11 @max-md:w-full @max-md:min-w-0 @max-md:py-2 @max-md:whitespace-normal @max-md:wrap-anywhere";
+export const REQUEST_END_TARGET = `ml-auto ${REQUEST_TARGET}`;
+export const REQUEST_PROPOSAL_TARGET = REQUEST_TARGET;
+export const REQUEST_PRIMARY_TARGET = REQUEST_TARGET;

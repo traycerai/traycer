@@ -1534,6 +1534,18 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Closing the lesson of a migrated task saves that it was seen, and the tick.
+  "epic.closeMigrationLesson": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // One method reads the person's setting for the lesson and saves its tick.
+  "epic.migrationLessonSettings": {
+    mode: (params) => (params.action === "read" ? "latest" : "fifo"),
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Optional host capability, read-only: the person's own chats on this
   // computer while a task migrates. Never polled: asked once for each wait,
   // and again after a reconnect or Retry.

@@ -72,7 +72,7 @@ async function turnOn(page: Page, id: string, name: string): Promise<void> {
 async function disconnect(page: Page, id: string, name: string): Promise<void> {
   await page.goto(fixture("connector-focus"));
   await press(more(page, id, name));
-  await press(page.getByRole("menuitem", { name: "Disconnect", exact: true }));
+  await press(page.getByRole("menuitem", { name: /^Disconnect for /u }));
   await press(
     page.getByRole("dialog").getByRole("button", { name: "Disconnect" }),
   );

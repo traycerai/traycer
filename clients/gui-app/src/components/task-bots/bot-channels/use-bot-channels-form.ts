@@ -360,7 +360,6 @@ export function useBotChannelsForm(args: {
   const jiraApp = useBotJiraApp({ bot, saved: args.saved, canEdit });
   const teamsApp = useBotTeamsApp({
     bot,
-    botName: args.botName,
     canEdit,
     connectPicture,
   });

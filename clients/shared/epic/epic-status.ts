@@ -1,3 +1,4 @@
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type {
   EpicArtifactSync,
@@ -57,6 +58,8 @@ export type EpicCloudSyncDurability = {
   readonly refusedChanges: readonly RefusedChange[] | undefined;
   /** Items whose conversion used an earlier version or could not recover (`epic.status.subscribe@1.5`). */
   readonly conversionLoss?: EpicConversionLoss | undefined;
+  /** What the host says about the migration lesson (`epic.status.subscribe@1.6`). `undefined` takes back the word before it. */
+  readonly lesson?: EpicMigrationLesson | undefined;
 };
 
 /**
@@ -79,4 +82,5 @@ export const NO_CLOUD_SYNC_DURABILITY: EpicCloudSyncDurability = {
   outboundSyncBlocked: undefined,
   refusedChanges: undefined,
   conversionLoss: undefined,
+  lesson: undefined,
 };

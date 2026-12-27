@@ -138,10 +138,6 @@ export function disconnectReach(
     : `Bots in ${name} stop working with ${reach}.`;
 }
 
-export const ADD_BOT_TO_SLACK = "Add a bot to Slack";
-/** A connected row's button while no bot has the connector. */
-export const ADD_TO_A_BOT = "Add to a bot";
-
 /** What removing a server does, on every place it reaches. */
 export function removeReach(
   personal: boolean,

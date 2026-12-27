@@ -1,3 +1,5 @@
+import { REQUEST_TARGET } from "@/components/chat/segments/request-look";
+
 /** Where a connection's controls stand: a row of the list, or a card in a chat. */
 export type AttemptLook = "row" | "card";
 
@@ -12,6 +14,5 @@ export const ATTEMPT_LOOKS: Readonly<
   >
 > = {
   row: { size: "default-touch", className: undefined },
-  // 44px tall on a narrow column, where it is tapped.
-  card: { size: "sm", className: "@max-md:min-h-11" },
+  card: { size: "sm", className: REQUEST_TARGET },
 };

@@ -435,8 +435,8 @@ describe("The MCP servers page", () => {
     });
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("github", "Tools");
-    const search = await screen.findByRole("switch", { name: "github search" });
-    const open = screen.getByRole("switch", { name: "github open" });
+    const search = await screen.findByRole("switch", { name: "github Search" });
+    const open = screen.getByRole("switch", { name: "github Open" });
     await setupConnectorUser().click(search);
     expect(search.getAttribute("aria-checked")).toBe("false");
     expect(open.getAttribute("aria-checked")).toBe("true");
@@ -469,20 +469,20 @@ describe("The MCP servers page", () => {
     );
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("github", "Tools");
-    await screen.findByRole("switch", { name: "github search" });
+    await screen.findByRole("switch", { name: "github Search" });
 
     hostServers[0] = hostMcpServer("github", ["fetch"]);
     await act(() => harness.queryClient.invalidateQueries());
     await waitFor(() =>
       expect(
-        screen.queryByRole("switch", { name: "github search" }),
+        screen.queryByRole("switch", { name: "github Search" }),
       ).toBeNull(),
     );
     hostServers[0] = hostMcpServer("github", ["search", "fetch"]);
     await act(() => harness.queryClient.invalidateQueries());
 
     const returned = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(returned.getAttribute("aria-checked")).toBe("true");
     expect(
@@ -679,7 +679,7 @@ describe("The MCP servers page", () => {
           harness.paramsOf("providers.list").some(isForcedDocsDiscovery),
         ).toBe(true),
       );
-      expect(await screen.findByText("search")).toBeTruthy();
+      expect(await screen.findByText("Search")).toBeTruthy();
       expect(screen.queryByText(reason)).toBeNull();
     },
   );
@@ -821,7 +821,7 @@ describe("The MCP servers page", () => {
       discovery.resolve(hostMcpServer("docs", ["search"]));
       await discovery.promise;
     });
-    expect(await screen.findByText("search")).toBeTruthy();
+    expect(await screen.findByText("Search")).toBeTruthy();
   });
 
   it("shows that a connected tool read is still checking instead of saying no tools exist", async () => {
@@ -921,7 +921,7 @@ describe("The MCP servers page", () => {
 
     await press("github", "Tools");
     // Claude Code's read has answered: its tool is listed.
-    expect(await screen.findByText("search")).toBeTruthy();
+    expect(await screen.findByText("Search")).toBeTruthy();
     expect(screen.queryByTestId("muted-agent-spinner")).toBeNull();
     expect(
       harness
@@ -930,7 +930,7 @@ describe("The MCP servers page", () => {
     ).toBe(false);
 
     await setupConnectorUser().click(
-      await screen.findByRole("switch", { name: "github fetch" }),
+      await screen.findByRole("switch", { name: "github Fetch" }),
     );
 
     await waitFor(() => {
@@ -1233,7 +1233,7 @@ describe("The MCP servers page", () => {
     expect(screen.queryByRole("button", { name: "Add custom" })).toBeNull();
     await press("github", "Tools");
     expect(
-      await screen.findByRole("switch", { name: "github search" }),
+      await screen.findByRole("switch", { name: "github Search" }),
     ).toHaveProperty("disabled", true);
     expect(screen.queryByRole("button", { name: "Disable all" })).toBeNull();
   });

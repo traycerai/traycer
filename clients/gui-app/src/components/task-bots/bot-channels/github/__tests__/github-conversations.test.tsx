@@ -265,7 +265,13 @@ describe("conversations the bot follows", () => {
           within(panel).queryByRole("button", { name: /conversation/ }),
         ).toBeNull();
       };
-      await waitFor(() => expect(opsOf(server, "places.list")).toHaveLength(1));
+      await waitFor(() =>
+        expect(
+          opsOf(server, "places.list").filter(
+            ({ query }) => query.view === "all",
+          ),
+        ).toHaveLength(1),
+      );
       // What else the panel reads has its own spinner until then.
       await waitFor(nothingDrawn);
 
@@ -295,7 +301,9 @@ describe("conversations the bot follows", () => {
     const user = userEvent.setup();
     const panel = await openPanel(world, user, server, ADDRESS);
     await within(panel).findByRole("button", { name: "2 conversations" });
-    const readsBefore = opsOf(server, "places.list").length;
+    const readsBefore = opsOf(server, "places.list").filter(
+      ({ query }) => query.view === "all",
+    ).length;
     server.state.allPlaces = {
       root: placesPage({
         threads: [row],
@@ -313,7 +321,10 @@ describe("conversations the bot follows", () => {
       expect(opsOf(server, "mentions.update").length).toBeGreaterThan(0),
     );
     await waitFor(() =>
-      expect(opsOf(server, "places.list").length).toBeGreaterThan(readsBefore),
+      expect(
+        opsOf(server, "places.list").filter(({ query }) => query.view === "all")
+          .length,
+      ).toBeGreaterThan(readsBefore),
     );
     await within(panel).findByRole("button", { name: "3 conversations" });
   });
