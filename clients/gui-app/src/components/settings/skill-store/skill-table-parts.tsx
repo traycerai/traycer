@@ -21,7 +21,7 @@ import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { headerCheckboxState } from "./header-checkbox-state";
-import { TICKABLE_TABLE, focusBoxOver } from "./use-focus-from-bar";
+import { TICKABLE_TABLE, focusTable } from "./use-focus-from-bar";
 
 /**
  * A table of the Skills page. Its heads and rows share `columns.grid`, which
@@ -108,8 +108,16 @@ export function TickableTable(props: {
   const ticked = tickAll !== null && tickAll.ticked > 0;
   const clear = () => {
     tickAll?.onPress();
-    focusBoxOver(table.current, { preventScroll: false });
+    focusTable(table.current, { preventScroll: false });
   };
+  // Only once the table is drawn as the bar left it: the last tick can take
+  // the box over the rows with it.
+  const barHadKeyboard = useRef(false);
+  useLayoutEffect(() => {
+    if (!barHadKeyboard.current) return;
+    barHadKeyboard.current = false;
+    focusTable(table.current, { preventScroll: true });
+  });
   return (
     // Its key is the table's own only while the keyboard is in it.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
@@ -138,7 +146,14 @@ export function TickableTable(props: {
         {props.children}
       </TableBox>
       {ticked ? (
-        <TickedBar table={table} count={tickAll.ticked} onClear={clear}>
+        <TickedBar
+          table={table}
+          count={tickAll.ticked}
+          onClear={clear}
+          onGoneWithKeyboard={() => {
+            barHadKeyboard.current = true;
+          }}
+        >
           {props.actions}
         </TickedBar>
       ) : null}
@@ -150,11 +165,14 @@ function TickedBar(props: {
   readonly table: RefObject<HTMLDivElement | null>;
   readonly count: number;
   readonly onClear: () => void;
+  /** It goes, and what has the keyboard goes with it. */
+  readonly onGoneWithKeyboard: () => void;
   readonly children: ReactNode;
 }): ReactNode {
   const { table } = props;
   const bar = useRef<HTMLDivElement>(null);
   const clear = useEffectEvent(props.onClear);
+  const goneWithKeyboard = useEffectEvent(props.onGoneWithKeyboard);
   useEffect(
     () =>
       registerSettingsEscapeConsumer(() => {
@@ -173,16 +191,15 @@ function TickedBar(props: {
   // Nothing has it just after a menu of the bar closed.
   useLayoutEffect(() => {
     const node = bar.current;
-    const over = table.current;
     return () => {
       const { activeElement } = document;
       if (
         activeElement === document.body ||
         node?.contains(activeElement) === true
       )
-        focusBoxOver(over, { preventScroll: true });
+        goneWithKeyboard();
     };
-  }, [table]);
+  }, []);
   return (
     <SelectionBar
       placement="sticky"

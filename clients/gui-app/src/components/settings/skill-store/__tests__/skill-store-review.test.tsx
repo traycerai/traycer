@@ -103,18 +103,14 @@ async function openReview(user: UserEvent): Promise<HTMLElement> {
   return screen.findByRole("dialog");
 }
 
+/** Both decisions can be pressed: neither is off, nor waits for the next review. */
 function expectDecidable(review: HTMLElement): Promise<void> {
   return waitFor(() => {
-    expect(
-      within(review)
-        .getByRole("button", { name: "Approve" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
-    expect(
-      within(review)
-        .getByRole("button", { name: "Decline" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
+    for (const name of ["Approve", "Decline"]) {
+      const button = within(review).getByRole("button", { name });
+      expect(button.hasAttribute("disabled")).toBe(false);
+      expect(button.hasAttribute("aria-disabled")).toBe(false);
+    }
   });
 }
 
@@ -773,10 +769,7 @@ describe("deciding", () => {
     const review = await openReview(user);
     const decision = (name: "Approve" | "Decline") =>
       within(review).getByRole("button", { name });
-    await waitFor(() => {
-      expect(decision("Approve").hasAttribute("disabled")).toBe(false);
-    });
-    expect(decision("Decline").hasAttribute("disabled")).toBe(false);
+    await expectDecidable(review);
 
     // The shared copy changes in the observed list; its new bytes are not
     // answered until the test lets them.
@@ -824,10 +817,10 @@ describe("deciding", () => {
         added: ["new line"],
       });
     });
-    await waitFor(() => {
-      expect(decision("Approve").hasAttribute("disabled")).toBe(false);
-    });
-    expect(decision("Decline").hasAttribute("disabled")).toBe(false);
+    await expectDecidable(review);
+    await user.click(decision("Approve"));
+    await waitFor(() => expect(shell.writes()).toHaveLength(1));
+    expect(shell.writes()[0]).toMatchObject({ base: "v2", replaced: ["w1"] });
   });
 
   it.each([

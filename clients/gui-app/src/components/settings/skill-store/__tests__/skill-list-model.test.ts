@@ -294,17 +294,27 @@ describe("what Needs approval holds", () => {
 });
 
 describe("who a deleted skill's Restore is for", () => {
-  /** A read as the query cache holds it while `answer` is out, or once it ended. */
-  async function readOf<T>(
-    answer: Promise<T>,
-  ): Promise<QueryState<T> | undefined> {
+  /** A read of `answer` in the query cache: `state` is how that holds it now, and `ended` when it is over. */
+  function startRead<T>(answer: Promise<T>): {
+    readonly state: () => QueryState<T> | undefined;
+    readonly ended: Promise<void>;
+  } {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
     const read = queryOptions({ queryKey: ["read"], queryFn: () => answer });
-    void client.prefetchQuery(read);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    return client.getQueryState(read.queryKey);
+    return {
+      ended: client.prefetchQuery(read),
+      state: () => client.getQueryState(read.queryKey),
+    };
+  }
+
+  async function readOf<T>(
+    answer: Promise<T>,
+  ): Promise<QueryState<T> | undefined> {
+    const { state, ended } = startRead(answer);
+    await ended;
+    return state();
   }
 
   it("is nobody's until the list has answered, an admin's while the list can't be read, and then what the list says", async () => {
@@ -318,7 +328,7 @@ describe("who a deleted skill's Restore is for", () => {
     const listed = (reviewer: boolean): Promise<SkillList> =>
       Promise.resolve({ ...answered([], []), reviewer });
     const lists = [
-      await readOf(new Promise<SkillList>(() => undefined)),
+      startRead(new Promise<SkillList>(() => undefined)).state(),
       await readOf(Promise.reject<SkillList>(new Error("unreachable"))),
       await readOf(listed(true)),
       await readOf(listed(false)),
