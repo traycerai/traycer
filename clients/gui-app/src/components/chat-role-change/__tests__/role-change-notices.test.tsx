@@ -26,6 +26,10 @@ import {
 } from "@/lib/chat-role-change/supported-changes";
 import { refuseWhileOff } from "@/lib/chat-role-change/change-chat-role";
 import { holdRoleChangeWindow } from "@/lib/chat-role-change/role-change-windows";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { RoleChangeNotices } from "../role-change-notices";
 import {
   asBot,
@@ -478,13 +482,17 @@ describe("role change notices", () => {
   });
 
   it("keeps the result in the open lesson and does not show it after the lesson closes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const rig = await openNotices(workerTask);
+    const noticesBefore = toast.getHistory().length;
     const { changing } = await startAndWaitForChange(rig, workerChat);
     rig.host.setListChats(asBotList(workerChat));
     rig.host.respondNext(
       changedAnswer([workerChat.chatId], { statuses: undefined }),
     );
     await changing;
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(toast.getHistory()).toHaveLength(noticesBefore);
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -493,6 +501,8 @@ describe("role change notices", () => {
         screen.queryByRole("dialog", { name: "What changed in this task" }),
       ).toBeNull(),
     );
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(toast.getHistory()).toHaveLength(noticesBefore);
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
   });
 
@@ -688,21 +698,28 @@ describe("role change notices", () => {
       value: true,
     });
     await act(() => vi.advanceTimersByTimeAsync(11_000));
-    expect(noticeText()).toContain("it is busy");
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(noticeIsDismissed()).toBe(false);
 
     Object.defineProperty(document, "hidden", {
       configurable: true,
       value: false,
     });
-    await act(() => vi.advanceTimersByTimeAsync(11_000));
-    expect(noticeText()).toContain("it is busy");
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(noticeIsDismissed()).toBe(false);
     const retry = screen.getByRole("button", { name: "Try again" });
     retry.focus();
     await act(() => vi.advanceTimersByTimeAsync(11_000));
-    expect(noticeText()).toContain("it is busy");
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(noticeIsDismissed()).toBe(false);
     retry.blur();
-    await act(() => vi.advanceTimersByTimeAsync(10_500));
-    await waitFor(() => expect(noticeIsDismissed()).toBe(true));
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(noticeIsDismissed()).toBe(false);
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(noticeIsDismissed()).toBe(true);
   });
 
   it("gives a newer notice its own ten seconds", async () => {
@@ -747,8 +764,46 @@ describe("role change notices", () => {
     await waitFor(() => expect(noticeIsDismissed()).toBe(true));
   });
 
-  it("does not show a pending result to a different person", async () => {
+  it("does not count the time between two ticks of a hidden page", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const rig = await openNotices(workerTask);
+    const { changing } = await startAndWaitForChange(rig, workerChat);
+    await closeMigrationWindow();
+    rig.host.respondNext({
+      results: [
+        {
+          chatId: workerChat.chatId,
+          status: "refused",
+          reason: "busy",
+          connections: [],
+        },
+      ],
+      stopped: null,
+      undo: null,
+    });
+    await changing;
+    await expectNotice("Couldn't change notice-worker-two: it is busy.");
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      value: true,
+    });
+    vi.setSystemTime(Date.now() + 60_000);
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      value: false,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(noticeIsDismissed()).toBe(false);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(noticeIsDismissed()).toBe(true);
+  });
+
+  it("does not show a pending result to a different person", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const rig = await openNotices(workerTask);
+    const noticesBefore = toast.getHistory().length;
     const { changing } = await startAndWaitForChange(rig, workerChat);
     await closeMigrationWindow();
     const metadata = useAuthStore.getState().contextMetadata;
@@ -757,13 +812,13 @@ describe("role change notices", () => {
       contextMetadata: { ...metadata, userId: "another-person" },
     });
 
-    const beforeNotices = toast.getHistory().length;
     rig.host.setListChats(asBotList(workerChat));
     rig.host.respondNext(
       changedAnswer([workerChat.chatId], { statuses: undefined }),
     );
     await changing;
-    expect(toast.getHistory()).toHaveLength(beforeNotices);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(toast.getHistory()).toHaveLength(noticesBefore);
   });
 
   it("keeps a notice without Try again when its task is released", async () => {
@@ -827,6 +882,40 @@ describe("role change notices", () => {
     expect(rig.host.changeRequests).toHaveLength(1);
   });
 
+  it("removes Try again when the refused worker leaves the list", async () => {
+    noteChatCreatedHere(workerChat.chatId);
+    try {
+      const rig = await openNotices(workerTask);
+      const { changing } = await startAndWaitForChange(rig, workerChat);
+      await closeMigrationWindow();
+      rig.host.respondNext({
+        results: [
+          {
+            chatId: workerChat.chatId,
+            status: "refused",
+            reason: "busy",
+            connections: [],
+          },
+        ],
+        stopped: null,
+        undo: null,
+      });
+      await changing;
+      await expectNotice("Couldn't change notice-worker-two: it is busy.");
+      expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
+
+      applyTaskList(rig, [secondWorker, parent, secondBot]);
+
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(noticeText()).toContain(
+        "Couldn't change notice-worker-two: it is busy.",
+      );
+      expect(rig.host.changeRequests).toHaveLength(1);
+    } finally {
+      forgetChatCreatedHere(workerChat.chatId);
+    }
+  });
+
   it("removes Try again from a busy notice when a newer refusal replaces it", async () => {
     const rig = await openNotices(workerTask);
     const { changing } = await startAndWaitForChange(rig, workerChat);
@@ -864,6 +953,7 @@ describe("role change notices", () => {
   });
 
   it("does not show a result when the task closes before the change ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const rig = await openNotices(workerTask);
     const noticesBeforeClose = toast.getHistory().length;
     const { changing } = await startAndWaitForChange(rig, workerChat);
@@ -884,6 +974,7 @@ describe("role change notices", () => {
       undo: null,
     });
     await changing;
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
     expect(toast.getHistory()).toHaveLength(noticesBeforeClose);
 
     rig.dispose();

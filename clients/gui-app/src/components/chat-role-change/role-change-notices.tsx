@@ -123,8 +123,8 @@ function useTryAgain(
     (listener) => registry.subscribe(listener),
     () => registry.peek(epicId) === handle,
   );
-  const chat =
-    useEpicStore((state) => chatRow(state.chats.byId, was.id)) ?? was;
+  const row = useEpicStore((state) => chatRow(state.chats.byId, was.id));
+  const chat = row ?? was;
   const change = useChatChange(epicId, chat);
   const offered = useOfferedPlaces({ epicId, chat, hostId });
   const isOff = useComputerIsOff(hostId);
@@ -132,6 +132,7 @@ function useTryAgain(
   const { id, chatKind } = chat;
   if (
     !isOpen ||
+    row === null ||
     change?.kind !== "refused" ||
     change.refusal !== refusal ||
     place === null ||
@@ -209,16 +210,13 @@ function NoticeBody(
   const over = useEffectEvent(onOver);
   useEffect(() => {
     let leftMs = SHOWN_FOR_MS;
-    let last = Date.now();
+    // By the clock, a hidden page's rare ticks would count the time it was hidden.
     const timer = window.setInterval(() => {
-      const now = Date.now();
-      const passed = now - last;
-      last = now;
       const isHeld = body.current
         ?.closest("[data-sonner-toast]")
         ?.matches(":hover, :focus-within");
       if (document.hidden || isHeld === true) return;
-      leftMs -= passed;
+      leftMs -= TICK_MS;
       if (leftMs <= 0) over();
     }, TICK_MS);
     return () => {
