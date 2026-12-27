@@ -5,7 +5,12 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import type { HostRpcRegistry } from "@/lib/host";
 
-export const READ_AGAIN_MS = 30_000;
+/**
+ * Each provider that is on is asked by itself, and each answer brings the whole
+ * list of providers along: sixteen take a computer a second of processor time,
+ * and a megabyte on the way.
+ */
+export const READ_AGAIN_MS = 60_000;
 
 /**
  * Reads all of `reads` again and again while what they show is on screen, and at
