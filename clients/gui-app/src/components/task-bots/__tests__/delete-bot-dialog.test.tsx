@@ -1,3 +1,4 @@
+import { linearApp } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import {
   afterEach,
   beforeEach,
@@ -43,6 +44,7 @@ import {
   webhookRule,
   type MountedBotTask,
   type RulesServer,
+  linearChannelRule,
   ownJiraApp,
 } from "@/components/task-bots/__tests__/bot-rules-test-support";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
@@ -256,6 +258,22 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     ]);
     expect(removedRows("Channels")).toEqual(["Slack@releasebot"]);
     expect(screen.getByText("This can't be undone.")).not.toBeNull();
+  });
+
+  it("names the bot’s own Linear app under Channels", async () => {
+    const server = createRulesServer([linearChannelRule(BOT_ID)]);
+    server.linearApp = Promise.resolve({
+      kind: "ok",
+      answer: { op: "linear-app.get", ...linearApp("Reviewer") },
+    });
+    mountDialog([BOT], server, () => undefined);
+    await waitFor(() =>
+      expect(removedRows("Channels")).toEqual(["LinearReviewer"]),
+    );
+    expect(server.requests).toContainEqual({
+      op: "linear-app.get",
+      bot: { taskId: TASK_ID, botOwnerKey: BOT_OWNER, botChatId: BOT_ID },
+    });
   });
 
   it("lists a bot's name in Jira as a channel, and no trigger", async () => {
