@@ -614,7 +614,9 @@ test("A chat whose parent arrives keeps its place at the top", async ({
   const list = await listFor(page);
   const outer = outerFor(list);
   const orphan = page.locator(`[data-old-row="${orphanId}"]`);
-  const startingHeight = await orphan.evaluate((row) => row.offsetHeight);
+  const startingHeight = await orphan.evaluate(
+    (row) => row.getBoundingClientRect().height,
+  );
   expect(startingHeight).toBe(36);
 
   const scrollTop = await list.evaluate((element) => element.scrollTop);
@@ -645,6 +647,8 @@ test("A chat whose parent arrives keeps its place at the top", async ({
   await expect(
     page.getByRole("button", { name: "Parent that arrived", exact: true }),
   ).toHaveCount(2);
-  await expect.poll(() => orphan.evaluate((row) => row.offsetHeight)).toBe(28);
+  await expect
+    .poll(() => orphan.evaluate((row) => row.getBoundingClientRect().height))
+    .toBe(28);
   await expectSamePlace(list, outer, initial);
 });
