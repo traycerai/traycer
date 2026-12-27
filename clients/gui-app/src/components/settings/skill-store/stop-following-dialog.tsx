@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   LabelledControl,
   TaskMoveDialogContent,
@@ -12,11 +12,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { RadioGroup } from "@/components/ui/radio-group";
 import { useSkillRepositoryStop } from "@/hooks/skill-store/use-skill-settings-mutations";
 import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsOfStopped } from "@/lib/skill-store/skill-store-call";
-import { focusOpenTab } from "./focus-open-tab";
+import { useFocusAfterClose } from "./use-focus-after-close";
 
 /** Asks what becomes of a followed repository's skills before it is no longer followed. */
 export function StopFollowingDialog(props: {
@@ -30,14 +31,19 @@ export function StopFollowingDialog(props: {
   readonly openedBy: HTMLElement | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const { repository, name, openedBy, onClose } = props;
+  const { repository, name, onClose } = props;
   const skillsHere = repository.skills.length;
-  const [page] = useState(() => openedBy?.closest("[data-slot=tabs]") ?? null);
-  const [skills, setSkills] = useState<SkillsOfStopped>("keep");
+  const focusAfterClose = useFocusAfterClose(props.openedBy, null);
+  const [then, setThen] = useState<SkillsOfStopped>("keep");
   const stop = useSkillRepositoryStop(props.environmentId, {
     sourceId: repository.sourceId,
     name,
   });
+  const button = useRef<HTMLButtonElement>(null);
+  // The button is off while its press is on the way, which takes the keyboard from it.
+  useEffect(() => {
+    if (stop.isError) button.current?.focus();
+  }, [stop.isError]);
   return (
     <Dialog
       open
@@ -47,11 +53,7 @@ export function StopFollowingDialog(props: {
     >
       <TaskMoveDialogContent
         closeDisabled={stop.isPending}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          if (openedBy?.isConnected) openedBy.focus();
-          else focusOpenTab(page);
-        }}
+        onCloseAutoFocus={focusAfterClose}
       >
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">
@@ -60,7 +62,7 @@ export function StopFollowingDialog(props: {
           <DialogDescription>
             {skillsComeFromIt(skillsHere)}
             {props.takesNewSkills
-              ? " New skills are made in Traycer again and wait for approval."
+              ? " New skills from agents start as Supervised again."
               : ""}
           </DialogDescription>
         </DialogHeader>
@@ -69,15 +71,15 @@ export function StopFollowingDialog(props: {
             <div className="rounded-md border p-3">
               <RadioGroup
                 aria-label="Its skills"
-                value={skills}
+                value={then}
                 disabled={stop.isPending}
                 onValueChange={(value) => {
-                  if (value === "keep" || value === "remove") setSkills(value);
+                  if (value === "keep" || value === "delete") setThen(value);
                 }}
               >
                 <LabelledControl
-                  label="Keep its skills"
-                  sub={`They stay as skills made here, on Supervised. No more updates from ${name}.`}
+                  label="Keep a copy in Traycer"
+                  sub="The same agents get them. Changes wait for approval."
                   testId={undefined}
                   control={{
                     kind: "radio",
@@ -86,12 +88,12 @@ export function StopFollowingDialog(props: {
                   }}
                 />
                 <LabelledControl
-                  label="Remove its skills"
-                  sub="They go to Deleted. You can restore them there."
+                  label="Delete its skills"
+                  sub="You can restore them from History."
                   testId={undefined}
                   control={{
                     kind: "radio",
-                    value: "remove",
+                    value: "delete",
                     disabled: stop.isPending,
                   }}
                 />
@@ -99,7 +101,7 @@ export function StopFollowingDialog(props: {
             </div>
           </div>
         )}
-        <DialogFooter>
+        <DialogFooter ref={keepNoticesAbove}>
           <Button
             type="button"
             variant="ghost"
@@ -109,10 +111,11 @@ export function StopFollowingDialog(props: {
             Cancel
           </Button>
           <Button
+            ref={button}
             type="button"
-            variant={skills === "remove" ? "destructive" : "default"}
+            variant={then === "delete" ? "destructive" : "default"}
             disabled={stop.isPending}
-            onClick={() => stop.mutate(skills, { onSuccess: onClose })}
+            onClick={() => stop.mutate(then, { onSuccess: onClose })}
           >
             {stop.isPending ? (
               <AgentSpinningDots

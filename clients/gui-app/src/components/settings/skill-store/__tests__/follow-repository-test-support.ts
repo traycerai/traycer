@@ -8,20 +8,12 @@ import {
   openAddSkillDialog,
   submitRepoInput,
 } from "./skill-repository-import-test-support";
-import {
-  SkillStoreShell,
-  answered,
-  labeledModeSelectOf,
-  modeValue,
-} from "./skill-store-test-support";
+import { SkillStoreShell, answered } from "./skill-store-test-support";
 
-export const FOLLOWED_ALREADY =
-  "acme/skills is followed already. Its new skills come by themselves.";
-export const COULD_NOT_SET_NEW_SKILLS =
-  "Couldn't set where new skills go. Set it in Settings.";
-export const TICK = "New skills become pull requests here";
-export const NO_SKILLS_YET =
-  "No skills here yet. They come by themselves once the repository has some.";
+// The names of the controls of the window for a found repository, in one place.
+export const LATER = "Skills added later";
+export const MODE = "Mode";
+export const WHO_GETS_THEM = "Who gets them";
 
 export function scanned(
   name: string,
@@ -68,7 +60,6 @@ export async function findAcmeSkills(user: UserEvent): Promise<HTMLElement> {
  */
 export function shellFindingNone(scan: {
   readonly mayPropose?: boolean;
-  readonly isPublic?: boolean | null;
   readonly unreadable?: readonly {
     readonly file: string;
     readonly message: string;
@@ -107,34 +98,58 @@ export function checked(element: HTMLElement): boolean {
   return element.getAttribute("aria-checked") === "true";
 }
 
-export function addButton(dialog: HTMLElement, count: number): HTMLElement {
+export function followButton(dialog: HTMLElement): HTMLElement {
+  return within(dialog).getByRole("button", { name: "Follow" });
+}
+
+/** "Import 2", or "Ask to add 2" where it will wait for an admin; the bare words while none is picked. */
+export function importButton(dialog: HTMLElement): HTMLElement {
   return within(dialog).getByRole("button", {
-    name: count === 1 ? "Add 1 skill" : `Add ${String(count)} skills`,
+    name: /^(Import|Ask to add)( \d+)?$/,
   });
 }
 
-/** The button to add `count` skills, once a write that failed has given it back. */
-export async function addButtonReady(
-  dialog: HTMLElement,
-  count: number,
-): Promise<void> {
-  await waitFor(() => {
-    expect(addButton(dialog, count).hasAttribute("disabled")).toBe(false);
-  });
+/** The switch of a found skill, which Follow has. */
+export function skillSwitch(dialog: HTMLElement, name: string): HTMLElement {
+  return within(dialog).getByRole("switch", { name });
 }
 
-export async function optionsOfSetting(
+export function modeOf(dialog: HTMLElement): HTMLElement {
+  return within(dialog).getByRole("combobox", { name: MODE });
+}
+
+export function laterOf(dialog: HTMLElement): HTMLElement {
+  return within(dialog).getByRole("combobox", { name: LATER });
+}
+
+/** What an open list of options offers, top to bottom, closed again. */
+export async function optionsOfField(
   user: UserEvent,
-  dialog: HTMLElement,
-): Promise<(string | null)[]> {
-  await user.click(labeledModeSelectOf(dialog, "Skill setting"));
-  const options = screen
-    .getAllByRole("option")
-    .map((option) => option.textContent);
+  field: HTMLElement,
+): Promise<{ readonly words: string; readonly off: boolean }[]> {
+  await user.click(field);
+  const options = screen.getAllByRole("option").map((option) => ({
+    words: option.textContent,
+    off: option.getAttribute("aria-disabled") === "true",
+  }));
   await user.keyboard("{Escape}");
   return options;
 }
 
-export function settingOf(dialog: HTMLElement): string {
-  return modeValue(labeledModeSelectOf(dialog, "Skill setting"));
+export async function chooseIn(
+  user: UserEvent,
+  field: HTMLElement,
+  label: string,
+): Promise<void> {
+  await user.click(field);
+  await user.click(
+    await screen.findByRole("option", { name: new RegExp(`^${label}`) }),
+  );
+}
+
+/** Until the window of a follow that was made has gone. */
+export async function followClosed(): Promise<void> {
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: /^Add/ })).toBeNull();
+  });
 }

@@ -1,7 +1,10 @@
 import { use, type ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  type QueuedMessageStages,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
 
 /** One sentence for both the disabled Send's tooltip and the line beside it. */
 export const CHAT_STREAM_RECONNECTING_COPY =
@@ -11,6 +14,20 @@ const accessCopy = {
   lost: "You no longer have access to this task.",
   unconfirmed: "Couldn't check your access. Sending is paused.",
 } as const;
+
+function connectionNotice(
+  stages: QueuedMessageStages,
+  hideReconnecting: boolean,
+): string | null {
+  if (stages.accessDenial !== null) return accessCopy[stages.accessDenial];
+  // A move or sandbox can explain the wait, but only this notice can retry a stalled read.
+  if (hideReconnecting && stages.onRetryConnection === null) return null;
+  if (stages.streamReconnecting) return CHAT_STREAM_RECONNECTING_COPY;
+  // A lease can drop while Send still works. Preserve a delivery warning in that case.
+  if (stages.waitingForComputer && stages.unconfirmedSendActionIds.size === 0)
+    return "Reconnecting to your computer.";
+  return null;
+}
 
 /**
  * This chat's own delivery state, said beside the composer for as long as it
@@ -30,8 +47,11 @@ export function ChatComposerDeliveryStatus(props: {
   readonly hideReconnecting: boolean;
 }): ReactNode {
   const stages = use(QueuedMessageStagesContext);
-  const reconnecting = stages.streamReconnecting && !props.hideReconnecting;
-  if (stages.accessDenial !== null || reconnecting) {
+  const notice = connectionNotice(stages, props.hideReconnecting);
+  if (notice !== null) {
+    const reconnecting = stages.accessDenial === null;
+    const retry =
+      stages.accessDenial === "lost" ? null : stages.onRetryConnection;
     return (
       <div
         role="status"
@@ -49,18 +69,9 @@ export function ChatComposerDeliveryStatus(props: {
             variant={undefined}
           />
         ) : null}
-        <span className="min-w-0 flex-1">
-          {stages.accessDenial === null
-            ? CHAT_STREAM_RECONNECTING_COPY
-            : accessCopy[stages.accessDenial]}
-        </span>
-        {stages.onRetryConnection === null ? null : (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={stages.onRetryConnection}
-          >
+        <span className="min-w-0 flex-1">{notice}</span>
+        {retry === null ? null : (
+          <Button type="button" variant="outline" size="xs" onClick={retry}>
             Retry
           </Button>
         )}

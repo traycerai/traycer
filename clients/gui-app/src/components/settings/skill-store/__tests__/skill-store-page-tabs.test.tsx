@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
@@ -16,18 +16,22 @@ import {
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { skillLine, textEdit } from "./history-test-support";
 import {
   ACME_PLACE,
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
+  byPerson,
   deletedSkill,
   findListRow,
   listedSkill,
+  minutesAgo,
   mountSkillsPage,
   mountSkillsPageInApp,
   searchBoxText,
+  traycerSkill,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -53,7 +57,7 @@ afterEach(() => {
   resetNegotiatedManifests();
 });
 
-const TABS = ["Skills", "Needs approval", "Activity", "Deleted", "Settings"];
+const TABS = ["Shared", "Needs approval", "History", "Sources", "Installed"];
 
 /** Each tab with its number, in the order drawn. */
 function tabTexts(): (string | null)[] {
@@ -118,18 +122,22 @@ describe("the Skills page as Settings mounts it", () => {
 });
 
 describe("the page's frame", () => {
-  it("has its title, its line and Add skill over the tabs, with no picker and no New skills control above them", async () => {
+  it("has its title, its line and Add skill over the tabs, with no picker and no control for new skills above them", async () => {
     mountSkillsPage(new SkillStoreShell(), "team", "admin");
     const user = userEvent.setup();
 
     expect(await screen.findByRole("heading", { name: "Skills" })).toBeTruthy();
-    expect(await screen.findByText(/^in Acme/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "Instructions that agents in Acme pick up when a task calls for them.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
     // On a tab that holds neither, neither is left on screen above it.
     await user.click(screen.getByRole("tab", { name: "Needs approval" }));
-    expect(await screen.findByText("Nothing waits.")).toBeTruthy();
+    expect(await screen.findByText("Nothing to approve.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Acme" })).toBeNull();
-    expect(screen.queryByText(/New skills in/)).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
   });
 
   it.each([
@@ -162,16 +170,54 @@ describe("the page's frame", () => {
       await findListRow("quiet");
 
       expect(tabTexts()).toEqual([
-        "Skills",
+        "Shared",
         "Needs approval2",
-        "Activity",
-        "Deleted",
-        "Settings",
+        "History",
+        "Sources",
+        "Installed",
       ]);
     },
   );
 
-  it("keeps the search over a visit to another tab, and starts another environment on Skills with nothing searched", async () => {
+  it.each(TABS)(
+    "goes from the tab %s with Tab to the first control under it, not to the panel around it",
+    async (name) => {
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        listedSkill({
+          skillId: "notes",
+          waiting: [waitingChange({ version: "notes-w", name: "notes" })],
+        }),
+      ];
+      shell.traycerSkills = [traycerSkill({ name: "traycer-review" })];
+      shell.log = [
+        {
+          id: "edit",
+          at: minutesAgo(5),
+          by: byPerson("Dana"),
+          lines: [skillLine("notes", textEdit("notes-v0", "notes-v1"))],
+        },
+      ];
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      await findListRow("notes");
+      const tab = screen.getByRole("tab", { name: new RegExp(`^${name}`) });
+      await user.click(tab);
+      const panel = await screen.findByRole("tabpanel");
+      const first = await waitFor(() => {
+        const control = panel.querySelector("button, input");
+        if (control === null) throw new Error("nothing is drawn yet");
+        return control;
+      });
+      expect(document.activeElement).toBe(tab);
+
+      await user.tab();
+
+      expect(document.activeElement).toBe(first);
+    },
+  );
+
+  it("keeps the search over a visit to another tab, and starts another environment on Shared with nothing searched", async () => {
     const shell = new SkillStoreShell();
     shell.skillsIn.set(ENVIRONMENT_ID, [
       listedSkill({ skillId: "acme-deploy" }),
@@ -188,8 +234,8 @@ describe("the page's frame", () => {
     await findListRow("acme-notes");
     await search(user, "deploy");
 
-    await user.click(screen.getByRole("tab", { name: "Settings" }));
-    await user.click(screen.getByRole("tab", { name: "Skills" }));
+    await user.click(screen.getByRole("tab", { name: "Sources" }));
+    await user.click(screen.getByRole("tab", { name: "Shared" }));
 
     expect(searchBoxText()).toBe("deploy");
     expect(await findListRow("acme-deploy")).toBeTruthy();
@@ -201,11 +247,11 @@ describe("the page's frame", () => {
     });
 
     expect(await findListRow("own-notes")).toBeTruthy();
-    expect(tabIsSelected(/^Skills$/)).toBe(true);
+    expect(tabIsSelected(/^Shared$/)).toBe(true);
     expect(searchBoxText()).toBe("");
 
     await search(user, "own");
-    await user.click(screen.getByRole("tab", { name: "Deleted" }));
+    await user.click(screen.getByRole("tab", { name: "History" }));
     act(() => {
       useSettingsEnvironmentPickStore
         .getState()
@@ -213,7 +259,7 @@ describe("the page's frame", () => {
     });
 
     expect(await findListRow("acme-notes")).toBeTruthy();
-    expect(tabIsSelected(/^Skills$/)).toBe(true);
+    expect(tabIsSelected(/^Shared$/)).toBe(true);
     expect(searchBoxText()).toBe("");
   });
 });

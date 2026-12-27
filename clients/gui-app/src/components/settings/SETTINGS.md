@@ -95,8 +95,6 @@ Two rules for a stacked page:
   is a container, not a group, and a page of them reads as nested boxes with
   small titles. Danger Zone is the exception, because its tone is the point.
   Beta is another, because its heading is what marks the row as unfinished.
-  So are the Skills page's Settings tab's groups, whose rows come and go with
-  the repositories, and whose "Traycer's skills" says its count in its heading.
 - **Detail appears when a setting is being changed.** A long choice is a
   dropdown with a sentence per option (General ▸ When you quit Traycer), not a
   permanent block of radios.
@@ -121,7 +119,10 @@ is on screen (`settings-master-detail-area.ts`):
 true for the person and leading to the place that does the work. Its header
 reads "n of m complete" over the cards that apply, and each card's label and
 copy come from `getting-started-settings.definitions.ts`, like any other
-searchable setting.
+searchable setting. A person with a migrated task has one more card, "What
+changed in old tasks", which opens an example of the lesson and holds the
+"Don't show for migrated tasks" tick. It is no step, so it is in neither
+number, and it keeps the page in the sidebar when every step is done.
 
 The first-task guide draws a nonmodal coachmark: no overlay or focus trap, and
 nested pickers pause it. In a modal it portals inside that modal.
@@ -1445,28 +1446,46 @@ and says whether its secret stays on Secrets (picked) or is deleted with it
 (added with the server, `credential.owned`).
 
 The Skills page (`skill-store/skills-settings-page.tsx` picks the environment,
-`skill-store/skills-page.tsx` is the page) has five tabs: Skills, Needs
-approval, Activity, Deleted and Settings. All are read from the environment's
-skill store through the shell's `skillsRequest`, so none needs a computer. The
-Skills tab is one table of every skill, Traycer's included, one row each
-(`skill-table.tsx`, its rules in `skill-table-model.ts`). A click on a column's
-name sorts by it, the funnel beside "Who gets it" and "Source" ticks their
-values, and "Group by" puts the rows under headings of one of those two. The
-page holds what the person set on the list (`skill-list-view.ts`), so a visit
-to another tab keeps it, and what Add skill is open on. From elsewhere on the
-page, `showList` opens the list with given ticks, `openAddSkill` opens Add
-skill on a repository, and `moveToTab` shows another tab with the keyboard on
-its button. A bot's **Browse** in its settings and **Skills** in its row's menu
-(`hooks/skill-store/use-open-bot-skills.ts`) open the bot's own table in place
-of the list: the same table with only what reaches the bot, "Inherited from"
-for "Who gets it", and the way back to the whole list above it, which is then
-as the person left it (`useSkillTables`). The page is that of the environment
-the bot runs in. Where that is Personal though its task is a team's, a line
-above the table says that the bot runs on the person's own computer or sandbox
-(`RunsOnLine`). Add skill pressed there starts on the bot and comes back to its
-table. The page follows the environment picked in the sidebar and reads its
-lists again every three minutes while it is on screen, when the window gets the
-focus, and when a skill is opened.
+`skill-store/skills-page.tsx` is the page) has five tabs: Shared, Needs
+approval, History, Sources and, after a divider, Installed. The first four are
+the environment's, read from its skill store through the shell's
+`skillsRequest`, so none of them needs a computer. Installed is a computer's
+(`installed-tab.tsx`): what its providers read from folders on it, asked of its
+host, listed and not changed. It opens with each skill once, under a heading for
+all the providers that read it.
+
+Shared is one table of every skill, Traycer's included, one row each
+(`skill-table.tsx`, its rules in `skill-table-model.ts`). A press on a row opens
+the skill. Its box, mode, switch and bin stand in the row too
+(`skill-setting-picker.tsx`, `skill-switch-and-bin.tsx`), the same as over the
+opened skill; one that is not this person's to press is drawn off and says why
+on hover. No switch is drawn while the server is from before a skill could be
+turned off. The bin shows while its row is hovered or has the keyboard, and not
+at all where nothing can hover. While rows are ticked, a bar at the foot of the view holds what can be done with them
+(`TickableTable`, `skill-selection-actions.tsx`), one write for each skill
+(`use-skill-bulk-change.ts`). A skill that no longer passes the filter once it
+was changed stays in its row until the filter is changed (`use-held-rows.ts`).
+
+Over each of the tables stand a search, Filter, whose ticks show as chips, and
+Group by, and over Shared also Sort by, which its column heads do too. Needs
+approval, History and Installed keep these in `useTableRows` and draw them with
+`table-rows.tsx`; Shared has its own model, since a task holds bots there. The
+page holds what the person set on Shared (`skill-list-view.ts`) and on the other
+three (`use-kept-tables.ts`), so a visit to another tab keeps it, and what Add
+skill is open on. What the bell opens on a tab is never hidden by it, and a change
+that can no longer be opened shows the page's History, never another change. From
+elsewhere on the page, `showList` opens the list with given ticks and `moveToTab`
+shows another tab with the keyboard on its button. A bot's **Browse** in its settings and
+**Skills** in its row's menu (`hooks/skill-store/use-open-bot-skills.ts`) open
+the bot's own table in place of the list: the same table with only what reaches
+the bot, "Inherited from" for "Who gets it", and the way back to the whole list
+above it, which is then as the person left it (`useSkillTables`). The page is
+that of the environment the bot runs in. Where that is Personal though its task
+is a team's, a line above the table says that the bot runs on the person's own
+computer or sandbox (`RunsOnLine`). Add skill pressed there starts on the bot
+and comes back to its table. The page follows the environment picked in the
+sidebar and reads its lists again every three minutes while it is on screen,
+when the window gets the focus, and when a skill is opened.
 
 A team's viewer reads all of it and changes nothing by hand. What every other
 member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in
@@ -1478,43 +1497,63 @@ anywhere.
 Add skill (`skill-store/add-skill-dialog.tsx`) takes a skill from a file, or
 those of a GitHub repository (`skill-store/found-repository-form.tsx`), followed
 or imported. While new skills go to a repository (`newSkillsIn`), a skill from
-a file becomes a pull request there and the page then shows Activity; anything
+a file becomes a pull request there and the page then shows History; anything
 else added leads back to the list. Why adding failed stands in the dialog, above
-its buttons, not in a notice. Given a `repository`, the dialog opens on it found,
-to import more of it.
+its buttons, not in a notice.
 
-Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing that
-happened in the period, a change to a skill, a change an admin accepted or
-declined, or a pull request raised, merged or closed, newest first by time only
-(`whatHappened`). Saves one bot or person made of one skill in a row on one day
-are one row. While something is new to the person, the headings "New since you
-last looked" and "Earlier" part the rows by time; the person's own changes stand
-with the new ones but call for no heading. A row is one button: it opens what
-changed, or its pull request on GitHub. One with nothing to compare opens
-nothing. A decision names the admin, and muted behind its words whose change it
-was.
-Every row of a pull request names who proposed it, since nobody knows who merged
-or closed it. Needs approval (`skill-store/needs-approval.tsx`) holds no heading
-or count of its own: its tab says both.
+Needs approval (`skill-store/needs-approval.tsx`) has a row for each skill with
+waiting changes, the newest change first. A review opened from it steps
+through the skills as the table showed them (`ReviewSelection.through`).
+Approve and Decline come with the first tick; an agent can go through what is
+ticked, or through all that is shown. Its tab says its name and how many wait,
+so the tab itself says neither. The review of a new skill sets who gets it and
+its mode before it is approved.
 
-The Settings tab (`skill-store/skills-settings-tab.tsx`) starts with the switch
-for the environment's skills. Off locks what is under it (`inert`, as a
-read-only Personal page is locked) and nothing on the other tabs, which say so
-in one line (`skills-off-note.tsx`). Under the switch:
+An admin edits the text of a skill made here or imported in the opened skill
+(`use-skill-editing.ts`); a followed one has a link to its file on GitHub. What
+was typed is the person's until they save or discard it: a skill that is deleted
+meanwhile stays open for it (`useKeptForText`), as does a file that is.
 
-- **New skills** (`new-skills-settings.tsx`): how one made here starts, and how
-  one that a followed repository adds does. The pull request choice, Folder and
-  the second line are there only while Traycer may raise pull requests in a
-  followed repository, or new skills already go to one.
-- **Traycer's skills**: how many are on, and whether one Traycer adds later
-  arrives on.
-- **Repositories** (`skill-repositories-settings.tsx`), not drawn with none: a
-  row each for those followed and imported. How a skill is set is changed on the
-  skill, never on its repository's row.
+History (`skill-store/history-tab.tsx`) is one table: a row for each press that
+did something in the last 30 days, newest first, from the store's log
+(`history-entries.ts`). It opens under a heading for each day. A skill that is
+still deleted is there however long ago that was. A press about several skills is
+one row, "3 skills" or its repository's name, and a row for each skill only while
+grouped by skill. Edits one agent or person made of one skill in a row on one day
+are one row too; a worker goes by its own name here, and its bot's on hover. A row opens what it stands for (`history-change-dialog.tsx`): the
+change, the skills it was about, the skill as it is, its pull request on GitHub,
+or Sources. A deletion is restored from there, all of one press at once if need
+be, and off with its reason for whoever may not. A decision names the admin, and
+whose change it was. `/deleted` is read only for a deleted skill that a chat's
+card opens.
+
+Sources (`skill-store/sources-tab.tsx`) is a table with a row for each place
+skills come from, and a sentence there on what happens with its new ones, whose
+words are the controls (`source-row.tsx`). What a skill already here does is set
+on the skill, never here. A row's count opens Shared with that source ticked.
+
+- Over the table stands the switch that lets agents add and edit skills. Off,
+  they go on using every skill. A line over the other tabs says so
+  (`skills-off-note.tsx`), and a pause sign stands beside each mode it overrides
+  (`paused-mark.tsx`).
+- **Made here** (`made-here-row.tsx`): what a skill an agent adds starts as. It
+  can be a pull request while Traycer may raise one in a followed repository.
+- **A repository** (`repository-row.tsx`), followed or imported: what a skill that
+  a followed one adds starts as and whom it reaches. **Stop following…** keeps a
+  copy of its skills or deletes them (`stop-following-dialog.tsx`).
+- **Traycer built-in**: whether a skill that a later app brings arrives on.
 
 Only an admin changes any of it; anyone else sees the values, off. A change sends
 only what the person changed, and changes go one after the other: a control stays
 on while it saves, so that it keeps the keyboard.
+
+Every write of the page goes through `lib/skill-store/skill-write.ts`. One whose
+answer is lost can be made all the same, or be made yet, so it is never told as a
+failure. The list is read once: what it shows without doubt to be so is told as a
+success, and anything else as a change that may have been made. That is on and
+off, the mode, who gets it, a deleted skill's restore and the settings. All other
+writes are always the second: what the list shows of them can be somebody else's
+doing at the same time.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,

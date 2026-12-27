@@ -379,8 +379,6 @@ import {
 } from "@/lib/epic-selectors";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
-import { taskRefusesAccess } from "@/stores/epics/open-epic/task-access";
-import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useWaitingTriggerEditor } from "@/components/chat/segments/use-waiting-trigger-editor";
@@ -402,7 +400,6 @@ import {
   useOwnerStreamVerdict,
   useRecordTileSession,
   useComputerReturnPossible,
-  mayCheckChatAccess,
   retryChatAccess,
   useHeldComputerRead,
 } from "@/lib/registries/chat-session-registry";
@@ -578,6 +575,7 @@ import {
 } from "@/hooks/chats/use-unrecorded-chat";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useChatServing } from "@/lib/chats/chat-serving-witness";
 import {
@@ -882,7 +880,9 @@ import {
 } from "./published-chat-lock-reason";
 import {
   CHAT_COMPUTER_RETURN,
+  useChatAccessDenial,
   useChatComputerReturn,
+  useComputerLeaseAllowsReturn,
 } from "./use-chat-computer-return";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
@@ -2073,22 +2073,6 @@ function openChatRowsOrNull(
   fatalClose: ChatSessionState["fatalClose"],
 ): OpenChatRows | null {
   return fatalClose === null ? rows : null;
-}
-
-function useChatAccessDenial(
-  handle: ChatSessionStoreHandle,
-): QueuedMessageStages["accessDenial"] {
-  const denied = useStore(
-    handle.store,
-    (state) =>
-      state.snapshotLoaded && state.fatalClose?.code === "EPIC_ACCESS_DENIED",
-  );
-  const taskLost = useMaybeEpicStore(taskRefusesAccess, true);
-  const door = useHostDoorState(denied ? (handle.servingHostId ?? null) : null);
-  if (!denied) return null;
-  return !taskLost && door === null && mayCheckChatAccess(handle)
-    ? "unconfirmed"
-    : "lost";
 }
 
 function LiveChatTile(props: ChatTileProps) {
@@ -8863,6 +8847,21 @@ function useChatTileSessionViewModel(
     state.subscriberMayAct !== true;
   const readsOnly = (accessFlags.isViewer || restingViewer) && !canParkMessage;
   const sandboxesReadOnly = servedByPool || ownerAnswer !== true;
+  // The pool can take over before the stream closes. Keep a loaded owner's
+  // editor mounted while its computer can return. The stream still owns Send.
+  const mayReturn = useComputerReturnPossible(handle);
+  const ownerUnavailable = usePoolComputerUnavailable(chatHostId);
+  const ownLiveChat =
+    !isCopy &&
+    !readsOnly &&
+    !servedByPool &&
+    profile !== null &&
+    profile.userId === handle.userId &&
+    handle.servingHostId === chatHostId;
+  const waitingForComputer = useComputerLeaseAllowsReturn(
+    ownLiveChat && mayReturn && ownerUnavailable ? chatHostId : null,
+    "live",
+  );
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
@@ -9046,7 +9045,6 @@ function useChatTileSessionViewModel(
   // Local facts about this client's own unanswered frames, for the queue rows
   // and the line beside the composer. Derived from the pending actions, so
   // they clear on the ack or the reconnect sweep and on nothing else.
-  const mayReturn = useComputerReturnPossible(handle);
   const heldRead = useHeldComputerRead(handle);
   const accessDenial = useChatAccessDenial(handle);
   const stalledRead = useLoadDeadline(
@@ -9078,6 +9076,7 @@ function useChatTileSessionViewModel(
         state.connectionStatus !== "open" &&
         (state.fatalClose === null ||
           (mayReturn && state.fatalClose.code === "TEAM_MEMBER_REMOVED")),
+      waitingForComputer,
       connectionStatus: state.connectionStatus,
     }),
     [
@@ -9086,6 +9085,7 @@ function useChatTileSessionViewModel(
       state.connectionStatus,
       state.fatalClose,
       mayReturn,
+      waitingForComputer,
       handle,
       accessDenial,
       offerRetry,
