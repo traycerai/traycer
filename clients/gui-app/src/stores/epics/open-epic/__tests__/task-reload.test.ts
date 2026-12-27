@@ -163,7 +163,6 @@ describe("a shown task loading again", () => {
         kind: "fatalError",
         details: {
           code: "INTERNAL",
-          retryable: false,
           reason: "records failed",
           incompatibleMethods: null,
           upgradeGuidance: null,

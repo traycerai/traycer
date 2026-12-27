@@ -15885,13 +15885,15 @@ describe("RemoteSession subscription lifetime", () => {
   it.each(["open", "frame"])(
     "isolates a throwing browser %s handler from a sibling on the same connection",
     async (failure) => {
+      const finishNoise = beginFakeNoiseClock();
+      vi.spyOn(Math, "random").mockReturnValue(1);
       const { relay, session, streamClient } = startSession();
       const log = vi
         .spyOn(console, "error")
         .mockImplementation(() => undefined);
       onTestFinished(() => {
         session.close();
-        log.mockRestore();
+        return finishNoise();
       });
       // An older preload exposes browserView without the new registration method.
       const browserView: Record<string, () => null> = {};
@@ -15904,7 +15906,10 @@ describe("RemoteSession subscription lifetime", () => {
           throw error;
         },
       };
-      const closed = vi.fn();
+      const reconnects = vi.fn();
+      const failedFrame = vi.fn(() => {
+        if (failure === "frame") handlers[key]();
+      });
       new BrowserSessionsStreamClient({
         wsStreamClient: streamClient,
         scope: { kind: "independent" },
@@ -15913,49 +15918,73 @@ describe("RemoteSession subscription lifetime", () => {
             ? browserView["registerDirectLoginRemoval"]()
             : null,
         callbacks: {
-          onConnectionStatus: (status, reason) => {
-            if (status === "closed") {
-              closed(reason);
-              if (failure === "frame") throw new Error("private close text");
+          onConnectionStatus: (status) => {
+            if (status === "reconnecting") {
+              reconnects();
+              throw new Error("private reconnect text");
             }
           },
-          onServerFrame: () => {
-            if (failure === "frame") handlers[key]();
-          },
+          onServerFrame: failedFrame,
         },
       });
       const received = vi.fn();
+      const healthyStatuses: string[] = [];
       new BrowserSessionsStreamClient({
         wsStreamClient: streamClient,
         scope: { kind: "epic", epicId: "task" },
         callbacks: {
-          onConnectionStatus: () => undefined,
+          onConnectionStatus: (status) => healthyStatuses.push(status),
           onServerFrame: received,
         },
       });
-      await vi.waitFor(
-        () => expect(relay.subscribeStreamIds).toHaveLength(2),
-        WAIT,
-      );
-      const [broken, healthy] = relay.subscribeStreamIds;
+      const ids = relay.subscribeStreamIds;
+      await advanceNoiseUntil(() => ids.length === 2, 1000, 10);
+      const [broken, healthy] = ids;
       const frame = { kind: "snapshot", hasBinaryPayload: false, sessions: [] };
-      await relay.sendStreamFrame(broken, frame, null, QosClass.INTERACTIVE);
-      await relay.sendStreamFrame(healthy, frame, null, QosClass.INTERACTIVE);
-      await vi.waitFor(() => expect(received).toHaveBeenCalledOnce(), WAIT);
-      expect(closed).toHaveBeenCalledExactlyOnceWith({
-        kind: "fatalError",
-        signInVerdict: null,
-        details: {
-          code: "INTERNAL",
-          reason: "The app couldn't process an update.",
-          retryable: false,
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-        },
-      });
-      await vi.waitFor(() => expect(relay.closesSent).toEqual([broken]), WAIT);
+      const send = (id: number) =>
+        relay.sendStreamFrame(id, frame, null, QosClass.INTERACTIVE);
+      await send(healthy);
+      await advanceNoiseUntil(() => received.mock.calls.length === 1, 1000, 10);
+      for (const attempt of [0, 1, 2]) {
+        const id = attempt === 0 ? broken : ids[attempt + 1];
+        await send(id);
+        await advanceNoiseClock(0);
+        expect(reconnects).toHaveBeenCalledTimes(attempt + 1);
+        expect(failedFrame).toHaveBeenCalledTimes(
+          failure === "open" ? 0 : attempt + 1,
+        );
+        expect(relay.closesSent).toEqual([broken, ...ids.slice(2)]);
+        await advanceNoiseClock(
+          RECONNECT_INITIAL_BACKOFF_MS * 2 ** attempt - 1,
+        );
+        expect(ids).toHaveLength(attempt + 2);
+        await advanceNoiseClock(1);
+        expect(ids).toHaveLength(attempt + 3);
+        expect(new Set(ids).size).toBe(ids.length);
+        await send(healthy);
+        await advanceNoiseClock(0);
+        expect(received).toHaveBeenCalledTimes(attempt + 2);
+      }
+      if (failure === "frame") {
+        // A handled first frame resets the ladder. A bad second frame must
+        // still wait the initial delay, even on every subsequent subscription.
+        for (const count of [5, 6]) {
+          failedFrame.mockImplementationOnce(() => undefined);
+          await send(ids[count - 1]);
+          await advanceNoiseClock(0);
+          expect(session.streamReopenStateForTests().attempts).toBe(0);
+          await send(ids[count - 1]);
+          await advanceNoiseClock(0);
+          await advanceNoiseClock(RECONNECT_INITIAL_BACKOFF_MS - 1);
+          expect(ids).toHaveLength(count);
+          await advanceNoiseClock(1);
+          expect(ids).toHaveLength(count + 1);
+        }
+      }
+      expect(healthyStatuses).toEqual(["open"]);
       expect(relay.openBearers).toHaveLength(1);
-      expect(log).toHaveBeenCalledTimes(failure === "frame" ? 2 : 1);
+      expect(relay.errors).toEqual([]);
+      expect(log).toHaveBeenCalledTimes(failure === "frame" ? 10 : 6);
       const report = log.mock.calls.flat().join(" ");
       expect(report).toContain("browser.sessions");
       expect(report).toContain(`streamId=${broken}`);
@@ -15968,18 +15997,49 @@ describe("RemoteSession subscription lifetime", () => {
         }
       }
       expect(report).not.toContain("private frame text");
-      expect(report).not.toContain("private close text");
-      await dropAndReconnect(relay, session);
-      await vi.waitFor(
-        () => expect(relay.subscribeParams).toHaveLength(3),
-        WAIT,
-      );
-      expect(relay.subscribeParams.at(-1)).toEqual({
-        scope: { kind: "epic", epicId: "task" },
-      });
+      expect(report).not.toContain("private reconnect text");
     },
     TEST_BUDGET_MS,
   );
+
+  it("does not arm a reopen if the owner closes from a reconnecting callback", async () => {
+    const { relay, session } = startSession();
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    onTestFinished(() => {
+      session.close();
+      log.mockRestore();
+    });
+    const stream = session.subscribe(
+      "host.notifications.cloudFeed.subscribe",
+      {},
+    );
+    stream.onServerFrame(() => {
+      throw new Error("bad snapshot");
+    });
+    const statuses: string[] = [];
+    stream.onStatusChange((status) => {
+      statuses.push(status);
+      if (status === "reconnecting") stream.close();
+    });
+    await vi.waitFor(
+      () => expect(relay.subscribeStreamIds).toHaveLength(1),
+      WAIT,
+    );
+    await relay.sendStreamFrame(
+      relay.subscribeStreamIds[0],
+      { kind: "snapshot", hasBinaryPayload: false },
+      null,
+      QosClass.INTERACTIVE,
+    );
+    await vi.waitFor(() => expect(log).toHaveBeenCalledOnce(), WAIT);
+    expect(statuses).toEqual(["open", "reconnecting", "closed"]);
+    expect(session.streamReopenStateForTests()).toEqual({
+      timers: 0,
+      attempts: 0,
+      capacityStreaks: 0,
+    });
+    expect(session.isReady()).toBe(true);
+  });
 
   /**
    * The remote carrier reports `open` only with the host's first frame, while

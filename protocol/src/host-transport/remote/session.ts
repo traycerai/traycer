@@ -3515,6 +3515,21 @@ export class RemoteSession<
     return nextSeq;
   }
 
+  reopenAfterHandlerFailure(streamId: number): void {
+    const stream = this.subscriptions.get(streamId);
+    if (stream === undefined || this.phase === "closed") return;
+    // CLOSE tombstones the id on both peers. Carry the backoff to its
+    // replacement until a frame actually makes it through the handler.
+    const attempts = this.streamReopenAttempts.get(streamId);
+    this.closeStream(streamId, "handler-failed");
+    const freshId = this.allocateStreamId();
+    stream.adoptStreamIdForReopen(freshId);
+    this.subscriptions.set(freshId, stream);
+    if (attempts !== undefined)
+      this.streamReopenAttempts.set(freshId, attempts);
+    this.scheduleStreamReopen(stream, null);
+  }
+
   closeStream(streamId: number, reason: string): void {
     const connection = this.connection;
     const nextSeq = this.detachStream(streamId);
@@ -10290,7 +10305,7 @@ export class RemoteSession<
    * session-level reconnect landing first simply replays it and the pending
    * timer is dropped as redundant.
    *
-   * `retryCause` is the fatal's details, or `null` for a stall re-open.
+   * `retryCause` is the fatal's details, or `null` for a local re-open.
    */
   private scheduleStreamReopen(
     stream: LogicalStream,
@@ -10304,6 +10319,8 @@ export class RemoteSession<
     // The host's details ride as the transition's `retryCause` instead, so a
     // consumer counting failed attempts can name the code.
     stream.notifyStatus("reconnecting", null, retryCause);
+    // The owner can synchronously close in response to that notification.
+    if (this.subscriptions.get(streamId) !== stream) return;
     const existing = this.streamReopenTimers.get(streamId);
     if (existing !== null && existing !== undefined) {
       clearTimeout(existing);

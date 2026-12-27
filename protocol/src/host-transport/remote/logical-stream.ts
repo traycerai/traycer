@@ -40,6 +40,8 @@ export interface LogicalStreamPort {
   ): void;
   /** Sends a logical close intent for this stream, then forgets it. */
   closeStream(streamId: number, reason: string): void;
+  /** A remote session can retire one failed delivery and replay its subscription. */
+  reopenAfterHandlerFailure?(streamId: number): void;
   /**
    * Asks the SHARED session to drop its socket and re-dial through its own
    * backoff state machine. Per-stream by API (`IStreamSession.requestReconnect`)
@@ -342,20 +344,22 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     if (handler === null) {
       return false;
     }
+    const wireId = this.streamId;
     // A straggler the host sent before it left says nothing about the host
     // being back, so a held stream stays held.
     if (!this.held) {
       this.transition("open", null, null, null);
     }
-    // The status handler runs inside that transition and may close the stream.
-    if (this.isDisposed()) {
+    // An open callback can close the stream or retire just this wire id.
+    if (this.isDisposed() || wireId !== this.streamId) {
       return false;
     }
     try {
       handler(envelope, binaryPayload);
       return true;
     } catch (error) {
-      this.handlerFailed(error);
+      this.logHandlerFailure(error);
+      if (!this.disposed) this.port.reopenAfterHandlerFailure?.(wireId);
       return false;
     }
   }
@@ -497,12 +501,16 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
       try {
         handler(next, reason, retryCause, continuity);
       } catch (error) {
-        this.handlerFailed(error);
+        this.logHandlerFailure(error);
+        // A failing reconnecting callback must not recurse into another reopen.
+        if (next === "open" && !this.disposed) {
+          this.port.reopenAfterHandlerFailure?.(this.streamId);
+        }
       }
     }
   }
 
-  private handlerFailed(error: unknown): void {
+  private logHandlerFailure(error: unknown): void {
     // Host-to-host tunnels retain their transport's failure handling.
     if (this.method === HOST_TUNNEL_OPEN_METHOD) throw error;
     // Messages, computed function names and URL paths can all contain private data.
@@ -527,17 +535,5 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     console.error(
       `[remote-session] stream handler threw method=${this.method} streamId=${this.streamId}\n${frames.join("\n")}`,
     );
-    // A terminal callback can itself throw. Never notify it a second time.
-    if (this.disposed) return;
-    // Retire the wire id before notifying the owner. Only the owner knows
-    // whether to schedule a fresh subscription or offer Retry.
-    this.port.closeStream(this.streamId, "handler-failed");
-    this.goFatal({
-      code: "INTERNAL",
-      reason: "The app couldn't process an update.",
-      retryable: false,
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-    });
   }
 }
