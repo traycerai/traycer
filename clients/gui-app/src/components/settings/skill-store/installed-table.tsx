@@ -27,6 +27,7 @@ import {
 } from "./skill-table-parts";
 import { SkillValueMark } from "./skill-value-mark";
 import { TableRowsBody, TableRowsTools } from "./table-rows";
+import { underHeadings } from "./under-headings";
 import { useTableRows } from "./use-table-rows";
 
 const COLUMNS: TableColumns = {
@@ -52,7 +53,8 @@ export function InstalledTable(props: {
     opensGroupedBy: BY_PROVIDERS,
   });
   const underProviders = table.groupBy === BY_PROVIDERS;
-  const columns = underProviders ? COLUMNS_UNDER_PROVIDERS : COLUMNS;
+  const ungrouped = underProviders ? COLUMNS_UNDER_PROVIDERS : COLUMNS;
+  const columns = table.groupBy === null ? ungrouped : underHeadings(ungrouped);
   const heads = underProviders
     ? ["Skill", "Folder"]
     : ["Skill", "Found by", "Folder"];

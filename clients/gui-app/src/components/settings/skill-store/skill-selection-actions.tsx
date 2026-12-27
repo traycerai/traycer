@@ -153,7 +153,7 @@ export function SkillSelectionActions(props: {
       >
         <Button
           type="button"
-          variant="outline"
+          variant="destructive"
           size="sm"
           aria-disabled={busy || undefined}
           {...unavailableAria(noBin)}

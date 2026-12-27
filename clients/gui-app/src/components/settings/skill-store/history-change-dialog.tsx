@@ -68,7 +68,7 @@ export function HistoryChangeDialog(props: {
             : "max-h-[min(86dvh,44rem)] w-[min(92vw,36rem,var(--safe-area-width))] sm:max-w-[min(92vw,36rem,var(--safe-area-width))]",
         )}
       >
-        <div className="flex min-w-0 shrink-0 items-start gap-x-2.5 py-3 ps-4 pe-3">
+        <div className="flex min-w-0 shrink-0 items-start gap-x-2.5 py-3 ps-5 pe-3">
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <DialogTitle className="wrap-anywhere">
               {nameOf(entry, "")}
@@ -96,7 +96,7 @@ export function HistoryChangeDialog(props: {
             </Button>
           </DialogClose>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-4">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-4">
           {alone ? (
             <Change environmentId={environmentId} item={items[0]} />
           ) : (
