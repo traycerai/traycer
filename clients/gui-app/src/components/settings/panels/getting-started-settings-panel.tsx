@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import { SettingsRow } from "@/components/settings/settings-row";
+import { Button } from "@/components/ui/button";
 import { MigrationLessonExample } from "@/components/migration-lesson/migration-lesson-example";
 import {
   GettingStartedCards,
@@ -7,12 +9,18 @@ import {
 } from "@/components/onboarding/getting-started-cards";
 import { useGettingStartedChecklist } from "@/components/onboarding/getting-started-checklist";
 import { useEpicMigrationLessonSettings } from "@/hooks/epic/use-epic-migration-lesson-settings";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { GETTING_STARTED } from "./getting-started-settings.definitions";
 
-/** The Getting started page: the first steps, and what changed in old tasks. */
+/**
+ * The Getting started page: the first steps, what changed in old tasks, and the
+ * What's new tour.
+ */
 export function GettingStartedSettingsPanel() {
   const { entries, complete, guideCount, allDone } =
     useGettingStartedChecklist();
+  const userId = useAuthStore(accountUserId);
   const { savedTick, entryHash } = useEpicMigrationLessonSettings();
   // The computer and the person the open example was opened for. With another
   // one, or without the card, it closes and does not come back by itself.
@@ -59,6 +67,18 @@ export function GettingStartedSettingsPanel() {
           }}
         />
       )}
+      <SettingsRow
+        row={GETTING_STARTED.definitions.tour}
+        control={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => useWhatsNewStore.getState().openAgain(userId)}
+          >
+            Open the tour
+          </Button>
+        }
+      />
     </SettingsPanelShell>
   );
 }

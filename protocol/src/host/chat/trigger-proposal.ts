@@ -46,9 +46,16 @@ export const chatTriggerProposalV10 = defineRpcContract({
  * `allowed` tells the computer that the webhook on this block was added or
  * resumed, so that it settles the card it left in the chat.
  */
-export const chatTriggerProposalRequestSchema = lazySchema(() =>
+const chatTriggerProposalRequestSchemaV11 = lazySchema(() =>
   chatTriggerProposalRequestSchemaV10.extend({
     action: z.enum(["dismiss", "allowed"]),
+  }),
+);
+
+/** Reopen the same dismissed block without adding a card or a chat turn. */
+export const chatTriggerProposalRequestSchema = lazySchema(() =>
+  chatTriggerProposalRequestSchemaV11.extend({
+    action: z.enum(["dismiss", "allowed", "reopen"]),
   }),
 );
 export type ChatTriggerProposalRequest = z.infer<
@@ -69,7 +76,7 @@ export type ChatTriggerProposalResponse = z.infer<
 export const chatTriggerProposalV11 = defineRpcContract({
   method: "chat.triggerProposal",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: chatTriggerProposalRequestSchema,
+  requestSchema: chatTriggerProposalRequestSchemaV11,
   responseSchema: chatTriggerProposalResponseSchema,
 });
 
@@ -94,3 +101,20 @@ export function projectChatTriggerProposalResponseToV10(
     ? { kind: "error", code: "not-proposal" }
     : response;
 }
+
+export const chatTriggerProposalV12 = defineRpcContract({
+  method: "chat.triggerProposal",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: chatTriggerProposalRequestSchema,
+  responseSchema: chatTriggerProposalResponseSchema,
+});
+
+export const chatTriggerProposalUpgradeV11ToV12 = defineUpgradePath<
+  typeof chatTriggerProposalV11,
+  typeof chatTriggerProposalV12
+>({
+  from: chatTriggerProposalV11.schemaVersion,
+  to: chatTriggerProposalV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});

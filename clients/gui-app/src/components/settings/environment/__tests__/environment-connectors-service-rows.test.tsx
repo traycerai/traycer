@@ -37,6 +37,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
+  connectorOffered,
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
 } from "@traycer/protocol/environment/connector-catalogue";
 import ConnectorSettingsVisit from "@/components/settings/environment/connector-settings-visit";
@@ -341,7 +342,7 @@ describe("Unified catalogue service rows", () => {
 
       expect(offeredBy(selectedListItem)).toEqual(
         connected
-          ? ["Tools", "Disconnect for Acme"]
+          ? ["New bot", "Tools", "Disconnect for Acme"]
           : ["Reconnect", "Tools", "Disconnect for Acme"],
       );
       expect(standingOf(selectedListItem)).toBe(
@@ -727,7 +728,7 @@ describe("a service row whose tools server changes", () => {
 });
 
 describe("connector marks", () => {
-  it("shows every catalogue entry's own mark in the light and the dark theme", async () => {
+  it("shows every offered catalogue entry's own mark in the light and the dark theme", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
@@ -752,6 +753,7 @@ describe("connector marks", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     for (const entry of CONNECTOR_CATALOGUE) {
+      if (!connectorOffered(entry.id)) continue;
       const { light, dark } = themedMarks(await listItemFor(entry.name));
       expectBundledMark(light);
       expectBundledMark(dark);

@@ -1,10 +1,12 @@
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 import type { LabelDefinition } from "@traycer/protocol/host/organization/schemas";
+import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import {
   historyPullRequestQueryNumber,
   type HistoryItem,
 } from "@/components/home/data/home-page.data";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
+import { namesHostOutsideSurface } from "@/components/epics/sweep-host-model";
 import { compareLabels } from "@/components/organization/label-order";
 
 /**
@@ -31,6 +33,26 @@ export function historyItemIsOrganizable(item: HistoryItem): boolean {
     item.taskType !== "phase" &&
     item.isLocalHome !== true &&
     item.isPreservedOrphan !== true
+  );
+}
+
+/**
+ * Whether a row offers Sweep: for any worktree this host lists for the task, or
+ * a chat on a machine it does not list. The dialog asks which host and proves
+ * each worktree itself, so the row only hints that there is something to sweep.
+ */
+export function canSweepHistoryRow(row: {
+  readonly item: HistoryItem;
+  readonly worktrees: readonly WorktreeHostEntryV12[] | undefined;
+  readonly surfaceHostId: string | null;
+}): boolean {
+  return (
+    row.item.taskType !== "phase" &&
+    ((row.worktrees?.length ?? 0) > 0 ||
+      namesHostOutsideSurface({
+        hostIds: row.item.chatHostIds,
+        surfaceHostId: row.surfaceHostId,
+      }))
   );
 }
 

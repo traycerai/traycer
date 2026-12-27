@@ -612,13 +612,13 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
 });
 
 describe("a dismissed deferred card", () => {
-  it("leaves nothing in the Detailed view and settles the Focused bubble", async () => {
+  it("keeps its Dismissed summary in both views", async () => {
     await mount(stamped("dismissed", {}), {
       role: "viewer",
       view: "detailed",
       attending: true,
     });
-    expect(screen.queryByTestId("trigger-proposal")).toBeNull();
+    expect(screen.getByText("Dismissed")).not.toBeNull();
     cleanup();
 
     await mount(stamped("dismissed", {}), {

@@ -242,6 +242,21 @@ describe("places through botConnectorSettingsViaHttp", () => {
     });
   });
 
+  it("keeps a Discord channel with a null default level as mentions in the full list", async () => {
+    const { result } = await call(
+      200,
+      { ...PAGE, places: [{ ...ROW, level: null, updatedAt: null }] },
+      { op: "places.list", query: { ...QUERY, provider: "discord" } },
+    );
+    expect(result).toMatchObject({
+      kind: "ok",
+      answer: {
+        op: "places.list",
+        page: { places: [{ name: ROW.name, level: "mentions" }] },
+      },
+    });
+  });
+
   it("puts the level and answers with the row", async () => {
     const { result, sent } = await call(200, { place: ROW }, PLACE_UPDATE);
 

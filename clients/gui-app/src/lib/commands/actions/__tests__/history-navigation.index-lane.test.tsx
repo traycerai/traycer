@@ -16,6 +16,7 @@ import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { queryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   getEpicSessionHandleHostId,
@@ -174,7 +175,12 @@ describe("preservedTileRecordIsLive through the index lane", () => {
     await openedTask(false);
     const handle = getOpenEpicRegistry().peek(TASK_EPIC_ID);
     if (handle === null) throw new Error("the task is not open");
-    act(() => handle.store.setState({ snapshotLoaded: true }));
+    act(() =>
+      handle.store.setState({
+        snapshotLoaded: true,
+        artifactRecordMode: WHOLE_LIST_MODE,
+      }),
+    );
 
     expect(restoreOf(specTile("absent"), false)).toBe(false);
   });

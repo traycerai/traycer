@@ -148,11 +148,16 @@ export function GithubChannel(props: {
             rename.pending
               ? {
                   ...props.view,
-                  status: { tone: "waiting", text: "Renaming in GitHub…" },
+                  status: {
+                    tone: "waiting",
+                    renaming: true,
+                    text: "Renaming in GitHub…",
+                  },
                 }
               : props.view
           }
           addresses={addresses}
+          bot={bot}
           menu={menu}
           canEdit={canEdit}
           canConnect={props.canConnect}

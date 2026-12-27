@@ -3,6 +3,8 @@
  * real canvas, store, record list and open paths. Only tile bodies and host
  * reads are faked.
  */
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -350,6 +352,8 @@ function mountWithin(
   session = opened;
   // The open sweep closes a tile whose artifact the task doesn't hold.
   opened.handle.store.setState({
+    artifactRecordMode: WHOLE_LIST_MODE,
+    artifactRecordDisplayMode: WHOLE_LIST_MODE,
     artifacts: {
       allIds: [SPEC_A.id, SPEC_B.id],
       byId: {
@@ -558,23 +562,34 @@ describe("the assistant task's fixed chat pane", () => {
     ["on its right edge", 390],
   ])("lands a task panel row dropped %s to the right of her chat", (_at, x) => {
     openAssistant();
+    const controller = getEpicSessionController();
+    const tab = controller.readTabSnapshot(ASSISTANT_ID, TAB_ID);
+    const handle = session?.handle;
+    if (handle === undefined) throw new Error("expected the assistant task");
+    const publishedTab = vi
+      .spyOn(controller, "readTabSnapshot")
+      .mockReturnValue({ ...tab, handle });
 
-    drop(
-      {
-        kind: "sidebar-node",
-        epicId: ASSISTANT_ID,
-        viewTabId: TAB_ID,
-        hostId: TEST_HOST_ID,
-        nodeId: SPEC_B.id,
-        ownerUserId: null,
-        chatRow: false,
-        mentionOnly: false,
-        rowKind: null,
-        title: null,
-      },
-      bodyOf(fixedPaneId()),
-      x,
-    );
+    try {
+      drop(
+        {
+          kind: "sidebar-node",
+          epicId: ASSISTANT_ID,
+          viewTabId: TAB_ID,
+          hostId: TEST_HOST_ID,
+          nodeId: SPEC_B.id,
+          ownerUserId: null,
+          chatRow: false,
+          mentionOnly: false,
+          rowKind: null,
+          title: null,
+        },
+        bodyOf(fixedPaneId()),
+        x,
+      );
+    } finally {
+      publishedTab.mockRestore();
+    }
 
     expect(layout()).toEqual([[BOT.id], [SPEC_B.id]]);
   });

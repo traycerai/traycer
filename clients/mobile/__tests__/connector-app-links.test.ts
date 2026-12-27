@@ -8,6 +8,12 @@ const OTHER_TICKET = "ticket_fedcba9876-543210";
 const TICKET_URL = `${SCHEME}://connect/telegram/${TICKET}`;
 const OTHER_TICKET_URL = `${SCHEME}://connect/telegram/${OTHER_TICKET}`;
 const SETTINGS_URL = `${SCHEME}://settings/connectors/telegram`;
+const DISCORD_SERVER_NAME = "Acme & Friends / Support";
+const DISCORD_NEW_BOT_URL = `${SCHEME}://auth/callback?${new URLSearchParams({
+  newBot: "discord",
+  server: DISCORD_SERVER_NAME,
+}).toString()}`;
+const DISCORD_NEW_BOT_WITHOUT_SERVER_URL = `${SCHEME}://auth/callback?newBot=discord`;
 const HOLD_MS = 10 * 60_000;
 
 const TICKET_LINK: ConnectorAppLink = {
@@ -108,6 +114,21 @@ describe("MobileAppLinks, a place the website opens", () => {
       { kind: "telegram-ticket", ticket: OTHER_TICKET },
     ]);
   });
+
+  it.each([
+    [DISCORD_NEW_BOT_URL, DISCORD_SERVER_NAME],
+    [DISCORD_NEW_BOT_WITHOUT_SERVER_URL, null],
+  ])(
+    "hands a Discord new-bot link to the app with server %s",
+    (url, server) => {
+      const links = new MobileAppLinks(SCHEME, noChat);
+      const received = listen(links);
+
+      expect(links.offer(url, "open")).toBe(true);
+
+      expect(received).toEqual([{ kind: "discord-new-bot", server }]);
+    },
+  );
 
   it("opens a Settings launch link once per session via sessionStorage, and every time on open", () => {
     const first = new MobileAppLinks(SCHEME, noChat);

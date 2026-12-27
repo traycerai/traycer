@@ -1331,7 +1331,7 @@ describe("AssistantMessageBody proposal cards in a bot conversation", () => {
     ).toBeNull();
   });
 
-  it("keeps dismissed proposals visible as settled request bubbles only in Focused", () => {
+  it("keeps dismissed proposals visible as settled requests in both views", () => {
     const segments: ReadonlyArray<MessageSegment> = [
       proposalTool("connector-proposal", {
         connectorProposal: DISMISSED_CONNECTOR_PROPOSAL,
@@ -1362,9 +1362,9 @@ describe("AssistantMessageBody proposal cards in a bot conversation", () => {
         <AssistantMessageBody turnId={null} {...bodyProps({ segments })} />
       </CourierSkinContext>,
     );
-    expect(screen.queryByTestId("connector-proposal")).toBeNull();
-    expect(screen.queryByTestId("trigger-proposal")).toBeNull();
-    expect(screen.queryByText("Dismissed")).toBeNull();
+    expect(screen.getByTestId("connector-proposal")).toBeTruthy();
+    expect(screen.getByTestId("trigger-proposal")).toBeTruthy();
+    expect(screen.getAllByText("Dismissed")).toHaveLength(2);
   });
 });
 

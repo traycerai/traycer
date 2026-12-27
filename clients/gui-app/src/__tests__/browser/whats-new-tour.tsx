@@ -1,0 +1,80 @@
+import { useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { WhatsNewTour } from "@/components/whats-new/whats-new-tour";
+import { WhatsNewDialog } from "@/routes/root-route-components";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { recordWhatsNewOpening } from "@/stores/onboarding/whats-new-progress-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+import "@/index.css";
+
+/**
+ * The What's new tour, drawn by the real canvas: at launch, alone in the
+ * window, and with `?over` opened again from a dialog over a page, as the
+ * Settings button opens it. `?opening=new` is the one for somebody new.
+ */
+const query = new URLSearchParams(window.location.search);
+const USER_ID = "whats-new-fixture-user";
+
+useAuthStore
+  .getState()
+  .setSignedIn(
+    { userId: USER_ID, userName: "Fixture", email: "fixture@example.invalid" },
+    { userId: USER_ID, username: "Fixture" },
+    [],
+  );
+recordWhatsNewOpening(
+  USER_ID,
+  query.get("opening") === "new" ? "new" : "from-v1",
+);
+useWhatsNewStore.setState({ phase: query.has("over") ? "closed" : "launch" });
+
+export function Fixture(): ReactNode {
+  const phase = useWhatsNewStore((state) => state.phase);
+  const [settings, setSettings] = useState(query.has("over"));
+  if (phase === "launch") {
+    return (
+      <div className="fixed inset-0">
+        <WhatsNewTour />
+      </div>
+    );
+  }
+  return (
+    <>
+      <p>The app</p>
+      <Dialog open={settings} onOpenChange={setSettings}>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>Settings</DialogTitle>
+          <Button
+            onClick={() => useWhatsNewStore.getState().openAgain(USER_ID)}
+          >
+            Open the tour
+          </Button>
+        </DialogContent>
+      </Dialog>
+      {phase === "over-app" ? (
+        <WhatsNewDialog>
+          <WhatsNewTour />
+        </WhatsNewDialog>
+      ) : null}
+    </>
+  );
+}
+
+const root = document.querySelector("#root");
+if (root === null) throw new Error("what's new fixture root missing");
+createRoot(root).render(
+  <RouterProvider
+    router={createRouter({
+      routeTree: createRootRoute({ component: Fixture }),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    })}
+  />,
+);

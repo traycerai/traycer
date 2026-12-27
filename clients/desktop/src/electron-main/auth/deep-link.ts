@@ -106,7 +106,8 @@ export function connectorReturnScheme(): string | null {
  *     window exists.
  *
  * The protocol registration is unchanged from the redirect era; only the
- * handler is demoted. A `traycer://auth/callback` deep link fires the
+ * handler is demoted. Except for the dashboard’s New bot link, a
+ * `traycer://auth/callback` deep link fires the
  * payload-free `AuthReturnSignalHandler` (focus + poll-nudge); it parses no
  * payload and drives no exchange. Connector returns, links that open a
  * connector, links to a place in the app and the address that opens Settings
@@ -131,14 +132,16 @@ export function registerDeepLinkHandling(
   }
 
   const deliver = (uri: string, live: boolean): void => {
-    if (isAuthCallbackUri(uri)) {
-      log.info("[deep-link] auth return signal - nudging the device poll");
-      handler();
-      return;
-    }
+    // A dashboard New bot link shares the callback address so older apps
+    // still come forward. Only its exact query opens a draft.
     const link = parseAppLink(uri, PROTOCOL_SCHEME);
     if (link !== null) {
       onAppLink(link);
+      return;
+    }
+    if (isAuthCallbackUri(uri)) {
+      log.info("[deep-link] auth return signal - nudging the device poll");
+      handler();
       return;
     }
     const webhookLink = parseWebhookConnectorLink(uri, PROTOCOL_SCHEME);

@@ -310,6 +310,7 @@ export interface LiveRender {
   rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void;
   moveHost(hostId: string): void;
   dismissPrimary(): void;
+  reopenPrimary(): void;
   makeViewer(): void;
   makeNonEditor(): void;
   replacePrimaryBlock(blockId: string): void;
@@ -477,6 +478,10 @@ export function renderLive(props: {
     },
     dismissPrimary(): void {
       shown.primaryDismissed = true;
+      rendered.rerender(whole());
+    },
+    reopenPrimary(): void {
+      shown.primaryDismissed = false;
       rendered.rerender(whole());
     },
     makeViewer(): void {

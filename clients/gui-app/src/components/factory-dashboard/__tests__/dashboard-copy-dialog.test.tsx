@@ -270,11 +270,10 @@ describe("<DashboardCopyDialog />", () => {
     await user.click(screen.getByRole("button", { name: "Choose a task" }));
 
     const options = await screen.findAllByRole("option");
-    expect(
-      options.map((option) =>
-        option.textContent.replace(/\s*Last active 3h ago$/, ""),
-      ),
-    ).toEqual(["Release train", "Seen by viewer"]);
+    expect(options).toEqual([
+      screen.getByRole("option", { name: "Release train Last active 3h ago" }),
+      screen.getByRole("option", { name: "Seen by viewer Last active 3h ago" }),
+    ]);
   });
 
   it("tells tasks of one title apart by when each was last active", async () => {
@@ -295,17 +294,16 @@ describe("<DashboardCopyDialog />", () => {
       layoutDefault: null,
     });
     await user.click(screen.getByRole("button", { name: "Choose a task" }));
-    expect(
-      await screen.findByRole("option", {
-        name: /^Release train\s*Last active 3h ago$/,
-      }),
-    ).toBeTruthy();
+    const recentlyActive = await screen.findByRole("option", {
+      name: /^Release train\s*Last active 3h ago$/,
+    });
+    expect(recentlyActive.querySelector("time")?.textContent).toBe("3h");
+    const updatedRecently = screen.getByRole("option", {
+      name: /^Release train\s*Last active 5h ago$/,
+    });
+    expect(updatedRecently.querySelector("time")?.textContent).toBe("5h");
 
-    await user.click(
-      screen.getByRole("option", {
-        name: /^Release train\s*Last active 5h ago$/,
-      }),
-    );
+    await user.click(updatedRecently);
     await user.click(confirmButton());
 
     await waitFor(() => expect(dialog()).toBeNull());

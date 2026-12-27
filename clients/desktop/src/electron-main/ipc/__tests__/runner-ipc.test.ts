@@ -1030,6 +1030,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.listUserSessions,
           RunnerHostInvoke.revokeUserSession,
           RunnerHostInvoke.revokeAllSessions,
+          RunnerHostInvoke.claimWhatsNew,
           RunnerHostInvoke.mintHostCredential,
           RunnerHostInvoke.requestStepUpChallenge,
           RunnerHostInvoke.verifyStepUpChallenge,

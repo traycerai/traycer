@@ -696,6 +696,13 @@ export const PERSIST_STORES = [
     leaf: "chat-greetings",
     kind: "static",
   },
+  // How far the person got in the What's new tour on this device, and the bot
+  // they made in it (`whats-new-progress-store.ts`).
+  {
+    camelName: "whatsNewProgress",
+    leaf: "whats-new-progress",
+    kind: "static",
+  },
   // The bot somebody is adding to Teams, by environment
   // (`teams-adding-store.ts`).
   {

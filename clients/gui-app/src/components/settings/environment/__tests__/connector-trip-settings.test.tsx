@@ -194,11 +194,11 @@ describe("Settings while a bot is connecting", () => {
     expect(settings.getState().open).toBe(true);
   });
 
-  it("keeps Edit and Add to a bot enabled in Settings while a window is aside", async () => {
+  it("keeps Edit and Add a bot enabled in Settings while a window is aside", async () => {
     page.listsBot = true;
     await connectFromBot();
 
-    for (const name of ["Edit Release Bot", "Add to a bot"])
+    for (const name of ["Edit Release Bot", "Add a bot"])
       expect(
         screen.getByRole("button", { name }).getAttribute("aria-disabled"),
       ).toBeNull();
@@ -286,8 +286,11 @@ describe("Settings while a bot is connecting", () => {
 
     const webhook = await waitFor(() => connectorNamed("Webhook"));
     await bot.user.click(within(webhook).getByRole("button"));
+    const list = await screen.findByRole("dialog", {
+      name: "Which bot should get the webhook?",
+    });
     await bot.user.click(
-      await screen.findByRole("menuitem", { name: "Release Bot" }),
+      within(list).getByRole("button", { name: /Release Bot/u }),
     );
 
     await waitFor(() => expect(otherWindow()).not.toBeNull());

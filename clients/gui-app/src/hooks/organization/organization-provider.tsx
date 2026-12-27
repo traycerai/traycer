@@ -72,6 +72,7 @@ import {
   isSilentHostError,
   toastFromHostError,
 } from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import {
   BOT_ORDER_CONFLICT_MESSAGE,
   botOrderAnswer,
@@ -491,7 +492,9 @@ export function OrganizationProvider({
           else toastOrganizationFailure("invalid", error.message);
           return;
         }
-        toastFromHostError(error, "Couldn't save organization changes.");
+        overMenu(() =>
+          toastFromHostError(error, "Couldn't save organization changes."),
+        );
       },
     },
   });
@@ -719,11 +722,13 @@ function toastOrganizationFailure(
   reason: OrganizationView["failures"][number]["reason"],
   message: string,
 ): void {
-  toast.warning(
-    reason === "conflict"
-      ? "Organization changed elsewhere. Your pending edits were discarded."
-      : "An organization edit couldn't be saved.",
-    { description: message },
+  overMenu(() =>
+    toast.warning(
+      reason === "conflict"
+        ? "Organization changed elsewhere. Your pending edits were discarded."
+        : "An organization edit couldn't be saved.",
+      { description: message },
+    ),
   );
 }
 

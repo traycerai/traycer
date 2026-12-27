@@ -1,11 +1,15 @@
 import type { ReactNode } from "react";
 import { Check, X } from "lucide-react";
+import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { proposalFindUnitId } from "./proposal-card-text";
 import { REQUEST_END_TARGET } from "./request-look";
 import type { Offer } from "./answer-offer";
 import { OfferedButton } from "./offered-button";
-import type { RenderProposalRequest } from "./request-shell";
+import {
+  ProposalRequestShell,
+  type RenderProposalRequest,
+} from "./request-shell";
 import {
   SERVICE_CARD_TARGET,
   ServiceCardActions,
@@ -48,6 +52,8 @@ interface ConnectorProposalCardProps {
   readonly connectedBy?: string | null | undefined;
   /** The proposal is to connect it again, so that bots can add notes. */
   readonly forNotes?: boolean | undefined;
+  /** Bots are in the service by themselves, so this connects its tools alone. */
+  readonly toolsAlone?: boolean | undefined;
   readonly connected: boolean;
   readonly dismissed: boolean;
   /** Whether there is something to connect, which its reads may still say. */
@@ -82,6 +88,12 @@ function ConnectorCardTitle(props: ConnectorProposalCardProps): ReactNode {
       </>
     );
   if (!props.environmentLabel) return name;
+  if (props.toolsAlone === true && !props.reconnect)
+    return (
+      <>
+        {JIRA_APP_COPY.connectTools} for {name}
+      </>
+    );
   return props.forNotes === true ? (
     <>
       {COPY.connect} {name} again to add notes
@@ -166,20 +178,31 @@ function ConnectorDone(props: ConnectorProposalCardProps): ReactNode {
   );
 }
 
-/** A bot's conversation keeps one line of a proposal the person dismissed. */
+/** Keep the original request available in both transcript views. */
 export function DismissedConnectorProposal(props: {
   readonly blockId: string;
   readonly kind: "Connector" | "Telegram";
+  readonly reopen: ReactNode;
   /** Null for a service that isn't known here, which has no line. */
   readonly name: string | null;
   readonly renderRequest: RenderProposalRequest | undefined;
 }): ReactNode {
-  if (props.renderRequest === undefined || props.name === null) return null;
-  return props.renderRequest({
+  if (props.name === null) return null;
+  const render: RenderProposalRequest =
+    props.renderRequest ??
+    ((request) => (
+      <ProposalRequestShell
+        blockId={props.blockId}
+        request={request}
+        askedAt={null}
+      />
+    ));
+  return render({
     kind: props.kind,
     readOnly: true,
     subject: props.name,
     verdict: "Dismissed",
+    link: props.reopen,
     body: (
       <span
         data-testid="connector-proposal"

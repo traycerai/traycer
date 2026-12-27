@@ -682,13 +682,15 @@ describe("a proposal card's counted words and its drawn ones", () => {
     ["connector", connector(true)],
     ["repository connector", repositoryConnector("asked", true)],
   ])(
-    "counts no dismissed %s in the full transcript, which draws none",
+    "counts the dismissed %s summary drawn in the Detailed view",
     (_name, fields) => {
       const message = assistant([tool(fields)]);
       drawAssistant(message, false);
+      const units = unitsOf([message], false);
+      openForMatches(units);
 
-      expect(unitsOf([message], false)).toEqual([]);
-      expect(queryMountedChatFindUnit(document.body, unitId)).toBeNull();
+      expect(units).toHaveLength(1);
+      expect(queryMountedChatFindUnit(document.body, unitId)).not.toBeNull();
     },
   );
 });

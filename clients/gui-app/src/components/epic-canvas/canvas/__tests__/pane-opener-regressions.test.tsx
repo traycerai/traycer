@@ -581,7 +581,7 @@ describe("PaneOpener whitespace-only root query", () => {
     ).toEqual([
       "Bots",
       "Threads",
-      "Bots in 3D",
+      "Workers",
       "Worker office",
       "Files",
       "Diff",

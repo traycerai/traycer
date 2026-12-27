@@ -308,6 +308,37 @@ afterEach(() => {
 });
 
 describe("NewBotWindow: choosing a task", () => {
+  it("shows compact activity for duplicate titles without changing their names or choice", async () => {
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    givenComputers([{ hostId: "host-a", reachable: true }], "host-a", []);
+    givenTasks([
+      task("task-newer", "Repeated task", {
+        updatedAtMs: now - 4 * day,
+        recentAtMs: now - 2 * 60 * 60 * 1000,
+        permissionRole: "owner",
+      }),
+      task("task-older", "Repeated task", {
+        updatedAtMs: now - 3 * day,
+        recentAtMs: undefined,
+        permissionRole: "owner",
+      }),
+    ]);
+    mount("Look into it");
+
+    const duplicateButtons = screen.getAllByRole("button", {
+      name: "Repeated task",
+    });
+    expect(duplicateButtons).toHaveLength(2);
+    expect(within(duplicateButtons[0]).getByText("2h")).toBeTruthy();
+    expect(within(duplicateButtons[1]).getByText("3d")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New task" })).toBeTruthy();
+
+    await userEvent.click(duplicateButtons[1]);
+
+    expect(fakes.world.heldTaskIds).toEqual(["task-older"]);
+  });
+
   it("lists only the editable tasks, and asks for this environment's", () => {
     givenTasks([
       ...EDITABLE,
@@ -463,7 +494,7 @@ describe("NewBotWindow: what the list says", () => {
 
     const rows = screen
       .getAllByRole("button")
-      .map((row) => row.textContent)
+      .map((row) => row.getAttribute("aria-label") ?? row.textContent)
       .filter((name) => name !== "Close");
     expect(rows).toEqual([
       "Ship the release",
