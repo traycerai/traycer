@@ -4,7 +4,8 @@
  * `epic.changeChatRole` cannot run then. The computer they work with keeps one
  * list of choices for this person and this task, and makes them at the end.
  * Every answer is that list as it is now. Optional and off the released floor:
- * a client offers no choice on a computer without it.
+ * a computer has it only when it can make every kind of change, and a client
+ * offers no choice on one without it.
  *
  * 1. A `save` sends the whole list as it shall be. To take a choice back is to
  *    leave it out. To undo a save is to send the list as it is now, with only
@@ -15,7 +16,11 @@
  *    in effect when the list in the answer has it.
  * 3. It is kept whole or not at all. If not, nothing changes, and `refused`
  *    names the chats in the way. A chat goes only to one that is certainly a
- *    bot and is not in the list itself, a thread right under it.
+ *    bot, a thread right under it. A choice that is in the list already, with
+ *    the same place and `threadsTold`, is not judged again: if it has become
+ *    impossible, it is refused at the end. But no chat of the whole list goes
+ *    to one that is in the list itself: that is `not-a-bot`, for the chat that
+ *    would go there.
  * 4. `open` ends for good when the data has moved. Then each choice is one
  *    ordinary change, a chat before the one it stands under. The list is in
  *    that order then, so undoing starts at its end.
