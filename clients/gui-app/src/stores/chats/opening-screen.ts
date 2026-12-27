@@ -22,6 +22,7 @@ import {
   savedPlaceStandIns,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { MAX_FOLDED_SCREEN_READS } from "./recovery-ledger";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import {
@@ -185,6 +186,7 @@ function openingTail(window: TranscriptWindow, atEnd: boolean) {
   const partial = served && !window.skeletonComplete;
   let unknown = false;
   return {
+    served,
     folded: false,
     entry(ordinal: number) {
       if (!partial) return window.skeleton[ordinal] ?? null;
@@ -192,11 +194,12 @@ function openingTail(window: TranscriptWindow, atEnd: boolean) {
       if (!entry) unknown = true;
       return entry ?? null;
     },
-    plan(ordinals: number[], moreAbove: boolean) {
+    plan(ordinals: number[], moreAbove: boolean, filled: boolean) {
       const unresolved =
-        unknown &&
-        (moreAbove || ordinals.some((at) => !isOrdinalSeated(window, at))) &&
-        (this.folded || servedActivity(window, window.rowCount - 1));
+        (partial && this.folded && moreAbove && !filled) ||
+        (unknown &&
+          (moreAbove || ordinals.some((at) => !isOrdinalSeated(window, at))) &&
+          (this.folded || servedActivity(window, window.rowCount - 1)));
       return {
         ordinals: ordinals.sort((left, right) => left - right),
         folded: served && this.folded,
@@ -240,6 +243,7 @@ export function openingScreenPlan(input: OpeningScreenInput) {
     outsideView !== undefined && row.ordinal === window.rowCount,
   );
   const ordinals: number[] = [];
+  let foldedRowPx: number | undefined;
   let height = 0;
   const hasRoom = (): boolean =>
     height < screenHeightPx &&
@@ -252,6 +256,11 @@ export function openingScreenPlan(input: OpeningScreenInput) {
       ordinal !== row.needed &&
       indexedActivity(entry)
     ) {
+      if (tail.served && !tail.folded) {
+        foldedRowPx = foldedRowHeight(index);
+        // The newest few messages may precede the first fold in this walk.
+        height = ordinals.length * foldedRowPx;
+      }
       tail.folded = true;
       return;
     }
@@ -270,7 +279,7 @@ export function openingScreenPlan(input: OpeningScreenInput) {
     )
       return;
     ordinals.push(ordinal);
-    height += rowHeight(window, index, entry);
+    height += foldedRowPx ?? rowHeight(window, index, entry);
   };
   if (opensAt < window.rowCount && hasRoom()) place(opensAt);
   if (row.isReadInto) height = 0;
@@ -283,7 +292,17 @@ export function openingScreenPlan(input: OpeningScreenInput) {
   for (let at = opensAt + 1; at < window.rowCount && hasRoom(); at += 1)
     place(at);
   for (; above >= head && hasRoom(); above -= 1) place(above);
-  return tail.plan(ordinals, above >= head);
+  return tail.plan(ordinals, above >= head, height >= screenHeightPx);
+}
+
+// A folded line can expose short rows beyond the served bodies. The shortest
+// Focused bubble has 1.5rem of text, 1.5rem of padding, a 0.5rem gap and two
+// 1px borders. In Detailed the shortest row is a one-line assistant reply.
+function foldedRowHeight(index: TranscriptIndex): number {
+  const { uiFontSize } = useSettingsStore.getState();
+  return index === "focused"
+    ? Math.min(PLACEHOLDER_MIN_HEIGHT_PX, 3.5 * uiFontSize + 2)
+    : Math.min(DETAILED_ROW_PX, 5.75 * uiFontSize);
 }
 
 /**

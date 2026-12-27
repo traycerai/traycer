@@ -542,8 +542,9 @@ const activity = PARAMS.get("activity");
 const reads: number[][] = [];
 let finishIndex: (() => void) | null = null;
 let sendGap: (() => void) | null = null;
+const capped = PARAMS.has("capped");
 const prefix = PARAMS.has("prefix") ? 12 : 0;
-if (activity === "inline") {
+if (activity === "inline" && !capped) {
   // An older mixed turn, well above the served screen, still needs a
   // body when the reader scrolls to it.
   transcript.unshift(
@@ -560,7 +561,34 @@ if (activity === "inline") {
   );
 }
 const distance = Number(PARAMS.get("distance"));
-if (distance) {
+if (capped) {
+  useSettingsStore.getState().setUiFontSize(10);
+  transcript = [];
+  for (let i = 0; i < 300; i++)
+    transcript.push(outsideRow(priya("first-" + String(i), NEW_AT + i)));
+  // The 64 served bodies include 14 exchanges this reader does not see.
+  for (let i = 0; i < 65; i++) {
+    const row = userMessage("slot-" + String(i), "ok", NEW_AT + 500 + i);
+    if (row.role !== "user") throw new Error("Expected a user");
+    transcript.push(
+      i < 51
+        ? row
+        : {
+            ...row,
+            sender: {
+              type: "agent",
+              harnessId: "claude",
+              agentId: "agent-" + String(i),
+              displayName: "Helper",
+              reply: { expectsReply: false },
+              inReplyTo: null,
+            },
+          },
+    );
+  }
+  for (let i = 0; i < 899; i++)
+    transcript.push(outsideRow(priya("last-" + String(i), NEW_AT + 1000 + i)));
+} else if (distance) {
   const arrival = priya("event", NEW_AT);
   transcript = [
     outsideRow({
@@ -678,16 +706,20 @@ function sendSnapshot(
   const answer = pagedAnswer(chat);
   if (activity === "suffix" || activity === "inline") {
     const { snapshot } = answer;
+    const from = capped ? 301 : prefix;
+    const runs = capped
+      ? [[from, from + 63]]
+      : [
+          [prefix + 1, prefix + 42],
+          [prefix + 54, prefix + 54],
+        ];
     callbacks.onWindowedSnapshot({
       ...answer,
       snapshot: {
         ...snapshot,
         openingRows:
           activity === "inline"
-            ? [
-                [prefix + 1, prefix + 42],
-                [prefix + 54, prefix + 54],
-              ].map(([fromOrdinal, toOrdinal]) => {
+            ? runs.map(([fromOrdinal, toOrdinal]) => {
                 const { rowIds, messages, events } = rangeOf(ADDRESS, chat, {
                   fromOrdinal,
                   toOrdinal,
@@ -702,8 +734,8 @@ function sendSnapshot(
         indexSuffix: {
           base: null,
           indexRevision: 1,
-          fromOrdinal: prefix,
-          entries: chat.skeleton.slice(prefix),
+          fromOrdinal: from,
+          entries: chat.skeleton.slice(from),
         },
       },
     });
