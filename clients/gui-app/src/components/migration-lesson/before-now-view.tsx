@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { Fragment, useId, type ReactNode } from "react";
 import { ChevronRight, MessageSquare } from "lucide-react";
 import { EXAMPLE_BOT_LOOK } from "@/components/migration-lesson/before-now-example";
 import {
@@ -23,20 +23,22 @@ import { countOf } from "@/lib/task-bots/bot-rules-copy";
 import { cn } from "@/lib/utils";
 
 const LINE = "pointer-events-none absolute border-foreground/18";
+// Half of the window, not of the list: a scrollbar takes its width from the
+// right half alone, so the middle line stays straight.
+const PAIR =
+  "grid grid-cols-[50cqw_minmax(0,1fr)] border-border/60 not-first:border-t";
 const HALF = "min-w-0 px-1 py-1.5 @2xl:px-3";
 const ROW =
   "relative flex w-full min-w-0 items-center gap-2 rounded-md pr-2 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 const TOP_ROW = "min-h-9";
 const LOWER_ROW = "min-h-7";
+const WORKERS_ROW = "pl-10.5 text-muted-foreground";
+const GREY_ROW = "flex min-w-0 items-center gap-2 pr-2";
 
 /**
  * A task's chats as they stood before on the left, and as bots with their
  * threads and workers on the right. It draws the pairs it is given. Only a face
  * with an icon of a sheet reads something: `BotMascot` loads that sheet.
- *
- * It fills the height its flex column leaves. With little of it, the whole view
- * scrolls and the list keeps a readable part, so nothing runs over what stands
- * below.
  */
 export function BeforeNowView(props: {
   readonly pairs: readonly BeforeNowPair[];
@@ -59,11 +61,65 @@ export function BeforeNowView(props: {
   };
   const chatCount = props.pairs.reduce((n, p) => n + countChats(p.before), 0);
   return (
+    <BeforeNowHalves
+      spoken={
+        props.state.lit === null
+          ? null
+          : changeOf(props.pairs, props.state.lit.chatId)
+      }
+      beforeCount={showsNumbers ? countOf(chatCount, "chat") : null}
+      nowTitle="Now"
+      nowCount={showsNumbers ? nowCounts(props.pairs) : null}
+      nowSlot={props.nowSlot}
+    >
+      {props.pairs.map((pair) => (
+        <div key={pair.id} className={PAIR}>
+          <div role="group" aria-label="Before" className={HALF}>
+            {pair.before.map((row) => (
+              <OldRow key={row.chat.id} row={row} list={list} />
+            ))}
+          </div>
+          <div role="group" aria-label="Now" className={HALF}>
+            {pair.now.map((group) => (
+              <GroupRows key={group.top.id} group={group} list={list} />
+            ))}
+            <MovedLine pair={pair} />
+          </div>
+        </div>
+      ))}
+      {showsNumbers &&
+      archived !== null &&
+      archived.before + archived.now > 0 ? (
+        <div className={PAIR}>
+          <ArchivedLine count={archived.before} />
+          <ArchivedLine count={archived.now} />
+        </div>
+      ) : null}
+    </BeforeNowHalves>
+  );
+}
+
+/**
+ * The three words, and under them two halves with their headings: the rows are
+ * the caller's.
+ *
+ * It fills the height its flex column leaves. With little of it, the whole view
+ * scrolls and the list keeps a readable part, so nothing runs over what stands
+ * below.
+ */
+function BeforeNowHalves(props: {
+  /** What a screen reader says as it changes. */
+  readonly spoken: string | null;
+  readonly beforeCount: string | null;
+  readonly nowTitle: "After" | "Now";
+  readonly nowCount: string | null;
+  readonly nowSlot: ReactNode;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
     <div className="@container flex min-h-40 flex-1 flex-col overflow-y-auto overscroll-contain">
       <p role="status" className="sr-only">
-        {props.state.lit === null
-          ? null
-          : changeOf(props.pairs, props.state.lit.chatId)}
+        {props.spoken}
       </p>
       <ThreeWords />
       <div className="relative flex min-h-56 flex-1 flex-col border-t border-border/60">
@@ -72,51 +128,100 @@ export function BeforeNowView(props: {
           className="absolute inset-y-0 left-0 w-1/2 border-r border-border/60 bg-foreground/3"
         />
         <div className="relative grid shrink-0 grid-cols-2 border-b border-border/60">
-          <Heading
-            title="Before"
-            count={showsNumbers ? countOf(chatCount, "chat") : null}
-          />
-          <Heading
-            title="Now"
-            count={showsNumbers ? nowCounts(props.pairs) : null}
-          >
+          <Heading title="Before" count={props.beforeCount} />
+          <Heading title={props.nowTitle} count={props.nowCount}>
             <div className="min-w-0 text-muted-foreground @2xl:ml-auto">
               {props.nowSlot}
             </div>
           </Heading>
         </div>
         <div className="relative min-h-0 flex-1 overflow-y-auto">
-          {props.pairs.map((pair) => (
-            // Half of the window, not of the list: a scrollbar takes its width
-            // from the right half alone, so the middle line stays straight.
-            <div
-              key={pair.id}
-              className="grid grid-cols-[50cqw_minmax(0,1fr)] border-border/60 not-first:border-t"
-            >
-              <div role="group" aria-label="Before" className={HALF}>
-                {pair.before.map((row) => (
-                  <OldRow key={row.chat.id} row={row} list={list} />
-                ))}
-              </div>
-              <div role="group" aria-label="Now" className={HALF}>
-                {pair.now.map((group) => (
-                  <GroupRows key={group.top.id} group={group} list={list} />
-                ))}
-                <MovedLine pair={pair} />
-              </div>
-            </div>
-          ))}
-          {showsNumbers &&
-          archived !== null &&
-          archived.before + archived.now > 0 ? (
-            <div className="grid grid-cols-[50cqw_minmax(0,1fr)] border-border/60 not-first:border-t">
-              <ArchivedLine count={archived.before} />
-              <ArchivedLine count={archived.now} />
-            </div>
-          ) : null}
+          {props.children}
         </div>
       </div>
     </div>
+  );
+}
+
+/** How long the grey bars are, in rem. They stand for no chat in particular. */
+const SHAPES = [
+  {
+    id: "first",
+    before: [
+      { depth: 0, name: 9.5 },
+      { depth: 1, name: 7.5 },
+      { depth: 2, name: 7 },
+      { depth: 1, name: 8 },
+      { depth: 1, name: 10.5 },
+    ],
+    after: [
+      { name: 9.5, workers: 4 },
+      { name: 10.5, workers: null },
+    ],
+  },
+  {
+    id: "second",
+    before: [
+      { depth: 0, name: 10 },
+      { depth: 1, name: 8.75 },
+    ],
+    after: [{ name: 10, workers: 3.5 }],
+  },
+  {
+    id: "third",
+    before: [{ depth: 0, name: 4.5 }],
+    after: [{ name: 4.5, workers: null }],
+  },
+];
+
+/** The same view before anything is known of the chats: grey shapes. */
+export function BeforeNowShapes(props: {
+  readonly spoken: string | null;
+}): ReactNode {
+  return (
+    <BeforeNowHalves
+      spoken={props.spoken}
+      beforeCount={null}
+      nowTitle="After"
+      nowCount={null}
+      nowSlot={null}
+    >
+      <div aria-hidden>
+        {SHAPES.map(({ id, before, after }) => (
+          <div key={id} className={PAIR}>
+            <div className={HALF}>
+              {before.map(({ depth, name }) => (
+                <div
+                  key={name}
+                  style={{ paddingLeft: rowStart(0.5, 1.25, depth) }}
+                  className={cn(GREY_ROW, depth === 0 ? TOP_ROW : LOWER_ROW)}
+                >
+                  <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
+                  <GreyBar rem={name} />
+                </div>
+              ))}
+            </div>
+            <div className={HALF}>
+              {after.map(({ name, workers }) => (
+                <Fragment key={name}>
+                  <div className={cn(GREY_ROW, TOP_ROW, "pl-2")}>
+                    <GreySquare />
+                    <GreyBar rem={name} />
+                  </div>
+                  {workers === null ? null : (
+                    <div className={cn(GREY_ROW, LOWER_ROW, WORKERS_ROW)}>
+                      <ChevronRight className="size-3 shrink-0" />
+                      <WorkerMark className="size-3.5" />
+                      <GreyBar rem={workers} />
+                    </div>
+                  )}
+                </Fragment>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </BeforeNowHalves>
   );
 }
 
@@ -303,13 +408,23 @@ function ChatMark(props: { readonly chat: BeforeNowChat }): ReactNode {
     case "worker":
       return <WorkerMark className="size-3.5" />;
     case "not-known":
-      return (
-        <span
-          aria-hidden
-          className="size-6 shrink-0 rounded-md bg-foreground/15"
-        />
-      );
+      return <GreySquare />;
   }
+}
+
+function GreySquare(): ReactNode {
+  return (
+    <span aria-hidden className="size-6 shrink-0 rounded-md bg-foreground/15" />
+  );
+}
+
+function GreyBar(props: { readonly rem: number }): ReactNode {
+  return (
+    <span
+      style={{ width: `${String(props.rem)}rem` }}
+      className="h-2 min-w-0 rounded-full bg-foreground/15"
+    />
+  );
 }
 
 function threadStart(depth: number): string {
@@ -359,11 +474,7 @@ function GroupRows(props: {
           onClick={() => {
             list.toggle(top.id);
           }}
-          className={cn(
-            ROW,
-            LOWER_ROW,
-            "pl-10.5 text-muted-foreground hover:text-foreground",
-          )}
+          className={cn(ROW, LOWER_ROW, WORKERS_ROW, "hover:text-foreground")}
         >
           <Elbow threads={threads} index={threads.length} depth={0} />
           <ChevronRight
@@ -472,7 +583,9 @@ function Heading(props: {
   return (
     <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2.5 px-3 py-2 @2xl:px-5">
       <h3 className="text-ui font-semibold">{props.title}</h3>
-      <span className="text-muted-foreground">{props.count}</span>
+      {props.count === null ? null : (
+        <span className="text-muted-foreground">{props.count}</span>
+      )}
       {props.children}
     </div>
   );

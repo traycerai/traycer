@@ -144,14 +144,31 @@ function streamHarness(minor: number) {
   };
 }
 
+/** One `epic.retryMigration` request, out until the test settles it. */
+export interface HeldRetry {
+  readonly accept: () => void;
+  readonly refuse: () => void;
+}
+
 export async function openRigWithoutRecords(minor: number) {
   return openRigWithoutRecordsOfTask(minor, DEFAULT_EPIC_ID);
 }
 
-async function openRigWithoutRecordsOfTask(minor: number, epicId: string) {
+export async function openRigWithoutRecordsOfTask(
+  minor: number,
+  epicId: string,
+) {
   const transport = streamHarness(minor);
+  const retries: HeldRetry[] = [];
+  const retryMigration = (): Promise<void> =>
+    new Promise((resolve, reject) => {
+      retries.push({
+        accept: resolve,
+        refuse: () => reject(new Error("The retry was refused")),
+      });
+    });
   const rig = openLaneRigOverStatusStream(
-    { unaries: absentLaneUnaries() },
+    { unaries: { ...absentLaneUnaries(), retryMigration } },
     transport.factory,
     epicId,
   );
@@ -159,7 +176,7 @@ async function openRigWithoutRecordsOfTask(minor: number, epicId: string) {
   rig.openStateLaneSocket();
   transport.open();
   await rig.handle.flush();
-  return { rig, transport };
+  return { rig, transport, retries };
 }
 
 export async function makeRig(minor: number) {

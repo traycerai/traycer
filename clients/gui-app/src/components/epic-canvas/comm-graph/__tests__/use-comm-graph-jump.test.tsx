@@ -129,6 +129,7 @@ function JumpSurface() {
     <CommGraphAgentDetailSurface
       agentId="a"
       agents={AGENTS}
+      shownAgentIds={new Set(AGENTS.map((node) => node.id))}
       agentNames={AGENT_NAMES}
       events={EVENTS}
       epicId="epic-1"

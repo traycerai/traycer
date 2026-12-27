@@ -4,6 +4,7 @@ import {
   NOTHING_LIT_OR_OPEN,
   type BeforeNowState,
 } from "@/components/migration-lesson/before-now-state";
+import type { WaitProgress } from "@/components/migration-lesson/wait-progress";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -57,9 +58,15 @@ export function useOpenLessonVisit(place: string | null): LessonVisit | null {
   });
 }
 
-/** Whether the task around has the lesson open, seen or not at this moment. */
+/**
+ * Whether the task around has the lesson open, or the wait that leads to it,
+ * seen or not at this moment.
+ */
 export function useHasOpenLesson(): boolean {
-  return useOpenLessonVisit(useLessonPlace()) !== null;
+  const place = useLessonPlace();
+  const visit = useOpenLessonVisit(place);
+  const wait = useMigrationWait(place);
+  return visit !== null || wait !== null;
 }
 
 /** Whether the person closed it at `place`, with `null` for any migration. */
@@ -77,26 +84,32 @@ export function useLessonWasClosed(
   );
 }
 
-/** Since when another window of each session waits for its lesson. */
+/**
+ * Since when another window of each session waits for its lesson, 0 once the
+ * wait of the big window has ended there: that one has waited enough.
+ */
 const waitingSince = new WeakMap<OpenEpicStoreHandle, number>();
 
 /**
- * Whether another window about the migration waits for the lesson: it is open,
- * or the host has a word on it and the person did not close it yet. A lesson
- * that does not open holds the other back for `WAIT_FOR_LESSON_MS` at most,
- * from the moment that one `wantsToShow`.
+ * Whether another window about the migration waits for the lesson: it or its
+ * wait is open, or the host has a word on it and the person did not close it
+ * yet. A lesson that does not open holds the other back for
+ * `WAIT_FOR_LESSON_MS` at most, from the moment that one `wantsToShow`, and no
+ * longer at all once the wait has ended without it.
  */
 export function useLessonComesFirst(wantsToShow: boolean): boolean {
   const place = useLessonPlace();
   const session = useEpicStore((state) => state.ingestFenceIdentity);
   const visit = useOpenLessonVisit(place);
+  const wait = useMigrationWait(place);
   const word = useEpicStore((state) => state.lesson);
   const wasClosed = useLessonWasClosed(
     place,
     word?.state === "due" ? word.migratedAt : null,
   );
-  const isOpenHere = visit?.openIn === session;
-  const isExpected = visit !== null || (word !== null && !wasClosed);
+  const isOpenHere = visit?.openIn === session || wait?.session === session;
+  const isExpected =
+    visit !== null || wait !== null || (word !== null && !wasClosed);
   const waitIsOver = useWaitIsOver(wantsToShow && isExpected && !isOpenHere);
   return isOpenHere || (isExpected && !waitIsOver);
 }
@@ -112,9 +125,10 @@ function useWaitIsOver(waits: boolean): boolean {
     }
     const since = waitingSince.get(handle) ?? Date.now();
     waitingSince.set(handle, since);
+    // A browser takes a delay far below 0 for one of many days.
     const timer = setTimeout(
       () => setIsOver(true),
-      since + WAIT_FOR_LESSON_MS - Date.now(),
+      Math.max(0, since + WAIT_FOR_LESSON_MS - Date.now()),
     );
     return () => {
       clearTimeout(timer);
@@ -181,4 +195,37 @@ export function settleLessonSave(
     visit,
     saved ? { save: null, openIn: null } : { save: "failed" },
   );
+}
+
+/** The big window over a migration, from its first drawing to the lesson. */
+export interface MigrationWait {
+  /** The session of the task it was last drawn in. */
+  readonly session: number;
+  /** `null` once the migration failed: the next try starts from the beginning. */
+  readonly progress: WaitProgress | null;
+}
+
+/** The waits that are on, by place. */
+const useWaits = create<ReadonlyMap<string, MigrationWait>>(() => new Map());
+
+export function useMigrationWait(place: string | null): MigrationWait | null {
+  return useWaits((waits) =>
+    place === null ? null : (waits.get(place) ?? null),
+  );
+}
+
+export function keepWait(place: string, wait: MigrationWait): void {
+  useWaits.setState((waits) => new Map(waits).set(place, wait), true);
+}
+
+export function endWait(place: string, handle: OpenEpicStoreHandle): void {
+  const wait = useWaits.getState().get(place);
+  if (wait === undefined) return;
+  const session = handle.store.getState().ingestFenceIdentity;
+  if (wait.session === session) waitingSince.set(handle, 0);
+  useWaits.setState((waits) => {
+    const rest = new Map(waits);
+    rest.delete(place);
+    return rest;
+  }, true);
 }

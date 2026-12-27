@@ -3,54 +3,35 @@ import {
   act,
   cleanup,
   fireEvent,
-  render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type {
-  HostRequestAuthority,
-  HostRequestOptions,
-  RequestOfMethod,
-  ResponseOfMethod,
-} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/stream-session";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostQueryKeys } from "@/lib/query-keys";
-import {
-  EpicSessionContext,
-  EpicSessionHostClientContext,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
-import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import {
-  invalidateEpicChatRecords,
-  useEpicSyncChatRecords,
-} from "@/hooks/chats/use-epic-chat-records";
-import { useDictationInTask } from "@/lib/epics/writing-in-task";
-import { EpicConversionLossDialog } from "@/components/epic-canvas/dialogs/epic-conversion-loss-dialog";
+import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import {
+  HOST_ID,
+  defaultTask,
+  listOf,
+  openTask,
+  runShortTimersForReal,
+  saved,
+  type CloseResponse,
+  type ListResponse,
+  type WindowTaskOptions,
+} from "@/components/migration-lesson/test-support/lesson-task-rig";
+import {
   lessonSnapshot,
-  makeRig,
-  makeRigOfTask,
-  openRigWithoutRecords,
   parsed,
 } from "@/stores/epics/open-epic/test-support/migration-lesson-stream-rig";
 
-const HOST_ID = mockLocalHostEntry.hostId;
 const EPOCH_ONE = "lesson-epoch-1";
 const EPOCH_TWO = "lesson-epoch-2";
 const FIRST_MIGRATED_AT = 42;
@@ -60,44 +41,6 @@ const LOST_DOCUMENT = {
   kind: "document",
   why: "lost",
 } as const;
-const REAL_SET_TIMEOUT = globalThis.setTimeout;
-const REAL_CLEAR_TIMEOUT = globalThis.clearTimeout;
-
-type ListResponse = ResponseOfMethod<HostRpcRegistry, "epic.listChatRecords">;
-type CloseResponse = ResponseOfMethod<
-  HostRpcRegistry,
-  "epic.closeMigrationLesson"
->;
-
-interface TaskProps {
-  readonly revision: number;
-  readonly dialogOpen: boolean;
-  readonly tourOpen: boolean;
-  readonly dictationEpicId: string | null;
-  readonly dictationPending: boolean;
-}
-
-interface WindowTaskOptions {
-  readonly ignoreCloseAbort: boolean;
-  readonly epicId: string | undefined;
-  readonly rigWithoutRecords?: boolean;
-  readonly listAnswer: () => Promise<ListResponse>;
-  readonly closeAnswer: () => Promise<CloseResponse>;
-}
-
-class LateAnswerMessenger extends MockHostMessenger<HostRpcRegistry> {
-  override request<Method extends keyof HostRpcRegistry & string>(
-    method: Method,
-    params: RequestOfMethod<HostRpcRegistry, Method>,
-    options: HostRequestOptions,
-  ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
-    const authority: HostRequestAuthority = {
-      ...options.authority,
-      abortSignal: new AbortController().signal,
-    };
-    return super.request(method, params, { ...options, authority });
-  }
-}
 
 function dueLesson(
   migratedAt: number,
@@ -161,19 +104,6 @@ function unknownChat(
   };
 }
 
-function listOf(chats: readonly ChatRecordSummaryV116[]): ListResponse {
-  return {
-    kind: "snapshot",
-    publicationRedirectRevision: null,
-    listStamp: null,
-    chats: [...chats],
-  };
-}
-
-function saved(): CloseResponse {
-  return { outcome: "saved" };
-}
-
 function deferred<T>(): {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -192,281 +122,13 @@ function deferred<T>(): {
   return { promise, resolve: resolvePromise, reject: rejectPromise };
 }
 
-async function openTask(options: WindowTaskOptions) {
-  useAuthStore.setState({
-    status: "signed-in",
-    profile: {
-      userId: "lesson-viewer",
-      userName: "lesson-viewer",
-      email: "lesson-viewer@example.test",
-    },
-    contextMetadata: { userId: "lesson-viewer", username: "lesson-viewer" },
-  });
-  let opened;
-  if (options.rigWithoutRecords === true) {
-    opened = await openRigWithoutRecords(6);
-  } else if (options.epicId === undefined) {
-    opened = await makeRig(6);
-  } else {
-    opened = await makeRigOfTask(6, options.epicId);
-  }
-  const { rig, transport } = opened;
-  const epicId = rig.handle.epicId;
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, retryDelay: 0 },
-      mutations: { retry: false },
-    },
-  });
-  const calls = { list: 0 };
-  let sendClicks = 0;
-  const requestIds = { next: 0 };
-  let listAnswer = options.listAnswer;
-  let closeAnswer = options.closeAnswer;
-  const messengerOptions = {
-    registry: hostRpcRegistry,
-    requestId: () => {
-      requestIds.next += 1;
-      return `lesson-request-${String(requestIds.next)}`;
-    },
-    handlers: {
-      "epic.listChatRecords": () => {
-        calls.list += 1;
-        return listAnswer();
-      },
-      "epic.closeMigrationLesson": () => closeAnswer(),
-    },
-  };
-  const messenger = options.ignoreCloseAbort
-    ? new LateAnswerMessenger(messengerOptions)
-    : new MockHostMessenger<HostRpcRegistry>(messengerOptions);
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
-    messenger,
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({
-      origin: "renderer",
-      bearerToken: "lesson-token",
-    }),
-  );
-  const client = spine.createRequester(mockLocalHostEntry);
-  handleHostIds.set(rig.handle, HOST_ID);
-  useAuthStore.setState({
-    contextMetadata: { userId: "lesson-viewer", username: "lesson-viewer" },
-  });
-
-  function Task(props: TaskProps): ReactNode {
-    const whatsNewPhase = useWhatsNewStore((state) => state.phase);
-    const tourIsShown = props.tourOpen && whatsNewPhase === "over-app";
-    useEpicSyncChatRecords(epicId);
-    useDictationInTask(props.dictationEpicId, props.dictationPending);
-    return (
-      <>
-        <button type="button" data-testid="outside-app-control">
-          Outside control
-        </button>
-        <div
-          data-testid="epic-pane"
-          className="relative"
-          data-revision={props.revision}
-        >
-          <div data-testid="epic-shell" data-epic-shell-root="true" />
-          <EpicMigrationModal tabId="lesson-tab" />
-          <EpicConversionLossDialog epicId={epicId} />
-          <textarea data-testid="beside-window-textarea" />
-          <button
-            type="button"
-            data-testid="hosted-chat-control"
-            data-hosted-tile-instance-id="tile-1"
-            data-hosted-canvas-pane-id="pane-1"
-            data-hosted-view-tab-id="lesson-tab"
-            data-hosted-view-tab-kind="epic"
-          >
-            Open chat input
-          </button>
-          <button
-            type="button"
-            data-testid="send-button"
-            onClick={() => {
-              sendClicks += 1;
-            }}
-          >
-            Send
-          </button>
-          <Dialog open={props.dialogOpen}>
-            <DialogContent>
-              <DialogTitle>Another task window</DialogTitle>
-            </DialogContent>
-          </Dialog>
-          <Dialog
-            open={tourIsShown}
-            onOpenChange={(open) => {
-              if (!open) useWhatsNewStore.getState().close();
-            }}
-          >
-            <DialogContent>
-              <DialogTitle>What's new</DialogTitle>
-              <p>Tour content</p>
-            </DialogContent>
-          </Dialog>
-        </div>
-      </>
-    );
-  }
-
-  function Wrapper(props: { readonly children: ReactNode }): ReactNode {
-    return createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      createElement(
-        EpicSessionContext.Provider,
-        { value: rig.handle },
-        createElement(
-          EpicSessionHostClientContext.Provider,
-          { value: client },
-          props.children,
-        ),
-      ),
-    );
-  }
-
-  let taskProps: TaskProps = {
-    revision: 0,
-    dialogOpen: false,
-    tourOpen: false,
-    dictationEpicId: null,
-    dictationPending: false,
-  };
-  let view = render(createElement(Task, taskProps), { wrapper: Wrapper });
-  const renderAgain = (changes: Partial<TaskProps>): void => {
-    taskProps = { ...taskProps, ...changes, revision: taskProps.revision + 1 };
-    view.rerender(createElement(Task, taskProps));
-  };
-  const comeBack = (): void => {
-    view.unmount();
-    view = render(createElement(Task, taskProps), { wrapper: Wrapper });
-  };
-  const say = async (lesson: unknown, epoch: string): Promise<void> => {
-    await act(async () => {
-      transport.send(lessonSnapshot(lesson, epoch, null));
-      await rig.handle.flush();
-    });
-  };
-  const drop = async (): Promise<void> => {
-    await act(async () => {
-      transport.drop();
-      await rig.handle.flush();
-    });
-  };
-  const reconnect = async (lesson: unknown, epoch: string): Promise<void> => {
-    await act(async () => {
-      transport.reconnect(6, lessonSnapshot(lesson, epoch, null));
-      await rig.handle.flush();
-    });
-  };
-  const sendFrame = async (frame: StreamFrameEnvelope): Promise<void> => {
-    await act(async () => {
-      transport.send(frame);
-      await rig.handle.flush();
-    });
-  };
-  const changeAccess = async (
-    permissionRole: "owner" | "editor" | null,
-    securityEpoch: number,
-    epoch: string,
-  ): Promise<void> => {
-    await sendFrame(
-      parsed({
-        kind: "permissionChanged",
-        authorityEpoch: epoch,
-        securityEpoch,
-        permissionRole,
-      }),
-    );
-  };
-  const refreshList = async (): Promise<void> => {
-    const before = calls.list;
-    const stateBefore = rig.handle.store.getState();
-    const answerBefore = stateBefore.chatRecordListAnswerSequence.getState();
-    const failedBefore = stateBefore.chatRecordListFailed;
-    invalidateEpicChatRecords(queryClient, HOST_ID);
-    await waitFor(() => expect(calls.list).toBeGreaterThan(before));
-    await waitFor(() => {
-      const state = rig.handle.store.getState();
-      expect(
-        state.chatRecordListAnswerSequence.getState() > answerBefore ||
-          (!failedBefore && state.chatRecordListFailed),
-      ).toBe(true);
-    });
-    await waitFor(() => {
-      const state = rig.handle.store.getState();
-      expect(
-        state.chatRecordListFailed ||
-          (state.chatRecordListAuthoritative &&
-            state.chatRecordListCycle === state.statusCycle),
-      ).toBe(true);
-    });
-  };
-  const waitForCurrentWholeList = async (): Promise<void> => {
-    await waitFor(() => {
-      const state = rig.handle.store.getState();
-      expect(state.chatRecordListAuthoritative).toBe(true);
-      expect(state.chatRecordListFailed).toBe(false);
-      expect(state.chatRecordListCycle).toBe(state.statusCycle);
-    });
-  };
-  return {
-    epicId,
-    rig,
-    transport,
-    messenger,
-    queryClient,
-    closeCalls: () =>
-      messenger.calls.filter(
-        ({ method }) => method === "epic.closeMigrationLesson",
-      ),
-    sendClicks: () => sendClicks,
-    listCalls: () => calls.list,
-    setListAnswer: (answer: () => Promise<ListResponse>) => {
-      listAnswer = answer;
-    },
-    setCloseAnswer: (answer: () => Promise<CloseResponse>) => {
-      closeAnswer = answer;
-    },
-    waitForWholeList: async () => {
-      await waitForCurrentWholeList();
-    },
-    refreshList,
-    say,
-    drop,
-    reconnect,
-    sendFrame,
-    changeAccess,
-    renderAgain,
-    leave: () => view.unmount(),
-    comeBack,
-    windowNode: () => screen.queryByTestId("epic-migration-modal"),
-  };
-}
-
-function defaultTask(): WindowTaskOptions {
-  return {
-    ignoreCloseAbort: false,
-    epicId: undefined,
-    listAnswer: () => Promise.resolve(listOf([])),
-    closeAnswer: () => Promise.resolve(saved()),
-  };
-}
-
 function taskWithChats(
   chats: readonly ChatRecordSummaryV116[],
 ): WindowTaskOptions {
   return {
     ignoreCloseAbort: false,
     epicId: undefined,
+    firstFrameIsMigration: false,
     listAnswer: () => Promise.resolve(listOf(chats)),
     closeAnswer: () => Promise.resolve(saved()),
   };
@@ -490,20 +152,6 @@ function boxState(): string | null {
       name: "Don't show for other migrated tasks",
     })
     .getAttribute("data-state");
-}
-
-function runShortTimersForReal(): void {
-  const fakeSetTimeout = globalThis.setTimeout;
-  const fakeClearTimeout = globalThis.clearTimeout;
-  vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay) =>
-    delay === undefined || delay <= 1_000
-      ? REAL_SET_TIMEOUT(callback, delay ?? 0)
-      : fakeSetTimeout(callback, delay),
-  );
-  vi.spyOn(globalThis, "clearTimeout").mockImplementation((id) => {
-    REAL_CLEAR_TIMEOUT(id);
-    fakeClearTimeout(id);
-  });
 }
 
 async function advanceClock(milliseconds: number): Promise<void> {
@@ -1491,7 +1139,7 @@ describe("the migration lesson window", () => {
     const second = { ...first, title: "second", revision: 2 };
     const task = await openTask({
       ...taskWithChats([first]),
-      rigWithoutRecords: true,
+      firstFrameIsMigration: true,
     });
     await task.say(undefined, EPOCH_ONE);
     await task.waitForWholeList();

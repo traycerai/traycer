@@ -602,7 +602,7 @@ function settingWords(
 
 /** Whether the skills that `source` adds later are used as they come. */
 function laterWords(source: string, on: boolean): string {
-  return `New skills from ${source} ${on ? "are used right away" : "stay off until you turn them on"}`;
+  return `New skills from ${source} ${on ? "are on from the start" : "stay off until you turn them on"}`;
 }
 
 /** What a row was, as the filter names it. A row can be several. */

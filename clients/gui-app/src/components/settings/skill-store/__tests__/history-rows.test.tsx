@@ -410,7 +410,7 @@ describe("History's rows", () => {
       ],
       [
         { setting: "later_traycer_skills", on: true },
-        "New skills from Traycer are used right away",
+        "New skills from Traycer are on from the start",
       ],
       [
         { setting: "later_traycer_skills", on: false },
@@ -422,7 +422,7 @@ describe("History's rows", () => {
           repository: "acme/playbook",
           to: { set: "on", on: true },
         },
-        "New skills from acme/playbook are used right away",
+        "New skills from acme/playbook are on from the start",
       ],
       [
         {

@@ -42,6 +42,33 @@ function notInLinear(
   return `${capitalized(botName)} can’t post in ${place}.`;
 }
 
+/** What a place is called in a service without channels. The computer calls one it can't find public or a team. */
+const PLACE_NOUNS: ReadonlyMap<string, string> = new Map([
+  ["github", "repository"],
+  ["gitlab", "project"],
+  ["jira", "project"],
+  ["telegram", "chat"],
+]);
+
+function notInPlace(
+  { provider, place }: ConnectorPostStamp,
+  botName: string,
+  service: string,
+): string {
+  if (provider === "linear") return notInLinear(place, botName);
+  const { name, kind } = place;
+  if (name !== "" || kind === "private" || kind === "direct")
+    return `Not in ${placeName(name, kind)}. Add ${botName} there in ${service}.`;
+
+  // Without a name, the id itself may be wrong.
+  const own = kind === "issue" ? undefined : PLACE_NOUNS.get(provider);
+  const noun = own ?? placeName(name, kind).replace(/^an? /u, "");
+  const missing = `Couldn’t find that ${noun} in ${service}.`;
+  return own === undefined && (kind === "public" || kind === "team")
+    ? `${missing} If it’s private, add ${botName} there.`
+    : missing;
+}
+
 /** The merge request or issue beside that name, where the service has one. */
 export function postPlaceNumber(post: ConnectorPostStamp): string | null {
   return post.place.name.length === 0
@@ -84,8 +111,7 @@ function postFailureText(post: ConnectorPostStamp, botName: string): string {
   const { name, kind } = post.place;
   switch (post.cause) {
     case "not_in_place":
-      if (post.provider === "linear") return notInLinear(post.place, botName);
-      return `Not in ${placeName(name, kind)}. Add ${botName} there in ${service}.`;
+      return notInPlace(post, botName, service);
     case "place_archived":
       return `${name || capitalized(placeName(name, kind))} is archived`;
     case "refused": {
