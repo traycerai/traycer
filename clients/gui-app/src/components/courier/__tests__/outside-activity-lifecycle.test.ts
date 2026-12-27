@@ -692,4 +692,26 @@ describe("message links in Focused", () => {
       detail: null,
     });
   });
+  it("opens Detailed if the Focused index retired a still loaded row", () => {
+    const input = frame(
+      { name: "stopped", running: [], ended: [call("private", at + 2)] },
+      "ends",
+    );
+    const { window } = indexed(input, emptyTranscriptWindow());
+    const retired = window.skeleton.map((row) =>
+      row?.rowId === "assistant:turn"
+        ? { ...row, focusedClass: "none" as const }
+        : row,
+    );
+    for (const carried of [false, true]) {
+      expect(
+        destination(input, "assistant:turn", {
+          ...window,
+          focused: { ruleVersion: 1 },
+          skeleton: carried ? [] : retired,
+          carriedSkeleton: carried ? retired : [],
+        }),
+      ).toEqual({ loaded: true, detail: "assistant:turn" });
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import {
   projectActivityTranscript,
+  withoutRowsLeftOut,
   type CourierTranscriptInput,
 } from "@/components/courier/courier-transcript-projection";
 import { foldHoldsRowId, oldHistoryCut } from "@/lib/chat/old-history-cut";
@@ -267,6 +268,7 @@ function omittedMessageRow(
       isTransientLiveAssistantMessageId(row.persistentMessageId))
   )
     return null;
+  if (withoutRowsLeftOut([row], window).length === 0) return rowId;
   return projectActivityTranscript({
     ...input,
     skeleton: window?.skeleton,
