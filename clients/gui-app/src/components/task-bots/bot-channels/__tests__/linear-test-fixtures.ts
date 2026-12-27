@@ -1,5 +1,6 @@
 /** A bot and its environment's Linear, as the fake connector server holds them. */
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import type { Reply as LinearAppReply } from "@traycer/protocol/environment/connector-linear-app";
 import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
 import type {
   ConnectorPlaceRow,
@@ -10,13 +11,17 @@ import {
   createServer,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import type {
+  BotConnectorSettingsFailure,
+  BotConnectorSettingsRequest,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
   placeRow,
   placesPage,
 } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 
 export const INSTALL = "linear-install-1";
-export const HANDLE = "@traycerai Reviewer";
+export const HANDLE = "@Reviewer";
 
 export const INSTALLED: ConnectorTriggerDescriptor = {
   provider: "linear",
@@ -51,10 +56,6 @@ export const IN_ENGINEERING: ConnectorMentionChoice = {
   ...EVERYWHERE,
   state: "narrowed",
   scopes: [{ installKey: INSTALL, scopeKey: "team:engineering" }],
-};
-export const REMOVED: ConnectorMentionChoice = {
-  ...EVERYWHERE,
-  state: "removed",
 };
 
 const TEAMS = [
@@ -96,11 +97,91 @@ export interface Linear {
   readonly choice: ConnectorMentionChoice | null;
   readonly services: readonly ChatService[] | null;
   readonly rows: readonly ConnectorPlaceRow[] | null;
+  /** Override the default app for this bot. */
+  readonly app?: LinearAppReply;
+  readonly appFailure?: BotConnectorSettingsFailure | null;
+  readonly onAppAction?: (
+    request: Extract<
+      BotConnectorSettingsRequest,
+      { op: "linear-app.connect" | "linear-app.change" }
+    >,
+  ) => LinearAppReply | BotConnectorSettingsFailure;
 }
 
 export const ADDED: Linear = { choice: EVERYWHERE, services: [], rows: [] };
 
-export function linearServer({ choice, services, rows }: Linear): Server {
+const APP_REF = {
+  installKey: "11111111-1111-4111-8111-111111111111",
+  ownershipGeneration: "22222222-2222-4222-8222-222222222222",
+  stamp: "33333333-3333-4333-8333-333333333333",
+};
+
+export function linearApp(name: string): LinearAppReply {
+  return {
+    linearApp: {
+      state: "connected",
+      ref: APP_REF,
+      workspaceName: "Acme",
+      workspaceUrl: "https://linear.app/acme",
+      name,
+      number: null,
+      expiresAt: null,
+      actions: ["disconnect"],
+    },
+  };
+}
+
+export function linearAppNone(): LinearAppReply {
+  return {
+    linearApp: {
+      state: "none",
+      ref: null,
+      workspaceName: null,
+      workspaceUrl: null,
+      name: null,
+      number: null,
+      expiresAt: null,
+      actions: ["connect"],
+    },
+  };
+}
+
+export function linearServer({
+  choice,
+  services,
+  rows,
+  app: appOverride,
+  appFailure,
+  onAppAction,
+}: Linear): Server {
+  const app =
+    appOverride ??
+    (choice === null
+      ? {
+          linearApp: {
+            state: "service" as const,
+            ref: null,
+            workspaceName: null,
+            workspaceUrl: null,
+            name: null,
+            number: null,
+            expiresAt: null,
+            actions: ["connect" as const],
+          },
+        }
+      : linearApp("Reviewer"));
+  const appAction =
+    onAppAction ??
+    ((
+      request: Extract<
+        BotConnectorSettingsRequest,
+        { op: "linear-app.connect" | "linear-app.change" }
+      >,
+    ) => {
+      if (request.op === "linear-app.connect") return linearApp("Reviewer");
+      if (request.action === "disconnect") return linearAppNone();
+      return { kind: "not_found" } as const;
+    });
   return createServer({
     channels: [],
     descriptors: [choice === null ? NOT_INSTALLED : INSTALLED],
@@ -108,5 +189,8 @@ export function linearServer({ choice, services, rows }: Linear): Server {
     optionsByScopeKind: { team: TEAMS },
     chatServices: services,
     places: rows === null ? null : hearing(rows),
+    linearApp: app,
+    linearAppFailure: appFailure ?? null,
+    onLinearApp: appAction,
   });
 }

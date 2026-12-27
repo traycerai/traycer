@@ -1,5 +1,6 @@
 import "./team-provider-profiles-test-support";
 import type { ReactNode } from "react";
+import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type {
   ProviderLocalSignIn,
@@ -282,12 +283,21 @@ function studioLocalProfile(): ProviderProfile {
 }
 
 function armUsageSignInFocus(profileId: string): void {
+  armSignInFocus(VIEWING_HOST_ID, profileId);
+}
+
+function armSignInFocus(hostId: string, profileId: string): void {
   useProvidersFocusStore.getState().setProfileFocus({
     harnessId: "antigravity",
-    hostId: VIEWING_HOST_ID,
+    hostId,
     profileId,
     startSignIn: true,
   });
+}
+
+/** Asks for a computer's own sign-in, as a chat's Sign in does. */
+function requestLocalSignIn(hostId: string): void {
+  act(() => armSignInFocus(hostId, AMBIENT_PROFILE_ID_SENTINEL));
 }
 
 describe("team Providers usage sign-in", () => {
@@ -407,7 +417,7 @@ describe("team Providers usage sign-in", () => {
     ).toBeTruthy();
   });
 
-  it("lists an unmatched account and targets sign-in to the uncovered computer", async () => {
+  it("lists no computer's own sign-in, and signs in on the computer a request names", async () => {
     const hosts: EnvironmentHostRecordV12[] = [
       { ...reachableHost, hostLabel: "traycer" },
       { ...reachableHost, hostId: "host-b", hostLabel: "Studio" },
@@ -474,14 +484,13 @@ describe("team Providers usage sign-in", () => {
         name: "Antigravity profile: Team Antigravity",
       }),
     );
-    const localSignIns = screen.getByRole("group", { name: "Local sign-ins" });
-    expect(within(localSignIns).getByText("local@example.com")).toBeTruthy();
-    expect(within(localSignIns).getByText("traycer")).toBeTruthy();
-    expect(within(localSignIns).getByText("Studio")).toBeTruthy();
-    const signInOnStudio = within(localSignIns).getByRole("menuitem", {
-      name: /Not signed in.*Studio/,
-    });
-    await userEvent.click(signInOnStudio);
+    const profileMenu = screen.getByRole("menu");
+    expect(within(profileMenu).getByText("Team Antigravity")).toBeTruthy();
+    expect(screen.queryByText("Local sign-ins")).toBeNull();
+    expect(screen.queryByText("local@example.com")).toBeNull();
+    expect(screen.queryByText("Not signed in")).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    requestLocalSignIn("host-b");
 
     expect(
       await screen.findByRole("dialog", { name: "Sign in on Studio" }),
@@ -580,16 +589,10 @@ describe("team Providers usage sign-in", () => {
             host.hostId,
           ]),
         );
-        await userEvent.click(
-          await screen.findByRole("button", {
-            name: "Antigravity profile: Team Antigravity",
-          }),
-        );
-        await userEvent.click(
-          await within(
-            screen.getByRole("group", { name: "Local sign-ins" }),
-          ).findByRole("menuitem", { name: /Not signed in.*Studio/ }),
-        );
+        await screen.findByRole("button", {
+          name: "Antigravity profile: Team Antigravity",
+        });
+        requestLocalSignIn(host.hostId);
         const dialog = await screen.findByRole("dialog", {
           name: "Sign in on Studio",
         });
@@ -690,17 +693,10 @@ describe("team Providers usage sign-in", () => {
     seedLocalSignInProfileRecords(harness);
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await userEvent.click(
-      await screen.findByRole("button", {
-        name: "Antigravity profile: Team Antigravity",
-      }),
-    );
-    const localSignIns = screen.getByRole("group", { name: "Local sign-ins" });
-    await userEvent.click(
-      within(localSignIns).getByRole("menuitem", {
-        name: /Not signed in.*Studio/,
-      }),
-    );
+    await screen.findByRole("button", {
+      name: "Antigravity profile: Team Antigravity",
+    });
+    requestLocalSignIn("host-b");
 
     const dialog = await screen.findByRole("dialog", {
       name: "Sign in on Studio",
@@ -790,16 +786,10 @@ describe("team Providers usage sign-in", () => {
     seedLocalSignInProfileRecords(harness);
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await userEvent.click(
-      await screen.findByRole("button", {
-        name: "Antigravity profile: Team Antigravity",
-      }),
-    );
-    const localSignIns = screen.getByRole("group", { name: "Local sign-ins" });
-    const signInOnStudio = within(localSignIns).getByRole("menuitem", {
-      name: /Not signed in.*Studio/,
+    await screen.findByRole("button", {
+      name: "Antigravity profile: Team Antigravity",
     });
-    await userEvent.click(signInOnStudio);
+    requestLocalSignIn("host-b");
 
     const dialog = await screen.findByRole("dialog", {
       name: "Sign in on Studio",
@@ -853,13 +843,28 @@ describe("team Providers usage sign-in", () => {
     );
   });
 
-  it("keeps a computer's last local account report visible but unavailable after transport loss", async () => {
+  it("keeps naming a computer under its matching profile, as offline, after transport loss", async () => {
     const hosts: EnvironmentHostRecordV12[] = [
       { ...reachableHost, hostLabel: "traycer" },
       { ...reachableHost, hostId: "host-b", hostLabel: "Studio" },
     ];
     let unavailableHostId: string | null = null;
     const harness = await mountTeamAntigravity("editor", hosts, {
+      configurationItems: () => [
+        configurationItem({
+          kind: "managed_profile",
+          key: `antigravity:${TEAM_PROFILE_ID}`,
+          value: {
+            name: "Team Antigravity",
+            color: null,
+            harnessId: "antigravity",
+            accountIdentity: null,
+            needsLink: false,
+            enabled: true,
+          },
+          revision: 1,
+        }),
+      ],
       providerStateForComputer: (hostId, state) => {
         if (hostId === unavailableHostId) {
           throw new RetryableTransportError({
@@ -871,21 +876,14 @@ describe("team Providers usage sign-in", () => {
             fatalDetails: null,
           });
         }
-        if (hostId !== "host-b") {
-          return {
-            ...state,
-            localSignIn: { status: "signed-out", needsSignIn: true },
-          };
-        }
+        if (hostId !== "host-b") return state;
         return {
           ...state,
-          profiles: [
-            ...state.profiles.map((profile) => ({
-              ...profile,
-              recordVersion: 1 as const,
-            })),
-            studioLocalProfile(),
-          ],
+          profiles: state.profiles.map((profile) => ({
+            ...profile,
+            environmentProfileId: TEAM_PROFILE_ID,
+            terminalOnThisComputer: true,
+          })),
           localSignIn: { status: "signed-in", needsSignIn: false },
         };
       },
@@ -893,96 +891,18 @@ describe("team Providers usage sign-in", () => {
     seedLocalSignInProfileRecords(harness);
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-    await userEvent.click(
-      await screen.findByRole("button", {
-        name: "Antigravity profile: Team Antigravity",
-      }),
-    );
-    expect(await screen.findByText("local@example.com")).toBeTruthy();
-    await waitFor(() => {
-      expect(
-        providerReportForHost(harness, "host-b")?.providers[0],
-      ).toMatchObject({
-        localSignIn: { status: "signed-in", needsSignIn: false },
-      });
-    });
+    expect(
+      await screen.findByText("Also the local sign-in on Studio"),
+    ).toBeTruthy();
     unavailableHostId = "host-b";
     await harness.queryClient.refetchQueries({
       queryKey: ["host", "host-b", "providers.list"],
     });
 
-    expect(screen.getByText("local@example.com")).toBeTruthy();
     expect(
-      providerReportForHost(harness, reachableHost.hostId)?.providers[0]
-        ?.localSignIn,
-    ).toMatchObject({ status: "signed-out", needsSignIn: true });
-    expect(await screen.findByText("Studio · Offline")).toBeTruthy();
-    expect(
-      screen
-        .getByRole("menuitemcheckbox", {
-          name: "Allow agents to use the local sign-in on Studio",
-        })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
+      await screen.findByText("Also the local sign-in on Studio (offline)"),
+    ).toBeTruthy();
   });
-
-  it.each([
-    { managed: "none", disabled: false, checkbox: null },
-    { managed: "cloud only", disabled: false, checkbox: null },
-    { managed: "on the computer", disabled: false, checkbox: "true" },
-    { managed: "none", disabled: true, checkbox: "false" },
-  ] as const)(
-    "offers the applicable Local control with managed profiles $managed and disabled=$disabled",
-    async ({ managed, disabled, checkbox }) => {
-      const host = { ...reachableHost, hostId: "host-b", hostLabel: "Studio" };
-      const ambient = studioLocalProfile();
-      const harness = await mountTeamAntigravity("editor", [host], {
-        providerStateForComputer: (_hostId, state) => {
-          const profiles: ProviderProfile[] =
-            managed === "none"
-              ? []
-              : state.profiles.map((profile) =>
-                  managed === "cloud only"
-                    ? { ...profile, presence: { kind: "no-home" } }
-                    : { ...profile, recordVersion: 1 },
-                );
-          return {
-            ...state,
-            profiles: disabled ? profiles : [...profiles, ambient],
-            localSignIn: disabled
-              ? {
-                  status: "disabled",
-                  needsSignIn: false,
-                  disabledProfile: { ...ambient, enabled: false },
-                }
-              : { status: "signed-in", needsSignIn: false },
-          };
-        },
-      });
-      seedLocalSignInProfileRecords(harness);
-      render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
-      await userEvent.click(
-        await screen.findByRole("button", {
-          name: "Antigravity profile: Team Antigravity",
-        }),
-      );
-      const localSignIns = screen.getByRole("group", {
-        name: "Local sign-ins",
-      });
-      expect(
-        await within(localSignIns).findByText("local@example.com"),
-      ).toBeTruthy();
-      const control = within(localSignIns).queryByRole("menuitemcheckbox", {
-        name: "Allow agents to use the local sign-in on Studio",
-      });
-      if (checkbox === null) {
-        expect(control).toBeNull();
-      } else {
-        expect(control?.getAttribute("aria-checked")).toBe(checkbox);
-        expect(control?.getAttribute("aria-disabled")).toBeNull();
-      }
-    },
-  );
 
   it("opens the team profile's sign-in from a popover or comparison focus for an editor", async () => {
     const harness = await mountTeamAntigravity("editor", [reachableHost], {});

@@ -620,12 +620,12 @@ describe("PagerDuty's row right after a finished Connect", () => {
           .getAllByRole("button")
           .map((control) => control.getAttribute("aria-label")),
       ).toEqual(["More for PagerDuty"]);
-      expect(within(row).queryByText(/Unknown|bot/u)).toBeNull();
+      expect(within(row).queryByText(/bot/iu)).toBeNull();
 
       release();
 
       const shown = await within(row).findByRole("button", { name: button });
-      expect(within(row).queryByText("Unknown")).toBeNull();
+      expect(within(row).queryByText("Bot count unavailable")).toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(shown));
     },
   );

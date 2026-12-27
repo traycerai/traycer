@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
+import { toast } from "sonner";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -76,6 +77,8 @@ import { createPageQueryClient } from "./page-query-client";
 interface ConnectorListProbe {
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
   readonly requests: () => readonly string[];
+  readonly prepares: () => readonly { provider: string; selection: unknown }[];
+  readonly toastCount: () => number;
   /** The addresses given to the browser, in order. */
   readonly opened: () => readonly string[];
   readonly breakBrowser: () => void;
@@ -252,6 +255,7 @@ const SCENES: Readonly<Record<string, () => void>> = {
       signIn: { reason: "ended", name: "Sam Lee", request: TEAMS_REQUEST },
     }),
   empty: () => undefined,
+  linearTools: () => world.change("linear", { events: null }),
   one: () => {
     world.connect("notion", null, 0);
   },
@@ -585,6 +589,10 @@ const SCENES: Readonly<Record<string, () => void>> = {
       },
     ];
   },
+  narrowRows: () => {
+    world.connect("slack", "one-atlas-z8n1l-production", 1);
+    world.countsBots = false;
+  },
   unreadBots: () => {
     world.connect("slack", "Acme", 3);
     world.countsBots = false;
@@ -650,6 +658,8 @@ const base = new ConnectorPageRunner({
       if (request.op === "places.list") placesReads++;
       return Promise.resolve(answerPlaces(discordPlaces, request));
     }
+    if (request.op === "jira-apps.list" && query.has("failJiraList"))
+      return Promise.resolve({ kind: "unavailable" });
     const jira = world.jira?.answer(request) ?? null;
     if (jira !== null) return jira;
     const answered = discord.answer(request, ENVIRONMENT_ID);
@@ -751,6 +761,8 @@ const queryClient = createPageQueryClient();
 window.__connectorList = {
   answer: (operation, answer) => world.answer(operation, answer),
   requests: () => [...world.requests],
+  prepares: () => world.prepares,
+  toastCount: () => toast.getHistory().length,
   opened: connectorReturn.opened,
   breakBrowser: connectorReturn.breakBrowser,
   finish: (id, account, bots) => {

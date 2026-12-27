@@ -5,7 +5,6 @@ import { expect } from "vitest";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
-  ConnectorUnnamedBot,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -73,8 +72,6 @@ export interface LinearWorld {
   state: LinearState | null;
   /** Null is a read that fails. */
   bots: readonly LinearBot[] | null;
-  /** Null is a read that fails. */
-  unnamed: ConnectorUnnamedBot | null | "unanswered";
 }
 
 /** `added` is a server made for tools that are not signed in yet. */
@@ -131,16 +128,7 @@ class LinearBotsClient implements BotConnectorSettingsClient {
   send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
-    const { bots, unnamed } = this.world;
-    if (request.op === "unnamed-bot.get") {
-      if (unnamed === "unanswered")
-        return Promise.withResolvers<never>().promise;
-      return Promise.resolve(
-        unnamed === null
-          ? { kind: "not_found" }
-          : { kind: "ok", answer: { op: "unnamed-bot.get", unnamed } },
-      );
-    }
+    const { bots } = this.world;
     if (request.op !== "usage.list")
       return Promise.resolve({ kind: "not_found" });
     if (request.part === "github")
