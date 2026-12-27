@@ -1400,7 +1400,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      {detailedNew === rowKey ? <CourierNewDivider hidden={false} /> : null}
+      {detailedNew === rowKey ? <CourierNewDivider hidden={activity?.content.kind === "head"} /> : null}
       {activity === null ? (
         said
       ) : (

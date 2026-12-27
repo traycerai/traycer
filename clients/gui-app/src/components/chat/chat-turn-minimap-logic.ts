@@ -436,6 +436,7 @@ interface ChatTurnMinimapTurnMemory {
  * one on-screen position while a line or a conversation is closed. */
 export interface MinimapActivity {
   readonly source: readonly TranscriptListRow[];
+  readonly opened: readonly string[];
   readonly targets: ReadonlyMap<string, { readonly line: string }>;
 }
 
@@ -473,7 +474,7 @@ function deriveChatTurnMinimapItems(
     // and the point of it is to allocate nothing for a turn that held still.
     const item = rememberedTurnItem(memory, row, rowIndex, endRowIndex);
     if (memory.senderFirst && row.kind === "hydrated") {
-      senders.push({ rowIndex, sender: row.model.senderLabel });
+      senders.push({ rowIndex: at, sender: row.model.senderLabel });
     }
     if (items === null && previous[count] !== item) {
       items = previous.slice(0, count);
@@ -641,7 +642,7 @@ function unplacedRowKeys(rows: ReadonlyArray<TranscriptListRow>): string {
 interface ChatTurnMinimapDeriveCaches {
   readonly byWindow: WeakMap<
     object,
-    { readonly key: string; readonly derive: ChatTurnMinimapDerive }
+    { readonly key: string; readonly opened: readonly string[] | undefined; readonly derive: ChatTurnMinimapDerive }
   >;
   readonly byRows: WeakMap<object, ReadonlyArray<ChatTurnMinimapItem>>;
   /** What a miss derives against, so it rebuilds only the turns that moved. */
@@ -750,11 +751,12 @@ export function chatTurnMinimapItems(input: {
   if (
     cached !== undefined &&
     cached.key === key &&
-    !sendersMoved(rows, cached.derive.senders)
+    cached.opened === activity?.opened &&
+    !sendersMoved(activity?.source ?? rows, cached.derive.senders)
   ) {
     return cached.derive.items;
   }
   const derive = deriveChatTurnMinimapItems(rows, caches.memory, activity);
-  caches.byWindow.set(window, { key, derive });
+  caches.byWindow.set(window, { key, derive, opened: activity?.opened });
   return derive.items;
 }

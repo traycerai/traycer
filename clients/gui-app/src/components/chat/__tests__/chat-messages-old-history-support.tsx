@@ -62,6 +62,7 @@ export interface SceneProps {
   readonly boundWhenWindowed: boolean;
   readonly transcriptWindow: TranscriptWindow | null;
   readonly scrollRequest: ChatMessageScrollRequest | null;
+  readonly holdTranscriptOrdinal?: (ordinal: number) => () => void;
   readonly oldHistory: ChatOldHistory | null;
   readonly messages: readonly ChatMessage[];
   /** What the bot's workers changed, laid into `messages` as the tile does. */
@@ -175,6 +176,7 @@ function Scene(props: SceneProps): ReactElement {
                     visible={props.visible}
                     systemOverlayActive={false}
                     scrollRequest={props.scrollRequest}
+                    holdTranscriptOrdinal={props.holdTranscriptOrdinal}
                     onScrollRequestSettled={null}
                     onReaderMoved={null}
                     layoutHandleRef={null}
