@@ -24,6 +24,7 @@ import {
 import {
   clock,
   closeDialog,
+  groupHistoryBy,
   deletion,
   openHistory,
   openRow,
@@ -305,5 +306,99 @@ describe("restoring a deletion from History", () => {
     shell.log = [deletionOf(1, { gone: "done" }), ...shell.log.slice(1)];
     fireEvent.focus(window);
     await waitFor(() => expect(restoreIn(dialog)).toBeNull());
+  });
+});
+
+describe("restoring a deletion older than the 30 days, which History lists only while the skill is gone", () => {
+  /** Lists the deletions that are still gone, made 40 days ago; a restore takes the skill's line out, and the entry with its last. */
+  function shellWithOldDeletion(names: readonly string[]): SkillStoreShell {
+    const shell = new SkillStoreShell();
+    const gone = new Set(names);
+    const read = (): void => {
+      shell.log =
+        gone.size === 0
+          ? []
+          : [
+              deletionOf(
+                40 * 24 * 60,
+                Object.fromEntries([...gone].map((name) => [name, "open"])),
+              ),
+            ];
+    };
+    read();
+    for (const name of names)
+      shell.addVersion(
+        `${name}-v1`,
+        { "SKILL.md": `the steps of ${name}\n` },
+        { name },
+      );
+    shell.onWrite = (operation) => {
+      const skillId = String(operation.skillId);
+      gone.delete(skillId);
+      shell.skills = [...shell.skills, listedSkill({ skillId })];
+      read();
+      return answered({ outcome: "live", skillId, version: "v3" });
+    };
+    return shell;
+  }
+
+  async function expectNoRestoreLeft(dialog: HTMLElement): Promise<void> {
+    // History has been read again, and lists nothing now.
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("table", { name: "History", hidden: true }),
+      ).toBeNull();
+    });
+    expect(
+      within(dialog).queryByRole("button", { name: /^Restore( |$)/ }),
+    ).toBeNull();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+  }
+
+  it("keeps the window open and takes Restore away once History lists it no more", async () => {
+    const shell = shellWithOldDeletion(["notes"]);
+    const { user, table } = await openHistoryOf(shell, "admin");
+    const dialog = await openRow(user, rowsOf(table)[0]);
+
+    await user.click(
+      await within(dialog).findByRole("button", { name: RESTORE_NAME }),
+    );
+
+    await findNotice("Restored");
+    await expectNoRestoreLeft(dialog);
+    expect(within(dialog).getByText("the steps of notes")).toBeTruthy();
+  });
+
+  it("does the same for several restored at once", async () => {
+    const shell = shellWithOldDeletion(["a", "b"]);
+    const { user, table } = await openHistoryOf(shell, "admin");
+    const dialog = await openRow(user, rowsOf(table)[0]);
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Restore all" }),
+    );
+
+    await findNotice("Restored 2 skills.");
+    await expectNoRestoreLeft(dialog);
+  });
+
+  it("does the same for one skill of several, opened by itself", async () => {
+    const shell = shellWithOldDeletion(["a", "b"]);
+    const { user, table } = await openHistoryOf(shell, "admin");
+    await groupHistoryBy(user, "Skill");
+    const dialog = await openRow(user, rowsOf(table)[0]);
+    expect(await within(dialog).findByText("the steps of a")).toBeTruthy();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: RESTORE_NAME }),
+    );
+
+    await findNotice("Restored");
+    await waitFor(() => {
+      expect(
+        within(dialog).queryByRole("button", { name: RESTORE_NAME }),
+      ).toBeNull();
+    });
+    expect(screen.getByRole("dialog")).toBe(dialog);
   });
 });

@@ -8,177 +8,38 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { ProviderNativeAccountSelector } from "@traycer/protocol/host/provider-native-schemas";
-import type {
-  ProviderCliState,
-  ProviderId,
-} from "@traycer/protocol/host/provider-schemas";
 import {
   legacyProfile,
   providerState,
 } from "@/components/providers/__tests__/profile-pin-fixtures";
 import { negotiateMethodsOn } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import {
-  hostScopeFixture,
-  hostScopeOptionFixture,
-} from "@/components/settings/host-scope/host-scope-fixture";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import type {
-  HostScope,
-  HostScopeSelection,
-} from "@/components/settings/host-scope/use-host-scope";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { InstalledTab } from "../installed-tab";
 import { useKeptTables } from "../use-kept-tables";
 import { filterButton, openFilter } from "./skill-store-list-test-support";
+import {
+  HOME,
+  SHARED_FOLDER,
+  computer,
+  computers,
+  laptop,
+  on,
+  queryClient,
+  type Folders,
+} from "./skill-installed-test-support";
 
-/** The computers the app knows, the first of them the one that serves it. */
-const computers = vi.hoisted<{
-  list: { host: HostScopeOption; scope: Partial<HostScope> }[];
-}>(() => ({ list: [] }));
-
-vi.mock("@/components/settings/host-scope/use-host-scope", () => ({
-  useHostScopeFor: (selection: HostScopeSelection): HostScope => {
-    const { list } = computers;
-    const shown =
-      list.find(({ host }) => host.hostId === selection.scopedHostId) ??
-      list.at(0);
-    return hostScopeFixture({
-      hosts: list.map(({ host }) => host),
-      host: shown?.host ?? null,
-      setHostId: selection.setScopedHostId,
-      ...shown?.scope,
-    });
-  },
-}));
+vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
+  const { useHostScopeForComputers } =
+    await import("./skill-installed-test-support");
+  return { useHostScopeFor: useHostScopeForComputers };
+});
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
 }));
-
-type Folders = Partial<Record<ProviderId, readonly string[] | Error>>;
-
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false } },
-});
-
-function on(
-  providerId: ProviderId,
-  profiles: ProviderCliState["profiles"],
-): ProviderCliState {
-  const state = providerState({
-    providerId,
-    authStatus: "authenticated",
-    profiles,
-  });
-  return {
-    ...state,
-    nativeCapabilities: {
-      ...state.nativeCapabilities,
-      skills: {
-        actionScopes: {
-          list: ["global"],
-          add: [],
-          create: [],
-          import: [],
-          remove: [],
-        },
-      },
-    },
-  };
-}
-
-/**
- * A computer whose providers list the skill folders in `folders`, or fail to.
- * A path's last part is the skill's name.
- */
-function computer(
-  hostId: string,
-  name: string,
-  input: {
-    readonly providers: readonly ProviderCliState[];
-    readonly foldersOf: (
-      account: ProviderNativeAccountSelector | null,
-    ) => Folders | Promise<Folders>;
-  },
-): MockHostMessenger<HostRpcRegistry> {
-  const entry: HostDirectoryEntry = { ...mockLocalHostEntry, hostId };
-  const messenger = new MockHostMessenger<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    requestId: () => "req-installed",
-    handlers: {
-      "providers.list": async ({ native }) => {
-        if (native === null) return { providers: [...input.providers], native };
-        if (native.kind !== "skills") throw new Error("asked for no skills");
-        const folders = await input.foldersOf(native.account ?? null);
-        const paths = folders[native.providerId] ?? [];
-        if (paths instanceof Error) throw paths;
-        return {
-          providers: [],
-          native: {
-            ok: true,
-            kind: "skills",
-            skills: paths.map((path) => ({
-              name: path.split(/[\\/]/).at(-1) ?? path,
-              description: null,
-              path,
-              source: "provider",
-            })),
-          },
-        };
-      },
-    },
-  });
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    schedulingPolicy: hostRpcSchedulingPolicy,
-    invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (id) => (id === hostId ? entry : null),
-    messenger,
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
-  computers.list.push({
-    host: hostScopeOptionFixture({
-      hostId,
-      name,
-      isLocalMachine: computers.list.length === 0,
-      isActive: computers.list.length === 0,
-    }),
-    scope: { client: spine.createRequester(entry) },
-  });
-  return messenger;
-}
-
-const HOME = "/Users/ada";
-const SHARED_FOLDER = `${HOME}/.agents/skills`;
-
-/** Claude Code and Codex share one folder and have one each of their own, and Cursor has none. */
-function laptop(): MockHostMessenger<HostRpcRegistry> {
-  return computer("laptop", "Laptop", {
-    providers: [on("claude-code", []), on("codex", []), on("cursor", [])],
-    foldersOf: () => ({
-      "claude-code": [
-        `${SHARED_FOLDER}/release-notes`,
-        `${HOME}/.claude/skills/changelog`,
-        "/srv/traycer/.skill-views/env-1/claude-code/skills/team-skill",
-      ],
-      codex: [`${SHARED_FOLDER}/release-notes`, `${HOME}/.codex/skills/deploy`],
-    }),
-  });
-}
 
 /** The tab as its page has it, which holds what is set on it. */
 function InstalledOnItsPage(): ReactNode {
