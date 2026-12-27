@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useHasOpenLesson } from "@/components/migration-lesson/lesson-visits";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -189,6 +190,7 @@ export function EpicConversionLossDialog(
 ): ReactNode {
   const migrationStatus = useEpicStore((state) => state.migration.status);
   const conversionLoss = useEpicStore((state) => state.conversionLoss);
+  const lessonIsOpen = useHasOpenLesson();
   const viewerUserId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? state.profile?.userId ?? null,
   );
@@ -198,7 +200,8 @@ export function EpicConversionLossDialog(
     readonly seen: readonly string[];
   } | null>(null);
 
-  if (migrationStatus !== "idle" || conversionLoss === null) return null;
+  if (migrationStatus !== "idle" || lessonIsOpen || conversionLoss === null)
+    return null;
   const seen =
     closed?.storageKey === storageKey ? closed.seen : readSeenItems(storageKey);
   if (seen === null) return null;

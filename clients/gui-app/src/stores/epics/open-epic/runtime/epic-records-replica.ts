@@ -174,6 +174,11 @@ export interface EpicRecordsReplica {
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
   /**
+   * Which {@link EpicControlProjection.statusCycle} the list answer whose rows
+   * were just applied was asked under.
+   */
+  noteChatRecordListCycle(statusCycle: number): void;
+  /**
    * Withdraw the record list's authority for a NEW viewer.
    *
    * An answer scoped to the previous viewer cannot authorize absence for the
@@ -1215,6 +1220,13 @@ export function createEpicRecordsReplica(
     markChatRecordListAuthoritative(): void {
       if (isDisposed() || sink.read().chatRecordListAuthoritative) return;
       publish({ chatRecordListAuthoritative: true });
+    },
+
+    noteChatRecordListCycle(statusCycle): void {
+      if (isDisposed() || sink.read().chatRecordListCycle === statusCycle) {
+        return;
+      }
+      publish({ chatRecordListCycle: statusCycle });
     },
 
     beginPendingChatCreation(pending): void {

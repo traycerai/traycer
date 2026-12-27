@@ -828,6 +828,8 @@ export interface RuntimeCommandMap {
   "apply-confirmed-chat-mutation": { readonly mutation: ConfirmedChatMutation };
   "apply-unlisted-chat-rows": { readonly change: UnlistedChatRows };
   "mark-chat-records-authoritative": Record<string, never>;
+  /** Which status cycle the list answer applied just before it was asked under. */
+  "note-chat-record-list-cycle": { readonly statusCycle: number };
   "mark-chat-records-not-authoritative": Record<string, never>;
   /**
    * `pending` is `unknown` for the same reason `projectionCounts` and the
@@ -918,6 +920,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "apply-confirmed-chat-mutation": true,
   "apply-unlisted-chat-rows": true,
   "mark-chat-records-authoritative": true,
+  "note-chat-record-list-cycle": true,
   "mark-chat-records-not-authoritative": true,
   "begin-pending-chat-creation": true,
   "carry-pending-chat-creations": true,

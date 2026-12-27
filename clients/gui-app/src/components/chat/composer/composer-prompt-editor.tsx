@@ -44,6 +44,7 @@ import type {
   ComposerFileAttachmentAttrs,
   FileNodeSettlement,
 } from "@/lib/composer/file-attachments";
+import { noteWritten } from "@/lib/epics/writing-in-task";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
@@ -1333,6 +1334,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       // a string as editor content, so a transcript containing `<…>` would be
       // interpreted as markup - a text node is always inserted verbatim.
       const node = { type: "text", text: `${trimmed} ` };
+      noteWritten(editor.view.dom);
       if (editor.isFocused) {
         // Editor has the caret: insert there so segments append in order.
         authorComposerCommand(editor, () =>

@@ -286,6 +286,7 @@ export interface EpicReplicaRuntime {
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
+  noteChatRecordListCycle(statusCycle: number): void;
   /** Withdraw the record list's authority for a new viewer. */
   markChatRecordListNotAuthoritative(): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
@@ -2154,7 +2155,7 @@ export function createEpicReplicaRuntime(
     if (replacesTransportUnderReset(cause)) {
       control.beginFreshCycle(false);
     } else {
-      control.beginAuthorityReplacementCycle();
+      control.beginAuthorityReplacementCycle(false);
     }
     records.replaceReplica(keepShown);
     laneArm.reset(cause);
@@ -2226,7 +2227,7 @@ export function createEpicReplicaRuntime(
     const authority = recordsAuthority;
     resetLaneRole(false);
     recordsAuthority = authority;
-    control.beginAuthorityReplacementCycle();
+    control.beginAuthorityReplacementCycle(true);
   }
 
   function holdsNamedComputerBody(): boolean {
@@ -2648,6 +2649,9 @@ export function createEpicReplicaRuntime(
     },
     markChatRecordListAuthoritative: () => {
       records.markChatRecordListAuthoritative();
+    },
+    noteChatRecordListCycle: (statusCycle) => {
+      records.noteChatRecordListCycle(statusCycle);
     },
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);

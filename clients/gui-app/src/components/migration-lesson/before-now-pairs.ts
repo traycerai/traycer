@@ -1,7 +1,8 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { countOf } from "@/lib/task-bots/bot-rules-copy";
 
-type BeforeNowKind = "bot" | "thread" | "worker";
+/** `not-known`: its computer has not said yet what the chat is. */
+type BeforeNowKind = "bot" | "thread" | "worker" | "not-known";
 
 /** One chat of the task: where it stood before, and what it is now. */
 export interface BeforeNowChat {
@@ -15,6 +16,13 @@ export interface BeforeNowChat {
   readonly isUnder: string | null;
   /** The bot a thread belongs to. */
   readonly threadOf: string | null;
+  /** It was not there before. */
+  readonly isNew: boolean;
+  /**
+   * Drawn only while another chat stands under it, so that one keeps its
+   * place. It is in no number of its own.
+   */
+  readonly isArchived: boolean;
 }
 
 export interface BeforeNowRow {
@@ -25,7 +33,7 @@ export interface BeforeNowRow {
 
 /** What stands together on the Now side: a bot with its threads and workers. */
 export interface NowGroup {
-  /** A bot, or a chat whose upper chat cannot be shown. */
+  /** A bot, a chat not known yet, or one whose upper chat cannot be shown. */
   readonly top: BeforeNowChat;
   readonly threads: readonly BeforeNowRow[];
   /**
@@ -35,7 +43,10 @@ export interface NowGroup {
   readonly workers: readonly BeforeNowRow[];
 }
 
-/** One old top chat with all that stood under it, and what came out of it. */
+/**
+ * One old top chat with all that stood under it, and what came out of it. With
+ * `before` empty, a chat at the top of Now that Before does not show.
+ */
 export interface BeforeNowPair {
   readonly id: string;
   readonly before: readonly BeforeNowRow[];
@@ -53,39 +64,97 @@ type Lower = ReadonlyMap<string | null, readonly BeforeNowChat[]>;
 export function beforeNowPairs(
   list: readonly BeforeNowChat[],
 ): readonly BeforeNowPair[] {
-  const chats: Chats = new Map(list.map((chat) => [chat.id, chat]));
+  const chats = byId(list);
+  const old = byId(list.filter((chat) => !chat.isNew));
   const lowerBefore = lowerChats(
-    chats,
-    soundLinks(chats, (chat) => chat.wasUnder),
+    old,
+    soundLinks(old, (chat) => chat.wasUnder),
   );
   const nowLinks = linksNow(chats);
   const lowerNow = lowerChats(chats, nowLinks);
-  return (lowerBefore.get(null) ?? []).map((top): BeforeNowPair => {
+  const topsNow = new Set(lowerNow.get(null));
+  const pairs = (lowerBefore.get(null) ?? []).map((top): BeforeNowPair => {
     const before: BeforeNowRow[] = [];
     addBefore(before, top, 0, lowerBefore);
     const now = before.flatMap(({ chat }) =>
-      nowLinks.get(chat.id) === null ? [nowGroup(chat, lowerNow)] : [],
+      topsNow.delete(chat) ? [nowGroup(chat, lowerNow)] : [],
     );
+    const first = firstCounted(before);
     return {
       id: top.id,
       before,
       now,
-      movedUnder: now.length === 0 ? topNow(chats, nowLinks, top) : null,
+      movedUnder:
+        now.length === 0 && first !== null
+          ? topNow(chats, nowLinks, first)
+          : null,
     };
   });
+  const others = [...topsNow].map((top): BeforeNowPair => ({
+    id: top.id,
+    before: [],
+    now: [nowGroup(top, lowerNow)],
+    movedUnder: null,
+  }));
+  return [...pairs, ...others];
 }
 
-/** "5 bots, 2 threads, 4 workers", without a part that has none. */
-export function nowCounts(pairs: readonly BeforeNowPair[]): string {
-  const kinds = pairs
+function byId(list: readonly BeforeNowChat[]): Chats {
+  return new Map(list.map((chat) => [chat.id, chat]));
+}
+
+/** The first chat of the rows that is in the numbers. */
+export function firstCounted(
+  rows: readonly BeforeNowRow[],
+): BeforeNowChat | null {
+  return rows.find(({ chat }) => !chat.isArchived)?.chat ?? null;
+}
+
+/** How many chats of the rows are in the numbers. */
+export function countChats(rows: readonly BeforeNowRow[]): number {
+  return rows.filter(({ chat }) => !chat.isArchived).length;
+}
+
+/** How many archived chats each side leaves out. */
+export function archivedChats(
+  list: readonly BeforeNowChat[],
+  pairs: readonly BeforeNowPair[],
+): { readonly before: number; readonly now: number } {
+  const archived = list.filter((chat) => chat.isArchived);
+  const before = new Set(pairs.flatMap((pair) => pair.before.map(chatOf)));
+  const now = new Set(chatsNow(pairs));
+  return {
+    before: archived.filter((chat) => !chat.isNew && !before.has(chat)).length,
+    now: archived.filter((chat) => !now.has(chat)).length,
+  };
+}
+
+function chatOf(row: BeforeNowRow): BeforeNowChat {
+  return row.chat;
+}
+
+function chatsNow(pairs: readonly BeforeNowPair[]): readonly BeforeNowChat[] {
+  return pairs
     .flatMap((pair) => pair.now)
     .flatMap(({ top, threads, workers }) => [
-      top.kind,
-      ...[...threads, ...workers].map(({ chat }) => chat.kind),
+      top,
+      ...[...threads, ...workers].map(chatOf),
     ]);
-  return (["bot", "thread", "worker"] as const)
+}
+
+/** "5 bots, 2 threads, 1 not updated yet", without a part that has none. */
+export function nowCounts(pairs: readonly BeforeNowPair[]): string {
+  const kinds = chatsNow(pairs).flatMap((chat) =>
+    chat.isArchived ? [] : [chat.kind],
+  );
+  return (["bot", "thread", "worker", "not-known"] as const)
     .map((kind) => ({ kind, n: kinds.filter((each) => each === kind).length }))
-    .flatMap(({ kind, n }) => (n === 0 ? [] : [countOf(n, kind)]))
+    .flatMap(({ kind, n }) => {
+      if (n === 0) return [];
+      return kind === "not-known"
+        ? [`${String(n)} not updated yet`]
+        : [countOf(n, kind)];
+    })
     .join(", ");
 }
 
@@ -119,10 +188,13 @@ function soundLinks(
   return links;
 }
 
-/** A bot stands at the top. A thread with a cut link stands under its bot. */
+/**
+ * A bot stands at the top, and so does a chat not known yet. A thread with a
+ * cut link stands under its bot.
+ */
 function linksNow(chats: Chats): Links {
   const links = soundLinks(chats, (chat) =>
-    chat.kind === "bot" ? null : chat.isUnder,
+    chat.kind === "bot" || chat.kind === "not-known" ? null : chat.isUnder,
   );
   for (const { id, kind, threadOf } of chats.values()) {
     if (kind !== "thread" || threadOf === null || links.get(id) !== null)
@@ -132,9 +204,20 @@ function linksNow(chats: Chats): Links {
   return links;
 }
 
+/** Leaves out an archived chat with no other chat under it. */
 function lowerChats(chats: Chats, links: Links): Lower {
+  const drawn = new Set<string>();
+  for (const chat of chats.values()) {
+    if (chat.isArchived) continue;
+    let id: string | null = chat.id;
+    while (id !== null && !drawn.has(id)) {
+      drawn.add(id);
+      id = links.get(id) ?? null;
+    }
+  }
   const lower = new Map<string | null, BeforeNowChat[]>();
   for (const chat of chats.values()) {
+    if (!drawn.has(chat.id)) continue;
     const upper = links.get(chat.id) ?? null;
     const beside = lower.get(upper);
     if (beside === undefined) lower.set(upper, [chat]);
