@@ -542,6 +542,29 @@ describe("ConnectorProposalLive", () => {
     expect(screen.queryByText("Webhook")).toBeNull();
   });
 
+  it.each([
+    [0, "Connect Atlassian (Jira, Confluence) to Personal"],
+    [1, "Connect tools for Atlassian (Jira, Confluence)"],
+  ])("with %i bots in Jira says what is left: %s", async (count, title) => {
+    const { connectors } = listed("atlassian", "disconnected");
+    harness.servicesRoute = () =>
+      jsonResponse(200, {
+        connectors: connectors.map((row) => ({
+          ...row,
+          jiraBots: { count, siteUrls: [] },
+        })),
+      });
+    renderLive({
+      catalogueId: "atlassian",
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+
+    expect(await screen.findByText(markedLine(title))).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+  });
+
   it("shows Connected and does not call connect when tools are connected", async () => {
     const connect = vi.fn<UnifiedConnectorConnect>();
     serveListed(CATALOGUE_ID, "connected");
