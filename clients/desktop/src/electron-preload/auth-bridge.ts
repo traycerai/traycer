@@ -37,6 +37,8 @@ import type {
   MintHostCredentialRequest,
   RetainedStepUpVerifyFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   SandboxAutomationFetchResult,
@@ -166,6 +168,10 @@ export interface AuthBridgeSurface {
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult>;
   mintHostCredential(
     bearerToken: string,
     request: MintHostCredentialRequest,
@@ -368,6 +374,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         RunnerHostInvoke.revokeAllSessions,
         bearerToken,
       ) as Promise<RevokeAllSessionsFetchResult>,
+
+    claimWhatsNew: (bearerToken, release) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.claimWhatsNew,
+        bearerToken,
+        release,
+      ) as Promise<WhatsNewClaimFetchResult>,
 
     mintHostCredential: (bearerToken, request) =>
       invokeRunnerHost(

@@ -11,6 +11,7 @@ import { routeTree } from "@/routeTree.gen";
 import type { AuthStatus } from "@/stores/auth/auth-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
@@ -107,6 +108,12 @@ vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
 // runner host this harness does not build.
 vi.mock("@/components/layout/bridges/connector-link-bridge", () => ({
   ConnectorLinkBridge: () => null,
+}));
+// Always mounted by RootComponent too, and it asks the auth service about a
+// What's new tour that was opened by hand.
+vi.mock("@/hooks/whats-new/use-whats-new-by-hand", () => ({
+  useWhatsNewTold: () => false,
+  useWhatsNewByHand: () => true,
 }));
 vi.mock("@/components/connector-app-link-host", () => ({
   ConnectorAppLinkHost: () => null,
@@ -275,6 +282,7 @@ describe("/epics/$epicId/$tabId route", () => {
     resetFakeDurableStreamTransports();
     // Past the one-time tour, so RootComponent's global onboarding gate is inert.
     useOnboardingStore.setState({ completedAt: 1_700_000_000_000 });
+    useWhatsNewStore.setState({ phase: "closed" });
   });
 
   afterEach(() => {
