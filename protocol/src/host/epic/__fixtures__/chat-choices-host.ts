@@ -173,12 +173,12 @@ export class ChatChoicesHostDouble {
     const results =
       request.kind === "save"
         ? this.applySave(task, request)
-        : request.chats.map((chat) => this.applyPress(task, request, chat));
+        : request.chats.map((chat) => this.applyTakeBack(task, request, chat));
     task.presses.set(request.requestId, { content, results });
     return this.responseFor(task, request, results);
   }
 
-  private applyPress(
+  private applyTakeBack(
     task: Task,
     request: Extract<Request, { kind: "takeBack" }>,
     chat: (typeof request.chats)[number],
@@ -246,8 +246,7 @@ export class ChatChoicesHostDouble {
       const destinationIsNotBot =
         destinationChoice !== undefined &&
         destinationChoice.status !== "taken-back" &&
-        destinationChoice.place.kind !== "bot" &&
-        !eligible.has(destination ?? "");
+        destinationChoice.place.kind !== "bot";
       const dependants = [...task.choices.values()].filter(
         (choice) =>
           choice.status !== "taken-back" &&

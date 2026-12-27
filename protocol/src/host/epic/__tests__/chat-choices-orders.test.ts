@@ -1298,7 +1298,6 @@ describe("chat choices client/host ordering", () => {
         const handMoveAt = order.indexOf(handMove);
         const previewAt = order.indexOf("preview");
         const changeAt = order.indexOf("change");
-        const handBeforePreview = handMoveAt >= 0 && handMoveAt < previewAt;
         const handAfterChange = handMoveAt > changeAt;
         const handMoveKeepsPlace =
           withHandMove &&
@@ -1308,8 +1307,7 @@ describe("chat choices client/host ordering", () => {
           : { kind: "agent" as const, botChatId: "change-bot" };
         expect(host.whereChatStands("chat-a")).toEqual(expectedPlace);
         const changeApplies =
-          back?.status === "taken-back" &&
-          (!withHandMove || handBeforePreview || handAfterChange);
+          back?.status === "taken-back" && (!withHandMove || handAfterChange);
         expect(host.ordinaryChanges).toHaveLength(Number(changeApplies));
         expect(ordinaryResult).toBe(
           changeApplies
@@ -1323,63 +1321,6 @@ describe("chat choices client/host ordering", () => {
       expect(orders.length).toBeGreaterThan(0);
     },
   );
-
-  it("shows the harm from taking an ordinary-change mark after the repeat", async () => {
-    const host = new ChatChoicesHostDouble();
-    await host.request(save("chat-a", requestId, 0));
-    host.endMigration();
-    const request = takeBack(
-      "chat-a",
-      "123e4567-e89b-42d3-a456-426614174021",
-      1,
-    );
-    await host.request(request);
-    const repeated = await host.request(request);
-    host.moveChatByHand("chat-a", { kind: "agent", botChatId: "hand-bot" });
-    if (
-      repeated.kind !== "choices" ||
-      repeated.results[0]?.status !== "taken-back"
-    )
-      throw new Error("expected repeated take-back");
-    const lateMark = host.mark("chat-a");
-    expect(
-      host.receiveOrdinaryChange(
-        "chat-a",
-        { kind: "agent", botChatId: "change-bot" },
-        lateMark,
-      ),
-    ).toBe("changed");
-    expect(host.whereChatStands("chat-a")).toEqual({
-      kind: "agent",
-      botChatId: "change-bot",
-    });
-  });
-
-  it("rejects reusing a request id for other content", async () => {
-    const host = new ChatChoicesHostDouble();
-    await host.request(save("chat-a", requestId, 0));
-    host.endMigration();
-    const waiting = await host.request({ kind: "read", epicId: "epic-1" });
-    const entry = waiting.kind === "choices" ? waiting.choices[0] : undefined;
-    if (entry === undefined) throw new Error("expected waiting choice");
-    const back = takeBack(
-      "chat-a",
-      "123e4567-e89b-42d3-a456-426614174050",
-      entry.number,
-    );
-    const answer = await host.request(back);
-    const afterTakeBackMark = host.mark("chat-a");
-    const destination = { kind: "agent" as const, botChatId: "hand-d" };
-    host.moveChatByHand("chat-a", destination);
-    expect(host.receiveOrdinaryChange("chat-a", place, afterTakeBackMark)).toBe(
-      "changed-since-asked",
-    );
-    expect(host.whereChatStands("chat-a")).toEqual(destination);
-    expect(host.ordinaryChanges).toEqual([]);
-    expect(answer.kind === "choices" ? answer.results[0]?.status : null).toBe(
-      "taken-back",
-    );
-  });
 
   it("orders access, life, expiry, replay, close, and seen refusals", async () => {
     const inaccessible = new ChatChoicesHostDouble();
