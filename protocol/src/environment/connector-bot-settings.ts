@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { connectorServiceActionSnapshotSchema } from "./connector-installs";
 import { triggerInstallSnapshotSchema } from "./connector-trigger-descriptors";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -556,89 +555,6 @@ export const CONNECTOR_BOT_SETTINGS_STALE = "CONNECTOR_BOT_SETTINGS_STALE";
 export const CONNECTOR_BINDING_STALE = "CONNECTOR_BINDING_STALE";
 /** 400: a trigger filter the service doesn't take. `error` is the sentence for the person. */
 export const CONNECTOR_FILTER_REFUSED = "CONNECTOR_FILTER_REFUSED";
-
-const unnamedBotChoiceSchema = lazySchema(() =>
-  z.strictObject({
-    bot: connectorBotKeySchema,
-    name: z.string().min(1).max(1_000),
-    /** The chosen mascot. Absent when the bot has none this build can read. */
-    appearance: chatAppearanceSchema.optional().catch(undefined),
-  }),
-);
-export type ConnectorUnnamedBotChoice = z.infer<typeof unnamedBotChoiceSchema>;
-
-const unnamedBotSchema = lazySchema(() =>
-  z.strictObject({
-    kind: z.literal("bot"),
-    bot: connectorBotKeySchema,
-    name: z.string().min(1).max(1_000),
-    /** False for the oldest bot: nobody chose, or the chosen one can't be called. */
-    stored: z.boolean(),
-    canChange: z.boolean(),
-    /** The bots that can be chosen, this one included, the oldest first. */
-    choices: z.array(unnamedBotChoiceSchema).max(2_000),
-  }),
-);
-const unnamedNobodySchema = lazySchema(() =>
-  z.strictObject({ kind: z.literal("nobody"), canChange: z.boolean() }),
-);
-const unnamedNoneSchema = lazySchema(() =>
-  z.strictObject({ kind: z.literal("none"), canChange: z.boolean() }),
-);
-/**
- * GET /api/connector-bindings/unnamed-bot. `bot` is named also to a reader who
- * can't open its task. `nobody`: two or more teams use the workspace. `none`:
- * the environment has no bot, so there is nothing to choose.
- */
-export const connectorUnnamedBotQuerySchema = lazySchema(() =>
-  z.strictObject({
-    environmentId: identifier,
-    provider: z.literal("linear"),
-  }),
-);
-export const connectorUnnamedBotResponseSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    unnamedBotSchema,
-    unnamedNobodySchema,
-    unnamedNoneSchema,
-  ]),
-);
-export const connectorUnnamedBotResponseReaderSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    unnamedBotSchema.strip().extend({
-      bot: connectorBotKeySchema.strip(),
-      choices: z
-        .array(
-          unnamedBotChoiceSchema
-            .strip()
-            .extend({ bot: connectorBotKeySchema.strip() }),
-        )
-        .max(2_000),
-    }),
-    unnamedNobodySchema.strip(),
-    unnamedNoneSchema.strip(),
-  ]),
-);
-export type ConnectorUnnamedBotResponse = z.infer<
-  typeof connectorUnnamedBotResponseSchema
->;
-
-/** PUT /api/v3/environments/:environmentId/connectors/linear/unnamed-bot, at authn. */
-export const connectorUnnamedBotBodySchema = lazySchema(() =>
-  z.strictObject({
-    bot: connectorBotKeySchema,
-    actionSnapshot: connectorServiceActionSnapshotSchema,
-  }),
-);
-export type ConnectorUnnamedBotBody = z.infer<
-  typeof connectorUnnamedBotBodySchema
->;
-export const connectorUnnamedBotSavedSchema = lazySchema(() =>
-  z.strictObject({ status: z.literal("saved") }),
-);
-export const connectorUnnamedBotSavedReaderSchema = lazySchema(() =>
-  connectorUnnamedBotSavedSchema.strip(),
-);
 
 /** A bot has no room for more rules. */
 export const CONNECTOR_BINDING_LIMIT = "CONNECTOR_BINDING_LIMIT";
