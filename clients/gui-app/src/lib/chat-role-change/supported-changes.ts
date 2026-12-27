@@ -18,6 +18,7 @@ import {
   type HostStreamClientBinding,
 } from "@/hooks/host/use-host-stream-client-for";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import {
   ownerCannotServe,
   readSelectionFleetSnapshot,
@@ -197,6 +198,7 @@ export function useAskSupportedChanges(epicId: string, hostId: string): void {
   const queryClient = useQueryClient();
   const personId = useCloudChatViewerId();
   const sessionClient = useEpicSessionHostClient();
+  const sessionHostId = useRequesterHostId(sessionClient);
   const namedClient = useHostClientForHostId(hostId);
   const isOff = useComputerIsOff(hostId);
   const lacksChange = useLacksRoleChange(hostId);
@@ -205,8 +207,7 @@ export function useAskSupportedChanges(epicId: string, hostId: string): void {
     useStreamAuthRevalidator(),
   );
   useHostQuery({
-    client:
-      sessionClient?.getActiveHostId() === hostId ? sessionClient : namedClient,
+    client: sessionHostId === hostId ? sessionClient : namedClient,
     method: ASK_METHOD,
     params: { kind: "supported", epicId },
     cacheKeyIdentity: [personId],

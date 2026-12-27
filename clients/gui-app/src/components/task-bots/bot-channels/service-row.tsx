@@ -56,12 +56,14 @@ export interface ServiceRowStatus {
   /** Said on the same line after the name in `text`, which is cut first. */
   readonly detail?: string;
   /**
+   * `notice` for a plain message that takes priority over Paused.
    * `waiting` for the service itself, `asked` where a person has to act next.
    * `attention`: the bot works there, but something about it needs a look.
    * `blocked`: it isn't there, and the service says why.
    */
   readonly tone:
     | "plain"
+    | "notice"
     | "waiting"
     | "asked"
     | "done"
@@ -76,6 +78,7 @@ const STATUS_ICONS: Readonly<
 
 const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
   plain: "text-muted-foreground",
+  notice: "text-muted-foreground",
   waiting: "text-muted-foreground",
   asked: "text-muted-foreground",
   done: "text-muted-foreground",

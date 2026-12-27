@@ -226,6 +226,7 @@ export class ConnectorListWorld {
   /** The connection of bots' own Teams apps. Null: a server without them. */
   teams: TeamsConnection | null = null;
   readonly requests: string[] = [];
+  readonly prepares: { provider: string; selection: unknown }[] = [];
 
   constructor() {
     for (const { id } of CONNECTOR_LIST_SERVICES) {
@@ -1187,7 +1188,13 @@ export class ConnectorListWorld {
     if (route[0] === "capabilities")
       return jsonEnvironmentAnswer({
         version: 1,
-        providers: ["github", "mcp", ...Object.values(EVENTS)],
+        providers: [
+          "github",
+          "mcp",
+          ...Object.entries(EVENTS).flatMap(([id, provider]) =>
+            this.service(id).events === null ? [] : [provider],
+          ),
+        ],
         fixedMcpCatalogueIds: CONNECTOR_CATALOGUE.filter(
           (entry) => entry.signIn === "browser_fixed_client",
         ).map((entry) => entry.id),
@@ -1200,6 +1207,7 @@ export class ConnectorListWorld {
     const body = Object.fromEntries(Object.entries(request.body ?? {}));
     const attemptId = String(body.attemptId ?? subject);
     if (operation === "prepare") {
+      this.prepares.push({ provider: subject, selection: body.selection });
       this.attempts.set(attemptId, subject);
       return jsonEnvironmentAnswer({
         attemptId,
