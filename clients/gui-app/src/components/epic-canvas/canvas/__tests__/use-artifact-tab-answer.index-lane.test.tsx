@@ -47,7 +47,6 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 type TabKind = EpicCanvasTileRef["type"];
 
 const UNPROTECTED: ArtifactTabProtection = {
-  isSelfDeleted: false,
   isPendingCreate: false,
   bodyHeld: false,
 };
@@ -139,16 +138,11 @@ describe("useArtifactTabAnswer", () => {
     expect(answer()).toBe("pending");
   });
 
-  it("says deleted for a deletion marker, and present again where this device deleted it or is creating it", async () => {
+  it("says deleted for a deletion marker and preserves a tab being created", async () => {
     const lane = indexLaneWith([]);
     lane.remove([markerOf("gone")]);
     renderAnswer("gone", UNPROTECTED, "spec");
     await waitFor(() => expect(answer()).toBe("deleted"));
-    cleanup();
-
-    renderAnswer("gone", { ...UNPROTECTED, isSelfDeleted: true }, "spec");
-    await pinAnswered("gone");
-    expect(answer()).toBe("present");
     cleanup();
 
     renderAnswer("gone", { ...UNPROTECTED, isPendingCreate: true }, "spec");

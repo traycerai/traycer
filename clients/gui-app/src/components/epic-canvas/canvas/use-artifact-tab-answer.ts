@@ -37,8 +37,6 @@ export type ArtifactTabAnswer = "present" | "pending" | "deleted" | "missing";
 
 /** What keeps a tab's tile drawn whatever its pin says. */
 export interface ArtifactTabProtection {
-  /** This device deleted it, and closes the tab itself. */
-  readonly isSelfDeleted: boolean;
   /** This device is creating it, and the index may not know it yet. */
   readonly isPendingCreate: boolean;
   /** Its body is held for this user across a change of session. */
@@ -238,9 +236,7 @@ function answeredArtifactTab(
 ): ArtifactTabAnswer {
   switch (state) {
     case "deleted":
-      return protection.isSelfDeleted || protection.isPendingCreate
-        ? "present"
-        : "deleted";
+      return protection.isPendingCreate ? "present" : "deleted";
     case "unknownId":
       return protection.isPendingCreate || protection.bodyHeld
         ? "present"

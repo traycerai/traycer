@@ -45,6 +45,7 @@ import {
 } from "@/lib/owner-host-write-error-toast";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
   indexedDeleteBlockedReason,
   sidebarBulkDeleteCopy,
@@ -432,7 +433,13 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
         const { deleted, alreadyGone } = batch;
         if (deleted.length > 0) props.onRootsDeleted(new Set(deleted));
         if (action.isCurrent()) {
-          applyDeleted(deleted);
+          applyDeleted(
+            deleted.filter(
+              (id) =>
+                !session.pinAnswerConfirmed(id) ||
+                readArtifactPin(session, id, "row").state !== "live",
+            ),
+          );
           if (alreadyGone.length > 0) props.onRootsEnded(new Set(alreadyGone));
         }
         if (batch.refresh || !action.isCurrent()) {
