@@ -160,11 +160,11 @@ export interface EpicRuntimeWorkerCore {
   };
   /** The retained body holds. The lifetime leak's only honest observable. */
   heldBodyDocKeysForTests(): readonly string[];
+  refreshArtifactMembership(): Promise<boolean>;
   /**
    * Enqueue one write command. The QUEUE mints the id and may refuse from its
    * own state, which is why this is a call and not a push.
    */
-  refreshArtifactMembership(): Promise<boolean>;
   enqueueWriteCommand(intent: unknown): Promise<EnqueuedWriteCommand>;
   adoptReplacementWrites(request: RuntimeWriteAdoptionRequest): boolean;
   /** The chat creations held open now, for a session swap to carry. */

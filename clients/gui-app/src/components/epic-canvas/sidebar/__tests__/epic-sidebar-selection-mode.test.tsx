@@ -2106,7 +2106,12 @@ describe("epic sidebar selection mode", () => {
     toastError.mockRestore();
   });
 
-  it("finishes both selected deletes when the computer refuses the membership read", async () => {
+  it.each([
+    "before resume",
+    "after resume",
+    "during refresh",
+    "without a list",
+  ] as const)("finishes a bulk delete on records refusal %s", async (order) => {
     const rows = [
       treeNode("spec-one", null, "One", "spec"),
       treeNode("spec-two", null, "Two", "spec"),
@@ -2124,7 +2129,8 @@ describe("epic sidebar selection mode", () => {
       unaries: absentLaneUnaries(),
       onLanesOpened: null,
     });
-    const send = vi.fn(() => Promise.resolve({ hostId: "computer" }));
+    const prior = Promise.withResolvers<{ hostId: string }>();
+    const send = vi.fn(() => prior.promise);
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: null,
@@ -2133,32 +2139,47 @@ describe("epic sidebar selection mode", () => {
     });
     try {
       await handle.flush();
-      lanes.serve(
-        laneTask({
-          artifactRecords: rows.map(({ id, title }) =>
-            laneArtifactRecord({
-              id,
-              title,
-              kind: "spec",
-              parentId: null,
-              revision: 1,
-            }),
-          ),
-        }),
-      );
+      if (order !== "without a list")
+        lanes.serve(
+          laneTask({
+            artifactRecords: rows.map(({ id, title }) =>
+              laneArtifactRecord({
+                id,
+                title,
+                kind: "spec",
+                parentId: null,
+                revision: 1,
+              }),
+            ),
+          }),
+        );
       await handle.flush();
       const retained = lanes.stateCallbacks();
-      retained.onConnectionStatus("reconnecting", null, null, "held");
-      retained.onNegotiatedMajor?.(1);
-      retained.onConnectionStatus("open", null, null, "held");
-      retained.onResumed({
-        kind: "resumed",
-        hasBinaryPayload: false,
-        authorityEpoch: "epoch-1",
-        position: 0,
-        reconciledWithCloud: true,
-      });
-      await handle.flush();
+      if (order === "before resume" || order === "after resume") {
+        const id = await handle.store.getState().enqueueWriteCommand({
+          kind: "update-epic-title",
+          title: "In flight",
+          updatedAt: 5,
+        });
+        expect(id).not.toBeNull();
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      }
+      const resume = () => {
+        retained.onConnectionStatus("reconnecting", null, null, "held");
+        retained.onNegotiatedMajor?.(1);
+        retained.onConnectionStatus("open", null, null, "held");
+        retained.onResumed({
+          kind: "resumed",
+          hasBinaryPayload: false,
+          authorityEpoch: "epoch-1",
+          position: 0,
+          reconciledWithCloud: true,
+        });
+      };
+      if (order === "during refresh") {
+        resume();
+        await handle.flush();
+      }
 
       testState.realOpenEpicHandle = handle;
       const actual = await vi.importActual<
@@ -2187,12 +2208,26 @@ describe("epic sidebar selection mode", () => {
         screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
       );
       fireEvent.click(screen.getByTestId("confirm-action"));
-      await waitFor(() =>
-        expect(handle.store.getState().writeCommands).toHaveLength(2),
-      );
+      if (order !== "without a list") {
+        await waitFor(() =>
+          expect(
+            handle.store
+              .getState()
+              .writeCommands.filter(
+                ({ intent }) => intent.kind === "delete-artifact",
+              ),
+          ).toHaveLength(2),
+        );
+      }
 
+      if (order === "before resume") {
+        retained.onConnectionStatus("reconnecting", null, null, "held");
+      } else if (order === "after resume") {
+        resume();
+      }
+      await handle.flush();
       const fresh = lanes.stateCallbacks();
-      expect(fresh).not.toBe(retained);
+      if (order === "during refresh") expect(fresh).not.toBe(retained);
       await act(async () => {
         fresh.onConnectionStatus(
           "closed",
@@ -2219,7 +2254,11 @@ describe("epic sidebar selection mode", () => {
         ),
       );
       expect(screen.getByText("2 selected")).toBeTruthy();
-      expect(send).not.toHaveBeenCalled();
+      prior.resolve({ hostId: "computer" });
+      await handle.flush();
+      expect(send).toHaveBeenCalledTimes(
+        order === "before resume" || order === "after resume" ? 1 : 0,
+      );
     } finally {
       handle.dispose();
     }

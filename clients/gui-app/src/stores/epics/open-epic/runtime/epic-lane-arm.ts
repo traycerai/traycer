@@ -157,7 +157,8 @@ export interface EpicLaneArmSources {
   readonly onRoomEvent: (event: EpicRoomEvent, bodyMoved: boolean) => void;
   /** A control frame proves the status lane can serve this connection. */
   readonly onProbeSucceeded: () => void;
-  readonly onMembershipTransportInterrupted?: (terminal: boolean) => void;
+  /** The current selection cannot reopen its records lane at this epoch. */
+  readonly onArtifactMembershipLaneEnded?: (code: string) => void;
   /** A required status, records or body lane was refused by the host. */
   readonly onRequiredLaneUnsupported: (
     lane: "status" | "other",
@@ -460,6 +461,18 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     return !refusedAttempt || (epoch !== null && epoch !== refusedEpoch);
   }
 
+  function refuseRecordsPair(): void {
+    refusedAttempt = true;
+    refusedEpoch = attemptEpoch;
+    activeTaskSelection = null;
+    stateAdapter.closeTransport();
+    if (canOpenRecords()) scheduleRecordsReopen();
+    else if (attemptStatusCycle === statusCycle)
+      sources.onArtifactMembershipLaneEnded?.(
+        EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE,
+      );
+  }
+
   function beginRecordsAttempt(): void {
     recordsAttempt += 1;
     attemptEpoch = recordsStatusEpoch();
@@ -498,10 +511,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     connection: "connecting" | "open" | "reconnecting" | "closed",
   ): void {
     recordsOpen = connection === "open";
-    if (connection === "reconnecting" || connection === "closed") {
+    if (connection === "reconnecting" || connection === "closed")
       readingArtifactMembership = false;
-      sources.onMembershipTransportInterrupted?.(connection === "closed");
-    }
   }
 
   function refuseMissingIndex(): boolean {
@@ -912,11 +923,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
           return;
         }
         if (fatalCode === EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE) {
-          refusedAttempt = true;
-          refusedEpoch = attemptEpoch;
-          activeTaskSelection = null;
-          stateAdapter.closeTransport();
-          if (canOpenRecords()) scheduleRecordsReopen();
+          refuseRecordsPair();
           return;
         }
         const reason = status.closeReason;
