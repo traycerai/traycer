@@ -10774,30 +10774,23 @@ export function indexedActivity(
   return kind === "arrival" || kind === "work";
 }
 
-/**
- * Whether the last row is held, including a line the index draws in full.
- * Neither an outside arrival nor the work answering it is a person's send.
- *
- * The gate the session store gates pending-send reconciliation on, and the
- * reason that gate exists: those reconcilers ask "did the transcript record
- * this message?" by looking in the records they were handed, and on a windowed
- * line "absent" means "not hydrated" rather than "never landed". A pending send
- * is recent by construction, so if it landed it is at the tail — which makes
- * the tail's presence exactly the condition under which their question is
- * answerable. Reconciling without it restores a sent message into the composer
- * and the user sends it twice.
- *
- * An empty transcript is trivially hydrated: there is no tail to wait for, and
- * blocking on one would strand a brand-new chat forever.
- */
+/** An empty chat needs no records. A drawable line alone cannot prove a send absent. */
+export function hasTailRecords(window: TranscriptWindow): boolean {
+  return lastRowSeated(window, transcriptTailEnd(window));
+}
+
+function lastRowSeated(window: TranscriptWindow, end: number): boolean {
+  return end === 0 || isOrdinalSeated(window, end - 1);
+}
+
+/** Whether the view can show the tail, including a line drawn from its index. */
 export function isTailHydrated(window: TranscriptWindow): boolean {
-  const last = transcriptTailEnd(window) - 1;
+  const end = transcriptTailEnd(window);
   return (
-    last < 0 ||
-    isOrdinalSeated(window, last) ||
+    lastRowSeated(window, end) ||
     (window.outsideView !== undefined &&
       window.skeletonComplete &&
-      indexedActivity(window.skeleton[last]))
+      indexedActivity(window.skeleton[end - 1]))
   );
 }
 
@@ -10851,8 +10844,7 @@ export function holdsEveryRecordFrom(
   messageId: string,
 ): boolean {
   if (window.focused !== null) return false;
-  if (window.rowCount > 0 && !isOrdinalSeated(window, window.rowCount - 1))
-    return false;
+  if (!hasTailRecords(window)) return false;
   if (window.liveMessages.some((message) => message.messageId === messageId)) {
     if (window.snapshotProvisionalMessageIds.includes(messageId)) return false;
     const ordinal = skeletonOrdinalByRowId(window.skeleton).get(messageId);
@@ -11554,25 +11546,46 @@ function tailReadRange(
     (!visible?.runs || window.outsideView !== undefined) &&
     !isTailHydrated(window)
   ) {
-    const tailGaps = transcriptHydrationGaps(window, {
-      fromOrdinal:
-        window.focused === null
-          ? Math.max(0, tailEnd - EAGER_TAIL_ROW_COUNT)
-          : historyPageStart(
-              window,
-              tailEnd,
-              EAGER_TAIL_ROW_COUNT,
-              TRANSCRIPT_RANGE_MAX_BYTES,
-            ),
-      toOrdinal: tailEnd,
-    });
-    // An incomplete final row is excluded from the gaps until the index
-    // changes. Fetching earlier gaps cannot end that wait and can loop if
-    // the budget keeps evicting them. Only fetch those on actual demand.
-    const lastTailGap = tailGaps.at(-1);
-    if (lastTailGap?.toOrdinal === tailEnd) return lastTailGap;
+    return missingTailRange(window, tailEnd, "view");
   }
   return null;
+}
+
+/** A pending send needs the same tail page even when the index can draw it. */
+export function planTailRecordRead(
+  window: TranscriptWindow,
+): OrdinalRange | null {
+  const end = transcriptTailEnd(window);
+  if (window.invalidated || lastRowSeated(window, end)) return null;
+  return missingTailRange(window, end, "records");
+}
+
+function missingTailRange(
+  window: TranscriptWindow,
+  tailEnd: number,
+  purpose: "records" | "view",
+): OrdinalRange | null {
+  const range = {
+    fromOrdinal:
+      window.focused === null
+        ? Math.max(0, tailEnd - EAGER_TAIL_ROW_COUNT)
+        : historyPageStart(
+            window,
+            tailEnd,
+            EAGER_TAIL_ROW_COUNT,
+            TRANSCRIPT_RANGE_MAX_BYTES,
+          ),
+    toOrdinal: tailEnd,
+  };
+  const gaps =
+    purpose === "records"
+      ? availableHydrationGaps(window, range, takesNoPlace)
+      : transcriptHydrationGaps(window, range);
+  // An incomplete final row is excluded from the gaps until the index
+  // changes. Fetching earlier gaps cannot end that wait and can loop if
+  // the budget keeps evicting them. Only fetch those on actual demand.
+  const last = gaps.at(-1);
+  return last?.toOrdinal === tailEnd ? last : null;
 }
 
 /** Ask for one card so a repeated mixed serve cannot keep its membership ambiguous. */

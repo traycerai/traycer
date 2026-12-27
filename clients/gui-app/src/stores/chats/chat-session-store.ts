@@ -120,6 +120,7 @@ import {
   deadSendAccountClauses,
   displacedRestorationNotice,
   EMPTY_DEAD_SEND_ACCOUNT,
+  acceptedActionHoldsUnrecoveredSend,
   isComposedOrSpoken,
   worktreeSweepFor,
   type DeadSendAccount,
@@ -213,6 +214,7 @@ import {
   MAX_HISTORY_READ_ROWS,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
+  hasTailRecords,
   heldMessageCopy,
   hydratedRecords,
   holdsActiveTurnAssistantMessage,
@@ -227,6 +229,7 @@ import {
   indexedInterviewRows,
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
+  planTailRecordRead,
   sameOrdinalDemand,
   provenRangePart,
   replacementOrdinal,
@@ -10307,15 +10310,43 @@ function buildChatSessionStore(
         ? planOrdinaryHydration(state, required)
         : null);
 
+    // A closed line can draw from the index even when the preceding send
+    // is still cold. Until the host confirms it, use the ordinary tail for
+    // both the record request and the decision to reconcile the snapshot.
+    const needsSendRecords = (
+      state: ChatSessionState,
+      window: TranscriptWindow,
+    ): boolean =>
+      window.outsideView !== undefined &&
+      (state.pendingUserMessages.length > 0 ||
+        Object.values(state.pendingActions).some(
+          (action) =>
+            action.action === "send" || action.action === "editUserMessage",
+        ) ||
+        Object.values(state.acceptedActions).some(
+          acceptedActionHoldsUnrecoveredSend,
+        ));
+
+    const canReconcileSnapshot = (window: TranscriptWindow): boolean =>
+      needsSendRecords(get(), window)
+        ? hasTailRecords(window)
+        : isTailHydrated(window);
+
     const nextHydrationRange = (
       state: ChatSessionState,
       required: RequiredOrdinals,
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
       const { all } = required;
-      const planned = opensOnOneScreen(transcript)
-        ? planFirstScreenOrNeeded(state, required)
-        : planOrdinaryHydration(state, required);
+      const confirmation =
+        deferredWindowedSnapshot !== null && needsSendRecords(state, transcript)
+          ? planTailRecordRead(transcript)
+          : null;
+      const planned =
+        confirmation ??
+        (opensOnOneScreen(transcript)
+          ? planFirstScreenOrNeeded(state, required)
+          : planOrdinaryHydration(state, required));
       if (servedPrefix === null) return planned;
       if (
         servedPrefix.epoch !== transcript.epoch ||
@@ -14028,7 +14059,7 @@ function buildChatSessionStore(
       aux: Partial<ChatSessionState>,
     ): void => {
       retireMissingScreenRows(window);
-      if (!isTailHydrated(window)) {
+      if (!canReconcileSnapshot(window)) {
         const records = hydratedRecords(window);
         noteQueueEditContent(records.messages, null);
         // D215: the OUTCOME is seated immediately, alone among the four
@@ -14269,7 +14300,11 @@ function buildChatSessionStore(
       > | null,
     ): void => {
       const deferred = deferredWindowedSnapshot;
-      if (deferred === null || window.invalidated || !isTailHydrated(window)) {
+      if (
+        deferred === null ||
+        window.invalidated ||
+        !canReconcileSnapshot(window)
+      ) {
         publishWindowedTranscript(window, provenance);
         return;
       }
