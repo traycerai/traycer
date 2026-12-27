@@ -1,3 +1,8 @@
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -16,6 +21,7 @@ import {
   guiAgentModelOptionSchema,
   guiHarnessOptionSchema,
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
+import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { QUESTION } from "./chat-interview-fixture";
@@ -102,6 +108,68 @@ const OWNER_ID = "owner-migration-composer";
 const HOST_ID = "host-migration-composer";
 
 const sentFrames: string[] = [];
+type SendFrame = Extract<ChatSubscribeClientFrame, { kind: "send" }>;
+const sends: SendFrame[] = [];
+const accepted: Chat["messages"][number][] = [];
+function liveStream(): ChatStreamCallbacks {
+  if (!stream) throw new Error("No stream");
+  return stream;
+}
+const reconnectProbe = {
+  lose: () => liveStream().onConnectionStatus("reconnecting", null, null, null),
+  reconnect: () => sendSnapshot(liveStream(), false),
+  sent: () =>
+    sends.map((frame) => ({
+      id: frame.messageId,
+      text: extractPlainTextFromComposerJSONContent(frame.content),
+      pictures: collectImageAtoms(frame.content).length,
+    })),
+  accept: (index: number) => {
+    const frame = sends[index];
+    if (frame.sender.type !== "user") throw new Error("Expected a user send");
+    const message = {
+      role: "user" as const,
+      messageId: frame.messageId,
+      sender: frame.sender,
+      message: {
+        kind: "user" as const,
+        content: frame.content,
+        browserAnnotations: frame.browserAnnotations,
+      },
+      timestamp: Date.now(),
+      sessionAnchor: null,
+    };
+    accepted.push(message);
+    liveStream().onMessageAccepted({
+      kind: "messageAccepted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      message,
+    });
+  },
+  ack: (index: number) => {
+    liveStream().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      clientActionId: sends[index].clientActionId,
+      action: "send",
+      status: "accepted",
+      code: null,
+      reason: null,
+      token: null,
+      backgroundStopTaskIds: [],
+    });
+  },
+};
+declare global {
+  interface Window {
+    __reconnectOrder: typeof reconnectProbe;
+  }
+}
+window.__reconnectOrder = reconnectProbe;
 /** When the transcript's message was written. */
 const SENT_AT = Date.UTC(2026, 11, 4, 9, 30);
 let stream: ChatStreamCallbacks | null = null;
@@ -156,6 +224,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, asking: boolean): void {
             timestamp: SENT_AT,
             sessionAnchor: null,
           },
+          ...accepted,
           ...(asking ? [QUESTION] : []),
         ],
         events: [],
@@ -236,6 +305,7 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   return {
     sendAction: (frame) => {
       sentFrames.push(frame.kind);
+      if (frame.kind === "send") sends.push(frame);
     },
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
@@ -426,7 +496,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   supportedReasoningEfforts: [],
   defaultServiceTier: null,
   supportedServiceTiers: [],
-  metadata: {},
+  metadata: { supportsImages: true },
 });
 
 const queryClient = createPageQueryClient();
@@ -449,7 +519,25 @@ queryClient.setQueryData(
   { harnessId: "claude", models: [MODEL] },
 );
 
-const runnerHost = new MockRunnerHost({
+const SIGN_IN_TOKEN = "fixture";
+const baseUser = createAuthenticatedUserFixture(undefined);
+const fixtureUser = createAuthenticatedUserFixture({
+  user: { ...baseUser.user, id: OWNER_ID },
+  teamSubscriptions: [],
+});
+
+/** A signed-in window: its host requests carry a bearer the runner accepts. */
+class SignedInRunnerHost extends MockRunnerHost {
+  override validateAuthTokenIdentity(bearer: string) {
+    return Promise.resolve(
+      bearer === SIGN_IN_TOKEN
+        ? { kind: "valid" as const, user: fixtureUser }
+        : { kind: "rejected" as const },
+    );
+  }
+}
+
+const runnerHost = new SignedInRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: {
@@ -466,6 +554,11 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: true,
   traycerCli: undefined,
 });
+await runnerHost.tokenStore.signIn(
+  { token: SIGN_IN_TOKEN, refreshToken: "fixture-refresh" },
+  credentialsIdentityFromAuthenticatedUser(fixtureUser),
+);
+
 let requestCounter = 0;
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
@@ -484,7 +577,10 @@ export function RequestContext(props: {
     if (ready || binding === null) return;
     const unsubscribe = binding.hostClient.onChange(() => setReady(true));
     binding.hostClient.setRequestContext(
-      createRendererContextFixture({ bearerToken: "fixture" }),
+      createRendererContextFixture({
+        bearerToken: SIGN_IN_TOKEN,
+        user: fixtureUser,
+      }),
     );
     return unsubscribe;
   }, [binding, ready]);

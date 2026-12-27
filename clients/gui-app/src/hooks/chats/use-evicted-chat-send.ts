@@ -101,6 +101,8 @@ export interface EvictedChatSend {
   readonly served: boolean;
   /** Messages awaiting dispatch or consent, oldest first, drawn until settled. */
   readonly parked: readonly ParkedEvictedSend[];
+  /** Press order for display, including sends already handed to the session. */
+  readonly reconnectOrder: readonly string[];
   /** Whether the host holds the chat again, so the parked messages may go. */
   readonly ready: boolean;
   /**
@@ -324,6 +326,7 @@ export function useEvictedChatSend(input: {
   );
   const takenRef = useRef(new Set<ParkedEvictedSend>());
   const releaseHoldRef = useRef<(() => void) | null>(null);
+  const [reconnectOrder, setReconnectOrder] = useState<readonly string[]>([]);
   const [parked, setParked] = useState<readonly ParkedEvictedSend[]>([]);
   const [ready, setReady] = useState(false);
   // Set by a refusal, cleared once the host holds the chat again: a chat the
@@ -546,6 +549,14 @@ export function useEvictedChatSend(input: {
             };
       holdComposerContentImageRoots(imageRootsHolder(send), message.content);
       const waiting = parkedRef.current;
+      // An ack can precede the transcript. Keep only the IDs of this batch
+      // across both handoffs, even after its last send leaves the parked list.
+      const inFlight = lastDispatch.current !== null;
+      const id = send.row.messageId;
+      setReconnectOrder((order) => {
+        if (session === null) return order;
+        return waiting.length > 0 || inFlight ? [...order, id] : [id];
+      });
       replaceParked([...waiting, send]);
       if (waiting.length > 0) return true;
       if (session !== null && !askFirst) {
@@ -826,6 +837,7 @@ export function useEvictedChatSend(input: {
       maySubmit,
       served,
       parked,
+      reconnectOrder,
       ready,
       park,
       defer,
@@ -846,6 +858,7 @@ export function useEvictedChatSend(input: {
       maySubmit,
       served,
       parked,
+      reconnectOrder,
       ready,
       park,
       defer,
