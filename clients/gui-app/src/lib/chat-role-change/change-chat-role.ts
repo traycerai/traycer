@@ -404,8 +404,10 @@ async function waitForList(press: Press): Promise<void> {
   }, SHOWN_WITHIN_MS);
   try {
     while (!waiting.aborted) {
-      await readListsAgain(press, waiting);
+      const reading = readListsAgain(press, waiting);
+      // The list can show it already, and a read can hang.
       look();
+      await reading;
       await pause(waiting);
     }
   } finally {
