@@ -1745,6 +1745,61 @@ test("a bot's row stays inside its connector on a phone", async ({ page }) => {
   }
 });
 
+for (const width of [320, 360, 390]) {
+  test(`Settings keeps the bot name above Edit and More at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openSettingsDialog(page, "discordPause");
+    await buttonIn(page, "discord", "1 bot").click();
+    const title = "Checkout Reviewer";
+    const name = connector(page, "discord").getByText(title, { exact: true });
+    const edit = buttonIn(page, "discord", `Edit ${title}`);
+    const more = buttonIn(page, "discord", `More for ${title}`);
+    await expect(more).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const text = await box(name);
+    const button = await box(edit);
+    const menu = await box(more);
+    expect(
+      await name.evaluate(
+        (node) =>
+          node.scrollHeight <= node.clientHeight && node.clientWidth > 0,
+      ),
+    ).toBe(true);
+    expect(button.top).toBeGreaterThanOrEqual(text.bottom);
+    expect(menu.left).toBeGreaterThanOrEqual(button.right);
+    expect(
+      Math.abs(button.top + button.bottom - menu.top - menu.bottom),
+    ).toBeLessThanOrEqual(2);
+    await edit.click({ trial: true });
+    await edit.press("Tab");
+    await expect(more).toBeFocused();
+    await more.click();
+    await expect(
+      page.getByText("Pause in Discord", { exact: true }),
+    ).toBeVisible();
+  });
+}
+
+test("a long bot name in Settings takes at most two lines and keeps its full text", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await openSettingsDialog(page, "manyBots");
+  await buttonIn(page, "discord", "30 bots").click();
+  const name = connector(page, "discord").getByText(/^acme_production/u);
+  await expect(name).toBeVisible();
+  const title = await name.innerText();
+  await expect(buttonIn(page, "discord", `Edit ${title}`)).toBeVisible();
+  const lines = await name.evaluate(
+    (node) =>
+      node.getBoundingClientRect().height /
+      parseFloat(getComputedStyle(node).lineHeight),
+  );
+  expect(lines).toBeCloseTo(2, 1);
+});
+
 test("a bot picked for a connector leaves focus off the page body", async ({
   page,
 }) => {
@@ -2115,16 +2170,20 @@ for (const [scene, id, title, actions] of [
       expect(
         await name.evaluate((node) => node.scrollWidth <= node.clientWidth),
       ).toBe(true);
+      const row = await box(bot);
+      const stack =
+        row.right - row.left <
+        size.font * (scene === "pagerDutyPaused" ? 18 : 14);
       for (const action of actions) {
         const control = await box(
           bot.getByRole("button", { name: action, exact: true }),
         );
-        if (
-          scene === "pagerDutyPaused" &&
-          (size.font === 20 || size.width === 320)
-        ) {
-          const paused = await box(bot.getByText("Paused", { exact: true }));
-          expect(control.top).toBeGreaterThanOrEqual(paused.bottom);
+        if (stack) {
+          const lastLine =
+            scene === "pagerDutyPaused"
+              ? await box(bot.getByText("Paused", { exact: true }))
+              : text;
+          expect(control.top).toBeGreaterThanOrEqual(lastLine.bottom);
         } else {
           expect(control.left).toBeGreaterThanOrEqual(text.right);
           expect(
@@ -2339,6 +2398,25 @@ for (const width of [390, 320]) {
       ["Copy message", "Try again"],
     );
     await expectNothingBeyond(page);
+  });
+}
+
+for (const width of [640, 704]) {
+  test(`a long Slack status keeps the bot count in its column at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const account =
+      "International Product Engineering and Infrastructure Operations";
+    await open(page, `settled&slackAccount=${encodeURIComponent(account)}`);
+    const slack = connector(page, "slack");
+    const status = slack.locator("[data-connector-status]");
+    await expect(status).toHaveText(`Connected · ${account}`);
+    await page.evaluate(() => document.fonts.ready);
+    const bots = await box(buttonIn(page, "slack", "3 bots"));
+    const sentry = await box(buttonIn(page, "sentry", "1 bot"));
+    expect(bots.top).toBeLessThan((await box(status)).bottom);
+    expect(Math.abs(bots.right - sentry.right)).toBeLessThanOrEqual(1);
   });
 }
 
