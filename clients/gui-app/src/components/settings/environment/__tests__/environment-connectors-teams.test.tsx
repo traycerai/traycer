@@ -526,7 +526,9 @@ describe("Teams that isn't connected", () => {
     const page = await ready({});
     onChange(page, ASKED);
     await press("Teams", "Connect");
-    await waitFor(() => expect(standingOf(row())).toBe("Waiting for Teams"));
+    await waitFor(() =>
+      expect(standingOf(row())).toBe("Finish connecting in your browser"),
+    );
 
     const trouble = await screen.findByRole("button", {
       name: "Having trouble?",

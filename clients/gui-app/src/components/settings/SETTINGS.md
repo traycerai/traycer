@@ -1383,7 +1383,7 @@ removed leaves focus on the open tab, or on its tile where it was the last.
 Moving focus never scrolls by itself: only what a press of the person's (Done,
 Cancel, Dismiss, a tile) moved focus to is brought into view.
 A row being connected (`connector-attempt.tsx`) says so under the name, beside
-**Having trouble?** (Open again, Copy link, Enter return code) and Cancel. Open
+**Open the page again**, **Having trouble?** (Copy link, Enter return code, and Copy request where available) and Cancel. Open
 again and Copy link give a new link for the same attempt. The row follows the
 browser by itself when the app gets the focus. A cancel that didn't go through
 says so and can only be cancelled again.

@@ -1089,7 +1089,7 @@ describe("a Connect visit over the return runtime", () => {
 
   /** Ends the open trip from the window, once it can be ended. */
   async function cancelTrip(): Promise<void> {
-    await screen.findByText("Waiting for Slack");
+    await screen.findByText("Finish connecting in your browser");
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Cancel" }),
     );
@@ -1266,7 +1266,7 @@ describe("a Connect visit over the return runtime", () => {
     const steps = connectorReturnSteps(harness, 0);
 
     renderVisitWindow(harness, "slack");
-    await screen.findByText("Waiting for Slack");
+    await screen.findByText("Finish connecting in your browser");
     await settled(harness);
     expect(connectorReturnSteps(harness, 0)).toEqual(steps);
     expect(runtime.opened).toHaveLength(1);
@@ -1274,8 +1274,14 @@ describe("a Connect visit over the return runtime", () => {
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Having trouble?" }),
     );
+    expect(screen.queryByRole("menuitem", { name: "Open again" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Enter return code" }),
+    ).toBeTruthy();
+    await setupConnectorUser().keyboard("{Escape}");
     await setupConnectorUser().click(
-      screen.getByRole("menuitem", { name: "Open again" }),
+      screen.getByRole("button", { name: "Open the page again" }),
     );
     await waitFor(() => expect(runtime.opened).toHaveLength(2));
   });
@@ -1519,7 +1525,7 @@ describe("a Connect visit for Sentry", () => {
     renderVisitWindow(harness, "sentry");
 
     if (state.opens === 0) await continueButton();
-    else await screen.findByText("Waiting for Sentry");
+    else await screen.findByText("Finish connecting in your browser");
     await settled(harness);
     expect(runtime.opened).toHaveLength(state.opens);
   });
