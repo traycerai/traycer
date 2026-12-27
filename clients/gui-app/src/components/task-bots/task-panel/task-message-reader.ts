@@ -161,7 +161,10 @@ export function TaskMessageReader(props: SourceProps) {
   );
   const clients = useMemo(() => [client], [client]);
   const [ready] = useReactiveHostsReadiness(clients);
-  const owner = useHostOwner(hostId);
+  // The open task already reads and writes through its own computer, so its
+  // messages are searched before, or without, an answer about who owns it.
+  const own = client !== null && client === session;
+  const owner = useHostOwner(own ? null : hostId);
   // This reader lives for one viewer, task, host and query. A directory
   // replacement cannot inherit the query addressed to the prior owner.
   const recipient = useRef<typeof owner>(null);
@@ -204,7 +207,9 @@ export function TaskMessageReader(props: SourceProps) {
       recipient.current?.id === owner?.id &&
       recipient.current?.kind === owner?.kind;
     const current = () => {
-      if (!authorized() || !owner || !sameRecipient()) return false;
+      if (!authorized()) return false;
+      if (own) return true;
+      if (!owner || !sameRecipient()) return false;
       const source = directoryHostOwner(hostId);
       const live = source === "local" ? localOwner() : source;
       const row = readHostDirectoryEntry(hostId);
@@ -279,6 +284,7 @@ export function TaskMessageReader(props: SourceProps) {
     client,
     epicId,
     hostId,
+    own,
     owner,
     personal,
     team,
