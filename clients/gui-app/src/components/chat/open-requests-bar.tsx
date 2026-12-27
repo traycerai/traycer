@@ -1,6 +1,7 @@
 import {
   use,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -229,7 +230,10 @@ export function OpenRequestsStepper(props: {
   if (!several && !phone && entries[0].child !== null) return null;
   const step = (delta: 1 | -1): void => {
     let at = steppedIndex(entries, place, delta);
-    const atRest = place === null ? standingChild(entries, place, phone) : null;
+    const atRest =
+      place === null && slot !== null
+        ? standingChild(slot.store.getState(), phone)
+        : null;
     if (several && atRest !== null && entries[at].child === atRest) {
       at = (at + delta + entries.length) % entries.length;
     }
@@ -472,6 +476,10 @@ export function ChildRequestSlot(props: {
 }): ReactNode {
   const phone = useIsMobileViewport();
   const { request, chat } = props.entry;
+  const slot = use(OpenRequestsShownContext);
+  useLayoutEffect(() => {
+    if (slot !== null) slot.store.setState({ stoodRequestId: request.id });
+  }, [slot, request.id]);
   const place = currentPlace(useOpenRequestPlace());
   const landing =
     place !== null && place.entry.request.id === request.id ? place.landing : 0;

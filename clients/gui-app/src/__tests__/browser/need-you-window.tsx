@@ -94,7 +94,8 @@ import "@/index.css";
  * answer or a decision settles its request, as the host does.
  *
  * `window.__needYou` is what happens without the person: `reply` brings in
- * another message of the bot's, and `settleElsewhere` is a teammate answering.
+ * another message of the bot's, `askFromWorker` another request of a worker's,
+ * and `settleElsewhere` is a teammate answering.
  */
 
 const PARAMS = new URLSearchParams(window.location.search);
@@ -261,14 +262,22 @@ function sendSnapshot(chatId: string, callbacks: ChatStreamCallbacks): void {
 /** The whole-chat snapshot carries no open requests: each opens on its own. */
 function openRequests(chatId: string, callbacks: ChatStreamCallbacks): void {
   for (const request of requestsByChat.get(chatId) ?? []) {
-    callbacks.onRequestFrame({
-      kind: "requestOpened",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId,
-      request,
-    });
+    openRequest(chatId, callbacks, request);
   }
+}
+
+function openRequest(
+  chatId: string,
+  callbacks: ChatStreamCallbacks,
+  request: ChatRequest,
+): void {
+  callbacks.onRequestFrame({
+    kind: "requestOpened",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId,
+    request,
+  });
 }
 
 /** The host's answer to this window: the ack, then the request settled. */
@@ -329,6 +338,20 @@ Reflect.set(window, "__needYou", {
       botRow(`reply-${String(replies.length)}`, Date.now(), text, null),
     );
     sendSnapshot(BOT_ID, callbacks);
+  },
+  askFromWorker: (chatId: string, requestId: string): void => {
+    const callbacks = callbacksByChat.get(chatId);
+    if (callbacks === undefined) throw new Error(`${chatId} is not open`);
+    const request = commandRequest(
+      requestId,
+      "Clear the old copies of the test shop",
+      "shop clear --copies older-than-30d",
+    );
+    requestsByChat.set(chatId, [
+      ...(requestsByChat.get(chatId) ?? []),
+      request,
+    ]);
+    openRequest(chatId, callbacks, request);
   },
   settleElsewhere: (requestId: string): void => {
     for (const [chatId, requests] of requestsByChat) {

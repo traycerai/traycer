@@ -179,10 +179,9 @@ import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import {
   OpenRequestsShownContext,
   leaveRequests,
-  standingChild,
-  useOpenRequestPlace,
   useOpenRequestsShown,
   useOpenRequestsShownSlot,
+  useStandingChild,
   type OpenRequestsShown,
 } from "@/components/chat/open-requests-shown";
 import type { AutoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
@@ -1907,18 +1906,17 @@ function ComposerSurface(props: {
 
 /**
  * The child agent's open permission that stands above the dock's line
- * (`standingChild`); none while the requests' list is open. One just answered
+ * (`useStandingChild`); none while the requests' list is open. One just answered
  * stays for its moment, when it was the last one open too.
  */
 function ChildRequestSurface(props: {
   readonly shown: OpenRequestsShown | null;
 }): ReactNode {
-  const phone = useIsMobileViewport();
-  const place = useOpenRequestPlace();
+  const child = useStandingChild();
   const { shown } = props;
-  if (shown !== null && shown.line.list !== null) return null;
-  const child = standingChild(shown?.entries ?? [], place, phone);
-  if (child === null) return null;
+  if (child === null || (shown !== null && shown.line.list !== null)) {
+    return null;
+  }
   return (
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
       <ChildRequestSlot entry={child} />

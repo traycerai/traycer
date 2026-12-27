@@ -4,6 +4,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ChatDockRequestsLine } from "@/components/chat/chat-dock-compact-context";
 import type { OpenRequestEntry } from "@/components/chat/open-requests-text";
 import type { ChildChatRequest } from "@/components/chat/use-open-chat-requests";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 /** The open requests as the dock's line shows them. */
 export interface OpenRequestsShown {
@@ -36,6 +37,8 @@ export interface OpenRequestPlace {
 interface ShownState {
   readonly shown: OpenRequestsShown | null;
   readonly place: OpenRequestPlace | null;
+  /** The child's request whose card stood above the message box last. */
+  readonly stoodRequestId: string | null;
 }
 
 /**
@@ -55,7 +58,11 @@ export interface OpenRequestsShownSlot {
 export const OpenRequestsShownContext =
   createContext<OpenRequestsShownSlot | null>(null);
 
-const nothingShown = (): ShownState => ({ shown: null, place: null });
+const nothingShown = (): ShownState => ({
+  shown: null,
+  place: null,
+  stoodRequestId: null,
+});
 const NOTHING_SHOWN = createStore<ShownState>(nothingShown);
 
 /**
@@ -159,18 +166,37 @@ export function placeIndex(
  * The child's request whose card stands above the message box, or `null`.
  * While the person steps through the requests it is the current one's, when
  * that is a child's, and stays while its answer is shown. At rest it is the
- * first child's; a phone has no room for that and shows none.
+ * first child's, but the one already standing stays while it is open: another
+ * that opens never takes its place under the person's hands. A phone has no
+ * room for one at rest and shows none.
  */
 export function standingChild(
-  entries: ReadonlyArray<OpenRequestEntry>,
-  place: OpenRequestPlace | null,
+  state: ShownState,
   phone: boolean,
 ): ChildChatRequest | null {
+  const { place, stoodRequestId } = state;
+  const entries = state.shown?.entries ?? [];
   if (place?.phase === "answered") return place.entry.child;
   const at = placeIndex(entries, place);
   if (at !== -1) return entries[at].child;
   if (phone || (place !== null && entries.length > 1)) return null;
-  return entries.find((entry) => entry.child !== null)?.child ?? null;
+  const children = entries.flatMap(({ child }) =>
+    child === null ? [] : [child],
+  );
+  return (
+    children.find(({ request }) => request.id === stoodRequestId) ??
+    children.at(0) ??
+    null
+  );
+}
+
+/** {@link standingChild} of the chat this is drawn in. */
+export function useStandingChild(): ChildChatRequest | null {
+  const slot = useContext(OpenRequestsShownContext);
+  const phone = useIsMobileViewport();
+  return useStore(slot === null ? NOTHING_SHOWN : slot.store, (state) =>
+    standingChild(state, phone),
+  );
 }
 
 /**
