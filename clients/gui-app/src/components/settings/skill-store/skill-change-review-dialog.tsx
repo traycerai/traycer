@@ -146,7 +146,7 @@ export function SkillChangeReviewDialog(props: {
     steps: props.steps,
   });
   const content = useRef<HTMLDivElement>(null);
-  const focusAfterClose = useFocusAfterClose(null);
+  const focusAfterClose = useFocusAfterClose(null, null);
   const drawnReview = useRef(onScreen.key);
   useLayoutEffect(() => {
     if (drawnReview.current === onScreen.key) return;
@@ -1121,6 +1121,7 @@ function NewSkillReviewSummary(props: {
           reaches further once accepted. */}
       {reviewer ? (
         <DecisionNotes
+          skill={skill}
           change={change}
           inUseWhereMade={skill.mode === "self_evolving"}
           restores={false}

@@ -621,7 +621,9 @@ function WaitingTableRow(props: {
         className="col-start-2 row-start-1 flex min-w-0 flex-col"
       >
         <span className="flex min-w-0 items-center gap-1.5 font-medium">
-          <RowOpener className="">{name}</RowOpener>
+          <RowOpener rowKey={skill.skillId} className="">
+            {name}
+          </RowOpener>
           <EditedHere row={row} />
         </span>
         <span className="truncate text-ui-xs text-muted-foreground">

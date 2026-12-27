@@ -86,13 +86,7 @@ function useRereadOnChange(
   }, [environmentId, stage]);
 }
 
-export function useTeamsListing(args: {
-  readonly environmentId: string | null;
-  readonly canEdit: boolean;
-  readonly refetchServices: () => Promise<void>;
-  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
-}): TeamsListingRead {
-  const { environmentId, canEdit, onIssue } = args;
+export function useListedTeamsConnection(environmentId: string | null) {
   const query = useTeamsConnectionQuery(environmentId);
   // Keep the shared row from the services list when this viewer cannot read
   // the environment. A bot shared with them can still have its own app.
@@ -101,6 +95,17 @@ export function useTeamsListing(args: {
     query.error.kind === "not_readable"
       ? { state: "unavailable" }
       : query.data;
+  return { query, connection };
+}
+
+export function useTeamsListing(args: {
+  readonly environmentId: string | null;
+  readonly canEdit: boolean;
+  readonly refetchServices: () => Promise<void>;
+  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
+}): TeamsListingRead {
+  const { environmentId, canEdit, onIssue } = args;
+  const { query, connection } = useListedTeamsConnection(environmentId);
   useRereadOnChange(environmentId, connection, args.refetchServices);
   const change = useTeamsConnectionChange(useLiveFlag(canEdit));
   const slot = useWriteSlot<TeamsConnectionAction["action"]>();

@@ -31,7 +31,7 @@ import { createPageQueryClient } from "./page-query-client";
  * page says where. Real focus is the claim; jsdom keeps it on a control that a
  * browser would drop it from.
  *
- * Three changes wait, listed oldest first: `alpha` and `bravo`, ordinary ones, and
+ * Three changes wait, listed newest first: `alpha` and `bravo`, ordinary ones, and
  * `imported-notes`, a repository's update to a skill the team has edited, which
  * is accepted only through "Replace & approve". The store settles whatever it is
  * asked to.
@@ -82,9 +82,9 @@ interface Waiting {
 }
 
 const WAITING: readonly Waiting[] = [
-  { name: "alpha", minutesAgo: 30, source: null },
+  { name: "alpha", minutesAgo: 10, source: null },
   { name: "bravo", minutesAgo: 20, source: null },
-  { name: "imported-notes", minutesAgo: 10, source: "acme/kit" },
+  { name: "imported-notes", minutesAgo: 30, source: "acme/kit" },
 ];
 
 const settled = new Set<string>();

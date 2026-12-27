@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { MessageSquare } from "lucide-react";
 import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
@@ -19,6 +26,8 @@ import {
   useJiraAppActions,
 } from "@/components/task-bots/bot-channels/jira-app-view";
 import { ServiceRowActions } from "@/components/task-bots/bot-channels/service-row";
+import { newBotMessage } from "@/lib/new-bot-message";
+import { connectorShownAccount } from "./connector-selection";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -92,6 +101,8 @@ export function AskedJiraBot(props: {
   readonly accessRefused: boolean;
   readonly environmentId: string | null;
   readonly listings: readonly ConnectorListing[];
+  /** They are read, and no new read is on its way that could change them. */
+  readonly listingsSettled: boolean;
   /** Null while the list it needs can't be read. */
   readonly onConnectTools:
     | ((listing: ConnectorListing, opener: HTMLElement) => void)
@@ -108,20 +119,26 @@ export function AskedJiraBot(props: {
   )
     return null;
   const listing = props.listings.find(({ key }) => key === asked.key);
+  const offersTools = listing !== undefined && canConnectTools(listing);
+  const onlyBots =
+    props.listingsSettled &&
+    listing?.service !== undefined &&
+    !listing.blocked &&
+    !offersTools;
   return (
     <AddBotToJiraDialog
+      place={connectorShownAccount(listing?.service)}
       environmentId={environmentId}
       opener={asked.opener}
       onConnectTools={
-        onConnectTools !== null &&
-        listing !== undefined &&
-        canConnectTools(listing)
+        onConnectTools !== null && offersTools
           ? () => {
               onClose();
               onConnectTools(listing, asked.opener);
             }
           : null
       }
+      onlyBots={onlyBots}
       onClose={onClose}
     />
   );
@@ -129,10 +146,13 @@ export function AskedJiraBot(props: {
 
 /** Asks which bot should be in Jira, then puts it there. */
 function AddBotToJiraDialog(props: {
+  readonly place: string | null;
   readonly environmentId: string;
   readonly opener: HTMLElement;
-  /** Today's sign-in, for the tools alone. Null where they are connected. */
+  /** Today's sign-in, for the tools alone. Null where it can't start now. */
   readonly onConnectTools: (() => void) | null;
+  /** The tools are no answer here, and no read under way can make them one. */
+  readonly onlyBots: boolean;
   readonly onClose: () => void;
 }): ReactNode {
   const { environmentId, opener, onClose } = props;
@@ -154,6 +174,7 @@ function AddBotToJiraDialog(props: {
           <PickBot
             environmentId={environmentId}
             onConnectTools={props.onConnectTools}
+            onlyBots={props.onlyBots}
             onPicked={setAdding}
             onNewBot={
               newBot === null
@@ -162,7 +183,7 @@ function AddBotToJiraDialog(props: {
                     onClose();
                     newBot.open({
                       environmentId,
-                      message: "Add yourself to Jira",
+                      message: newBotMessage("jira", props.place),
                       opener,
                     });
                   }
@@ -180,6 +201,7 @@ function AddBotToJiraDialog(props: {
 function PickBot(props: {
   readonly environmentId: string;
   readonly onConnectTools: (() => void) | null;
+  readonly onlyBots: boolean;
   readonly onPicked: (bot: JiraAppBot) => void;
   /** Null where a new bot can't be made from here. */
   readonly onNewBot: (() => void) | null;
@@ -192,6 +214,19 @@ function PickBot(props: {
       canEdit && state !== "connected" && state !== "unavailable",
   );
   const offersNew = onNewBot !== null && read.data !== undefined;
+  // A new bot is all there is to press. Bots kept from an earlier read may lack
+  // the one just made, so the question waits for the fresh ones.
+  const straightToNew =
+    offersNew &&
+    props.onlyBots &&
+    bots.length === 0 &&
+    read.isSuccess &&
+    !read.isFetching;
+  const goStraightToNew = useEffectEvent(() => onNewBot?.());
+  useEffect(() => {
+    if (straightToNew) goStraightToNew();
+  }, [straightToNew]);
+  const offersRow = bots.length > 0 || offersNew || onConnectTools !== null;
   return (
     <>
       <DialogHeader>
@@ -209,40 +244,57 @@ function PickBot(props: {
           {JIRA_APP_COPY.noBots}
         </p>
       ) : null}
-      {bots.length === 0 && !offersNew ? null : (
+      {offersRow ? (
         <ul className="max-h-[50dvh] min-w-0 divide-y divide-border/60 overflow-y-auto rounded-lg border border-border/60">
           {bots.map((bot) => (
             <BotToAdd key={bot.botChatId} bot={bot} onPicked={props.onPicked} />
           ))}
           {offersNew ? (
-            <li>
-              <button
-                type="button"
-                className="flex min-h-11 w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-foreground/8"
-                onClick={onNewBot}
-              >
-                <NewBotLine />
-              </button>
-            </li>
+            <OtherAnswer onClick={onNewBot}>
+              <NewBotLine />
+            </OtherAnswer>
           ) : null}
+          <ToolsAlone onConnectTools={onConnectTools} />
         </ul>
-      )}
+      ) : null}
       <DialogFooter>
-        {onConnectTools === null ? null : (
-          <Button
-            type="button"
-            variant="ghost"
-            className="sm:mr-auto"
-            onClick={onConnectTools}
-          >
-            {JIRA_APP_COPY.connectTools}
-          </Button>
-        )}
         <Button type="button" variant="ghost" onClick={props.onClose}>
           {COPY.cancel}
         </Button>
       </DialogFooter>
     </>
+  );
+}
+
+function ToolsAlone(props: {
+  readonly onConnectTools: (() => void) | null;
+}): ReactNode {
+  if (props.onConnectTools === null) return null;
+  return (
+    <OtherAnswer onClick={props.onConnectTools}>
+      <span className="flex size-5 shrink-0 items-center justify-center">
+        <MessageSquare aria-hidden className="size-3.5" />
+      </span>
+      {JIRA_APP_COPY.toolsAlone}
+    </OtherAnswer>
+  );
+}
+
+/** An answer that is none of the bots. */
+function OtherAnswer(props: {
+  readonly onClick: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <li>
+      <button
+        type="button"
+        className="flex min-h-11 w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-foreground/8"
+        onClick={props.onClick}
+      >
+        {props.children}
+      </button>
+    </li>
   );
 }
 
@@ -350,7 +402,7 @@ function AddingBotFooter(props: {
 }): ReactNode {
   const { bot, jiraApp, onClose } = props;
   const phone = useBotEditorSheet();
-  const actions = useJiraAppActions(jiraApp, MAY_CHANGE, () => undefined);
+  const actions = useJiraAppActions(jiraApp, MAY_CHANGE, () => undefined, []);
   const state = jiraApp.query.data?.state;
   const refused = jiraAppRefused(jiraApp);
   const next = jiraAppNext(jiraApp);

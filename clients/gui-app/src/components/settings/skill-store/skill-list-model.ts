@@ -187,9 +187,14 @@ function notInUse(
   };
 }
 
+/** They have names and no ids. */
+export function traycerRowKey(name: string): string {
+  return `traycer:${name}`;
+}
+
 function traycerRow(skill: TraycerSkill, owner: SkillOwner): ListRow {
   return {
-    key: `traycer:${skill.name}`,
+    key: traycerRowKey(skill.name),
     skill: null,
     name: skill.name,
     descriptionLine: collapseToSingleLine(skill.description),

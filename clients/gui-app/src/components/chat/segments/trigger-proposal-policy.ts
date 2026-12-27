@@ -19,6 +19,7 @@ export type ProposalView =
   | {
       readonly action: "manage";
       readonly status: string;
+      readonly edited: boolean;
       readonly binding: BotBindingsList["bindings"][number];
     }
   | { readonly action: "connect"; readonly status: string | null }
@@ -79,11 +80,7 @@ export function triggerProposalView(input: ProposalRead): ProposalView {
     case "bound":
       return triggerView(input, list, decision);
     case "removed":
-      // A card that reads as the trigger's row goes on after a person's edit.
-      if (
-        decision.edited !== undefined &&
-        rowProvider(input.proposal.catalogueId) !== null
-      )
+      if (decision.edited !== undefined)
         return triggerView(input, list, decision.edited);
       return {
         action: "none",
@@ -105,7 +102,39 @@ function triggerView(
   const binding = matches[0];
   if (matches.length !== 1 || binding.createdAt !== createdAt)
     return unavailable;
-  return { action: "manage", status: boundStatus(input, binding), binding };
+  const { proposal, descriptors, blockId } = input;
+  const changed = list.proposalDecision?.state === "removed";
+  // Adding an event keeps the receipt bound as long as the original event
+  // still matches. A duplicate can point at somebody else's existing rule.
+  const edited =
+    rowProvider(proposal.catalogueId) === null &&
+    (changed || (binding.originRef === blockId && binding.triggers.length > 1));
+  if (
+    edited &&
+    changed &&
+    // GitHub and Jira can still route an installed rule through an
+    // account other than the one offered for new triggers.
+    binding.provider !== "github" &&
+    binding.provider !== "jira" &&
+    !serviceUnread(descriptors, binding.provider)
+  ) {
+    const service = descriptors?.providers.find(
+      ({ provider }) => provider === binding.provider,
+    );
+    if (
+      service &&
+      !service.installs.some(
+        ({ installKey }) => installKey === binding.installKey,
+      )
+    )
+      return { action: "none", status: "Disconnected" };
+  }
+  return {
+    action: "manage",
+    status: boundStatus(input, binding),
+    binding,
+    edited,
+  };
 }
 
 function boundStatus(

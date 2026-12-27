@@ -31,6 +31,7 @@ export {
 } from "@/stores/epics/open-epic/session-registry";
 export type { EpicSessionTransportCloseTrigger } from "@/stores/epics/open-epic/session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
@@ -454,11 +455,20 @@ function sameChatRecord(
   return true;
 }
 
+/** The chats of a live session as they are drawn, for the marks they wear. */
+function drawnChats(
+  handle: OpenEpicStoreHandle | null,
+): ChatsSlice | undefined {
+  return handle === null
+    ? undefined
+    : taskAsDrawn(handle.store.getState()).chats;
+}
+
 function liveChatEpicEntries(
   canonicalEpicIds: ReadonlyArray<string>,
 ): Array<readonly [string, string]> {
   return canonicalEpicIds.flatMap((epicId) =>
-    (registry.peek(epicId)?.store.getState().chats.allIds ?? []).map(
+    (drawnChats(registry.peek(epicId))?.allIds ?? []).map(
       (chatId): readonly [string, string] => [chatId, epicId],
     ),
   );
@@ -472,9 +482,7 @@ function createLiveChatProjector() {
   let version = 0;
   return (ids: ReadonlyArray<string>) => {
     const handles = ids.map((id) => registry.peek(id));
-    const allIds = handles.map(
-      (handle) => handle?.store.getState().chats.allIds,
-    );
+    const allIds = handles.map((handle) => drawnChats(handle)?.allIds);
     if (
       previous !== null &&
       handles.length === previousHandles.length &&
@@ -522,7 +530,7 @@ function liveChatHostEntries(
   canonicalEpicIds: ReadonlyArray<string>,
 ): Array<readonly [string, string]> {
   return canonicalEpicIds.flatMap((epicId) => {
-    const chats = registry.peek(epicId)?.store.getState().chats;
+    const chats = drawnChats(registry.peek(epicId));
     if (chats === undefined) return [];
     return chats.allIds.flatMap((chatId): Array<readonly [string, string]> => {
       const hostId = Object.hasOwn(chats.byId, chatId)
@@ -569,7 +577,7 @@ function createLiveChatHostProjector() {
   let version = 0;
   return (ids: ReadonlyArray<string>) => {
     const handles = ids.map((id) => registry.peek(id));
-    const chats = handles.map((handle) => handle?.store.getState().chats);
+    const chats = handles.map(drawnChats);
     if (
       previous !== null &&
       handles.length === previousHandles.length &&

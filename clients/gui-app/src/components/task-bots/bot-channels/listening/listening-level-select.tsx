@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
-import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  ConnectorPlaceRow,
+  PlaceLevel,
+} from "@traycer/protocol/environment/connector-places";
 import { levelChoices } from "@/components/task-bots/bot-channels/listening/listening-levels";
 import {
   fullRowName,
@@ -39,7 +41,7 @@ export function ListeningLevelSelect(props: {
   /** Discord keeps messages that mention no bot from Traycer. */
   readonly mentionsOnly: boolean;
   readonly row: ConnectorPlaceRow;
-  readonly offered: readonly ListeningLevel[];
+  readonly offered: readonly PlaceLevel[];
   readonly locked: boolean;
 }): ReactNode {
   const { mentionsOnly, row } = props;
@@ -51,17 +53,21 @@ export function ListeningLevelSelect(props: {
     row,
   );
   // Holds the level being saved, which is drawn until its save has settled.
-  const slot = useWriteSlot<ListeningLevel>();
+  const slot = useWriteSlot<PlaceLevel>();
   const [open, setOpen] = useState(false);
   const saving = slot.holder !== null;
   // Shut for good, so that it does not open by itself once the lock lifts.
   if (props.locked && open) setOpen(false);
   const level = slot.holder ?? row.level;
-  const choices = levelChoices(
-    // Named all the same, with the reason it is off.
-    mentionsOnly ? ["everything", "mentions"] : props.offered,
-    row.level,
-  );
+  const canTurnOff =
+    row.thread === null &&
+    row.kind !== "direct" &&
+    props.offered.includes("off");
+  // Discord still names Everything, with the reason it is unavailable.
+  const offered: readonly PlaceLevel[] = mentionsOnly
+    ? ["everything", "mentions", ...(canTurnOff ? ["off" as const] : [])]
+    : props.offered.filter((choice) => choice !== "off" || canTurnOff);
+  const choices = levelChoices(offered, row.level);
   function pick(value: string): void {
     const picked = choices.find((choice) => choice === value);
     if (picked === undefined) return;
@@ -89,11 +95,15 @@ export function ListeningLevelSelect(props: {
           className="shrink-0 pointer-coarse:min-h-11"
           onKeyDown={ignoreTypedLetter}
         >
-          <SelectValue />
+          <SelectValue>
+            {level === "off"
+              ? levelLabel(props.provider, row, level)
+              : undefined}
+          </SelectValue>
         </SelectTrigger>
         <SelectContent align="end">
           {choices.map((choice) =>
-            mentionsOnly && choice !== "mentions" ? (
+            mentionsOnly && choice !== "mentions" && choice !== "off" ? (
               <SelectItem key={choice} value={choice} align="start" disabled>
                 <span className="flex flex-col">
                   {levelLabel(props.provider, row, choice)}

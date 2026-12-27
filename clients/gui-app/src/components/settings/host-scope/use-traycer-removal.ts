@@ -1,0 +1,71 @@
+import { useEffect, useId, useState } from "react";
+import type { UseMutationResult } from "@tanstack/react-query";
+import type {
+  TraycerRemoved,
+  TraycerUninstallResult,
+} from "@traycer-clients/shared/platform/runner-host";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { useLocalHostForegroundRun } from "@/hooks/host/use-local-host-foreground-run";
+import { useRunnerUninstallTraycer } from "@/hooks/runner/use-runner-uninstall-traycer-mutation";
+import { HOST_FOREGROUND_REMOVE_TRAYCER_REASON } from "@/lib/host/host-lifecycle-copy";
+
+export interface TraycerRemoval {
+  readonly uninstall: UseMutationResult<TraycerUninstallResult, Error, void>;
+  /**
+   * What the last removal that RAN left; a `declined` one removed nothing. A
+   * retry keeps it while it runs, and when it fails or is declined.
+   */
+  readonly removed: TraycerRemoved | null;
+  /**
+   * THIS machine's host was started in a terminal: removing Traycer would stop
+   * a run this app did not start, and the CLI refuses it. Withheld with the
+   * reason on every control that removes: the one that asks, its confirm (a
+   * run that began under an open dialog) and the incomplete state's retry.
+   */
+  readonly blockedReason: string | null;
+  readonly reasonId: string;
+  readonly canEdit: boolean;
+  readonly canEditNow: () => boolean;
+}
+
+/** Uninstalling Traycer from this computer, over the local CLI bridge. */
+export function useTraycerRemoval(canEdit: boolean): TraycerRemoval {
+  const canEditNow = useLiveFlag(canEdit);
+  const uninstall = useRunnerUninstallTraycer();
+  const blockedReason = useLocalHostForegroundRun()
+    ? HOST_FOREGROUND_REMOVE_TRAYCER_REASON
+    : null;
+  const [removed, setRemoved] = useState<TraycerRemoved | null>(null);
+  // Adjusted during render: the mutation forgets its answer when a retry starts.
+  if (
+    uninstall.isSuccess &&
+    uninstall.data.kind === "removed" &&
+    uninstall.data !== removed
+  ) {
+    setRemoved(uninstall.data);
+  }
+  return {
+    uninstall,
+    removed,
+    blockedReason,
+    reasonId: useId(),
+    canEdit,
+    canEditNow,
+  };
+}
+
+/**
+ * An open confirm for a verb the person may no longer use. Closed for good,
+ * not only hidden, so it never comes back by itself with the permission.
+ */
+export function useRemovalConfirmOpen(
+  open: boolean,
+  allowed: boolean,
+  onOpenChange: (open: boolean) => void,
+): boolean {
+  const withdrawn = open && !allowed;
+  useEffect(() => {
+    if (withdrawn) onOpenChange(false);
+  }, [withdrawn, onOpenChange]);
+  return open && allowed;
+}

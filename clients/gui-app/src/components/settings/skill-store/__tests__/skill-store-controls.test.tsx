@@ -349,7 +349,7 @@ describe("the review of a waiting change", () => {
   });
 
   it("shows anyone else the same change with no Accept or Decline and no notes about a decision", async () => {
-    // Self-evolving: a reviewer would see the "Already in use" note; a member does not.
+    // Self-evolving: a reviewer would see the "already use" note; a member does not.
     const shell = shellWithOneSkill({
       reviewer: false,
       mode: "self_evolving",
@@ -375,7 +375,7 @@ describe("the review of a waiting change", () => {
     expect(
       within(review).queryByRole("button", { name: "Decline" }),
     ).toBeNull();
-    expect(within(review).queryByText(/Already in use/)).toBeNull();
+    expect(within(review).queryByText(/already use/)).toBeNull();
 
     const closes = within(review).getAllByRole("button", { name: "Close" });
     await user.click(closes[closes.length - 1]);

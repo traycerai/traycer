@@ -78,9 +78,8 @@ function snapshotFrame(extra: Record<string, unknown>) {
 }
 
 describe("chat.subscribe@1.72", () => {
-  it("is the newest line, with 1.71's client frames", () => {
+  it("is a line of its own, with 1.71's client frames", () => {
     expect(CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR).toBe(72);
-    expect(line.latestMinor).toBe(74);
     expect(line.versions[72].contract).toBe(chatSubscribeV172);
     expect(chatSubscribeV172.clientFrameSchema).toBe(
       chatSubscribeV171.clientFrameSchema,
