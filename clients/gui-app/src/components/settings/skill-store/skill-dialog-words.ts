@@ -1,3 +1,4 @@
+import { SKILL_MAX_MEGABYTES } from "@/lib/skill-store/skill-drop";
 import {
   isNewSkill,
   isRestore,
@@ -26,6 +27,7 @@ import {
   whereShown,
   possessive,
   sourceUpdateName,
+  usedHereFirst,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
@@ -80,14 +82,38 @@ export const NO_CHANGES = "No changes.";
 /** In place of a diff, under a move that changes no file. */
 export const NO_FILE_CHANGES = "No file changes.";
 
-/** The one question before "Who gets it" narrows a skill; the line under it says who loses it. */
-export function narrowTitle(name: string): string {
-  return `Narrow ${name}?`;
+/**
+ * When agents get what a person adds: at once, in the environment at once and
+ * in everyone's Personal once an admin approves, or all of them only then.
+ */
+export type AddedFor = "at_once" | "here_first" | "once_approved";
+
+/** Under the fields of Add skill; null where there is nothing to wait for. */
+export function addedForLine(
+  usedFrom: AddedFor,
+  environment: string,
+  count: number,
+): string | null {
+  switch (usedFrom) {
+    case "at_once":
+      return null;
+    case "here_first":
+      return usedHereFirst(environment, count);
+    case "once_approved":
+      return count === 1
+        ? "Agents use it once an admin approves it."
+        : "Agents use them once an admin approves them.";
+  }
 }
 
 /** Under Add skill's drop area, for anything given that is not one skill. */
 export function notASkillLine(label: string): string {
   return `${label} is not a skill. It needs a SKILL.md with a name and a description.`;
+}
+
+/** In the same place, for a skill that the store would not take. */
+export function tooLargeLine(label: string): string {
+  return `${label} is too large. A skill can have up to ${String(SKILL_MAX_MEGABYTES)} MB.`;
 }
 
 /** Beside the name Add skill read, for a name only Traycer's skills may have. */

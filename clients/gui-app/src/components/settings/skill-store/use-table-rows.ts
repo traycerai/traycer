@@ -58,6 +58,7 @@ export interface TableRows<Row> {
 /** The first row under a table's heads, which are its first. */
 export const FIRST_ROW_INDEX = 2;
 
+/** What the person set on a table. */
 interface RowsView {
   readonly search: string;
   /** What is ticked in each column, by its id. */
@@ -66,7 +67,26 @@ interface RowsView {
   readonly folding: Folding;
 }
 
+/** A {@link RowsView}, held over the table so that it stands when the table shows again. */
+export interface KeptRowsView {
+  readonly view: RowsView;
+  readonly onView: (change: (view: RowsView) => RowsView) => void;
+  /** Back to how the table first opened. */
+  readonly onReset: () => void;
+}
+
 const NOTHING_TICKED: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+
+export function useKeptRowsView(opensGroupedBy: string | null): KeptRowsView {
+  const opening: RowsView = {
+    search: "",
+    ticks: NOTHING_TICKED,
+    groupBy: opensGroupedBy,
+    folding: ALL_OPEN,
+  };
+  const [view, onView] = useState(opening);
+  return { view, onView, onReset: () => onView(opening) };
+}
 
 /** `rows` in the order they are to stand, and what the person set on them. */
 export function useTableRows<Row>(input: {
@@ -76,15 +96,10 @@ export function useTableRows<Row>(input: {
   readonly wordsOf: (row: Row) => string;
   readonly filterBy: readonly RowColumn<Row>[];
   readonly groupings: readonly RowColumn<Row>[];
-  readonly opensGroupedBy: string | null;
+  readonly kept: KeptRowsView;
 }): TableRows<Row> {
   const { wordsOf, groupings } = input;
-  const [view, setView] = useState<RowsView>({
-    search: "",
-    ticks: NOTHING_TICKED,
-    groupBy: input.opensGroupedBy,
-    folding: ALL_OPEN,
-  });
+  const { view, onView: setView } = input.kept;
   const rows =
     typeof input.rows === "function" ? input.rows(view.groupBy) : input.rows;
   const searchField = useRef<HTMLInputElement>(null);

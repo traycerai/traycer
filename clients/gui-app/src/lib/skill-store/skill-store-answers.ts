@@ -144,6 +144,8 @@ function normalizeRepoSource(
 const savedByAgentSchema = z.object({
   taskId: z.string(),
   chatId: z.string(),
+  /** Null from a server from before it was sent. */
+  kind: z.enum(["bot", "worker", "agent"]).nullable().default(null).catch(null),
   blockId: z.string(),
   name: z.string().nullable().default(null),
   taskName: z.string().nullable().default(null),
@@ -878,7 +880,10 @@ export type SkillLogView = "history" | "unseen";
 export const skillLogSchema = z.object({
   readAt: z.number(),
   seenUpTo: z.number().nullable(),
-  entries: z.array(skillLogEntrySchema),
+  /** Read one by one: what this build does not know yet leaves the others. */
+  entries: z
+    .array(skillLogEntrySchema.nullable().catch(null))
+    .transform((entries) => entries.filter((entry) => entry !== null)),
 });
 export type SkillLog = z.infer<typeof skillLogSchema>;
 

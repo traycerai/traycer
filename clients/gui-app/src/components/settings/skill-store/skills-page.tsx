@@ -72,6 +72,7 @@ import { useComparedChangesReadAhead } from "./skill-version-change";
 import { TraycerSkillDialog } from "./traycer-skill-dialog";
 import { ViewerLock } from "./viewer-lock";
 import { useAskedPage } from "./use-asked-page";
+import { useKeptTables } from "./use-kept-tables";
 import {
   SkillChangeReviewDialog,
   type Said,
@@ -124,6 +125,7 @@ export function SkillsPage(props: {
   const failed = lists.status === "failed";
   const [tab, setTab] = useState<SkillsPageTab>("shared");
   const tables = useSkillTables();
+  const kept = useKeptTables();
   const selection = usePageSelection({
     environmentId,
     listState: lists.listState,
@@ -143,6 +145,9 @@ export function SkillsPage(props: {
   const addSkill = useAddSkillOpen(canAdd);
   const pageOpen = useAskedPage(environmentId, ({ opens }) => {
     if (typeof opens === "string") {
+      // Nothing set before may hide what the bell told of.
+      if (opens === "activity") kept.history.onReset();
+      else kept.needsApproval.onReset();
       showTab(opens === "activity" ? "history" : "needs-approval");
       return;
     }
@@ -259,6 +264,7 @@ export function SkillsPage(props: {
                   rows={read.waiting}
                   newSkillsMode={read.list.newSkillsMode}
                   newSkillsIn={read.list.newSkillsIn}
+                  kept={kept.needsApproval}
                   onSources={() => moveToTab("sources")}
                   onOpenReview={(row, through) =>
                     openManually({
@@ -278,6 +284,7 @@ export function SkillsPage(props: {
               key={pageOpen?.opens === "activity" ? pageOpen.id : null}
               environment={environment}
               rows={read?.rows}
+              kept={kept.history}
               onOpen={openManually}
               onSources={() => moveToTab("sources")}
             />
@@ -293,7 +300,7 @@ export function SkillsPage(props: {
             />
           </TabsContent>
           <TabsContent value="installed" tabIndex={-1}>
-            <InstalledTab />
+            <InstalledTab kept={kept.installed} />
           </TabsContent>
         </Tabs>
         {read === null ? null : (
@@ -312,6 +319,7 @@ export function SkillsPage(props: {
             onAdded={(shownOn) => {
               if (shownOn === "shared")
                 tables.showAll(addSkill.open?.bot ?? null, NO_TICKS);
+              else if (shownOn === "history") kept.history.onReset();
               moveToTab(shownOn);
             }}
             onClose={addSkill.closeAddSkill}

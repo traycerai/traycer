@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
+  laterSkillsStart,
   useLaterRepositorySkillsAppliesToChange,
   useLaterRepositorySkillsChange,
   useSkillRepositoryBusy,
@@ -114,7 +115,7 @@ export function RepositoryRow(props: {
             name={name}
             mayPropose={repository.mayPropose}
             reviewer={reviewer}
-            start={start.isPending ? start.variables : laterStart(follow)}
+            start={start.isPending ? start.variables : laterSkillsStart(follow)}
             onStart={start.mutate}
             appliesTo={
               appliesTo.isPending
@@ -144,14 +145,6 @@ export function RepositoryRow(props: {
       }
     />
   );
-}
-
-function laterStart({
-  laterOn,
-  agentsPropose,
-}: NonNullable<SkillRepository["follow"]>): LaterSkillsStart {
-  if (!laterOn) return "off";
-  return agentsPropose ? "auto_update_proposing" : "auto_update";
 }
 
 /** How many of its skills are here, and of how many for an import that took only some, unless following brings the rest. */

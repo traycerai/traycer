@@ -13,12 +13,18 @@ import {
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
-import { skillStoreMutationKeys } from "@/lib/query-keys";
+import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
+  appliesToOf,
   appliesToWire,
+  sameAppliesTo,
   type AppliesTo,
 } from "@/lib/skill-store/skill-applies-to";
-import type { SkillRepositoryChecked } from "@/lib/skill-store/skill-store-answers";
+import type {
+  SkillList,
+  SkillRepository,
+  SkillRepositoryChecked,
+} from "@/lib/skill-store/skill-store-answers";
 import {
   checkSkillRepository,
   NewSkillsFolderRefusedError,
@@ -27,8 +33,24 @@ import {
   type SkillSettingChange,
   type SkillsOfStopped,
 } from "@/lib/skill-store/skill-store-call";
-import { useSkillStoreViewer } from "./use-skill-store-reads";
+import {
+  answerOrSeen,
+  failedLine,
+  readList,
+  readRepositories,
+} from "@/lib/skill-store/skill-write";
+import {
+  useSkillStoreViewer,
+  type SkillListAnswer,
+} from "./use-skill-store-reads";
 import { rereadSkillLists } from "./use-skill-store-writes";
+
+/** What the store held of the environment's settings when it was last read. */
+interface SettingsHeld {
+  /** Null while it is not read. */
+  readonly list: SkillList | null;
+  readonly repositories: readonly SkillRepository[];
+}
 
 /**
  * Sets one of the environment's settings for its skills, which the store lets
@@ -40,13 +62,27 @@ function useSkillSettingWrite<Picked>(
   environmentId: string,
   write: {
     /** What the pick changes, in order. All of it is one press. */
-    readonly changes: (picked: Picked) => readonly SkillSettingChange[];
+    readonly changes: (
+      picked: Picked,
+      held: SettingsHeld,
+    ) => readonly SkillSettingChange[];
+    readonly isHeld: (picked: Picked, held: SettingsHeld) => boolean;
     readonly failure: (picked: Picked) => string;
   },
 ): UseMutationResult<void, Error, Picked> {
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const mutationKey = skillStoreMutationKeys.settings(userId, environmentId);
+  const held = (): SettingsHeld => ({
+    list:
+      queryClient.getQueryData<SkillListAnswer>(
+        skillStoreQueryKeys.list(userId, environmentId),
+      ) ?? null,
+    repositories:
+      queryClient.getQueryData<readonly SkillRepository[]>(
+        skillStoreQueryKeys.repositories(userId, environmentId),
+      ) ?? [],
+  });
   return useMutation({
     mutationKey,
     // One after the other, in the order they were pressed. So no control is
@@ -55,8 +91,21 @@ function useSkillSettingWrite<Picked>(
     mutationFn: async (picked: Picked) => {
       if (auth === null || userId === null) throw new Error("Sign in again.");
       const press = crypto.randomUUID();
-      for (const change of write.changes(picked))
-        await writeSkillSetting({ auth, environmentId, userId }, press, change);
+      const caller = { auth, environmentId, userId };
+      await answerOrSeen(
+        async () => {
+          for (const change of write.changes(picked, held()))
+            await writeSkillSetting(caller, press, change);
+          return true;
+        },
+        async () => {
+          const [list, repositories] = await Promise.all([
+            readList(caller),
+            readRepositories(caller),
+          ]);
+          return write.isHeld(picked, { list, repositories }) ? true : null;
+        },
+      );
     },
     onError: (error, picked) => {
       // The account changed before an answer: nothing here is this person's
@@ -64,9 +113,9 @@ function useSkillSettingWrite<Picked>(
       if (error instanceof SupersededAuthEraError) return;
       // The window that asks for the folder says it.
       if (error instanceof NewSkillsFolderRefusedError) return;
-      toastFromAuthError(error, write.failure(picked));
+      toastFromAuthError(error, failedLine(error, write.failure(picked)));
     },
-    // Also after a failure: one that got no answer may still have been made.
+    // Also after a failure: one of several changes may have been made.
     onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
   });
 }
@@ -75,6 +124,7 @@ function useSkillSettingWrite<Picked>(
 export function useSkillsSwitch(environmentId: string) {
   return useSkillSettingWrite<boolean>(environmentId, {
     changes: (on) => [{ setting: "agents_change_skills", on }],
+    isHeld: (on, { list }) => list?.agentsChangeSkills === on,
     failure: (on) =>
       on
         ? "Couldn't let agents add and edit skills."
@@ -94,6 +144,14 @@ export type NewSkillsStart = Extract<
 export function useNewSkillsStartChange(environmentId: string) {
   return useSkillSettingWrite<NewSkillsStart>(environmentId, {
     changes: (start) => [{ setting: "new_skills", start }],
+    isHeld: (start, { list }) => {
+      if (list === null) return false;
+      const { newSkillsIn, newSkillsMode } = list;
+      return start.as === "pull_request"
+        ? newSkillsIn?.sourceId === start.sourceId &&
+            newSkillsIn.folder === start.folder
+        : newSkillsIn === null && newSkillsMode === start.as;
+    },
     failure: () => NEW_SKILLS_FAILED,
   });
 }
@@ -102,6 +160,7 @@ export function useNewSkillsStartChange(environmentId: string) {
 export function useLaterTraycerSkillsChange(environmentId: string) {
   return useSkillSettingWrite<boolean>(environmentId, {
     changes: (on) => [{ setting: "later_traycer_skills", on }],
+    isHeld: (on, { list }) => list?.laterTraycerSkillsOn === on,
     failure: () => NEW_SKILLS_FAILED,
   });
 }
@@ -109,24 +168,52 @@ export function useLaterTraycerSkillsChange(environmentId: string) {
 /** How a skill starts that a followed repository adds later. */
 export type LaterSkillsStart = "auto_update" | "auto_update_proposing" | "off";
 
+type Follow = NonNullable<SkillRepository["follow"]>;
+
+export function laterSkillsStart({
+  laterOn,
+  agentsPropose,
+}: Follow): LaterSkillsStart {
+  if (!laterOn) return "off";
+  return agentsPropose ? "auto_update_proposing" : "auto_update";
+}
+
+function followHeld(
+  { repositories }: SettingsHeld,
+  sourceId: string,
+): Follow | null {
+  return (
+    repositories.find((repository) => repository.sourceId === sourceId)
+      ?.follow ?? null
+  );
+}
+
 /** Sets how a skill starts that the followed repository adds later. */
 export function useLaterRepositorySkillsChange(
   environmentId: string,
   sourceId: string,
 ) {
   return useSkillSettingWrite<LaterSkillsStart>(environmentId, {
-    // Off says nothing of the mode, which stays as it was for when they are on.
-    changes: (start) => [
-      ...(start === "off"
-        ? []
-        : [
-            laterRepositorySkills(sourceId, {
-              set: "agents_propose",
-              agentsPropose: start === "auto_update_proposing",
-            }),
-          ]),
-      laterRepositorySkills(sourceId, { set: "on", on: start !== "off" }),
-    ],
+    changes: (start, held) => {
+      const turned = laterRepositorySkills(sourceId, {
+        set: "on",
+        on: start !== "off",
+      });
+      // Off says nothing of the mode, which stays as it was for when they are on.
+      if (start === "off") return [turned];
+      const mode = laterRepositorySkills(sourceId, {
+        set: "agents_propose",
+        agentsPropose: start === "auto_update_proposing",
+      });
+      // Those that are on are not turned on again: another admin may have turned them off since.
+      return followHeld(held, sourceId)?.laterOn === true
+        ? [mode]
+        : [mode, turned];
+    },
+    isHeld: (start, held) => {
+      const follow = followHeld(held, sourceId);
+      return follow !== null && laterSkillsStart(follow) === start;
+    },
     failure: () => NEW_SKILLS_FAILED,
   });
 }
@@ -143,6 +230,12 @@ export function useLaterRepositorySkillsAppliesToChange(
         appliesTo: appliesToWire(appliesTo),
       }),
     ],
+    isHeld: (appliesTo, held) => {
+      const follow = followHeld(held, sourceId);
+      return (
+        follow !== null && sameAppliesTo(appliesToOf(follow.places), appliesTo)
+      );
+    },
     failure: () => "Couldn't change who gets new skills.",
   });
 }
@@ -204,16 +297,30 @@ export function useSkillRepositoryStop(
       mutationFn: (skills: SkillsOfStopped, write: WritePress) => {
         if (auth === null || userId === null) throw new Error("Sign in again.");
         const caller = { auth, environmentId, userId };
-        return onWritePress(write, "skills.repository.stop", null, () =>
-          stopFollowingSkillRepository(caller, sourceId, skills),
-        );
+        return onWritePress(write, "skills.repository.stop", null, async () => {
+          await answerOrSeen(
+            async () => {
+              await stopFollowingSkillRepository(caller, sourceId, skills);
+              return true;
+            },
+            async () =>
+              (await readRepositories(caller)).some(
+                (each) => each.sourceId === sourceId && each.follow !== null,
+              )
+                ? null
+                : true,
+          );
+        });
       },
       onSuccess: () => {
         toast.success(`Stopped following ${name}.`);
       },
       onError: (error) => {
         if (error instanceof SupersededAuthEraError) return;
-        toastFromAuthError(error, `Couldn't stop following ${name}.`);
+        toastFromAuthError(
+          error,
+          failedLine(error, `Couldn't stop following ${name}.`),
+        );
       },
       onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
     },

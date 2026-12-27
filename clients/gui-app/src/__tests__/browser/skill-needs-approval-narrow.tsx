@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { NeedsApproval } from "@/components/settings/skill-store/needs-approval";
+import { useKeptTables } from "@/components/settings/skill-store/use-kept-tables";
 import { waitingRows } from "@/components/settings/skill-store/skill-list-model";
 import {
   skillListSchema,
@@ -189,6 +190,21 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
+/** The panel as its page has it, which holds what is set on its table. */
+function NeedsApprovalOnItsPage(): ReactNode {
+  return (
+    <NeedsApproval
+      kept={useKeptTables().needsApproval}
+      environment={ENVIRONMENT}
+      rows={WAITING}
+      newSkillsMode={SKILLS.newSkillsMode}
+      newSkillsIn={SKILLS.newSkillsIn}
+      onSources={noop}
+      onOpenReview={noop}
+    />
+  );
+}
+
 export function Page(): ReactNode {
   return (
     <TestRouterProvider>
@@ -201,14 +217,7 @@ export function Page(): ReactNode {
           style={{ width: WIDTH_PX }}
           className="bg-background text-foreground"
         >
-          <NeedsApproval
-            environment={ENVIRONMENT}
-            rows={WAITING}
-            newSkillsMode={SKILLS.newSkillsMode}
-            newSkillsIn={SKILLS.newSkillsIn}
-            onSources={noop}
-            onOpenReview={noop}
-          />
+          <NeedsApprovalOnItsPage />
         </div>
       </FixtureProviders>
     </TestRouterProvider>

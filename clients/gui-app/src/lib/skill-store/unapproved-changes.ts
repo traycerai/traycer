@@ -1,10 +1,24 @@
+import type { SkillOpened } from "@/stores/tabs/settings-open-intent-store";
 import type { SkillHappened, SkillLogEntry } from "./skill-store-answers";
 import { authorName } from "./skill-store-words";
 
-/** The bell's line for one environment, and its newest change's time. */
+/** What the bell's line for one environment says and opens. */
 export interface ChangedWithoutApproval {
+  /** One skill's change by name, or how many skills changed. */
   readonly text: string;
+  /**
+   * The newest change the line counts: where it sorts among Recent
+   * activity's rows, and how far reading it moves the person's seen moment,
+   * so a change that arrives after the line was drawn stays unread.
+   */
   readonly at: number;
+  /** The one skill it names, at its change; null where History has to tell. */
+  readonly skill: NamedSkill | null;
+}
+
+export interface NamedSkill {
+  readonly skillId: string;
+  readonly opens: SkillOpened;
 }
 
 const MOVED = "changed who gets";
@@ -21,7 +35,12 @@ export function changedWithoutApproval(
   // What the newest entry about a skill did to it first tells of it.
   const skills = new Map<
     string,
-    { readonly who: string; readonly did: string; readonly name: string }
+    {
+      readonly who: string;
+      readonly did: string;
+      readonly name: string;
+      readonly skill: NamedSkill | null;
+    }
   >();
   for (const { by, lines } of entries)
     for (const line of lines)
@@ -30,10 +49,11 @@ export function changedWithoutApproval(
           who: authorName(by),
           did: didOf(line.happened),
           name: line.name,
+          skill: namedSkill(line.skillId, line.happened),
         });
   if (skills.size === 0) return null;
   const [newest, ...others] = skills.values();
-  const { who, did, name } = newest;
+  const { who, did, name, skill } = newest;
   const all =
     did !== MOVED && others.every((each) => each.did === did) ? did : "changed";
   return {
@@ -42,6 +62,22 @@ export function changedWithoutApproval(
         ? `${who} ${did} ${name}`
         : `${String(skills.size)} skills ${all} in ${environmentName}`,
     at: entries[0].at,
+    skill: others.length === 0 ? skill : null,
+  };
+}
+
+/** Null for one that nobody here gets any more: only History still has it. */
+function namedSkill(
+  skillId: string,
+  happened: SkillHappened,
+): NamedSkill | null {
+  if (happened.kind === "changed" && happened.places?.length === 0) return null;
+  return {
+    skillId,
+    opens:
+      "version" in happened
+        ? { kind: "history", version: happened.version }
+        : { kind: "skill" },
   };
 }
 

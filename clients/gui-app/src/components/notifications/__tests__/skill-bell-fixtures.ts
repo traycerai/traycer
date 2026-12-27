@@ -98,6 +98,8 @@ export function changedWithoutApprovalLine(
     environmentName: `Team ${index}`,
     text: `Skill ${index} changed`,
     at,
+    // As a line about several skills has it: pressed, it opens History.
+    skill: null,
   };
 }
 

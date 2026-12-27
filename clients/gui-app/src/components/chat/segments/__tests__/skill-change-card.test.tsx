@@ -1460,8 +1460,8 @@ describe("a card opens the change it stands for on the Skills page", () => {
     await waitFor(() =>
       expect(chosenEntry(dialog)).toContain("Tightened the steps"),
     );
-    // The worker's save, under its bot's name.
-    expect(chosenEntry(dialog)).toContain("Scribe");
+    // The worker's save, under its own name.
+    expect(chosenEntry(dialog)).toContain("Reword steps");
     expect(chosenEntry(dialog)).not.toContain("Current");
     await waitFor(() =>
       expect(diffLines()).toEqual({ removed: ["n1 text"], added: ["n2 text"] }),

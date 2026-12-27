@@ -190,6 +190,19 @@ export function authorWhere(author: Author): string | null {
   return shown.name === null ? "In a chat you can't open." : null;
 }
 
+/** The worker that did it, by its own name; null for anyone else, and for one this person cannot open. */
+export function workerName({ agent }: Author): string | null {
+  return agent?.kind === "worker" ? agent.name : null;
+}
+
+/** {@link authorWhere} of a worker: whose it is, too. */
+export function workerWhere({ bot, agent }: Author): string | null {
+  const task = agent?.taskName ?? null;
+  const name = bot?.name ?? null;
+  if (name === null) return task === null ? null : `In ${task}.`;
+  return `A worker of ${name}${task === null ? "" : `, in ${task}`}.`;
+}
+
 /**
  * A waiting change as its line names it: what it does first, then who asked,
  * with the one task or bot it applies to when it applies to only one.
@@ -434,6 +447,21 @@ export function taskOrBotName(place: TaskOrBotPlace): string {
 /** Over the table of a bot that works in a team's task but runs in Personal. */
 export function runsOnYourOwn(sandbox: boolean): string {
   return `Runs on your ${sandbox ? "sandbox" : "computer"}, with your Personal skills.`;
+}
+
+/** Of what a member adds for everyone's Personal too, where the team's agents need no approval. */
+export function usedHereFirst(environment: string, count: number): string {
+  const it = count === 1 ? "it" : "them";
+  return `Agents in ${environment} use ${it} at once. Members' own agents get ${it} once an admin approves.`;
+}
+
+/** Why a skill cannot have the name in its `SKILL.md`, with one it can have. */
+export function nameFormLine(name: string): string {
+  const like = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+  return `The name "${name}" can't be used. Use lowercase letters, numbers and hyphens, as in ${like === "" ? "plan-a-change" : like}.`;
 }
 
 /** After Add skill from a bot's table: what was added does not reach the bot, so no new row shows. */

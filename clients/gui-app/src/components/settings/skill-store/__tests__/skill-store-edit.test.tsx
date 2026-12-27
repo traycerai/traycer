@@ -19,6 +19,7 @@ import {
   whoGetsItButtonName,
   type ListedSkill,
 } from "./skill-store-test-support";
+import { nameRefused } from "./add-skill-test-support";
 
 const links = vi.hoisted(() => ({
   open: vi.fn<OpenLink>(() => Promise.resolve()),
@@ -537,6 +538,27 @@ describe("editing a skill's text on the page", () => {
     });
     expect(shell.writes()).toEqual([]);
     expect(textOf(dialog, "SKILL.md").value).toBe("Just words.");
+  });
+
+  it("sends nothing for a SKILL.md whose name no skill can have, and says which form it needs", async () => {
+    const shell = shellOfNotes();
+    const user = userEvent.setup();
+    const dialog = await openNotes(shell, user);
+    const box = await typeInto(user, dialog, "SKILL.md", "Keep them.");
+    await user.clear(box);
+    await user.type(
+      box,
+      "---{enter}name: My Notes{enter}description: Ours.{enter}---{enter}Keep them.",
+    );
+
+    await user.click(save(dialog));
+
+    await waitFor(() => {
+      expect(
+        document.querySelector("[data-sonner-toast]")?.textContent,
+      ).toContain(nameRefused("My Notes", "my-notes"));
+    });
+    expect(shell.writes()).toEqual([]);
   });
 
   it("says that the skill was edited meanwhile, and saves over the new version", async () => {

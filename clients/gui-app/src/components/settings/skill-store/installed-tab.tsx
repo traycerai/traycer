@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
@@ -26,6 +26,8 @@ import {
   skillsAsks,
 } from "./installed-skills";
 import { InstalledTable, ProvidersWithoutSkills } from "./installed-table";
+import type { KeptInstalledView } from "./use-kept-tables";
+import type { KeptRowsView } from "./use-table-rows";
 
 /**
  * The Installed tab: the skills that the providers of one computer read from
@@ -33,27 +35,26 @@ import { InstalledTable, ProvidersWithoutSkills } from "./installed-table";
  * computer Settings is picked to, else on the one that serves the app, else on
  * the first there is.
  */
-export function InstalledTab(): ReactNode {
+export function InstalledTab(props: {
+  readonly kept: KeptInstalledView;
+}): ReactNode {
+  const { kept } = props;
+  const { computer, onComputer } = kept;
   const pick = useEnvironmentPick();
   const pickedHostId = pick.kind === "local" ? pick.hostId : null;
-  return <InstalledSkillsOn key={pickedHostId} opensOn={pickedHostId} />;
-}
-
-function InstalledSkillsOn(props: {
-  readonly opensOn: string | null;
-}): ReactNode {
-  const [hostId, setHostId] = useState(props.opensOn);
+  const hostId =
+    computer?.over === pickedHostId ? computer.hostId : pickedHostId;
   const scope = useHostScopeFor(
     useMemo(
       () => ({
         scopedHostId: hostId,
         setScopedHostId: (picked: string | null) => {
-          setHostId(picked);
+          onComputer({ over: pickedHostId, hostId: picked });
           return true;
         },
         defaultsToFirstHost: true,
       }),
-      [hostId],
+      [hostId, onComputer, pickedHostId],
     ),
   );
   const { host } = scope;
@@ -81,7 +82,7 @@ function InstalledSkillsOn(props: {
           skeleton={<Reading />}
           loading={<Reading />}
         >
-          <ComputerSkills scope={scope} />
+          <ComputerSkills scope={scope} kept={kept} />
         </HostScopeGate>
       </div>
     </div>
@@ -102,14 +103,23 @@ function Reading(): ReactNode {
 }
 
 /** The skills on the computer of `scope`, once it has said which providers are on. */
-function ComputerSkills(props: { readonly scope: HostScope }): ReactNode {
+function ComputerSkills(props: {
+  readonly scope: HostScope;
+  readonly kept: KeptRowsView;
+}): ReactNode {
   const { scope } = props;
   const catalog = useProvidersListForClient(scope.client, {
     enabled: true,
     subscribed: true,
   });
   if (catalog.data !== undefined)
-    return <FoundSkills scope={scope} providers={catalog.data.providers} />;
+    return (
+      <FoundSkills
+        scope={scope}
+        providers={catalog.data.providers}
+        kept={props.kept}
+      />
+    );
   if (catalog.isError)
     return (
       <NothingRead
@@ -124,6 +134,7 @@ function ComputerSkills(props: { readonly scope: HostScope }): ReactNode {
 function FoundSkills(props: {
   readonly scope: HostScope;
   readonly providers: readonly ProviderCliState[];
+  readonly kept: KeptRowsView;
 }): ReactNode {
   const { scope, providers } = props;
   const listsAccounts = useAntigravityAccountTabsAllowed(scope.hostId);
@@ -169,7 +180,7 @@ function FoundSkills(props: {
       )}
       {skills.length === 0 ? null : (
         <>
-          <InstalledTable skills={skills} />
+          <InstalledTable skills={skills} kept={props.kept} />
           <ProvidersWithoutSkills
             providers={providersWithout(
               found,

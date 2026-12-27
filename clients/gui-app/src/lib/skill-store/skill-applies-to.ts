@@ -277,26 +277,27 @@ function wirePlace(place: TaskOrBotPlace): TaskOrBotWire {
 }
 
 /** `appliesTo` of a person's place write, which acts in the skill's own environment and so names none. */
-export function appliesToWire(
-  appliesTo: AppliesTo,
-):
+export type AppliesToWire =
   | { readonly kind: "environment" }
   | { readonly kind: "all_users" }
-  | { readonly kind: "only"; readonly places: readonly TaskOrBotWire[] } {
+  | { readonly kind: "only"; readonly places: readonly TaskOrBotWire[] };
+
+export function appliesToWire(appliesTo: AppliesTo): AppliesToWire {
   return appliesTo.kind === "only"
     ? { kind: "only", places: appliesTo.places.map(wirePlace) }
     : appliesTo;
 }
 
-/** `places` of a person's create, where the environment is named by its id. */
+/** A place of a person's create, where the environment is named by its id. */
+export type CreatedPlace =
+  | { readonly kind: "environment"; readonly environmentId: string }
+  | { readonly kind: "all_users" }
+  | TaskOrBotWire;
+
 export function createPlaces(
   appliesTo: AppliesTo,
   environmentId: string,
-): readonly (
-  | { readonly kind: "environment"; readonly environmentId: string }
-  | { readonly kind: "all_users" }
-  | TaskOrBotWire
-)[] {
+): readonly CreatedPlace[] {
   switch (appliesTo.kind) {
     case "environment":
       return [{ kind: "environment", environmentId }];

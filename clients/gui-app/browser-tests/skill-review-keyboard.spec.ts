@@ -134,16 +134,14 @@ for (const change of [
   {
     way: "wider",
     ticks: (panel: Locator) => [choiceOf(panel, "all_users")],
-    asks: false,
     says: "Acme and everyone's Personal",
   },
   {
-    way: "narrower, through the question",
+    way: "narrower",
     ticks: (panel: Locator) => [
       choiceOf(panel, "only"),
       panel.getByRole("checkbox", { name: "Release bot" }),
     ],
-    asks: true,
     says: "Only Release bot",
   },
 ]) {
@@ -157,11 +155,6 @@ for (const change of [
     const panel = page.getByRole("dialog", { name: PICKER_NAME });
     for (const control of change.ticks(panel)) await tick(page, control);
     await press(page, panel.getByRole("button", { name: "Apply" }));
-    if (change.asks) {
-      const question = page.getByRole("dialog", { name: "Narrow runbook?" });
-      await press(page, question.getByRole("button", { name: "Narrow" }));
-      await expect(question).toHaveCount(0);
-    }
 
     await expect(panel).toHaveCount(0);
     await expect(appliesTo).toBeDisabled();

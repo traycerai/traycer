@@ -252,7 +252,6 @@ describe("only some tasks and bots", () => {
     await press(user, panel, "Planner");
     await press(user, panel, "Roadmap");
     await user.click(applyButton(panel));
-    await user.click(await screen.findByRole("button", { name: "Narrow" }));
 
     expect(await findNotice("Applied")).toBeTruthy();
     expect(shell.writes()).toMatchObject([
@@ -323,7 +322,6 @@ describe("only some tasks and bots", () => {
 
     shell.skills = [skillAppliedTo([RELEASE_BOT])];
     await user.click(applyButton(panel));
-    await user.click(await screen.findByRole("button", { name: "Narrow" }));
     const dialog = await screen.findByRole("dialog", { name: "notes" });
     await user.click(
       await waitFor(() => appliesToButton(dialog, "Only Release bot")),
@@ -409,7 +407,6 @@ describe("only some tasks and bots", () => {
     // What the button says next is what the write left, not a new read.
     shell.hold("list");
     await user.click(applyButton(panel));
-    await user.click(await screen.findByRole("button", { name: "Narrow" }));
 
     expect(await findNotice("Applied")).toBeTruthy();
     expect(shell.writes()).toEqual([
@@ -584,56 +581,29 @@ describe("who loses the skill", () => {
       line: "Removed from the rest of Roadmap.",
     },
   ] as const)(
-    "is said before a move $move is applied, and asked about once more",
+    "is said before a move $move is applied, which Apply then sends, leaving the keyboard on Who gets it",
     async ({ places, reach, choice, boxes, line }) => {
       const shell = shellWithSkill(skillAppliedTo(places));
       const { user, panel } = await openPicker(shell, reach);
+      const button = appliesToButton(
+        screen.getByRole("dialog", { name: "notes" }),
+        reach,
+      );
 
       await user.click(whoChoice(panel, choice));
       for (const name of boxes) await press(user, panel, name);
       expect(lossLine(panel)).toBe(line);
-
-      await user.click(applyButton(panel));
-      const question = await screen.findByRole("dialog", {
-        name: "Narrow notes?",
-      });
-      expect(within(question).getByText(line)).toBeTruthy();
       expect(shell.writes()).toEqual([]);
 
-      await user.click(
-        within(question).getByRole("button", { name: "Narrow" }),
-      );
+      await user.click(applyButton(panel));
+
       expect(await findNotice("Applied")).toBeTruthy();
       expect(shell.writes()).toHaveLength(1);
+      await waitFor(() => {
+        expect(document.activeElement).toBe(button);
+      });
     },
   );
-
-  it("is asked about once: Cancel sends nothing and leaves the keyboard on Who gets it", async () => {
-    const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
-    const { user, panel } = await openPicker(shell, "All of Acme");
-    const button = appliesToButton(
-      screen.getByRole("dialog", { name: "notes" }),
-      "All of Acme",
-    );
-    await pickOnly(user, panel);
-    await press(user, panel, "Planner");
-    await user.click(applyButton(panel));
-    const question = await screen.findByRole("dialog", {
-      name: "Narrow notes?",
-    });
-
-    await user.click(within(question).getByRole("button", { name: "Cancel" }));
-
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("dialog", { name: "Narrow notes?" }),
-      ).toBeNull();
-    });
-    await waitFor(() => {
-      expect(document.activeElement).toBe(button);
-    });
-    expect(shell.writes()).toEqual([]);
-  });
 
   it.each([
     {
@@ -664,9 +634,6 @@ describe("who loses the skill", () => {
       expect(lossLine(panel)).toBeNull();
       await user.click(applyButton(panel));
 
-      expect(
-        screen.queryByRole("dialog", { name: "Narrow notes?" }),
-      ).toBeNull();
       expect(await findNotice("Applied")).toBeTruthy();
       expect(shell.writes()).toMatchObject([
         {
@@ -681,7 +648,7 @@ describe("who loses the skill", () => {
 });
 
 describe("Who gets it in an opened skill", () => {
-  it("asks Narrow <name>? with the consequence line and sends on the base seen when the panel opened", async () => {
+  it("says who loses it from the panel as it stands, and sends on the base seen when the panel opened", async () => {
     const skill = teamSkill({ skillId: "notes", shared: "notes-v1" });
     const shell = shellWithSkill(skill);
     const { harness } = mountSkillsPage(shell, "team", "admin");
@@ -715,14 +682,6 @@ describe("Who gets it in an opened skill", () => {
     expect(lossLine(panel)).toBe("Every other agent in Acme loses it.");
 
     await user.click(applyButton(panel));
-    const confirm = await screen.findByRole("dialog", {
-      name: "Narrow notes?",
-    });
-    expect(
-      within(confirm).getByText("Every other agent in Acme loses it."),
-    ).toBeTruthy();
-
-    await user.click(within(confirm).getByRole("button", { name: "Narrow" }));
     expect(await findNotice("Applied")).toBeTruthy();
     expect(shell.writes()).toEqual([
       {
@@ -740,7 +699,7 @@ describe("Who gets it in an opened skill", () => {
     ]);
   });
 
-  it("sends a widening immediately with no line and no question", async () => {
+  it("sends a widening with no line about who loses it", async () => {
     const shell = shellWithSkill(skillAppliedTo([RELEASE_BOT]));
     const { user, panel } = await openPicker(shell, "Only Release bot");
 
@@ -748,7 +707,6 @@ describe("Who gets it in an opened skill", () => {
     expect(lossLine(panel)).toBeNull();
     await user.click(applyButton(panel));
 
-    expect(screen.queryByRole("dialog", { name: "Narrow notes?" })).toBeNull();
     expect(await findNotice("Applied")).toBeTruthy();
     expect(shell.writes()).toEqual([
       {
@@ -787,9 +745,6 @@ describe("Who gets it in an opened skill", () => {
       await waitFor(() => {
         expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
       });
-      expect(
-        screen.queryByRole("dialog", { name: "Narrow notes?" }),
-      ).toBeNull();
       expect(shell.writes()).toEqual([]);
     },
   );

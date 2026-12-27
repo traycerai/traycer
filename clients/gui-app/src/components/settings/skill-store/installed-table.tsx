@@ -28,7 +28,7 @@ import {
 import { SkillValueMark } from "./skill-value-mark";
 import { TableRowsBody, TableRowsTools } from "./table-rows";
 import { underHeadings } from "./under-headings";
-import { useTableRows } from "./use-table-rows";
+import { useTableRows, type KeptRowsView } from "./use-table-rows";
 
 const COLUMNS: TableColumns = {
   grid: "@xl/skills:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1.7fr)]",
@@ -44,13 +44,14 @@ const COLUMNS_UNDER_PROVIDERS: TableColumns = {
 /** The table, a line of its own under its search, beside which the computer's picker has room. */
 export function InstalledTable(props: {
   readonly skills: readonly InstalledSkill[];
+  readonly kept: KeptRowsView;
 }): ReactNode {
   const table = useTableRows({
     rows: props.skills,
     wordsOf: installedWords,
     filterBy: INSTALLED_FILTERS,
     groupings: INSTALLED_GROUPINGS,
-    opensGroupedBy: BY_PROVIDERS,
+    kept: props.kept,
   });
   const underProviders = table.groupBy === BY_PROVIDERS;
   const ungrouped = underProviders ? COLUMNS_UNDER_PROVIDERS : COLUMNS;
