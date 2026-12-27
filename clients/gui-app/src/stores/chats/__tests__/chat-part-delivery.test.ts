@@ -1,3 +1,7 @@
+import * as draftPort from "@/lib/persist/landing-sends-port";
+import { chatOf, snapshotOf } from "./focused-exchange-chat-fixtures";
+import type { FakeStreamSession } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { z } from "zod";
 import { chatPartClientFrameSchema } from "@traycer/protocol/host/agent/gui/chat-subscribe-parts";
 import {
   ChatRead,
@@ -71,13 +75,29 @@ function open() {
   return openWithFlush(false);
 }
 function openWithFlush(batch: boolean) {
+  return openView(batch, false);
+}
+function openView(batch: boolean, focused: boolean) {
+  return openTransport(batch, focused, 76);
+}
+function openTransport(batch: boolean, focused: boolean, minor: 75 | 76) {
   const fake = new FakeStreamClient(false),
     close = vi.fn();
-  const v = { major: 1, minor: 76 };
+  const v = { major: 1, minor };
   fake.subscribeWithParamsProvider = (method, provider) =>
     fake.subscribe(method, provider(v));
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
+    ...(focused
+      ? {
+          transcriptViews: {
+            opensIn: "focused" as const,
+            streamClientFactory: () => {
+              throw Error("unexpected beside");
+            },
+          },
+        }
+      : {}),
     hostId: "host-viewport",
     epicId: EPIC_ID,
     chatId: CHAT_ID,
@@ -100,7 +120,9 @@ function openWithFlush(batch: boolean) {
   const session = fake.sessions[0];
   session.negotiatedSchemaVersion = v;
   session.emitStatus("open");
-  expect(fake.subscribes[0].params).toMatchObject({ parts: { attempt: 1 } });
+  if (minor === 76)
+    expect(fake.subscribes[0].params).toMatchObject({ parts: { attempt: 1 } });
+  else expect(fake.subscribes[0].params).not.toHaveProperty("parts");
   let transfer = 0,
     state = 0;
   function fragments(purpose: ChatPartPurpose, frame: object) {
@@ -1182,17 +1204,18 @@ it("keeps move counters shared after splitting and merging the unfinished ranges
 it("keeps both unbound waits through cancellation and retires a bound move only once", () => {
   vi.useFakeTimers();
   try {
-    const { port, session, fake, fragments, cancel } = open();
-    const h = hostTranscript("none", OVER_ONE_FRAME);
-    const first = openAtSavedRow(port, h);
-    port.handle.store.getState().holdTranscriptOrdinal(1);
+    const { port, session, fake, fragments, cancel, ask, h, store } =
+      openForPassiveProof();
+    ask(1);
+    store.getState().holdTranscriptOrdinal(SAVED_ROW);
+    const first = port.requests()[1];
     const pending = port.requests();
     expect(pending).toHaveLength(2);
     const other = pending.find((req) => req.requestId !== first.requestId);
     if (!other) throw new Error("Missing other request");
     const range = (request: typeof first) =>
       fragments(
-        { type: "range", requestId: request.requestId, at: 2 },
+        { type: "range", requestId: request.requestId, at: 1 },
         hostAnswer(h, request, 1),
       );
     const lost = range(first);
@@ -1332,7 +1355,11 @@ it.each([true, false])(
       );
       emits[0]();
       if (success) for (const emit of emits.slice(1)) emit();
-      else cancel();
+      else {
+        cancel();
+        expect(fake.sessions).toHaveLength(2);
+        expect(close).toHaveBeenCalledOnce();
+      }
       move(b.requestId);
       vi.advanceTimersByTime(300000);
       expect(port.requests()).toHaveLength(2);
@@ -1345,30 +1372,49 @@ it.each([true, false])(
     }
   },
 );
-it("leaves room for a click and wakes pending passive reads on capacity release", () => {
-  vi.useFakeTimers();
-  try {
-    const { port, store, fake, ask, h } = openForPassiveProof();
-    for (let i = 1; i <= 9; i++) ask(i);
+it.each([false, true])(
+  "serializes passive work and replaces a lost foreground begin, admitted %s",
+  (admitted) => {
+    const { port, store, session, ask, h, fragments, fake } =
+      openForPassiveProof();
+    for (let i = 1; i <= 7; i++) ask(i);
     const ordinals = () => port.requests().map((r) => r.fromOrdinal);
-    expect(ordinals()).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    store.getState().holdTranscriptOrdinal(10);
-    expect(ordinals()).toEqual([1, 2, 3, 4, 5, 6, 7, 10]);
-    store.getState().completePassiveFollowBodyProof("reader9");
-    const serve = (i: number) =>
-      port.deliverRange(hostAnswer(h, port.requests()[i], 1));
-    serve(7);
-    serve(0);
-    expect(ordinals()).toEqual([1, 2, 3, 4, 5, 6, 7, 10, 8]);
-    for (const i of [1, 2, 3, 4, 5, 6, 8]) serve(i);
-    vi.advanceTimersByTime(300000);
-    expect(ordinals()).toEqual([1, 2, 3, 4, 5, 6, 7, 10, 8]);
+    expect(ordinals()).toEqual([1]);
+    store.getState().requestFindReadOrdinal(7);
+    const second = port.requests()[1];
+    const parts = fragments(
+      { type: "range", at: 1, requestId: second.requestId },
+      hostAnswer(h, second, 1),
+    );
+    if (admitted) parts[0]();
+    store.getState().requestFindReadOrdinal(8);
+    expect(ordinals()).toEqual([1, 7, 8]);
+    expect(
+      session.framesOfKind("loadRange").map((f) => f.request),
+    ).toMatchObject([
+      { lane: { kind: "background", order: 1 } },
+      { lane: { kind: "foreground", order: 1 } },
+      { lane: { kind: "foreground", order: 2 } },
+    ]);
+    port.deliverRange(hostAnswer(h, port.requests()[2], 1));
+    for (const emit of parts) emit();
+    expect(controlsOf(session)).not.toContainEqual({
+      generation: 3,
+      type: "finished",
+      transfer: 3,
+    });
     expect(fake.sessions).toHaveLength(1);
-  } finally {
-    vi.useRealTimers();
-  }
+  },
+);
+it("serves a queued Find immediately on hold release with background stalled", () => {
+  const { port, store, ask } = openForPassiveProof();
+  for (let i = 1; i <= 7; i++) ask(i);
+  const release = store.getState().holdTranscriptOrdinal(10);
+  store.getState().requestFindReadOrdinal(8);
+  expect(port.requests().map((r) => r.fromOrdinal)).toEqual([1, 10]);
+  release();
+  expect(port.requests().map((r) => r.fromOrdinal)).toEqual([1, 10, 8]);
 });
-
 it.each([false, true])(
   "retires a withdrawn passive read with a prefix %s",
   (admitted) => {
@@ -1482,3 +1528,658 @@ it.each([
     }
   },
 );
+
+function sendPart(
+  {
+    session,
+    slot,
+    attempt,
+  }: { session: FakeStreamSession; slot: number; attempt: number },
+  id: number,
+  purpose: ChatPartPurpose,
+  frame: object,
+) {
+  for (const { packet, bytes } of partsFor(
+    { epicId: EPIC_ID, chatId: CHAT_ID },
+    id,
+    purpose,
+    [{ bytes: encoder.encode(JSON.stringify(frame)), slot, held: false }],
+  ).frames)
+    session.emit(
+      {
+        kind: "turnData",
+        hasBinaryPayload: true,
+        generation: 3,
+        attempt,
+        packet,
+      },
+      bytes,
+    );
+}
+function reopen(fake: FakeStreamClient, port: HeldRecordsPort) {
+  port.handle.store.getState().retryKeepingTranscript();
+  const next = fake.sessions[1];
+  next.negotiatedSchemaVersion = { major: 1, minor: 76 };
+  next.emitStatus("open");
+  const { parts } = z
+    .object({ parts: z.object({ attempt: z.number() }) })
+    .parse(fake.subscribes[1].params);
+  return {
+    next,
+    send: (id: number, p: ChatPartPurpose, f: object) =>
+      sendPart({ session: next, slot: id, attempt: parts.attempt }, id, p, f),
+  };
+}
+const controlsOf = (session: FakeStreamSession) =>
+  session
+    .framesOfKind("turnControl")
+    .map((f) => chatPartClientFrameSchema.parse(f).control);
+it("never confirms an active held copy with different incoming text", () => {
+  const { port, fake } = open();
+  const a = hostSnapshot(hostTranscript("none", OVER_ONE_FRAME), 1);
+  port.deliverSnapshot(a);
+  const { next, send } = reopen(fake, port);
+  const tail = a.snapshot.tail;
+  const messages = tail.messages.map((m) =>
+    m.messageId === "new-turn" && m.role === "assistant"
+      ? { ...m, blocks: m.blocks.map((b) => ({ ...b, text: "CORRECTED" })) }
+      : m,
+  );
+  send(
+    1,
+    { type: "snapshot", through: 0 },
+    { ...a, snapshot: { ...a.snapshot, tail: { ...tail, messages } } },
+  );
+  expect(controlsOf(next).map((c) => c.type)).not.toContain("applied");
+  expect(fake.sessions).toHaveLength(3);
+});
+it("validates pinned slots before publishing a replacement", () => {
+  const { port, session, fake, close } = open();
+  const a = hostSnapshot(hostTranscript("none", OVER_ONE_FRAME), 1);
+  port.deliverSnapshot(a);
+  const b = {
+    ...a,
+    snapshot: { ...a.snapshot, chat: { ...a.snapshot.chat, title: "REFUSED" } },
+  };
+  sendPart(
+    { session, slot: 1, attempt: 1 },
+    2,
+    { type: "resnapshot", through: 1, rebuild: true },
+    b,
+  );
+  expect(fake.sessions).toHaveLength(2);
+  expect(close).toHaveBeenCalledOnce();
+  expect(port.handle.store.getState().chat?.title).not.toBe("REFUSED");
+});
+function focusedTail(kind: "none" | "drawn" | "exchange", fromOrdinal: number) {
+  const h = hostTranscript("none", OVER_ONE_FRAME),
+    a = hostSnapshot(h, 1);
+  const entries = h.entries.slice(0, 3).map((e, i) => ({
+    ...e,
+    focusedClass: i === 2 ? kind : ("drawn" as const),
+    ...(kind === "exchange" && i === 2
+      ? { focusedExchangeAgentIds: ["absent"] }
+      : {}),
+  }));
+  const suffix = entries.slice(fromOrdinal);
+  const input = {
+    ...a.snapshot,
+    focusedIndex: { ruleVersion: 15 },
+    rowCount: 3,
+    tail: {
+      fromOrdinal,
+      rowIds: suffix.map((e) => e.rowId),
+      messages: suffix.map((_, i) =>
+        userMessage("u-" + (fromOrdinal + i), fromOrdinal + i),
+      ),
+      events: [],
+      rowContext: {},
+    },
+    indexSuffix: { base: null, indexRevision: 0, fromOrdinal, entries: suffix },
+  };
+  return {
+    frame: { ...a, snapshot: input },
+    skeleton: {
+      ...hostSkeleton(h, 1, { fromOrdinal: 0, toOrdinal: 3 }),
+      chunk: { epoch: 1, fromOrdinal: 0, isFinal: true, entries },
+    },
+  };
+}
+it.each(["none", "exchange"] as const)(
+  "declines a cold Focused starter hiding the only supplied row as %s",
+  (kind) => {
+    const { port, session, fake } = openView(false, true);
+    port.deliverSnapshot(focusedTail(kind, 2).frame);
+    expect(controlsOf(session).map((c) => c.type)).not.toContain("applied");
+    expect(fake.sessions).toHaveLength(2);
+  },
+);
+it.each(["none", "drawn"] as const)(
+  "only observes a draft after the warm %s window commits",
+  (kind) => {
+    const { port, fake } = openView(false, true);
+    const { frame, skeleton } = focusedTail(kind, 0);
+    port.deliverSnapshot(frame);
+    port.deliverSkeleton(skeleton);
+    expect(port.handle.store.getState().transcriptWindow.skeletonComplete).toBe(
+      true,
+    );
+    const { next, send } = reopen(fake, port);
+    vi.spyOn(draftPort, "desktopLandingSends").mockReturnValue(true);
+    vi.spyOn(draftPort, "desktopQueueEditProofTargets").mockReturnValue(
+      new Set(["u-2"]),
+    );
+    const proof = vi
+      .spyOn(draftPort, "observeDesktopQueueEditDrafts")
+      .mockImplementation(() => {});
+    try {
+      send(1, { type: "snapshot", through: 0 }, focusedTail("drawn", 2).frame);
+      expect(controlsOf(next).some((c) => c.type === "applied")).toBe(
+        kind === "drawn",
+      );
+      expect(fake.sessions).toHaveLength(kind === "drawn" ? 2 : 3);
+      expect(
+        proof.mock.calls
+          .flatMap((c) => c[1])
+          .filter((x) => x.messageId === "u-2"),
+      ).toHaveLength(kind === "drawn" ? 1 : 0);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);
+it("rejects a changed begin on a completed transfer", () => {
+  const { port, session, ask, h } = openForPassiveProof();
+  ask(1);
+  port.deliverRange(hostAnswer(h, port.requests()[0], 1));
+  expect(controlsOf(session)).toContainEqual({
+    type: "finished",
+    generation: 3,
+    transfer: 3,
+  });
+  ask(2);
+  const second = port.requests()[1],
+    start = controlsOf(session).length;
+  sendPart(
+    { session, slot: 89, attempt: 1 },
+    3,
+    { type: "range", requestId: second.requestId, at: 1 },
+    hostAnswer(h, second, 1),
+  );
+  expect(
+    controlsOf(session)
+      .slice(start)
+      .map((c) => c.type),
+  ).not.toContain("finished");
+});
+it("releases a fenced handle at local cancellation", () => {
+  const { port, session, store, ask, h, fragments } = openForPassiveProof();
+  ask(1);
+  const req = port.requests()[0];
+  fragments(
+    { type: "range", requestId: req.requestId, at: 1 },
+    hostAnswer(h, req, 1),
+  )[0]();
+  session.emit(
+    {
+      kind: "turnData",
+      hasBinaryPayload: false,
+      generation: 3,
+      attempt: 1,
+      packet: {
+        type: "retired",
+        handle: { slot: 1, incarnation: 1 },
+        lastUse: 1,
+        pending: [3],
+      },
+    },
+    null,
+  );
+  expect(controlsOf(session).map((c) => c.type)).not.toContain("released");
+  store.getState().completePassiveFollowBodyProof("reader1");
+  expect(controlsOf(session).map((c) => c.type)).toContain("released");
+});
+it.each(["match", "mutate", "rebuild"])(
+  "limits resume credit to the offered stream: %s",
+  (kind) => {
+    vi.useFakeTimers();
+    try {
+      const { port, fake } = open(),
+        chat = chatOf(257, () => false);
+      const h = {
+        ...chat,
+        entries: chat.entries.map(({ focusedClass: _, ...entry }) => entry),
+      };
+      const start = snapshotOf(h, 256);
+      const a = {
+        ...start,
+        snapshot: {
+          ...start.snapshot,
+          tail: { ...start.snapshot.tail, rowIds: [h.entries[256].rowId] },
+        },
+      };
+      port.deliverSnapshot(a);
+      port.deliverSkeleton(
+        hostSkeleton(h, 1, { fromOrdinal: 0, toOrdinal: 257 }),
+      );
+      const store = port.handle.store;
+      expect(store.getState().transcriptWindow.skeletonComplete).toBe(true);
+      const { next, send } = reopen(fake, port);
+      expect(fake.subscribes[1].params).toHaveProperty("resume.blockDigests.0");
+      if (kind === "mutate") {
+        const e = store.getState().transcriptWindow.skeleton[17];
+        if (!e) throw new Error("Missing offered skeleton row");
+        Object.assign(e, {
+          bodyDigest:
+            (e.bodyDigest[0] === "A" ? "B" : "A") + e.bodyDigest.slice(1),
+        });
+      }
+      send(1, { type: "snapshot", through: 0 }, a);
+      const other = kind === "rebuild";
+      if (other)
+        send(
+          2,
+          { type: "resnapshot", through: 1, rebuild: true },
+          { ...a, snapshot: { ...a.snapshot, transcriptEpoch: 2 } },
+        );
+      const n = other ? 2 : 1;
+      send(
+        n + 1,
+        {
+          type: "state",
+          first: n,
+          through: n,
+          continuation: { kind: "skeletonChunk", epoch: n },
+        },
+        {
+          ...hostSkeleton(h, n, { fromOrdinal: 256, toOrdinal: 257 }),
+          retainedRows: 256,
+        },
+      );
+      expect(store.getState().transcriptWindow.skeletonComplete).toBe(
+        kind === "match",
+      );
+      vi.advanceTimersByTime(1100000);
+      expect(next.framesOfKind("resnapshot")).toHaveLength(
+        kind === "match" ? 0 : 3,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+function moved(session: FakeStreamSession, requestId: string) {
+  session.emit(
+    {
+      kind: "turnData",
+      generation: 3,
+      attempt: 1,
+      hasBinaryPayload: false,
+      packet: { type: "rangeOutcome", requestId, reason: "moved" },
+    },
+    null,
+  );
+}
+it.each([true, false])(
+  "keeps the jump when passive proof leaves, admitted %s",
+  (admitted) => {
+    const { port, store, ask, h, fragments, fake } = openForPassiveProof();
+    ask(1);
+    const req = port.requests()[0];
+    const steps = fragments(
+      { type: "range", requestId: req.requestId, at: 1 },
+      hostAnswer(h, req, 1),
+    );
+    if (admitted) steps[0]();
+    store.getState().requestTranscriptOrdinal(1);
+    store.getState().completePassiveFollowBodyProof("reader1");
+    for (const send of steps.slice(admitted ? 1 : 0)) send();
+    expect(store.getState().transcriptWindow.records.messages.has("u-1")).toBe(
+      true,
+    );
+    expect(fake.sessions).toHaveLength(1);
+  },
+);
+it("gives a new proof an independent allowance after final withdrawal", () => {
+  const { port, store, session, ask, h, fake } = openForPassiveProof();
+  ask(1);
+  moved(session, port.requests()[0].requestId);
+  store.getState().completePassiveFollowBodyProof("reader1");
+  ask(1);
+  moved(session, port.requests()[2].requestId);
+  expect(fake.sessions).toHaveLength(1);
+  expect(port.requests()).toHaveLength(4);
+  port.deliverRange(hostAnswer(h, port.requests()[3], 1));
+  expect(store.getState().transcriptWindow.records.messages.has("u-1")).toBe(
+    true,
+  );
+});
+it("does not replace a moved viewport read after the viewport leaves", () => {
+  const { port, store, session } = openForPassiveProof();
+  store
+    .getState()
+    .reportVisibleTranscriptRange({ fromOrdinal: 1, toOrdinal: 2 });
+  const a = port.requests()[0];
+  store.getState().reportVisibleTranscriptRange(null);
+  moved(session, a.requestId);
+  expect(port.requests()).toHaveLength(1);
+});
+it.each(["overtaken", "moved", "success"])(
+  "charges active repairs moved twice before %s",
+  (end) => {
+    const { port, session, change, fake } = open();
+    const h = hostTranscript("none", OVER_ONE_FRAME);
+    const first = hostSnapshot(h, 1);
+    const row = h.rows.length - 1;
+    const entry = h.entries[row];
+    const tail = {
+      fromOrdinal: 39,
+      rowIds: ["u-39"],
+      messages: [userMessage("u-39", 90)],
+      events: [],
+      rowContext: {},
+    };
+    port.deliverSnapshot({
+      ...first,
+      snapshot: { ...first.snapshot, rowCount: 40, tail },
+    });
+    const store = port.handle.store;
+    store
+      .getState()
+      .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
+    const echo = (indexRevision: number) => {
+      change({
+        kind: "blockDelta",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        event: {
+          type: "text.delta",
+          blockId: "live",
+          timestamp: 60 + indexRevision,
+          delta: " more",
+        },
+      });
+      port.deliverIndexChanged(
+        indexChanged({
+          epoch: 1,
+          rowCount: 40,
+          indexRevision,
+          changes: [
+            {
+              type: "updated",
+              entries: [
+                {
+                  ordinal: 10,
+                  entry: { ...entry, bodyDigest: "streaming-" + indexRevision },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+    };
+    const answer = (i: number) => {
+      const request = port.requests()[i];
+      const frame = hostAnswer(
+        h,
+        { ...request, fromOrdinal: row, toOrdinal: row },
+        1,
+      );
+      port.deliverRange({
+        ...frame,
+        range: { ...frame.range, fromOrdinal: 10, reachedEnd: false },
+      });
+    };
+    expect(port.requests()).toHaveLength(1);
+    echo(1);
+    answer(0);
+    expect(port.requests()).toHaveLength(2);
+    moved(session, port.requests()[1].requestId);
+    moved(session, port.requests()[2].requestId);
+    expect(port.requests()).toHaveLength(4);
+    if (end === "overtaken") echo(2);
+    if (end === "moved") moved(session, port.requests()[3].requestId);
+    else answer(3);
+    expect(port.requests()).toHaveLength(4);
+    expect(fake.sessions).toHaveLength(end === "moved" ? 2 : 1);
+  },
+);
+
+it("recovers a 20 MiB row after the first capacity signal is lost, without resending Stop", () => {
+  const { port, session, fake, close } = open();
+  const h = hostTranscript("none", 20 * 1024 * 1024);
+  openAtSavedRow(port, h);
+  const store = port.handle.store;
+  const stop = store.getState().stopTurn();
+  if (!stop) throw new Error("Expected a Stop");
+  expect(store.getState().pendingActions[stop]?.action).toBe("stop");
+  // First terminal delivery dropped. The sender repeats it without any
+  // following state. A delayed third copy must not reopen the new stream.
+  const repeat = () =>
+    session.emit(
+      {
+        kind: "turnData",
+        generation: 3,
+        attempt: 1,
+        hasBinaryPayload: false,
+        packet: { type: "capacityExceeded", bootstrap: 1 },
+      },
+      null,
+    );
+  repeat();
+  repeat();
+  expect(fake.sessions).toHaveLength(2);
+  expect(close).toHaveBeenCalledOnce();
+  expect(fake.subscribes[1].params).not.toHaveProperty("parts");
+  const ordinary = fake.sessions[1];
+  ordinary.negotiatedSchemaVersion = { major: 1, minor: 76 };
+  ordinary.emitStatus("open");
+  ordinary.emit(hostSnapshot(h, 2), null);
+  ordinary.emit(
+    hostSkeleton(h, 2, { fromOrdinal: 0, toOrdinal: h.rows.length }),
+    null,
+  );
+  const reads = ordinary
+    .framesOfKind("loadRange")
+    .map((f) => chatLoadRangeRequestSchema.parse(f.request));
+  const req = reads.find(
+    (r) => r.fromOrdinal <= SAVED_ROW && r.toOrdinal >= SAVED_ROW,
+  );
+  if (!req) throw new Error("missing ordinary restore");
+  for (let i = 0; i < 12; i++) {
+    const raw = ordinary.framesOfKind("loadRange").at(i);
+    if (!raw) break;
+    const request = chatLoadRangeRequestSchema.parse(raw.request);
+    const answer = hostAnswer(h, request, 2);
+    ordinary.emit(answer, null);
+  }
+  expect(seatedOldTurn(port, SAVED_ROW)).toEqual(oldTurnOf(h));
+  expect(store.getState().pendingActions[stop]).toBeUndefined();
+  expect(ordinary.framesOfKind("stop")).toHaveLength(0);
+  expect(fake.sessions).toHaveLength(2);
+});
+it("preserves move charges for an overlapping hold replaced before release", () => {
+  const { port, session, store, fake } = openForPassiveProof();
+  const release = store.getState().holdTranscriptOrdinals([1, 2]);
+  moved(session, port.requests()[0].requestId);
+  const end = store.getState().holdTranscriptOrdinals([1, 2, 3]);
+  release();
+  moved(session, port.requests()[1].requestId);
+  expect(port.requests()).toHaveLength(3);
+  moved(session, port.requests()[2].requestId);
+  expect(fake.sessions).toHaveLength(2);
+  end();
+});
+it("borrows a background request without taking foreground from another click", () => {
+  const { port, session, store, ask } = openForPassiveProof();
+  ask(1);
+  store.getState().requestFindReadOrdinal(1);
+  expect(port.requests()).toHaveLength(1);
+  store.getState().requestFindReadOrdinal(3);
+  expect(session.framesOfKind("loadRange").map((f) => f.request)).toMatchObject(
+    [
+      { lane: { kind: "background", order: 1 } },
+      { lane: { kind: "foreground", order: 1 } },
+    ],
+  );
+});
+it("reclassifies a moved passive read that Find now requires", () => {
+  const { port, session, store, ask } = openForPassiveProof();
+  ask(1);
+  store.getState().requestFindReadOrdinal(1);
+  moved(session, port.requests()[0].requestId);
+  expect(session.framesOfKind("loadRange").at(-1)).toMatchObject({
+    request: { lane: { kind: "foreground", order: 1 } },
+  });
+  store.getState().requestFindReadOrdinal(2);
+  expect(port.requests().at(-1)?.fromOrdinal).toBe(2);
+});
+
+// The real store observes identical arrival schedules. Do not feed Applied
+// back to either sender. Both a foreground and a passive transfer are stalled.
+function liveRelay(partsEnabled: boolean) {
+  const { session, port, fragments, fake } = openTransport(
+    false,
+    false,
+    partsEnabled ? 76 : 75,
+  );
+  const host = hostTranscript("none", OVER_ONE_FRAME);
+  const store = port.handle.store;
+  const first = hostSnapshot(host, 1);
+  const index = hostSkeleton(host, 1, {
+    fromOrdinal: 0,
+    toOrdinal: host.rows.length,
+  });
+  if (partsEnabled) {
+    port.deliverSnapshot(first);
+    port.deliverSkeleton(index);
+  } else {
+    session.emit(first, null);
+    session.emit(index, null);
+  }
+  store.getState().requestPassiveFollowBodyProof(1, "reader");
+  store.getState().requestFindReadOrdinal(7);
+  const requests = port.requests();
+  if (partsEnabled) {
+    expect(requests).toHaveLength(2);
+    for (const request of requests)
+      fragments(
+        { type: "range", at: 1, requestId: request.requestId },
+        hostAnswer(host, request, 1),
+      )[0]();
+  }
+  const times: number[] = [];
+  let stop: string | null = null;
+  const observe = store.subscribe((state, previous) => {
+    if (
+      state.transcriptWindow.records.messages.get("new-turn")?.record !==
+        previous.transcriptWindow.records.messages.get("new-turn")?.record ||
+      (stop &&
+        Object.hasOwn(previous.pendingActions, stop) &&
+        !Object.hasOwn(state.pendingActions, stop))
+    )
+      times.push(Date.now());
+  });
+  let through = 1;
+  const emit = (
+    frame: { kind: string; hasBinaryPayload: boolean },
+    settlement: boolean,
+  ) => {
+    if (!partsEnabled) return session.emit(frame, null);
+    const data = encoder.encode(JSON.stringify(frame));
+    session.emit(
+      {
+        kind: "turnData",
+        generation: 3,
+        attempt: 1,
+        hasBinaryPayload: true,
+        packet: {
+          type: "effect",
+          through: ++through,
+          length: data.length,
+          ...(settlement ? { settlement: true } : {}),
+        },
+      },
+      data,
+    );
+  };
+  const common = { epicId: EPIC_ID, chatId: CHAT_ID, hasBinaryPayload: false };
+  function push(i: number) {
+    const update = {
+      ...common,
+      kind: "blockDelta",
+      event: {
+        type: "text.delta",
+        blockId: "live",
+        timestamp: 60 + i,
+        delta: "x",
+      },
+    };
+    emit(update, false);
+  }
+  function finish(count: number) {
+    const id = store.getState().stopTurn();
+    if (!id)
+      throw new Error(
+        "Missing Stop action " +
+          partsEnabled +
+          " active=" +
+          !!store.getState().activeTurn,
+      );
+    stop = id;
+    const ack = {
+      ...common,
+      kind: "actionAck",
+      action: "stop",
+      clientActionId: id,
+      status: "accepted",
+      reason: null,
+      code: null,
+    };
+    emit(ack, true);
+    observe();
+    expect(store.getState().pendingActions[id]).toBeUndefined();
+    const m = store
+      .getState()
+      .transcriptWindow.records.messages.get("new-turn")?.record;
+    expect(m?.role === "assistant" ? m.blocks : []).toContainEqual(
+      expect.objectContaining({
+        blockId: "live",
+        text: "streaming" + "x".repeat(count),
+      }),
+    );
+    expect(fake.sessions).toHaveLength(1);
+    return times;
+  }
+  return { push, finish };
+}
+for (const rtt of [150, 1000])
+  it.each([30, 50, 60])(
+    "matches ordinary store commits at %i Hz and " +
+      rtt +
+      " ms RTT with both reads stalled",
+    (rate) => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(0);
+        const parts = liveRelay(true);
+        const ordinary = liveRelay(false);
+        for (let i = 0; i < rate; i++) {
+          vi.advanceTimersByTime(
+            Math.round((i * 1000) / rate) + rtt / 2 - Date.now(),
+          );
+          parts.push(i);
+          ordinary.push(i);
+        }
+        vi.advanceTimersByTime(1000 + rtt / 2 - Date.now());
+        const ticks = parts.finish(rate);
+        expect(ticks).toEqual(ordinary.finish(rate));
+        expect(ticks).toHaveLength(rate + 1);
+        expect(ticks.at(-1)).toBe(1000 + rtt / 2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );

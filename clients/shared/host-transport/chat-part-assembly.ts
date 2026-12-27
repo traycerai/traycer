@@ -26,6 +26,7 @@ export interface AssemblyScope {
   readonly epicId: string;
   readonly chatId: string;
   readonly limit: number;
+  readonly framing?: (packet: ChatPartFragment, bytes: Uint8Array) => number;
   readonly held: (definition: ChatPartDefinition) => PartValue | null;
 }
 export interface SealedChatFrame {
@@ -75,6 +76,9 @@ function readManifest(
     }
   }
   requireProof(supplied === begin.bytes && count === begin.objects);
+  requireProof(projected <= (begin.projectedBytes ?? begin.bytes));
+  requireProof(projected + bytes.length <= scope.limit);
+  requireProof(supplied - bytes.length <= (begin.installBytes ?? begin.bytes));
   return parsed;
 }
 
@@ -220,15 +224,22 @@ function decode(
   }
   chunks.push(decoder.decode());
   const raw: unknown = JSON.parse(chunks.join(""));
-  if (begin.purpose.type === "snapshot") proveBootstrapFields(raw);
+  return validateEffect(scope, begin.purpose, raw);
+}
+export function validateEffect(
+  scope: Pick<AssemblyScope, "chatId" | "epicId">,
+  purpose: Begin["purpose"],
+  raw: unknown,
+): OpenChatSubscribeWindowedServerFrame {
+  if (purpose.type === "snapshot") proveBootstrapFields(raw);
   const frame = openChatSubscribeWindowedServerFrameSchema.parse(raw);
   requireProof(
     !frame.hasBinaryPayload &&
       (!("chatId" in frame) || frame.chatId === scope.chatId) &&
       (!("epicId" in frame) || frame.epicId === scope.epicId),
   );
-  checkProjection(frame, begin.purpose);
-  switch (begin.purpose.type) {
+  checkProjection(frame, purpose);
+  switch (purpose.type) {
     case "snapshot":
     case "resnapshot":
       requireProof(
@@ -236,8 +247,8 @@ function decode(
       );
       // A producer must decline before begin if the bootstrap would
       // need its own post-Applied continuation to seat the tail.
-      if (begin.purpose.type === "snapshot") proveTail(frame);
-      if (begin.purpose.type === "resnapshot" && begin.purpose.rebuild)
+      if (purpose.type === "snapshot") proveTail(frame);
+      if (purpose.type === "resnapshot" && purpose.rebuild)
         requireProof(frame.snapshot.indexRevision === null);
       break;
     case "opening":
@@ -248,8 +259,7 @@ function decode(
     case "range":
     case "repair":
       requireProof(
-        frame.kind === "range" &&
-          frame.range.requestId === begin.purpose.requestId,
+        frame.kind === "range" && frame.range.requestId === purpose.requestId,
       );
       break;
     case "state":
@@ -275,6 +285,7 @@ export class ChatPartAssembly {
   private buffer: Uint8Array | null = null;
   private descriptor = new Uint8Array(0);
   private ended = false;
+  private framing = 0;
   constructor(
     private readonly scope: AssemblyScope,
     readonly begin: Begin,
@@ -343,6 +354,9 @@ export class ChatPartAssembly {
     requireProof(
       p.object === this.index && p.objectOffset === this.cursor - this.start,
     );
+    // Charge once in contiguous order, including formerly buffered holes.
+    this.framing += this.scope.framing?.(p, bytes) ?? 0;
+    requireProof(this.framing <= (this.begin.framingBytes ?? 65536));
     this.cursor += bytes.length;
     requireProof(p.end === (this.cursor === this.begin.bytes));
     if (!this.index) {

@@ -12027,7 +12027,18 @@ export const chatSubscribeV176 = defineStreamRpcContract({
   ),
   clientFrameSchema: lazySchema(() =>
     z.discriminatedUnion("kind", [
-      ...chatSubscribeWindowedClientFrameSchema.options,
+      ...chatSubscribeClientFrameSchemaOptionsV171,
+      loadRangeClientFrameSchema.extend({
+        request: chatLoadRangeRequestSchema.extend({
+          lane: z
+            .strictObject({
+              kind: z.enum(["foreground", "background"]),
+              order: z.number().int().positive(),
+            })
+            .optional(),
+        }),
+      }),
+      resnapshotClientFrameSchema,
       chatPartClientFrameSchema,
     ]),
   ),

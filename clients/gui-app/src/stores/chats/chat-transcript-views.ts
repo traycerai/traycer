@@ -133,6 +133,8 @@ type TranscriptSlice = Pick<
   | "completePassiveFollowBodyProof"
   | "holdTranscriptOrdinal"
   | "holdTranscriptOrdinals"
+  | "warmTranscriptOrdinals"
+  | "stopOlderFocusedRows"
   | "holdReaderTranscriptOrdinal"
   | "reportVisibleTranscriptRange"
   | "askAgainForMissingRows"
@@ -161,6 +163,8 @@ function transcriptSliceOf(state: ChatSessionState): TranscriptSlice {
     completePassiveFollowBodyProof: state.completePassiveFollowBodyProof,
     holdTranscriptOrdinal: state.holdTranscriptOrdinal,
     holdTranscriptOrdinals: state.holdTranscriptOrdinals,
+    warmTranscriptOrdinals: state.warmTranscriptOrdinals,
+    stopOlderFocusedRows: state.stopOlderFocusedRows,
     holdReaderTranscriptOrdinal: state.holdReaderTranscriptOrdinal,
     reportVisibleTranscriptRange: state.reportVisibleTranscriptRange,
     askAgainForMissingRows: state.askAgainForMissingRows,
@@ -192,6 +196,8 @@ function unopenedSliceOf(session: ChatSessionState): TranscriptSlice {
     completePassiveFollowBodyProof: nothingToRelease,
     holdTranscriptOrdinal: () => nothingToRelease,
     holdTranscriptOrdinals: () => nothingToRelease,
+    warmTranscriptOrdinals: () => nothingToRelease,
+    stopOlderFocusedRows: nothingToRelease,
     holdReaderTranscriptOrdinal: () => nothingToRelease,
     reportVisibleTranscriptRange: nothingToRelease,
     askAgainForMissingRows: nothingToRelease,

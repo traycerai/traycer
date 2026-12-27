@@ -37,6 +37,9 @@ type SendControl = (control: ChatPartControl) => void;
  * reducer barrier. Receiving bytes here never advances Applied. */
 export interface ChatPartReservation {
   readonly credit: number;
+  readonly admit?: (
+    packet: Extract<ChatPartServerFrame["packet"], { type: "fragment" }>,
+  ) => boolean;
   readonly maxFrameBytes: number;
   readonly receive: (
     frame: ChatPartServerFrame,
@@ -83,17 +86,26 @@ function fits(
   limit: number,
 ): boolean {
   if (
-    frame.packet.type === "fragment"
+    frame.packet.type === "fragment" || frame.packet.type === "effect"
       ? bytes?.byteLength !== frame.packet.length
       : bytes !== null
   )
     return false;
+  return (
+    framedSize(frame, bytes) <=
+    (frame.packet.type === "effect" ? Math.min(limit, 65536) : limit)
+  );
+}
+export function framedSize(
+  frame: ChatPartServerFrame,
+  bytes: Uint8Array | null,
+): number {
   const size = muxMessageBodySize(frame, bytes);
   const overhead =
     MUX_FRAME_HEADER_LEN +
     NOISE_TRANSPORT_OVERHEAD_BYTES +
     RELAY_HOST_LEG_PREFIX_BYTES;
-  return size + Math.ceil(size / BULK_CHUNK_SIZE_BYTES) * overhead <= limit;
+  return size + Math.ceil(size / BULK_CHUNK_SIZE_BYTES) * overhead;
 }
 
 /** An offer belongs to the parameters sent on this attach, not to the
@@ -338,6 +350,20 @@ export class ChatPartDecoder {
         this.reconnect();
         return;
       }
+      if (
+        terminal === "finished" &&
+        packet.type === "fragment" &&
+        packet.begin &&
+        (!bytes ||
+          !current.budget.matchesBegin(
+            packet.transfer,
+            JSON.stringify(packet) + bytesToHex(sha256(bytes)),
+          ))
+      ) {
+        this.disconnect();
+        this.reconnect();
+        return;
+      }
       if (terminal) {
         this.control(attempt, {
           generation,
@@ -407,6 +433,7 @@ export class ChatPartDecoder {
         return;
       } else if (
         (begin && transfer === bound.transfer) ||
+        (begin && current.reader.admit?.(packet) === false) ||
         !current.budget.accept(generation, packet, identity)
       )
         return;

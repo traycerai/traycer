@@ -1,3 +1,4 @@
+import { isOrdinalSeated } from "../transcript-window";
 import { describe, expect, it } from "vitest";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { placeInOtherView } from "@/components/chat/chat-reader-anchor";
@@ -349,4 +350,19 @@ describe("a place handed over from far inside a run Focused leaves out", () => {
       ).toEqual(["row-10", "row-20", `row-${String(reader + 20)}`]);
     },
   );
+});
+
+it("counts the separate reads blocking a partly loaded Detailed screen", () => {
+  // Ten possible suffix boundaries in the screen handed over at row 120.
+  const counts = [];
+  for (let heldFrom = 120; heldFrom <= 130; heldFrom++) {
+    const view = windowFrom({ rowCount: 200, heldFrom, byteLength: 0 });
+    const screen = opensOn(view, "detailed", handedOver(0, undefined));
+    if (!screen) throw new Error("missing opening screen");
+    const missing = screen.filter((n) => !isOrdinalSeated(view, n));
+    counts.push(
+      missing.filter((n, i) => i === 0 || missing[i - 1] + 1 !== n).length,
+    );
+  }
+  expect(counts).toEqual([0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
 });

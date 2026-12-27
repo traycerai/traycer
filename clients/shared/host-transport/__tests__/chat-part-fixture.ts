@@ -101,6 +101,8 @@ export function partsFor(
   const begin = {
     purpose,
     objects: i + 1,
+    projectedBytes: values.reduce((n, v) => n + v.bytes.length, 0),
+    installBytes: data.reduce((n, v) => n + v.bytes.length, 0),
     bytes: descriptor.length + data.reduce((s, p) => s + p.bytes.length, 0),
   };
   const frames: { packet: ChatPartFragment; bytes: Uint8Array }[] = [];

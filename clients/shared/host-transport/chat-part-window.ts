@@ -9,6 +9,7 @@ type Fragment = Extract<ChatPartServerFrame["packet"], { type: "fragment" }>;
 
 interface Pending {
   readonly bytes: number;
+  readonly read: boolean;
   readonly objects: number;
   readonly begin: string;
   readonly generation: number;
@@ -29,6 +30,10 @@ export class ChatPartWindow {
   // paused transfer may leave a gap while many newer transfers finish.
   private readonly spans: { start: number; end: number }[] = [];
   private bootstrap: number | null = null;
+  private readonly completedBegins = new Map<number, string>();
+  matchesBegin(transfer: number, identity: string): boolean {
+    return this.completedBegins.get(transfer) === identity;
+  }
   private readonly outcomes = new Map<
     number,
     "finished" | "cancel" | "cancelAck"
@@ -55,9 +60,14 @@ export class ChatPartWindow {
     }
     if (transfer !== this.bootstrap) {
       this.outcomes.set(transfer, outcome);
+      const identity = this.pending.get(transfer)?.begin;
+      if (identity) this.completedBegins.set(transfer, identity);
       if (this.outcomes.size > 64) {
         const oldest = this.outcomes.keys().next();
-        if (!oldest.done) this.outcomes.delete(oldest.value);
+        if (!oldest.done) {
+          this.outcomes.delete(oldest.value);
+          this.completedBegins.delete(oldest.value);
+        }
       }
     }
     this.forget(transfer);
@@ -131,6 +141,15 @@ export class ChatPartWindow {
     }
     // Charge holes to the sender too. A suffix ahead of a missing prefix
     // cannot spend the missing prefix's repair capacity.
+    const read =
+      held?.read ?? (f.begin !== null && "requestId" in f.begin.purpose);
+    const perRead = Math.min(600000, Math.floor(this.credit / 3));
+    if (
+      this.credit >= 3 * 600000 &&
+      read &&
+      end - (held?.contiguous ?? 0) > perRead
+    )
+      return false;
     let free = this.credit;
     for (const item of this.pending.values())
       free -= item.high - item.contiguous;
@@ -142,6 +161,7 @@ export class ChatPartWindow {
         clearTimeout(this.admission);
       }
       this.pending.set(f.transfer, {
+        read,
         bytes: size.bytes,
         objects: size.objects,
         generation,

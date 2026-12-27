@@ -74,6 +74,13 @@ const purpose = lazySchema(() =>
 const begin = lazySchema(() =>
   z.strictObject({
     purpose,
+    // A held reference can expand beyond the bytes supplied. Absent bounds
+    // conservatively reserve the full wire extent.
+    projectedBytes: id.optional(),
+    // Total transport and envelope overhead of unique fragments. Without
+    // an explicit bound reserve 64 KiB and reject any excess.
+    framingBytes: id.optional(),
+    installBytes: count.optional(),
     objects: id,
     bytes: id,
   }),
@@ -179,6 +186,8 @@ const signal = lazySchema(() =>
         .regex(RANGE_REQUEST_ID_PATTERN),
       reason: z.enum(["moved", "refused"]),
     }),
+    // Repeated until stream disposal. Access denial is never a downgrade.
+    z.strictObject({ type: z.literal("capacityExceeded"), bootstrap: id }),
     z.strictObject({ type: z.literal("cancelled"), transfer: id }),
   ]),
 );
@@ -190,9 +199,22 @@ export const chatPartServerFrameSchema = lazySchema(() =>
       attempt: id,
       generation: id,
       hasBinaryPayload: z.boolean(),
-      packet: z.union([fragment, signal]),
+      packet: z.union([
+        fragment,
+        signal,
+        z.strictObject({
+          type: z.literal("effect"),
+          settlement: z.literal(true).optional(),
+          through: id,
+          length: id.max(65536),
+        }),
+      ]),
     })
-    .refine((f) => f.hasBinaryPayload === (f.packet.type === "fragment")),
+    .refine(
+      (f) =>
+        f.hasBinaryPayload ===
+        (f.packet.type === "fragment" || f.packet.type === "effect"),
+    ),
 );
 
 export type ChatPartServerFrame = z.infer<typeof chatPartServerFrameSchema>;

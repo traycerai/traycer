@@ -1,8 +1,9 @@
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
+  focusedIndexLeavesOut,
   isTailHydrated,
   isOrdinalSeated,
-  transcriptTailEnd,
   type OrdinalRange,
   type TranscriptWindow,
 } from "./transcript-window";
@@ -27,6 +28,7 @@ interface Owner {
   readonly opened: (lease: ChatPartLease) => void;
   readonly closed: (lease: ChatPartLease) => void;
   readonly outcome: (id: string, reason: "moved" | "refused") => void;
+  readonly lane: (id: string) => boolean | undefined;
   readonly bind: (id: string, transfer: number, cancel: () => void) => boolean;
   readonly read: (id: string) => ChatRead | undefined;
   readonly bootstrap: (value: boolean) => void;
@@ -71,16 +73,26 @@ export function bindChatPartDelivery(owner: Owner): ChatPartReader {
   return chatPartReader(() => {
     const lease = owner.reserve();
     if (!lease) return null;
+    const scratch =
+      lease.capacity >= 30 * 1024 * 1024
+        ? lease.reserveDecode(6 * 1024 * 1024)
+        : null;
+    if (!scratch) {
+      lease.close();
+      return null;
+    }
     owner.opened(lease);
     return {
       epicId: owner.epicId,
       chatId: owner.chatId,
       capacity: lease.capacity,
-      reserveDecode: lease.reserveDecode,
+      reserveDecode: (size) =>
+        size <= 6 * 1024 * 1024 ? () => undefined : null,
       commit,
       afterCommit: owner.afterCommit,
       cancelled: (id) => owner.outcome(id, "moved"),
       outcome: owner.outcome,
+      lane: owner.lane,
       bind: owner.bind,
       obsolete: owner.obsolete,
       progress: (p) => {
@@ -95,6 +107,7 @@ export function bindChatPartDelivery(owner: Owner): ChatPartReader {
           );
       },
       close: () => {
+        scratch();
         owner.closed(lease);
         lease.close();
       },
@@ -236,6 +249,58 @@ export class ChatMoveBudget {
     if (kept.length <= 32) this.spans = kept;
   }
 }
+type BootstrapSnapshot = Parameters<
+  ChatStreamCallbacks["onWindowedSnapshot"]
+>[0]["snapshot"];
+function installedTail(
+  window: TranscriptWindow,
+  { tail }: BootstrapSnapshot,
+): boolean {
+  if (
+    !tail.messages.every((m) =>
+      jsonValuesEqual(window.records.messages.get(m.messageId)?.record, m),
+    )
+  )
+    return false;
+  if (
+    !tail.events.every((e) =>
+      jsonValuesEqual(window.records.events.get(e.eventId)?.record, e),
+    )
+  )
+    return false;
+  return (
+    tail.rowIds?.every((id, i) => {
+      const ordinal = tail.fromOrdinal + i;
+      const span = window.spans.find(
+        (s) =>
+          s.rowIds.at(ordinal - s.fromOrdinal) === id &&
+          ordinal >= s.fromOrdinal,
+      );
+      return (
+        span !== undefined &&
+        jsonValuesEqual(span.rowContext[id] ?? {}, tail.rowContext?.[id] ?? {})
+      );
+    }) === true
+  );
+}
+function drawnSeat(window: TranscriptWindow, snapshot: BootstrapSnapshot) {
+  const last = snapshot.rowCount - 1;
+  if (window.focused) {
+    const entries = snapshot.indexSuffix?.entries;
+    if (!entries?.length) return false;
+    let i = entries.length - 1;
+    while (i >= 0 && focusedIndexLeavesOut(entries[i], window.exchangePeers))
+      i--;
+    const drawn = last - (entries.length - 1 - i);
+    if (
+      i < 0 ||
+      drawn < snapshot.tail.fromOrdinal ||
+      !isOrdinalSeated(window, drawn)
+    )
+      return false;
+  }
+  return true;
+}
 export const bootstrapSeated = (
   window: TranscriptWindow,
   snapshot: Parameters<
@@ -250,7 +315,14 @@ export const bootstrapSeated = (
   )
     return false;
   if (!snapshot.rowCount) return true;
-  if (transcriptTailEnd(window) !== snapshot.rowCount) return false;
+  if (!installedTail(window, snapshot) || !drawnSeat(window, snapshot))
+    return false;
+  return retainedMatches(window, snapshot);
+};
+function retainedMatches(
+  window: TranscriptWindow,
+  snapshot: BootstrapSnapshot,
+) {
   const last = snapshot.rowCount - 1;
   const retained = window.skeleton[last];
   const served = snapshot.indexSuffix?.entries.at(-1);
@@ -265,4 +337,4 @@ export const bootstrapSeated = (
   )
     return false;
   return isOrdinalSeated(window, last);
-};
+}

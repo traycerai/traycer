@@ -1,4 +1,5 @@
 import { it, expect, vi } from "vitest";
+import { framedSize } from "../chat-part-decoder";
 import { ChatStreamClient } from "../chat-stream-client";
 import {
   chatPartReader,
@@ -29,7 +30,12 @@ function withCapacity(accept: boolean, capacity: number) {
   const restart = vi.fn(),
     close = vi.fn();
   const committed: string[] = [];
-  const onActionAck = vi.fn();
+  const times: number[] = [];
+  const record = () => {
+    times.push(Date.now());
+  };
+  const onBlockDelta = vi.fn(record);
+  const onActionAck = vi.fn(record);
   const commit: ChatPartDestination["commit"] = (frame, purpose, apply) => {
     if (accept) apply();
     committed.push(
@@ -48,6 +54,7 @@ function withCapacity(accept: boolean, capacity: number) {
     callbacks: noopCallbacks({
       parts: partsReader,
       onActionAck,
+      onBlockDelta,
       openingTranscript: {
         wanted: () => true,
         onFrame: vi.fn(),
@@ -109,6 +116,8 @@ function withCapacity(accept: boolean, capacity: number) {
     reserveDecode,
     release,
     receive,
+    times,
+    onBlockDelta,
     onActionAck,
     restart,
     deliver,
@@ -515,3 +524,391 @@ it("recovers a seeded mix of lost, late and duplicate fragments or restarts once
     vi.useRealTimers();
   }
 });
+
+const stopFrame = {
+  kind: "actionAck",
+  ...IDS,
+  hasBinaryPayload: false,
+  clientActionId: "stop-1",
+  action: "stop",
+  status: "accepted",
+  code: null,
+  reason: null,
+};
+function delta(timestamp: number) {
+  return {
+    kind: "blockDelta",
+    ...IDS,
+    hasBinaryPayload: false,
+    event: { type: "text.delta", blockId: "live", timestamp, delta: "a" },
+  };
+}
+function small(through: number, body: object) {
+  const bytes = encoder.encode(JSON.stringify(body));
+  return {
+    packet: {
+      type: "effect" as const,
+      through,
+      length: bytes.length,
+      ...(body === stopFrame ? { settlement: true as const } : {}),
+    },
+    bytes,
+  };
+}
+function stallReads(c: RelayClient) {
+  for (const transfer of [2, 3]) {
+    const read = parts(transfer, { ...tail, requestId: "read-" + transfer }, [
+      {
+        bytes: encoder.encode(JSON.stringify(change)),
+        slot: transfer,
+        held: false,
+      },
+    ]);
+    c.deliver({ frames: read.frames.slice(0, 1) });
+  }
+}
+interface RelayClient {
+  deliver: (t: ReturnFixture) => void;
+}
+it("remembers the last issued small frame and requests the next gap immediately", () => {
+  const c = client(true);
+  c.bootstrap();
+  const frames = Array.from({ length: 69 }, (_, i) => small(i + 1, delta(i)));
+  c.deliver({ frames: [frames[0], ...frames.slice(2)] });
+  expect(c.committed).toHaveLength(2);
+  c.deliver({ frames: [frames[1]] });
+  expect(c.controls().at(-1)).toMatchObject({ type: "repeatState", next: 67 });
+  expect(c.committed).toHaveLength(67);
+  c.deliver({ frames: frames.slice(66) });
+  c.deliver({ frames });
+  expect(c.onBlockDelta).toHaveBeenCalledTimes(69);
+  expect(c.controls().at(-1)).toEqual({ ...applied, through: 69 });
+  c.chat.close();
+});
+it("rejects a different representation behind a hole", () => {
+  const c = client(true);
+  c.bootstrap();
+  c.deliver({ frames: [small(2, delta(2))] });
+  c.send(2, { type: "state", first: 2, through: 2 }, change);
+  expect(c.restart).toHaveBeenCalledOnce();
+  expect(c.committed).toEqual(["snapshot"]);
+  c.chat.close();
+});
+it("does not spend the missing small predecessor's room on a full successor", () => {
+  const c = client(true);
+  c.bootstrap();
+  const first = parts(2, { type: "state", first: 2, through: 2 }, [
+    { bytes: encoder.encode(JSON.stringify(change)), slot: 2, held: false },
+  ]).frames[0];
+  if (!first.packet.begin) throw Error("missing begin");
+  const full = {
+    ...first,
+    packet: {
+      ...first.packet,
+      begin: { ...first.packet.begin, bytes: MAX_HEAD - 65536 },
+    },
+  };
+  c.deliver({ frames: [full] });
+  expect(c.controls().at(-1)).toMatchObject({ type: "repeatState", next: 1 });
+  c.deliver({ frames: [small(1, delta(1))] });
+  expect(c.controls().at(-1)).toMatchObject({ type: "repeatState", next: 2 });
+  c.deliver({ frames: [full] });
+  expect(c.controls().at(-1)).toMatchObject({ type: "receipt", transfer: 2 });
+  c.chat.close();
+});
+// Inject identical ordinary and parts frames at the same modeled one-way
+// delivery times. No acknowledgement is returned to the small sender.
+for (const rtt of [150, 1000])
+  it.each([30, 50, 60])("relay at " + rtt + "ms and %i Hz", (rate) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const c = client(true),
+        ordinary = client(true);
+      c.bootstrap();
+      stallReads(c);
+      ordinary.receive(snapshot(), null);
+      const offered: number[] = [];
+      let peak = 0,
+        backlog = 0;
+      for (let i = 0; i <= rate; i++) {
+        const at = Math.round((i * 1000) / rate);
+        offered.push(at);
+        peak = Math.max(peak, offered.filter((t) => t > at - 150).length);
+        vi.advanceTimersByTime(at + rtt / 2 - Date.now());
+        const body = i === rate ? stopFrame : delta(at);
+        ordinary.receive(body, null);
+        c.deliver({ frames: [small(i + 1, body)] });
+        backlog = Math.max(
+          backlog,
+          ordinary.onBlockDelta.mock.calls.length -
+            c.onBlockDelta.mock.calls.length,
+        );
+        expect(c.controls().at(-1)).toEqual({ ...applied, through: i + 1 });
+      }
+      expect(c.onBlockDelta).toHaveBeenCalledTimes(rate);
+      expect(backlog).toBe(0);
+      expect(c.times).toEqual(ordinary.times);
+      expect(c.times.at(-1)).toBe(1000 + rtt / 2);
+      expect(c.onActionAck).toHaveBeenCalledOnce();
+      expect(peak).toBe(Math.ceil(rate * 0.15));
+      c.chat.close();
+      ordinary.chat.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+function fullDelta(seq: number) {
+  const body = delta(seq);
+  const size = () => {
+    const { packet, bytes } = small(seq, body);
+    return framedSize(
+      {
+        kind: "turnData",
+        attempt: 1,
+        generation: 3,
+        hasBinaryPayload: true,
+        packet,
+      },
+      bytes,
+    );
+  };
+  body.event.delta = "x".repeat(65000);
+  body.event.delta += "x".repeat(65536 - size());
+  expect(size()).toBe(65536);
+  return body;
+}
+for (const rtt of [150, 1000])
+  it.each([16, 64])(
+    "commits %i unacknowledged effects plus Stop at " + rtt + " ms",
+    (count) => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(0);
+        const c = client(true),
+          ordinary = client(true);
+        c.bootstrap();
+        stallReads(c);
+        ordinary.receive(snapshot(), null);
+        vi.advanceTimersByTime(rtt / 2);
+        for (let i = 1; i <= count; i++) {
+          const d = count === 16 ? fullDelta(i) : delta(i);
+          ordinary.receive(d, null);
+          c.deliver({ frames: [small(i, d)] });
+        }
+        ordinary.receive(stopFrame, null);
+        c.deliver({ frames: [small(count + 1, stopFrame)] });
+        expect(c.onBlockDelta).toHaveBeenCalledTimes(count);
+        expect(c.onActionAck).toHaveBeenCalledOnce();
+        expect(c.times).toEqual(ordinary.times);
+        expect(c.times.at(-1)).toBe(rtt / 2);
+        c.chat.close();
+        ordinary.chat.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+it("waits for a stalled ordered predecessor without waiting for a return trip", () => {
+  const c = client(true);
+  c.bootstrap();
+  stallReads(c);
+  const head = parts(4, { type: "state", first: 1, through: 1 }, [
+    { bytes: encoder.encode(JSON.stringify(delta(0))), slot: 4, held: false },
+  ]);
+  c.deliver({ frames: head.frames.slice(0, 1) });
+  const stop = small(2, stopFrame);
+  c.deliver({ frames: [stop, stop] });
+  expect(c.onActionAck).not.toHaveBeenCalled();
+  c.deliver({ frames: head.frames.slice(1) });
+  c.deliver({ frames: [stop] });
+  expect(c.onActionAck).toHaveBeenCalledOnce();
+  expect(c.controls().at(-1)).toEqual({ ...applied, through: 2 });
+  c.chat.close();
+});
+
+// Measure delivery after the last predecessor byte leaves the serializer.
+const MAX_HEAD = 6 * 1024 * 1024 - 65536 - 1024;
+function exactBody(seq: number, size: number) {
+  const body = delta(seq);
+  body.event.delta = "";
+  body.event.delta = "x".repeat(
+    size - encoder.encode(JSON.stringify(body)).length,
+  );
+  expect(encoder.encode(JSON.stringify(body))).toHaveLength(size);
+  return body;
+}
+function sizedHead(size: number) {
+  const make = (n: number) =>
+    parts(4, { type: "state", first: 1, through: 1 }, [
+      {
+        bytes: encoder.encode(JSON.stringify(delta(0)).padEnd(n)),
+        slot: 4,
+        held: false,
+      },
+    ]);
+  const trial = make(size);
+  const head = make(size - (trial.begin.bytes - size) - 65536);
+  expect(head.begin.bytes + 65536).toBe(size);
+  return head;
+}
+
+for (const rtt of [150, 1000])
+  it.each([MAX_HEAD, MAX_HEAD + 1, MAX_HEAD - 6 * 65536])(
+    "compares relay Stop behind %i bytes at " + rtt + " ms",
+    (size) => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(0);
+        const c = client(true),
+          ordinary = client(true);
+        const legacy = size > MAX_HEAD;
+        const count = size < MAX_HEAD ? 6 : 0;
+        ordinary.receive(snapshot(), null);
+        const head = sizedHead(size);
+        if (legacy) c.receive(snapshot(), null);
+        else {
+          c.bootstrap();
+          stallReads(c);
+          c.deliver({ frames: head.frames.slice(0, -1) });
+          // Arrival out of order before the last fragment, no Applied feedback.
+          for (let i = 0; i < count; i++)
+            c.deliver({ frames: [small(2 + i, delta(i))] });
+          c.deliver({ frames: [small(count + 2, stopFrame)] });
+          expect(c.onActionAck).not.toHaveBeenCalled();
+        }
+        vi.advanceTimersByTime(rtt / 2);
+        const body = legacy ? exactBody(0, size) : delta(0);
+        ordinary.receive(body, null);
+        for (let i = 0; i < count; i++) ordinary.receive(delta(i), null);
+        ordinary.receive(stopFrame, null);
+        if (legacy) {
+          c.receive(body, null);
+          c.receive(stopFrame, null);
+        } else c.deliver({ frames: head.frames.slice(-1) });
+        expect(c.onActionAck).toHaveBeenCalledOnce();
+        expect(c.times).toEqual(ordinary.times);
+        expect(c.times.at(-1)).toBe(rtt / 2);
+        expect(c.restart).not.toHaveBeenCalled();
+        c.chat.close();
+        ordinary.chat.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+// The terminal fallback takes a full extra round trip after binding even when
+// reconnect and snapshot preparation themselves cost no time.
+it.each([150, 1000])(
+  "measures bound overflow via reattachment at %i ms",
+  (rtt) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const ordinary = client(true),
+        c = client(true);
+      ordinary.receive(snapshot(), null);
+      c.bootstrap();
+      stallReads(c);
+      for (let i = 1; i <= 3; i++) {
+        ordinary.receive(delta(i), null);
+        c.deliver({ frames: [small(i, delta(i))] });
+      }
+      const body = exactBody(4, MAX_HEAD + 1);
+      vi.advanceTimersByTime(rtt / 2);
+      ordinary.receive(body, null);
+      ordinary.receive(stopFrame, null);
+      c.signal({ type: "capacityExceeded", bootstrap: 1 });
+      expect(c.restart).toHaveBeenCalledOnce();
+      const reopened = client(true);
+      vi.advanceTimersByTime(rtt);
+      reopened.receive(snapshot(), null);
+      reopened.receive(body, null);
+      reopened.receive(stopFrame, null);
+      expect(reopened.times.at(-1)).toBe(1.5 * rtt);
+      expect(ordinary.times.at(-1)).toBe(rtt / 2);
+      ordinary.chat.close();
+      c.chat.close();
+      reopened.chat.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["framing", "expanded", "understated"] as const)(
+  "rejects %s overhead before any ordered effect",
+  (kind) => {
+    const c = client(true);
+    c.bootstrap();
+    const head = parts(2, { type: "state", first: 1, through: 1 }, [
+      { bytes: encoder.encode(JSON.stringify(delta(1))), slot: 2, held: false },
+    ]);
+    const begin = {
+      ...head.begin,
+      framingBytes: kind === "understated" ? 1 : 65536,
+    };
+    if (kind === "framing") begin.bytes = MAX_HEAD;
+    if (kind === "expanded") begin.projectedBytes = MAX_HEAD;
+    const [first, ...rest] = head.frames;
+    c.deliver({
+      frames: [{ ...first, packet: { ...first.packet, begin } }, ...rest],
+    });
+    expect(c.restart).toHaveBeenCalledOnce();
+    expect(c.committed).toEqual(["snapshot"]);
+    c.chat.close();
+  },
+);
+it("refuses the inverse representation change during a transfer", () => {
+  const c = client(true);
+  c.bootstrap();
+  const head = parts(2, { type: "state", first: 1, through: 1 }, [
+    { bytes: encoder.encode(JSON.stringify(delta(1))), slot: 2, held: false },
+  ]);
+  c.deliver({
+    frames: [head.frames[0], small(1, delta(1)), ...head.frames.slice(1)],
+  });
+  expect(c.restart).toHaveBeenCalledOnce();
+  expect(c.committed).toEqual(["snapshot"]);
+  c.chat.close();
+});
+it.each([false, true])(
+  "fences the old generation and settles a refusal exactly once, previously committed %s",
+  (committed) => {
+    const c = client(true);
+    c.bootstrap();
+    const ack = {
+      ...stopFrame,
+      clientActionId: "refused-53",
+      action: "dismissWaitingTrigger",
+      status: "rejected",
+      code: "WAITING_TRIGGER_STALE",
+    };
+    const through = committed ? 53 : 52;
+    c.deliver({
+      frames: Array.from({ length: 52 }, (_, i) => small(i + 1, delta(i + 1))),
+    });
+    if (committed) c.deliver({ frames: [small(53, ack), small(53, ack)] });
+    expect(c.controls().at(-1)).toEqual({ ...applied, through });
+    const terminal = { type: "capacityExceeded", bootstrap: 1 };
+    c.signal(terminal);
+    c.signal(terminal);
+    expect(c.restart).toHaveBeenCalledOnce();
+    const fresh = client(true);
+    fresh.receive(snapshot(), null);
+    c.deliver({ frames: [small(53, ack), small(54, delta(54))] });
+    if (!committed) fresh.receive(ack, null);
+    fresh.receive(delta(54), null);
+    expect(c.onBlockDelta).toHaveBeenCalledTimes(52);
+    expect(fresh.onBlockDelta).toHaveBeenCalledOnce();
+    expect(c.onActionAck).toHaveBeenCalledTimes(committed ? 1 : 0);
+    expect(fresh.onActionAck).toHaveBeenCalledTimes(committed ? 0 : 1);
+    const observed = committed ? c : fresh;
+    expect(observed.onActionAck).toHaveBeenCalledWith(
+      expect.objectContaining(ack),
+    );
+    c.chat.close();
+    fresh.chat.close();
+  },
+);

@@ -33,12 +33,16 @@ export class ChatPartHoldings {
       ? entry.value
       : null;
   }
-  install(values: readonly PartValue[]): void {
+  // Preflight while the reducer can still be skipped. Publishing the
+  // checked additions is synchronous and has no failure path.
+  prepare(values: readonly PartValue[]): () => void {
+    const additions = new Map<number, PartValue>();
     let total = this.used;
     for (const value of values) {
       const { slot, incarnation } = value.definition.handle;
-      if (this.slots.has(slot)) {
-        if (!this.lookup(value.definition))
+      const existing = this.slots.get(slot)?.value ?? additions.get(slot);
+      if (existing) {
+        if (!sameDefinition(existing.definition, value.definition))
           throw new Error("Chat slot is still pinned");
         continue;
       }
@@ -47,16 +51,17 @@ export class ChatPartHoldings {
         incarnation <= (this.retired.get(slot) ?? 0)
       )
         throw new Error("Retired chat slot");
+      additions.set(slot, value);
       total += value.bytes.length;
     }
     if (total > this.limit)
       throw new Error("Chat holdings exceeded reservation");
-    this.used = total;
-    for (const value of values) {
-      const { slot } = value.definition.handle;
-      if (!this.slots.has(slot))
+    return () => {
+      for (const [slot, value] of additions) {
+        this.used += value.bytes.length;
         this.slots.set(slot, { value, retiring: false, fence: null });
-    }
+      }
+    };
   }
   trim(generation: number, target: number): void {
     let after = this.used;

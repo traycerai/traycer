@@ -38,6 +38,7 @@ export function loadOlderFocusedRows(
 
   const stop = (): void => {
     stopWatching();
+    focused.getState().stopOlderFocusedRows();
     cancelIdle?.();
     cancelIdle = null;
     window.clearTimeout(unanswered);

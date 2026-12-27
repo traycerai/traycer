@@ -201,6 +201,8 @@ function startLoad(
     release = null;
     due?.();
   };
+  const warmRows = (other: ChatSessionState) =>
+    other.warmTranscriptOrdinals(held);
   const holdOpeningScreen = (): void => {
     if (transcripts.behind(index)) return;
     const ready = transcripts.ready(index);
@@ -230,8 +232,9 @@ function startLoad(
       // Each row a running turn grows by would bring that turn along again.
       if (grown) held = withoutDrawnRows(transcriptWindow, held);
       // The rows held until now are other ones, or not the last ones any more.
-      releaseHeld();
-      release = other.holdTranscriptOrdinals(held);
+      const prior = release;
+      release = warmRows(other);
+      prior?.();
     }
     if (complete || !ready) return;
     if (!held.every((ordinal) => isOrdinalSeated(transcriptWindow, ordinal)))

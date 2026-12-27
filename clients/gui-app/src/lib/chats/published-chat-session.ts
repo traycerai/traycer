@@ -426,6 +426,8 @@ export function publishedChatSessionState(
     heldReadOrdinals: [],
     holdTranscriptOrdinal: () => () => undefined,
     holdTranscriptOrdinals: () => () => undefined,
+    warmTranscriptOrdinals: () => () => undefined,
+    stopOlderFocusedRows: () => undefined,
     readerHeldOrdinals: [],
     holdReaderTranscriptOrdinal: () => () => undefined,
     accumulatedFileChangeSummaries: [],

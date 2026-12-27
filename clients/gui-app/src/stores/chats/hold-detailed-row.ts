@@ -32,8 +32,8 @@ export function holdDetailedRow(
   const follow = (): void => {
     const ordinal = listedAt();
     if (released || ordinal === (held?.ordinal ?? null)) return;
-    letGo();
-    if (ordinal === null) return;
+    if (ordinal === null) return letGo();
+    const previous = held;
     const state = store.getState();
     const { transcriptWindow } = state;
     const screen = openingScreenOrdinals({
@@ -53,6 +53,7 @@ export function holdDetailedRow(
       ...new Set([...around, ordinal]),
     ]);
     held = { ordinal, release };
+    previous?.release();
   };
   // Moved after the write that listed the row, which has to finish first.
   const followSoon = (): void => {

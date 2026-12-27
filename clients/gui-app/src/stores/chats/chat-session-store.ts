@@ -2886,6 +2886,7 @@ export interface ChatSessionState {
   holdTranscriptOrdinal: (ordinal: number) => () => void;
   /** The same for a screen of rows, which are read together and let go together. */
   holdTranscriptOrdinals: (ordinals: readonly number[]) => () => void;
+  warmTranscriptOrdinals: (ordinals: readonly number[]) => () => void;
   /** See the implementation - holds the scrolling reader's anchor row hydrated. */
   holdReaderTranscriptOrdinal: (ordinal: number) => () => void;
   /**
@@ -2951,6 +2952,7 @@ export interface ChatSessionState {
    * and then the read is done, as it is once the app had to let loaded rows go:
    * what does not come, or does not stay, would be asked for without end.
    */
+  stopOlderFocusedRows: () => void;
   readOlderFocusedRows: (
     limitBytes: number,
     continues: boolean,
@@ -9187,6 +9189,14 @@ function buildChatSessionStore(
     let partLease: ChatPartLease | null = null;
     let acceptedParts = 0;
     const moveBudget = new ChatMoveBudget();
+    const laneNumbers = { background: 0, foreground: 0 };
+    const readLane = (mark: HydrationRequestMark | undefined) => {
+      if (!partLease || !mark) return {};
+      const kind = mark.background
+        ? ("background" as const)
+        : ("foreground" as const);
+      return { lane: { kind, order: ++laneNumbers[kind] } };
+    };
     let stagingBootstrap = false;
     let resumeIndex: string | null = null;
     let ordinaryRetry = false;
@@ -9245,6 +9255,7 @@ function buildChatSessionStore(
       readonly missingRows: number;
       readonly failures: number;
       rowsEvicted: boolean;
+      stopped: boolean;
     } | null = null;
 
     /**
@@ -9338,6 +9349,8 @@ function buildChatSessionStore(
      */
     interface HydrationRequest {
       readonly movedFrom?: string;
+      readonly movedTurn?: string;
+      readonly background?: boolean;
       readonly remaining?: number;
       readonly passiveRemaining?: number;
       readonly requiredByReader?: boolean;
@@ -9447,6 +9460,8 @@ function buildChatSessionStore(
       // The admission wait ends independently of the evidence for a late reply.
       read: ChatRead | null;
       readonly requiredByReader?: boolean;
+      readonly background?: boolean;
+      readonly repairTurn?: string;
       readonly seq: number;
       readonly sentAt: number;
       readonly connectionEpoch: number;
@@ -9759,6 +9774,18 @@ function buildChatSessionStore(
         !recovery.openResnapshot(epoch)
       )
         return false;
+      if (partLease) {
+        const spent =
+          watchdogRestreamsForEpoch?.epoch === epoch
+            ? watchdogRestreamsForEpoch.count
+            : 0;
+        if (spent >= MAX_WATCHDOG_RESTREAMS_PER_EPOCH) {
+          recovery.releaseResnapshot(epoch);
+          recovery.abandonEpochRecovery(epoch);
+          return false;
+        }
+        watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
+      }
       clearResnapshotRequestTimer();
       resnapshotRequestTimer = window.setTimeout(() => {
         resnapshotRequestTimer = null;
@@ -10046,7 +10073,8 @@ function buildChatSessionStore(
       if (input.readCompleteness && !chunkedDeliveryIncomplete()) {
         partDeadlines.clear();
         // Completed: the next stall starts from a clean budget.
-        watchdogRestreamsForEpoch = null;
+        if (!partLease || !get().transcriptWindow.invalidated)
+          watchdogRestreamsForEpoch = null;
         return;
       }
       const epoch = get().transcriptWindow.epoch;
@@ -10085,12 +10113,8 @@ function buildChatSessionStore(
           recovery.abandonEpochRecovery(epoch);
           return;
         }
-        if (!partLease) {
-          watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
-          requestResnapshotOnceForEpoch(epoch);
-        } else if (requestResnapshotOnceForEpoch(epoch)) {
-          watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
-        }
+        if (!partLease) watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
+        requestResnapshotOnceForEpoch(epoch);
       }, delay);
     };
 
@@ -11402,6 +11426,7 @@ function buildChatSessionStore(
       declaration: RangeDeclaration | null,
     ): void => {
       const payload = {
+        ...readLane(hydrationRequestMarks.get(request.requestId)),
         requestId: request.requestId,
         epoch: request.epoch,
         fromOrdinal: request.range.fromOrdinal,
@@ -11464,6 +11489,31 @@ function buildChatSessionStore(
       client.requestTranscriptRange(payload);
     };
 
+    const repairingTurn = (request: HydrationRequest) => {
+      const next = request.range;
+      // The repair budget is charged HERE, at the mint, and not at the demotion
+      // that asks for one. A demotion is a request to re-plan, not a request on
+      // the wire: when an outstanding request already covers the same rows the
+      // re-plan is deduplicated and nothing is sent. Charging the demotion let a
+      // queue of answers older than the write spend the whole budget while the
+      // dedup slot suppressed every send - the client then warned that it was
+      // giving up after three rounds having asked the host exactly nothing.
+      // Owned by the turn that asked for it, as well as by the rows: a demotion
+      // whose re-plan never went out can outlive its turn, and without the turn
+      // check the NEXT turn's first request over those same rows was charged as
+      // that turn's first repair before it had asked for anything.
+      return (
+        (request.movedTurn !== undefined &&
+          request.movedTurn === catchUpBudget?.turnId &&
+          catchUpBudget.unsound) ||
+        (pendingCatchUp !== null &&
+          pendingCatchUp.turnId === catchUpBudget?.turnId &&
+          pendingCatchUp.ordinals.some(
+            (ordinal) =>
+              ordinal >= next.fromOrdinal && ordinal < next.toOrdinal,
+          ))
+      );
+    };
     const sendHydrationRequest = (
       client: ChatStreamClientHandle,
       request: HydrationRequest,
@@ -11481,23 +11531,7 @@ function buildChatSessionStore(
         interviewProgress: passive?.interviewProgress,
         declaration,
       });
-      // The repair budget is charged HERE, at the mint, and not at the demotion
-      // that asks for one. A demotion is a request to re-plan, not a request on
-      // the wire: when an outstanding request already covers the same rows the
-      // re-plan is deduplicated and nothing is sent. Charging the demotion let a
-      // queue of answers older than the write spend the whole budget while the
-      // dedup slot suppressed every send - the client then warned that it was
-      // giving up after three rounds having asked the host exactly nothing.
-      // Owned by the turn that asked for it, as well as by the rows: a demotion
-      // whose re-plan never went out can outlive its turn, and without the turn
-      // check the NEXT turn's first request over those same rows was charged as
-      // that turn's first repair before it had asked for anything.
-      const repairs =
-        pendingCatchUp !== null &&
-        pendingCatchUp.turnId === catchUpBudget?.turnId &&
-        pendingCatchUp.ordinals.some(
-          (ordinal) => ordinal >= next.fromOrdinal && ordinal < next.toOrdinal,
-        );
+      const repairs = repairingTurn(request);
       // Dated on the way out: what this answer can be missing is decided by the
       // writes already made when it was asked for, never by what the window
       // happens to hold when it lands.
@@ -11529,6 +11563,8 @@ function buildChatSessionStore(
       );
       const mark: HydrationRequestMark = {
         ...requestMark,
+        repairTurn: repairs ? catchUpBudget?.turnId : undefined,
+        background: request.background ?? request.speculative,
         chargedTurnRounds,
         wait: writingTurnId() === null ? request : null,
       };
@@ -11618,6 +11654,46 @@ function buildChatSessionStore(
         withdrawn: passive && (!demand || passive.proofId !== demand.proofId),
       };
     };
+    const noLongerNeeded = (
+      mark: HydrationRequestMark,
+      entry: RecoveryRangeEntry,
+      withdrawn: boolean,
+      stopped: boolean,
+    ) =>
+      (withdrawn || mark.viewportRead || mark.requiredByReader || stopped) &&
+      !readerNeeds(entry.range) &&
+      !mark.repairTurn;
+    const replacementProof = (
+      entry: RecoveryRangeEntry,
+      request: HydrationRequest,
+    ) => {
+      const { passive, demand, previous, withdrawn } = passiveForMove(entry);
+      let plan: PlannedPassiveRead | null = null;
+      if (!withdrawn && passive && demand && previous) {
+        plan = {
+          demand,
+          previous,
+          range: entry.range,
+          read: passive,
+          interviewProgress: entry.interviewProgress,
+        };
+        registerPassiveRead(plan, request, get().transcriptWindow);
+      }
+      return plan;
+    };
+    const movedBackground = (
+      entry: RecoveryRangeEntry,
+      mark: HydrationRequestMark,
+    ) => {
+      if (mark.repairTurn || !mark.background) return false;
+      // The previous owner is gone. A waiting foreground request may be
+      // borrowing this read. Reclassify without displacing another click.
+      return (
+        !readerNeeds(entry.range) ||
+        warmingOnly(entry.range) ||
+        !partCapacity(false)
+      );
+    };
     const moveRead = (id: string, reason: "moved" | "refused") => {
       const entry = recovery.range(id);
       const mark = hydrationRequestMarks.get(id);
@@ -11625,9 +11701,12 @@ function buildChatSessionStore(
       const read = mark.read;
       const client = streamClient;
       const requiredByReader = mark.requiredByReader === true;
-      const { passive, demand, previous, withdrawn } = passiveForMove(entry);
+      const { withdrawn } = passiveForMove(entry);
       const older = olderPage?.request.requestId === id ? olderPage : null;
-      if (withdrawn) {
+      if (
+        noLongerNeeded(mark, entry, Boolean(withdrawn), older?.stopped === true)
+      ) {
+        moveBudget.served(entry.epoch, entry.range);
         read.transition({ kind: "superseded" });
         requestPlannedHydration();
         return;
@@ -11650,24 +11729,16 @@ function buildChatSessionStore(
         deadline: performance.now() + readWait(),
         speculative: older !== null,
         movedFrom: id,
+        movedTurn: mark.repairTurn,
+        background: movedBackground(entry, mark),
         remaining: read.remaining - 1,
         requiredByReader,
       };
 
-      let plan: PlannedPassiveRead | null = null;
-      if (passive && demand && previous) {
-        plan = {
-          demand,
-          previous,
-          range: entry.range,
-          read: passive,
-          interviewProgress: entry.interviewProgress,
-        };
-        registerPassiveRead(plan, request, get().transcriptWindow);
-      }
+      const plan = replacementProof(entry, request);
       if (older) olderPage = { ...older, request };
       awaitHydration(request);
-      sendHydrationRequest(client, request, plan, false);
+      sendHydrationRequest(client, request, plan, mark.viewportRead);
     };
 
     const registerPassiveRead = (
@@ -11842,11 +11913,7 @@ function buildChatSessionStore(
       if (transcriptWindow.focused === null) return "done";
       const page = planOlderPage(transcriptWindow, limitBytes, continues);
       if (page === null) return "done";
-      if (
-        partLease &&
-        hydrationRequestMarks.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 1
-      )
-        return "waiting";
+      if (!partCapacity(true)) return "waiting";
       const request: HydrationRequest = {
         requestId: uuidv4(),
         epoch: transcriptWindow.epoch,
@@ -11859,6 +11926,7 @@ function buildChatSessionStore(
         missingRows: missingFocusedRows(transcriptWindow, page.range),
         failures: page.failures,
         rowsEvicted: false,
+        stopped: false,
       };
       awaitHydration(request);
       sendHydrationRequest(client, request, null, false);
@@ -11877,28 +11945,105 @@ function buildChatSessionStore(
 
     // A reader that lets go of a row asks for no read, but what is still on
     // its way may now be no one's to wait for.
+    const warmingHolds = new Map<number, number>();
+    const warmingOnly = (range: OrdinalRange) => {
+      if (!partLease || !warmingHolds.size) return false;
+      const state = get();
+      const inRange = (n: number) =>
+        n >= range.fromOrdinal && n < range.toOrdinal;
+      if (
+        visibleTranscriptRange &&
+        range.fromOrdinal < visibleTranscriptRange.toOrdinal &&
+        visibleTranscriptRange.fromOrdinal < range.toOrdinal
+      )
+        return false;
+      if (
+        requiredHydrationOrdinalsOf(state).blocking.some(inRange) ||
+        state.readerHeldOrdinals.some(inRange)
+      )
+        return false;
+      const holds = state.heldReadOrdinals.filter(inRange);
+      return (
+        holds.length > 0 &&
+        holds.every(
+          (i) =>
+            holds.filter((n) => n === i).length <= (warmingHolds.get(i) ?? 0),
+        )
+      );
+    };
+    const holdRows = (
+      ordinals: readonly number[],
+      purpose: "warming" | "foreground",
+    ) => {
+      if (purpose === "warming")
+        for (const i of ordinals)
+          warmingHolds.set(i, (warmingHolds.get(i) ?? 0) + 1);
+      set({ heldReadOrdinals: [...get().heldReadOrdinals, ...ordinals] });
+      requestPlannedHydration();
+      let released = false;
+      return () => {
+        if (released || disposed) return;
+        released = true;
+        const held = [...get().heldReadOrdinals];
+        for (const ordinal of ordinals) {
+          if (purpose === "warming") {
+            const count = warmingHolds.get(ordinal) ?? 0;
+            if (count > 1) warmingHolds.set(ordinal, count - 1);
+            else warmingHolds.delete(ordinal);
+          }
+          const at = held.indexOf(ordinal);
+          if (at !== -1) held.splice(at, 1);
+        }
+        set({ heldReadOrdinals: held });
+        replanAfterRelease();
+      };
+    };
+    const isParked = (readerId: string) => readerId.endsWith(":parked-restore");
+    const readerNeeds = (range: OrdinalRange) => {
+      const visible = visibleTranscriptRange;
+      if (
+        visible &&
+        range.fromOrdinal < visible.toOrdinal &&
+        range.toOrdinal > visible.fromOrdinal
+      )
+        return true;
+      return requiredHydrationOrdinalsOf(get()).protectedOrdinals.some(
+        (i) => i >= range.fromOrdinal && i < range.toOrdinal,
+      );
+    };
+    const passiveNeeds = (range: OrdinalRange) => {
+      for (const demand of passiveFollowDemands.values()) {
+        const at = demand.pending?.fromOrdinal;
+        if (at !== undefined && at >= range.fromOrdinal && at < range.toOrdinal)
+          return true;
+      }
+      return false;
+    };
+    const ownsProof = (entry: RecoveryRangeEntry) => {
+      const passive = entry.passiveRead;
+      return passive &&
+        passiveFollowDemands.get(passive.readerId)?.proofId === passive.proofId
+        ? passive
+        : null;
+    };
     const releaseUnusedHolds = () => {
       if (!partLease) return;
-      const required = requiredHydrationOrdinalsOf(get()).all;
       for (const [id, mark] of hydrationRequestMarks) {
-        if (!mark.requiredByReader || !mark.read) continue;
-        const range = recovery.range(id)?.range;
-        if (
-          !range ||
-          required.some((i) => i >= range.fromOrdinal && i < range.toOrdinal)
-        )
-          continue;
-        if (
-          visibleTranscriptRange &&
-          range.fromOrdinal < visibleTranscriptRange.toOrdinal &&
-          range.toOrdinal > visibleTranscriptRange.fromOrdinal
-        )
-          continue;
+        const entry = recovery.range(id);
+        if (!entry || !mark.read || mark.repairTurn) continue;
+        const passive = entry.passiveRead;
+        const proof = ownsProof(entry);
+        if (proof && (mark.background || isParked(proof.readerId))) continue;
+        if (!passive && !mark.requiredByReader && !mark.viewportRead) continue;
+        if (readerNeeds(entry.range)) continue;
+        if (!proof && !passiveNeeds(entry.range))
+          moveBudget.served(entry.epoch, entry.range);
         mark.read.transition({ kind: "superseded" });
       }
     };
     const replanAfterRelease = (): void => {
       releaseUnusedHolds();
+      if (partLease) return requestPlannedHydration();
       const { heldReadOrdinals, readerHeldOrdinals } = get();
       if (
         heldReadOrdinals.length > 0 ||
@@ -11975,7 +12120,7 @@ function buildChatSessionStore(
         !plan.required &&
         next.toOrdinal < transcriptTailEnd(window) &&
         canReuseHeldRecords(client);
-      if (!partCapacity(plan.speculative)) return null;
+
       const gap =
         cacheable && !window.skeletonComplete
           ? firstGapWithoutCarry(
@@ -12004,12 +12149,9 @@ function buildChatSessionStore(
       readingCache || readsResting || disposed ? null : streamClient;
 
     const partCapacity = (background: boolean) => {
-      if (
-        partLease &&
-        hydrationRequestMarks.size >=
-          MAX_OUTSTANDING_HYDRATION_REQUESTS - (background ? 1 : 0)
-      )
-        return false;
+      if (!partLease) return true;
+      for (const mark of hydrationRequestMarks.values())
+        if (mark.read && mark.background === background) return false;
       return true;
     };
     const passiveCredit = (passive: PlannedPassiveRead | null) =>
@@ -12044,13 +12186,24 @@ function buildChatSessionStore(
       required.all.some(
         (ordinal) => ordinal >= range.fromOrdinal && ordinal < range.toOrdinal,
       );
+    const backgroundPlan = (
+      passive: PlannedPassiveRead | null,
+      speculative: boolean,
+      planned: OrdinalRange,
+    ) =>
+      passive
+        ? !isParked(passive.read.readerId)
+        : speculative || warmingOnly(planned);
+    const syncUpcomingRead = () => {
+      syncViewportSettle();
+      if (viewportSettleTimer === null || writingTurnId() !== null)
+        clearUpcomingRead();
+    };
     const sendPlannedHydration = (tryCache: boolean): void => {
       const client = hydrationClient();
       if (client === null) return;
       // A reply or an elapsed pressure window can release the latest demand.
-      syncViewportSettle();
-      if (viewportSettleTimer === null || writingTurnId() !== null)
-        clearUpcomingRead();
+      syncUpcomingRead();
       const state = get();
       const transcriptWindow = state.transcriptWindow;
       if (transcriptWindow.invalidated) {
@@ -12067,6 +12220,8 @@ function buildChatSessionStore(
         ordinary ?? passive?.range ?? planOlderHistory(transcriptWindow);
       if (planned === null) return;
       const requiredRead = requiredInRange(required, planned);
+      const background = backgroundPlan(passive, ordinary === null, planned);
+      if (!partCapacity(background)) return;
       const options = { passive: passive !== null, required: requiredRead };
       const next = remainingRead(client, transcriptWindow, planned, {
         ...options,
@@ -12085,6 +12240,7 @@ function buildChatSessionStore(
         deadline: now + readWait(),
         speculative: ordinary === null && passive === null,
         ...passiveCredit(passive),
+        background,
         requiredByReader: requiredInRange(required, next),
         fillingSilentTail: readsSilentTail(transcriptWindow, options, isTail),
       };
@@ -13237,6 +13393,7 @@ function buildChatSessionStore(
     };
 
     const replanStandingHolds = (): void => {
+      if (partLease) return requestPlannedHydration();
       const state = get();
       const readerSettling =
         state.readerHeldOrdinals.length > 0 &&
@@ -13275,6 +13432,7 @@ function buildChatSessionStore(
       );
       visibleTranscriptRange = range;
       if (disposed) return;
+      releaseUnusedHolds();
       readOpeningRows();
       // Off the windowed line the value is recorded (the line can be
       // negotiated by a later reconnect) but nothing here could mean anything
@@ -14426,7 +14584,8 @@ function buildChatSessionStore(
       // context has to ride the same apply. Left out, a snapshot would seat
       // rows against whatever context the previous hydration published.
       const adapted = adaptWindowedSnapshot(frame, window, superseded);
-      noteQueueEditContent(adapted.snapshot.chat.messages, null);
+      if (!stagingBootstrap)
+        noteQueueEditContent(adapted.snapshot.chat.messages, null);
       applyAuthoritativeSnapshot(
         adapted,
         {
@@ -16314,6 +16473,14 @@ function buildChatSessionStore(
       });
     };
 
+    const expireResume = (frame: ChatWindowedSnapshotFrame) => {
+      if (
+        partLease &&
+        !stagingBootstrap &&
+        frame.snapshot.indexRevision === null
+      )
+        resumeIndex = null;
+    };
     const prepareSnapshot = (frame: ChatWindowedSnapshotFrame) => {
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId))
         return null;
@@ -16576,10 +16743,6 @@ function buildChatSessionStore(
         if (snapshotAccepted) {
           advancePoolWindow(windowBeforeSnapshot, seated);
         }
-        const proof = noteAcceptedWindowedSnapshot(
-          frame.snapshot,
-          snapshotAccepted,
-        );
         let window = evictTranscriptWindowToBudget(
           seated,
           TRANSCRIPT_WINDOW_MAX_BYTES,
@@ -16664,6 +16827,11 @@ function buildChatSessionStore(
             return;
           establishSnapshot();
         }
+        const proof = noteAcceptedWindowedSnapshot(
+          frame.snapshot,
+          snapshotAccepted,
+        );
+        expireResume(frame);
         acceptedParts += Number(snapshotAccepted);
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
@@ -18362,7 +18530,10 @@ function buildChatSessionStore(
             ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
           ],
         }));
-        if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
+        if (resolvedPendingOwner) {
+          interviewDrafts.settle(frame.blockId);
+          if (partLease) replanAfterRelease();
+        }
       },
       onInterviewErrored: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -18420,7 +18591,10 @@ function buildChatSessionStore(
             ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
           ],
         }));
-        if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
+        if (resolvedPendingOwner) {
+          interviewDrafts.settle(frame.blockId);
+          if (partLease) replanAfterRelease();
+        }
       },
       onEventAppended: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -18975,6 +19149,7 @@ function buildChatSessionStore(
                     restartDeadline: true,
                   });
               },
+              lane: (id) => hydrationRequestMarks.get(id)?.background,
               bind: (id, transfer, cancel) =>
                 hydrationRequestMarks
                   .get(id)
@@ -19003,6 +19178,7 @@ function buildChatSessionStore(
               },
               opened: (lease) => {
                 if (streamGuard.isCurrent(streamGeneration)) {
+                  laneNumbers.foreground = laneNumbers.background = 0;
                   partLease = lease;
                 }
               },
@@ -19504,6 +19680,9 @@ function buildChatSessionStore(
       },
       askAgainForMissingRows,
       readOlderFocusedRows,
+      stopOlderFocusedRows: () => {
+        if (olderPage) olderPage.stopped = true;
+      },
       transcriptReadsSettled: true,
 
       retryHistoryBackfill: () => {
@@ -19578,10 +19757,6 @@ function buildChatSessionStore(
           clearPassiveRetry(request.requestId);
         passiveFollowDemands.delete(readerId);
         if (partLease) {
-          for (const [id, mark] of hydrationRequestMarks) {
-            if (recovery.range(id)?.passiveRead?.proofId === demand.proofId)
-              mark.read?.transition({ kind: "superseded" });
-          }
           replanAfterRelease();
         }
       },
@@ -19595,22 +19770,11 @@ function buildChatSessionStore(
        */
       holdTranscriptOrdinal: (ordinal: number) =>
         get().holdTranscriptOrdinals([ordinal]),
-      holdTranscriptOrdinals: (ordinals: readonly number[]) => {
-        set({ heldReadOrdinals: [...get().heldReadOrdinals, ...ordinals] });
-        requestPlannedHydration();
-        let released = false;
-        return () => {
-          if (released || disposed) return;
-          released = true;
-          const held = [...get().heldReadOrdinals];
-          for (const ordinal of ordinals) {
-            const at = held.indexOf(ordinal);
-            if (at !== -1) held.splice(at, 1);
-          }
-          set({ heldReadOrdinals: held });
-          replanAfterRelease();
-        };
-      },
+      holdTranscriptOrdinals: (ordinals) => holdRows(ordinals, "foreground"),
+      warmTranscriptOrdinals: (ordinals) =>
+        partLease
+          ? holdRows(ordinals, "warming")
+          : get().holdTranscriptOrdinals(ordinals),
       /**
        * Holds the scrolling reader's anchor row at `ordinal` against eviction
        * while coalescing moving reader demand behind settled viewport reads.
