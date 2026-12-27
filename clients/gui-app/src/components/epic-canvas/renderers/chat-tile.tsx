@@ -430,6 +430,7 @@ import {
   effectiveChatAccessVerdict,
   effectiveChatRole,
   unconfirmedSendActionIdsOf,
+  recoverableSend,
   startedMessageDeliveryId,
   withdrawnMessageDeliveryId,
   type ChatSessionState,
@@ -5069,67 +5070,73 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                 // directory-query subscription for the same answer.
                                 client={tabHostClient}
                               />
-                              <QueuedMessageStagesContext
-                                value={view.lower.queueStages}
-                              >
-                                {/* The working line above the box reads the
+                              <UnsentSendContext value={view.unsentSends}>
+                                <QueuedMessageStagesContext
+                                  value={view.lower.queueStages}
+                                >
+                                  {/* The working line above the box reads the
                                 same "bot is working" as the conversation. */}
-                                <CourierWorkingContext value={courierWorking}>
-                                  <CourierBotDoingContext value={courierDoing}>
-                                    <ChatReadOnlyReasonContext
-                                      value={view.lower.readOnlyReason}
+                                  <CourierWorkingContext value={courierWorking}>
+                                    <CourierBotDoingContext
+                                      value={courierDoing}
                                     >
-                                      <ComposerStartupTileContext
-                                        value={startupForEditor}
+                                      <ChatReadOnlyReasonContext
+                                        value={view.lower.readOnlyReason}
                                       >
-                                        <ChatStateLineContext
-                                          value={boxStateLine}
+                                        <ComposerStartupTileContext
+                                          value={startupForEditor}
                                         >
-                                          <ChatTileLowerSurfaces
-                                            courierChat={courierChat}
-                                            epicId={view.currentEpicId}
-                                            viewTabId={view.viewTabId}
-                                            chatId={view.node.id}
-                                            hostId={hostId}
-                                            runtime={composerRuntime}
-                                            access={view.lower.access}
-                                            turn={view.lower.turn}
-                                            interview={view.lower.interview}
-                                            approvals={view.lower.approvals}
-                                            queue={view.lower.queue}
-                                            composer={view.lower.composer}
-                                            todo={view.todo}
-                                            codexGoal={view.lower.codexGoal}
-                                            restoreContext={view.restoreContext}
-                                            providerFallback={
-                                              view.lower.fallback
-                                            }
-                                            backgroundItems={
-                                              view.lower.backgroundItems
-                                            }
-                                            backgroundStopPendingTaskIds={
-                                              view.lower
-                                                .backgroundStopPendingTaskIds
-                                            }
-                                            backgroundStopAllPending={
-                                              view.lower
-                                                .backgroundStopAllPending
-                                            }
-                                            backgroundSessionStopPending={
-                                              view.lower
-                                                .backgroundSessionStopPending
-                                            }
-                                            onBackgroundItemClick={
-                                              scrollToBackgroundItem
-                                            }
-                                            subagentView={subagentDockView}
-                                          />
-                                        </ChatStateLineContext>
-                                      </ComposerStartupTileContext>
-                                    </ChatReadOnlyReasonContext>
-                                  </CourierBotDoingContext>
-                                </CourierWorkingContext>
-                              </QueuedMessageStagesContext>
+                                          <ChatStateLineContext
+                                            value={boxStateLine}
+                                          >
+                                            <ChatTileLowerSurfaces
+                                              courierChat={courierChat}
+                                              epicId={view.currentEpicId}
+                                              viewTabId={view.viewTabId}
+                                              chatId={view.node.id}
+                                              hostId={hostId}
+                                              runtime={composerRuntime}
+                                              access={view.lower.access}
+                                              turn={view.lower.turn}
+                                              interview={view.lower.interview}
+                                              approvals={view.lower.approvals}
+                                              queue={view.lower.queue}
+                                              composer={view.lower.composer}
+                                              todo={view.todo}
+                                              codexGoal={view.lower.codexGoal}
+                                              restoreContext={
+                                                view.restoreContext
+                                              }
+                                              providerFallback={
+                                                view.lower.fallback
+                                              }
+                                              backgroundItems={
+                                                view.lower.backgroundItems
+                                              }
+                                              backgroundStopPendingTaskIds={
+                                                view.lower
+                                                  .backgroundStopPendingTaskIds
+                                              }
+                                              backgroundStopAllPending={
+                                                view.lower
+                                                  .backgroundStopAllPending
+                                              }
+                                              backgroundSessionStopPending={
+                                                view.lower
+                                                  .backgroundSessionStopPending
+                                              }
+                                              onBackgroundItemClick={
+                                                scrollToBackgroundItem
+                                              }
+                                              subagentView={subagentDockView}
+                                            />
+                                          </ChatStateLineContext>
+                                        </ComposerStartupTileContext>
+                                      </ChatReadOnlyReasonContext>
+                                    </CourierBotDoingContext>
+                                  </CourierWorkingContext>
+                                </QueuedMessageStagesContext>
+                              </UnsentSendContext>
                             </SurfaceActivityProvider>
                           </div>
                         </ChatLowerDock>
@@ -7989,8 +7996,43 @@ function useChatTileSessionViewModel(
       supplyChatFiles(content, takeWritePress()),
     [supplyChatFiles, takeWritePress],
   );
+  const unconfirmedIds = useMemo(
+    () =>
+      unconfirmedSendActionIdsOf({
+        unconfirmedSendActionIds: state.unconfirmedSendActionIds,
+        pendingActions: state.pendingActions,
+      }),
+    [state.unconfirmedSendActionIds, state.pendingActions],
+  );
+
+  const recoveryMessages = useMemo(() => {
+    if (unconfirmedIds.size === 0) return unsentMessages;
+    const rows = [...unsentMessages];
+    for (const id of unconfirmedIds) {
+      const send = state.pendingActions[id];
+      if (send.spoken || send.restore === null) continue;
+      const message = recoverableSend(send, null);
+      if (message !== null)
+        rows.push({
+          ...message,
+          userId: handle.userId,
+          hostId: viewModelHostId,
+          epicId: currentEpicId,
+          chatId: node.id,
+        });
+    }
+    return rows;
+  }, [
+    unconfirmedIds,
+    unsentMessages,
+    state.pendingActions,
+    handle.userId,
+    viewModelHostId,
+    currentEpicId,
+    node.id,
+  ]);
   const undelivered = useUnsentSends({
-    messages: unsentMessages,
+    messages: recoveryMessages,
     handle,
     hostId: viewModelHostId,
     epicId: currentEpicId,
@@ -8178,25 +8220,10 @@ function useChatTileSessionViewModel(
     deferredStop.waiting ||
     (!canAct && !drawsOpening && !deferredStop.canDefer);
 
-  const unconfirmedIds = useMemo(
-    () =>
-      unconfirmedSendActionIdsOf({
-        unconfirmedSendActionIds: state.unconfirmedSendActionIds,
-        pendingActions: state.pendingActions,
-      }),
-    [state.unconfirmedSendActionIds, state.pendingActions],
-  );
-
   const unsentSends = useMemo(() => {
     const waiting = evictedSend !== null && reconnectingQueue;
-    if (!waiting && unconfirmedIds.size === 0) return undelivered;
+    if (!waiting) return undelivered;
     const rows = new Map<string, LocalSend>(undelivered);
-    for (const id of unconfirmedIds) {
-      const send = state.pendingActions[id];
-      if (send.messageId !== null && !send.spoken && send.restore !== null)
-        rows.set(send.messageId, { awaitingConfirmation: true });
-    }
-    if (!waiting) return rows;
     for (const send of evictedSend.parked) {
       const withdraw = (edit: boolean) => {
         if (edit && isQueueEditOpen()) {
@@ -8220,8 +8247,6 @@ function useChatTileSessionViewModel(
     evictedSend,
     isQueueEditOpen,
     reconnectingQueue,
-    unconfirmedIds,
-    state.pendingActions,
     undelivered,
   ]);
 

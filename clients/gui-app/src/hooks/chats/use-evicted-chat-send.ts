@@ -590,7 +590,7 @@ export function useEvictedChatSend(input: {
         lastDispatch.current = send;
         setAwaitingAck(true);
         const { turn } = send;
-        void chatSendSettled(send.session, send.row.messageId).then(
+        void chatSendSettled(send.session, send.row.messageId, "owner").then(
           (result) => {
             turn.finish(result);
             if (lastDispatch.current !== send) return;

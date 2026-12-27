@@ -219,18 +219,6 @@ describe("sending while a chat stream reconnects", () => {
       undefined,
       TEAM_ENVIRONMENT_OWNER_ID,
     );
-    const first = sendFramesOf(stream)[0];
-    expect(sendFramesOf(stream)).toEqual([first, first]);
-    expect(reconnectWaitingRows()).toHaveLength(1);
-    act(() => {
-      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
-    });
-    openStream(
-      stream,
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      undefined,
-      TEAM_ENVIRONMENT_OWNER_ID,
-    );
     await waitFor(() => {
       expect(
         screen.queryAllByText("Couldn't check whether this was sent.").length,
@@ -242,7 +230,7 @@ describe("sending while a chat stream reconnects", () => {
       ).toEqual(textOnlyDraftOf(SECOND_TEXT));
     });
 
-    expect(sendFramesOf(stream)).toHaveLength(2);
+    expect(sendFramesOf(stream)).toHaveLength(1);
     expect(textInContent(sendFramesOf(stream)[0].content)).toBe(FIRST_TEXT);
     expect(screen.getByRole("button", { name: "Send again" })).not.toBeNull();
     act(() => {
@@ -254,6 +242,6 @@ describe("sending while a chat stream reconnects", () => {
       undefined,
       TEAM_ENVIRONMENT_OWNER_ID,
     );
-    expect(sendFramesOf(stream)).toHaveLength(2);
+    expect(sendFramesOf(stream)).toHaveLength(1);
   });
 });

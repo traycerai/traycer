@@ -293,7 +293,6 @@ function installChatStreams(): void {
       draftBlobBridgeSupported: () => true,
       requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
-      getHostInstanceId: () => "host-process",
       heldRecordsLine: () => null,
       close: () => undefined,
     };

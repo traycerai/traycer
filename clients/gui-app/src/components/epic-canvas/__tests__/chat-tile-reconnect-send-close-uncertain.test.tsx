@@ -105,34 +105,18 @@ describe("closing a tile after a parked send was dispatched without an ack", () 
     );
     if (mode === "present")
       await waitFor(() => expect(pendingRows()).toHaveLength(0));
-    else {
-      expect(sendFramesOf(streams[0])).toEqual([frame, frame]);
-      act(() => {
-        streams[0].callbacks.onConnectionStatus(
-          "reconnecting",
-          null,
-          null,
-          null,
-        );
-      });
-      openStream(
-        streams[0],
-        ADMITTED_SAVED_CREATOR_ACCESS,
-        undefined,
-        TEAM_ENVIRONMENT_OWNER_ID,
-      );
+    else
       await waitFor(() => {
         expect(
           screen.queryAllByText("Couldn't check whether this was sent.").length,
         ).toBeGreaterThan(0);
       });
-    }
 
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
 
-    expect(sendFramesOf(streams[0])).toHaveLength(mode === "present" ? 1 : 2);
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
     if (mode === "absent") {
       await waitFor(() => expect(restoredDraft()).toEqual(draftOf(FIRST_TEXT)));
       await waitFor(() => {

@@ -622,7 +622,6 @@ export type ChatStreamClientHandle = Pick<
   Partial<
     Pick<
       ChatStreamClient,
-      | "getHostInstanceId"
       | "queuedSteerRestartConfirmationSupported"
       | "steerWithOtherSettingsEndsTurn"
       | "spokenSendProtocolSupported"
@@ -646,10 +645,6 @@ export type ChatStreamClientHandle = Pick<
       | "focusedIndexProtocolSupported"
     >
   >;
-
-function hostProcessOf(client: ChatStreamClientHandle | null): string | null {
-  return client?.getHostInstanceId?.() ?? null;
-}
 
 export type ChatStreamClientFactory = (
   epicId: string,
@@ -815,15 +810,6 @@ type ChatSnapshotFrame = Omit<
 type ChatWindowedSnapshotFrame = Parameters<
   ChatStreamCallbacks["onWindowedSnapshot"]
 >[0];
-
-function windowedRetryCoverage(
-  snapshot: ChatWindowedSnapshotFrame["snapshot"],
-): "full" | "tail" | undefined {
-  const { tail, rowCount } = snapshot;
-  if ((tail.incompleteRowIds?.length ?? 0) > 0) return undefined;
-  if (rowCount > 0 && tail.messages.length === 0) return undefined;
-  return tail.fromOrdinal === 0 ? "full" : "tail";
-}
 
 interface SnapshotProof {
   readonly chat: Pick<OpenChat, "id" | "hostId" | "userId">;
@@ -1383,7 +1369,6 @@ export interface PendingChatAction {
    * as "Not sent" (`unsent-message-store`).
    */
   readonly resent?: true;
-  readonly sentToHostInstanceId?: string | null;
   /** The original press owns the deadline even if image recovery replaces the action. */
   readonly submittedAt?: number | undefined;
   /** A transcript message already visible when this send left. */
@@ -4399,6 +4384,29 @@ function resendableContent(send: PendingChatAction) {
   };
 }
 
+/** A timed-out action still owns its late ack. Offer the same recovery
+ * controls without persisting another copy beside the pending frame. */
+export function recoverableSend(
+  send: PendingChatAction,
+  reason: string | null,
+): Omit<UnsentMessage, "userId" | "hostId" | "epicId" | "chatId"> | null {
+  const content = resendableContent(send);
+  if (content === null) return null;
+  const { restore, wireContent, ...sentWith } = content;
+  return {
+    ...sentWith,
+    ...(reason === null && !send.spoken
+      ? { unconfirmedActionId: send.clientActionId }
+      : {}),
+    content: wireContent,
+    restoreContent: restore?.content ?? wireContent,
+    browserAnnotations: restoreAnnotationsOf(restore),
+    worktreeIntent: send.restoreWorktreeIntent,
+    sentAt: send.createdAt,
+    reason,
+  };
+}
+
 /**
  * Whether the host's delivery view names this message, in any phase - which
  * makes the view its one restorer and every local copy of it silent. See
@@ -4854,6 +4862,7 @@ export function chatSendConfirmed(
 export function chatSendSettled(
   store: ChatSessionStoreHandle["store"],
   messageId: string,
+  waitFor: "owner" | "retry",
 ): Promise<"accepted" | "refused"> {
   return new Promise((resolve) => {
     function check(state: ChatSessionState): void {
@@ -4868,7 +4877,12 @@ export function chatSendSettled(
       if (
         Object.values(state.pendingActions).some(
           (action) =>
-            action.action === "send" && action.messageId === messageId,
+            action.action === "send" &&
+            action.messageId === messageId &&
+            // A retry can be offered again at its deadline. Only a real
+            // settlement releases the owner's next waiting message.
+            (waitFor === "owner" ||
+              !state.unconfirmedSendActionIds.has(action.clientActionId)),
         ) ||
         Object.values(state.hashOnlyRecoveries).some(
           (entry) => entry.messageId === messageId,
@@ -5828,7 +5842,11 @@ function buildChatSessionStore(
         if (pending === null || pending.action !== "send") return;
         // `messageAccepted` can arrive ahead of the ack, and it is the host
         // saying it has the message. Nothing about that send is unconfirmed.
-        if (pending.messageConfirmedByHost) return;
+        if (
+          pending.messageConfirmedByHost ||
+          pending.submittedAt !== submittedAt
+        )
+          return;
         // The warning belongs to the original press. A delayed snapshot can
         // still settle the action, but changing connections buys no extra time.
         if (pending.connectionEpoch !== connectionEpoch) {
@@ -5989,7 +6007,6 @@ function buildChatSessionStore(
           };
     const pending: PendingChatAction = {
       ...input.pending,
-      sentToHostInstanceId: hostProcessOf(client),
       restore:
         input.pending.restore === null
           ? null
@@ -5998,6 +6015,10 @@ function buildChatSessionStore(
       worktreeWriteLifetime,
     };
     input.set((state) => ({
+      unconfirmedSendActionIds: withoutUnconfirmedSend(
+        state.unconfirmedSendActionIds,
+        pending.clientActionId,
+      ),
       pendingActions: {
         ...state.pendingActions,
         [pending.clientActionId]: pending,
@@ -7954,23 +7975,74 @@ function buildChatSessionStore(
       return { clientActionId: sentClientActionId, messageId };
     };
 
+    // The stream already has this action. Keep both ids and the exact frame
+    // so the host can join an in-flight action or return its saved answer.
+    const resendPending = (
+      send: PendingChatAction,
+      source: "speech" | "manual",
+    ): boolean => {
+      const client = streamClient;
+      const original = resendableContent(send);
+      if (client === null || original === null) return false;
+      const { restore, wireContent, ...sentWith } = original;
+      const { clientActionId } = send;
+      if (get().pendingActions[clientActionId] !== send) return false;
+      const submittedAt = source === "manual" ? Date.now() : send.submittedAt;
+      if (source === "manual") {
+        set((state) => ({
+          pendingActions: {
+            ...state.pendingActions,
+            [clientActionId]: { ...send, submittedAt, resent: true },
+          },
+          unconfirmedSendActionIds: withoutUnconfirmedSend(
+            state.unconfirmedSendActionIds,
+            clientActionId,
+          ),
+        }));
+      }
+      client.sendAction({
+        ...sentWith,
+        kind: "send",
+        hasBinaryPayload: false,
+        epicId: options.epicId,
+        chatId: options.chatId,
+        clientActionId,
+        content: wireContent,
+        worktreeIntent: send.restoreWorktreeIntent,
+        browserAnnotations: [...restoreAnnotationsOf(restore)],
+      });
+      armUnconfirmedSendDeadline({ get, set }, clientActionId, submittedAt);
+      return true;
+    };
+
     const sendUnsent = (
       messageId: string,
       content: SendableContent,
       resent: boolean,
     ): boolean => {
-      const message = readUnsentMessage(messageId);
+      const live = get();
       if (
-        message === null ||
-        (resent && connectionChatAccessVerdict(get()).kind !== "allowed") ||
+        (resent && connectionChatAccessVerdict(live).kind !== "allowed") ||
         !canSendAction(get) ||
-        Object.values(get().pendingActions).some(
-          (action) => action.messageId === messageId,
-        )
+        chatSendConfirmed(live, messageId)
       )
         return false;
+      const pending = Object.values(live.pendingActions).find(
+        (action) => action.action === "send" && action.messageId === messageId,
+      );
+      if (pending !== undefined) {
+        return (
+          resent &&
+          !pending.spoken &&
+          pending.connectionEpoch === live.connectionEpoch &&
+          unconfirmedSendActionIdsOf(live).has(pending.clientActionId) &&
+          resendPending(pending, "manual")
+        );
+      }
+      const message = readUnsentMessage(messageId);
+      if (message === null) return false;
       const sent = dispatchMessage({
-        clientActionId: uuidv4(),
+        clientActionId: message.unconfirmedActionId ?? uuidv4(),
         messageId,
         content,
         attachments: [
@@ -8062,18 +8134,8 @@ function buildChatSessionStore(
       send: PendingChatAction,
       reason: string | null,
     ): void => {
-      const content = resendableContent(send);
-      if (content === null) return;
-      const { restore, wireContent, ...sentWith } = content;
-      keepUnsent({
-        ...sentWith,
-        content: wireContent,
-        restoreContent: restore?.content ?? wireContent,
-        browserAnnotations: restoreAnnotationsOf(restore),
-        worktreeIntent: send.restoreWorktreeIntent,
-        sentAt: send.createdAt,
-        reason,
-      });
+      const message = recoverableSend(send, reason);
+      if (message !== null) keepUnsent(message);
     };
 
     /** The same for a resent message whose image recovery was given up. */
@@ -8137,42 +8199,7 @@ function buildChatSessionStore(
         retireSweptEvidence(send.clientActionId);
         keepUnsentSend(send, null);
       }
-      for (const send of lost.resent) {
-        const content = resendableContent(send);
-        if (streamClient === null || content === null) continue;
-        const { restore, wireContent, ...sentWith } = content;
-        // Publishing the snapshot wakes subscribers before this loop. A
-        // handback, revoked grant or another drop must win that race.
-        const live = get();
-        if (live.pendingActions[send.clientActionId] !== send) continue;
-        if (
-          !send.spoken &&
-          (!canSendAction(get) ||
-            connectionChatAccessVerdict(live).kind !== "allowed" ||
-            live.connectionEpoch !== send.connectionEpoch ||
-            !accountContextsEqual(
-              sentWith.accountContext,
-              useAccountContextStore.getState().accountContext,
-            ))
-        ) {
-          set(withoutLocalSendCopies(live, sentWith.messageId));
-          retireSweptEvidence(send.clientActionId);
-          keepUnsentSend(send, null);
-          continue;
-        }
-        streamClient.sendAction({
-          ...sentWith,
-          kind: "send",
-          hasBinaryPayload: false,
-          epicId: options.epicId,
-          chatId: options.chatId,
-          clientActionId: send.clientActionId,
-          content: wireContent,
-          worktreeIntent: send.restoreWorktreeIntent,
-          browserAnnotations: [...restoreAnnotationsOf(restore)],
-        });
-        // The original deadline still watches this same action id.
-      }
+      for (const send of lost.resent) resendPending(send, "speech");
     };
 
     const returnReconciledDraftSends = (
@@ -8519,7 +8546,6 @@ function buildChatSessionStore(
         readonly accepted: boolean;
         /** See `ReconcileSnapshotInput.tailMessageIds`. */
         readonly tailMessageIds: ReadonlySet<string> | null;
-        readonly typedCoverage: "full" | "tail" | undefined;
         readonly flushPendingDeltas: "before" | "after";
       },
     ): void => {
@@ -8610,21 +8636,6 @@ function buildChatSessionStore(
       // while its tail loaded. Only that transcript establishes a baseline.
       const transcriptBaselineEpoch =
         proof?.connectionEpoch ?? get().transcriptBaselineEpoch;
-      // Read the incoming verdict, not the retained one that keeps the
-      // composer usable until this connection supplies its own grant.
-      const retryCoverage = (state: ChatSessionState) => {
-        if (
-          !accepted ||
-          proof?.connectionEpoch !== connectionEpoch ||
-          state.connectionStatus !== "open" ||
-          !frame.snapshot.access.canAct ||
-          frame.snapshot.chat.archivedAt !== null ||
-          extra?.accessVerdictEpoch !== connectionEpoch ||
-          extra.accessVerdict?.kind !== "allowed"
-        )
-          return undefined;
-        return evidence.typedCoverage;
-      };
       set((state) => {
         const previousTurnId = snapshotPreviousTurnId(
           state.activeTurn,
@@ -8679,8 +8690,6 @@ function buildChatSessionStore(
           acceptedActions: state.acceptedActions,
           deliveryViewMessageId,
           tailMessageIds,
-          typedRetryCoverage: retryCoverage(state),
-          hostInstanceId: hostProcessOf(streamClient),
           nowMs: now,
         });
         // `reconcileSnapshotChange` only settles sends still awaiting their
@@ -14205,7 +14214,6 @@ function buildChatSessionStore(
           accepted,
           // The records are the hydrated subset; the tail is the stretch that
           // reaches the newest row.
-          typedCoverage: windowedRetryCoverage(frame.snapshot),
           tailMessageIds: new Set(
             frame.snapshot.tail.messages.map((message) => message.messageId),
           ),
@@ -14516,7 +14524,6 @@ function buildChatSessionStore(
             proof,
             accepted: true,
             tailMessageIds: null,
-            typedCoverage: "full",
             flushPendingDeltas: "before",
           },
         );
@@ -14598,7 +14605,6 @@ function buildChatSessionStore(
           proof,
           accepted: true,
           tailMessageIds: null,
-          typedCoverage: "full",
           flushPendingDeltas: "before",
         },
       );

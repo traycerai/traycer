@@ -1,3 +1,5 @@
+import { UnsentSendActions } from "./chat-message-user-body";
+import { useUnsentSend } from "./waiting-send-context";
 import {
   DndContext,
   PointerSensor,
@@ -770,6 +772,7 @@ function QueuedMessageRowContent(props: {
   readonly handleSteerNow: () => void;
 }) {
   const item = props.item;
+  const recovery = useUnsentSend(item.kind === "prompt" ? item.messageId : "");
   const showCancelOnly =
     props.showManagedCommandCancel || props.showSignInParkCancel;
   const framed =
@@ -833,6 +836,9 @@ function QueuedMessageRowContent(props: {
             ? "Couldn't check whether this was sent."
             : "Sending"}
         </span>
+      ) : null}
+      {props.localMark === "unconfirmed" ? (
+        <UnsentSendActions unsent={recovery} />
       ) : null}
       {/* A folded agent row is one line, its held reason included: the
           reason comes back with the rest of the message when it is unfolded

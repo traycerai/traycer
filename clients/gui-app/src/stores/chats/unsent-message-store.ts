@@ -36,7 +36,8 @@ import {
 } from "@/lib/persist/undelivered-sends-port";
 
 export interface UnsentMessage {
-  /** Reused by every retry, so the host never takes the message twice. */
+  /** Retain the original action for unknown delivery. A confirmed refusal needs a new action. */
+  readonly unconfirmedActionId?: string;
   readonly messageId: string;
   readonly userId: string | null;
   /** The computer the chat was on, which `worktreeIntent` names folders of. */

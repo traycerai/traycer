@@ -1,4 +1,5 @@
 import { use, useEffect, useState, type ReactNode } from "react";
+import { UnsentSendContext } from "@/components/chat/waiting-send-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,12 +10,21 @@ import {
 const CHAT_STREAM_RECONNECTING_COPY =
   "Reconnecting. Your messages go out when the connection is back.";
 
+const KEPT_COPY = "Still reconnecting. Your messages are kept.";
+
 /** Keep time above the editor, which remounts when a queue edit ends. */
 export function ChatReconnectClock(props: {
   readonly hideReconnecting: boolean;
   readonly children: ReactNode;
 }) {
   const stages = use(QueuedMessageStagesContext);
+  const sends = use(UnsentSendContext);
+  const uncertain =
+    stages.unconfirmedSendActionIds.size > 0 ||
+    (sends !== null &&
+      [...sends.values()].some(
+        (send) => "deliveryUnknown" in send && send.deliveryUnknown,
+      ));
   const active = stages.streamReconnecting && !props.hideReconnecting;
   const [notice, setNotice] = useState<string | null>(null);
   if (!active && notice !== null) setNotice(null);
@@ -24,16 +34,17 @@ export function ChatReconnectClock(props: {
       () => setNotice(CHAT_STREAM_RECONNECTING_COPY),
       3_000,
     );
-    const prolonged = setTimeout(
-      () => setNotice("Still reconnecting. Your messages are kept."),
-      30_000,
-    );
+    const prolonged = setTimeout(() => setNotice(KEPT_COPY), 30_000);
     return () => {
       clearTimeout(show);
       clearTimeout(prolonged);
     };
   }, [active]);
-  return <ReconnectNotice value={notice}>{props.children}</ReconnectNotice>;
+  return (
+    <ReconnectNotice value={active && uncertain ? KEPT_COPY : notice}>
+      {props.children}
+    </ReconnectNotice>
+  );
 }
 
 export function ChatComposerDeliveryStatus(): ReactNode {

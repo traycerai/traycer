@@ -10,9 +10,14 @@ import {
 } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
+  CHAT_ADDRESS,
+  SECOND_TEXT,
+  textOnlyDraftOf,
   FIRST_TEXT,
   HOST_VIEWER_ACCESS,
   TEAM_CREATOR_CHAT_SOURCE,
@@ -55,7 +60,7 @@ async function dispatchFirstSend(): Promise<SendFrame> {
   return sendFramesOf(streams[0])[0];
 }
 
-function reopenWithoutMessage(): void {
+async function reopenWithoutMessage(): Promise<void> {
   act(() => {
     streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
   });
@@ -65,14 +70,11 @@ function reopenWithoutMessage(): void {
     undefined,
     TEAM_ENVIRONMENT_OWNER_ID,
   );
-}
-
-async function loseBothAttempts(): Promise<void> {
-  const original = await dispatchFirstSend();
-  reopenWithoutMessage();
-  expect(sendFramesOf(streams[0])).toEqual([original, original]);
-  reopenWithoutMessage();
-  await screen.findByRole("button", { name: "Send again" });
+  await waitFor(() => {
+    expect(
+      screen.queryAllByText("Couldn't check whether this was sent.").length,
+    ).toBeGreaterThan(0);
+  });
 }
 
 beforeAll(settleEvictedSendHostTier);
@@ -139,8 +141,16 @@ describe("an unanswered send through reconnect", () => {
       await vi.advanceTimersByTimeAsync(1);
     });
     expect(screen.getByText(unknown).closest(".sr-only")).toBeNull();
+    expect(
+      screen.getByText("Still reconnecting. Your messages are kept."),
+    ).toBeTruthy();
     expect(sendFramesOf(stream)).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Send again" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
     snapshotMessages.push(asSnapshotMessage(sendFramesOf(stream)[0]));
     openStream(
       stream,
@@ -152,22 +162,70 @@ describe("an unanswered send through reconnect", () => {
     expect(sendFramesOf(stream)).toHaveLength(1);
   });
 
-  it("leaves a second loss uncertain across five reconnects until Send again", async () => {
+  it("keeps an absent prompt uncertain across five reconnects and retries only after Send again", async () => {
     await mountOnItsHost(
       ADMITTED_SAVED_CREATOR_ACCESS,
       TEAM_CREATOR_CHAT_SOURCE,
     );
-    await loseBothAttempts();
+    await dispatchFirstSend();
+    await reopenWithoutMessage();
 
     for (let cut = 0; cut < 5; cut += 1) {
-      expect(sendFramesOf(streams[0])).toHaveLength(2);
-      reopenWithoutMessage();
+      expect(sendFramesOf(streams[0])).toHaveLength(1);
+      await reopenWithoutMessage();
     }
 
-    expect(sendFramesOf(streams[0])).toHaveLength(2);
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Send again" }));
-    await waitFor(() => expect(sendFramesOf(streams[0])).toHaveLength(3));
-    expect(textInContent(sendFramesOf(streams[0])[2].content)).toBe(FIRST_TEXT);
+    await waitFor(() => expect(sendFramesOf(streams[0])).toHaveLength(2));
+    const [first, retry] = sendFramesOf(streams[0]);
+    expect(textInContent(retry.content)).toBe(FIRST_TEXT);
+    expect(retry.messageId).toBe(first.messageId);
+    expect(retry.clientActionId).toBe(first.clientActionId);
+  });
+
+  it("edits an unanswered prompt above newer text and retires it before a late snapshot", async () => {
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    const stream = streams[0];
+    putInComposer(FIRST_TEXT);
+    vi.useFakeTimers();
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const [frame] = sendFramesOf(stream);
+    expect(frame).toBeDefined();
+    act(() => {
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(CHAT_ADDRESS, textOnlyDraftOf(SECOND_TEXT), null);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const draft = () =>
+      useComposerDraftStore
+        .getState()
+        .drafts[chatDraftKey(CHAT_ADDRESS)]?.content.content?.map(textInContent)
+        .join("\n")
+        .trimEnd();
+    expect(draft()).toBe(FIRST_TEXT + "\n\n" + SECOND_TEXT);
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+    snapshotMessages.push(asSnapshotMessage(frame));
+    openStream(
+      stream,
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    expect(draft()).toBe(FIRST_TEXT + "\n\n" + SECOND_TEXT);
+    expect(sendFramesOf(stream)).toHaveLength(1);
+    expect(pendingRows()).toHaveLength(0);
   });
 
   it("lets the person remove an uncertain send without retrying it", async () => {
@@ -175,15 +233,22 @@ describe("an unanswered send through reconnect", () => {
       ADMITTED_SAVED_CREATOR_ACCESS,
       TEAM_CREATOR_CHAT_SOURCE,
     );
-    await loseBothAttempts();
-    expect(sendFramesOf(streams[0])).toHaveLength(2);
+    await dispatchFirstSend();
+    await reopenWithoutMessage();
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(
+      useComposerDraftStore
+        .getState()
+        .drafts[chatDraftKey(CHAT_ADDRESS)]?.content.content?.map(textInContent)
+        .join("") ?? "",
+    ).toBe("");
 
     expect(
       screen.queryByText("Couldn't check whether this was sent."),
     ).toBeNull();
-    expect(sendFramesOf(streams[0])).toHaveLength(2);
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
   });
 
   it("blocks Send again after reconnect opens without a snapshot and through a fresh access refusal", async () => {
@@ -191,7 +256,8 @@ describe("an unanswered send through reconnect", () => {
       ADMITTED_SAVED_CREATOR_ACCESS,
       TEAM_CREATOR_CHAT_SOURCE,
     );
-    await loseBothAttempts();
+    await dispatchFirstSend();
+    await reopenWithoutMessage();
     await waitFor(() => {
       expect(
         screen
@@ -211,7 +277,7 @@ describe("an unanswered send through reconnect", () => {
           .hasAttribute("disabled"),
       ).toBe(true);
     });
-    expect(sendFramesOf(streams[0])).toHaveLength(2);
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
 
     openStream(
       streams[0],
@@ -228,6 +294,19 @@ describe("an unanswered send through reconnect", () => {
       ).toBe(true);
     });
     fireEvent.click(screen.getByRole("button", { name: "Send again" }));
-    expect(sendFramesOf(streams[0])).toHaveLength(2);
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
+    openStream(
+      streams[0],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Send again" })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
   });
 });

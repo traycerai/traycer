@@ -181,10 +181,6 @@ class FallbackStreamSession implements IStreamSession {
     return this.current?.getNegotiatedSchemaVersion() ?? null;
   }
 
-  getHostInstanceId(): string | null {
-    return this.current?.getHostInstanceId?.() ?? null;
-  }
-
   getHandshakeMethodSupport(method: string): boolean | null {
     return this.current?.getHandshakeMethodSupport?.(method) ?? null;
   }

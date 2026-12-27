@@ -58,11 +58,7 @@ export interface UnsentSend {
   readonly remove: () => void;
 }
 
-/** The original frame is still pending, so it cannot be edited or sent again. */
-export type LocalSend =
-  | UnsentSend
-  | ReconnectingSend
-  | { readonly awaitingConfirmation: true };
+export type LocalSend = UnsentSend | ReconnectingSend;
 
 /** Local messages waiting to go out or missing confirmation, by message id. */
 export const UnsentSendContext = createContext<ReadonlyMap<

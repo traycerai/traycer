@@ -1,3 +1,4 @@
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import { expect, it } from "vitest";
 import {
@@ -292,7 +293,7 @@ it("reload with no composer showing the slot: the person is given the prompt to 
   expect(reloaded.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
 });
 
-it("reconnect of the same store while the setup failure is deferred: the send goes out again, and its refusal leaves the message in the chat", async () => {
+it("keeps one copy after a deferred setup failure until Send again, then keeps it in chat on refusal", async () => {
   const { main, renderer } = await start();
   const { messageId, clientActionId } = await sentWithTake(renderer);
   await main.flush();
@@ -312,9 +313,18 @@ it("reconnect of the same store while the setup failure is deferred: the send go
       pendingReturn: undefined,
     }),
   );
-  expect(
-    renderer.session.sent.filter((frame) => frame.kind === "send"),
-  ).toHaveLength(2);
+  // A missing row can have run and been deleted. Replaying the frame on
+  // reconnect could execute it twice, so the second frame needs a press.
+  const sends = () =>
+    renderer.session.sent.filter((frame) => frame.kind === "send");
+  expect(sends()).toHaveLength(1);
+  act(() => {
+    expect(
+      store.getState().retryUnsentMessage(messageId, sendable(MESSAGE_CONTENT)),
+    ).toBe(true);
+  });
+  expect(sends()).toHaveLength(2);
+  expect(sends()[1]).toMatchObject({ messageId, clientActionId });
   act(() => rejectedAck(renderer, clientActionId));
   await main.flush();
   driver.rerender();

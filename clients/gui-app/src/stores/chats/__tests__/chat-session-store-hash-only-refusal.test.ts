@@ -5,6 +5,7 @@
  * retry, the loud `unsupported-format` mark, `too-large`, and the retry's
  * own carriage of the send's staged worktree intent.
  */
+import { windowedSnapshotWith } from "./request-test-support";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -301,7 +302,6 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
-        getHostInstanceId: () => "host-process",
         heldRecordsLine: () => null,
         close: () => undefined,
       };
@@ -610,6 +610,15 @@ describe("a resent message refused for its missing image", () => {
   function retryLostImage(target: Harness, hash: string) {
     const original = sendHashOnlyMessage(target, hash);
     reconnect(target);
+    expect(target.sent).toHaveLength(1);
+    expect(
+      target.handle.store
+        .getState()
+        .retryUnsentMessage(
+          original.messageId,
+          sendable(hashOnlyContent(hash)),
+        ),
+    ).toBe(true);
     expect(target.sent).toHaveLength(2);
     const retry = target.sent[1];
     if (retry.kind !== "send") throw new Error("expected a retry");
@@ -645,7 +654,7 @@ describe("a resent message refused for its missing image", () => {
     expect(state.errorNotices).toEqual([]);
   }
 
-  it("keeps the original 30-second deadline when the replay must inline image bytes", async () => {
+  it("keeps the original 30-second deadline when the computer asks for inline image bytes", async () => {
     const hash = await seedConfirmedImage();
     const target = createHarness();
     harness = target;
@@ -654,17 +663,14 @@ describe("a resent message refused for its missing image", () => {
     try {
       const pressedAt = Date.now();
       const original = sendHashOnlyMessage(target, hash);
-      vi.advanceTimersByTime(20_000);
-      reconnect(target);
-      expect(target.sent[1]).toEqual(target.sent[0]);
-      vi.advanceTimersByTime(5_000);
+      vi.advanceTimersByTime(25_000);
       rejectMissingAttachmentBytes(
         target,
         original.clientActionId,
         "not-on-host",
       );
-      await vi.waitFor(() => expect(target.sent).toHaveLength(3));
-      const inline = target.sent[2];
+      await vi.waitFor(() => expect(target.sent).toHaveLength(2));
+      const inline = target.sent[1];
       if (inline.kind !== "send") throw new Error("expected an inline retry");
       expect(inline.messageId).toBe(original.messageId);
       expect(inline.clientActionId).not.toBe(original.clientActionId);
@@ -677,6 +683,78 @@ describe("a resent message refused for its missing image", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps an unanswered inline retry for a press when the windowed tail still reaches its anchor", async () => {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    const frame = windowedSnapshotWith(
+      { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID },
+      { role: "owner", canAct: true },
+      [],
+    );
+    const open = () => {
+      const stream = target.callbacks();
+      stream.onConnectionStatus("open", null, null, null);
+      stream.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+          rowCount: 4,
+          tail: {
+            fromOrdinal: 3,
+            events: [],
+            messages: [
+              {
+                role: "user",
+                messageId: "anchor",
+                sender: { type: "user", userId: OWNER_ID },
+                message: {
+                  kind: "user",
+                  content: plainTextPromptContent("previous"),
+                  browserAnnotations: [],
+                },
+                timestamp: 1,
+                sessionAnchor: null,
+              },
+            ],
+          },
+        },
+      });
+    };
+    open();
+    const original = sendHashOnlyMessage(target, hash);
+    rejectMissingAttachmentBytes(
+      target,
+      original.clientActionId,
+      "not-on-host",
+    );
+    await vi.waitFor(() => expect(target.sent).toHaveLength(2));
+    const inline = target.sent[1];
+    if (inline.kind !== "send") throw new Error("expected an inline retry");
+    expect(
+      target.handle.store.getState().pendingActions[inline.clientActionId]
+        .afterMessageId,
+    ).toBe("anchor");
+    target.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    open();
+    expect(target.sent).toHaveLength(2);
+    expect(readUnsentMessage(original.messageId)?.unconfirmedActionId).toBe(
+      inline.clientActionId,
+    );
+    expect(
+      target.handle.store
+        .getState()
+        .retryUnsentMessage(original.messageId, sendable(inline.content)),
+    ).toBe(true);
+    expect(target.sent[2]).toMatchObject({
+      clientActionId: inline.clientActionId,
+      messageId: original.messageId,
+    });
   });
 
   it("stays in the chat as unsent, with its folders, when its image retry is refused too", async () => {
@@ -705,6 +783,11 @@ describe("a resent message refused for its missing image", () => {
     const unsent = plainTextPromptContent("kept in the chat");
     const { messageId } = sendMessageWithContent(target, unsent, unsent);
     reconnect(target);
+    expect(
+      target.handle.store
+        .getState()
+        .retryUnsentMessage(messageId, sendable(unsent)),
+    ).toBe(true);
     reconnect(target);
     // This image retry has no saved copy, so the close hands it to Drafts.
     const { clientActionId } = sendHashOnlyMessage(target, hash);

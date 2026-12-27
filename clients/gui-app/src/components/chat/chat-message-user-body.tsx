@@ -1887,7 +1887,7 @@ export function UnsentSendActions({
 }: {
   readonly unsent: LocalSend | undefined;
 }): ReactNode {
-  if (!unsent || "awaitingConfirmation" in unsent) return null;
+  if (!unsent) return null;
   const waiting = "waiting" in unsent;
   const failed = !waiting && !unsent.deliveryUnknown;
   return (
@@ -1905,12 +1905,12 @@ export function UnsentSendActions({
       ) : (
         <RetryUnsentMessage unsent={unsent} />
       )}
-      {failed ? (
+      {!waiting ? (
         <Button
           type="button"
           variant="muted"
           size="xs"
-          aria-label="Edit unsent message"
+          aria-label={failed ? "Edit unsent message" : undefined}
           onClick={unsent.edit}
         >
           Edit

@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 describe("<ChatComposerDeliveryStatus />", () => {
-  it("shows the delayed reconnecting line, and not the delivery line, even with unconfirmed sends", async () => {
+  it("immediately says messages are kept when a send is unconfirmed throughout a reconnect", async () => {
     vi.useFakeTimers();
     renderStatus({
       streamReconnecting: true,
@@ -42,12 +42,15 @@ describe("<ChatComposerDeliveryStatus />", () => {
       onCheckDelivery: vi.fn(),
     });
 
+    expect(screen.getByRole("status").textContent).toContain(
+      "Still reconnecting. Your messages are kept.",
+    );
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_000);
     });
     const status = screen.getByRole("status");
     expect(status.textContent).toContain(
-      "Reconnecting. Your messages go out when the connection is back.",
+      "Still reconnecting. Your messages are kept.",
     );
     expect(screen.queryByText(/Delivery not confirmed/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Check delivery" })).toBeNull();

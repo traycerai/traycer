@@ -1,5 +1,13 @@
 import "./chat-tile-evicted-send-stubs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
@@ -83,9 +91,64 @@ beforeAll(settleEvictedSendHostTier);
 
 beforeEach(resetEvictedSendFixture);
 
-afterEach(teardownEvictedSendFixture);
+afterEach(() => {
+  vi.useRealTimers();
+  teardownEvictedSendFixture();
+});
 
 describe("messages held for a reconnect stay on the message path", () => {
+  it("offers recovery on an unanswered queued prompt after 30 s while the stream is down", async () => {
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    const stream = streams[0];
+    openStreamWith(
+      stream,
+      {
+        activeTurn: activeTurn("busy", false),
+        runStatus: "running",
+        turnInProgress: true,
+        sendWouldQueue: true,
+      },
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    putInComposer(FIRST_TEXT);
+    vi.useFakeTimers();
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sendFramesOf(stream)).toHaveLength(1);
+    expect(screen.getByText("Sending").closest(".sr-only")).toBeNull();
+    act(() =>
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(
+      screen.getByText("Couldn't check whether this was sent."),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "Send again" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+    openStreamWith(
+      stream,
+      {},
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    expect(sendFramesOf(stream)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  });
+
   it("waits for a pending approval to be answered and cleared, then sends the prompt as a send", async () => {
     await mountOnItsHost(
       ADMITTED_SAVED_CREATOR_ACCESS,

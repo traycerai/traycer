@@ -16,9 +16,12 @@ import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
+import { observeDesktopChatDraftSends } from "@/lib/persist/landing-sends-port";
 import { runExclusiveRetry } from "./reconnect-send-order";
 import {
   chatSendSettled,
+  retireSendReturnedToDraft,
+  unconfirmedSendActionIdsOf,
   type ChatSessionState,
   type ChatSessionStoreHandle,
   type PendingUserMessage,
@@ -168,7 +171,7 @@ export function useUnsentSends(
         if (sent === false) toast("Message not sent. Try again.");
         // Waits on the folder question; the person who dismisses it knows.
         if ((await sent) && !message.spoken)
-          await chatSendSettled(handle.store, messageId);
+          await chatSendSettled(handle.store, messageId, "retry");
       };
       const attempt = message.spoken
         ? prepareAndSend()
@@ -187,9 +190,35 @@ export function useUnsentSends(
     [handle.store, hostId, supplyFiles],
   );
 
+  const remove = useCallback(
+    (message: UnsentMessage): void => {
+      const { messageId, unconfirmedActionId, userId } = message;
+      if (
+        unconfirmedActionId !== undefined &&
+        unconfirmedSendActionIdsOf(handle.store.getState()).has(
+          unconfirmedActionId,
+        )
+      ) {
+        retireSendReturnedToDraft(handle.store, messageId);
+        if (userId !== null)
+          observeDesktopChatDraftSends(
+            { accountId: userId, hostId, epicId, chatId },
+            [messageId],
+          );
+      } else dropUnsentMessages([messageId]);
+    },
+    [handle.store, hostId, epicId, chatId],
+  );
+
   const edit = useCallback(
-    (messageId: string): void => {
-      const message = readUnsentMessage(messageId);
+    (offered: UnsentMessage): void => {
+      const { messageId, unconfirmedActionId } = offered;
+      const pending =
+        unconfirmedActionId !== undefined &&
+        unconfirmedSendActionIdsOf(handle.store.getState()).has(
+          unconfirmedActionId,
+        );
+      const message = pending ? offered : readUnsentMessage(messageId);
       const address = draftTarget.resolve();
       if (message === null || address === null) return;
       if (isQueueEditOpen()) {
@@ -234,9 +263,17 @@ export function useUnsentSends(
             .getState()
             .adoptReturnedWorktreeIntent(key, survivors, messageId);
       }
-      dropUnsentMessages([messageId]);
+      remove(message);
     },
-    [chatId, draftTarget, epicId, handle.store, hostId, isQueueEditOpen],
+    [
+      chatId,
+      draftTarget,
+      epicId,
+      handle.store,
+      hostId,
+      isQueueEditOpen,
+      remove,
+    ],
   );
 
   return useMemo(() => {
@@ -249,10 +286,10 @@ export function useUnsentSends(
           reason: message.reason,
           retry: canAct ? () => retry(message) : null,
           retrying: retrying.has(message.messageId),
-          edit: () => edit(message.messageId),
-          remove: () => dropUnsentMessages([message.messageId]),
+          edit: () => edit(message),
+          remove: () => remove(message),
         },
       ]),
     );
-  }, [canAct, edit, messages, retry, retrying]);
+  }, [canAct, edit, messages, remove, retry, retrying]);
 }

@@ -203,8 +203,8 @@ function answer(status: "accepted" | "rejected", reason: string | null): void {
   );
 }
 
-/** Sends a message and loses it, and the automatic resend, to reconnects. */
-function loseTwice(): string {
+/** Sends once and leaves the missing-ack message unsent through reconnects. */
+function loseToReconnects(): string {
   const messageId = send();
   reconnect();
   reconnect();
@@ -292,25 +292,22 @@ async function retry(hook: MountedUnsent, messageId: string): Promise<void> {
 }
 
 describe("a send lost to a reconnect", () => {
-  it("goes out again once, unchanged, and stays on screen as sending", () => {
+  it("keeps a missing-ack send unsent instead of sending it again", () => {
     const messageId = send();
     const [first] = sends();
     reconnect();
 
     expect(first).not.toHaveProperty("spoken");
-    expect(sends()).toEqual([first, first]);
-    snapshot({ status: "idle", items: [] });
-    expect(sends()).toHaveLength(2);
+    expect(sends()).toEqual([first]);
     const state = harness.handle.store.getState();
-    expect(state.pendingUserMessages.map((row) => row.messageId)).toEqual([
-      messageId,
-    ]);
+    expect(state.pendingActions).toEqual({});
+    expect(state.pendingUserMessages).toEqual([]);
     expect(state.failedSendRestoration).toBeNull();
-    expect(mountUnsent(true).result.current.ids).toEqual([]);
+    expect(mountUnsent(true).result.current.ids).toEqual([messageId]);
   });
 
-  it("stays in the chat as unsent when the resend is lost too, with no notice and nothing put in the composer", () => {
-    const messageId = loseTwice();
+  it("stays in the chat as unsent through repeated reconnects, with no notice or composer restore", () => {
+    const messageId = loseToReconnects();
 
     const hook = mountUnsent(true);
     expect(hook.result.current.ids).toEqual([messageId]);
@@ -320,7 +317,7 @@ describe("a send lost to a reconnect", () => {
     expect(state.pendingUserMessages).toEqual([]);
     expect(state.failedSendRestoration).toBeNull();
     expect(state.errorNotices).toEqual([]);
-    expect(sends()).toHaveLength(2);
+    expect(sends()).toHaveLength(1);
   });
 
   it("keeps several, oldest first", () => {
@@ -331,9 +328,10 @@ describe("a send lost to a reconnect", () => {
     expect(mountUnsent(true).result.current.ids).toEqual([first, second]);
   });
 
-  it("says why when the host refuses the resend", () => {
+  it("says why when the host refuses a user-requested retry", async () => {
     const messageId = send();
     reconnect();
+    await retry(mountUnsent(true), messageId);
     answer("rejected", "The folder is gone.");
 
     const hook = mountUnsent(true);
@@ -344,7 +342,7 @@ describe("a send lost to a reconnect", () => {
   });
 
   it("is saved, and comes back after a restart", async () => {
-    const messageId = loseTwice();
+    const messageId = loseToReconnects();
     const saved = localStorage.getItem(
       recordMapStorageKey(persistKey(STORE_KEYS.unsentMessages), messageId),
     );
@@ -365,7 +363,7 @@ describe("a send lost to a reconnect", () => {
       .mockImplementation(() => {
         throw new DOMException("full", "QuotaExceededError");
       });
-    const messageId = loseTwice();
+    const messageId = loseToReconnects();
     const hook = mountUnsent(true);
     expect(hook.result.current.ids).toEqual([messageId]);
     act(() => offerFor(hook, messageId).remove());
@@ -374,7 +372,7 @@ describe("a send lost to a reconnect", () => {
   });
 
   it("is dropped once the host shows the message after all", () => {
-    loseTwice();
+    loseToReconnects();
     const hook = mountUnsent(true);
     snapshot(queuedAs(lastSend()));
     expect(hook.result.current.ids).toEqual([]);
@@ -382,15 +380,15 @@ describe("a send lost to a reconnect", () => {
 });
 
 describe("Retry", () => {
-  it("sends the same message under a new action, and keeps the saved copy until the host has it", async () => {
-    const messageId = loseTwice();
+  it("reuses the unanswered message and action ids, and keeps the saved copy until the host has it", async () => {
+    const messageId = loseToReconnects();
     const [original] = sends();
     const hook = mountUnsent(true);
     await retry(hook, messageId);
 
-    expect(sends()).toHaveLength(3);
+    expect(sends()).toHaveLength(2);
     const { clientActionId, ...retried } = lastSend();
-    expect(clientActionId).not.toBe(original.clientActionId);
+    expect(clientActionId).toBe(original.clientActionId);
     expect(retried).toEqual({
       ...retried,
       messageId,
@@ -415,7 +413,7 @@ describe("Retry", () => {
     "carries its folders only on the computer they are on ($hostId)",
     async ({ hostId, folders }) => {
       useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, INTENT);
-      const messageId = loseTwice();
+      const messageId = loseToReconnects();
       useUnsentMessageStore.setState(({ messages }) => ({
         messages: { [messageId]: { ...messages[messageId], hostId } },
       }));
@@ -425,17 +423,17 @@ describe("Retry", () => {
   );
 
   it("goes back to unsent when its connection drops, without another resend", async () => {
-    const messageId = loseTwice();
+    const messageId = loseToReconnects();
     const hook = mountUnsent(true);
     await retry(hook, messageId);
     reconnect();
 
-    expect(sends()).toHaveLength(3);
+    expect(sends()).toHaveLength(2);
     expect(hook.result.current.ids).toEqual([messageId]);
   });
 
   it("shows it is working while the message's files are read, and sends once", async () => {
-    const messageId = loseTwice();
+    const messageId = loseToReconnects();
     const files = Promise.withResolvers<MessageFilesOutcome>();
     const hook = mountUnsentWith(
       true,
@@ -450,14 +448,14 @@ describe("Retry", () => {
       files.resolve({ kind: "supplied", files: NO_FILES });
       await files.promise;
     });
-    await waitFor(() => expect(sends()).toHaveLength(3));
+    await waitFor(() => expect(sends()).toHaveLength(2));
     answer("rejected", "The folder is gone.");
     await waitFor(() => expect(offerFor(hook, messageId).retrying).toBe(false));
-    expect(sends()).toHaveLength(3);
+    expect(sends()).toHaveLength(2);
   });
 
   it("is not offered while the chat cannot send", () => {
-    const messageId = loseTwice();
+    const messageId = loseToReconnects();
     expect(offerFor(mountUnsent(false), messageId).retry).toBeNull();
   });
 });
@@ -465,7 +463,7 @@ describe("Retry", () => {
 describe("Edit", () => {
   it("puts the typed text ahead of a newer draft, with the message's folders", () => {
     useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, INTENT);
-    const messageId = loseTwice();
+    const messageId = loseToReconnects();
     expect(readStagedWorktreeIntent(STAGING_KEY)).toBeNull();
     useComposerDraftStore
       .getState()
@@ -481,7 +479,7 @@ describe("Edit", () => {
   });
 
   it("keeps the message, and says why, while a queued message is being edited", () => {
-    const messageId = loseTwice();
+    const messageId = loseToReconnects();
     const hook = mountUnsentWith(true, () => true, suppliedNow);
     act(() => offerFor(hook, messageId).edit());
 
@@ -495,7 +493,7 @@ describe("Edit", () => {
     { draft: null, model: "gpt-5-codex" },
     { draft: textDoc("newer draft"), model: "newer-model" },
   ])("leaves the composer on $model", ({ draft, model }) => {
-    const messageId = loseTwice();
+    const messageId = loseToReconnects();
     if (draft !== null)
       useComposerDraftStore.getState().replaceDraft(ADDRESS, draft, null);
     harness.handle.store
@@ -838,6 +836,7 @@ describe("the unsent row", () => {
   it("shows the reason and its three actions, and Delete removes it", async () => {
     const messageId = send();
     reconnect();
+    await retry(mountUnsent(true), messageId);
     answer("rejected", "The folder is gone.");
     const hook = mountUnsent(false);
     const view = () => (
@@ -864,8 +863,10 @@ describe("the unsent row", () => {
 
     expect(screen.getByRole("status").textContent).toBe("Not sent");
     expect(screen.getByText("Not sent: The folder is gone.")).not.toBeNull();
-    const retry = screen.getByRole("button", { name: "Retry unsent message" });
-    expect(retry.hasAttribute("disabled")).toBe(true);
+    const retryButton = screen.getByRole("button", {
+      name: "Retry unsent message",
+    });
+    expect(retryButton.hasAttribute("disabled")).toBe(true);
     screen.getByRole("button", { name: "Edit unsent message" });
     await userEvent.click(
       screen.getByRole("button", { name: "Delete unsent message" }),
