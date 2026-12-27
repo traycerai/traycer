@@ -449,6 +449,46 @@ const RUNNING: ManagedCommandStatus = {
   startedAtMs: AT,
 };
 
+describe("a browser shortcut on a completed webhook", () => {
+  const browserSession = {
+    hostId: "studio",
+    sessionId: "trail",
+    tabId: "map",
+    profile: "primary",
+  } as const;
+  const card: ContentBlock = {
+    type: "text",
+    blockId: "card",
+    status: "completed",
+    timestamp: AT + 2,
+    text: "Browser · Primary",
+    providerNotice: null,
+    browserSession,
+  };
+
+  it("keeps the only visible action outside the fold", () => {
+    const scene = oneTurn([card]);
+    const full = drawFull(scene, []);
+    expect(full.hiddenRowIds.size).toBe(0);
+    expect(draw(scene, []).rows).toEqual(full.rows);
+    expect(ownWords(scene)).toEqual([]);
+  });
+
+  it("retains the actual tab in the reduced turn", () => {
+    const wire = served(oneTurn([card]));
+    const blocks = wire.messages.flatMap((message) =>
+      message.role === "assistant" ? message.blocks : [],
+    );
+    expect(blocks).toContainEqual(
+      expect.objectContaining({ blockId: "card", browserSession }),
+    );
+  });
+
+  it("keeps the preceding unposted answer in full and reduced history", () => {
+    expect(ownWords(oneTurn([WORDS, card]))).toEqual(["w1"]);
+  });
+});
+
 describe("a webhook's request that stays in full", () => {
   it.each<{ readonly holds: string; readonly scene: Scene }>([
     {

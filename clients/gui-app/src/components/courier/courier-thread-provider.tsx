@@ -1,3 +1,4 @@
+import { useStoreWhen } from "@/hooks/use-store-when";
 import { shallow } from "zustand/shallow";
 import {
   createContext,
@@ -39,7 +40,7 @@ import {
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useSampledNowWhen } from "@/lib/relative-time";
 import { chatRow } from "@/components/task-bots/chat-rows";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useCourierGroupChat,
@@ -168,14 +169,23 @@ function ThreadMarks(props: ThreadProps) {
   const unseen = opening?.interval ?? null;
   // The day of the fixed greeting drawn above the conversation, if one is.
   const greetedAt = use(DrawnGreetingAtContext);
-  const shownGroup = useCourierGroupChat(chatId);
-  const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
+  const shownGroup = useCourierGroupChat(chatId, enabled);
+  const viewerUserId = useStoreWhen(
+    enabled,
+    {
+      subscribe: useAuthStore.subscribe,
+      getState: useAuthStore.getState,
+      getInitialState: useAuthStore.getInitialState,
+    },
+    (s) => (enabled ? (s.profile?.userId ?? null) : null),
+  );
   const authors = use(CourierRowAuthorsContext);
   const teamChat = use(CourierTeamChatContext);
   // Read where a task is open; a conversation drawn outside one names no owner.
-  const ownerUserId = useMaybeEpicStore(
+  const ownerUserId = useMaybeEpicStoreWhen(
     (s) => chatRow(s.chats.byId, chatId)?.userId ?? null,
     null,
+    enabled,
   );
   const builtMarks = useMemo(
     () =>
@@ -229,10 +239,10 @@ function ThreadMarks(props: ThreadProps) {
     enabled ? props.onUnreadLineChange : undefined,
     marks.unreadFrom !== null && marks.dayBefore.has(marks.unreadFrom),
   );
-  const markGroup = useCourierGroupChatStore((s) => s.markGroup);
   useEffect(() => {
-    if (enabled && marks.group) markGroup(chatId);
-  }, [enabled, chatId, markGroup, marks.group]);
+    if (enabled && marks.group)
+      useCourierGroupChatStore.getState().markGroup(chatId);
+  }, [enabled, chatId, marks.group]);
   return (
     <CourierThreadContext value={enabled ? marks : null}>
       <CourierChatIdContext value={enabled ? chatId : null}>

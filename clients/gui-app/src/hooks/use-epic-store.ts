@@ -52,7 +52,17 @@ export function useMaybeEpicStore<T>(
   selector: (state: OpenEpicState) => T,
   fallback: T,
 ): T {
-  const handle = useMaybeOpenEpicHandle();
+  return useMaybeEpicStoreWhen(selector, fallback, true);
+}
+
+/** Drop the session listener while a retained view has no use for its rows. */
+export function useMaybeEpicStoreWhen<T>(
+  selector: (state: OpenEpicState) => T,
+  fallback: T,
+  enabled: boolean,
+): T {
+  const current = useMaybeOpenEpicHandle();
+  const handle = enabled ? current : null;
   const subscribe = useCallback(
     (onChange: () => void) => {
       if (handle === null) return () => undefined;

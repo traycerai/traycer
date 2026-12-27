@@ -194,6 +194,7 @@ const ArtifactCollaborationCaret = CollaborationCaret.extend({
 });
 
 export interface BuildArtifactExtensionsParams {
+  readonly epicId?: string | null;
   readonly doc: Y.Doc;
   readonly fragment: Y.XmlFragment;
   readonly awareness: Awareness;
@@ -290,7 +291,7 @@ export function buildArtifactExtensions(
     // ProseMirror's default textContent, which drops `#` / `-` / `1.` / fences
     // and double-spaces every block. Registered right after `Markdown` so the
     // manager its serializer reads is already in storage.
-    MarkdownClipboard,
+    MarkdownClipboard.configure({ epicId: params.epicId ?? null }),
     ArtifactCollaboration.configure({ document: doc, fragment }),
     ArtifactCollaborationCaret.configure({
       provider,
