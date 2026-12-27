@@ -66,6 +66,8 @@ import { createPageQueryClient } from "./page-query-client";
  * `phone=1&path=/settings` for the phone page. `window.__settingsModalOnly`
  * appears once the surface has mounted. On the Skills section there is a second
  * computer for Installed's picker, and this one has a provider with a few skills.
+ * With `installed=failing` it has Codex too, whose skills can't be read. A Retry
+ * waits there for an `answer-codex` event, whose `detail` says whether it works.
  */
 declare global {
   interface Window {
@@ -79,6 +81,7 @@ interface Variant {
   readonly active: SystemModalActive;
   readonly theme: "dark" | "light";
   readonly finishMoving: boolean;
+  readonly codexFails: boolean;
 }
 
 function readSection(value: string | null): SettingsSectionId | null {
@@ -98,6 +101,7 @@ function readVariant(): Variant {
     },
     theme: params.get("theme") === "light" ? "light" : "dark",
     finishMoving: params.get("finishMoving") === "1",
+    codexFails: params.get("installed") === "failing",
   };
 }
 
@@ -186,25 +190,30 @@ const SECTION_PROVIDERS = {
       },
     },
   ],
-  // One that lists the skills in folders, as Installed asks for them.
+  // Installed asks those that list the skills in folders.
   skills: [
-    {
-      ...claude,
-      nativeCapabilities: {
-        ...claude.nativeCapabilities,
-        skills: {
-          actionScopes: {
-            list: ["global"],
-            add: [],
-            create: [],
-            import: [],
-            remove: [],
-          },
+    listsSkills(claude),
+    ...(VARIANT.codexFails ? [listsSkills(providerState("codex", null))] : []),
+  ],
+};
+
+function listsSkills(state: typeof claude) {
+  return {
+    ...state,
+    nativeCapabilities: {
+      ...state.nativeCapabilities,
+      skills: {
+        actionScopes: {
+          list: ["global"],
+          add: [],
+          create: [],
+          import: [],
+          remove: [],
         },
       },
     },
-  ],
-};
+  };
+}
 const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
   providers:
     VARIANT.active.section === "providers" ||
@@ -273,6 +282,40 @@ if (VARIANT.active.section === "skills") {
   );
 }
 
+let codexAsked = 0;
+
+/** Codex's skills: refused at first, then as the next `answer-codex` says. */
+async function codexSkills() {
+  codexAsked += 1;
+  const works =
+    codexAsked > 1 &&
+    (await new Promise<boolean>((resolve) => {
+      window.addEventListener(
+        "answer-codex",
+        (event) => {
+          resolve(event instanceof CustomEvent && event.detail === true);
+        },
+        { once: true },
+      );
+    }));
+  if (!works) throw new Error("the folder can't be read");
+  return providersListResponseSchema.parse({
+    providers: [],
+    native: {
+      ok: true,
+      kind: "skills",
+      skills: [
+        {
+          name: "lint",
+          description: null,
+          path: "/Users/ada/.codex/skills/lint",
+          source: "provider",
+        },
+      ],
+    },
+  });
+}
+
 let requestCounter = 0;
 
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -309,7 +352,10 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
-      "providers.list": () => FIXTURE_PROVIDERS,
+      "providers.list": ({ native }) =>
+        native?.kind === "skills" && native.providerId === "codex"
+          ? codexSkills()
+          : FIXTURE_PROVIDERS,
     },
   });
 

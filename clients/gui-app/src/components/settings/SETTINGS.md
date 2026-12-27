@@ -1457,7 +1457,10 @@ the environment's, read from its skill store through the shell's
 `skillsRequest`, so none of them needs a computer. Installed is a computer's
 (`installed-tab.tsx`): what its providers read from folders on it, asked of its
 host, listed and not changed. It opens with each skill once, under a heading for
-all the providers that read it.
+all the providers that read it. Antigravity keeps skills by account: one that the
+computer lists without a folder there is not asked, and nothing is said about it.
+A read that fails is said on a line of its own under the search and over the
+table (`installed-read-failed.tsx`), which stays while its **Retry** reads again.
 
 Shared is one table of every skill, Traycer's included, one row each
 (`skill-table.tsx`, its rules in `skill-table-model.ts`). A press on a row opens

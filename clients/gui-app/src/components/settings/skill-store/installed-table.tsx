@@ -45,6 +45,8 @@ const COLUMNS_UNDER_PROVIDERS: TableColumns = {
 export function InstalledTable(props: {
   readonly skills: readonly InstalledSkill[];
   readonly kept: KeptRowsView;
+  /** What stands under the search and over the table; null for nothing. */
+  readonly over: ReactNode;
 }): ReactNode {
   const table = useTableRows({
     rows: props.skills,
@@ -70,6 +72,7 @@ export function InstalledTable(props: {
           after={null}
         />
       </div>
+      {props.over}
       <div className="w-full">
         <TableBox label="Installed skills" rowCount={table.rowCount}>
           <div className="@max-xl/skills:sr-only">

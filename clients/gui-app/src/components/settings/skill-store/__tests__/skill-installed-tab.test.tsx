@@ -11,6 +11,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
   legacyProfile,
   providerState,
@@ -94,6 +95,36 @@ const DEPLOY = ["deploy", "~/.codex/skills/deploy"];
 function foundBy(providers: string, [name, folder]: string[]): string[] {
   return [name, providers, folder];
 }
+
+/** An account of the environment that is on. */
+function antigravityAccount(): ProviderProfile {
+  return legacyProfile({
+    profileId: "work",
+    label: "work",
+    kind: "managed",
+    enabled: true,
+    authStatus: "unknown",
+  });
+}
+
+/** What an account signed out on the computer still names: its folder there. */
+const SIGNED_OUT_HOME: ProviderProfile["credentialHome"] = {
+  homeAddress: "/data/work",
+  bindingVersion: "unknown",
+  materialRevision: "unknown",
+  custodyVersion: "unknown",
+  custodyClass: "unknown",
+  environmentPresence: {
+    scope: "local",
+    state: "absent",
+    retainedReason: null,
+    cause: "signed-out-by-person",
+  },
+  handoffEnvironmentId: null,
+  materialFingerprint: null,
+  observation: null,
+  materialMatchesBinding: "unknown",
+};
 
 const HEADS = ["Skill", "Folder"];
 const HEADS_WITH_FOUND_BY = ["Skill", "Found by", "Folder"];
@@ -310,6 +341,55 @@ describe("the Installed tab", () => {
     ]);
   });
 
+  it.each(["no-home", "placeholder-only"] as const)(
+    "asks nothing of an Antigravity account the computer has no folder for, and says nothing about it (%s)",
+    async (kind) => {
+      const messenger = computer("laptop", "Laptop", {
+        providers: [
+          on("codex", []),
+          on("cursor", []),
+          on("antigravity", [{ ...antigravityAccount(), presence: { kind } }]),
+        ],
+        // As the computer answers for it, each time.
+        foldersOf: (account) => ({
+          codex: [`${HOME}/.codex/skills/deploy`],
+          antigravity: account === null ? [] : new Error("no longer available"),
+        }),
+      });
+      show();
+      expect(await skills()).toEqual([DEPLOY]);
+      expect(screen.queryByText(/Couldn't read/)).toBeNull();
+      expect(
+        messenger.calls.filter(({ params }) =>
+          JSON.stringify(params).includes("antigravity"),
+        ),
+      ).toEqual([]);
+      // Cursor alone was read and has none.
+      expect(
+        screen.getByRole("button", {
+          name: "1 other provider has no skills here",
+        }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("still reads the folder of an Antigravity account that was only signed out on the computer", async () => {
+    computer("laptop", "Laptop", {
+      providers: [
+        on("antigravity", [
+          {
+            ...antigravityAccount(),
+            presence: { kind: "no-home" },
+            credentialHome: SIGNED_OUT_HOME,
+          },
+        ]),
+      ],
+      foldersOf: () => ({ antigravity: ["/data/work/own"] }),
+    });
+    show();
+    expect(await skills()).toEqual([["own", "/data/work/own"]]);
+  });
+
   it("leaves Antigravity out on a computer too old to list one account's skills", async () => {
     negotiateMethodsOn("old-laptop", {
       "providers.list": { major: 7, minor: 0 },
@@ -417,6 +497,60 @@ describe("the Installed tab", () => {
     expect(screen.queryByText(/Couldn't read/)).toBeNull();
   });
 
+  it.each([
+    {
+      what: "one provider",
+      failure: () => new Error("unreadable"),
+      review: [`${HOME}/.claude/skills/review`],
+      said: () => screen.getByText(/Couldn't read the skills of Codex\./),
+    },
+    {
+      what: "a computer",
+      failure: () => new Error("unreadable"),
+      review: null,
+      said: () => screen.getByText(/Couldn't read the skills on /),
+    },
+    {
+      what: "a computer that is away",
+      failure: away,
+      review: null,
+      said: () => screen.getByTestId("host-scope-unreachable"),
+    },
+  ])(
+    "keeps saying that $what can't be read while Retry reads again, with the keyboard on it",
+    async ({ failure, review, said }) => {
+      let read = Promise.withResolvers<Folders>();
+      computer("laptop", "Laptop", {
+        providers:
+          review === null
+            ? [on("codex", [])]
+            : [on("claude-code", []), on("codex", [])],
+        foldersOf: async () => ({
+          ...(await read.promise),
+          ...(review === null ? {} : { "claude-code": review }),
+        }),
+      });
+      read.resolve({ codex: failure() });
+      const user = show();
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      const line = said();
+      const isReading = () =>
+        line.closest("[aria-busy]")?.getAttribute("aria-busy");
+      expect(isReading()).toBe("false");
+
+      read = Promise.withResolvers<Folders>();
+      await user.click(retry);
+      await waitFor(() => expect(isReading()).toBe("true"));
+      expect(said()).toBe(line);
+      expect(document.activeElement).toBe(retry);
+
+      read.resolve({ codex: failure() });
+      await waitFor(() => expect(isReading()).toBe("false"));
+      expect(said()).toBe(line);
+      expect(document.activeElement).toBe(retry);
+    },
+  );
+
   it("does not say that a provider has no skills while one of its accounts cannot be read", async () => {
     computer("laptop", "Laptop", {
       providers: [
@@ -483,7 +617,7 @@ describe("the Installed tab", () => {
     const user = show();
     expect(await screen.findByTestId("host-scope-unreachable")).toBeTruthy();
     answer = [`${HOME}/.codex/skills/deploy`];
-    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await skills()).toEqual([DEPLOY]);
   });
 

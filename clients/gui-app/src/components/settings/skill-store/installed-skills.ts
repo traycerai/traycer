@@ -3,6 +3,7 @@ import {
   isProfileEnabled,
   type ProviderCliState,
   type ProviderId,
+  type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { accountSelectorForProfile } from "@/components/settings/panels/antigravity-account-selection";
 import { parentDir } from "@/components/settings/panels/provider-skill-composer-model";
@@ -30,8 +31,8 @@ interface FoundSkills {
 /**
  * The providers of a computer to ask for their skills: those that are on and
  * can list them, in the app's order. Antigravity keeps its skills by account,
- * so it is asked once for each that is on, and not at all by an older computer
- * that cannot answer for one (`listsAccounts`).
+ * so it is asked once for each that is on and has a folder there, and not at all
+ * by an older computer that cannot answer for one (`listsAccounts`).
  */
 export function skillsAsks(
   providers: readonly ProviderCliState[],
@@ -49,11 +50,30 @@ export function skillsAsks(
       return [];
     if (providerId !== "antigravity") return [{ providerId, account: null }];
     if (!listsAccounts) return [];
-    return provider.profiles.filter(isProfileEnabled).map((profile) => ({
-      providerId,
-      account: accountSelectorForProfile(profile),
-    }));
+    return provider.profiles
+      .filter((profile) => isProfileEnabled(profile) && hasFolder(profile))
+      .map((profile) => ({
+        providerId,
+        account: accountSelectorForProfile(profile),
+      }));
   });
+}
+
+/**
+ * Whether the computer keeps a folder for an account. It lists every account of
+ * its environment, and refuses for good to read one that has none there. One
+ * that was only signed out there has "no-home" too, but still names its folder.
+ */
+function hasFolder({
+  kind,
+  presence,
+  credentialHome,
+}: ProviderProfile): boolean {
+  return (
+    kind === "ambient" ||
+    credentialHome !== undefined ||
+    (presence?.kind !== "no-home" && presence?.kind !== "placeholder-only")
+  );
 }
 
 /**
