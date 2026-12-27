@@ -921,6 +921,83 @@ test.describe("on a phone", () => {
     await expectNoMove(page);
   });
 
+  for (const action of ["automatically", "with Retry"]) {
+    test(`a waiting preview recovers ${action} without moving the reader`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 960 });
+      const release = await watchAboveLastCard(page, "last&hold");
+      const row = card(page, CARD_A);
+      expect((await boxOf(row)).height).toBeCloseTo(240, 0);
+      release();
+      const retry = row.getByRole("button", { name: "Retry" });
+      await expect(retry).toBeVisible();
+      const scroller = page.locator(transcriptNode());
+      const end = await scroller.evaluate(
+        (node) => node.scrollHeight - node.clientHeight,
+      );
+      await scrollTranscriptTo(page, end - 115);
+      await expect
+        .poll(() =>
+          scroller.evaluate(
+            (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+          ),
+        )
+        .toBeGreaterThan(100);
+      await nextFrames(page, 8);
+
+      // The last position alone misses a jump and an almost complete correction.
+      const samples = await row.evaluateHandle((element, selector) => {
+        const scroll = document.querySelector(selector);
+        if (!scroll) throw new Error("missing transcript");
+        const frames = {
+          height: [] as number[],
+          top: [] as number[],
+          offset: [] as number[],
+          gap: [] as number[],
+        };
+        const sample = () => {
+          const rect = element.getBoundingClientRect();
+          frames.height.push(rect.height);
+          frames.top.push(rect.top);
+          frames.offset.push(scroll.scrollTop);
+          frames.gap.push(
+            scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
+          );
+          requestAnimationFrame(sample);
+        };
+        sample();
+        return frames;
+      }, transcriptNode());
+      if (action === "with Retry") {
+        // Let only a press release the bytes, even on a slow machine.
+        await retry.evaluate((button) =>
+          button.addEventListener(
+            "click",
+            () => document.body.setAttribute("data-arrived", ""),
+            { once: true, capture: true },
+          ),
+        );
+        await retry.click();
+      } else {
+        await page.evaluate(() =>
+          document.body.setAttribute("data-arrived", ""),
+        );
+      }
+      await expect(pageFrame(page, CARD_A).locator("#known")).toBeVisible();
+      await expect(retry).toHaveCount(0);
+      // Observe past the 500 ms after which a short preview usually shrinks.
+      await nextFrames(page, 48);
+      const frames = await samples.jsonValue();
+      expect(frames.height[0]).toBeCloseTo(240, 0);
+      for (const values of Object.values(frames)) {
+        expect(Math.max(...values) - Math.min(...values)).toBeLessThanOrEqual(
+          1,
+        );
+      }
+    });
+  }
+
   test("a line above a cut page does not make the card taller", async ({
     page,
   }) => {
@@ -1205,13 +1282,20 @@ test.describe(() => {
     }
   });
 
-  test("a create that fails after the comment id was written keeps the draft, and posting again succeeds", async ({
+  test("a create that fails after the comment id was written keeps the draft and the latest version, and posting again pins the comment", async ({
     page,
   }) => {
     recordConfirms(page);
     await open(page);
     await bringIntoView(page, CARD_A);
     await raiseCard(page, CARD_A);
+    const toggle = raisedCard(page, CARD_A).getByRole("button", {
+      name: "Comments",
+    });
+    const paragraph = pageFrame(page, CARD_A).locator("#plain");
+    await paragraph.evaluate((element) => {
+      element.setAttribute("data-same-document", "yes");
+    });
     await openDraft(page, CARD_A, "#plain", "first try");
     await callProbe(page, "failNextCreate");
 
@@ -1219,9 +1303,6 @@ test.describe(() => {
     await draft.getByRole("button", { name: "Comment", exact: true }).click();
 
     await expect(page.locator("body")).toHaveAttribute("data-edits", "1");
-    // The id insert moved the head past the card's capture: the card shows an
-    // older version, and the toggle gives way to the disabled notice.
-    await expectLatestVersionNotice(page, CARD_A);
     await expect(draft.getByRole("alert")).toBeVisible();
     await expect(page.locator("body")).toHaveAttribute("data-creates", "0");
     await expect(draftText(page)).toHaveText("first try");
@@ -1230,6 +1311,23 @@ test.describe(() => {
 
     await expect(page.locator("body")).toHaveAttribute("data-creates", "1");
     await expect(draft).toHaveCount(0);
+    // The id the comment wrote changed the page's file and nothing else, so
+    // the card is still the latest version, in the document it had.
+    const pin = raisedCard(page, CARD_A).locator("[data-comment-pin]");
+    await expect(pin).toBeVisible();
+    await expect(
+      raisedCard(page, CARD_A).getByRole("button", {
+        name: "HTML version history: Latest",
+      }),
+    ).toBeVisible();
+    await expect(toggle).toBeEnabled();
+    await expect(paragraph).toHaveAttribute("data-same-document", "yes");
+
+    // A real save of the page still leaves the card's capture behind.
+    await advanceHead(page, "report-a");
+
+    await expectLatestVersionNotice(page, CARD_A);
+    await expect(pin).toHaveCount(0);
   });
 });
 

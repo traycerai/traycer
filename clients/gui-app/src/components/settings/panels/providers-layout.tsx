@@ -43,7 +43,6 @@ const PROVIDER_TAB_LABELS: Record<ProviderTabKey, string> = {
   env: "Env",
   mcp: "MCP",
   plugins: "Plugins",
-  skills: "Skills",
   modelProviders: "Model Providers",
 };
 
@@ -342,15 +341,15 @@ export function ProviderOffHint(props: {
 // not tell the truth about it: `general` lit up for every CLI-backed provider
 // (candidates are never empty) INCLUDING cursor/amp, whose tab rendered
 // nothing; `usage` lit up unconditionally for every rate-limit-capable
-// provider whether or not anything was configured; and mcp/plugins/skills -
-// the only three tabs that hold user-installed content - were hardcoded to
+// provider whether or not anything was configured; and mcp/plugins -
+// the only two tabs that hold user-installed content - were hardcoded to
 // never light up, so the tabs with real content were the ones that looked
 // empty. It also drew in `bg-primary`, reading as "needs attention" for what
 // was at best "is configured", using the same 1.5-unit dot the provider rail
 // already spends on "provider disabled".
 //
 // If a per-tab signal comes back, split the two meanings and keep them split:
-// a muted COUNT on mcp/plugins/skills once their list query is cached, and a
+// a muted COUNT on mcp/plugins once their list query is cached, and a
 // warning-toned dot reserved for genuine attention (expired auth, config
 // parse failure). Never one glyph for both.
 

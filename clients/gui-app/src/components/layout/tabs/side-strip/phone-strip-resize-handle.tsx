@@ -31,10 +31,10 @@ const EDGE_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
 };
 
 /**
- * Where a finger lands around the grip, which it aims at and covers: 20px over
- * the sidebar and 28px over the content.
+ * Where a finger lands at the edge's middle, wider than along the rest: 20px
+ * over the sidebar and 28px over the content.
  */
-const GRIP_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
+const MIDDLE_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
   left: "-left-5",
   right: "-right-5",
 };
@@ -57,7 +57,6 @@ interface PhoneStripDragState {
  * way in the frame that needs its room and the pane keeps its minimum
  * throughout. The sidebar has no rail here: a drag stops at the minimum, and
  * the sidebar's button is what puts it away. Double-click resets the width.
- * A finger has no hover to find the edge by, so a grip on it is always drawn.
  */
 export function PhoneStripResizeHandle(props: {
   readonly edge: EdgeSide;
@@ -151,7 +150,7 @@ export function PhoneStripResizeHandle(props: {
       aria-label="Resize sidebar"
       data-testid="phone-strip-resize-handle"
       className={cn(
-        "group/phone-resize absolute inset-y-0 z-20 focus-visible:bg-ring focus-visible:outline-hidden",
+        "absolute inset-y-0 z-20 focus-visible:bg-ring focus-visible:outline-hidden",
         pointerDragHandleAxisClassName("horizontal"),
         EDGE_PRESS_AREA_CLASS[edge],
         GROUND_RESIZE_HANDLE_LINE_CLASS,
@@ -161,13 +160,8 @@ export function PhoneStripResizeHandle(props: {
         aria-hidden
         className={cn(
           "absolute top-1/2 h-32 w-12 -translate-y-1/2",
-          GRIP_PRESS_AREA_CLASS[edge],
+          MIDDLE_PRESS_AREA_CLASS[edge],
         )}
-      />
-      <span
-        aria-hidden
-        data-testid="phone-strip-resize-grip"
-        className="pointer-events-none absolute top-1/2 left-1/2 h-12 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/30 transition-colors group-active/phone-resize:bg-ring"
       />
     </div>
   );

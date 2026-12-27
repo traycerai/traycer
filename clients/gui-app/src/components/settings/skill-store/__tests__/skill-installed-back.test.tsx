@@ -111,3 +111,30 @@ describe("the keyboard after Back to on Installed", () => {
     expect(screen.queryByTestId("host-scope-return-to-active")).toBeNull();
   });
 });
+
+describe("the keyboard after Retry on Installed", () => {
+  it("is on the Installed tab once the read has worked, which takes Retry away", async () => {
+    let codex: readonly string[] | Error = new Error("unreadable");
+    computer("laptop", "Laptop", {
+      providers: [on("claude-code", []), on("codex", [])],
+      foldersOf: () => ({
+        "claude-code": [`${HOME}/.claude/skills/review`],
+        codex,
+      }),
+    });
+    mountSkillsPage(new SkillStoreShell(), "team", "admin");
+    const user = userEvent.setup();
+    await openPageTab("Installed");
+    const retry = await screen.findByRole("button", { name: "Retry" });
+
+    codex = [`${HOME}/.codex/skills/deploy`];
+    retry.focus();
+    await user.keyboard("{Enter}");
+    await screen.findByText("deploy");
+
+    expect(retry.isConnected).toBe(false);
+    expect(document.activeElement).toBe(
+      screen.getByRole("tab", { name: /^Installed/ }),
+    );
+  });
+});

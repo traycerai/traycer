@@ -76,11 +76,11 @@ describe("<ProviderListSearch />", () => {
         query=""
         onQueryChange={onQueryChange}
         resultCount={0}
-        resourceLabel="skills"
+        resourceLabel="plugins"
       />,
     );
 
-    fireEvent.change(screen.getByRole("textbox", { name: "Search skills" }), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Search plugins" }), {
       target: { value: "find" },
     });
     expect(onQueryChange).toHaveBeenCalledWith("find");

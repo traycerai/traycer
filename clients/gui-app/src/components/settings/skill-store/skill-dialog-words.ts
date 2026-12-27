@@ -1,4 +1,4 @@
-import { SKILL_NAME_PATTERN } from "@/components/settings/panels/provider-skill-composer-model";
+import { SKILL_NAME_PATTERN } from "@/components/settings/panels/provider-skill-markdown";
 import { SKILL_MAX_MEGABYTES } from "@/lib/skill-store/skill-drop";
 import {
   isNewSkill,

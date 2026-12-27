@@ -87,7 +87,8 @@ export interface TeamsRowControl {
   readonly appStays: boolean;
 }
 
-interface TeamsAppReach {
+export interface TeamsAppReach {
+  readonly reading: boolean;
   readonly makerMissing: boolean;
   readonly appStays: boolean;
 }
@@ -187,11 +188,14 @@ export function useTeamsAppReach(teamsApp: BotTeamsApp): TeamsAppReach {
   const app = ownState(teamsApp);
   const held = hasApp(app);
   const environmentId = teamsApp.query.data?.environmentId ?? null;
-  const { data } = useTeamsConnectionQuery(held ? environmentId : null);
+  const { data, isFetching } = useTeamsConnectionQuery(
+    held ? environmentId : null,
+  );
   const makerMissing = held && data?.state === "unavailable";
   const access = app?.state === "connected" ? app.access : null;
   const signInMissing = data?.state === "connected" && data.signIn !== null;
   return {
+    reading: held && isFetching,
     makerMissing,
     appStays:
       access === "each" ||

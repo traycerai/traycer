@@ -1,4 +1,5 @@
 import { use, useCallback, useId, type ReactNode } from "react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Pencil } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import * as m from "motion/react-m";
@@ -231,6 +232,7 @@ export function OtherRow(props: OtherRowProps) {
   }
   return (
     <OtherPickRow
+      number={null}
       disabled={disabled}
       recommendedTag={recommendedTag}
       onSelect={onSelect}
@@ -261,6 +263,7 @@ export function OtherAnswerFrame(props: {
 
 /** The "Other" row before it is picked. */
 export function OtherPickRow(props: {
+  number: number | null;
   disabled: boolean;
   recommendedTag: ReactNode;
   onSelect: () => void;
@@ -268,6 +271,8 @@ export function OtherPickRow(props: {
   const { disabled, recommendedTag, onSelect } = props;
   return (
     <OptionRow
+      number={props.number}
+      sending={false}
       label={OTHER_LABEL}
       ariaLabel={OTHER_LABEL}
       option={null}
@@ -276,7 +281,10 @@ export function OtherPickRow(props: {
       pending={false}
       disabled={disabled}
       choiceKind={null}
-      badge={recommendedTag ?? <OtherIconBadge selected={false} />}
+      badge={
+        recommendedTag ??
+        (props.number === null ? <OtherIconBadge selected={false} /> : null)
+      }
       badgeDescribesRow={recommendedTag !== null}
       onToggle={onSelect}
     />
@@ -302,6 +310,9 @@ function OtherIconBadge(props: { selected: boolean }) {
 }
 
 interface OptionRowProps {
+  /** Only open bot requests advertise a keyboard shortcut on the shared row. */
+  number?: number | null;
+  sending?: boolean;
   label: string;
   ariaLabel: string;
   /** Its details, opened from the `?` button; `null` for none. */
@@ -352,29 +363,16 @@ export function OptionRow(props: OptionRowProps) {
       <div
         className={cn(
           "relative flex w-full items-center gap-2 rounded-sm border border-transparent bg-foreground/3 px-2 py-1.5 transition-colors",
-          selected
-            ? "border-border bg-foreground/6 text-foreground shadow-sm"
-            : "text-muted-foreground",
-          // `hover:*` matches an ancestor whenever ANY hit-tested descendant
-          // is hovered - including through this row's own `pointer-events:
-          // none` state, since the shared details button deliberately keeps
-          // `pointer-events-auto` so its tooltip stays usable. So hovering it
-          // alone would still light up the row unless these classes are
-          // omitted outright while disabled; `pointer-events-none` here
-          // can't suppress that.
-          !disabled &&
-            !selected &&
-            "hover:border-border/70 hover:bg-foreground/5 hover:text-foreground",
-          // The overlay button below is transparent (no visible pixels of
-          // its own), so a `disabled:` class on it has nothing to dim. Apply
-          // the disabled look to this visible container instead.
-          disabled && !selected && "opacity-60",
+          typeof props.number === "number" && "@max-[12rem]:flex-wrap",
+          optionTone(selected, disabled),
         )}
       >
         <button
           type="button"
           onClick={onToggle}
           aria-pressed={selected}
+          aria-busy={props.sending}
+          aria-keyshortcuts={optionKey(props.number)}
           aria-label={ariaLabel}
           aria-describedby={
             describedBy.length === 0 ? undefined : describedBy.join(" ")
@@ -419,6 +417,7 @@ export function OptionRow(props: OptionRowProps) {
         ) : (
           badge
         )}
+        <ChoiceHint row={props} />
       </div>
       {option === null ? null : (
         <InterviewOptionDetailsRegion option={option} disclosure={disclosure} />
@@ -427,13 +426,58 @@ export function OptionRow(props: OptionRowProps) {
   );
 }
 
+// The option button is a transparent overlay. Dim the content and suppress
+// hover on a disabled row even while its details button remains interactive.
+function optionTone(selected: boolean, disabled: boolean) {
+  if (selected)
+    return "border-border bg-foreground/6 text-foreground shadow-sm";
+  if (disabled) return "text-muted-foreground opacity-60";
+  return "text-muted-foreground hover:border-border/70 hover:bg-foreground/5 hover:text-foreground";
+}
+
+function optionKey(number: number | null | undefined): string | undefined {
+  return typeof number === "number" && number <= 9 ? String(number) : undefined;
+}
+
+function ChoiceHint({ row }: { row: OptionRowProps }) {
+  if (
+    typeof row.number !== "number" ||
+    (!row.sending && optionKey(row.number) === undefined)
+  )
+    return null;
+  return (
+    <span
+      data-question-number={optionKey(row.number)}
+      className={cn(
+        "pointer-events-none relative z-10 inline-flex size-5 shrink-0 items-center justify-center",
+        !row.badgeDescribesRow && "ml-auto",
+      )}
+    >
+      {row.sending ? (
+        <AgentSpinningDots
+          className="size-5"
+          testId={undefined}
+          variant="ring"
+        />
+      ) : (
+        <OptionNumberBadge index={row.number} always />
+      )}
+    </span>
+  );
+}
+
 // The right-side circular badge is the keyboard hint. Selection lives on the
 // left radio/checkbox glyph, so this stays a number even when the row is on.
-function OptionNumberBadge(props: { index: number }) {
+function OptionNumberBadge(props: { index: number; always?: boolean }) {
   return (
     <span
       aria-hidden
-      className="pointer-events-none relative z-10 ml-auto hidden size-5 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/60 text-[0.625rem] font-semibold tabular-nums text-muted-foreground/70 @[15rem]/interview-options:inline-flex"
+      className={cn(
+        "pointer-events-none relative z-10 ml-auto size-5 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/60 text-[0.625rem] font-semibold tabular-nums text-muted-foreground/70",
+        props.always
+          ? "inline-flex"
+          : "hidden @[15rem]/interview-options:inline-flex",
+      )}
     >
       {props.index}
     </span>

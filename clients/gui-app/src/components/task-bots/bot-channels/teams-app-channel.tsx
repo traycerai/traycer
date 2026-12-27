@@ -340,6 +340,7 @@ function TeamsMenu(
       label: COPY.remove,
       external: false,
       destructive: true,
+      asksRemoval: true,
       disabled,
       onSelect: () => setRemoving(true),
     },

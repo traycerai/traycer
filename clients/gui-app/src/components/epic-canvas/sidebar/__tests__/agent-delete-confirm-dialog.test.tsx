@@ -9,9 +9,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
-import type { ConfirmDestructiveDialogProps } from "@/components/ui/confirm-destructive-dialog";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_RECORD_STAND_INS,
+  type ChatProjection,
+} from "@/stores/epics/open-epic/types";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   setGivenPlaces,
@@ -78,26 +80,30 @@ vi.mock("@/hooks/use-epic-store", () => ({
     selector: (
       state: Pick<
         OpenEpicState,
-        "tree" | "chatRecordListAuthoritative" | "chats" | "chatMigration"
+        | "tree"
+        | "chatRecordListAuthoritative"
+        | "chats"
+        | "chatMigration"
+        | "recordStandIns"
       >,
     ) => T,
   ): T =>
     selector({
       ...dialogRuntime.state,
       chats: CHATS_SLICE,
+      recordStandIns: EMPTY_RECORD_STAND_INS,
       chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     }),
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  // A task with no bots in it: the nested delete records the bots it takes as
-  // leaving, and takes none here.
   useOpenEpicHandle: () => ({
     epicId: "epic-1",
     store: {
       getState: () => ({
         ...dialogRuntime.state,
-        chats: { allIds: [], byId: {} },
+        chats: CHATS_SLICE,
+        recordStandIns: EMPTY_RECORD_STAND_INS,
         artifacts: { allIds: [], byId: {} },
         deletedArtifacts: { allIds: [], byId: {} },
         chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
@@ -137,30 +143,19 @@ vi.mock("@/hooks/epic/use-epic-delete-agent-subtree", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-agent-subtree-delete-blocker", () => ({
-  useAgentSubtreeDeleteBlocker: () =>
-    dialogRuntime.blockedReason ??
-    (!dialogRuntime.state.chatRecordListAuthoritative
-      ? "Nested agents are still loading."
-      : null),
+  useAgentSubtreeDeleteBlocker: () => dialogRuntime.blockedReason,
 }));
 
-function dialogProps(
-  overrides: Partial<ConfirmDestructiveDialogProps> & {
-    readonly nodeId?: string;
-  },
-): ConfirmDestructiveDialogProps & { readonly nodeId: string } {
+function dialogProps() {
   return {
     nodeId: "agent-root",
     open: true,
     onOpenChange: vi.fn(),
-    title: "Delete agent?",
-    description: "This action cannot be undone.",
-    cascadeSummary: null,
-    actionLabel: "Delete",
+    title: 'Delete thread "Triage"?',
+    actionLabel: "Delete thread",
     isPending: false,
     blockedReason: null,
     onConfirm: vi.fn(),
-    ...overrides,
   };
 }
 
@@ -228,32 +223,22 @@ describe("AgentDeleteConfirmDialog", () => {
       githubRule("r5", "Pushes"),
     ]);
     dialogRuntime.state.chatRecordListAuthoritative = true;
+    dialogRuntime.state.tree.childrenByParent["agent-root"] = [];
     dialogRuntime.blockedReason = null;
     dialogRuntime.failure = null;
     dialogRuntime.deleteSubtree.mockReset();
     dialogRuntime.deleteSubtree.mockResolvedValue(true);
   });
 
-  it("defaults to the existing single-agent delete and resets the choice after closing", () => {
-    const props = dialogProps({});
-    const { rerender } = render(<AgentDeleteConfirmDialog {...props} />);
-    const checkbox = screen.getByRole("checkbox", {
-      name: "Also delete 2 workers",
-    });
+  function addWorkers() {
+    dialogRuntime.state.tree.childrenByParent["agent-root"] = ["nested-chat"];
+  }
 
-    expect(checkbox.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(checkbox);
-    expect(checkbox.getAttribute("aria-checked")).toBe("true");
-
-    rerender(<AgentDeleteConfirmDialog {...props} open={false} />);
-    rerender(<AgentDeleteConfirmDialog {...props} open />);
-
-    expect(
-      screen
-        .getByRole("checkbox", { name: "Also delete 2 workers" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  it("deletes just the thread when it has no children", () => {
+    const props = dialogProps();
+    render(<AgentDeleteConfirmDialog {...props} />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete thread" }));
     expect(props.onConfirm).toHaveBeenCalledOnce();
     expect(dialogRuntime.deleteSubtree).not.toHaveBeenCalled();
   });
@@ -276,7 +261,7 @@ describe("AgentDeleteConfirmDialog", () => {
     },
   ])("says first what the bot takes back: $said", ({ place, said }) => {
     setGivenPlaces("bot", "slack", [givenPlace("agent-root", place)]);
-    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    render(<AgentDeleteConfirmDialog {...dialogProps()} />);
 
     expect(
       screen.getByText(`${said} This action cannot be undone.`),
@@ -297,7 +282,7 @@ describe("AgentDeleteConfirmDialog", () => {
       setGivenPlaces("bot", "telegram", [
         { ...given, provider: "telegram", place: { ...given.place, kind } },
       ]);
-      render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+      render(<AgentDeleteConfirmDialog {...dialogProps()} />);
 
       expect(
         screen.getByText(`${said} This action cannot be undone.`),
@@ -305,7 +290,8 @@ describe("AgentDeleteConfirmDialog", () => {
     },
   );
 
-  it("adds what a worker hears only once nested workers are deleted too", () => {
+  it("includes what the bot gets back from a worker on open", () => {
+    addWorkers();
     setGivenPlaces("bot", "slack", [
       givenPlace("nested-chat", {
         name: "#eng",
@@ -313,12 +299,7 @@ describe("AgentDeleteConfirmDialog", () => {
         posts: null,
       }),
     ]);
-    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
-    expect(screen.getByText("This action cannot be undone.")).not.toBeNull();
-
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also delete 2 workers" }),
-    );
+    render(<AgentDeleteConfirmDialog {...dialogProps()} />);
 
     expect(
       screen.getByText(
@@ -327,19 +308,17 @@ describe("AgentDeleteConfirmDialog", () => {
     ).not.toBeNull();
   });
 
-  it("uses the confirmed subtree snapshot only when the checkbox is checked", async () => {
-    const props = dialogProps({});
+  it("deletes workers at every depth before their thread without a checkbox", async () => {
+    addWorkers();
+    const props = dialogProps();
     render(<AgentDeleteConfirmDialog {...props} />);
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also delete 2 workers" }),
-    );
 
     expect(
       screen.getByText(
         "This will delete 1 thread and 2 workers. This action cannot be undone.",
       ),
     ).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Delete all 3" })).not.toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Delete all 3" }));
 
     await waitFor(() => expect(props.onOpenChange).toHaveBeenCalledWith(false));
@@ -352,12 +331,10 @@ describe("AgentDeleteConfirmDialog", () => {
   });
 
   it("keeps the dialog open and shows the mutation error when subtree deletion fails", async () => {
+    addWorkers();
     dialogRuntime.deleteSubtree.mockResolvedValue(false);
-    const props = dialogProps({});
+    const props = dialogProps();
     render(<AgentDeleteConfirmDialog {...props} />);
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also delete 2 workers" }),
-    );
     fireEvent.click(screen.getByRole("button", { name: "Delete all 3" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
@@ -367,6 +344,7 @@ describe("AgentDeleteConfirmDialog", () => {
   });
 
   it("shows no error for a deletion whose sign-in ended once another account is signed in", async () => {
+    addWorkers();
     dialogRuntime.deleteSubtree.mockResolvedValue(false);
     dialogRuntime.failure = new SettingsSaveSignInEndedError(
       "epic.deleteChat",
@@ -374,10 +352,7 @@ describe("AgentDeleteConfirmDialog", () => {
       "Couldn't confirm deletion.",
       null,
     );
-    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also delete 2 workers" }),
-    );
+    render(<AgentDeleteConfirmDialog {...dialogProps()} />);
     await act(() => {
       fireEvent.click(screen.getByRole("button", { name: "Delete all 3" }));
       return Promise.resolve();
@@ -387,39 +362,40 @@ describe("AgentDeleteConfirmDialog", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("does not claim a descendant count while the chat record list is still unknown", () => {
+  it("blocks deletion until the list is known, then shows the worker count", () => {
     dialogRuntime.state.chatRecordListAuthoritative = false;
-    const props = dialogProps({});
-    render(<AgentDeleteConfirmDialog {...props} />);
-
-    expect(
-      screen
-        .getByRole("checkbox", { name: "Also delete all nested agents" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+    const props = dialogProps();
+    const { rerender } = render(<AgentDeleteConfirmDialog {...props} />);
     expect(screen.getByText("Nested agents are still loading.")).not.toBeNull();
     expect(
-      screen.getByRole("button", { name: "Delete" }).hasAttribute("disabled"),
+      screen
+        .getByRole("button", { name: "Delete thread" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    addWorkers();
+    dialogRuntime.state.chatRecordListAuthoritative = true;
+    rerender(<AgentDeleteConfirmDialog {...props} />);
+    expect(
+      screen
+        .getByRole("button", { name: "Delete all 3" })
+        .hasAttribute("disabled"),
     ).toBe(false);
   });
 
-  it("disables the subtree option and names the busy descendant while keeping single delete available", () => {
-    dialogRuntime.blockedReason =
-      "“nested-terminal” is working. Stop it first.";
-    const props = dialogProps({});
+  it.each([
+    "“nested-terminal” is working. Stop it first.",
+    "“nested-terminal” is on a computer that isn't available. Wait for it to connect.",
+  ])("blocks the whole delete when %s", (reason) => {
+    addWorkers();
+    dialogRuntime.blockedReason = reason;
+    const props = dialogProps();
     render(<AgentDeleteConfirmDialog {...props} />);
-
-    expect(
-      screen
-        .getByRole("checkbox", { name: "Also delete 2 workers" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(screen.getByTestId("agent-subtree-blocked-reason").textContent).toBe(
-      dialogRuntime.blockedReason,
-    );
-    expect(
-      screen.getByRole("button", { name: "Delete" }).hasAttribute("disabled"),
-    ).toBe(false);
+    expect(screen.getByText(reason)).not.toBeNull();
+    const button = screen.getByRole("button", { name: "Delete all 3" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button);
+    expect(dialogRuntime.deleteSubtree).not.toHaveBeenCalled();
+    expect(props.onConfirm).not.toHaveBeenCalled();
   });
 
   const ALONE = "This action cannot be undone.";
@@ -448,7 +424,7 @@ describe("AgentDeleteConfirmDialog", () => {
       receivedBinding("r4", undefined),
       receivedBinding("r2", null),
     ];
-    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    render(<AgentDeleteConfirmDialog {...dialogProps()} />);
     await expectDescription(
       `${ALONE} Its webhook Alerts goes back to On-call.`,
     );
@@ -463,7 +439,7 @@ describe("AgentDeleteConfirmDialog", () => {
       }),
     ]);
     server.bindings = [receivedBinding("r1", "agent-root")];
-    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    render(<AgentDeleteConfirmDialog {...dialogProps()} />);
     await expectDescription(
       `On-call gets mentions in #eng. ${ALONE} Its webhook Alerts goes back to On-call.`,
     );
@@ -474,7 +450,7 @@ describe("AgentDeleteConfirmDialog", () => {
       receivedBinding("r1", "agent-root"),
       receivedBinding("r2", "agent-root"),
     ];
-    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    render(<AgentDeleteConfirmDialog {...dialogProps()} />);
     await expectDescription(
       `${ALONE} Its webhooks Alerts and Deploys go back to On-call.`,
     );
@@ -485,7 +461,7 @@ describe("AgentDeleteConfirmDialog", () => {
       receivedBinding("r1", "agent-root"),
       receivedBinding("r5", "agent-root"),
     ];
-    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    render(<AgentDeleteConfirmDialog {...dialogProps()} />);
     await expectDescription(
       `${ALONE} Its triggers Alerts and Pushes go back to On-call.`,
     );
@@ -496,7 +472,7 @@ describe("AgentDeleteConfirmDialog", () => {
       receivedBinding("r3", "another-thread"),
       receivedBinding("r4", "bot"),
     ];
-    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    render(<AgentDeleteConfirmDialog {...dialogProps()} />);
     await bindingsRead();
     expect(descriptionText()).toBe(ALONE);
     expect(server.count(IN_USE_LIST)).toBe(0);
@@ -508,20 +484,17 @@ describe("AgentDeleteConfirmDialog", () => {
   ])("says nothing extra when $read fails", async ({ read, failing }) => {
     server.bindings = [receivedBinding("r1", "agent-root")];
     server[failing] = { kind: "not_found" };
-    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    render(<AgentDeleteConfirmDialog {...dialogProps()} />);
     await waitFor(() => expect(server.count(read)).toBe(1));
     await act(() => Promise.resolve());
     expect(descriptionText()).toBe(ALONE);
   });
 
-  it("names a nested worker's rule with Their once nested workers are included", async () => {
+  it("includes a nested worker's rule on open", async () => {
+    addWorkers();
     server.bindings = [receivedBinding("r1", "nested-terminal")];
-    render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
+    render(<AgentDeleteConfirmDialog {...dialogProps()} />);
     await bindingsRead();
-    expect(descriptionText()).toBe(ALONE);
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also delete 2 workers" }),
-    );
     await expectDescription(
       `This will delete 1 thread and 2 workers. ${ALONE} Their webhook Alerts goes back to On-call.`,
     );
@@ -529,7 +502,7 @@ describe("AgentDeleteConfirmDialog", () => {
 
   it("reads who receives the rules again when the confirm is reopened", async () => {
     server.bindings = [receivedBinding("r1", "agent-root")];
-    const props = dialogProps({});
+    const props = dialogProps();
     const { rerender } = render(<AgentDeleteConfirmDialog {...props} />);
     await expectDescription(
       `${ALONE} Its webhook Alerts goes back to On-call.`,

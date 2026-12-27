@@ -618,7 +618,13 @@ describe("linked page images", () => {
     };
     const cell = {
       type: "image",
-      attrs: { alt: "C|D", src: "c|d.png", href: "../c|d.md" },
+      attrs: {
+        alt: "C|D",
+        src: "c|d.png",
+        href: "../c|d.md",
+        title: "C|D",
+        linkTitle: "Visit|C",
+      },
     };
     act(() => {
       editor.commands.setContent({
@@ -644,11 +650,43 @@ describe("linked page images", () => {
     expect(markdown).toContain(
       "[![](a.png)](https://a.example)\n\n[![B](b.png)](../b.md)",
     );
-    expect(markdown).toContain("[![C\\|D](c\\|d.png)](../c\\|d.md)");
+    expect(markdown).toContain(
+      '[![C\\|D](c\\|d.png "C\\|D")](../c\\|d.md "Visit\\|C")',
+    );
     expect(
       editor.view.serializeForClipboard(editor.state.selection.content()).text,
     ).toBe(markdown);
   });
+
+  it.each([
+    [null, '![Map](images/a.png "Harbor \\"A\\"")'],
+    ["../map", '[![Map](images/a.png "Harbor \\"A\\"")](../map "Open")'],
+  ] as const)(
+    "copies hidden picture titles after a sibling edit (href %s)",
+    async (href, expected) => {
+      const { editor, image, fragment } = await openImagePage(
+        { href, alt: "Map" },
+        true,
+      );
+      act(() => {
+        image.setAttribute("title", 'Harbor "A"');
+        if (href !== null) image.setAttribute("linkTitle", "Open");
+      });
+      act(() => {
+        editor.commands.insertContentAt(2, "Edited ");
+        editor.commands.setNodeSelection(0);
+      });
+      expect(serializeArtifactMarkdown(fragment)).toBe(
+        expected + "\n\nEdited After",
+      );
+      expect(
+        editor.view.serializeForClipboard(editor.state.selection.content())
+          .text,
+      ).toBe(expected);
+      expect(editor.getHTML()).not.toContain("Harbor");
+      expect(editor.getHTML()).not.toContain("Open");
+    },
+  );
 
   it.each([
     [null, "![Map](images/a.png)"],

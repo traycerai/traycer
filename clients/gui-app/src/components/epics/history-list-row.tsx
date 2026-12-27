@@ -157,11 +157,7 @@ export const EpicsListRow = memo(function EpicsListRow(
               canEdit={canEditTitle}
               dropdown={false}
             />
-            <HistoryOpenInBackgroundMenuItem
-              item={item}
-              isOpen={isOpen}
-              dropdown={false}
-            />
+            <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
           </>
         )
       }

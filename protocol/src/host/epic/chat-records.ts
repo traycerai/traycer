@@ -636,7 +636,9 @@ const chatRecordBotFactsShapeV111 = {
  * negotiated minor ({@link CHAT_RECORD_PUBLIC_ID_LIST_MINOR}), not the value.
  * A stream frame below the minor parses at its own minor and keeps no key.
  */
-const chatRecordPublicIdSchema = lazySchema(() => z.string().min(1).nullable());
+export const chatRecordPublicIdSchema = lazySchema(() =>
+  z.string().min(1).nullable(),
+);
 
 /** The first `epic.listChatRecords` minor whose rows state `publicId`. */
 export const CHAT_RECORD_PUBLIC_ID_LIST_MINOR = 8;

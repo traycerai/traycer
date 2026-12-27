@@ -396,6 +396,46 @@ describe("projectCourierTranscript: the agent's own prose", () => {
     expect(courierSegmentTime(segments[0])).toBe(1);
   });
 
+  it.each([true, false])(
+    "keeps a browser shortcut in its original place without a reply time (mixed %s)",
+    (mixed) => {
+      const card: MessageSegment = {
+        id: "card",
+        kind: "text",
+        markdown: "Browser · Primary",
+        isStreaming: false,
+        sentAt: 42,
+        browserSession: {
+          hostId: "studio",
+          sessionId: "trail",
+          profile: "primary",
+          tabId: "map",
+        },
+      };
+      const rows = projected(
+        exchange(
+          mixed
+            ? [
+                {
+                  id: "draft",
+                  kind: "text",
+                  markdown: "private",
+                  isStreaming: false,
+                },
+                card,
+                sendWithExternalReply("queued"),
+              ]
+            : [card],
+        ),
+      );
+      expect(rows).toHaveLength(2);
+      const parts = rows[1].segments;
+      expect(parts).toHaveLength(mixed ? 2 : 1);
+      expect(parts[0]).toEqual(card);
+      expect(courierSegmentTime(parts[0])).toBeNull();
+    },
+  );
+
   it("keeps stamped recovery text at its own time and still drops unstamped prose", () => {
     const stamped: MessageSegment = {
       id: "recovery-text",

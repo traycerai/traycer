@@ -28,7 +28,13 @@ function read(markdown: string, cell: boolean) {
   expect(link.tokens, markdown).toHaveLength(1);
   const image = link.tokens[0] as Tokens.Image;
   expect(image.type, markdown).toBe("image");
-  const attrs = { alt: image.text, src: image.href, href: link.href };
+  const attrs = {
+    alt: image.text,
+    src: image.href,
+    href: link.href,
+    title: image.title,
+    linkTitle: link.title,
+  };
 
   const document = reader.parse(markdown);
   const table = document.content?.[0];
@@ -107,5 +113,22 @@ it.each([
       expect(next.attrs).toMatchObject({ src: "s", href: "a" });
       expect(jsonContentToArtifactMarkdown(next.document, output)).toBe(saved);
     }
+  },
+);
+
+it.each([false, true])(
+  "reads both escaped picture titles twice (cell %s)",
+  (cell) => {
+    const { document, picture } = read(
+      cell ? "| h |\n| --- |\n| [![x](s)](a) |" : "[![x](s)](a)",
+      cell,
+    );
+    const title = 'A ] "map" ` C:\\|Dock';
+    const linkTitle = 'See "dock" | C:\\Maps';
+    picture.attrs = { ...picture.attrs, title, linkTitle };
+    const saved = jsonContentToArtifactMarkdown(document, output);
+    const next = read(saved, cell);
+    expect(next.attrs).toMatchObject({ title, linkTitle });
+    expect(jsonContentToArtifactMarkdown(next.document, output)).toBe(saved);
   },
 );

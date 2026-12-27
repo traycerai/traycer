@@ -3,7 +3,6 @@ import { useOutsideBot } from "@/components/chat/outside-bot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { chatMascot } from "@/lib/task-bots/mascot-mark";
 import type { ServiceRowBot } from "./service-row-view";
 
 /**
@@ -21,12 +20,11 @@ export function useServiceRowBot(): ServiceRowBot | null {
     if (bot === null || chat === null || chat.hostId === null) return null;
     const key = connectorBotKeyOf(bot.taskId, chat);
     if (key === null) return null;
-    const appearance = chat.appearance ?? null;
     return {
       key,
       name: bot.name,
       hostId: chat.hostId,
-      saved: { appearance, look: chatMascot(chat.id, appearance) },
+      saved: { appearance: chat.appearance ?? null },
     };
   }, [bot, chat]);
 }

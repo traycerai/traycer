@@ -227,6 +227,7 @@ export function useJiraAppActions(
               ...ending,
               icon: Trash2,
               label: JIRA_APP_COPY.remove,
+              asksRemoval: true,
               onSelect: () => onRemove(data),
             },
           ]

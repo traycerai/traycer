@@ -3655,7 +3655,8 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
     const identity = new FakeIdentitySource("user-a", 0);
     const host = new FakeHostLifecycle();
     host.identityEnrollmentFile = enrollmentFile;
-    let registry: readonly HostListItem[] = initialRegistry;
+    let registry: readonly HostListItem[] | Promise<readonly HostListItem[]> =
+      initialRegistry;
     let bearerReads = 0;
     const { fleet, published, setNow } = buildFleetSourceWithPublisher({
       identity,
@@ -3663,7 +3664,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       host,
       listRegisteredHosts: async () => {
         bearerReads += 1;
-        return { kind: "ok", response: { hosts: [...registry] } };
+        return { kind: "ok", response: { hosts: [...(await registry)] } };
       },
     });
     setNow(1_000);
@@ -3707,9 +3708,10 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       fleet,
       identity,
       published,
+      setNow,
       coverage,
       bearerReads: () => bearerReads,
-      setRegistry: (next: readonly HostListItem[]) => {
+      setRegistry: (next: typeof registry) => {
         registry = next;
       },
       /** One healthy snapshot from the local host, read at `fetchedAtMs`. */
@@ -3798,6 +3800,60 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       expect(wired.coverage).not.toContain(true);
     } finally {
       engine.dispose();
+      wired.dispose();
+    }
+  });
+
+  it("lists a computer once as it moves from team to personal and back", async () => {
+    const personal = buildHostListItem("local-host");
+    const team = buildTeamHostListItem(personal.hostId);
+    const wired = await wiredWithCadence([team]);
+    const check = (row: HostListItem) => {
+      expect(wired.published.at(-1)?.response.hosts).toEqual([row]);
+      expect(wired.fleet.snapshot().hosts).toMatchObject([
+        { hostId: row.hostId, teamOwned: row === team },
+      ]);
+    };
+    try {
+      await wired.push([personal], 2_000);
+      check(personal);
+      // An older poll can still update the team while the push owns personal.
+      wired.setNow(1_500);
+      await wired.fleet.refresh();
+      check(personal);
+      wired.setNow(3_000);
+      await wired.fleet.refresh();
+      check(team);
+      await wired.push([personal], 2_500);
+      check(team);
+    } finally {
+      wired.dispose();
+    }
+  });
+
+  it("reveals the polled team row when a replayed personal row goes away", async () => {
+    const local = buildHostListItem("local-host");
+    const personal = buildHostListItem("moving-host");
+    const team = buildTeamHostListItem(personal.hostId);
+    const wired = await wiredWithCadence([local, personal]);
+    try {
+      const answer = deferred<readonly HostListItem[]>();
+      wired.setRegistry(answer.promise);
+      wired.setNow(3_000);
+      const poll = wired.fleet.refresh();
+      await wired.push([local, personal], 2_000);
+      answer.resolve([local, team]);
+      await poll;
+      expect(wired.published.at(-1)?.response.hosts).toEqual([local, personal]);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "moving-host"]);
+
+      await wired.push([local], 4_000);
+      expect(wired.published.at(-1)?.response.hosts).toEqual([local, team]);
+      expect(wired.fleet.snapshot().hosts).toMatchObject([
+        { hostId: local.hostId },
+        { hostId: team.hostId, teamOwned: true },
+      ]);
+    } finally {
       wired.dispose();
     }
   });

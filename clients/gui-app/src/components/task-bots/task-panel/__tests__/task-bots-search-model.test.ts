@@ -82,9 +82,9 @@ function cloudChat(input: {
     identity: {
       taskId: EPIC_ID,
       chatId: input.chatId,
-      ownerUserId: "teammate",
+      ownerUserId: input.ownedByViewer ? "user-1" : "teammate",
     },
-    ownerHostId: "their-host",
+    ownerHostId: input.ownedByViewer ? HOST : "their-host",
     createdAt: 1,
     visibility: "task",
     title: input.title,
@@ -203,6 +203,10 @@ function setup(
   ) =>
     taskSearchResults(
       taskSearchIndex({
+        cloudChats: [],
+        epicId: EPIC_ID,
+        viewer: "user-1",
+        sessionHostId: HOST,
         chats,
         uncheckedChatIds: [],
         bots,
@@ -212,7 +216,11 @@ function setup(
       }),
       {
         query,
-        ownWords: options.ownWords,
+        ownWords: options.ownWords.map((match) => ({
+          match,
+          hostId: HOST,
+          source: "own-words",
+        })),
       },
     );
 }
@@ -244,6 +252,7 @@ describe("taskSearchResults", () => {
     expect(threadSubject.bot.id).toBe("bot");
 
     expect(search("runner", titlesOnly(false))).toEqual({
+      missing: new Set(),
       inBots: [],
       other: [],
     });
@@ -353,6 +362,10 @@ describe("taskSearchResults", () => {
       failures: new Map(),
     });
     const index = taskSearchIndex({
+      cloudChats: [],
+      epicId: EPIC_ID,
+      viewer: "user-1",
+      sessionHostId: HOST,
       chats,
       uncheckedChatIds: [],
       bots,
@@ -457,6 +470,7 @@ describe("taskSearchResults", () => {
         "bot",
         {
           source: "own-words",
+          hostId: HOST,
           match: ownWords[0],
         },
       ],
@@ -490,7 +504,12 @@ describe("taskSearchResults", () => {
           threads: [
             {
               ...theirs,
-              identity: { ...theirs.identity, chatId: "mine-on-theirs" },
+              identity: {
+                ...theirs.identity,
+                chatId: "mine-on-theirs",
+                ownerUserId: "user-1",
+              },
+              ownerHostId: HOST,
               title: "My review",
               isOwnedByViewer: true,
             },
@@ -581,7 +600,11 @@ describe("taskSearchResults", () => {
       return [...found.inBots, ...found.other].map(({ key }) => key);
     });
 
-    expect(ownOnly).toEqual({ inBots: [], other: [] });
+    expect(ownOnly).toEqual({
+      missing: new Set([HOST]),
+      inBots: [],
+      other: [],
+    });
     expect(byTitleKeys).not.toContain("agent");
     expect(byTitleKeys).not.toContain("artifact-chat");
     expect(byTitleKeys).not.toContain("old-agent");
@@ -668,6 +691,10 @@ describe("taskSearchResults", () => {
     });
     classified.count = 0;
     const index = taskSearchIndex({
+      cloudChats: [],
+      epicId: EPIC_ID,
+      viewer: "user-1",
+      sessionHostId: HOST,
       chats,
       uncheckedChatIds: [],
       bots,
@@ -694,6 +721,6 @@ describe("taskSearchResults", () => {
       null,
     )("  ", titlesOnly(false));
 
-    expect(result).toEqual({ inBots: [], other: [] });
+    expect(result).toEqual({ missing: new Set(), inBots: [], other: [] });
   });
 });

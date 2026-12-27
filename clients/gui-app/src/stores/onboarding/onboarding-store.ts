@@ -41,6 +41,8 @@ interface OnboardingState {
   readonly setupProgress: Record<SetupGuideId, number>;
   readonly completeSetup: (id: SetupGuideId) => void;
   readonly completedAt: number | null;
+  /** Whether version 2 ended the setup. Version 1 leaves its own unmarked. */
+  readonly completedInVersion2: boolean;
   /** Finish the setup (also used by skip). */
   readonly complete: () => void;
   /** Back to a machine nobody has set up. */
@@ -86,10 +88,13 @@ export const useOnboardingStore = create<OnboardingState>()(
           },
         }),
       completedAt: null,
-      complete: () => set({ completedAt: Date.now() }),
+      completedInVersion2: false,
+      complete: () =>
+        set({ completedAt: Date.now(), completedInVersion2: true }),
       reset: () =>
         set({
           completedAt: null,
+          completedInVersion2: false,
           setupReminderDismissed: false,
           moveInvitationAnswered: false,
           setupProgress: emptySetupProgress,
@@ -107,6 +112,7 @@ export const useOnboardingStore = create<OnboardingState>()(
       }),
       partialize: (state) => ({
         completedAt: state.completedAt,
+        completedInVersion2: state.completedInVersion2,
         setupReminderDismissed: state.setupReminderDismissed,
         moveInvitationAnswered: state.moveInvitationAnswered,
         setupProgress: state.setupProgress,
@@ -118,6 +124,13 @@ export const useOnboardingStore = create<OnboardingState>()(
 // A record main could not read as this window opened reaches it late, and
 // another window can finish the tour while this one shows it.
 installCrossWindowRehydrate(useOnboardingStore, ONBOARDING_PERSIST_KEY);
+
+/** Whether version 1 was set up on this device. */
+export function wasSetUpByVersion1(
+  state: Pick<OnboardingState, "completedAt" | "completedInVersion2">,
+): boolean {
+  return state.completedAt !== null && !state.completedInVersion2;
+}
 
 /**
  * Whether the tour is still ahead of this person. Only their record can say:

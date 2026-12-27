@@ -1,5 +1,6 @@
 import { useReplyQuoteBot } from "@/components/courier/detailed-bot-context";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
 import { chatMascotColor } from "@/lib/task-bots/mascot-mark";
 
 /**
@@ -165,7 +166,8 @@ export function useCourierQuoteColor(chatId: string | null): string {
     const chat = s.chats.byId[chatId];
     const botId = chat.threadOf ?? chatId;
     const bot = Object.hasOwn(s.chats.byId, botId) ? s.chats.byId[botId] : chat;
-    return chatMascotColor(bot.id, bot.appearance ?? null);
+    const appearance = readBotAppearance(s.epicId, bot.appearance ?? null);
+    return chatMascotColor(bot.id, appearance);
   }, null);
   return courierQuoteColor(color);
 }

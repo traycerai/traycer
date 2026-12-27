@@ -287,6 +287,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         >
                           <RootErrorBoundary
                             router={router}
+                            hasLocalHost={props.runnerHost.hasLocalHost}
                             crashTelemetry={props.runnerHost.crashTelemetry}
                           >
                             <TraycerAuthenticatedRuntime

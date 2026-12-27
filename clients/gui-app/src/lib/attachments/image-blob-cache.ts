@@ -222,6 +222,8 @@ export interface ImageBlobCache {
     subject: string,
     pending: ImageBlobLease["promise"],
   ) => void;
+  /** A matching lease may already have resolved while a sent image was hashing. */
+  hasResolved: (identity: string) => boolean;
   /** Live entry count (diagnostics/tests). */
   size: () => number;
   /**
@@ -472,6 +474,7 @@ export function createImageBlobCache(
     acquire,
     retryWhenResolved,
     supersedePending,
+    hasResolved: (identity) => Boolean(entries.get(identity)?.resolved),
     size: () => entries.size,
     discard,
     discardResolved,

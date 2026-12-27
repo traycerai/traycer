@@ -209,7 +209,15 @@ test("Close Tabs Below in a grouped list leaves the held Settings tab open", asy
 
   const firstTask = page.locator("[data-task-list-row]").first();
   await firstTask.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Close Tabs Below" }).click();
+  // Keep the exiting menu mounted so a slow worker exercises the same
+  // quick reopen. A fresh menu would recalculate the answer on mount.
+  const closeBelow = page.getByRole("menuitem", { name: "Close Tabs Below" });
+  const initial = await closeBelow.evaluateHandle((node) => node);
+  await page.addStyleTag({
+    content:
+      '[data-slot="context-menu-content"][data-state="closed"] { animation-play-state: paused !important; }',
+  });
+  await closeBelow.click();
 
   await expect(settingsRow).toBeVisible();
   await expect
@@ -218,9 +226,11 @@ test("Close Tabs Below in a grouped list leaves the held Settings tab open", asy
 
   const lastTask = page.locator("[data-task-list-row]").last();
   await lastTask.click({ button: "right" });
-  await expect(
-    page.getByRole("menuitem", { name: "Close Tabs Below" }),
-  ).toHaveAttribute("data-disabled", "");
+  await expect(page.getByRole("menu")).toHaveAttribute("data-state", "open");
+  expect(
+    await closeBelow.evaluate((node, previous) => node === previous, initial),
+  ).toBe(true);
+  await expect(closeBelow).toHaveAttribute("data-disabled", "");
 });
 
 test("History can be promoted to a tab and closed from the strip", async ({

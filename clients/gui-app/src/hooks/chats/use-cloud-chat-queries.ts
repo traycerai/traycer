@@ -27,14 +27,17 @@ import {
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
-import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   useHostQuery,
   useHostQueryWithResponseMap,
 } from "@/hooks/host/use-host-query";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
-import { uniteTaskChats } from "@/lib/chats/compose-task-chat-list";
+import {
+  retainKnownCloudChatPublicIds,
+  uniteTaskChats,
+} from "@/lib/chats/compose-task-chat-list";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   cloudChatListCacheKeyIdentity,
@@ -165,7 +168,8 @@ export function useCloudChatList(
   const armChats = useEnvironmentArmChats(args.enabled ? args.taskId : "");
   const select = useCallback(
     (data: CachedCloudChatList): CachedCloudChatList => {
-      const united = uniteTaskChats<CloudChatSummaryV16>(data.chats, armChats);
+      const viewer = retainKnownCloudChatPublicIds(data.chats, armChats);
+      const united = uniteTaskChats<CloudChatSummaryV17>(viewer, armChats);
       const chats = filterDeletedCloudChats(united, deletions);
       return chats === data.chats ? data : { ...data, chats: [...chats] };
     },
@@ -189,15 +193,23 @@ export function useCloudChatList(
     // do (see `cloudVerdictPreflight`).
     preflight: cloudVerdictPreflight("epic.listCloudChats"),
     captureRequestContext: newestIngestFenceIdentity,
-    mapResponse: ({ response, queryClient, queryKey, requestContext }) => ({
-      ...response,
-      lastRead: {
-        chats: response.chats,
-        askedIn: requestContext ?? 0,
-        failuresBefore:
-          queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0,
-      },
-    }),
+    mapResponse: ({ response, queryClient, queryKey, requestContext }) => {
+      const held = queryClient.getQueryState<CachedCloudChatList>(queryKey);
+      return {
+        ...response,
+        chats: [
+          ...retainKnownCloudChatPublicIds(
+            response.chats,
+            held?.data?.chats ?? [],
+          ),
+        ],
+        lastRead: {
+          chats: response.chats,
+          askedIn: requestContext ?? 0,
+          failuresBefore: held?.errorUpdateCount ?? 0,
+        },
+      };
+    },
     options: {
       select,
       enabled:

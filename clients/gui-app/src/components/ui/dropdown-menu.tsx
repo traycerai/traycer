@@ -44,6 +44,8 @@ function DropdownMenuTrigger({
 type DropdownMenuContentProps = React.ComponentProps<
   typeof DropdownMenuPrimitive.Content
 > & {
+  /** Radix Menu forwards this to its focus scope before it focuses the menu. */
+  readonly onOpenAutoFocus?: (event: Event) => void;
   readonly container?: React.ComponentProps<
     typeof DropdownMenuPrimitive.Portal
   >["container"];

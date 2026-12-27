@@ -68,9 +68,8 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import type { HeaderTab } from "@/stores/tabs/types";
-import { readTabStripLayout } from "@/stores/tabs/store";
 import {
-  tabsDrawnAfter,
+  useHasTabsAfter,
   useCloseTabsAfter,
 } from "@/components/layout/dialogs/use-close-tab-flow";
 import { useTabStripPlacement } from "./use-tab-strip-placement";
@@ -700,7 +699,7 @@ function CloseTabsAfterMenuItem(props: { readonly tab: HeaderTab }): ReactNode {
   const { tab } = props;
   const closeTabsAfter = useCloseTabsAfter();
   const placement = useTabStripPlacement();
-  const hasTabsAfter = tabsDrawnAfter(tab, readTabStripLayout()).length > 0;
+  const hasTabsAfter = useHasTabsAfter(tab);
   return (
     <ContextMenuItem
       disabled={!hasTabsAfter}

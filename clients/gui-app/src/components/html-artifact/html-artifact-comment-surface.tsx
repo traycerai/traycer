@@ -137,6 +137,7 @@ interface CommentFrameSizing {
   /** See `ArtifactPagesFrame`. */
   readonly onCutPress?: () => void;
   readonly className: string;
+  readonly onPageWaiting?: () => void;
   readonly onSize: (size: SandboxSize) => void;
   readonly onStatus: (status: SandboxStatus) => void;
 }
@@ -192,6 +193,7 @@ export function HtmlArtifactCommentSurface(
         height={props.height}
         onCutPress={props.onCutPress}
         className={props.className}
+        onPageWaiting={props.onPageWaiting}
         onSize={props.onSize}
         onStatus={props.onStatus}
         toolbarControls={props.toolbarControls}
@@ -475,6 +477,7 @@ function HtmlArtifactCommentFrame(
         onCutPress={props.onCutPress}
         commenting={commenting}
         onCommentPage={setBoard}
+        onPageWaiting={props.onPageWaiting}
         onSize={props.onSize}
         // The caller's own watch (a crash). A page says it is ready before it
         // becomes the board, so the board effect above tells the comment

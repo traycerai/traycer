@@ -471,6 +471,23 @@ function escapesArtifactChar(
   return rule !== undefined && rule(text, i, inLink, inTableCell);
 }
 
+// A reference title can span lines. Inline, the next line could start a
+// block or end the table. Inside a link its label lexer runs before the image.
+function withTitle(
+  destination: string,
+  title: unknown,
+  insideLink: boolean,
+): string {
+  if (typeof title !== "string" || !title) return destination;
+  const escapes = insideLink ? /[\[\]`"\\]/g : /["\\]/g;
+  return (
+    (destination || "<>") +
+    ' "' +
+    title.replace(/\r\n?|\n/g, " ").replace(escapes, "\\$&") +
+    '"'
+  );
+}
+
 const artifactTextEscaping: TextRunEscaping = {
   text: (text, marks) =>
     marks.some((mark) => mark.type === "code" || mark.type === "autolink")
@@ -483,10 +500,8 @@ const artifactTextEscaping: TextRunEscaping = {
   delimiter: (delimiter) => delimiter,
   // Written like an image's destination: a bare `](a)b)` or `](a b)` would
   // end the destination early or not be a link at all.
-  linkClose: (href, title) => {
-    const suffix = title ? ' "' + title.replace(/["\\]/g, "\\$&") + '"' : "";
-    return `](${markdownDestination(href) || "<>"}${suffix})`;
-  },
+  linkClose: (href, title) =>
+    `](${withTitle(markdownDestination(href) || "<>", title, false)})`,
   sizeCodeSpans: true,
 };
 
@@ -2096,7 +2111,9 @@ function serializeChildren(
       const escapesItsOwnText =
         (child.type !== undefined &&
           TABLE_CELL_CONTAINER_TYPES.has(child.type)) ||
-        (child.type === "image" && typeof child.attrs?.href === "string");
+        (child.type === "image" &&
+          (typeof child.attrs?.href === "string" ||
+            typeof child.attrs?.title === "string"));
       parts.push(
         ctx.inTableCell && !escapesItsOwnText
           ? escapeTableCellText(rendered)
@@ -2143,7 +2160,8 @@ function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const src = readStringAttr(node.attrs, "src");
   const alt = readStringAttr(node.attrs, "alt");
   const href = node.attrs?.href;
-  if (typeof href !== "string") {
+  const title = node.attrs?.title;
+  if (typeof href !== "string" && typeof title !== "string") {
     if (src.length === 0) return "";
     if (ctx.escapeText) return artifactImageMarkdown(alt, src);
     const destination = /[\s()<>]/.test(src)
@@ -2152,6 +2170,23 @@ function serializeImage(node: JsonContent, ctx: SerializerContext): string {
     return `![${alt.replace(/[\\[\]]/g, "\\$&")}](${destination})`;
   }
 
+  const linked = typeof href === "string";
+  const label = linked ? linkedImageLabel(alt) : alt;
+  const destination = markdownDestination(src);
+  const prefix = artifactImageMarkdown(label, src).slice(
+    0,
+    -destination.length - 1,
+  );
+  const inner = linked ? destination.replace(/[\[\]`]/g, "\\$&") : destination;
+  let image = `${prefix}${withTitle(inner, title, linked)})`;
+  if (linked) {
+    const outer = markdownDestination(href).replace(/[\[\]]/g, "\\$&");
+    image = `[${image}](${withTitle(outer, node.attrs?.linkTitle, false)})`;
+  }
+  return ctx.inTableCell ? image.replace(/\|/g, "\\|") : image;
+}
+
+function linkedImageLabel(alt: string): string {
   // The outer link reader removes a layer of bracket escapes. Its image
   // reader accepts flat pairs but no unmatched or further nested brackets.
   let label = alt.replace(/\\+/g, (run, at: number) =>
@@ -2161,18 +2196,7 @@ function serializeImage(node: JsonContent, ctx: SerializerContext): string {
     label = label.replaceAll("[", "(").replaceAll("]", ")");
   }
   if (label.endsWith("\\")) label += " ";
-  const destination = markdownDestination(src);
-  const inner = destination.replace(/[\[\]`]/g, "\\$&");
-  const outer = markdownDestination(href).replace(/[\[\]]/g, "\\$&");
-  const prefix = artifactImageMarkdown(label, src).slice(
-    0,
-    -destination.length - 1,
-  );
-  const linked = `[${prefix}${inner})](${outer})`;
-  if (ctx.inTableCell) {
-    return linked.replace(/\|/g, "\\|");
-  }
-  return linked;
+  return label;
 }
 
 /**

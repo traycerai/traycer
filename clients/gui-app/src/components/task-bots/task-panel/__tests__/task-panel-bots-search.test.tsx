@@ -6,6 +6,8 @@ import {
   THREAD_ID,
   AGENT_ID,
   STRAY_ID,
+  secondSearch,
+  OTHER_HOST_ID,
   queryClient,
   tabId,
   panel,
@@ -68,7 +70,6 @@ afterEach(() => {
 });
 
 const FARAWAY_ID = "task-search-faraway";
-const OTHER_HOST_ID = "other-host";
 
 /** Answers every request with `messages`. */
 function setMessageMatches(
@@ -306,7 +307,7 @@ describe("TaskPanelBotsTab task search", () => {
     render(<SearchPanel />);
     await user.type(searchInput(), "failure");
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Host unavailable",
+      "Message search isn't available right now.",
     );
   });
 
@@ -328,6 +329,9 @@ describe("TaskPanelBotsTab task search", () => {
 
   it("asks a 1.0 host once, for the person's own words", async () => {
     const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 0 },
+    });
     setMessageMatches([messageMatch(BOT_ID, "user", "the matching passage")]);
     render(<SearchPanel />);
     await enterQuery(user, "passage");
@@ -407,7 +411,7 @@ describe("TaskPanelBotsTab task search", () => {
     render(<SearchPanel />);
     await enterQuery(user, "failure");
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Host unavailable",
+      "Message search isn't available right now.",
     );
     await answered(1);
     expect(requests.every(({ tiers }) => tiers !== null)).toBe(true);
@@ -550,11 +554,11 @@ describe("TaskPanelBotsTab task search", () => {
 
     act(() => deferredSearch.setHeldQuery("passage"));
     act(() => debouncedSearch.setHeldQuery("passage"));
-    fireEvent.change(input, { target: { value: "no hit" } });
     const staleRow = resultNamed(/Needle helper/);
-    expect(staleRow).toBeTruthy();
-    // Queue the click while the visible rows and message request still belong
-    // to A. Let deferred B commit while the debounced request remains A.
+    fireEvent.change(input, { target: { value: "no hit" } });
+    expect(staleRow.isConnected).toBe(false);
+
+    // The old message row leaves immediately, before B debounces.
     await user.click(staleRow);
     act(() => deferredSearch.setHeldQuery("no hit"));
     expect(requests.some(({ query }) => query === "no hit")).toBe(false);
@@ -589,8 +593,9 @@ describe("TaskPanelBotsTab task search", () => {
 
     act(() => deferredSearch.setHeldQuery("passage"));
     act(() => debouncedSearch.setHeldQuery("passage"));
-    fireEvent.change(input, { target: { value: "unmatched" } });
     const staleRow = resultNamed(/Needle helper/);
+    fireEvent.change(input, { target: { value: "unmatched" } });
+    expect(staleRow.isConnected).toBe(false);
     act(() => deferredSearch.setHeldQuery("unmatched"));
     await user.click(staleRow);
 
@@ -646,8 +651,9 @@ describe("TaskPanelBotsTab task search", () => {
 
     act(() => deferredSearch.setHeldQuery("passage"));
     act(() => debouncedSearch.setHeldQuery("passage"));
-    fireEvent.change(input, { target: { value: "Needle" } });
     const staleRow = resultNamed(/Lone reply thread/);
+    fireEvent.change(input, { target: { value: "Needle" } });
+    expect(staleRow.isConnected).toBe(false);
     await user.click(staleRow);
     act(() => deferredSearch.setHeldQuery("Needle"));
     act(() => debouncedSearch.setHeldQuery("Needle"));
@@ -674,24 +680,24 @@ describe("TaskPanelBotsTab task search", () => {
     ).toBe(true);
   });
 
-  it("cancels a queued message row when Search all tasks opens", async () => {
+  it("cancels a queued title row when Search all tasks opens", async () => {
     const user = userEvent.setup();
     let resolveFresh: (response: ChatSearchResponse) => void = () => undefined;
     panel.searchHandler = (params) =>
-      params.query === "passage"
+      params.query === "Needle"
         ? answer([messageMatch(BOT_ID, "user", "the old passage")])
         : new Promise<ChatSearchResponse>((resolve) => {
             resolveFresh = resolve;
           });
-    act(() => debouncedSearch.setHeldQuery("passage"));
+    act(() => debouncedSearch.setHeldQuery("Needle"));
     render(<SearchPanel />);
     const input = searchInput();
-    fireEvent.change(input, { target: { value: "passage" } });
+    fireEvent.change(input, { target: { value: "Needle" } });
     await screen.findByRole("button", { name: /Needle helper/ });
-    await answeredQuery("passage");
+    await answeredQuery("Needle");
 
-    act(() => deferredSearch.setHeldQuery("passage"));
-    act(() => debouncedSearch.setHeldQuery("passage"));
+    act(() => deferredSearch.setHeldQuery("Needle"));
+    act(() => debouncedSearch.setHeldQuery("Needle"));
     fireEvent.change(input, { target: { value: "fresh" } });
     await user.click(resultNamed(/Needle helper/));
     expect(
@@ -754,8 +760,9 @@ describe("TaskPanelBotsTab task search", () => {
 
     act(() => deferredSearch.setHeldQuery("release"));
     act(() => debouncedSearch.setHeldQuery("release"));
-    fireEvent.change(input, { target: { value: "unmatched" } });
     const selectedLine = screen.getByRole("button", { name: /^You,/ });
+    fireEvent.change(input, { target: { value: "unmatched" } });
+    expect(selectedLine.isConnected).toBe(false);
     await user.click(selectedLine);
     act(() => deferredSearch.setHeldQuery("unmatched"));
     act(() => debouncedSearch.setHeldQuery("unmatched"));
@@ -854,7 +861,8 @@ describe("TaskPanelBotsTab task search", () => {
     ]);
     render(<SearchPanel />);
     await enterQuery(user, "passage");
-    await screen.findByText("…and no messages match.");
+    await screen.findByText("Some hosts could not be searched.");
+    expect(screen.queryByText("…and no messages match.")).toBeNull();
     expect(
       screen.queryByRole("region", {
         name: "Other bots and threads in this task",
@@ -979,15 +987,14 @@ describe("TaskPanelBotsTab task search", () => {
     ).toContain("newer passage");
   });
 
-  it("offers a computer when message search needs one", async () => {
+  it("searches recorded computers even when the task session is on the pool", async () => {
     const user = userEvent.setup();
     panel.sessionHostId = POOL_HOST_ID;
+    setMessageMatches([messageMatch(BOT_ID, "user", "needle")]);
     render(<SearchPanel />);
-    await user.type(searchInput(), "Needle");
-    expect(
-      await screen.findByTestId("task-panel-bots-search-computer-needed"),
-    ).toBeTruthy();
-    expect(requests).toEqual([]);
+    await enterQuery(user, "needle");
+    await screen.findByTestId("task-panel-bots-search-message");
+    expect(requests).toHaveLength(1);
   });
 
   it("shows unsupported message search when the host refuses the request", async () => {
@@ -1011,11 +1018,10 @@ describe("TaskPanelBotsTab task search", () => {
     ).toContain("Needle helper");
   });
 
-  it("says no messages match when the answer holds only hits on chats the panel drops", async () => {
+  it("says no messages match when the answer holds only known workers", async () => {
     const user = userEvent.setup();
     setMessageMatches([
       messageMatch(AGENT_ID, "assistant", "the matching passage"),
-      messageMatch(STRAY_ID, "assistant", "the matching passage"),
     ]);
     render(<SearchPanel />);
     await enterQuery(user, "passage");
@@ -1062,13 +1068,16 @@ describe("TaskPanelBotsTab task search", () => {
         },
       });
     });
-    setMessageMatches([
-      messageMatch(FARAWAY_ID, "user", "the matching passage"),
-    ]);
+    secondSearch.mockReturnValue(
+      answer([messageMatch(FARAWAY_ID, "user", "the matching passage")]),
+    );
     render(<SearchPanel />);
     await user.type(searchInput(), "passage");
     await user.click(
       await screen.findByTestId("task-panel-bots-search-message"),
+    );
+    expect(secondSearch).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "passage" }),
     );
     const parked = useChatTranscriptJumpStore.getState().requestsByChatId;
     expect(

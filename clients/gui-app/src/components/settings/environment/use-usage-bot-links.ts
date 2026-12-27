@@ -6,6 +6,7 @@ import {
   openBotOverSettings,
   useBotSettingsDialogStore,
   type BotSettingsTarget,
+  type ChannelOpening,
   type TriggersOpening,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import {
@@ -29,6 +30,11 @@ interface UsageBotLinks {
     tab: "channels" | "triggers",
     opener: HTMLElement | null,
     triggersOn: TriggersOpening | null,
+  ) => void;
+  readonly removeFrom: (
+    bot: ConnectorUsageBot,
+    destination: ChannelOpening,
+    opener: HTMLElement | null,
   ) => void;
   /** Opens one of a task's chats. */
   readonly openChat: (taskId: string, chatId: string) => void;
@@ -54,6 +60,16 @@ export function useUsageBotLinks(): UsageBotLinks {
         bot,
         initialTab: tab,
         triggersOn,
+        opener,
+        releaseAnchor: opener === null ? null : returnToConnector(opener),
+      });
+    },
+    removeFrom: (bot, removeFrom, opener) => {
+      openBotOverSettings({
+        bot,
+        initialTab: "channels",
+        triggersOn: null,
+        removeFrom,
         opener,
         releaseAnchor: opener === null ? null : returnToConnector(opener),
       });

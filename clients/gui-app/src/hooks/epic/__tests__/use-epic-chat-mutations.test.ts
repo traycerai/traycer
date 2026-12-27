@@ -274,6 +274,7 @@ import {
 } from "@/lib/drafts/draft-local-edits";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   EPIC_CREATE_SEED_HOLD_TIMEOUT_MS,
@@ -1538,6 +1539,102 @@ describe("useEpicDeleteChat", () => {
         sameIdOtherHost.instanceId
       ],
     ).toEqual(sameIdOtherHost);
+  });
+
+  it.each(["owner-host", "reader-host"])(
+    "uses only the enacted computer's redirect on an older answer (mapping from %s)",
+    (host) => {
+      signInAs("viewer");
+      const { wrapper, queryClient } = makeWrapperWithClient();
+      const epicId = "epic-1";
+      const chatId = "local";
+      const hostId = "owner-host";
+      const copy = makePublishedChatTileRef({
+        taskId: epicId,
+        hostId: "reader-host",
+        ownerHostId: hostId,
+        chatId: "published",
+        ownerUserId: "viewer",
+        name: "Published",
+      });
+      const store = useEpicCanvasStore.getState();
+      const tab = store.openEpicTab(epicId, "Task");
+      store.openTileInTab(tab, copy);
+      const method = "epic.listChatPublicationTargets";
+      queryClient.setQueryData(
+        [
+          ...hostQueryKeys.method<HostRpcRegistry, typeof method>(
+            host,
+            method,
+            { epicId, chatIds: [chatId] },
+          ),
+          "viewer",
+        ],
+        { redirected: [{ chatId, publicationChatId: copy.chatId }] },
+      );
+      renderHook(() => useEpicDeleteChat(), { wrapper });
+      const opts = getCapturedMutation("epic.deleteChat")
+        .options as DeleteChatMutationOptions;
+      if (!opts.onSuccess) throw new Error("Missing delete handler");
+      opts.onSuccess(
+        { deleted: true, publicationChatId: null, outcome: "applied" },
+        { epicId, chatId, hostId },
+        {
+          hostId,
+          viewerHostId: "reader-host",
+          viewerUserId: "viewer",
+          viewerGeneration: currentViewerGeneration(),
+          ownerUserId: "viewer",
+          servingHostId: hostId,
+          cloudDeletionToken: null,
+        },
+        { client: queryClient, meta: undefined },
+      );
+      const open =
+        useEpicCanvasStore.getState().canvasByTabId[tab]?.tilesByInstanceId[
+          copy.instanceId
+        ];
+      expect(!!open).toBe(host !== hostId);
+    },
+  );
+
+  it("ignores a successful deletion answered after another sign-in, even under the same viewer id", () => {
+    signInAs("viewer");
+    const store = useEpicCanvasStore.getState();
+    const tab = store.openEpicTab("epic-1", "Task");
+    const target: EpicCanvasTileRef = {
+      type: "chat",
+      id: "chat-1",
+      instanceId: "current",
+      name: "Current",
+      hostId: "host-test",
+    };
+    store.openTileInTab(tab, target);
+    renderHook(() => useEpicDeleteChat(), { wrapper: makeWrapper() });
+    const opts = getCapturedMutation("epic.deleteChat")
+      .options as DeleteChatMutationOptions;
+    if (!opts.onSuccess) throw new Error("Missing delete handler");
+    opts.onSuccess(
+      { deleted: true, publicationChatId: "chat-1", outcome: "applied" },
+      { epicId: "epic-1", chatId: "chat-1", hostId: "host-test" },
+      {
+        hostId: "host-test",
+        viewerHostId: "host-test",
+        viewerUserId: "viewer",
+        viewerGeneration: currentViewerGeneration() - 1,
+        ownerUserId: "viewer",
+        servingHostId: "host-test",
+        cloudDeletionToken: null,
+      },
+      { client: new QueryClient(), meta: undefined },
+    );
+    expect(forceReleaseChatSession).not.toHaveBeenCalled();
+    expect(gone).toEqual([]);
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[tab]?.tilesByInstanceId[
+        target.instanceId
+      ],
+    ).toEqual(target);
   });
 
   it("does not force-release anything when no host was active at mutate time", () => {

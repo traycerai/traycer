@@ -28,15 +28,20 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import {
   desktopUndeliveredSends,
+  readUndeliveredSend,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
 
 export interface UnsentMessage {
-  /** Reused by every retry, so the host never takes the message twice. */
+  /** Retain the original action for unknown delivery. A confirmed refusal needs a new action. */
+  readonly unconfirmedActionId?: string;
+  /** Main may already have put this message in the draft. Only finish that Edit. */
+  readonly editing?: true;
   readonly messageId: string;
   readonly userId: string | null;
   /** The computer the chat was on, which `worktreeIntent` names folders of. */
@@ -188,6 +193,109 @@ export function unsentFolders(
 export function readUnsentMessage(messageId: string): UnsentMessage | null {
   const { messages } = useUnsentMessageStore.getState();
   return Object.hasOwn(messages, messageId) ? messages[messageId] : null;
+}
+
+/** A web lock may be granted before the previous holder's change notice
+ * reaches this window. Check the saved row itself while holding the lock. */
+export function unsentOfferCurrent(message: UnsentMessage): boolean {
+  const { messageId } = message;
+  const { messages, unsavedIds } = useUnsentMessageStore.getState();
+  if (!Object.hasOwn(messages, messageId)) return false;
+  const current = messages[messageId];
+  // A sibling's write rebuilds the entire projection. The serialized row
+  // is its version, even if the projection now holds a different object.
+  const record = JSON.stringify(message);
+  if (current !== message && JSON.stringify(current) !== record) return false;
+  if (unsavedIds.has(messageId)) return true;
+  if (storedOffer(messageId) === record) return true;
+  void useUnsentMessageStore.persist.rehydrate();
+  return false;
+}
+
+function storedOffer(messageId: string): string | null {
+  const key = recordMapStorageKey(
+    persistKey(STORE_KEYS.unsentMessages),
+    messageId,
+  );
+  return desktopUndeliveredSends()
+    ? readUndeliveredSend(key)
+    : localStorage.getItem(key);
+}
+
+/** Closing a tile can leave an Edit awaiting the account grant. Only a
+ * durable source can take custody in place of handing back the draft. */
+export function hasSavedEdit(messageId: string): boolean {
+  const message = readUnsentMessage(messageId);
+  return (
+    message?.editing === true &&
+    !useUnsentMessageStore.getState().unsavedIds.has(messageId) &&
+    unsentOfferCurrent(message)
+  );
+}
+
+/** Keep the text until the draft receipt is committed. A crash between the
+ * two stores must leave an offer that can only finish the same transfer. */
+export function beginUnsentEdit(message: UnsentMessage): UnsentMessage | null {
+  const state = useUnsentMessageStore.getState();
+  const { messageId } = message;
+  if (message.editing && !state.unsavedIds.has(messageId))
+    return unsentOfferCurrent(message) ? message : null;
+  const editing = {
+    ...message,
+    editing: true as const,
+    content: withImagesByHash(message.content, message.restoreContent),
+  };
+  if (
+    saved({
+      messages: { ...state.messages, [messageId]: editing },
+      unsavedIds: new Set(
+        [...state.unsavedIds].filter((id) => id !== messageId),
+      ),
+    })
+  ) {
+    if (unsentOfferCurrent(editing)) return editing;
+  } else {
+    // Zustand publishes before writing. Rehydrate keeps only rows still
+    // marked local, including the sole copy of a failed first save.
+    if (state.unsavedIds.has(messageId)) saved(state);
+    void useUnsentMessageStore.persist.rehydrate();
+  }
+  return null;
+}
+
+/** Roll back only this browser queue's provisional Edit under its message
+ * lock. A tombstone would forbid another Edit of the same waiting row. */
+export function cancelWaitingEdit(message: UnsentMessage): void {
+  if (
+    !message.editing ||
+    desktopUndeliveredSends() ||
+    !unsentOfferCurrent(message)
+  )
+    return;
+  localStorage.removeItem(
+    recordMapStorageKey(
+      persistKey(STORE_KEYS.unsentMessages),
+      message.messageId,
+    ),
+  );
+  void useUnsentMessageStore.persist.rehydrate();
+}
+
+/** Confirm a user withdrawal against storage, including fenced desktop writes.
+ * On failure refresh the projection before retrying the same row only. */
+export function withdrawUnsentMessage(messageId: string): void {
+  const { unsavedIds } = useUnsentMessageStore.getState();
+  const before = readUnsentMessage(messageId);
+  if (before === null) return;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    dropUnsentMessages([messageId]);
+    if (unsavedIds.has(messageId)) return;
+    const stored = storedOffer(messageId);
+    if (stored === null || stored === "null") return;
+    void useUnsentMessageStore.persist.rehydrate();
+    if (stored !== JSON.stringify(before)) break;
+  }
+  throw new Error("The saved message could not be removed");
 }
 
 /** Drops each of these the store holds: sent after all, edited or deleted. */

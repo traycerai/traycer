@@ -175,7 +175,7 @@ export function createMirroredDraftDeliveryHarness() {
   return harness;
 }
 
-export function dispatchCaptured(first: Renderer) {
+export function dispatchCaptured(first: Pick<Renderer, "session" | "mirror">) {
   const dispatched = first.session.handle.store.getState().sendMessage({
     content: sendable(MESSAGE_CONTENT),
     sender: { type: "user", userId: target.accountId },

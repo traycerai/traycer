@@ -46,6 +46,9 @@ vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
 
 import {
   ChatLowerInteractionSurfaces,

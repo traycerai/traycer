@@ -643,8 +643,8 @@ function onScreen(bubble: HTMLElement): boolean {
   // A page that cannot tell (an older engine) is taken at its word.
   if (typeof bubble.checkVisibility !== "function") return true;
   return bubble.checkVisibility({
-    visibilityProperty: true,
-    opacityProperty: true,
+    checkVisibilityCSS: true,
+    checkOpacity: true,
   });
 }
 

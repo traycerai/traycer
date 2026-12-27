@@ -146,13 +146,12 @@ function ListedTools(
   const { shown, change, canEdit, saving } = useConnectorToolSaves(props);
   const groups = groupServerTools(shown, using, lists);
   const unread = lists.filter((list) => list.isError);
-  // `isLoading`, not `isPending`: a read disabled on purpose (Antigravity's)
-  // with nothing cached stays pending for good.
   const reading = lists.some(
     (list) => list.isLoading || (list.isError && list.isFetching),
   );
   const enabled = groups.filter(toolEnabled).length;
-  const editable = canEdit && groups.length > 0;
+  const showSwitches = !using.includes("antigravity");
+  const editable = showSwitches && canEdit && groups.length > 0;
   return (
     <ToolsPanelFrame
       saving={saving}
@@ -194,14 +193,16 @@ function ListedTools(
               className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 px-2.5 py-1.5"
             >
               <McpToolName name={group.label} />
-              <Switch
-                aria-label={`${props.name} ${group.label}`}
-                checked={toolEnabled(group)}
-                disabled={!canEdit}
-                onCheckedChange={(next) =>
-                  change((stored) => setTools(stored, [group], next), null)
-                }
-              />
+              {showSwitches ? (
+                <Switch
+                  aria-label={`${props.name} ${group.label}`}
+                  checked={toolEnabled(group)}
+                  disabled={!canEdit}
+                  onCheckedChange={(next) =>
+                    change((stored) => setTools(stored, [group], next), null)
+                  }
+                />
+              ) : null}
             </div>
           ))}
         </div>
@@ -220,17 +221,16 @@ function EmptyTools(props: {
   const rows = props.lists.flatMap((list, index) => {
     const server = list.data?.servers.find((row) => row.name === props.name);
     const providerId = props.providers.at(index);
-    return server && providerId ? [{ server, providerId }] : [];
+    return server && providerId ? [{ server, providerId, list }] : [];
   });
   const enabled = rows.filter(({ server }) => server.enabled);
   if (rows.length === 0) {
-    // Disabled reads have no answer. Only hosts without native MCP support
-    // can omit the list altogether and still use the legacy empty state.
+    // An older host without a native list cannot confirm a connection.
     const answers = props.lists.flatMap((list) =>
       list.data ? [list.data] : [],
     );
     if (answers.length > 0 && answers.every((list) => list.missingNativeList))
-      return <NoTools />;
+      return <ConnectorLine tone="plain">Not checked yet</ConnectorLine>;
     return <ConnectorLine tone="plain">{COPY.notConnected}</ConnectorLine>;
   }
   if (enabled.length === 0)
@@ -238,7 +238,8 @@ function EmptyTools(props: {
 
   // One provider may still find tools when another has already failed.
   const checking = enabled.find(
-    ({ server, providerId }) =>
+    ({ server, providerId, list }) =>
+      (providerId === "antigravity" && list.isFetching) ||
       server.discoveryPending ||
       server.status === "connecting" ||
       (discover.isPending &&
@@ -258,28 +259,32 @@ function EmptyTools(props: {
         server.configOnly,
     );
   if (!read) return <NoTools />;
-  const { providerId, server } = read;
+  const { providerId, server, list } = read;
   const canDiscover = catalog.data?.providers
     .find((row) => row.providerId === providerId)
     ?.nativeCapabilities.mcp?.actionScopes.discover.includes("global");
+  // Native Antigravity discovery targets an account. Only the environment
+  // list can refresh this connector without selecting one.
+  const refresh = (): void => {
+    if (providerId === "antigravity") {
+      void list.refetch();
+      return;
+    }
+    discover.mutate({
+      providerId,
+      scope: "global",
+      workspaceRoot: null,
+      serverName: server.name,
+      forceRefresh: true,
+    });
+  };
   return (
     <ToolsUnavailableState
       message={checking ? "Connecting…" : connectionReason(server)}
       status={server.status}
       pending={checking !== undefined}
       onLogin={null}
-      onRefresh={
-        canDiscover
-          ? () =>
-              discover.mutate({
-                providerId,
-                scope: "global",
-                workspaceRoot: null,
-                serverName: server.name,
-                forceRefresh: true,
-              })
-          : null
-      }
+      onRefresh={providerId === "antigravity" || canDiscover ? refresh : null}
     />
   );
 }

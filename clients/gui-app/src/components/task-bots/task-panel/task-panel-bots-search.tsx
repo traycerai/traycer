@@ -11,7 +11,8 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { useAuthStore, signedInUserId } from "@/stores/auth/auth-store";
+import type { SearchPeer } from "./task-message-pages";
 import {
   CHAT_SEARCH_MAX_QUERY_CHARS,
   type ChatSearchMessageHit,
@@ -32,7 +33,7 @@ import {
   SectionContinuation,
 } from "@/components/chat-search/chat-search-results-view";
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
-import { ComputerNeededState } from "@/components/host/computer-needed-state";
+
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -43,7 +44,12 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { openThread } from "@/lib/bots-in-tasks";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
-import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import {
+  openInMobileTile,
+  openInSidePane,
+  openInBotsPane,
+  taskChatTileRef,
+} from "@/lib/bots-in-tasks/open-task-pane";
 import {
   CHAT_POWERS_ROW_LINE,
   omitsTeamMigrationLine,
@@ -59,7 +65,7 @@ import {
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { displayTitle } from "@/lib/display-title";
-import type { HostRpcRegistry } from "@/lib/host";
+
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
@@ -209,6 +215,15 @@ export function TaskBotsSearchList(props: {
     // Query, task or host changes invalidate any activation from the old view.
     currentActivationId.current = null;
   }, [props.epicId, props.query, props.sessionHostId]);
+  // A sign-out and sign-in can happen between React commits.
+  useLayoutEffect(
+    () =>
+      useAuthStore.subscribe((state, prior) => {
+        if (signedInUserId(state) !== signedInUserId(prior))
+          currentActivationId.current = null;
+      }),
+    [],
+  );
   const queueActivation = useCallback(
     (
       rowKey: string,
@@ -241,6 +256,7 @@ export function TaskBotsSearchList(props: {
       epicId={props.epicId}
       sessionHostId={props.sessionHostId}
       query={query}
+      rawQuery={props.query}
       bots={props.bots}
       committedQuery={committedQuery}
       queryGeneration={queryGeneration}
@@ -250,6 +266,24 @@ export function TaskBotsSearchList(props: {
       clearPendingActivation={clearPendingActivation}
     />
   );
+}
+
+/** A late answer may change the rank, but never the row that has focus. */
+function searchRowKey(result: TaskSearchResult) {
+  const { subject, key } = result;
+  if (subject.kind === "teammate-bot" || subject.kind === "teammate-thread")
+    return JSON.stringify([
+      key,
+      subject.chat.ownerHostId,
+      subject.chat.identity.ownerUserId,
+    ]);
+  if (subject.kind === "other")
+    return JSON.stringify([
+      key,
+      result.message?.hostId,
+      result.message?.match.ownerUserId,
+    ]);
+  return JSON.stringify([key, subject.chat.hostId, subject.chat.userId]);
 }
 
 interface PendingSearchActivation {
@@ -269,6 +303,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   readonly sessionHostId: string;
   readonly query: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly rawQuery: string;
   readonly committedQuery: { current: string };
   readonly queryGeneration: { current: number };
   readonly currentActivationId: { current: number | null };
@@ -301,6 +336,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     query,
     bots,
     showArchived,
+    rawQuery: props.rawQuery,
   });
   const { inBots, other } = search.results;
   const { messages } = search;
@@ -310,12 +346,14 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   const closeDrawer = useTaskPanelDrawerClose();
   const isSetAside = usePanelSetAside();
   const open = ({
+    peer,
     rowKey,
     subject,
     hit,
     mode,
     titleMatched,
   }: SearchActivation) => {
+    if (hit && !peer?.current()) return;
     const queryIsCurrent = committedQuery.current === query;
     const requestIsCurrent =
       search.messageRequestQuery === normalizedMessageQuery(query);
@@ -359,16 +397,51 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           openAgentChat(epicId, sessionHostId, subject.chat, mobileTarget);
           break;
         case "teammate-bot":
-          openCloud(subject.chat, titleOf(subject), "bots");
+        case "teammate-thread": {
+          const host = openCloud(
+            subject.chat,
+            titleOf(subject),
+            subject.kind === "teammate-bot" ? "bots" : "side",
+          );
+          if (hit)
+            useChatTranscriptJumpStore
+              .getState()
+              .requestJump(
+                host,
+                subject.chat.identity.chatId,
+                chatSearchHitJumpTarget(hit),
+              );
           return;
-        case "teammate-thread":
-          openCloud(subject.chat, titleOf(subject), "side");
-          return;
-        case "other":
+        }
+        case "other": {
+          const message = other.find((row) => row.subject === subject)?.message;
+          if (hit && message && message.hostId !== sessionHostId) {
+            const node = taskChatTileRef({
+              taskId: epicId,
+              chatId: subject.chatId,
+              name: subject.title,
+              ownerHostId: message.hostId,
+              ownerUserId: message.match.ownerUserId,
+              sessionHostId,
+            });
+            if (!openInMobileTile(epicId, node, mobileTarget)) {
+              if (subject.titleKind === "bot") openInBotsPane(epicId, node);
+              else openInSidePane(epicId, node);
+            }
+            useChatTranscriptJumpStore
+              .getState()
+              .requestJump(
+                node.hostId,
+                subject.chatId,
+                chatSearchHitJumpTarget(hit),
+              );
+            return;
+          }
           openHit(
             chatSearchOpenTarget({ epicId, chatId: subject.chatId }, hit),
           );
           return;
+        }
       }
       if (hit === null) return;
       // Parked under the host the chat's tile reads its jumps under: its owner's
@@ -385,12 +458,18 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
         .getState()
         .requestJump(tileHostId, subject.chat.id, chatSearchHitJumpTarget(hit));
     },
-    [epicId, mobileTarget, openCloud, openHit, sessionHostId],
+    [epicId, mobileTarget, openCloud, openHit, other, sessionHostId],
   );
   // A stale row's key can resolve only after its title and message request
   // identities both belong to the pending query.
   // The id also keeps React StrictMode's effect replay from opening it twice.
   const handledActivationId = useRef<number | null>(null);
+  const currentSource = useCallback(
+    (result: TaskSearchResult | undefined) =>
+      result?.message &&
+      search.answers.get(result.message.hostId)?.peer?.current(),
+    [search.answers],
+  );
   useEffect(() => {
     if (
       pendingActivation === null ||
@@ -406,8 +485,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     )
       return;
     const result = [...inBots, ...other].find(
-      (candidate) =>
-        `search-result:${candidate.key}` === pendingActivation.rowKey,
+      (candidate) => searchRowKey(candidate) === pendingActivation.rowKey,
     );
     const requestIsSettled =
       search.messageRequestKey === "" ||
@@ -423,6 +501,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     if (resolution.kind === "wait") return;
     handledActivationId.current = pendingActivation.id;
     if (resolution.kind === "open") {
+      if (resolution.hit && !currentSource(result)) return;
       openSubject(resolution.subject, resolution.hit);
       if (closeDrawer !== null) closeDrawer();
     }
@@ -436,6 +515,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     other,
     pendingActivation,
     query,
+    currentSource,
     search.messageRequestKey,
     search.messageRequestQuery,
     search.messageResultsRequestKey,
@@ -453,12 +533,11 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     query,
     showArchived,
   );
-  if (pending) return <PanelLoadingRows />;
   const groups = [
     { label: "Results", results: inBots },
     { label: "Other bots and threads in this task", results: other },
   ].filter((group) => group.results.length > 0);
-  const failing = messages.kind === "loading" && messages.failing;
+  const failing = false;
   const rows: PanelVirtualRow[] = [];
   const places = new Map<string, SearchRowPlace>();
   const focusable = new Set<string>();
@@ -487,7 +566,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       ),
     });
     group.results.forEach((result, position) => {
-      const key = `search-result:${result.key}`;
+      const key = searchRowKey(result);
       places.set(key, { label: group.label, heading: false });
       if (opensFromList(result.subject, isSetAside)) focusable.add(key);
       rows.push({
@@ -507,9 +586,14 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
             expansionBase={
               result.message === null
                 ? null
-                : search.expansionBases[result.message.source]
+                : (search.answers.get(result.message.hostId)?.page?.base ??
+                  null)
             }
-            client={search.client}
+            peer={
+              result.message
+                ? (search.answers.get(result.message.hostId)?.peer ?? null)
+                : null
+            }
             openable={opensFromList(result.subject, isSetAside)}
             onOpen={open}
           />
@@ -517,10 +601,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       });
     });
   });
-  if (
-    messages.kind === "ready" &&
-    (messages.loadMoreError !== null || messages.showMore !== null)
-  ) {
+  if (messages.more !== null) {
     focusable.add("search-more");
     rows.push({
       key: "search-more",
@@ -529,16 +610,25 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       content: (
         <div className="flex flex-col">
           <SectionContinuation
-            error={messages.loadMoreError}
+            error={null}
             label="Show more matches"
-            disabled={messages.loadingMore}
-            onShowMore={messages.showMore}
+            disabled={false}
+            onShowMore={messages.more}
           />
         </div>
       ),
     });
   }
-  if (waiting) {
+  // The list of chats may still be loading when a known computer has
+  // already refused. Keep discovery and the search retry independent.
+  if (pending) {
+    rows.push({
+      key: "search-discovery",
+      nodeId: null,
+      estimate: 128,
+      content: <PanelLoadingRows />,
+    });
+  } else if (waiting) {
     rows.push({
       key: "search-loading",
       nodeId: null,
@@ -559,26 +649,27 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       ),
     });
   }
-  if (messages.kind === "computer-needed") {
-    focusable.add("search-computer-needed");
-    rows.push({
-      key: "search-computer-needed",
-      nodeId: null,
-      estimate: 40,
-      content: (
-        <ComputerNeededState testId="task-panel-bots-search-computer-needed" />
-      ),
-    });
-  }
-  if (messages.kind === "error") {
+  if (messages.retry !== null) {
+    focusable.add("search-error");
     rows.push({
       key: "search-error",
       nodeId: null,
-      estimate: 28,
+      estimate: 40,
       content: (
-        <p role="alert" className="px-2 py-1.5 text-ui-xs text-destructive">
-          {messages.message}
-        </p>
+        <div className="flex min-w-0 items-center gap-2 px-2 py-1.5 text-ui-xs text-muted-foreground">
+          <p role="alert">
+            {messages.answered
+              ? "Some hosts could not be searched."
+              : "Message search isn't available right now."}
+          </p>
+          <button
+            type="button"
+            className="shrink-0 text-foreground underline"
+            onClick={messages.retry}
+          >
+            Retry
+          </button>
+        </div>
       ),
     });
   }
@@ -596,11 +687,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           <p className="text-foreground">{NO_MATCHES}</p>
           {/* Nothing listed and nothing left to page to: the messages, as
               this panel reads them, matched nothing. */}
-          {messages.kind === "ready" &&
-          messages.showMore === null &&
-          messages.loadMoreError === null ? (
-            <p>…and no messages match.</p>
-          ) : null}
+          {messages.complete ? <p>…and no messages match.</p> : null}
           <span className="self-start">
             <AllTasksLink
               queryRef={committedQuery}
@@ -611,7 +698,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       ),
     });
   }
-  if (search.messagesUnsupported) {
+  if (messages.unsupported) {
     rows.push({
       key: "search-unsupported",
       nodeId: null,
@@ -629,8 +716,16 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   }
   return (
     <>
+      {search.readers}
       <p className="sr-only" role="status" aria-live="polite">
-        {searchStatusLine(total, waiting, complete)}
+        {searchStatusLine(
+          total,
+          waiting,
+          complete &&
+            (total > 0 ||
+              messages.complete ||
+              normalizedMessageQuery(query).length < 2),
+        )}
       </p>
       <TaskPanelVirtualList
         rows={rows}
@@ -845,10 +940,7 @@ function useBotSearchListState(
 }
 
 function messageSearchWaiting(messages: TaskBotsMessageSearch): boolean {
-  return (
-    messages.kind === "loading" ||
-    (messages.kind === "ready" && messages.loadingMore)
-  );
+  return messages.loading;
 }
 
 function showNoMatches(total: number, waiting: boolean, complete: boolean) {
@@ -914,6 +1006,7 @@ function AllTasksLink(props: {
 }
 
 interface SearchActivation {
+  readonly peer: SearchPeer | null;
   readonly rowKey: string;
   readonly subject: TaskSearchSubject;
   readonly hit: ChatSearchMessageHit | null;
@@ -932,7 +1025,7 @@ interface RowProps {
   readonly position: number;
   readonly setSize: number;
   readonly expansionBase: ChatSearchBaseRequest | null;
-  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly peer: SearchPeer | null;
   readonly openable: boolean;
   readonly onOpen: (activation: SearchActivation) => void;
 }
@@ -1237,6 +1330,7 @@ function ResultRowView(
           className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none enabled:hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
           onClick={() => {
             onOpen({
+              peer: props.peer,
               rowKey: props.rowKey,
               subject,
               hit: match === null ? null : match.best,
@@ -1276,11 +1370,12 @@ function ResultRowView(
           title={props.title}
           match={match}
           expansionBase={props.expansionBase}
-          client={props.client}
+          peer={props.peer}
           onOpenMessage={
             openable
               ? (hit) => {
                   onOpen({
+                    peer: props.peer,
                     rowKey: props.rowKey,
                     subject,
                     hit,
@@ -1306,7 +1401,7 @@ function ResultMessages(props: {
   readonly title: string;
   readonly match: ChatSearchMessageMatch;
   readonly expansionBase: ChatSearchBaseRequest | null;
-  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly peer: SearchPeer | null;
   /** `null` while the chat does not open. */
   readonly onOpenMessage: ((hit: ChatSearchMessageHit) => void) | null;
 }): ReactNode {
@@ -1318,9 +1413,18 @@ function ResultMessages(props: {
     match.matchCount > 1 && expansionBase !== null && onOpenMessage !== null;
   return (
     <div className="ms-7 me-1 mb-1 flex min-w-0 flex-col rounded-md bg-foreground/4 p-0.5">
-      {expanded && expansionBase !== null && onOpenMessage !== null ? (
+      {expanded &&
+      expansionBase !== null &&
+      onOpenMessage !== null &&
+      props.peer !== null ? (
         <ChatSearchExpandedRows
-          client={props.client}
+          client={props.peer.client}
+          readScope={{
+            key: JSON.stringify([props.peer.key, match.ownerUserId]),
+            ownerUserId: match.ownerUserId,
+            current: props.peer.current,
+            signal: props.peer.signal,
+          }}
           base={expansionBase}
           chatTitle={props.title}
           epicId={props.epicId}

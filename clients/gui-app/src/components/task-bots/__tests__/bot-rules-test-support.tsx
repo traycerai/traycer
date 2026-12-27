@@ -150,6 +150,16 @@ export const REVIEWER_ROWS = [
   "GitHubRepo One · New pull requests",
 ];
 
+export function linearChannelRule(botChatId: string): ConnectorInUseItem {
+  return {
+    botChatId,
+    provider: "linear",
+    bindingId: "ln:22222222222242228222222222222222",
+    name: "Linear",
+    kind: "channel",
+  };
+}
+
 /** A name another service's members reach the bot by: it has no rule. */
 export function nameOnly(name: string): ConnectorInUseItem {
   return {
@@ -258,6 +268,7 @@ export interface RulesServer {
   inUseHold: Promise<void> | null;
   /** The reads a row's words come from; null leaves that read unanswered. */
   descriptors: ConnectorTriggerDescriptors | null;
+  linearApp: Promise<BotConnectorSettingsResult>;
   mentions: ConnectorMentionChoice[] | null;
   channels: BotChannel[] | null;
   gitlab: GitlabBotResponse | null;
@@ -318,12 +329,12 @@ export function createRulesServer(rules: ConnectorInUseItem[]): RulesServer {
           }
         );
       case "descriptors.list":
-        return server.descriptors === null
-          ? { kind: "unavailable" }
-          : {
-              kind: "ok",
-              answer: { op: request.op, descriptors: server.descriptors },
-            };
+        return answered(server.descriptors, (descriptors) => ({
+          op: "descriptors.list",
+          descriptors,
+        }));
+      case "linear-app.get":
+        return server.linearApp;
       case "mentions.list":
         return server.mentions === null
           ? { kind: "unavailable" }
@@ -370,6 +381,7 @@ export function createRulesServer(rules: ConnectorInUseItem[]): RulesServer {
     removeFailures: [],
     inUseHold: null,
     descriptors: null,
+    linearApp: Promise.resolve({ kind: "unavailable" }),
     mentions: null,
     channels: null,
     gitlab: null,

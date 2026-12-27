@@ -201,9 +201,6 @@ export function ManagedThreadRow(props: {
         open={deletion.open}
         onOpenChange={deletion.setOpen}
         title={chatDeleteTitle("thread", displayTitle)}
-        description={deletion.disclosure.description}
-        cascadeSummary={deletion.disclosure.cascadeSummary}
-        cascadeNestedUnder={deletion.disclosure.cascadeNestedUnder}
         actionLabel="Delete thread"
         isPending={deletion.pending}
         onConfirm={deletion.confirm}

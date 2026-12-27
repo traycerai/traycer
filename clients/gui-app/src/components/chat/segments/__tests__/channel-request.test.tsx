@@ -369,7 +369,7 @@ describe("a request to add the bot to Slack", () => {
     mount(server, segment, CONVERSATION);
 
     expect(screen.getByText("Needs you")).not.toBeNull();
-    expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
+    expect(screen.getByText("@Reviewer")).not.toBeNull();
     expect(button("Add to Slack").disabled).toBe(true);
     act(() => gate.resolve());
 
@@ -859,24 +859,19 @@ describe("a request to add the bot to Slack", () => {
       name: "@Triage Bot",
     },
   ])(
-    "closes as added by $from, with a link that does not open the card",
+    "shows the connection by $from, with only the link to Slack",
     async ({ channel, slackApp, name }) => {
       const segment = proposal("slack", channel, false);
       mount(new SlackChatServer(slackApp), segment, CONVERSATION);
 
-      await screen.findByText("Added to Slack");
+      await screen.findByText("Connected");
       expect(screen.getByText(name)).not.toBeNull();
-      const toggles = () =>
-        screen
-          .queryAllByRole("button")
-          .map((each) => each.getAttribute("aria-expanded"));
-      const before = toggles();
+      expect(screen.getAllByRole("button")).toEqual([button("Open in Slack")]);
       fireEvent.click(button("Open in Slack"));
 
       expect(openLink.mock.calls).toEqual([
         [PAGE, "service", expect.anything()],
       ]);
-      expect(toggles()).toEqual(before);
       expectFoundOnce(segment);
     },
   );
@@ -888,7 +883,7 @@ describe("a request to add the bot to Slack", () => {
       CONVERSATION,
     );
 
-    expect(screen.getByText("Added to Slack")).not.toBeNull();
+    expect(screen.getByText("Connected")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Open in Slack" })).toBeNull();
   });
 
@@ -1020,7 +1015,7 @@ describe("a request to add the bot to Slack", () => {
   it("opens the bot's Channels for a service with no row of its own", () => {
     const segment = proposal("telegram", ASKED, false);
     mount(new SlackChatServer(NONE), segment, CONVERSATION);
-    expect(sentence("Add @Reviewer to Telegram")).not.toBeNull();
+    expect(screen.getByText("@Reviewer")).not.toBeNull();
 
     fireEvent.click(button("Add to Telegram"));
 
@@ -1050,7 +1045,7 @@ describe("a request to add the bot to Jira", () => {
     };
     mount(server, proposal("atlassian", ASKED, false), CONVERSATION);
 
-    expect(sentence("Add @Reviewer to Jira")).not.toBeNull();
+    expect(screen.getByText("@Reviewer")).not.toBeNull();
     await waitFor(() => expect(button("Add to Jira").disabled).toBe(false));
     fireEvent.click(button("Add to Jira"));
 
@@ -1131,7 +1126,7 @@ describe("a request to add the bot to a Discord server", () => {
   const saved = { state: "added", name: "@QA Pebble", url: null } as const;
   const fallback = "In a channel it's in, write @QA Pebble and your question.";
 
-  it("shows how to ask on the closed card as soon as the bot joins", async () => {
+  it("shows how to ask on the connected card as soon as the bot joins", async () => {
     const server = discordServer("known");
     const gate = Promise.withResolvers<void>();
     server.base.state.placesGate = gate.promise;
@@ -1141,7 +1136,7 @@ describe("a request to add the bot to a Discord server", () => {
     await waitFor(() => expect(button("Allow").disabled).toBe(false));
     fireEvent.click(button("Allow"));
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
     expect(
       screen.getByText(
         "In a channel it's in, write @Reviewer and your question.",
@@ -1152,9 +1147,7 @@ describe("a request to add the bot to a Discord server", () => {
       "In #general, write @Reviewer and your question.",
     );
     expect(notice.closest("[inert]")).toBeNull();
-    expect(notice.closest("[data-settled]")?.getAttribute("data-open")).toBe(
-      "false",
-    );
+    expect(notice.closest("[data-settled]")).not.toBeNull();
     expectFoundOnce(segment);
   });
 
@@ -1174,6 +1167,7 @@ describe("a request to add the bot to a Discord server", () => {
     coolAllEpics();
     mount(server, segment, CONVERSATION);
 
+    expect(screen.getByText("@QA Pebble · Acme Community")).not.toBeNull();
     expect(screen.getByText(words)).not.toBeNull();
     expect(opsOf(server.base, "places.list")).toMatchObject([
       {
@@ -1365,7 +1359,7 @@ describe("a request to add the bot to a Discord server", () => {
     coolAllEpics();
     mount(server, proposal("slack", saved, false), READER);
 
-    expect(screen.getByText("Added to Slack")).not.toBeNull();
+    expect(screen.getByText("Connected")).not.toBeNull();
     expect(screen.queryByText(/and your question/)).toBeNull();
     expect(server.base.requests).toEqual([]);
   });
@@ -1381,7 +1375,8 @@ describe("a request to add the bot to a Discord server", () => {
     await waitFor(() => expect(button("Allow").disabled).toBe(false));
     fireEvent.click(button("Allow"));
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
+    expect(screen.getByText("@Reviewer · Acme HQ")).not.toBeNull();
     expect(adds(server)).toEqual([
       expect.objectContaining({ botChatId: BOT_ID, serverId: ACME.id }),
     ]);
@@ -1421,7 +1416,7 @@ describe("a request to add the bot to a Discord server", () => {
     expect(adds(server)).toEqual([]);
     act(() => gate.resolve());
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
     expect(adds(server)).toHaveLength(1);
   });
 
@@ -1429,13 +1424,13 @@ describe("a request to add the bot to a Discord server", () => {
     mount(discordServer("on"), asksFor(COMMUNITY), CONVERSATION);
 
     await waitFor(() => expect(button("Allow").disabled).toBe(false));
-    expect(screen.queryByText("Added to Discord")).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
   });
 
   it("closes as added once the bot is in the server it asks for", async () => {
     mount(discordServer("on"), asksFor(ACME), CONVERSATION);
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
     fireEvent.click(button("Open in Discord"));
     expect(openLink.mock.calls).toEqual([
       ["https://discord.com/channels/1001", "service", expect.anything()],
@@ -1479,11 +1474,11 @@ describe("a request to add the bot to a Discord server", () => {
         .getAllByRole("button")
         .map(({ textContent }) => textContent)
         .slice(-3),
-    ).toEqual(["Allow", "Not now", DISCORD_STANDING_LABEL]);
+    ).toEqual(["Not now", "Allow", DISCORD_STANDING_LABEL]);
 
     fireEvent.click(button(DISCORD_STANDING_LABEL));
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
     expect(server.saves).toEqual([
       {
         taskId: EPIC_ID,
@@ -1509,7 +1504,7 @@ describe("a request to add the bot to a Discord server", () => {
 
     fireEvent.click(button(DISCORD_STANDING_LABEL));
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
     await waitFor(() =>
       expect(toastError.mock.calls).toEqual([
         [`Couldn’t save “${DISCORD_STANDING_LABEL}”`],
@@ -1525,7 +1520,7 @@ describe("a request to add the bot to a Discord server", () => {
 
     fireEvent.click(button("Allow"));
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
     expect(server.saves).toEqual([]);
   });
 
@@ -1677,7 +1672,7 @@ describe("a request to add the bot to Teams", () => {
     expect(screen.getByText("Needs you")).not.toBeNull();
     server.state.onTeamsWrite = () => TEAMS_PAGE_STATES.on.app;
     fireEvent.click(retry);
-    await screen.findByText("Added to Teams");
+    await screen.findByText("Connected");
     expect(screen.queryByText("Needs you")).toBeNull();
   });
 
@@ -1702,7 +1697,7 @@ describe("a request to add the bot to Teams", () => {
     await screen.findByText("@Reviewer can't answer in Marketing yet");
     expect(screen.getByText("Needs you")).not.toBeNull();
     expect(button("Dismiss").disabled).toBe(false);
-    expect(screen.queryByText("Added to Teams")).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
     fireEvent.click(button("Try again"));
     await waitFor(() =>
       expect(opsOf(server.base, "teams-app.teams")).toMatchObject([
@@ -1725,7 +1720,7 @@ describe("a request to add the bot to Teams", () => {
       ),
     ).not.toBeNull();
     expect(screen.queryByText(/Traycer tells you when it's ready/)).toBeNull();
-    expect(screen.queryByText("Added to Teams")).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
     expect(screen.queryByText("Needs you")).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
@@ -1743,7 +1738,7 @@ describe("a request to add the bot to Teams", () => {
     server.base.state.teamsApp = { ...app, openUrl };
     mount(server, proposal("teams", ASKED, false), CONVERSATION);
 
-    await screen.findByText("Added to Teams");
+    await screen.findByText("Connected");
     expect(screen.getByText("@Reviewer")).not.toBeNull();
     const open = screen.queryByRole("button", { name: "Open in Teams" });
     if (openUrl === null) {

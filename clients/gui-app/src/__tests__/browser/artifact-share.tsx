@@ -15,6 +15,7 @@ import {
   seededFile,
   seededSpec,
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
+import { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -59,6 +60,7 @@ const NOW = Date.now();
 const SEARCH = new URLSearchParams(window.location.search);
 const LINK_ON = SEARCH.get("link") === "on";
 
+setArtifactSharingDogfoodEnvironment("staging");
 useSettingsStore.getState().setTheme("dark");
 useAuthStore.setState({
   status: "signed-in",

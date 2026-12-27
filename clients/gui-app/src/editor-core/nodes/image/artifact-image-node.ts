@@ -10,10 +10,15 @@ export const ArtifactImageNode = Image.extend({
       attachmentHash: { default: null, rendered: false },
       mediaType: { default: null, rendered: false },
       href: { default: null, rendered: false },
+      title: { default: null, rendered: false },
+      linkTitle: { default: null, rendered: false },
     };
   },
   renderMarkdown(node, helpers, context) {
-    if (typeof node.attrs?.href !== "string") {
+    if (
+      typeof node.attrs?.href !== "string" &&
+      typeof node.attrs?.title !== "string"
+    ) {
       return this.parent?.(node, helpers, context) ?? "";
     }
     return jsonContentToArtifactMarkdown(

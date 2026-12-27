@@ -120,7 +120,6 @@ import {
   type OnePlanMoveMode,
   type OnePlanMoveOutcome,
   type OnePlanMoveReading,
-  type PlacementQueryBaseline,
   type PlacementReadFence,
 } from "@/hooks/environment/use-one-plan-move";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -142,6 +141,10 @@ import {
   type MoveDestination,
   type MoveDialogRequest,
 } from "@/stores/settings/one-plan-move-store";
+import {
+  useFencedCatalog,
+  ZERO_PLACEMENT_BASELINE,
+} from "./use-fenced-catalog";
 import { useStopNotesStore } from "@/stores/settings/stop-notes-store";
 
 interface PendingProfileEntry {
@@ -154,10 +157,6 @@ const SIGN_INS_STALE_NOTICE =
   "A sign-in expired before the move ran. Sign in again or skip it to continue.";
 const LEAVE_PREVIEW_FAILED_MESSAGE =
   "Could not read provider sign-ins on this computer.";
-const ZERO_PLACEMENT_BASELINE: PlacementQueryBaseline = {
-  dataCount: 0,
-  errorCount: 0,
-};
 const EMPTY_ENV_LIST_PARAMS = {};
 
 /**
@@ -797,6 +796,15 @@ function handleConfirmOutcome(input: ConfirmOutcomeInput): void {
   }
 }
 
+/** The environment the computer named for this plan. The app's own record of it can lag behind. */
+function reportedEnvironmentId(
+  reading: OnePlanMoveReading,
+  from: MoveDialogRequest["from"],
+): string | null {
+  const snapshot = reading.target.sourceSnapshot;
+  return snapshot?.bindingKind === from ? snapshot.environmentId : null;
+}
+
 function usePlannedRouteEnvironments(
   currentTeamId: string | null,
   destination: MoveDestination,
@@ -830,11 +838,10 @@ function usePlannedRouteEnvironments(
     reading: OnePlanMoveReading,
     pending: boolean,
   ) => {
-    const snapshot = reading.target.sourceSnapshot;
-    const boundId =
-      snapshot?.bindingKind === from ? snapshot.environmentId : null;
     const sourceEnvironmentId =
-      from === "local" ? null : (boundId ?? currentEnvironmentId);
+      from === "local"
+        ? null
+        : (reportedEnvironmentId(reading, from) ?? currentEnvironmentId);
     const missingPersonalSource =
       from === "personal" && sourceEnvironmentId === null;
     return {
@@ -1049,19 +1056,32 @@ function PlannedRouteSession(props: {
     // A failed refetch retains the rejected plan in data. Only a settled
     // successful read can supply the review and its Confirm handler.
     if (!planQuery.isSuccess || planQuery.fetchStatus !== "idle") return null;
+    const sourceEnvironmentId =
+      reportedEnvironmentId(planQuery.data, request.from) ??
+      currentEnvironmentId;
     return {
       reading: planQuery.data,
       review: buildMoveReview({
         plan: planQuery.data.plan,
         hostName,
+        // A Local computer uses its owner's Personal skills.
+        sourceLabel:
+          request.from === "team"
+            ? (envList.data?.environments.find(
+                (env) => env.environmentId === sourceEnvironmentId,
+              )?.label ?? "the team")
+            : "Personal",
         destination: reviewDestination,
       }),
     };
   }, [
+    currentEnvironmentId,
+    envList.data,
     hostName,
     planQuery.data,
     planQuery.fetchStatus,
     planQuery.isSuccess,
+    request.from,
     reviewDestination,
   ]);
 
@@ -1526,42 +1546,6 @@ function cacheEntrySignature(cache: QueryCache, hash: string): string {
   return `${entry.state.status}:${entry.state.fetchStatus}:${String(entry.state.dataUpdateCount)}:${String(entry.state.errorUpdateCount)}`;
 }
 
-type FencedCatalogState = "answered" | "failed" | "refetch" | "pending";
-
-function classifyFencedCatalogState(input: {
-  readonly fenced: boolean;
-  readonly isSuccess: boolean;
-  readonly isError: boolean;
-  readonly isFetching: boolean;
-  readonly isPaused: boolean;
-  readonly dataCount: number;
-  readonly errorCount: number;
-  readonly baselineDataCount: number;
-  readonly baselineErrorCount: number;
-}): FencedCatalogState {
-  if (!input.fenced) {
-    if (input.isSuccess) return "answered";
-    return input.isError ? "failed" : "pending";
-  }
-  if (input.isFetching) return "pending";
-  if (input.isSuccess && input.dataCount > input.baselineDataCount) {
-    return "answered";
-  }
-  if (
-    input.isPaused ||
-    (input.isError && input.errorCount > input.baselineErrorCount)
-  ) {
-    return "failed";
-  }
-  if (
-    input.dataCount <= input.baselineDataCount &&
-    input.errorCount <= input.baselineErrorCount
-  ) {
-    return "refetch";
-  }
-  return "pending";
-}
-
 function useFencedEnvironmentList(
   enabled: boolean,
   placementFence: PlacementReadFence | null,
@@ -1571,44 +1555,14 @@ function useFencedEnvironmentList(
   readonly listFailed: boolean;
   readonly environments: readonly EnvironmentDescriptorV11[];
 } {
-  const queryClient = useQueryClient();
-  const cache = queryClient.getQueryCache();
   const envListHash = useEnvironmentListQueryHash(viewerId);
   const envList = useEnvironmentListQuery(enabled);
-  const subscribe = useCallback(
-    (onChange: () => void) =>
-      cache.subscribe(notifyManager.batchCalls(onChange)),
-    [cache],
+  const catalogState = useFencedCatalog(
+    enabled,
+    placementFence,
+    envListHash,
+    envList,
   );
-  const getEnvListSignature = useCallback((): string => {
-    if (!enabled || placementFence === null) return "";
-    return cacheEntrySignature(cache, envListHash);
-  }, [cache, enabled, envListHash, placementFence]);
-  useSyncExternalStore(subscribe, getEnvListSignature);
-
-  const listBaseline =
-    placementFence === null
-      ? ZERO_PLACEMENT_BASELINE
-      : (placementFence.get(envListHash) ?? ZERO_PLACEMENT_BASELINE);
-  const envListEntry =
-    placementFence === null ? undefined : cache.get(envListHash);
-  const catalogState = classifyFencedCatalogState({
-    fenced: placementFence !== null,
-    isSuccess: envList.isSuccess,
-    isError: envList.isError,
-    isFetching: envList.isFetching,
-    isPaused: envList.isPaused,
-    dataCount: envListEntry?.state.dataUpdateCount ?? 0,
-    errorCount: envListEntry?.state.errorUpdateCount ?? 0,
-    baselineDataCount: listBaseline.dataCount,
-    baselineErrorCount: listBaseline.errorCount,
-  });
-
-  useEffect(() => {
-    if (!enabled || catalogState !== "refetch") return;
-    void envList.refetch();
-  }, [catalogState, enabled, envList]);
-
   const listAnswered = catalogState === "answered";
   const listFailed = catalogState === "failed";
   const environments = useMemo(

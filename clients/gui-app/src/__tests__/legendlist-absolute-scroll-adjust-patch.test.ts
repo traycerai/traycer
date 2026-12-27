@@ -7650,6 +7650,206 @@ recheckReaderAnchor(ctx);`,
         "touchScroll.momentum = false;\n    const scrollingTo = state.scrollingTo;\n    if (!(scrollingTo && scrollingTo.animated && !scrollingTo.isInitialScroll)) {\n      state.scrollAdjustHandler.commitPendingAdjust(void 0);\n    }",
       );
     });
+
+    it(`${file} finishes a non-initial doScrollTo at once only for end-aligned last-item targets when the laid-out scroller already stands at its target`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const factory: unknown = runInNewContext(
+        `(function () {
+          ${moduleVar(source, "SCROLL_END_TARGET_EPSILON")}
+          const getContentSize = () => 5000;
+          const toNativeHorizontalOffset = (_state, offset) => offset;
+          ${sliceFunction(source, "isEndAlignedLastItemTarget")}
+          ${sliceFunction(source, "doScrollTo")}
+          return (ctx, params, hooks) => {
+            globalThis.listenForScrollEnd = hooks.listenForScrollEnd;
+            globalThis.finishScrollTo = hooks.finishScrollTo;
+            doScrollTo(ctx, params);
+          };
+        })`,
+        {},
+      );
+      if (typeof factory !== "function") throw new Error("no factory");
+      const runDoScrollTo: unknown = Reflect.apply(factory, undefined, []);
+      if (typeof runDoScrollTo !== "function") throw new Error("no doScrollTo");
+
+      const invoke = (options: {
+        liveOffset: number;
+        targetOffset: number;
+        animated: boolean;
+        didContainersLayout: boolean;
+        isInitialScroll: boolean;
+        noScrollingTo: boolean;
+        index?: number;
+        viewPosition?: number;
+      }) => {
+        let currentOffset = options.liveOffset;
+        const writes: Array<{ animated: boolean; x: number; y: number }> = [];
+        const timeouts: number[] = [];
+        let listened = 0;
+        let finished = 0;
+        const command = {
+          index: options.index ?? 9,
+          isInitialScroll: options.isInitialScroll,
+          targetOffset: options.targetOffset,
+          viewPosition: options.viewPosition ?? 1,
+        };
+        const state = {
+          didContainersLayout: options.didContainersLayout,
+          listMoveIsClamp: true,
+          listMoveTo: undefined as number | undefined,
+          props: { data: Array.from({ length: 10 }, (_unused, i) => i) },
+          refScroller: {
+            current: {
+              getCurrentScrollOffset: () => currentOffset,
+              getScrollEventTarget: () => ({}),
+              getScrollableNode: () => ({}),
+              scrollTo: (write: {
+                animated: boolean;
+                x: number;
+                y: number;
+              }) => {
+                writes.push(write);
+                if (!write.animated) currentOffset = write.y;
+              },
+            },
+          },
+          scheduledWork: {
+            cancel: () => undefined,
+            timeout: (_fn: () => void, ms: number) => {
+              timeouts.push(ms);
+            },
+          },
+          scroll: 0,
+          scrollingTo: options.noScrollingTo ? undefined : command,
+        };
+        Reflect.apply(runDoScrollTo, undefined, [
+          { state },
+          {
+            animated: options.animated,
+            horizontal: false,
+            noScrollingTo: options.noScrollingTo,
+            offset: options.targetOffset,
+          },
+          {
+            finishScrollTo: () => {
+              finished += 1;
+              state.scrollingTo = undefined;
+            },
+            listenForScrollEnd: () => {
+              listened += 1;
+            },
+          },
+        ]);
+        return { finished, listened, state, timeouts, writes };
+      };
+
+      // Already at target (0 px move) for an animated end-aligned last-item
+      // command: it finishes at once, with no scrollend listener or timer.
+      const arrived = invoke({
+        animated: true,
+        didContainersLayout: true,
+        isInitialScroll: false,
+        liveOffset: 20178,
+        noScrollingTo: false,
+        targetOffset: 20178,
+      });
+      expect(arrived.finished).toBe(1);
+      expect(arrived.listened).toBe(0);
+      expect(arrived.timeouts).toEqual([]);
+      expect(arrived.writes).toEqual([{ animated: false, x: 0, y: 20178 }]);
+      expect(arrived.state.scroll).toBe(20178);
+      expect(arrived.state.listMoveTo).toBe(20178);
+      expect(arrived.state.listMoveIsClamp).toBe(false);
+
+      // The instant one stays held, so it can follow a last row that grows.
+      const instant = invoke({
+        animated: false,
+        didContainersLayout: true,
+        isInitialScroll: false,
+        liveOffset: 20178,
+        noScrollingTo: false,
+        targetOffset: 20178,
+      });
+      expect(instant.finished).toBe(0);
+      expect(instant.timeouts).toEqual([100]);
+
+      // Non-end 0 px commands (earlier index or non-end viewPosition) keep
+      // their normal completion timing so row-geometry / unread-line settles
+      // never finish prematurely.
+      expect(
+        invoke({
+          animated: true,
+          didContainersLayout: true,
+          index: 4,
+          isInitialScroll: false,
+          liveOffset: 20178,
+          noScrollingTo: false,
+          targetOffset: 20178,
+          viewPosition: 0,
+        }).listened,
+      ).toBe(1);
+      expect(
+        invoke({
+          animated: false,
+          didContainersLayout: true,
+          index: 9,
+          isInitialScroll: false,
+          liveOffset: 20178,
+          noScrollingTo: false,
+          targetOffset: 20178,
+          viewPosition: 0,
+        }).timeouts,
+      ).toEqual([100]);
+
+      // Travel remaining (> 1 px): animated still waits for scrollend; instant
+      // still arms the 100ms platformScrollCompletion timer.
+      const movingAnimated = invoke({
+        animated: true,
+        didContainersLayout: true,
+        isInitialScroll: false,
+        liveOffset: 20100,
+        noScrollingTo: false,
+        targetOffset: 20178,
+      });
+      expect(movingAnimated.finished).toBe(0);
+      expect(movingAnimated.listened).toBe(1);
+      expect(movingAnimated.writes).toEqual([
+        { animated: true, x: 0, y: 20178 },
+      ]);
+
+      // Guards: initial scroll, unlaid containers, or noScrollingTo keep their
+      // existing completion paths untouched.
+      expect(
+        invoke({
+          animated: true,
+          didContainersLayout: false,
+          isInitialScroll: false,
+          liveOffset: 20178,
+          noScrollingTo: false,
+          targetOffset: 20178,
+        }).listened,
+      ).toBe(1);
+      expect(
+        invoke({
+          animated: false,
+          didContainersLayout: true,
+          isInitialScroll: true,
+          liveOffset: 20178,
+          noScrollingTo: false,
+          targetOffset: 20178,
+        }).timeouts,
+      ).toEqual([100]);
+      expect(
+        invoke({
+          animated: false,
+          didContainersLayout: true,
+          isInitialScroll: false,
+          liveOffset: 20178,
+          noScrollingTo: true,
+          targetOffset: 20178,
+        }).timeouts,
+      ).toEqual([100]);
+    });
   }
 
   // Only the `react.*` entries hold the anchor lock for a size pass deferred to

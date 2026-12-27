@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { boxOf, fixture } from "./support/fixtures.ts";
+import { boxOf, fixture, waitForFiniteAnimations } from "./support/fixtures.ts";
 
 // History's delete confirmation for a whole account on a short window: only its
 // middle scrolls. The fixture is the real History page, over tasks of which some
@@ -20,6 +20,7 @@ async function openDeleteAll(page: Page, tasks: number): Promise<void> {
   ).toBeVisible();
   await page.getByTestId("epics-list-delete-selected").click();
   await expect(page.getByText("Remove local worktrees too?")).toBeAttached();
+  await waitForFiniteAnimations(page);
 }
 
 test.use({ viewport: VIEWPORT });

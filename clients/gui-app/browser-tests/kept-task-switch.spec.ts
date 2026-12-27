@@ -913,7 +913,8 @@ test.describe("return to the task restored at startup", () => {
     const question = first.record
       .getByText("First question", { exact: true })
       .first();
-    await question.hover();
+    // The timestamp can cover the paragraph's center.
+    await question.hover({ position: { x: 8, y: 10 } });
     await first.record
       .getByRole("button", { name: "Edit", exact: true })
       .first()

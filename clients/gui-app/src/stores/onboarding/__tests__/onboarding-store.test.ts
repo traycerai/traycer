@@ -5,6 +5,7 @@ import {
   onboardingGuideCount,
   ONBOARDING_PERSIST_VERSION,
   useOnboardingStore,
+  wasSetUpByVersion1,
 } from "@/stores/onboarding/onboarding-store";
 
 const PERSIST_KEY = persistKey(STORE_KEYS.onboarding);
@@ -20,6 +21,7 @@ function resetStore(): void {
     setupReminderDismissed: false,
     moveInvitationAnswered: false,
     completedAt: null,
+    completedInVersion2: false,
   });
 }
 
@@ -160,6 +162,7 @@ describe("useOnboardingStore", () => {
 
     expect(keys).toEqual([
       "completedAt",
+      "completedInVersion2",
       "moveInvitationAnswered",
       "setupProgress",
       "setupReminderDismissed",
@@ -169,6 +172,32 @@ describe("useOnboardingStore", () => {
       appearance: 2,
       cookies: 0,
     });
+  });
+
+  it("tells a setup version 1 finished from its own, also after an edit and a new setup", async () => {
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        state: {
+          completedAt: 1_600_000_000_000,
+          setupReminderDismissed: false,
+          setupProgress: { agents: 0, appearance: -1, cookies: -1 },
+        },
+        version: ONBOARDING_PERSIST_VERSION,
+      }),
+    );
+    await useOnboardingStore.persist.rehydrate();
+    expect(wasSetUpByVersion1(useOnboardingStore.getState())).toBe(true);
+
+    useOnboardingStore.getState().dismissSetupReminder();
+    await useOnboardingStore.persist.rehydrate();
+    expect(wasSetUpByVersion1(useOnboardingStore.getState())).toBe(true);
+
+    useOnboardingStore.getState().reset();
+    expect(wasSetUpByVersion1(useOnboardingStore.getState())).toBe(false);
+    useOnboardingStore.getState().complete();
+    await useOnboardingStore.persist.rehydrate();
+    expect(wasSetUpByVersion1(useOnboardingStore.getState())).toBe(false);
   });
 
   it("rehydrates completion from a record that still has a step", async () => {

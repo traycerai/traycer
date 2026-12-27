@@ -494,6 +494,7 @@ function BotMenu(props: {
             icon: Trash2,
             label: "Remove from GitLab",
             destructive: true,
+            asksRemoval: true,
             onSelect: () => setAsked("remove"),
           },
         ]

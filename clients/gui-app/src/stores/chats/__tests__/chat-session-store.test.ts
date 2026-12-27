@@ -101,6 +101,10 @@ import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/tr
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import {
+  readUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 
 /**
  * The plain text send these suites exercise: content in, no browser context,
@@ -1129,6 +1133,7 @@ describe("createChatSessionStore", () => {
     // into every case after it.
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     useInterviewDraftStore.setState({ draftsByAddress: {} });
+    useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
     __resetAppLocalNotificationsStoreForTests();
     window.localStorage.clear();
   });
@@ -8260,11 +8265,10 @@ describe("createChatSessionStore", () => {
     expect(harness.handle.store.getState().queue.status).toBe("idle");
   });
 
-  // Identity is the message id alone: a queued prompt with the same content under
-  // a different id is another send, never this one's confirmation (the retired
-  // content-equality fallback). A local send the reconnect snapshot does not
-  // name is recovered to the composer, not silently erased.
-  it("resends an active-turn pending send when the reconnect snapshot names a different message id with the same content", () => {
+  // A reminted queued id does not confirm the lost typed send, even when its
+  // content matches. Keep the original as unsent and leave only the host's id
+  // in the queue; never dispatch the original a second time.
+  it("keeps a lost active-turn send unsent when reconnect names a different message id with the same content", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
@@ -8322,14 +8326,21 @@ describe("createChatSessionStore", () => {
     });
 
     const state = harness.handle.store.getState();
-    expect(harness.sent).toEqual([frame, frame]);
-    expect(Object.keys(state.pendingActions)).toEqual([frame.clientActionId]);
+    expect(harness.sent).toEqual([frame]);
+    expect(state.pendingActions).toEqual({});
+    expect(state.pendingUserMessages).toEqual([]);
+    expect(state.acceptedActions[frame.clientActionId]).toBeUndefined();
     expect(state.failedSendRestoration).toBeNull();
     expect(
       state.queue.items.map((item) =>
         item.kind === "prompt" ? item.messageId : null,
       ),
-    ).toEqual(["reminted-message", frame.messageId]);
+    ).toEqual(["reminted-message"]);
+    expect(readUnsentMessage(frame.messageId)).toMatchObject({
+      messageId: frame.messageId,
+      content: CONTENT,
+      reason: null,
+    });
   });
 
   it("keeps active-turn sends out of optimistic transcript rows", () => {

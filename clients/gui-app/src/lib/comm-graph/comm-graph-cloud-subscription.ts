@@ -21,6 +21,12 @@ export type CommGraphCloudAvailability =
   | "available"
   | "unsupported";
 
+/**
+ * What a cloud stream reports: its host's status, or `denied`, the cloud's
+ * refusal of the task to whom the host asks for (`isPersonCommGraphFeed`).
+ */
+export type CommGraphCloudStreamStatus = CommGraphHostStatus | "denied";
+
 export interface CommGraphCloudSubscriptionHandlers {
   readonly onAvailability: (availability: "available") => void;
   readonly onSnapshot: (
@@ -33,7 +39,7 @@ export interface CommGraphCloudSubscriptionHandlers {
     cursor: HostCommunicationGraphCloudFeedCursor | null,
     headVersion: number,
   ) => void;
-  readonly onStatus: (status: CommGraphHostStatus) => void;
+  readonly onStatus: (status: CommGraphCloudStreamStatus) => void;
 }
 
 export interface CommGraphCloudSubscriptionRequest {
@@ -115,11 +121,6 @@ export class CommGraphCloudSubscriptionManager {
   setRelayHostIds(hostIds: ReadonlyArray<string>): void {
     if (this.disposed) return;
     this.relay.setRelayHostIds(hostIds);
-  }
-
-  setRelayReadinessKeys(readinessKeys: ReadonlyMap<string, string>): void {
-    if (this.disposed) return;
-    this.relay.setRelayReadinessKeys(readinessKeys);
   }
 
   reconcileRelays(reconciliation: CommGraphRelayReconciliation): void {
@@ -238,7 +239,8 @@ export class CommGraphCloudSubscriptionManager {
           this.applyCaughtUp(cursor, headVersion);
         },
         onStatus: (status) => {
-          this.applyStatus(turn, status);
+          // The graph draws a denied feed as it draws any that ended.
+          this.applyStatus(turn, status === "denied" ? "unreachable" : status);
         },
       },
     });
@@ -501,7 +503,7 @@ export function normalizeCloudEvent(
   };
 }
 
-function isCursorAfter(
+export function isCursorAfter(
   candidate: HostCommunicationGraphCloudFeedCursor,
   current: HostCommunicationGraphCloudFeedCursor | null,
 ): boolean {

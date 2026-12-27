@@ -314,16 +314,6 @@ export default defineConfig((): UserConfig => {
       // Tailwind adds every file it scans to the watcher, and half of gui-app's
       // are tests, which the app never loads.
       watch: noWatch ? null : { ignored: ["**/__tests__/**"] },
-      // Stand-in soundtrack stems served from outside every repository
-      // (`gui-app/src/lib/soundtrack/dev-manifest.ts`). Same origin, because the
-      // renderer's CSP admits no other plain-http origin and a plain file server
-      // sends no CORS headers. The dev server only: a build has no proxy.
-      proxy: {
-        "/__soundtrack-dev": {
-          target: "http://localhost:8765",
-          rewrite: (path) => path.replace(/^\/__soundtrack-dev/, ""),
-        },
-      },
     },
   };
 });

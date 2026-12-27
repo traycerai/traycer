@@ -74,6 +74,11 @@ export interface ArtifactVersionState<
   readonly selectedVersion: Selection | null;
   readonly selectedVersionNumber: number | null;
   readonly currentVersionNumber: number | null;
+  /**
+   * The version on show is a capture nothing has compared with the live
+   * content yet, so it is neither Latest nor known to be an older version.
+   */
+  readonly undecided: boolean;
   readonly selectionAvailable: boolean;
   readonly selectVersion: (version: Selection | null) => void;
   readonly availability: ArtifactVersionsAvailability;

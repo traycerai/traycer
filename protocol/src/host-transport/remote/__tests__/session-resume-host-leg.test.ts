@@ -1654,6 +1654,36 @@ describe("RemoteSession host-leg resume", () => {
       expect(fixture.readinessLost).not.toHaveBeenCalled();
     });
 
+    it("keeps a pending stream reopen through a hold on the same connection", async () => {
+      const { host, session, stream } = await readyFixture(LIVE);
+      const log = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      stream.onServerFrame(() => {
+        throw new Error("bad tick");
+      });
+      await host.tick(1);
+      await until(() => log.mock.calls.length === 1);
+      expect(session.streamReopenStateForTests().timers).toBe(1);
+      const received = vi.fn();
+      stream.onServerFrame(received);
+      host.detach();
+      await step(RESUME_MASK_MS);
+      expect(session.isReady()).toBe(false);
+      host.attach();
+      await until(() => session.isHostAttached());
+      await until(() => host.subscribedStreams.length === 2);
+      await host.sendServerStreamFrame(host.subscribedStreams[1], {
+        kind: "tick",
+        n: 2,
+        hasBinaryPayload: false,
+      });
+      await until(() => received.mock.calls.length === 1);
+      expect(session.streamReopenStateForTests().attempts).toBe(0);
+      expect(host.handshakes).toBe(1);
+      expect(new Set(host.subscribedStreams).size).toBe(2);
+    });
+
     it("reports the host back once on a resume from down, with the availability edge", async () => {
       const fixture = await readyFixture(LIVE);
       const { host, session } = fixture;

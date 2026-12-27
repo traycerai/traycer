@@ -152,6 +152,7 @@ for (const { name, size } of [
     await expect(triggers).toHaveCount(8);
     await bot.screenshot({ path: testInfo.outputPath("triggers.png") });
     const outer = await boxOf(bot);
+    const card = await boxOf(row(page));
     const title = await boxOf(bot.getByText("Release notes", { exact: true }));
     const mention = await boxOf(
       bot.getByText("@release-notes-acme-2", { exact: true }),
@@ -166,7 +167,8 @@ for (const { name, size } of [
     const actionsAt = middle(size === PHONE ? title : outer);
     for (const action of [edit, more]) {
       expect(Math.abs(middle(action) - actionsAt)).toBeLessThan(1);
-      expect(across(action, outer)).toBe(true);
+      // A phone's touch target may reach past the bot's line, not the card.
+      expect(across(action, size === PHONE ? card : outer)).toBe(true);
     }
     expect(mention.x).toBe(title.x);
     if (size === PHONE) {
@@ -227,8 +229,12 @@ for (const { name, size } of [
     await row(page).screenshot({ path: testInfo.outputPath("bots.png") });
 
     await button(row(page), "More for Release bot").click();
+    // A phone shows the actions as buttons in a sheet.
     await expect(
-      page.getByRole("menuitem", { name: "Remove from GitLab" }),
+      page.getByRole(size === PHONE ? "button" : "menuitem", {
+        name: "Remove from GitLab",
+        exact: true,
+      }),
     ).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("menu.png") });
   });

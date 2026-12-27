@@ -2,16 +2,11 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
   type RefObject,
 } from "react";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import {
-  HostReadFailure,
-  HostScopeGate,
-} from "@/components/settings/host-scope/host-scope-gate";
+import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
   useHostScopeFor,
   type HostScope,
@@ -20,20 +15,20 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import { viewPickerHosts } from "@/components/settings/host-scope/view-host-choices";
 import { useAntigravityAccountTabsAllowed } from "@/components/settings/panels/antigravity-account-selection";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
 import { useGlobalSkillsQueries } from "@/hooks/providers/use-global-skills-queries";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { focusOpenTab } from "./focus-open-tab";
 import { InstalledComputerPicker } from "./installed-computer-picker";
+import { InstalledReadFailed } from "./installed-read-failed";
 import {
   installedSkills,
-  namesOf,
   providersWithout,
   skillsAsks,
 } from "./installed-skills";
 import { InstalledTable, ProvidersWithoutSkills } from "./installed-table";
 import type { KeptInstalledView } from "./use-kept-tables";
+import { useReadAgain } from "./use-read-again";
 import type { KeptRowsView } from "./use-table-rows";
 
 /**
@@ -148,125 +143,108 @@ function Reading(): ReactNode {
   );
 }
 
-/** The skills on the computer of `scope`, once it has said which providers are on. */
+/** The skills on the computer of `scope`. */
 function ComputerSkills(props: {
   readonly scope: HostScope;
   readonly kept: KeptRowsView;
 }): ReactNode {
   const { scope } = props;
-  const catalog = useProvidersListForClient(scope.client, {
-    enabled: true,
-    subscribed: true,
-  });
-  if (catalog.data !== undefined)
-    return (
-      <FoundSkills
-        scope={scope}
-        providers={catalog.data.providers}
-        kept={props.kept}
-      />
-    );
-  if (catalog.isError)
-    return (
-      <NothingRead
-        scope={scope}
-        error={catalog.error}
-        onRetry={() => void catalog.refetch()}
-      />
-    );
-  return <Reading />;
-}
-
-function FoundSkills(props: {
-  readonly scope: HostScope;
-  readonly providers: readonly ProviderCliState[];
-  readonly kept: KeptRowsView;
-}): ReactNode {
-  const { scope, providers } = props;
-  const listsAccounts = useAntigravityAccountTabsAllowed(scope.hostId);
-  const asks = skillsAsks(providers, listsAccounts);
-  const reads = useGlobalSkillsQueries(scope.client, asks);
-  const pending = reads.some((read) => read.isPending);
-  const found = reads.flatMap(({ data }, index) =>
-    data === undefined
-      ? []
-      : [{ providerId: asks[index].providerId, skills: data.skills }],
-  );
-  // Rows go in by name, so they wait for the last provider: they would move
-  // under the pointer as each one answers. One read again leaves them there.
-  if (reads.some((read) => !read.isFetched) || (pending && found.length === 0))
-    return <Reading />;
-  const failed = reads.flatMap((read, index) =>
-    read.isError ? [{ read, providerId: asks[index].providerId }] : [],
-  );
-  const retry = () => {
-    for (const { read } of failed) void read.refetch();
-  };
-  if (found.length === 0 && failed.length > 0)
-    return (
-      <NothingRead scope={scope} error={failed[0].read.error} onRetry={retry} />
-    );
+  const { isFirst, found, unanswered, failedProviders, isLeftOut } =
+    useComputerSkills(scope);
+  const failed = !isFirst && unanswered.length > 0;
+  // What failed stays said until all of it is read, also where the providers
+  // come after all and their skills are then read for the first time.
+  const [saysFailed, setSaysFailed] = useState(failed);
+  if (!isFirst && saysFailed !== failed) setSaysFailed(failed);
+  // The page reads again by itself too, which shows nothing: only a Retry does.
+  const [isRetry, setIsRetry] = useState(false);
+  const isRetrying =
+    isRetry && (isFirst || unanswered.some(({ isFetching }) => isFetching));
+  if (isRetry && !isRetrying) setIsRetry(false);
+  if (isFirst && !saysFailed) return <Reading />;
   const skills = installedSkills(found);
-  if (skills.length === 0 && failed.length === 0 && !pending)
+  if (skills.length === 0 && unanswered.length === 0)
     return (
       <p className="text-ui-sm text-muted-foreground">
-        Your providers have no skills here.
+        {isLeftOut
+          ? "No installed skills to show."
+          : "Your providers have no skills here."}
       </p>
     );
   return (
     <>
-      {pending ? <Reading /> : null}
-      {failed.length === 0 ? null : (
-        <TeamReadFailed
-          message={`Couldn't read the skills of ${namesOf([
-            ...new Set(failed.map(({ providerId }) => providerId)),
-          ])}.`}
-          onRetry={retry}
-        />
-      )}
+      <InstalledTable
+        skills={skills}
+        kept={props.kept}
+        over={
+          unanswered.length === 0 ? null : (
+            <InstalledReadFailed
+              scope={scope}
+              error={unanswered[0].error}
+              providers={found.length === 0 ? null : failedProviders}
+              isRetrying={isRetrying}
+              onRetry={() => {
+                setIsRetry(true);
+                for (const read of unanswered)
+                  void read.refetch({ cancelRefetch: false });
+              }}
+            />
+          )
+        }
+      />
       {skills.length === 0 ? null : (
-        <>
-          <InstalledTable skills={skills} kept={props.kept} />
-          <ProvidersWithoutSkills
-            providers={providersWithout(
-              found,
-              skills,
-              failed.map(({ providerId }) => providerId),
-            )}
-          />
-        </>
+        <ProvidersWithoutSkills
+          providers={providersWithout(found, skills, failedProviders)}
+        />
       )}
     </>
   );
 }
 
-/** In place of the table when the computer answered nothing: that it is away, or that the read failed. */
-function NothingRead(props: {
-  readonly scope: HostScope;
-  readonly error: HostRpcError | null;
-  readonly onRetry: () => void;
-}): ReactNode {
-  const { scope } = props;
-  return (
-    <HostReadFailure
-      scope={scope}
-      error={props.error}
-      form="notice"
-      retry={
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={props.onRetry}
-        >
-          Try again
-        </Button>
-      }
-    >
-      <TeamReadFailed
-        message={`Couldn't read the skills on ${scope.hostLabel}.`}
-        onRetry={props.onRetry}
-      />
-    </HostReadFailure>
+/**
+ * Asks the computer of `scope` which providers are on, and each of them for its
+ * skills, again and again while the tab is open.
+ */
+function useComputerSkills(scope: HostScope) {
+  const catalog = useProvidersListForClient(scope.client, {
+    enabled: true,
+    subscribed: true,
+  });
+  const listsAccounts = useAntigravityAccountTabsAllowed(scope.hostId);
+  const asks = skillsAsks(catalog.data?.providers ?? [], listsAccounts);
+  const reads = useGlobalSkillsQueries(scope.client, asks);
+  // Which providers are on comes by itself as it changes, but not after a failure.
+  useReadAgain(
+    scope.client,
+    catalog.isError || catalog.data === undefined ? [catalog, ...reads] : reads,
   );
+  if (catalog.data === undefined)
+    return {
+      isFirst: !catalog.isFetched,
+      found: [],
+      unanswered: [catalog],
+      failedProviders: [],
+      isLeftOut: false,
+    };
+  // Rows go in by name, so they wait for the last provider: they would move
+  // under the pointer as each one answers. One read again leaves them there.
+  const isFirst = reads.some((read) => !read.isFetched);
+  // One without an answer is no error while it is read again.
+  const isUnanswered = (read: (typeof reads)[number]) =>
+    read.isError || read.data === undefined;
+  return {
+    isFirst,
+    found: isFirst
+      ? []
+      : reads.flatMap(({ data }, index) =>
+          data === undefined || data === null
+            ? []
+            : [{ providerId: asks[index].providerId, skills: data.skills }],
+        ),
+    unanswered: reads.filter(isUnanswered),
+    failedProviders: reads.flatMap((read, index) =>
+      isUnanswered(read) ? [asks[index].providerId] : [],
+    ),
+    isLeftOut: reads.some(({ data }) => data === null),
+  };
 }

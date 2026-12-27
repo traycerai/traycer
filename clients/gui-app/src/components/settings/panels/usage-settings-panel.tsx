@@ -32,7 +32,14 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import {
+  isTeamComputer,
+  readProcessHostRpcTierPlan,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  useRequesterHost,
+  useRequesterHostId,
+} from "@/hooks/host/use-requester-host-id";
 
 /**
  * The route / modal entry point. `host.usage.summary` is an OPTIONAL RPC
@@ -54,18 +61,9 @@ import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
  * have put two competing host scopes on one screen, with the outer one
  * unable to describe the number the inner one produced.
  *
- * It still reads through a host CLIENT - every RPC does - but that transport
- * is the peer that SERVES THE APP, not the sidebar's host-group picker: the
- * app-wide computer while one serves, Traycer cloud while the cloud does, so
- * the account's usage shows with no computer at all (`host.usage.summary` is
- * `addressed-peer`). The two are different questions, and conflating them was a real
- * defect: the picker's pick is remembered across sections, so choosing an
- * unreachable or since-removed host under the Host group left
- * `HostScopeGate` hiding this account-level dashboard behind that host's
- * notice - even though the active host was perfectly able to serve the
- * account-wide request, and even though the page's own default is "All
- * hosts". `group: "account"` in `settings-sections.ts` is the statement that
- * this section is not host-scoped; the gate is for the sections that are.
+ * Account reads use the serving peer independently of the sidebar picker.
+ * A team computer can read an attached task, but its credential cannot
+ * represent a member's account. Use the person's cloud session instead.
  *
  * `useAccountHostScope` stays, but only as the NAME DIRECTORY: `scope.hosts` is the
  * merged directory-plus-registry host model, which is what turns the host
@@ -75,17 +73,23 @@ import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
  */
 export function UsageSettingsPanel(): ReactNode {
   const addressableHostId = useAddressableHostId();
-  const poolServes = useServingPeerHostId() === POOL_HOST_ID;
-  const activeHostId = poolServes ? POOL_HOST_ID : addressableHostId;
-  const surfaceClient = useHostClient();
-  const binding = useHostBinding();
-  const client = useMemo(
-    () =>
-      poolServes
-        ? resolveNamedHostClient(binding, POOL_HOST_ID)
-        : surfaceClient,
-    [binding, poolServes, surfaceClient],
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
   );
+  const surfaceClient = useHostClient();
+  const computer = useRequesterHost(surfaceClient);
+  const needsPool =
+    cloudAuthorized && computer !== null && isTeamComputer(computer);
+  const poolServes = useServingPeerHostId() === POOL_HOST_ID;
+  const viaPool = poolServes || needsPool;
+  const noPool = needsPool && readProcessHostRpcTierPlan().pool === null;
+  const activeHostId = viaPool ? POOL_HOST_ID : addressableHostId;
+  const binding = useHostBinding();
+  const client = useMemo(() => {
+    if (!viaPool) return surfaceClient;
+    if (noPool) return null;
+    return resolveNamedHostClient(binding, POOL_HOST_ID);
+  }, [binding, viaPool, noPool, surfaceClient]);
   const scope = useAccountHostScope();
   // Names come from the scope's merged host model - the union of the runtime
   // directory and the account's registry (see SETTINGS.md's "One host
@@ -109,15 +113,13 @@ export function UsageSettingsPanel(): ReactNode {
     client,
     "host.usage.summary",
   );
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
   const ownerControl = useUsageOwnerControl(
     client,
     activeHostId,
     negotiatedUsageTakesOwnerScope(usageVersion),
     cloudAuthorized && !!usageVersion && usageVersion.major >= 4,
   );
+  const missingPool = needsPool && (client === null || support === false);
   return (
     <SettingsPanelShell
       title="Usage"
@@ -137,19 +139,27 @@ export function UsageSettingsPanel(): ReactNode {
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
       headerAction={undefined}
     >
-      <UsageSettingsPanelBody
-        support={support}
-        cloudAuthorized={cloudAuthorized}
-        servesLocalOnly={negotiatedUsageServesLocalOnly(usageVersion)}
-        ownerControl={ownerControl}
-        client={client}
-        hostNames={hostNames}
-        activeHostId={activeHostId}
-        activeHostLabel={
-          poolServes ? POOL_HOST_LABEL : (scope.activeHost?.name ?? "this host")
-        }
-        hostsResolving={scope.isLoading}
-      />
+      {missingPool ? (
+        <UsageNotice
+          title="Usage needs a personal connection"
+          detail="To see your usage, switch to Traycer cloud or a personal computer."
+          testId="usage-personal-connection-notice"
+        />
+      ) : (
+        <UsageSettingsPanelBody
+          support={support}
+          cloudAuthorized={cloudAuthorized}
+          servesLocalOnly={negotiatedUsageServesLocalOnly(usageVersion)}
+          ownerControl={ownerControl}
+          client={client}
+          hostNames={hostNames}
+          activeHostId={activeHostId}
+          activeHostLabel={
+            viaPool ? POOL_HOST_LABEL : (scope.activeHost?.name ?? "this host")
+          }
+          hostsResolving={scope.isLoading}
+        />
+      )}
     </SettingsPanelShell>
   );
 }

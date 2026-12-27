@@ -1675,3 +1675,47 @@ describe("artifact link whose text is its URL", () => {
     ).toBe("[https://example.com/?a=&amp;](https://example.com/?a=&amp;)");
   });
 });
+
+describe("picture titles", () => {
+  it("writes each title beside its own destination, even an empty one", () => {
+    const picture = {
+      type: "image",
+      attrs: { src: "", alt: "Map", title: "Harbor" },
+    };
+    expect(artifact(picture)).toBe('![Map](<> "Harbor")');
+    const linked = {
+      type: "image",
+      attrs: { ...picture.attrs, href: "", linkTitle: "View" },
+    };
+    expect(artifact(linked)).toBe('[![Map](<> "Harbor")](<> "View")');
+    expect(prompt(linked)).toBe(artifact(linked));
+  });
+
+  it("escapes a plain picture title once in a table", () => {
+    const picture = {
+      type: "image",
+      attrs: { src: "x", alt: "Map", title: 'A "chart" | B' },
+    };
+    expect(artifact(tableDoc([picture]))).toContain(
+      '![Map](x "A \\"chart\\" \\| B")',
+    );
+  });
+
+  it("keeps line breaks in titles from starting another block or row", () => {
+    const link = text("Map", [
+      { type: "link", attrs: { href: "page", title: "A\r\n# B" } },
+    ]);
+    expect(artifact(paragraphDoc([link]))).toBe('[Map](page "A # B")');
+    const picture = {
+      type: "image",
+      attrs: {
+        src: "s",
+        alt: "a",
+        title: "A\nB",
+        href: "h",
+        linkTitle: "C\rD",
+      },
+    };
+    expect(artifact(tableDoc([picture]))).toContain('[![a](s "A B")](h "C D")');
+  });
+});

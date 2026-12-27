@@ -4,7 +4,6 @@
  */
 import {
   BOT_ID,
-  dialogState,
   EPIC_ID,
   KEY,
   OWNER_ID,
@@ -22,11 +21,10 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   ADDED,
-  EVERYWHERE,
-  HANDLE,
   INSTALL,
   IN_ENGINEERING,
-  REMOVED,
+  linearApp,
+  linearAppNone,
   linearServer,
   type Linear,
 } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
@@ -39,12 +37,6 @@ vi.mock(
   "@/components/settings/environment/connector-settings-visit",
   () => import("./connector-settings-visit-mock"),
 );
-
-// The row's way to Linear's own page needs the host runtime, which this tree
-// does not mount.
-vi.mock("@/hooks/bot-connectors/use-linear-workspace-url", () => ({
-  useLinearWorkspaceUrl: () => "https://linear.app",
-}));
 
 setupDialogChannelsHooks();
 
@@ -84,40 +76,6 @@ async function pickTeam(
 }
 
 describe("Linear's changes in the bot's settings window", () => {
-  it("takes a narrowed bot out on Remove, asking nothing, and adding it back sends every team", async () => {
-    const user = userEvent.setup();
-    const server = open({ ...ADDED, choice: IN_ENGINEERING });
-    await screen.findByText(HANDLE);
-
-    await user.click(screen.getByRole("button", { name: "More for Linear" }));
-    await user.click(
-      await screen.findByRole("menuitem", { name: "Remove from Linear" }),
-    );
-
-    await waitFor(() => expect(sent(server)).toEqual([write([])]));
-    await writesSettled();
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    const tile = await screen.findByRole("button", { name: "Add to Linear" });
-    expect(screen.queryByText(HANDLE)).toBeNull();
-
-    await user.click(tile);
-
-    await waitFor(() =>
-      expect(sent(server)).toEqual([write([]), write(["all"])]),
-    );
-  });
-
-  it("adds a removed bot back to every team", async () => {
-    const user = userEvent.setup();
-    const server = open({ ...ADDED, choice: REMOVED });
-
-    await user.click(
-      await screen.findByRole("button", { name: "Add to Linear" }),
-    );
-
-    await waitFor(() => expect(sent(server)).toEqual([write(["all"])]));
-  });
-
   it("sends each team as it is picked", async () => {
     const user = userEvent.setup();
     const server = open(ADDED);
@@ -142,6 +100,7 @@ describe("Linear's changes in the bot's settings window", () => {
     expect(
       await screen.findByRole("button", { name: "Teams 2 teams" }),
     ).not.toBeNull();
+    expect(opsOf(server, "linear-app.change")).toEqual([]);
   });
 
   it("sends every team for a bot that was narrowed", async () => {
@@ -152,24 +111,58 @@ describe("Linear's changes in the bot's settings window", () => {
     await pickTeam(user, list, "All teams");
 
     await waitFor(() => expect(sent(server)).toEqual([write(["all"])]));
+    expect(opsOf(server, "linear-app.change")).toEqual([]);
   });
 
-  it("reads an unavailable name again when the window is reopened", async () => {
+  it("reads the applied title again when the window is reopened", async () => {
     const user = userEvent.setup();
-    const server = open({ ...ADDED, choice: { ...EVERYWHERE, names: [] } });
-    dialogState.queryClient.setDefaultOptions({
-      queries: {
-        ...dialogState.queryClient.getDefaultOptions().queries,
-        staleTime: 60_000,
-      },
-    });
-    await screen.findByText("Name unavailable");
+    const server = open({ ...ADDED, app: linearApp("Reviewer") });
+    await screen.findByText("@Reviewer");
+    const reads = opsOf(server, "linear-app.get").length;
 
-    server.state.mentions = [EVERYWHERE];
+    server.state.linearApp = linearApp("Code reviewer");
     act(() => closeBotSettings());
     act(() => openBotSettings(EPIC_ID, BOT_ID, null, null));
     await user.click(await screen.findByRole("tab", { name: /^Channels/ }));
 
-    expect(await screen.findByText(HANDLE)).not.toBeNull();
+    expect(await screen.findByText("@Code reviewer")).not.toBeNull();
+    expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(reads);
+  });
+
+  it("removes the bot's Linear app without changing its team mention settings", async () => {
+    const user = userEvent.setup();
+    const app = linearApp("Reviewer");
+    const ref = app.linearApp.ref;
+    if (ref === null) throw new Error("Connected Linear has no binding.");
+    const server = open({
+      ...ADDED,
+      app,
+      onAppAction: linearAppNone,
+    });
+
+    await screen.findByRole("button", { name: "More for Linear" });
+    expect(opsOf(server, "linear-app.get")).toContainEqual({
+      op: "linear-app.get",
+      bot: KEY,
+    });
+    expect(opsOf(server, "mention-name.get")).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "More for Linear" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Remove from Linear" }),
+    );
+
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.change")).toEqual([
+        {
+          op: "linear-app.change",
+          action: "disconnect",
+          write: { ...KEY, ...ref },
+        },
+      ]),
+    );
+    await screen.findByRole("button", { name: "Add to Linear" });
+    expect(opsOf(server, "mentions.update")).toEqual([]);
+    expect(opsOf(server, "mention-name.update")).toEqual([]);
   });
 });

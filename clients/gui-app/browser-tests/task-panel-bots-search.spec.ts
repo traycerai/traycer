@@ -102,12 +102,15 @@ test.describe("Bots panel task search for what a bot said", () => {
     );
   });
 
-  test("finds nothing the bot said on a host that cannot search replies", async ({
+  test("does not claim no messages match on a host that cannot search replies", async ({
     page,
   }) => {
     await openBots(page, false, "");
     await page.getByTestId("task-panel-bots-search-input").fill("shipped");
-    await expect(page.getByText("…and no messages match.")).toBeVisible();
+    await expect(
+      page.getByText("No bots or threads match your search."),
+    ).toBeVisible();
+    await expect(page.getByText("…and no messages match.")).toHaveCount(0);
     await expect(
       page.getByTestId("task-panel-bots-search-message"),
     ).toHaveCount(0);
@@ -327,4 +330,23 @@ test.describe("Bots panel search over hundreds of matches on desktop", () => {
     ).toBeLessThan(CONDUCTORS / 4);
     await expectResultsSpacedOneApart(page);
   });
+});
+
+test("partial message search and Retry fit the narrow panel", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await openBots(page, false, "");
+  await page.getByTestId("task-panel-bots-search-input").fill("indexing");
+  const alert = page.getByText("Some hosts could not be searched.");
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(alert).toBeVisible();
+  await expect(retry).toBeVisible();
+  await expect(page.getByText("…and no messages match.")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("partial-320.png") });
+  const box = await retry.boundingBox();
+  const note = await alert.boundingBox();
+  expect(
+    box && note && box.x >= note.x + note.width && box.x + box.width <= 260,
+  ).toBe(true);
 });
