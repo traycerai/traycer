@@ -44,7 +44,7 @@ const LOCAL_HOST = mockLocalHostEntry.hostId;
 const OTHER_HOST = "host-elsewhere";
 
 type ListedCloudChatSummary = CloudChatSummaryV17 &
-  Pick<ChatRecordSummaryStreamV112, "chatKind">;
+  Pick<ChatRecordSummaryStreamV112, "chatKind" | "threadOf">;
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
@@ -408,6 +408,44 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
     };
   }
 
+  async function listWithPlace(
+    chatKind: ChatKind,
+    parentChatId: string | null,
+    threadOf: string | undefined,
+  ): Promise<Harness> {
+    const listed: ListedCloudChatSummary = {
+      ...row("theirs", false, LOCAL_HOST),
+      chatKind,
+      parentChatId,
+      ...(threadOf === undefined ? {} : { threadOf }),
+    };
+    const harness = createHarness(() => [listed]);
+    await mountList(harness);
+    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(harness.listReads()).toBe(1);
+    return harness;
+  }
+
+  function placeUpsert(
+    chatKind: ChatKind,
+    parentChatId: string | null,
+    threadOf: string | undefined,
+    revision: number,
+  ): ChatRecordDelta {
+    const delta = upsert("theirs", "someone-else", "task");
+    if (delta.kind !== "upsert") throw new Error("expected an upsert");
+    return {
+      ...delta,
+      record: {
+        ...delta.record,
+        revision,
+        chatKind,
+        parentChatId,
+        ...(threadOf === undefined ? {} : { threadOf }),
+      },
+    };
+  }
+
   function chatKindInList(
     harness: Harness,
     taskId: string,
@@ -423,6 +461,20 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
     );
     return list?.chats.find((chat) => chat.identity.chatId === "theirs")
       ?.chatKind;
+  }
+
+  function parentInList(harness: Harness): string | null | undefined {
+    const list = harness.queryClient.getQueryData<{
+      chats: ListedCloudChatSummary[];
+    }>(
+      cloudChatListQueryKey({
+        hostId: mockLocalHostEntry.hostId,
+        viewerUserId: VIEWER,
+        taskId: TASK_ID,
+      }),
+    );
+    return list?.chats.find((chat) => chat.identity.chatId === "theirs")
+      ?.parentChatId;
   }
 
   async function reopenAfterKindRead(
@@ -501,6 +553,44 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
         record: { ...delta.record, chatKind: "agent" },
       }),
     ).toBe(true);
+  });
+
+  it("reads again when a worker keeps its role but changes parent", async () => {
+    const harness = await listWithPlace("agent", "old-parent", undefined);
+
+    expect(
+      apply(harness, placeUpsert("agent", "new-parent", undefined, 2)),
+    ).toBe(true);
+    await waitForRead(harness, 2);
+  });
+
+  it("reads again when a worker's parent becomes empty", async () => {
+    const harness = await listWithPlace("agent", "old-parent", undefined);
+
+    expect(apply(harness, placeUpsert("agent", null, undefined, 2))).toBe(true);
+    await waitForRead(harness, 2);
+  });
+
+  it("reads again when a thread keeps its role and parent but changes bot", async () => {
+    const harness = await listWithPlace("thread", "same-parent", "old-bot");
+
+    expect(
+      apply(harness, placeUpsert("thread", "same-parent", "new-bot", 2)),
+    ).toBe(true);
+    await waitForRead(harness, 2);
+  });
+
+  it("reads once for a parent difference while the answer stays stale", async () => {
+    const harness = await listWithPlace("agent", "old-parent", undefined);
+
+    expect(
+      apply(harness, placeUpsert("agent", "new-parent", undefined, 2)),
+    ).toBe(true);
+    await waitForRead(harness, 2);
+    expect(
+      apply(harness, placeUpsert("agent", "new-parent", undefined, 3)),
+    ).toBe(false);
+    expect(harness.listReads()).toBe(2);
   });
 
   it.each([
@@ -703,29 +793,65 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
     expect(harness.listReads()).toBe(4);
   });
 
-  it("reads again after a stale answer follows an undone kind change", async () => {
+  it("keeps the second list answer after an earlier answer names another bot", async () => {
     const answerRows: readonly ListedCloudChatSummary[] = [
-      { ...row("theirs", false, LOCAL_HOST), chatKind: "bot" },
+      {
+        ...row("theirs", false, LOCAL_HOST),
+        chatKind: "agent",
+        parentChatId: "bot-a",
+      },
     ];
-    let pendingAnswer: Promise<readonly ListedCloudChatSummary[]> | null = null;
-    const harness = createHarness(() => pendingAnswer ?? answerRows);
+    const pendingAnswers: Array<Promise<readonly ListedCloudChatSummary[]>> =
+      [];
+    const harness = createHarness(() => pendingAnswers.shift() ?? answerRows);
     await mountList(harness);
 
-    let finishRead: (rows: readonly ListedCloudChatSummary[]) => void = () => {
-      throw new Error("the pending list read has not started");
+    let finishStaleRead: (
+      rows: readonly ListedCloudChatSummary[],
+    ) => void = () => {
+      throw new Error("the stale list read has not started");
     };
-    pendingAnswer = new Promise((resolve) => {
-      finishRead = resolve;
-    });
-    expect(apply(harness, roleUpsert(2, "agent"))).toBe(true);
-    expect(harness.queryClient.isFetching()).toBeGreaterThan(0);
-    void apply(harness, roleUpsert(3, "bot"));
+    pendingAnswers.push(
+      new Promise((resolve) => {
+        finishStaleRead = resolve;
+      }),
+    );
+    expect(apply(harness, placeUpsert("agent", "bot-b", undefined, 2))).toBe(
+      true,
+    );
+    await waitFor(() => expect(harness.listReads()).toBe(2));
 
-    finishRead(answerRows);
-    await waitForRead(harness, 2);
-    pendingAnswer = null;
-    expect(apply(harness, roleUpsert(4, "agent"))).toBe(true);
+    let finishCurrentRead: (
+      rows: readonly ListedCloudChatSummary[],
+    ) => void = () => {
+      throw new Error("the current list read has not started");
+    };
+    pendingAnswers.push(
+      new Promise((resolve) => {
+        finishCurrentRead = resolve;
+      }),
+    );
+    expect(apply(harness, placeUpsert("agent", "bot-a", undefined, 3))).toBe(
+      true,
+    );
+
+    finishStaleRead([
+      {
+        ...row("theirs", false, LOCAL_HOST),
+        chatKind: "agent",
+        parentChatId: "bot-b",
+      },
+    ]);
+    await waitFor(() => expect(harness.listReads()).toBe(3));
+    finishCurrentRead([
+      {
+        ...row("theirs", false, LOCAL_HOST),
+        chatKind: "agent",
+        parentChatId: "bot-a",
+      },
+    ]);
     await waitForRead(harness, 3);
+    expect(parentInList(harness)).toBe("bot-a");
   });
 
   it("leaves a task with no cached list alone", () => {

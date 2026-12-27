@@ -1,4 +1,7 @@
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useMemo, type ReactNode } from "react";
+import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
+import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
+import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
 import {
   archivedChats,
   beforeNowPairs,
@@ -16,21 +19,44 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import {
+  subscribeDoneChange,
+  type DoneChange,
+} from "@/lib/chat-role-change/role-change-store";
 
 /** What the migration made of the person's own chats of the task around. */
 export function MigrationLessonContent(props: {
   readonly lesson: MigrationLessonWindow;
 }): ReactNode {
   const { visit, proceed, close } = props.lesson;
+  const epicId = useEpicStore((state) => state.epicId);
   const { rows, areWhole } = useLessonRows();
   const { pairs, archived } = useMemo(() => {
     const list = lessonChats(rows, visit.migratedAt);
     const sides = beforeNowPairs(list);
     return { pairs: sides, archived: archivedChats(list, sides) };
   }, [rows, visit.migratedAt]);
+  const hostIds = useMemo(
+    () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
+    [rows],
+  );
+  const showDone = useEffectEvent(({ chatId }: DoneChange) => {
+    changeLesson(visit, {
+      view: { ...visit.view, lit: { chatId, from: "before" } },
+    });
+  });
+  useEffect(
+    () =>
+      subscribeDoneChange(epicId, (done) => {
+        showDone(done);
+      }),
+    [epicId],
+  );
   const failed = visit.save === "failed";
   return (
     <>
+      <AskWhatCanChange epicId={epicId} hostIds={hostIds} />
       <DialogHeader>
         <DialogTitle size="lg">What changed in this task</DialogTitle>
         <DialogDescription>
@@ -44,10 +70,11 @@ export function MigrationLessonContent(props: {
         onStateChange={(view) => {
           changeLesson(visit, { view });
         }}
-        nowSlot={null}
+        nowSlot={<RoleChangeHeading epicId={epicId} />}
         showsNumbers={areWhole}
         archived={archived}
         notKnownLine={notKnownLine}
+        nowRowEnd={nowRowEnd}
       />
       <LessonBottomLine
         boxLabel="Don't show for other migrated tasks"
@@ -67,4 +94,8 @@ export function MigrationLessonContent(props: {
 
 function notKnownLine(chat: BeforeNowChat): ReactNode {
   return <NotKnownChatLine chatId={chat.id} />;
+}
+
+function nowRowEnd(chat: BeforeNowChat): ReactNode {
+  return <ChatChangeRowEnd chatId={chat.id} />;
 }

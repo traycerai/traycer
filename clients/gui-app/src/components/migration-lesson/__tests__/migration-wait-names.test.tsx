@@ -52,6 +52,10 @@ vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmChats: () => environmentArm.chats,
 }));
 
+vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
+  AskWhatCanChange: () => null,
+}));
+
 function deferredCloudList() {
   let resolve: (response: CloudListResponse) => void = () => {
     throw new Error("cloud list answer was not initialized");

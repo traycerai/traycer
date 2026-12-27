@@ -19,6 +19,8 @@ export function MigrationWaitContent(props: {
   readonly title: string;
   readonly description: string;
   readonly list: WaitList;
+  /** What stands at the end of the heading of After. */
+  readonly nowSlot: ReactNode;
   /**
    * What a screen reader is told as it changes. The window keeps the focus from
    * the wait to its failure, so the title and the description go unspoken then.
@@ -41,6 +43,7 @@ export function MigrationWaitContent(props: {
         pairs={pairs}
         state={view}
         onStateChange={onViewChange}
+        nowSlot={props.nowSlot}
         spoken={props.spoken}
       />
       <MigrationFooter>

@@ -21,6 +21,8 @@ import {
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { PlainTerminalRecord } from "@traycer/protocol/host/terminal/plain-schemas";
 import { publishHeldEnvironmentArmChatReader } from "@/lib/environment-arm/held-environment-arm-chats";
+import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { EnvironmentArmGraph } from "@/lib/comm-graph/compose-comm-graph-events";
 import {
   createEnvironmentArmLanes,
@@ -47,7 +49,7 @@ export interface EnvironmentArmScope {
   readonly environmentIds: readonly string[];
   /** Each of those environments by the team that owns it. */
   readonly environmentIdByTeamId: ReadonlyMap<string, string>;
-  /** The arm methods the pool's session serves. */
+  /** The arm methods the pool's session serves, the graph's until it says no. */
   readonly supported: ReadonlySet<EnvironmentArmMethod>;
 }
 
@@ -177,7 +179,7 @@ function useEnvironmentArmStates<State, Frame>(
 
 function laneKey(
   method: EnvironmentArmMethod,
-  scope: EnvironmentArmScope,
+  scope: Pick<EnvironmentArmScope, "poolHostId" | "viewerId">,
   environmentId: string,
   scopeId: string,
 ): string {
@@ -425,6 +427,10 @@ interface GraphState {
    * `ended` once the arm ended and holds nothing.
    */
   readonly history: "pending" | "complete" | "ended";
+  /** The stream open now has reached the head, so what it brings next is new. */
+  readonly live: boolean;
+  /** The newest message a live stream brought. */
+  readonly lastArrival: CommGraphEvent | null;
 }
 interface GraphFrame {
   readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
@@ -435,6 +441,8 @@ const NO_GRAPH: GraphState = Object.freeze({
   events: Object.freeze([]),
   cursor: null,
   history: "pending",
+  live: false,
+  lastArrival: null,
 });
 // An ended arm has nothing to hand over: it holds no one's history, and waits
 // for none. Reopened, it starts over from `NO_GRAPH`, since its stream then
@@ -443,6 +451,8 @@ const ENDED_GRAPH: GraphState = Object.freeze({
   events: Object.freeze([]),
   cursor: null,
   history: "ended",
+  live: false,
+  lastArrival: null,
 });
 const graphLanes = createEnvironmentArmLanes<GraphState, GraphFrame>();
 
@@ -459,8 +469,24 @@ export function useEnvironmentArmGraphEvents(
     readEnvironmentArmState,
     readEnvironmentArmState,
   ).graphPending;
-  const scope = useEnvironmentArmScope(
+  const published = useEnvironmentArmScope(
     "environment.communicationGraph.subscribe",
+  );
+  const poolHostId = published?.poolHostId;
+  const client = published?.client;
+  const viewerId = published?.viewerId;
+  const environmentIds = published?.environmentIds;
+  // Not the published scope: each new connection to the pool makes another, and
+  // the arms keep their streams, rows and cursors through it.
+  const scope = useMemo(
+    () =>
+      poolHostId === undefined ||
+      client === undefined ||
+      viewerId === undefined ||
+      environmentIds === undefined
+        ? null
+        : { poolHostId, client, viewerId, environmentIds },
+    [client, environmentIds, poolHostId, viewerId],
   );
   const specs = useMemo(
     () =>
@@ -508,7 +534,10 @@ export function useEnvironmentArmGraphEvents(
                       },
                     };
               },
+              dropped: (state) =>
+                state.live ? { ...state, live: false } : state,
               reduce: (state, frame) => {
+                const live = state.live || frame.caughtUp;
                 const seen = new Set(
                   state.events.map((event) => event.eventId),
                 );
@@ -525,26 +554,48 @@ export function useEnvironmentArmGraphEvents(
                 if (
                   fresh.length === 0 &&
                   cursor === state.cursor &&
-                  history === state.history
+                  history === state.history &&
+                  live === state.live
                 ) {
                   return state;
                 }
+                const arrived = state.live
+                  ? fresh.findLast((event) => !event.historicalUpload)
+                  : undefined;
                 return {
                   events: [...state.events, ...fresh],
                   cursor,
                   history,
+                  live,
+                  lastArrival:
+                    arrived === undefined
+                      ? state.lastArrival
+                      : normalizeCloudEvent(arrived),
                 };
               },
             }),
           ),
     [scope, epicId],
   );
+  // While the pool's connection is made anew, an arm that was refused is let go:
+  // it holds nothing to go on from, and the task can be the team's by the next.
+  useEffect(() => {
+    if (!pending) return;
+    for (const { key } of specs) {
+      if (graphLanes.read(key, NO_GRAPH) === ENDED_GRAPH)
+        graphLanes.reopen(key);
+    }
+  }, [pending, specs]);
   const states = useEnvironmentArmStates(graphLanes, specs, NO_GRAPH);
   return useMemo(
     () => ({
       events: states.flatMap((state) => state.events),
-      historySettled: states.every((state) => state.history !== "pending"),
+      historySettled: states.every(
+        (state) => state.live || state.history === "ended",
+      ),
+      historyRead: states.every((state) => state.history !== "pending"),
       pending,
+      arrivals: states.flatMap((state) => state.lastArrival ?? []),
     }),
     [pending, states],
   );
