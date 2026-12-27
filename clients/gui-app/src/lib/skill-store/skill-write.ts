@@ -129,7 +129,7 @@ export async function answerOrSeen<T>(
   }
 }
 
-/** {@link writeSkillStore}, of which no answer is lost ({@link answerOrSeen}). */
+/** {@link writeSkillStore}, told by the list where its answer is lost ({@link answerOrSeen}). */
 export function writeSkill(
   caller: SkillStoreCaller,
   operation: SkillOperation,
@@ -144,7 +144,7 @@ export function writeSkill(
   );
 }
 
-/** {@link writeTraycerSkillSetting}, of which no answer is lost ({@link answerOrSeen}). */
+/** {@link writeTraycerSkillSetting}, told by the list where its answer is lost ({@link answerOrSeen}). */
 export function turnTraycerSkill(
   caller: SkillStoreCaller,
   name: string,
