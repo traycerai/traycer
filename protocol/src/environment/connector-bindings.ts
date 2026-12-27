@@ -259,6 +259,16 @@ export const connectorTriggerLineSchema = lazySchema(() =>
 );
 export type ConnectorTriggerLine = z.infer<typeof connectorTriggerLineSchema>;
 
+/**
+ * Sent on the usage read by a caller that reads GitHub apart from the other
+ * services, whose bots are counted sooner. An older server ignores both names
+ * and answers for every service, so the caller takes only what it asked for.
+ */
+export const CONNECTOR_USAGE_ONLY_GITHUB_CAPABILITY =
+  "connector-usage-only-github";
+export const CONNECTOR_USAGE_WITHOUT_GITHUB_CAPABILITY =
+  "connector-usage-without-github";
+
 /** Readers also understand the directory of bots reachable by name alone. */
 export const CONNECTOR_USAGE_GITHUB_BOTS_CAPABILITY =
   "connector-usage-github-bots";

@@ -112,7 +112,7 @@ export interface ConnectorRowPage {
   readonly canEdit: boolean;
   /** A write of the page's own holds the rows' actions. */
   readonly held: boolean;
-  readonly usage: ConnectorUsageRead;
+  readonly githubUsage: ConnectorUsageRead;
   readonly providers: readonly ProviderId[];
   readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
   readonly differences: ReadonlyMap<string, ConnectorDifference>;
@@ -121,6 +121,8 @@ export interface ConnectorRowPage {
 
 /** And what the rows of every connector but GitHub take. */
 export interface ConnectorListPage extends ConnectorRowPage {
+  readonly usage: ConnectorUsageRead;
+  readonly usageRefused: boolean;
   readonly pageCurrent: () => boolean;
   readonly onToolIssue: (
     serverId: string,
