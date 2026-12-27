@@ -32,6 +32,8 @@ import {
 } from "@/components/courier/courier-outside-folds";
 import {
   activityTabOrdinals,
+  conversationDemand,
+  conversationPreviewParts,
   previewConversations,
 } from "@/components/courier/outside-activity";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
@@ -299,6 +301,104 @@ it("keeps a restored tab's mixed boundaries without fetching earlier turns", () 
   ]);
 });
 
+it("requests the reply to the previewed question in a shared thread", () => {
+  const ask = (id: string, at: number) => {
+    const message = priya(id, at);
+    return outsideRow({
+      ...message,
+      place: { ...message.place, thread: "shared" },
+    });
+  };
+  const input = inputFor([
+    ask("first", DAY_ONE),
+    ask("second", DAY_ONE + 1),
+    ownerRow("boundary", DAY_ONE + 2),
+    turn("a", DAY_ONE + 3, [posted("one", DAY_ONE + 3, "first")]),
+    turn("b", DAY_ONE + 4, [posted("two", DAY_ONE + 4, "second")]),
+  ]);
+  const [line] = foldOutsideActivity(input).lines.values();
+  const [group] = line.conversations;
+  expect(conversationDemand(group, false)).toEqual([0, 3]);
+  expect(conversationDemand(group, true)).toEqual([0, 3, 1, 4]);
+});
+
+function withMissingRows(
+  input: ActivityInput,
+  missing: readonly number[],
+): ActivityInput {
+  return {
+    ...input,
+    rows: input.rows.map((row, ordinal) => {
+      if (!missing.includes(ordinal)) return row;
+      const entry = input.skeleton[ordinal];
+      if (!entry) throw new Error("Missing index entry for the unloaded row");
+      return {
+        kind: "placeholder",
+        key: entry.rowId,
+        ordinal,
+        entry,
+        provenance: "index",
+      };
+    }),
+  };
+}
+
+it("keeps the latest answer in the preview while an earlier reply on the same line loads", () => {
+  const messages = [
+    outsideRow(priya("export", DAY_ONE)),
+    turn("update", DAY_ONE + 1, [
+      posted("Still exporting", DAY_ONE + 1, "export"),
+    ]),
+    ownerRow("boundary", DAY_ONE + 2),
+    turn("done", DAY_ONE + 3, [posted("Export ready", DAY_ONE + 3, "export")]),
+  ];
+  const input = {
+    ...inputFor(messages),
+    skeleton: rowSkeletonOf("chat", messages),
+  };
+  const cold = withMissingRows(input, [1]);
+  const project = createActivityProjection();
+  for (const state of [cold, input, cold]) {
+    const [line] = compare(project, state).lines.values();
+    const [group] = line.conversations;
+    expect(conversationDemand(group, false)).toEqual([0, 3]);
+    expect(conversationPreviewParts(group).reply?.post?.blockId).toBe(
+      "Export ready",
+    );
+    expect(conversationDemand(group, true)).toEqual([0, 1, 3]);
+  }
+});
+
+it.each([{ missing: [0] }, { missing: [2] }, { missing: [0, 2] }])(
+  "keeps the answer line until rows $missing load",
+  ({ missing }) => {
+    const messages = [
+      outsideRow(priya("question", DAY_ONE)),
+      ownerRow("boundary", DAY_ONE + 1),
+      turn("later", DAY_ONE + 2, [posted("answer", DAY_ONE + 2, "question")]),
+    ];
+    const skeleton = rowSkeletonOf("chat", messages);
+    const input = { ...inputFor(messages), skeleton };
+    const cold = withMissingRows(input, missing);
+    const project = createActivityProjection();
+    const before = compare(project, cold);
+    expect(before.lines.size).toBe(2);
+    const [question, later] = before.lines.values();
+    expect(before.targets.get("answer")?.line).toBe(later.id);
+    const loaded = compare(project, input);
+    expect([...loaded.lines.keys()]).toEqual([question.id]);
+    expect(loaded.targets.get("answer")?.line).toBe(question.id);
+    expect(
+      loaded.lines
+        .get(question.id)
+        ?.conversations[0].parts.map(
+          (part) => part.arrival?.messageId ?? part.post?.blockId,
+        ),
+    ).toEqual(["question", "answer"]);
+    expect(compare(project, cold).targets.get("answer")?.line).toBe(later.id);
+  },
+);
+
 it("shows the next day's counts without loading a mixed turn before the previous line", () => {
   const messages = [
     turn("old", DAY_ONE - 3, [
@@ -469,4 +569,28 @@ it("extends the prefix without rebuilding unchanged carried arrivals on every pa
       ),
     ),
   ).toBe(true);
+});
+
+it("counts an answered arrival once with the worker alone or the bot also replying", () => {
+  const ask = outsideRow(priya("ask", DAY_ONE));
+  if (ask.message.kind !== "external")
+    throw new Error("outside input expected");
+  const workerAnswer = { chatId: "jo", sendId: "reply" };
+  const credited = {
+    ...ask,
+    message: { ...ask.message, replyable: false, workerAnswer },
+  };
+  const project = createActivityProjection();
+  expect(counts(project(inputFor([ask])))[0].answered).toBe(0);
+  for (const messages of [
+    [credited],
+    [credited, turn("bot", DAY_ONE + 1, [posted("block", DAY_ONE + 1, "ask")])],
+  ]) {
+    const result = compare(project, inputFor(messages));
+    expect(counts(result)).toEqual([{ count: 1, answered: 1, active: 0 }]);
+    expect(
+      [...result.lines.values()][0].conversations[0].parts[0].arrival
+        ?.workerAnswer,
+    ).toEqual(workerAnswer);
+  }
 });

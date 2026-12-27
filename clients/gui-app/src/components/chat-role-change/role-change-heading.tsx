@@ -8,6 +8,7 @@ import {
   useDoneChange,
   type DoneChange,
 } from "@/lib/chat-role-change/role-change-store";
+import { holdRoleChangeWindow } from "@/lib/chat-role-change/role-change-windows";
 import { displayTitle } from "@/lib/display-title";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -19,6 +20,7 @@ export function RoleChangeHeading(props: {
   readonly epicId: string;
 }): ReactNode {
   const { epicId } = props;
+  useEffect(() => holdRoleChangeWindow(epicId), [epicId]);
   const done = useDoneChange(epicId);
   const chat = useEpicStore((state) =>
     done === null ? null : chatRow(state.chats.byId, done.chatId),
@@ -33,7 +35,7 @@ export function RoleChangeHeading(props: {
 }
 
 /** Only the names in it are cut. With little room it takes more lines first. */
-function Sentence(props: {
+export function Sentence(props: {
   readonly done: DoneChange;
   readonly chat: ChatProjection;
 }): ReactNode {

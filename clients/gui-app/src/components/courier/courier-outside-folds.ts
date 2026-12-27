@@ -39,6 +39,7 @@ import {
   activityLine,
   canHaveActivityReply,
   deliveries,
+  groupPostedAnswers,
   previewConversations,
   recordDelivery,
   type Delivery,
@@ -1123,12 +1124,14 @@ function assemble(next: Revision, prior: Projection | null): Projection {
     };
   }
   const walk = groupRows(input, decisions);
+  groupPostedAnswers(walk.order, walk.index);
   for (const item of walk.order) {
     if ("kind" in item) {
       positions.set(item.key, output.rows.length);
       output.rows.push(item);
       continue;
     }
+    if (!item.parts.length) continue;
     if (
       item.replySearchAfter !== null &&
       item.replySearchAfter >= walk.lastMixedGap

@@ -38,7 +38,7 @@ const CAUSES: Readonly<Partial<Record<string, string>>> = {
   [ONE_AT_A_TIME]: "only one chat can be changed at a time",
 };
 
-function causeWords(
+export function causeWords(
   { reason, connections }: Refusal,
   { computer }: RefusalSubject,
 ): string | null {

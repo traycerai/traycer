@@ -4,15 +4,13 @@ import {
   ChangeToSheet,
 } from "@/components/chat-role-change/change-to";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
+import { useOfferedPlaces } from "@/components/chat-role-change/use-offered-places";
 import type { PhoneRow } from "@/components/migration-lesson/before-now-view";
-import { wholeChatList } from "@/components/migration-lesson/use-lesson-rows";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   changeChatRole,
   refuseWhileOff,
@@ -27,18 +25,9 @@ import {
   type Refusal,
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
-import {
-  isOwnWorker,
-  offeredPlaces,
-  useComputerIsOff,
-  useLacksRoleChange,
-  useSupportedChanges,
-  type OfferedPlace,
-} from "@/lib/chat-role-change/supported-changes";
+import { useComputerIsOff } from "@/lib/chat-role-change/supported-changes";
 import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
 import { displayTitle } from "@/lib/display-title";
-import { isEditableRole } from "@/lib/epic-permissions";
-import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import { cn } from "@/lib/utils";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
@@ -282,34 +271,4 @@ function TryAgain({
       Try again
     </Button>
   );
-}
-
-/**
- * What the list of the chat offers, `null` where it has no button. Nothing yet
- * for a computer that is off and was not asked before.
- */
-function useOfferedPlaces({
-  epicId,
-  chat,
-  hostId,
-}: Omit<RowEndProps, "phone">): readonly OfferedPlace[] | null {
-  const supported = useSupportedChanges(epicId, hostId);
-  const isOff = useComputerIsOff(hostId);
-  const lacksChange = useLacksRoleChange(hostId);
-  const powers = useChatRowPowers(chat.id, hostId);
-  const mayEdit = isEditableRole(useEpicPermissionRole());
-  const isAssistants = useIsAssistantTask(epicId);
-  const isListWhole = useEpicStore((state) => wholeChatList(state) !== null);
-  if (
-    !isOwnWorker(chat) ||
-    powers !== "full" ||
-    !mayEdit ||
-    isAssistants ||
-    // Nothing is sent to a computer that is off, so there it does not matter.
-    (!isListWhole && !isOff)
-  )
-    return null;
-  if (supported === null) return isOff && !lacksChange ? [] : null;
-  const offered = offeredPlaces(supported, "agent");
-  return offered.length === 0 ? null : offered;
 }
