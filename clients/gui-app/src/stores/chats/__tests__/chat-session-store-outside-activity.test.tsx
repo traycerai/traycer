@@ -4,6 +4,7 @@ import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/ag
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   createChatSessionStore,
+  HYDRATION_REQUEST_TIMEOUT_MS,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { jumpLandingPlace } from "@/components/chat/chat-messages-scroll-helpers";
@@ -46,7 +47,7 @@ function coldChat(
   index: TranscriptIndex,
   kind: "agent" | "bot",
   minor: number,
-  mixed: readonly number[],
+  mixed: readonly number[] | null,
 ) {
   const session = fakeStreams(true, minor);
   const handle = createChatSessionStore({
@@ -61,7 +62,7 @@ function coldChat(
   connect(stream);
   const base = chatOf(80, () => false);
   const entries = base.entries.map((entry, ordinal): RowSkeletonEntry => {
-    if (minor < current) return entry;
+    if (minor < current || mixed === null) return entry;
     if (mixed.includes(ordinal))
       return { ...entry, outside: { kind: "mixed", outsideOnly: true } };
     if (ordinal % 2 === 1)
@@ -271,3 +272,65 @@ it("finishes a mixed tail even when a carried viewport only names an older conve
   expect(chat.state().snapshotLoaded).toBe(true);
   expect(chat.asked()).toEqual([[79, 79], [38, 38]]);
 });
+
+it.each([51, 79])(
+  "adopts the outstanding mixed row %i through a live restream",
+  (ordinal) => {
+    const chat = coldChat("focused", "bot", current, [ordinal]);
+    chat.open();
+    const loaded = chat.draw(AT_THE_NEWEST);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([[ordinal, ordinal]]);
+    act(chat.live);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([[ordinal, ordinal]]);
+    act(chat.serve);
+    expect(loaded.current).toBe(true);
+    expect(chat.state().messages.map((message) => message.messageId)).toEqual([
+      `u-${ordinal}`,
+    ]);
+    expect(chat.asked()).toEqual([[ordinal, ordinal]]);
+  },
+);
+
+it("retries an unanswered mixed opening read after its original deadline", () => {
+  const chat = coldChat("focused", "bot", current, [51]);
+  chat.open();
+  const loaded = chat.draw(AT_THE_NEWEST);
+  act(() => chat.chunk(0, 80));
+  act(() => {
+    vi.advanceTimersByTime(100);
+  });
+  act(chat.live);
+  act(() => chat.chunk(0, 80));
+  act(() => {
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS - 101);
+  });
+  expect(chat.asked()).toEqual([[51, 51]]);
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(chat.asked()).toEqual([[51, 51], [51, 51]]);
+  act(chat.serve);
+  expect(loaded.current).toBe(true);
+});
+
+it.each([
+  { index: "focused", kind: "bot" },
+  { index: "detailed", kind: "agent" },
+] satisfies { index: TranscriptIndex; kind: "bot" | "agent" }[])(
+  "repeats the ordinary $kind tail read on adoption in $index",
+  ({ index, kind }) => {
+    const chat = coldChat(index, kind, current, null);
+    chat.open();
+    const loaded = chat.draw(AT_THE_NEWEST);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([[60, 79]]);
+    act(chat.live);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([[60, 79], [60, 79]]);
+    act(chat.serve);
+    expect(loaded.current).toBe(true);
+    expect(chat.asked()).toEqual([[60, 79], [60, 79]]);
+  },
+);

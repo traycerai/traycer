@@ -11211,7 +11211,7 @@ function buildChatSessionStore(
       client: ChatStreamClientHandle,
       range: OrdinalRange,
     ): RangeDeclaration | null =>
-      heldRecordsStoppedAt === connectionEpoch
+      heldRecordsStoppedAt === connectionEpoch || openingRead?.range === range
         ? null
         : rangeRecordCache.declare(
             client.heldRecordsLine(),
@@ -13759,7 +13759,7 @@ function buildChatSessionStore(
      * The read out for the rows of `openingTranscript`. One at a time: what
      * else is on screen is asked for once it is answered.
      */
-    let openingRead: string | null = null;
+    let openingRead: HydrationRequest | null = null;
 
     // A deferred first snapshot keeps the painted opening on screen, but
     // subsequent chunks and range replies already belong to the live window.
@@ -13784,14 +13784,22 @@ function buildChatSessionStore(
         get().heldReadOrdinals,
       );
       if (range === null) return;
-      openingRead = uuidv4();
-      streamClient.requestTranscriptRange({
-        requestId: openingRead,
+      openingRead = {
+        requestId: uuidv4(),
         epoch: transcriptWindow.epoch,
-        fromOrdinal: range.fromOrdinal,
-        toOrdinal: range.toOrdinal - 1,
-        maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
-      });
+        range,
+        deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+        speculative: false,
+      };
+      // Only mixed rows are needed by the line itself. Ordinary opening
+      // reads still yield to the live snapshot's own request.
+      const mixed =
+        transcriptWindow.outsideView !== undefined &&
+        transcriptWindow.skeleton
+          .slice(range.fromOrdinal, range.toOrdinal)
+          .some((entry) => entry?.outside?.kind === "mixed");
+      if (mixed) sendHydrationRequest(streamClient, openingRead, null, false);
+      else sendLoadRange(streamClient, openingRead, null);
     };
 
     const takeOpeningRows = (
@@ -13815,11 +13823,13 @@ function buildChatSessionStore(
     }: Parameters<ChatStreamCallbacks["onRange"]>[0]): boolean => {
       if (
         openingRead === null ||
-        range.requestId !== openingRead ||
+        range.requestId !== openingRead.requestId ||
         !matchesChat(options, epicId, chatId)
       )
         return false;
       openingRead = null;
+      recovery.closeRange(range.requestId);
+      takeHydrationRequestMark(range.requestId);
       return takeOpeningRows((window) =>
         applyRangeResponse(window, range, null, null),
       );
@@ -15939,6 +15949,40 @@ function buildChatSessionStore(
         requestResnapshotOnceForEpoch(window.epoch);
     };
 
+    // An opening read is already on this connection. Keep its original
+    // deadline and body evidence only while the same index owns its seats.
+    const adoptOpeningRead = (window: TranscriptWindow): void => {
+      const read = openingRead;
+      if (!read) return;
+      openingRead = null;
+      if (
+        read.epoch !== window.epoch ||
+        window.invalidated ||
+        read.range.toOrdinal > window.rowCount ||
+        hydrationRequestMarks.get(read.requestId)?.connectionEpoch !==
+          connectionEpoch ||
+        hydrationWaitWasSuperseded(read)
+      )
+        return;
+      if (read.range.toOrdinal === transcriptTailEnd(window)) pendingTail = read;
+      awaitHydration(read);
+    };
+
+    const keepOpeningRead = (
+      before: TranscriptWindow,
+      window: TranscriptWindow,
+      keepRequests: Set<string>,
+    ): void => {
+      if (
+        openingRead !== null &&
+        recovery.range(openingRead.requestId) !== undefined &&
+        openingRead.epoch === before.epoch &&
+        before.epoch === window.epoch &&
+        !window.invalidated
+      )
+        keepRequests.add(openingRead.requestId);
+    };
+
     const crossSnapshotBoundary = (
       frame: ChatWindowedSnapshotFrame,
       before: TranscriptWindow,
@@ -15964,6 +16008,7 @@ function buildChatSessionStore(
       if (frame.snapshot.indexRevision === null) {
         suffixStream = suffix?.base === null ? connectionEpoch : null;
       }
+      keepOpeningRead(before, window, keepRequests);
       resetHydration(window.epoch, keepRequests);
       recovery.authorityBoundary({
         epoch: window.epoch,
@@ -16281,6 +16326,7 @@ function buildChatSessionStore(
           imageWitnesses.invalidateAll();
           clearBufferedDeltasForSnapshotBoundary(rebased, window);
         }
+        adoptOpeningRead(window);
         window = reconcileUnconfirmedColdSnapshotWrites({
           window,
           snapshot: frame.snapshot,
