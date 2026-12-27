@@ -291,8 +291,9 @@ export function sortedWorkers(
 ): ReadonlyArray<ListedWorker> {
   if (sort === "status") return workers;
   if (sort === "name") {
+    const titleOrder = new Intl.Collator(undefined, { sensitivity: "base" });
     return workers.toSorted((left, right) =>
-      left.title.localeCompare(right.title, undefined, { sensitivity: "base" }),
+      titleOrder.compare(left.title, right.title),
     );
   }
   const at = ({ chat }: ListedWorker): number =>

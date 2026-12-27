@@ -42,13 +42,6 @@ export interface UseSlashCommandsParams {
 
 export const NO_LOCAL_SLASH_COMMANDS: ReadonlyArray<SlashCommand> = [];
 
-function compareCommandNames(left: SlashCommand, right: SlashCommand): number {
-  return left.name.localeCompare(right.name, undefined, {
-    sensitivity: "base",
-    numeric: true,
-  });
-}
-
 export function useSlashCommands(
   query: string,
   params: UseSlashCommandsParams,
@@ -81,10 +74,14 @@ export function useSlashCommandsRead(
       source: "provider",
       preview: slashCommandPreview(command),
     }));
+    const nameOrder = new Intl.Collator(undefined, {
+      sensitivity: "base",
+      numeric: true,
+    });
     return dedupeSlashCommands([
       ...localCommands,
       ...providerCommands,
-    ]).toSorted(compareCommandNames);
+    ]).toSorted((left, right) => nameOrder.compare(left.name, right.name));
   }, [commandsQuery.data?.commands, localCommands]);
   const data = useMemo<ReadonlyArray<SlashCommand>>(
     () => rankSlashCommands(allCommands, trimmed),

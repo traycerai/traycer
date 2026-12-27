@@ -1322,6 +1322,39 @@ describe("formatMessageTimeWithSeconds", () => {
 });
 
 describe("formatFullTimestamp", () => {
+  it("shares a formatter across rows but reads fresh defaults on the next render", async () => {
+    const Original = Intl.DateTimeFormat;
+    let locale = "en-US";
+    let timeZone = "America/Los_Angeles";
+    const formats = vi
+      .spyOn(Intl, "DateTimeFormat")
+      .mockImplementation(function (locales, options) {
+        return new Original(locales ?? locale, { timeZone, ...options });
+      });
+    try {
+      const first = formatFullTimestamp(BASE);
+      expect(formatFullTimestamp(BASE + MINUTE_MS)).not.toBe(first);
+      expect(formats).toHaveBeenCalledTimes(1);
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      locale = "fr-FR";
+      timeZone = "Europe/Paris";
+      expect(formatFullTimestamp(BASE)).toBe(
+        new Original(locale, {
+          timeZone,
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          second: "2-digit",
+        }).format(BASE),
+      );
+    } finally {
+      formats.mockRestore();
+    }
+  });
+
   it("restores the weekday, year and seconds that formatMessageTime drops", () => {
     const timestamp = new Date(2026, 3, 23, 15, 45, 12).getTime();
 

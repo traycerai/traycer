@@ -1,3 +1,4 @@
+import { createLocalDateFormatter } from "@/lib/local-date-formatter";
 import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 
@@ -242,19 +243,22 @@ export function relativeTimeInSentence(at: number, now: number): string {
     : label;
 }
 
+const shortDate = createLocalDateFormatter({ month: "short", day: "numeric" });
+const shortDateWithYear = createLocalDateFormatter({
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+
 /**
  * "Mar 5", and "Mar 5, 2025" once the date is not in `now`'s year: past a few
  * weeks a bare month and day is as likely last year's as this one's.
  */
 function formatShortDate(timestamp: number, now: number): string {
-  const sameYear =
-    new Date(timestamp).getFullYear() === new Date(now).getFullYear();
-  return new Date(timestamp).toLocaleDateString(
-    undefined,
-    sameYear
-      ? { month: "short", day: "numeric" }
-      : { month: "short", day: "numeric", year: "numeric" },
-  );
+  const date = new Date(timestamp);
+  return date.getFullYear() === new Date(now).getFullYear()
+    ? shortDate(date)
+    : shortDateWithYear(date);
 }
 
 /**
@@ -474,6 +478,16 @@ function isSameLocalDay(a: number, b: number): boolean {
   );
 }
 
+const minuteTime = createLocalDateFormatter({
+  hour: "numeric",
+  minute: "2-digit",
+});
+const secondTime = createLocalDateFormatter({
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
 function formatDayScopedTime(
   timestamp: number,
   now: number,
@@ -482,12 +496,8 @@ function formatDayScopedTime(
   // No `hour12` here, unlike `formatResetDateTime`. A transcript stamp reads
   // down a column of times the viewer scans, so it should be written the way
   // their own locale writes a clock - "15:45" where that is the convention.
-  const time = new Date(timestamp).toLocaleTimeString(
-    undefined,
-    precision === "second"
-      ? { hour: "numeric", minute: "2-digit", second: "2-digit" }
-      : { hour: "numeric", minute: "2-digit" },
-  );
+  const date = new Date(timestamp);
+  const time = precision === "second" ? secondTime(date) : minuteTime(date);
   if (isSameLocalDay(timestamp, now)) return time;
   return `${formatShortDate(timestamp, now)}, ${time}`;
 }
@@ -556,6 +566,16 @@ export function hasRenderableMessageTime(timestamp: number): boolean {
   return !Number.isNaN(new Date(timestamp).getTime());
 }
 
+const fullTimestamp = createLocalDateFormatter({
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
 /**
  * The unabridged form of a message stamp - weekday, full date, year and time
  * to the second - for the hover label behind {@link formatMessageTime}'s
@@ -567,15 +587,7 @@ export function hasRenderableMessageTime(timestamp: number): boolean {
  * needs no `now` and never goes stale.
  */
 export function formatFullTimestamp(timestamp: number): string {
-  return new Date(timestamp).toLocaleString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return fullTimestamp(new Date(timestamp));
 }
 
 /**
