@@ -134,6 +134,10 @@ export function SkillsPage(props: {
     deletedRows: lists.deletedRows,
     deletedRead: lists.deletedRead,
     setTab,
+    showHistory: () => {
+      kept.history.onReset();
+      setTab("history");
+    },
   });
   const { openManually } = selection;
   // A press on a tab, and a bell row about the environment, show that tab with
@@ -494,6 +498,7 @@ function OpenedOverTabs(props: {
           skill={shown.skill}
           listed={read.list.skills}
           historyAt={shown.historyAt}
+          onHistoryMissing={props.selection.toHistory}
           deleted={props.selection.keptForText}
           afterReview={props.selection.afterReview}
           onUnsaved={props.selection.onUnsaved}
@@ -520,6 +525,7 @@ function OpenedOverTabs(props: {
           row={shown.row}
           owner={ownerOf(environment)}
           historyAt={shown.historyAt}
+          onHistoryMissing={props.selection.toHistory}
           onClose={close}
         />
       ) : null}
@@ -610,6 +616,8 @@ interface PageSelection {
   readonly close: () => void;
   /** Closes what is open and drops an ask that has not opened yet. */
   readonly clear: () => void;
+  /** The same, for the page's History, which has what the open skill's own does not. */
+  readonly toHistory: () => void;
   /**
    * How many asks have opened something here, so each opens its dialog
    * afresh, on the asked tab and entry, though that skill's was open.
@@ -632,6 +640,8 @@ function usePageSelection(input: {
   readonly deletedRows: readonly DeletedRow[] | undefined;
   readonly deletedRead: boolean;
   readonly setTab: (tab: SkillsPageTab) => void;
+  /** Shows the page's History, with nothing set there before to hide a change. */
+  readonly showHistory: () => void;
 }): PageSelection {
   const {
     environmentId,
@@ -641,6 +651,7 @@ function usePageSelection(input: {
     deletedRows,
     deletedRead,
     setTab,
+    showHistory,
   } = input;
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const [askCount, setAskCount] = useState(0);
@@ -660,6 +671,11 @@ function usePageSelection(input: {
   });
   const text = useKeptForText(open, queue.shown);
   const shown = text.kept ?? queue.shown;
+  const leave = (gone: OpenOverList | null): void => {
+    const toHistory = gone?.kind === "history";
+    if (toHistory) showHistory();
+    setOpen(gone === null || toHistory ? null : { kind: "gone" });
+  };
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
   if (queue.afterDecision !== null) {
@@ -670,7 +686,7 @@ function usePageSelection(input: {
     text.kept === null &&
     goneFromLists(open, list, shown, deletedRead)
   )
-    setOpen(writing || list === null ? null : { kind: "gone" });
+    leave(writing || list === null ? null : open);
   useEffect(() => {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);
@@ -679,6 +695,7 @@ function usePageSelection(input: {
     environmentId,
     listState,
     setTab,
+    showHistory,
     openAsked: (asked) => {
       setAskCount((count) => count + 1);
       forget();
@@ -702,6 +719,10 @@ function usePageSelection(input: {
       setOpen(onceClosed);
     },
     clear: () => show(null),
+    toHistory: () => {
+      show(null);
+      showHistory();
+    },
     askCount,
     keptForText: text.kept !== null,
     afterReview,
@@ -913,9 +934,10 @@ function useBellReview(input: {
   readonly environmentId: string;
   readonly listState: AskedList | undefined;
   readonly setTab: (tab: SkillsPageTab) => void;
+  readonly showHistory: () => void;
   readonly openAsked: (asked: OpenOverList) => void;
 }): { readonly clearReview: () => void } {
-  const { environmentId, listState, setTab, openAsked } = input;
+  const { environmentId, listState, setTab, showHistory, openAsked } = input;
   const list = useSkillListQuery(environmentId);
   const deleted = useDeletedSkillsQuery(environmentId);
   const asked = useSkillReviewAsked(environmentId);
@@ -956,7 +978,11 @@ function useBellReview(input: {
     setPending(null);
     if (skillReviewStillAsked(pending.ask)) {
       if ("opens" in standing) openAsked(standing.opens);
-      else if (standing.kind === "gone") setGoneAskId(pending.ask.id);
+      else if (standing.kind === "gone") {
+        if (pending.ask.review.opens.kind === "review")
+          setGoneAskId(pending.ask.id);
+        else showHistory();
+      }
     }
   }
   useEffect(() => {

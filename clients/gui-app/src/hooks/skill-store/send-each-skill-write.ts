@@ -23,6 +23,7 @@ export interface SentEach<Item> {
   readonly failed: number;
   /** Of one or more that failed, nobody knows whether they did. */
   readonly unknown: boolean;
+  /** Where that is so of one, it says it of all. */
   readonly firstError: Error | null;
 }
 
@@ -50,7 +51,7 @@ export async function sendEachSkillWrite<Item>(
   const done: Item[] = [];
   let stale = 0;
   let failed = 0;
-  let unknown = false;
+  const lost: Item[] = [];
   let firstError: Error | null = null;
   const ended: Error[] = [];
   await mapWithConcurrency(items, WRITTEN_AT_ONCE, async (item) => {
@@ -75,11 +76,20 @@ export async function sendEachSkillWrite<Item>(
         return;
       }
       failed += 1;
-      if (error instanceof SkillWriteUnknownError) unknown = true;
+      if (error instanceof SkillWriteUnknownError) lost.push(item);
       if (firstError === null)
         firstError = error instanceof Error ? error : new Error(String(error));
     }
   });
   if (ended.length > 0) throw ended[0];
-  return { done, stale, failed, unknown, firstError };
+  return {
+    done,
+    stale,
+    failed,
+    unknown: lost.length > 0,
+    firstError:
+      lost.length > 0
+        ? new SkillWriteUnknownError(items.length > 1)
+        : firstError,
+  };
 }

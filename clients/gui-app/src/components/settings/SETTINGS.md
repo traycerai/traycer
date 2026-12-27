@@ -1469,7 +1469,8 @@ approval, History and Installed keep these in `useTableRows` and draw them with
 `table-rows.tsx`; Shared has its own model, since a task holds bots there. The
 page holds what the person set on Shared (`skill-list-view.ts`) and on the other
 three (`use-kept-tables.ts`), so a visit to another tab keeps it, and what Add
-skill is open on. What the bell opens on a tab is never hidden by it. From elsewhere on the page,
+skill is open on. What the bell opens on a tab is never hidden by it, and a change
+that can no longer be opened shows the page's History, never another change. From elsewhere on the page,
 `showList` opens the list with given ticks and `moveToTab` shows another tab
 with the keyboard on its button. A bot's **Browse** in its settings and
 **Skills** in its row's menu (`hooks/skill-store/use-open-bot-skills.ts`) open
@@ -1544,9 +1545,12 @@ only what the person changed, and changes go one after the other: a control stay
 on while it saves, so that it keeps the keyboard.
 
 Every write of the page goes through `lib/skill-store/skill-write.ts`. One whose
-answer is lost can be made all the same, so the store is read then: what it holds
-is told as a success, only what it does not as a failure, and where it can't be
-read either, that the change may have been made.
+answer is lost can be made all the same, or be made yet, so it is never told as a
+failure. The list is read once: what it shows without doubt to be so is told as a
+success, and anything else as a change that may have been made. Adding, editing,
+approving, declining and going back to an older version are always the second,
+since the list tells neither whose text a skill has nor which change was decided
+on.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,

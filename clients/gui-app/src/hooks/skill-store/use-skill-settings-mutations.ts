@@ -67,7 +67,6 @@ function useSkillSettingWrite<Picked>(
       picked: Picked,
       held: SettingsHeld,
     ) => readonly SkillSettingChange[];
-    readonly isHeld: (picked: Picked, held: SettingsHeld) => boolean;
     /** The settings once it is made, which show where they can't be read again. */
     readonly leaves: (picked: Picked, held: SettingsHeld) => SettingsHeld;
     readonly failure: (picked: Picked) => string;
@@ -98,20 +97,20 @@ function useSkillSettingWrite<Picked>(
       if (auth === null || userId === null) throw new Error("Sign in again.");
       const press = crypto.randomUUID();
       const caller = { auth, environmentId, userId };
-      await answerOrSeen(
-        async () => {
-          for (const change of write.changes(picked, held()))
+      for (const change of write.changes(picked, held()))
+        await answerOrSeen(
+          async () => {
             await writeSkillSetting(caller, press, change);
-          return true;
-        },
-        async () => {
-          const [list, repositories] = await Promise.all([
-            readList(caller),
-            readRepositories(caller),
-          ]);
-          return write.isHeld(picked, { list, repositories }) ? true : null;
-        },
-      );
+            return true;
+          },
+          async () => {
+            const [list, repositories] = await Promise.all([
+              readList(caller),
+              readRepositories(caller),
+            ]);
+            return isHeld(change, { list, repositories }) ? true : null;
+          },
+        );
     },
     onError: (error, picked) => {
       // The account changed before an answer: nothing here is this person's
@@ -147,6 +146,38 @@ function useSkillSettingWrite<Picked>(
   });
 }
 
+function isHeld(change: SkillSettingChange, held: SettingsHeld): boolean {
+  const { list } = held;
+  if (list === null) return false;
+  switch (change.setting) {
+    case "agents_change_skills":
+      return list.agentsChangeSkills === change.on;
+    case "later_traycer_skills":
+      return list.laterTraycerSkillsOn === change.on;
+    case "new_skills": {
+      const { start } = change;
+      const { newSkillsIn, newSkillsMode } = list;
+      return start.as === "pull_request"
+        ? newSkillsIn?.sourceId === start.sourceId &&
+            newSkillsIn.folder === start.folder
+        : newSkillsIn === null && newSkillsMode === start.as;
+    }
+    case "later_repository_skills": {
+      const { to } = change;
+      const follow = followHeld(held, change.sourceId);
+      if (follow === null) return false;
+      switch (to.set) {
+        case "on":
+          return follow.laterOn === to.on;
+        case "agents_propose":
+          return follow.agentsPropose === to.agentsPropose;
+        case "applies_to":
+          return sameAppliesTo(appliesToOf(follow.places), to.appliesTo);
+      }
+    }
+  }
+}
+
 function withList(
   held: SettingsHeld,
   change: Partial<SkillList>,
@@ -161,7 +192,6 @@ function withList(
 export function useSkillsSwitch(environmentId: string) {
   return useSkillSettingWrite<boolean>(environmentId, {
     changes: (on) => [{ setting: "agents_change_skills", on }],
-    isHeld: (on, { list }) => list?.agentsChangeSkills === on,
     leaves: (on, held) => withList(held, { agentsChangeSkills: on }),
     failure: (on) =>
       on
@@ -185,14 +215,6 @@ export function useNewSkillsStartChange(
 ) {
   return useSkillSettingWrite<NewSkillsStart>(environmentId, {
     changes: (start) => [{ setting: "new_skills", start }],
-    isHeld: (start, { list }) => {
-      if (list === null) return false;
-      const { newSkillsIn, newSkillsMode } = list;
-      return start.as === "pull_request"
-        ? newSkillsIn?.sourceId === start.sourceId &&
-            newSkillsIn.folder === start.folder
-        : newSkillsIn === null && newSkillsMode === start.as;
-    },
     leaves: (start, held) =>
       withList(
         held,
@@ -209,7 +231,6 @@ export function useNewSkillsStartChange(
 export function useLaterTraycerSkillsChange(environmentId: string) {
   return useSkillSettingWrite<boolean>(environmentId, {
     changes: (on) => [{ setting: "later_traycer_skills", on }],
-    isHeld: (on, { list }) => list?.laterTraycerSkillsOn === on,
     leaves: (on, held) => withList(held, { laterTraycerSkillsOn: on }),
     failure: () => NEW_SKILLS_FAILED,
   });
@@ -279,10 +300,6 @@ export function useLaterRepositorySkillsChange(
         ? [mode]
         : [mode, turned];
     },
-    isHeld: (start, held) => {
-      const follow = followHeld(held, sourceId);
-      return follow !== null && laterSkillsStart(follow) === start;
-    },
     leaves: (start, held) =>
       withFollow(held, sourceId, () =>
         start === "off"
@@ -308,12 +325,6 @@ export function useLaterRepositorySkillsAppliesToChange(
         appliesTo: appliesToWire(appliesTo),
       }),
     ],
-    isHeld: (appliesTo, held) => {
-      const follow = followHeld(held, sourceId);
-      return (
-        follow !== null && sameAppliesTo(appliesToOf(follow.places), appliesTo)
-      );
-    },
     leaves: (appliesTo, held) =>
       withFollow(held, sourceId, ({ places }) => ({
         places: placesAfter(appliesTo, places),

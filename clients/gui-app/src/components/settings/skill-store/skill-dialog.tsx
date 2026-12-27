@@ -114,6 +114,8 @@ export function SkillDialog(props: {
   readonly bot: BotPlace | null;
   /** The version a chat's card asked for: the dialog opens on History with it chosen. */
   readonly historyAt: string | null;
+  /** Its History does not have that version, or no longer. */
+  readonly onHistoryMissing: () => void;
   /** Somebody deleted it, and it is still here for what the person typed. */
   readonly deleted: boolean;
   /** Opened again by closing the review of what waits on it, whose button gets the keyboard back. */
@@ -221,6 +223,9 @@ export function SkillDialog(props: {
             environmentId={environmentId}
             skill={skill}
             openedAt={props.historyAt}
+            onMissing={() => {
+              if (!unsaved) props.onHistoryMissing();
+            }}
           />
         }
         opensOnHistory={props.historyAt !== null}
@@ -333,6 +338,7 @@ export function RemovedSkillDialog(props: {
   /** Whose the skill is: the environment it was removed from. */
   readonly owner: SkillOwner;
   readonly historyAt: string;
+  readonly onHistoryMissing: () => void;
   readonly onClose: () => void;
 }): ReactNode {
   const { skill } = props.row;
@@ -374,6 +380,7 @@ export function RemovedSkillDialog(props: {
           owner={props.owner}
           inUseVersion={removal}
           openedAt={props.historyAt}
+          onMissing={props.onHistoryMissing}
           restore={null}
         />
       }
