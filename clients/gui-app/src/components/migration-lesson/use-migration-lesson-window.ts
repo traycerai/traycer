@@ -46,6 +46,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
   EpicMigrationSlice,
   OpenEpicState,
+  OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 
 /** A save without an answer by then counts as not saved. */
@@ -56,6 +57,15 @@ const SAVE_ANSWER_WITHIN_MS = 10_000;
  * of a chat can overtake each read of the list, and the next is 20 s later.
  */
 const WHOLE_LIST_WITHIN_MS = 30_000;
+
+/**
+ * Since when each session waits for that list, in the status cycle it is in. The
+ * time runs on while another task is in front, as the list is read there too.
+ */
+const waitsForListSince = new WeakMap<
+  OpenEpicStoreHandle,
+  { readonly cycle: number; readonly since: number }
+>();
 
 export interface MigrationLessonWindow {
   readonly shows: "lesson";
@@ -195,15 +205,23 @@ function useTaskMoment(
 }
 
 function useListIsLate(waits: boolean): boolean {
+  const handle = useOpenEpicHandle();
+  const cycle = useEpicStore((state) => state.statusCycle);
   const [isLate, setIsLate] = useState(false);
   useEffect(() => {
     if (!waits) return;
-    const timer = setTimeout(() => setIsLate(true), WHOLE_LIST_WITHIN_MS);
+    const held = waitsForListSince.get(handle);
+    const since = held?.cycle === cycle ? held.since : Date.now();
+    waitsForListSince.set(handle, { cycle, since });
+    const timer = setTimeout(
+      () => setIsLate(true),
+      Math.max(0, since + WHOLE_LIST_WITHIN_MS - Date.now()),
+    );
     return () => {
       clearTimeout(timer);
       setIsLate(false);
     };
-  }, [waits]);
+  }, [handle, cycle, waits]);
   return isLate;
 }
 

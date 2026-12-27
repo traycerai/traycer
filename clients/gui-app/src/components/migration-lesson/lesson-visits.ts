@@ -125,9 +125,10 @@ function useWaitIsOver(waits: boolean): boolean {
     }
     const since = waitingSince.get(handle) ?? Date.now();
     waitingSince.set(handle, since);
+    // A browser takes a delay far below 0 for one of many days.
     const timer = setTimeout(
       () => setIsOver(true),
-      since + WAIT_FOR_LESSON_MS - Date.now(),
+      Math.max(0, since + WAIT_FOR_LESSON_MS - Date.now()),
     );
     return () => {
       clearTimeout(timer);
