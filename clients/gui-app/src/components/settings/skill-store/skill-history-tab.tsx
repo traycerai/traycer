@@ -272,7 +272,13 @@ function useOpenedEntry(input: {
       openedEntry.current?.scrollIntoView({ block: "nearest" });
   }, [openedVersion]);
   const isMissing =
-    openedAt !== null && entries !== undefined && opened === undefined;
+    openedAt !== null &&
+    entries !== undefined &&
+    opened === undefined &&
+    // A server that does not say which change an entry accepted may have it there.
+    !entries.some(
+      ({ approvedBy, request }) => approvedBy !== null && request === null,
+    );
   const isKnown = isMissing && !history.isFetching && !history.isError;
   const sayMissing = useEffectEvent(input.onMissing);
   useEffect(() => {
