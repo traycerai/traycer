@@ -251,7 +251,7 @@ export function ConnectorText({
   readonly className?: string;
 }): ReactNode {
   const { ref, isTruncated } = useIsTextTruncated<HTMLSpanElement>(text);
-  const Text = isTruncated ? "button" : "span";
+  const Text = isTruncated ? ClippedLabel : "span";
   return (
     <TooltipWrapper
       label={isTruncated ? text : null}
@@ -261,7 +261,6 @@ export function ConnectorText({
     >
       <Text
         {...attributes}
-        type={isTruncated ? "button" : undefined}
         className={cn(
           "inline-block max-w-full cursor-default overflow-hidden text-left align-bottom text-ellipsis wrap-normal focus-visible:ring-1 focus-visible:ring-ring",
           className,
@@ -282,6 +281,12 @@ export function ConnectorText({
       </Text>
     </TooltipWrapper>
   );
+}
+
+/** The tooltip repeats the button's name. Omit the description Radix adds
+ * to the trigger so a screen reader gets the full text just once. */
+function ClippedLabel(props: ComponentProps<"button">): ReactNode {
+  return <button {...props} type="button" aria-describedby={undefined} />;
 }
 
 /** A connector's standing, spoken with its name whenever it changes. */

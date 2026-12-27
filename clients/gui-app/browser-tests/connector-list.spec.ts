@@ -2532,6 +2532,8 @@ for (const colorScheme of ["light", "dark"] as const) {
       await row.press("Tab");
       await expect(label).toBeFocused();
       await expect(tooltip).toHaveText(fullText);
+      await expect(label).toHaveAccessibleName(fullText);
+      await expect(label).toHaveAccessibleDescription("");
       await page.keyboard.press("Escape");
       await expect(tooltip).toHaveCount(0);
     }
