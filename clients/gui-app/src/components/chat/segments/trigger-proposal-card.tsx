@@ -76,9 +76,9 @@ function TriggerDetails(props: {
   const eventSkipped = text.findEvent ? undefined : "";
   return (
     <>
-      <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex min-w-0 items-center gap-2.5 @max-[8rem]:flex-col @max-[8rem]:items-start @max-[8rem]:gap-1">
         <ConnectorMark name={name} catalogueId={proposal.catalogueId} />
-        <div className="min-w-0 flex-1 wrap-anywhere">
+        <div className="min-w-0 flex-1 wrap-anywhere @max-[8rem]:w-full">
           <div className="font-medium">{name}</div>
           <div className="text-ui-xs text-muted-foreground">
             {scope}

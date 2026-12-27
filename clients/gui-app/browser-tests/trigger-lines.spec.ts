@@ -69,6 +69,50 @@ async function expectInColumn(target: Locator): Promise<void> {
   expect(sides.overflow).toBeLessThanOrEqual(0);
 }
 
+test("a Sentry standing request uses the chat width and keeps its label inside at 800px", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 860 });
+  await open(page, "scene=ask");
+  await page.addStyleTag({
+    content: `
+      html { font-size: 15px; }
+      #root { width: 158px; }
+      [data-testid="chat-tile"] { --chat-rail-room-right: 2.25rem; }
+    `,
+  });
+  const card = page.locator("[data-request-card]");
+  const label = card.getByRole("button", {
+    name: SENTRY_STANDING_LABEL,
+    exact: true,
+  });
+  await expect(card).toBeVisible();
+  await expect(label).toBeVisible();
+  await nextFrames(page, 2);
+
+  const column = page
+    .locator("[data-courier-bubble-group]")
+    .filter({ has: card });
+  const available = await boxOf(column);
+  expect(available.width).toBeGreaterThan(90);
+  expect((await boxOf(card)).width).toBeCloseTo(available.width, 0);
+  await expectInColumn(card);
+  await expectStacked([
+    card.getByRole("button", { name: "Not now", exact: true }),
+    label,
+    card.getByRole("button", { name: "Allow", exact: true }),
+  ]);
+  for (const target of [card, label]) {
+    expect(
+      await target.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBe(0);
+  }
+  // The standing permission used to take nearly the whole window height.
+  expect((await boxOf(label)).height).toBeLessThan(120);
+});
+
 /** The card's answers stay inside it; the long service label wraps on phones. */
 async function expectAnswerLayout(
   card: Locator,
