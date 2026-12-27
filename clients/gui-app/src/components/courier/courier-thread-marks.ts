@@ -629,6 +629,11 @@ function atActivityLine(walk:Walk,row:HydratedRow,marks:MutableMarks):boolean {
   return true;
 }
 
+function endsActivity(row: HydratedRow, next: TranscriptListRow | undefined): boolean {
+  return row.activity !== undefined &&
+    (next?.kind !== "hydrated" || next.activity?.line !== row.activity.line);
+}
+
 /**
  * What the items of `first`'s message draw from `rows[index]`, where it stands,
  * to the next other item or the end of a fold; `null` for a row drawn whole.
@@ -649,7 +654,7 @@ function drawnSegments(
     )) {
       drawn.add(segment);
     }
-    if (row.activity?.last === true) break;
+    if (endsActivity(row, rows[at + 1])) break;
   }
   return drawn;
 }
@@ -755,7 +760,7 @@ export function courierThreadMarks(
       endRun(walk, marks);
       previousMessageId = null;
     }
-    afterFold = row.kind === "hydrated" && row.activity?.last === true;
+    afterFold = row.kind === "hydrated" && endsActivity(row, rows[index + 1]);
     if (row.kind !== "hydrated") {
       endRun(walk, marks);
       previousMessageId = null;
