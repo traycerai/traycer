@@ -627,6 +627,8 @@ function createDirtyEpicHandle(
     outboundSyncBlocked: false,
     refusedChanges: [],
     conversionLoss: null,
+    lesson: null,
+    hasCurrentStatusSnapshot: false,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,
@@ -725,6 +727,10 @@ function createDirtyEpicHandle(
       });
       chatRecordListAnswerSequence.setState(answerSequence);
     },
+    chatsAhead: null,
+    aheadTakenBack: null,
+    aloneInTask: false,
+    showChatsAhead: () => undefined,
     applyChatRecordDeltas: () => undefined,
     applyChatRecordRefDeltas: () => undefined,
     refusesChatRow: () => false,

@@ -106,6 +106,13 @@ interface SandboxVerbContext {
   readonly pressedFrom: HostSandboxState | null;
 }
 
+export type SandboxVerbMutation = UseMutationResult<
+  SandboxVerbOutcome,
+  Error,
+  SandboxVerbPress,
+  SandboxVerbContext
+>;
+
 /**
  * `POST /api/sandboxes/:id/{suspend,resume,stop,start}` for one sandbox, the
  * card's lifecycle actions. Bound to the sandbox at hook level, so a
@@ -121,12 +128,7 @@ interface SandboxVerbContext {
  */
 export function useSandboxVerb(
   target: string | SandboxSummary,
-): UseMutationResult<
-  SandboxVerbOutcome,
-  Error,
-  SandboxVerbPress,
-  SandboxVerbContext
-> {
+): SandboxVerbMutation {
   const sandboxId = typeof target === "string" ? target : target.id;
   const binding = useHostBinding();
   const queryClient = useQueryClient();

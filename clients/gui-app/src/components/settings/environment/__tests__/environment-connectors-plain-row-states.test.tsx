@@ -434,7 +434,9 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
     await press("Linear", "Connect");
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
 
-    expect(screen.getAllByText(/^Waiting for /u)).toHaveLength(1);
+    expect(
+      screen.getAllByText("Finish connecting in your browser"),
+    ).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
     const dupRow = connectorNamed("linear-dup");
     expect(offeredBy(dupRow)).toContain("Connect");
@@ -851,7 +853,9 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       screen.queryByRole("button", { name: "Having trouble?" }),
     ).toBeNull();
     expect(
-      within(connectorNamed("Slack")).queryByText(/^Waiting for /u),
+      within(connectorNamed("Slack")).queryByText(
+        "Finish connecting in your browser",
+      ),
     ).toBeNull();
   });
 
@@ -950,7 +954,9 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       if (!eventsConnected) expectTile("Slack");
       expect(within(settledRow).queryByText(LIST_CHANGED_LINE)).toBeNull();
       expect(within(settledRow).queryByRole("alert")).toBeNull();
-      expect(within(settledRow).queryByText(/^Waiting for /u)).toBeNull();
+      expect(
+        within(settledRow).queryByText("Finish connecting in your browser"),
+      ).toBeNull();
     },
   );
 
@@ -1208,9 +1214,9 @@ describe("A hand-named server at a service's address", () => {
     await screen.findByText("3 projects");
     await press("GitLab", "Reconnect");
 
-    expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
+    expect(await screen.findByText("Couldn't connect GitLab.")).toBeTruthy();
     const failed = connectorNamed("GitLab");
-    expect(failed.textContent).toBe(`GitLab${LIST_CHANGED_LINE}Try again`);
+    expect(failed.textContent).toBe("GitLabCouldn't connect GitLab.Try again");
     expect(offeredBy(failed)).toEqual(["Try again", "Dismiss"]);
 
     await press("GitLab", "Dismiss");

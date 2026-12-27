@@ -14,6 +14,7 @@ import {
 } from "@/lib/chats/ensure-chats-held";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import type { ChatRecordRefs } from "@/stores/epics/open-epic/chat-record-refs";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
@@ -154,7 +155,7 @@ const EMPTY_TASK_ANCESTRIES: TaskAncestries = new Map();
 const ancestryByHandle = new WeakMap<OpenEpicStoreHandle, TaskAncestry>();
 
 function readTaskAncestry(handle: OpenEpicStoreHandle): TaskAncestry {
-  const state = handle.store.getState();
+  const state = taskAsDrawn(handle.store.getState());
   const census = taskChatCensus(state);
   const lookups = chatLookupRevision(handle);
   const cached = ancestryByHandle.get(handle);

@@ -1,5 +1,6 @@
 import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import type { ReactNode } from "react";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { TileStatusIcon } from "@/components/epic-canvas/canvas/tab-strip";
 import { SwitcherListRow } from "@/components/epic-canvas/mobile/switcher-list-row";
 import { useMobileTileReading } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
@@ -29,13 +30,15 @@ export function SwitcherLastTileRow(props: {
   const { primary, secondary, tiles } = useMobileTileReading(tabId);
   if (secondary === null || tiles === 2) return null;
   return (
-    <SwitcherLastTileRowBody
-      epicId={epicId}
-      tabId={tabId}
-      current={primary}
-      last={secondary}
-      onClose={onClose}
-    />
+    <ChatsAheadScope>
+      <SwitcherLastTileRowBody
+        epicId={epicId}
+        tabId={tabId}
+        current={primary}
+        last={secondary}
+        onClose={onClose}
+      />
+    </ChatsAheadScope>
   );
 }
 

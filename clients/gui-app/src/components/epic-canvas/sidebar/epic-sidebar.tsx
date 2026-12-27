@@ -196,6 +196,7 @@ import {
   describeTreeDeleteDisclosure,
   selectionDescendantCounts,
 } from "@/lib/epic-tree-cascade";
+import { useHasOpenCommentThread } from "@/hooks/comments/use-frame-comment-threads";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
@@ -834,11 +835,16 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
   const rail = useLayoutRail();
   const commentsPanelRevealed = useCommentsPanelRevealed(tabId);
   const activeArtifactRef = useActiveEpicArtifactRef(tabId);
-  const hasActiveCommentableArtifact =
-    useArtifactCommentTarget(
-      activeArtifactRef?.id ?? null,
-      activeArtifactRef?.type ?? null,
-    )?.commentable === true;
+  const commentTarget = useArtifactCommentTarget(
+    activeArtifactRef?.id ?? null,
+    activeArtifactRef?.type ?? null,
+  );
+  const hasActiveCommentableArtifact = commentTarget?.commentable === true;
+  const hasOpenCommentThread = useHasOpenCommentThread(
+    epicId,
+    activeArtifactRef?.id ?? null,
+    commentTarget,
+  );
   // The PR panel records presence under the canvas host.
   const canvasHostId = useCanvasHostId();
   const hasPullRequests = usePrPresenceStore(
@@ -854,6 +860,7 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
         assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact,
+        hasOpenCommentThread,
         hasPullRequests,
         localHostRunsSimulators,
         hasSimulatorRecords,
@@ -865,6 +872,7 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
       assistantTask,
       commentsPanelRevealed,
       hasActiveCommentableArtifact,
+      hasOpenCommentThread,
       hasPullRequests,
       localHostRunsSimulators,
       hasSimulatorRecords,
@@ -923,6 +931,7 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
         assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact: false,
+        hasOpenCommentThread: false,
         hasPullRequests,
         localHostRunsSimulators,
         hasSimulatorRecords,
@@ -1579,15 +1588,25 @@ function CommentsPanelBodyLive(props: {
   readonly epicId: string;
   readonly tabId: string;
 }) {
-  const activeArtifactRef = useActiveEpicArtifactRef(props.tabId);
+  const { epicId, tabId } = props;
+  const activeRef = useActiveEpicArtifactRef(tabId);
   // A pinned Comments panel stays visible when the active tile is a chat.
-  if (activeArtifactRef === null || activeArtifactRef.type === "chat")
-    return <EmptyTaskComments />;
+  const artifact = activeRef?.type === "chat" ? null : activeRef;
+  const drawsThreads = artifact !== null;
+  const revealCommentsPanel = useEpicLeftPanelStore(
+    (s) => s.revealCommentsPanel,
+  );
+  // An open thread alone puts the panel on the rail. Once drawn it stays, so
+  // resolving that thread does not take it away.
+  useEffect(() => {
+    if (drawsThreads) revealCommentsPanel(tabId);
+  }, [drawsThreads, revealCommentsPanel, tabId]);
+  if (artifact === null) return <EmptyTaskComments />;
   return (
     <CommentSidebarPanel
-      epicId={props.epicId}
-      activeArtifactId={activeArtifactRef.id}
-      activeArtifactType={activeArtifactRef.type}
+      epicId={epicId}
+      activeArtifactId={artifact.id}
+      activeArtifactType={artifact.type}
     />
   );
 }

@@ -144,14 +144,13 @@ describe("Overview capability split without host management", () => {
         "These live on Studio Linux's disk, so they need a connection to it.",
       ),
     ).not.toBeNull();
-    // Installation's own line says why its host reads are missing.
-    await selectHostOverviewTab("installation");
+    // Host details keeps what the account knows and drops what the host says.
+    await selectHostOverviewTab("overview");
+    expect(screen.getByTestId("host-overview-about-host-id")).not.toBeNull();
     expect(
-      screen.getByTestId("host-overview-installation-needs-connection")
-        .textContent,
-    ).toBe(
-      "The install record and OS service are read from Studio Linux, so they need a connection.",
-    );
+      screen.queryByTestId("host-overview-installation-missing"),
+    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-service")).toBeNull();
   });
 
   it("offers no version control at all for a host it cannot reach", async () => {
@@ -213,6 +212,6 @@ describe("Overview capability split without host management", () => {
     expect(
       screen.queryByRole("switch", { name: "Turn on auto-update" }),
     ).toBeNull();
-    expect(screen.queryByTestId("host-danger-zone")).toBeNull();
+    expect(screen.queryByTestId("host-overview-menu")).toBeNull();
   });
 });

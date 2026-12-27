@@ -668,6 +668,7 @@ export function createEpicReplicaRuntime(
     },
     onAuthError,
     isDisposed,
+    holdsStatusSnapshot: () => statusAuthority !== null,
   });
 
   function sendOutbound(request: EpicOutboundRequest): SendOutcome {

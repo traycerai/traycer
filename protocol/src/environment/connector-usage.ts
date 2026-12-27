@@ -1,3 +1,4 @@
+import { mergeGithubBot } from "./connector-github-usage";
 import type { ConnectorUsageResponse } from "./connector-bindings";
 import { connectorCatalogueProvider } from "./connector-catalogue";
 import {
@@ -6,8 +7,19 @@ import {
 } from "./connector-installs";
 import { TEAMS_OWN_APPS_USAGE_KEY } from "./connector-teams-app";
 
-export type ConnectorUsageBot =
-  ConnectorUsageResponse["installs"][number]["bots"][number];
+type UsageBot = ConnectorUsageResponse["installs"][number]["bots"][number];
+type Github = NonNullable<UsageBot["github"]>;
+
+// After merging accounts, each unrestricted name and trigger still needs
+// the owner that supplied it. The install row already identifies that owner.
+export type ConnectorUsageBot = Omit<UsageBot, "github"> & {
+  github?: {
+    mentions: (Github["mentions"][number] & { owners?: string[] })[];
+    triggers:
+      | (NonNullable<Github["triggers"]>[number] & { owner?: string })[]
+      | null;
+  };
+};
 
 export function usageBotKey(
   bot: Pick<ConnectorUsageBot, "taskId" | "botOwnerKey" | "botChatId">,
@@ -104,7 +116,37 @@ export function connectorUsageBots(
         row.ownershipGeneration !== snapshot.ownershipGeneration)
     )
       return null;
-    for (const bot of row.bots) bots.set(usageBotKey(bot), bot);
+    const owner =
+      rows.length > 1 && "github" in service
+        ? service.github.accounts.find(
+            (account) => account.installKey === row.installKey,
+          )?.accountLogin
+        : null;
+    for (const raw of provider === "github"
+      ? [...row.bots, ...(row.githubNamedBots ?? [])]
+      : row.bots) {
+      const bot =
+        owner && raw.github
+          ? {
+              ...raw,
+              github: {
+                mentions: raw.github.mentions.map((m) =>
+                  m.repositories.length ? m : { ...m, owners: [owner] },
+                ),
+                triggers:
+                  raw.github.triggers?.map((t) =>
+                    t.repository === null ? { ...t, owner } : t,
+                  ) ?? null,
+              },
+            }
+          : raw;
+      const key = usageBotKey(bot);
+      const previous = bots.get(key);
+      bots.set(
+        key,
+        previous && provider === "github" ? mergeGithubBot(previous, bot) : bot,
+      );
+    }
   }
   return [...bots.values()];
 }

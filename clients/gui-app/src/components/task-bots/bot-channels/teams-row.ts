@@ -63,6 +63,8 @@ export type ConnectedTeamsApp = Extract<
 
 export interface TeamsRowInput {
   readonly app: OwnTeamsAppState;
+  /** The saved Teams choice. Older servers only expose the bot's title. */
+  readonly wantedName?: string | null;
   readonly bot: NonNullable<TeamsRequestSubject["bot"]>;
   /** The environment by name. Null where it isn't known. */
   readonly environment: string | null;
@@ -239,7 +241,7 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
     };
   if (app.change === "sent" || !app.reached)
     return { ...inTeams, detail: ` · ${COPY.canTakeHours}` };
-  if (app.name !== bot.name)
+  if (input.wantedName !== null && app.name !== (input.wantedName ?? bot.name))
     return { ...inTeams, line: COPY.stillShows(app.name) };
   return { ...inTeams, detail: connectedDetail(app, input.everythingIn) };
 }

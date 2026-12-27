@@ -32,7 +32,15 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
@@ -63,6 +71,10 @@ describe("a bot renamed while it is in Slack", () => {
   beforeEach(() => {
     useBotRenameStore.setState({ renames: new Map() });
     vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    useBotRenameStore.setState({ renames: new Map() });
   });
 
   /** The row under the old name, then the rename noted. */
@@ -108,6 +120,72 @@ describe("a bot renamed while it is in Slack", () => {
     const stopped = reads(server);
     await advance(20_000);
     expect(reads(server)).toBe(stopped);
+  });
+
+  it("keeps a saved Slack name when the bot title changes", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: CONNECTED,
+      serviceNameByInstall: {
+        [`slack:${INSTALL_KEY}`]: {
+          name: "Triage Bot",
+          followsDisplayName: false,
+          version: "service-name-v1",
+          workspaceLabel: "",
+          maxLength: 100,
+          username: null,
+        },
+      },
+    });
+    mount(server, renamedOptions);
+    await advance(100);
+
+    expect(opsOf(server, "service-name.get")).toEqual([
+      {
+        op: "service-name.get",
+        query: { ...BOT, provider: "slack", installKey: INSTALL_KEY },
+      },
+    ]);
+    act(() => {
+      useBotRenameStore
+        .getState()
+        .note(BOT.taskId, BOT.botChatId, renamedOptions.botName);
+    });
+
+    expect(screen.getByText("@Triage Bot")).not.toBeNull();
+    expect(screen.queryByText("@Release Bot")).toBeNull();
+  });
+});
+
+describe("a Slack service-name refusal", () => {
+  it("keeps the handle, shows the refusal and leaves Change name available", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: CONNECTED,
+      serviceNameByInstall: {
+        [`slack:${INSTALL_KEY}`]: {
+          name: "Triage Bot",
+          followsDisplayName: false,
+          version: "service-name-v1",
+          workspaceLabel: "",
+          maxLength: 35,
+          username: null,
+          refusal: "INVALID",
+        },
+      },
+    });
+    const user = setupUser();
+    mount(server, EDITABLE);
+
+    await screen.findByText("@Triage Bot");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Slack doesn't allow this name.",
+    );
+    await user.click(buttonNamed("More for Slack"));
+
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent.trim()),
+    ).toEqual(["Copy @Triage Bot", "Change name", "Remove from Slack"]);
   });
 });
 

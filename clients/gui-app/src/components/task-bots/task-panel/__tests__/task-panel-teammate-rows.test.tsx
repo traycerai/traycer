@@ -1308,7 +1308,7 @@ describe("external thread titles and links", () => {
     expect(opened.openLinks).toEqual([
       {
         url: "https://slack.com/archives/C123/p456",
-        kind: "app",
+        kind: "service",
         event: null,
       },
     ]);

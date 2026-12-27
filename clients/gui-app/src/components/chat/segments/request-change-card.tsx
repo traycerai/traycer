@@ -288,7 +288,7 @@ async function allowCustomerPost(
     toast.error(
       result === "unknown"
         ? "Always may not have been saved"
-        : "Couldn’t save Always allow",
+        : `Couldn’t save “${standing.label}”`,
       { description: "Check Edit bot → Triggers → Without asking." },
     );
   }
@@ -531,7 +531,7 @@ function OutcomeAction(props: {
         size="sm"
         variant="outline"
         className={SERVICE_CARD_TARGET}
-        onClick={(event) => void openLink(url, "markdown", event)}
+        onClick={(event) => void openLink(url, "service", event)}
       >
         Open
         <ArrowUpRight aria-hidden />

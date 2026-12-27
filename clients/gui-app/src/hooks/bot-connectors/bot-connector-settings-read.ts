@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type {
+  Query,
   QueryClient,
   QueryFilters,
+  QueryKey,
   UseQueryResult,
 } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
@@ -10,6 +12,7 @@ import type {
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { DiscordServersResponse } from "@traycer/protocol/environment/connector-discord-bots";
 import {
   liveSignIn,
   useBotConnectorSettingsClient,
@@ -21,6 +24,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   botConnectorQueryKeys,
   isBotConnectorRead,
+  isDiscordServersRead,
   isGitlabProjectRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
@@ -240,6 +244,45 @@ export function refreshGitlabProjectReads(client: QueryClient): Promise<void> {
   return refreshBotConnectorReads(client, {
     predicate: (query) => isGitlabProjectRead(query.queryKey),
   });
+}
+
+const DISCORD_RENAME_READS_MS = [3_000, 6_000, 10_000, 15_000];
+
+/**
+ * Asks the Discord lists that show a renamed bot again until its new name has
+ * reached Discord. One that is not on screen is asked when it next is. A read
+ * in flight goes on, as an add or a removal may be waiting for its answer. It
+ * may have left before the rename, so the list is asked again after it.
+ */
+export function followDiscordRename(
+  client: QueryClient,
+  taskId: string,
+  botChatId: string,
+): void {
+  const shows = (queryKey: QueryKey): boolean => {
+    const list = client.getQueryData<DiscordServersResponse | null>(queryKey);
+    return [
+      ...(list?.servers.flatMap(({ bots }) => bots) ?? []),
+      ...(list?.waiting ?? []),
+    ].some((bot) => bot.taskId === taskId && bot.botChatId === botChatId);
+  };
+  const readAgain = async (query: Query): Promise<void> => {
+    const { queryKey } = query;
+    if (query.state.fetchStatus === "fetching")
+      await query.promise?.catch(() => undefined);
+    if (shows(queryKey))
+      await client.invalidateQueries(
+        { queryKey, exact: true },
+        { cancelRefetch: false },
+      );
+  };
+  for (const delay of DISCORD_RENAME_READS_MS)
+    window.setTimeout(() => {
+      for (const query of client.getQueryCache().findAll({
+        predicate: ({ queryKey }) => isDiscordServersRead(queryKey),
+      }))
+        void readAgain(query);
+    }, delay);
 }
 
 /** A task loss can affect every account in a catalogue, including reads

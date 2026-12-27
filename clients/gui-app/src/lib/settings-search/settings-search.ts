@@ -53,6 +53,11 @@ interface SettingsSearchDocument {
   readonly scopeLabel: string;
 }
 
+interface SettingsSearchContext extends SettingsAvailabilityContext {
+  /** Null when the picked configuration cannot show Connectors. */
+  readonly connectorEntries?: readonly SettingsSearchEntry[] | null | undefined;
+}
+
 export interface SettingsSearchResult {
   readonly entry: SettingsSearchEntry;
   /** The page's own name, for the result's breadcrumb. */
@@ -115,14 +120,16 @@ const KIND_SCORE_FACTOR: Readonly<Record<SettingsSearchEntryKind, number>> = {
  * reason about for no measurable gain.
  */
 function buildSearchDocuments(
-  context: SettingsAvailabilityContext,
+  context: SettingsSearchContext,
 ): ReadonlyArray<SettingsSearchDocument> {
+  const connectors = context.connectorEntries;
   const sections = visibleSettingsSections();
   const scopeLabelByGroupId = new Map(
     SETTINGS_SECTION_GROUPS.map((group) => [group.id, group.label]),
   );
   const documents: Array<SettingsSearchDocument> = [];
-  for (const entry of SETTINGS_SEARCH_ENTRIES) {
+  for (const entry of [...(connectors ?? []), ...SETTINGS_SEARCH_ENTRIES]) {
+    if (connectors === null && entry.section === "mcp-servers") continue;
     if (!entry.availableWhen(context)) continue;
     const section = sections.find(
       (candidate) => candidate.id === entry.section,
@@ -160,7 +167,7 @@ export function isSettingsSearchActive(query: string): boolean {
  */
 export function searchSettings(
   query: string,
-  context: SettingsAvailabilityContext,
+  context: SettingsSearchContext,
 ): ReadonlyArray<SettingsSearchResult> {
   const trimmed = query.trim();
   if (trimmed.length === 0) return [];
@@ -174,7 +181,18 @@ export function searchSettings(
       compareTies: null,
     },
   );
+  // A connector's exact name also wins a tie with a setting of the same name.
+  const name = trimmed.toLowerCase();
+  const exactConnector = ({ entry }: SettingsSearchDocument): boolean =>
+    entry.section === "mcp-servers" &&
+    entry.kind === "setting" &&
+    [entry.label, ...entry.keywords].some(
+      (word) => word.toLowerCase() === name,
+    );
   return resortByNameTier(matches, trimmed, (document) => document.label)
+    .toSorted(
+      (a, b) => Number(exactConnector(b.item)) - Number(exactConnector(a.item)),
+    )
     .slice(0, MAX_RESULTS)
     .map((match) => ({
       entry: match.item.entry,

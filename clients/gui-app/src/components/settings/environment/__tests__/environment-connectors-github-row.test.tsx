@@ -301,7 +301,7 @@ describe("an account connected without a browser", () => {
     },
     {
       code: "revision_conflict",
-      line: "The connector changed while you were connecting",
+      line: "Couldn't connect GitHub.",
       offers: ["Try again", "Dismiss"],
     },
   ])(

@@ -13,10 +13,11 @@ export function WebhookRequestArrival(props: {
   readonly bot: ConnectorBotKey;
   readonly receivedAt: number;
 }): ReactNode {
-  const { receivedAt } = props;
-  const refresh = useEffectEvent(useRefreshBotWebhooks(props.bot));
+  const { bot, receivedAt } = props;
+  const refresh = useEffectEvent(useRefreshBotWebhooks(bot));
   useEffect(() => {
     if (Date.now() - receivedAt < ARRIVING_MS) refresh();
-  }, [receivedAt]);
+    // A thread's bot can be known only after the request is drawn.
+  }, [receivedAt, bot.botChatId]);
   return null;
 }

@@ -24,6 +24,7 @@ import { searchableLine } from "@/lib/find-engine/searchable-text";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { readCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /** The chip of a thread started from a message: its title and its newest words. */
@@ -59,7 +60,8 @@ export function useCourierNames(): () => CourierNames {
   const scope = useCourierChatScope();
   const botName = useReplyQuoteBot()?.botName ?? null;
   return useCallback(() => {
-    const task = openTask === null ? null : openTask.store.getState();
+    const task =
+      openTask === null ? null : taskAsDrawn(openTask.store.getState());
     const ofChat = (chatId: string): string => courierPeerNameIn(task, chatId);
     const threadsFrom: CourierNames["threadsFrom"] = (anchorId) =>
       task === null || scope === null

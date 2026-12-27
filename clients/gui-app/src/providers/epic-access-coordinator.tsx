@@ -957,11 +957,12 @@ export function EpicAccessCoordinator() {
         noteAccess(initialState);
         const unsubscribe = handle.store.subscribe((state, prev) => {
           if (prev.permissionRole === null) noteAccess(state);
-          // Only the three "epic is gone" signals matter; skip the per-edit
+          // Only the four "epic is gone" signals matter; skip the per-edit
           // store churn so `evaluate` isn't re-run on every keystroke.
           if (
             state.accessLost === prev.accessLost &&
             state.epicDeleted === prev.epicDeleted &&
+            state.aheadTakenBack === prev.aheadTakenBack &&
             state.snapshotFetchError === prev.snapshotFetchError
           ) {
             return;
@@ -1298,7 +1299,12 @@ function deletedSessionHome(handle: OpenEpicStoreHandle | null): {
     state.hasFreshCloudSyncStatus &&
     !state.durabilityLegsNegotiated;
   return {
-    cloudHome: durability === "cloud" || durability === "offline" || pre16Cloud,
+    cloudHome:
+      durability === "cloud" ||
+      durability === "offline" ||
+      pre16Cloud ||
+      // Only a cloud task's end is named before the task has opened.
+      state?.aheadTakenBack === "deleted",
     localHome: durability === "local" || durability === "promoting",
     hostId: handle === null ? null : getEpicSessionHandleHostId(handle),
   };
@@ -1375,7 +1381,11 @@ function deadEpicReason(state: OpenEpicState): DeadEpicReason | null {
   if (state.epicDeleted !== null) {
     return { kind: "deleted", attribution: state.epicDeleted, title: null };
   }
-  if (state.accessLost) {
+  // Named by the opening of a chat, before the task itself was ever let in.
+  if (state.aheadTakenBack === "deleted") {
+    return { kind: "deleted", attribution: null, title: null };
+  }
+  if (state.accessLost || state.aheadTakenBack === "refused") {
     return { kind: "revoked" };
   }
   if (

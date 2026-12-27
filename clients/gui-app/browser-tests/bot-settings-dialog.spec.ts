@@ -6,7 +6,7 @@ import {
   type Page,
 } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 const BOT_ID = "bot-row-idle";
 
@@ -125,23 +125,16 @@ async function openSlackSubmenu(dialog: Locator, page: Page): Promise<Locator> {
   return submenu;
 }
 
-async function expectAnchoredGap(
+async function expectInsideEditor(
   editor: Locator,
   submenu: Locator,
-  side: "right" | "left",
 ): Promise<void> {
-  const gap = async (): Promise<number> => {
-    const [editorBox, submenuBox] = await Promise.all([
-      editor.boundingBox(),
-      submenu.boundingBox(),
-    ]);
-    if (editorBox === null || submenuBox === null) return Number.NaN;
-    return side === "right"
-      ? submenuBox.x - (editorBox.x + editorBox.width)
-      : editorBox.x - (submenuBox.x + submenuBox.width);
-  };
-  await expect.poll(gap).toBeGreaterThanOrEqual(6);
-  await expect.poll(gap).toBeLessThanOrEqual(10);
+  await expect(submenu).toBeInViewport({ ratio: 1 });
+  const [bounds, panel] = await Promise.all([boxOf(editor), boxOf(submenu)]);
+  expect(panel.x).toBeGreaterThanOrEqual(bounds.x);
+  expect(panel.y).toBeGreaterThanOrEqual(bounds.y);
+  expect(panel.x + panel.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+  expect(panel.y + panel.height).toBeLessThanOrEqual(bounds.y + bounds.height);
 }
 
 async function expectNoHorizontalOverflow(dialog: Locator): Promise<void> {
@@ -559,7 +552,7 @@ test.describe("desktop Slack channel submenu", () => {
     );
   });
 
-  test("opens outside the editor on the right, sends nested Starts on choices as they are made, and keeps the Profile draft", async ({
+  test("opens inside the editor, sends nested Starts on choices as they are made, and keeps the Profile draft", async ({
     page,
   }) => {
     await page.goto(
@@ -584,7 +577,7 @@ test.describe("desktop Slack channel submenu", () => {
     if (before === null) throw new Error("The editor has no layout box");
 
     const submenu = await openSlackSubmenu(editor, page);
-    await expectAnchoredGap(editor, submenu, "right");
+    await expectInsideEditor(editor, submenu);
     await expect
       .poll(async () => {
         const box = await submenu.boundingBox();
@@ -666,11 +659,12 @@ test.describe("desktop Slack channel submenu", () => {
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   });
 
-  test("flips the submenu to the editor's left when the editor is shifted right", async ({
+  test("keeps panels inside a shifted editor and the tabs reachable", async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(
-      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack`,
+      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=one&settings-jira-app=connected&settings-jira-panel=full&settings-jira-triggers=3&settings-mentions=jira`,
     );
     await page.waitForFunction("window.__botRowProbe?.ready === true");
     const more = page
@@ -686,8 +680,16 @@ test.describe("desktop Slack channel submenu", () => {
       if (element instanceof HTMLElement) element.style.left = "70%";
     });
     const submenu = await openSlackSubmenu(editor, page);
-    await expectAnchoredGap(editor, submenu, "left");
+    await expectInsideEditor(editor, submenu);
     await submenu.getByRole("button", { name: "Close Slack" }).click();
+
+    await editor.getByRole("button", { name: "Jira settings" }).click();
+    const jira = page.getByRole("dialog", { name: "Jira" });
+    await expect(jira.getByText("Status changes in SUP Support")).toBeVisible();
+    const triggers = editor.getByRole("tab", { name: "Triggers" });
+    await triggers.click();
+    await expect(triggers).toHaveAttribute("aria-selected", "true");
+    await expect(jira).toBeHidden();
   });
 
   test("keeps eight channel rules in the submenu's own scroll container", async ({
@@ -773,10 +775,10 @@ test("waits without choosing a tab, then sticks to Profile after the held read t
 });
 
 test.describe("clamped and phone Slack channel submenu", () => {
-  test("clamps to the left viewport edge when neither side fits at 768 px", async ({
+  test("keeps the submenu inside the editor at 768 by 600", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 768, height: 900 });
+    await page.setViewportSize({ width: 768, height: 600 });
     await page.goto(
       `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack`,
     );
@@ -791,12 +793,7 @@ test.describe("clamped and phone Slack channel submenu", () => {
     });
     await editor.getByRole("tab", { name: "Channels" }).click();
     const submenu = await openSlackSubmenu(editor, page);
-    await expect
-      .poll(async () => (await submenu.boundingBox())?.x ?? Number.NaN)
-      .toBeGreaterThanOrEqual(10);
-    await expect
-      .poll(async () => (await submenu.boundingBox())?.x ?? Number.NaN)
-      .toBeLessThanOrEqual(14);
+    await expectInsideEditor(editor, submenu);
     await submenu.getByRole("button", { name: "Close Slack" }).click();
   });
 
@@ -822,6 +819,7 @@ test.describe("clamped and phone Slack channel submenu", () => {
     const service = page.getByRole("dialog", { name: "Slack" });
     await expect(service).toBeVisible();
     await expect(service).toHaveAttribute("data-slot", "sheet-content");
+    await expect(service).toBeInViewport({ ratio: 1 });
     await expect(service).not.toHaveAttribute("data-channel-submenu", "");
     await service.getByRole("button", { name: "Done" }).click();
     await expect(editor.getByRole("tab", { name: "Channels" })).toHaveAttribute(
@@ -949,5 +947,121 @@ test.describe("a Channels change and its answer", () => {
     await editor.getByRole("switch", { name: "Slack" }).click();
 
     await expect(editor.getByText("Couldn't save Channels.")).toBeInViewport();
+  });
+});
+
+test.describe("Local computer channels and triggers", () => {
+  async function openLocalSettings(
+    page: Page,
+    teamAvailable: boolean,
+  ): Promise<Locator> {
+    const teamQuery = teamAvailable ? "&settings-local-team" : "";
+    await page.goto(
+      `${fixture("task-panel-bot-row")}?settings-dialog&settings-local&settings-webhooks=none${teamQuery}`,
+    );
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    const more = page
+      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
+      .getByTestId(`epic-sidebar-more-${BOT_ID}`);
+    await more.click();
+    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
+    const editor = page.getByRole("dialog").filter({
+      has: page.getByRole("tablist", { name: "Edit bot" }),
+    });
+    await expect(editor).toBeVisible();
+    return editor;
+  }
+
+  async function expectMoveRequest(
+    page: Page,
+    purpose: string,
+    teamAvailable: boolean,
+  ): Promise<void> {
+    const move = page.getByRole("dialog", { name: /Move MacBook Pro to/ });
+    await expect(move).toBeVisible();
+    await expect(move).toContainText(purpose);
+    if (teamAvailable) {
+      await expect(
+        move.getByRole("heading", { name: "Move MacBook Pro to…" }),
+      ).toBeVisible();
+    } else {
+      await expect(
+        move.getByRole("heading", { name: "Move MacBook Pro to Personal" }),
+      ).toBeVisible();
+    }
+    await move.getByRole("button", { name: "Not now", exact: true }).click();
+    await expect(move).toBeHidden();
+  }
+
+  test("desktop Local offers Slack and Telegram; Slack opens the team chooser", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const editor = await openLocalSettings(page, true);
+    await editor.getByRole("tab", { name: "Channels" }).click();
+    const slack = editor.getByRole("button", {
+      name: "Add to Slack",
+      exact: true,
+    });
+    await expect(slack).toBeVisible();
+    await expect(
+      editor.getByRole("button", { name: "Add to Telegram", exact: true }),
+    ).toBeVisible();
+
+    await slack.click();
+    await expectMoveRequest(page, "To add this bot to Slack", true);
+    await expect(slack).toBeVisible();
+  });
+
+  test("phone Local Slack opens a direct Personal move", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const editor = await openLocalSettings(page, false);
+    await editor.getByRole("tab", { name: "Channels" }).click();
+    const slack = editor.getByRole("button", {
+      name: "Add to Slack",
+      exact: true,
+    });
+    await expect(slack).toBeVisible();
+
+    await slack.click();
+    await expectMoveRequest(page, "To add this bot to Slack", false);
+    await expect(slack).toBeVisible();
+  });
+
+  test("desktop Local offers Webhook and GitHub trigger tiles", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const editor = await openLocalSettings(page, true);
+    await editor.getByRole("tab", { name: "Triggers" }).click();
+    const webhook = editor.getByRole("button", {
+      name: "Webhook",
+      exact: true,
+    });
+    const github = editor.getByRole("button", {
+      name: "GitHub",
+      exact: true,
+    });
+    await expect(webhook).toBeVisible();
+    await expect(github).toBeVisible();
+
+    await webhook.click();
+    await expectMoveRequest(page, "To add a webhook to this bot", true);
+    await expect(webhook).toBeVisible();
+  });
+
+  test("phone Local GitHub opens a direct Personal move", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const editor = await openLocalSettings(page, false);
+    await editor.getByRole("tab", { name: "Triggers" }).click();
+    const github = editor.getByRole("button", {
+      name: "GitHub",
+      exact: true,
+    });
+    await expect(github).toBeVisible();
+
+    await github.click();
+    await expectMoveRequest(page, "To add a GitHub trigger to this bot", false);
+    await expect(github).toBeVisible();
   });
 });

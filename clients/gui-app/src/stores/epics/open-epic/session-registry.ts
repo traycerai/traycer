@@ -3312,13 +3312,13 @@ export class OpenEpicSessionRegistry {
     epicId: string,
     handle: OpenEpicStoreHandle,
   ): boolean {
-    const { accessLost, epicDeleted } = handle.store.getState();
+    const { accessLost, epicDeleted, aheadTakenBack } = handle.store.getState();
     const { userId } = handle;
+    const isDeleted = epicDeleted !== null || aheadTakenBack === "deleted";
     const confirmedPoolLoss = accessLost && handle.hostId === POOL_HOST_ID;
-    if (userId === null || (!confirmedPoolLoss && epicDeleted === null))
-      return false;
+    if (userId === null || (!confirmedPoolLoss && !isDeleted)) return false;
     // A refusal while the window follows a moved task keeps the words.
-    if (epicDeleted !== null || !this.followedEpics.has(epicId))
+    if (isDeleted || !this.followedEpics.has(epicId))
       this.heldBodyJournal?.purgeEpic(userId, epicId);
     if (this.heldBodyRestores.get(epicId)?.userId === userId)
       this.closeHeldBodies(epicId);

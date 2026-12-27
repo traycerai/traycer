@@ -121,6 +121,7 @@ function pane(
       onExpandSuspended={() => undefined}
       onShowMoreOffline={() => undefined}
       onShowLocalOffline={extra.onShowLocalOffline}
+      onFoldGroup={() => undefined}
       onOpenRemoveOffline={() => undefined}
     />
   );
@@ -387,6 +388,7 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
         onExpandSuspended={() => undefined}
         onShowMoreOffline={() => undefined}
         onShowLocalOffline={handlers.onShowLocalOffline}
+        onFoldGroup={() => undefined}
         onOpenRemoveOffline={() => undefined}
       />,
     );
@@ -427,6 +429,7 @@ describe("Hosts list virtualization, search, Differs, and short ids", () => {
         onExpandSuspended={() => undefined}
         onShowMoreOffline={() => undefined}
         onShowLocalOffline={handlers.onShowLocalOffline}
+        onFoldGroup={() => undefined}
         onOpenRemoveOffline={() => undefined}
       />,
     );

@@ -13,6 +13,7 @@ import {
   SandboxHeaderActions,
   SandboxHeaderNotices,
 } from "@/components/hosts/sandbox-card";
+import { sandboxHeaderMenu } from "@/components/hosts/__tests__/sandbox-header-menu";
 import {
   recordSandboxRowAnswer,
   useSandboxList,
@@ -832,12 +833,15 @@ function ConnectedOverview() {
   };
   return (
     <>
-      <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
+      <SandboxHeaderNotices
+        sandbox={sandbox}
+        teamName={null}
+        onDestroyed={null}
+      />
       <SandboxHeaderActions
         sandbox={sandbox}
-        hostName={summary.displayName}
         onDestroyed={null}
-        renderActions={null}
+        renderActions={sandboxHeaderMenu(summary.displayName, undefined)}
       />
     </>
   );
@@ -1688,7 +1692,6 @@ describe("<SandboxesSettingsPanel />", () => {
         screen.queryByTestId("sandbox-card-guest-config-failure") !== null,
         screen.queryByTestId("sandbox-card-repair") !== null,
       ]).toEqual([false, false]);
-      expect(screen.getByTestId("sandbox-card-suspend")).toBeTruthy();
     }
 
     await waitFor(expectSetupVisible);

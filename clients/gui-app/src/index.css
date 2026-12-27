@@ -2121,6 +2121,17 @@ html[data-chips-as-twins]
   transition-duration: 0s;
 }
 
+/* A press that is carried out once its chat may be opened (`HeldPresses`). */
+[data-press-held] {
+  @apply press-scrim;
+}
+
+/* It takes the hover label away as any press does, and says what it waits for
+   in that place. */
+[data-holds-press] [data-slot="tooltip-content"]:not([data-press-notice]) {
+  display: none;
+}
+
 /* The task surface fills the space beside the strip and under the header
    edge to edge: no inset, no enclosing box. One seam line runs along the edge
    facing the tabs (the header's baseline, or the side strip's edge), and the

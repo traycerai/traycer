@@ -48,6 +48,7 @@ import type {
   ChatRecordSummaryV17,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRowsAhead } from "../chats-ahead";
 import type { OpenEpicStoreHandle } from "../store";
 import type {
   EpicLaneSelectionSources,
@@ -271,6 +272,20 @@ export function listedChatRecord(
     starterUserId: spec.ownerUserId.length > 0 ? spec.ownerUserId : "system",
     publicId: null,
     ownerEpoch: 0,
+  };
+}
+
+/** `record` as a bot's row that comes ahead of the task's own list, with `patch`. */
+export function chatRowAhead(
+  record: CompatibleChatRecordSummary,
+  patch: Partial<ChatRowsAhead[number]>,
+): ChatRowsAhead[number] {
+  return {
+    ...record,
+    chatKind: "bot",
+    parentKind: "none",
+    publicId: null,
+    ...patch,
   };
 }
 

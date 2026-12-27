@@ -62,6 +62,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
@@ -1745,8 +1746,10 @@ function resolveEpicAgentReference(
 }
 
 /**
- * `null` without an open-epic session: a bot's transcript renders the same
- * agent-message cards and has no task agents to match.
+ * For a card that names the agent, so as the task draws its chats
+ * ({@link taskAsDrawn}). `null` without an open-epic session: a bot's
+ * transcript renders the same agent-message cards and has no task agents to
+ * match.
  */
 export function useEpicAgentReference(
   referenceId: string,
@@ -1757,7 +1760,10 @@ export function useEpicAgentReference(
     () =>
       handle === null
         ? null
-        : resolveEpicAgentReference(handle.store.getState(), referenceId),
+        : resolveEpicAgentReference(
+            taskAsDrawn(handle.store.getState()),
+            referenceId,
+          ),
     () => null,
   );
 }
@@ -1836,6 +1842,27 @@ export interface RegisteredEpicLiveAgent {
 export function useRegisteredEpicLiveAgents(
   refs: readonly RegisteredEpicAgentRef[],
 ): readonly (RegisteredEpicLiveAgent | null)[] {
+  return useRegisteredAgentsIn(asTheTaskIs, refs);
+}
+
+/**
+ * {@link useRegisteredEpicLiveAgents} for what draws the agents where their
+ * task's lists are drawn, as those draw them ({@link taskAsDrawn}).
+ */
+export function useRegisteredEpicDrawnAgents(
+  refs: readonly RegisteredEpicAgentRef[],
+): readonly (RegisteredEpicLiveAgent | null)[] {
+  return useRegisteredAgentsIn(taskAsDrawn, refs);
+}
+
+type TaskView = (state: OpenEpicState) => OpenEpicState;
+
+const asTheTaskIs: TaskView = (state) => state;
+
+function useRegisteredAgentsIn(
+  view: TaskView,
+  refs: readonly RegisteredEpicAgentRef[],
+): readonly (RegisteredEpicLiveAgent | null)[] {
   const registry = getOpenEpicRegistry();
   const encodedAgents = useSyncExternalStore(
     (listener) =>
@@ -1844,7 +1871,7 @@ export function useRegisteredEpicLiveAgents(
         refs.map((ref) => ref.epicId),
         listener,
       ),
-    () => registeredAgentsSnapshot(registry, refs),
+    () => registeredAgentsSnapshot(view, registry, refs),
     () => JSON.stringify(refs.map(() => null)),
   );
   return useMemo(() => decodeRegisteredAgents(encodedAgents), [encodedAgents]);
@@ -1921,7 +1948,7 @@ function agentUpdatedAtFromHandle(
   agentId: string,
 ): number {
   if (handle === null) return 0;
-  const state = handle.store.getState();
+  const state = taskAsDrawn(handle.store.getState());
   if (Object.hasOwn(state.chats.byId, agentId)) {
     return state.chats.byId[agentId].updatedAt;
   }
@@ -1949,12 +1976,17 @@ export function useRegisteredEpicSessionHostId(epicId: string): string | null {
  * re-render the whole list surface each time.
  */
 function registeredAgentsSnapshot(
+  view: TaskView,
   registry: OpenEpicSessionRegistry,
   refs: readonly RegisteredEpicAgentRef[],
 ): string {
   return JSON.stringify(
     refs.map((ref) => {
-      const agent = liveAgentFromHandle(registry.peek(ref.epicId), ref.agentId);
+      const agent = liveAgentFromHandle(
+        view,
+        registry.peek(ref.epicId),
+        ref.agentId,
+      );
       return agent === null
         ? null
         : [agent.title, agent.hostId, agent.userId, agent.titleKind];
@@ -1983,11 +2015,12 @@ function decodeRegisteredAgents(
 }
 
 function liveAgentFromHandle(
+  view: TaskView,
   handle: OpenEpicStoreHandle | null,
   agentId: string | null,
 ): RegisteredEpicLiveAgent | null {
   if (handle === null || agentId === null) return null;
-  const state = handle.store.getState();
+  const state = view(handle.store.getState());
   if (Object.hasOwn(state.chats.byId, agentId)) {
     const chat = state.chats.byId[agentId];
     return {
@@ -2780,8 +2813,9 @@ export function useRegisteredEpicAgentActivityTiers(
 }
 
 /**
- * The agent ids this epic's live projection currently holds, or `null` when
- * this window has no session for the epic at all.
+ * The agent ids this epic's live projection currently holds, or draws ahead of
+ * its own list of them; `null` when this window has no session for the epic at
+ * all.
  *
  * The `null` arm is load-bearing, and is why this does not simply return an
  * empty set: an epic with a session and no agents is authoritatively empty,
@@ -2815,7 +2849,7 @@ export function liveAgentIdsSnapshot(
   handle: OpenEpicStoreHandle | null,
 ): ReadonlySet<string> | null {
   if (handle === null) return null;
-  const source = handle.store.getState().chats.allIds;
+  const source = taskAsDrawn(handle.store.getState()).chats.allIds;
   const cached = registeredLiveAgentIdsCache.get(handle);
   // Store updates that preserve the immutable ID list also preserve membership.
   if (cached?.source === source) return cached.ids;
@@ -3223,12 +3257,17 @@ export function useEpicNodeArchived(nodeId: string): boolean {
   });
 }
 
-/** See {@link isChatPendingMoveOnHost}: the agent of `chatId` on `hostId`. */
+/**
+ * See {@link isChatPendingMoveOnHost}: the agent of `chatId` on `hostId`, as
+ * the task draws its chats ({@link taskAsDrawn}).
+ */
 export function useEpicChatPendingMove(
   chatId: string,
   hostId: string,
 ): boolean {
-  return useEpicStore((s) => isChatPendingMoveOnHost(s.chats, chatId, hostId));
+  return useEpicStore((s) =>
+    isChatPendingMoveOnHost(taskAsDrawn(s).chats, chatId, hostId),
+  );
 }
 
 /**
@@ -3262,7 +3301,7 @@ function liveEpicNodeArchivedFromHandle(
   nodeId: string,
 ): boolean {
   if (handle === null) return false;
-  const state = handle.store.getState();
+  const state = taskAsDrawn(handle.store.getState());
   if (Object.hasOwn(state.chats.byId, nodeId)) {
     return state.chats.byId[nodeId].archivedAt !== null;
   }
