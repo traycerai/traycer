@@ -140,7 +140,7 @@ function draw(
     screen.rows.some((row) => row.activity) ||
     rows.some((row) => row.kind === "hydrated" && row.activity)
   )
-    return drawActivity(screen, window, rows, rendered);
+    return drawActivity(screen, window, rows);
   return drawMessages(screen, rendered, window, rows);
 }
 

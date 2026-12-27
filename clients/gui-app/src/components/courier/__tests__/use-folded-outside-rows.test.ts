@@ -96,7 +96,7 @@ describe("keeping an activity line open and the reader in place", () => {
           projection.targets,
           held ? full.rows : null,
         );
-        return readHeldActivity(full.rows, opened, projection.lines);
+        return readHeldActivity(full.rows, opened);
       },
       { initialProps: false },
     );

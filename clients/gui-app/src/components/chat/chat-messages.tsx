@@ -3833,11 +3833,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     savedPresentation?.rows ?? null,
   );
   const heldScreen = useMemo(
-    () => savedPresentation && {
+    () => savedPresentation?.rows.some(row => row.kind === "hydrated" && row.activity) ? {
       ...savedPresentation,
-      rows: readHeldActivity(savedPresentation.rows, openedActivity, activityLines),
-    },
-    [savedPresentation, openedActivity, activityLines],
+      rows: readHeldActivity(savedPresentation.rows, openedActivity),
+    } : savedPresentation,
+    [savedPresentation, openedActivity],
   );
   const chatRows = heldScreen?.rows ?? projectedRows;
   const heldScreenRef = useRef(heldScreen);
@@ -9667,8 +9667,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   } | null>(null);
 
   const rowStartRef = useRef<((key: string) => HeldRowStart) | null>(null);
+  const canRememberScreen = visible && (activityLines.size === 0 ||
+    (transcriptWindow?.skeletonComplete && !transcriptWindow.invalidated));
   const rememberScreen = useCallback(() => {
-    if (!visible || !transcriptWindow?.rowCount || chatRows !== projectedRows)
+    if (!canRememberScreen || !transcriptWindow?.rowCount || chatRows !== projectedRows)
       return;
     if (
       (!transcriptWindow.skeletonComplete || transcriptWindow.invalidated) &&
@@ -9703,9 +9705,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [
     identity,
     listRows,
+    canRememberScreen,
     screenOwner,
     transcriptWindow,
-    visible,
     chatRows,
     projectedRows,
     resolvedRowSlice.start,
