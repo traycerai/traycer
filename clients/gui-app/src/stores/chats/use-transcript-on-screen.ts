@@ -134,7 +134,7 @@ export function useTranscriptOnScreen(
     late: false,
   });
   const { onScreen, known, next, late } = viewsAsked(drawn, handle, wanted);
-  const { subscribe, nextSession, behind } = useViewStores(
+  const { subscribe, nextSession, behind, source } = useViewStores(
     handle,
     wanted,
     next,
@@ -153,17 +153,8 @@ export function useTranscriptOnScreen(
     [opening],
   );
   useLateSwitch(handle, next, replaces && onScreen !== next, setDrawn);
-  const shared = useSyncExternalStore(
-    subscribe,
-    () =>
-      replaces &&
-      nextSession === handle.store &&
-      (views === null ||
-        (views.storeOf("focused") === handle.store &&
-          (next === "detailed" || views.ready("focused")))),
-  );
   const standing = standingOf({
-    shared,
+    source,
     held: heldOnly !== null,
     known: known !== null,
     behind,
@@ -182,6 +173,7 @@ export function useTranscriptOnScreen(
     opening: preferTail ? atTheNewest : opening,
     replaces,
     firstPresentation,
+    borrowsFullIndex: firstPresentation && source === "borrowed",
     standing,
   });
   const index = useSyncExternalStore(
@@ -254,19 +246,21 @@ function drawnFromHeld(input: {
  * Once that is over, `late` ones still say nothing of the view's newest rows.
  */
 function standingOf(input: {
-  readonly shared: boolean;
+  readonly source: ViewSource;
   readonly held: boolean;
   readonly known: boolean;
   readonly behind: boolean;
   readonly replaces: boolean;
   readonly late: boolean;
 }): HeldRowsStanding {
-  if (input.shared) return "shared";
+  if (input.replaces && input.source === "shared") return "shared";
   if (input.held) return "held";
   if (!input.known || (input.behind && input.replaces && !input.late))
     return "unknown";
   return input.behind && input.late ? "behind" : "current";
 }
+
+type ViewSource = "own" | "shared" | "borrowed";
 
 /** How the views of `handle` are read: the wanted view's session, and whether it is behind. */
 function useViewStores(
@@ -276,6 +270,7 @@ function useViewStores(
 ): {
   readonly subscribe: (listener: () => void) => () => void;
   readonly nextSession: StoreApi<ChatSessionState>;
+  readonly source: ViewSource;
   readonly behind: boolean;
 } {
   const views = handle.transcripts ?? null;
@@ -295,7 +290,19 @@ function useViewStores(
     subscribe,
     () => views?.behind(next) ?? false,
   );
-  return { subscribe, nextSession, behind };
+  const source = useSyncExternalStore(subscribe, () => {
+    if (
+      nextSession !== handle.store ||
+      (views !== null && views.storeOf("focused") !== handle.store)
+    )
+      return "own";
+    // A host may answer the second stream with a full index, too. The
+    // same store then becomes permanent and the list owns its paging.
+    return next === "focused" && views?.ready(next) === false
+      ? "borrowed"
+      : "shared";
+  });
+  return { subscribe, nextSession, behind, source };
 }
 
 /**

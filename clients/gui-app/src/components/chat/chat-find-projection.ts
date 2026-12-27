@@ -533,7 +533,7 @@ function chatFindUnitsForMessage(
         }
         const proposal =
           item.segment.kind === "tool"
-            ? rendering.proposalText(item.segment, true)
+            ? rendering.proposalText(item.segment)
             : null;
         if (proposal !== null) {
           const card = proposalCard(item.segment.id, proposal);
@@ -844,7 +844,7 @@ function toolCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.request === undefined) {
-    const proposal = reading.proposalText(segment, false);
+    const proposal = reading.proposalText(segment);
     return proposal === null ? null : proposalCard(segment.id, proposal);
   }
   const { input, listening, requestId, secret, settlement } = segment.request;

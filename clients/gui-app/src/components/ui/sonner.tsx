@@ -7,8 +7,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Toaster as Sonner, toast, type ToasterProps } from "sonner";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { DismissableLayer } from "radix-ui/internal";
 import {
   CircleCheckIcon,
@@ -153,6 +154,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // The phone app's stand at the top, clear of any foot.
   const lifted = lift === null ? undefined : { bottom: lift };
   const offset = mobileApp ? MOBILE_APP_TOASTER_OFFSET : lifted;
+  const menuOpen = useMobileNavStore((state) => state.open);
 
   const recomputeAnchor = useCallback(() => {
     if (toastVisibleRef.current) return;
@@ -195,7 +197,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
 
   useEffect(() => subscribeTileRects(recomputeAnchor), [recomputeAnchor]);
 
-  return (
+  const toaster = (
     <DismissableLayer.Branch
       data-slot="toaster-branch"
       onClick={activateNotificationToastSurface}
@@ -228,7 +230,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
           },
         }}
         {...props}
-        expand={props.expand ?? moveInvitationVisible}
+        // A stack shows its newest notice alone, and that may be one the menu hides.
+        expand={
+          props.expand ?? (moveInvitationVisible || (mobileApp && menuOpen))
+        }
         theme={props.theme ?? resolvedTheme}
         closeButton={props.closeButton ?? true}
         position={
@@ -239,6 +244,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
       />
     </DismissableLayer.Branch>
   );
+  // Beside the app rather than in it: the open drawer makes the app inert, and
+  // the drawer's own task list raises notices with buttons to press (`overMenu`).
+  return mobileApp ? createPortal(toaster, document.body) : toaster;
 };
 
 function allowErrorToastTextSelection(

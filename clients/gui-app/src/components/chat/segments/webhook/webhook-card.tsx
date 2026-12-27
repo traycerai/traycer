@@ -38,7 +38,7 @@ export function WebhookCard(props: {
       aria-label={`${props.heading}: ${props.name}`}
       data-testid="webhook-card"
       data-mobile-shell-touch-scope=""
-      className="@container flex w-full max-w-md min-w-0 flex-col gap-3 rounded-lg border border-input bg-foreground/3 p-3.5 text-ui-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="@container flex w-full max-w-md min-w-0 flex-col gap-3 rounded-lg border border-input bg-foreground/3 px-[clamp(0.25rem,50%_-_3rem,0.875rem)] py-3.5 text-ui-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
     >
       <p
         data-find-skip=""
@@ -130,7 +130,10 @@ export function WebhookCardBar(props: {
   readonly action: ReactNode;
 }): ReactNode {
   return (
-    <div data-find-skip="" className="flex min-w-0 items-center gap-2">
+    <div
+      data-find-skip=""
+      className="flex min-w-0 flex-wrap items-center gap-2"
+    >
       <div className="min-w-0 flex-1">{props.children}</div>
       {props.action}
     </div>

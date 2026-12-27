@@ -1297,8 +1297,9 @@
     background-color: var(--color-zinc-950);
   }
 
-  /* The menu covers the screen's edge, and a toast is about what is under it. */
-  html[data-mobile-menu-open] [data-sonner-toaster] {
+  /* The menu covers the screen's edge, and a notice is about what is under it,
+     unless it answers the menu itself (`overMenu`). */
+  html[data-mobile-menu-open] [data-sonner-toast]:not(.over-menu) {
     visibility: hidden;
   }
 

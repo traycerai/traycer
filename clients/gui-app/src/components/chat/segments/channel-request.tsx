@@ -2,6 +2,7 @@ import {
   setupApprovalFailure,
   setupApprovalLabel,
 } from "./setup-approval-label";
+import { AskConnectorAgain } from "./ask-again";
 import type { ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
 import { toast } from "sonner";
@@ -65,8 +66,6 @@ interface ChannelRequestProps {
   readonly catalogueId: string;
   readonly channel: Channel;
   readonly dismissed: boolean;
-  /** Whether a dismissed request leaves its closed card behind. */
-  readonly keepsDismissed: boolean;
   readonly renderRequest: RenderProposalRequest;
 }
 
@@ -119,18 +118,18 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
         url={channel.url}
       />
     );
+  const canAnswer = canEdit && rowBot !== null;
   if (props.dismissed)
-    return props.keepsDismissed
-      ? renderRequest({
-          kind: "Connector",
-          readOnly: true,
-          subject: `Add ${name} to ${service}`,
-          verdict: "Dismissed",
-          body: <ChannelAsk {...card} />,
-          footer: null,
-        })
-      : null;
-  if (!canEdit || rowBot === null) {
+    return renderRequest({
+      kind: "Connector",
+      readOnly: true,
+      subject: `Add ${name} to ${service}`,
+      verdict: "Dismissed",
+      link: canAnswer ? <AskConnectorAgain blockId={props.blockId} /> : null,
+      body: <ChannelAsk {...card} />,
+      footer: null,
+    });
+  if (!canAnswer) {
     const ask = (footer: ReactNode): ReactNode =>
       renderRequest({
         kind: "Connector",
@@ -176,19 +175,14 @@ function OpenChannelRequest(
     const release = take("dismiss");
     if (release === null) return;
     void (async () => {
-      if (alsoLeave && leave !== null && !(await leave.run())) {
-        release();
-        return;
-      }
-      if (session === null || !hostCanDismiss) {
-        release();
-        return;
-      }
-      const answer = await dismissMutation
-        .mutateAsync(proposalDismissRequest(session, blockId))
-        .catch(() => null);
-      if (answer?.kind !== "proposal" || !answer.proposal.dismissed) release();
-    })();
+      if (alsoLeave && leave !== null && !(await leave.run())) return;
+      if (session === null || !hostCanDismiss) return;
+      await dismissMutation.mutateAsync(
+        proposalDismissRequest(session, blockId),
+      );
+    })()
+      .catch(() => undefined)
+      .finally(release);
   };
   return (
     <ServiceRowFor
@@ -231,11 +225,12 @@ function OpenChannelRequest(
   );
 }
 
-type AlwaysAllow = "loading" | { readonly save: () => void };
+type AlwaysAllow = "reserved" | { readonly save: () => void };
 
 /**
- * Lets the bot join Discord servers without asking. Null where the bot may
- * already, and where the server can't say or keeps no such list.
+ * Only Discord has this option. Keep its height even if it isn't offered.
+ * A chat following its end would otherwise move the buttons under the pointer
+ * as a permission read completes or another view revokes the grant.
  */
 function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
   const { allow, rows, status } = useBotStanding(bot);
@@ -243,9 +238,8 @@ function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
     ({ provider, action }) =>
       provider === "discord" && action === CONNECTOR_SET_UP_ACTION,
   );
-  // Reserve the full label while reading so a late grant never lands on Not now.
-  if (bot !== null && status === "loading") return "loading";
-  if (status !== "ready" || allowed) return null;
+  if (bot === null) return null;
+  if (status !== "ready" || allowed) return "reserved";
   return {
     save: () => {
       allow({ provider: "discord", action: CONNECTOR_SET_UP_ACTION }).catch(
@@ -455,22 +449,6 @@ function ChannelActions(props: {
       >
         {props.addLabel}
       </Button>
-      {always === null ? null : (
-        <OfferedButton
-          offer={always === "loading" ? "gone" : "ready"}
-          variant="outline"
-          size="two-line"
-          className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
-          disabled={locked || add === null}
-          onClick={() => {
-            if (always === "loading") return;
-            always.save();
-            add?.();
-          }}
-        >
-          {setupApprovalLabel("discord")}
-        </OfferedButton>
-      )}
       <Button
         type="button"
         variant="ghost"
@@ -481,6 +459,24 @@ function ChannelActions(props: {
       >
         {props.dismissLabel}
       </Button>
+      {/* A later standing read must never put a grant where Not now was,
+          including when the buttons would fit side by side. */}
+      {always === null ? null : (
+        <OfferedButton
+          offer={always === "reserved" ? "gone" : "ready"}
+          variant="outline"
+          size="two-line"
+          className={`${REQUEST_TARGET} w-full whitespace-normal`}
+          disabled={locked || add === null}
+          onClick={() => {
+            if (always === "reserved") return;
+            always.save();
+            add?.();
+          }}
+        >
+          {setupApprovalLabel("discord")}
+        </OfferedButton>
+      )}
     </>
   );
 }

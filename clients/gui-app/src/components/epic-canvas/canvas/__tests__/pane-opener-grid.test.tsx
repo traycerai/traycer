@@ -92,7 +92,7 @@ describe("PaneOpener categorized root", () => {
   const ROOT_ORDER = [
     "Bots",
     "Threads",
-    "Bots in 3D",
+    "Workers",
     "Worker office",
     "Files",
     "Diff",
@@ -209,7 +209,7 @@ describe("PaneOpener categorized root", () => {
     await press("ArrowDown", "Deleted artifacts");
     await press("ArrowLeft", "Artifacts");
     await press("ArrowUp", "Files");
-    await press("ArrowUp", "Bots in 3D");
+    await press("ArrowUp", "Workers");
     await press("ArrowUp", "Bots");
     // Up from the first row of a column wraps to the last row of that column.
     await press("ArrowUp", "Text search");
@@ -243,7 +243,7 @@ describe("PaneOpener categorized root", () => {
     });
 
     await press("ArrowDown", "Threads");
-    await press("ArrowDown", "Bots in 3D");
+    await press("ArrowDown", "Workers");
     await press("ArrowUp", "Threads");
     await press("ArrowUp", "Bots");
     await press("ArrowUp", "Mobile simulators");

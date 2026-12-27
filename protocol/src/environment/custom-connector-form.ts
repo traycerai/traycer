@@ -1718,6 +1718,13 @@ export function trialAnswered(
   };
 }
 
+/** Somebody else changed the connector since the form saw it. */
+export function connectorChanged(
+  form: CustomConnectorForm,
+): CustomConnectorForm {
+  return { ...form, formError: "This connector changed. Reopen it to edit." };
+}
+
 /** Authn refused the save. `secretName` names the picked secret, if any. */
 export function saveRefused(
   form: CustomConnectorForm,
@@ -1736,11 +1743,7 @@ export function saveRefused(
         formError: "You can’t change connectors here any more",
       };
     case "revision_conflict":
-      if (editing)
-        return {
-          ...form,
-          formError: "This connector changed. Reopen it to edit.",
-        };
+      if (editing) return connectorChanged(form);
       break;
     case "connector_connected": {
       const moved =
@@ -1777,6 +1780,16 @@ export function saveRefused(
   return {
     ...form,
     formError: `Couldn’t ${editing ? "save" : "add"} this connector. Try again.`,
+  };
+}
+
+/** The command was saved, and a computer could not start it. */
+export function commandNotStarted(
+  form: CustomConnectorForm,
+): CustomConnectorForm {
+  return {
+    ...form,
+    formError: "Couldn’t start this command. Check it and try again.",
   };
 }
 

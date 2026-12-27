@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
-import type { RenderProposalRequest } from "./request-shell";
+import {
+  ProposalRequestShell,
+  type RenderProposalRequest,
+} from "./request-shell";
 import { Zap } from "lucide-react";
 import type {
   DeferredTriggerProposalStamp,
@@ -13,7 +16,11 @@ import {
   triggerProposalText,
   type TriggerCardText,
 } from "./proposal-card-text";
-import { REQUEST_END_TARGET, REQUEST_TARGET } from "./request-look";
+import {
+  REQUEST_END_TARGET,
+  REQUEST_INSET,
+  REQUEST_TARGET,
+} from "./request-look";
 import { resumesTrigger } from "./trigger-proposal-policy";
 import { TriggerRow } from "./trigger-row";
 import { proposedRowWords, type ProposedRowWords } from "./trigger-row-words";
@@ -180,7 +187,7 @@ export function TriggerFrame(props: {
       aria-label={props.label}
       data-testid="trigger-proposal"
       data-mobile-shell-touch-scope=""
-      className="@container flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
+      className={`@container flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 py-4 text-ui-sm ${REQUEST_INSET}`}
     >
       {props.children}
     </div>
@@ -190,6 +197,7 @@ export function TriggerFrame(props: {
 export interface TriggerProposalCardProps {
   readonly blockId: string;
   readonly verdict?: string | null;
+  readonly reopen?: ReactNode;
   readonly renderRequest?: RenderProposalRequest | undefined;
   readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
   readonly eventLabel: string;
@@ -209,7 +217,6 @@ export interface TriggerProposalCardProps {
 export function TriggerProposalCard(props: TriggerProposalCardProps) {
   const { proposal, eventLabel, disconnected, status, actions } = props;
   const { dismissed, readOnly } = proposalState(proposal, actions);
-  if (dismissed && props.renderRequest === undefined) return null;
   const text = triggerProposalText(proposal, eventLabel, props.edited);
   const { chips, name, scope } = text;
   const resumes = resumesTrigger(proposal);
@@ -226,9 +233,19 @@ export function TriggerProposalCard(props: TriggerProposalCardProps) {
     />
   );
   const statusLine = renderTriggerStatus(status, name);
-  if (props.renderRequest !== undefined) {
+  if (props.renderRequest !== undefined || dismissed) {
     const verdict = dismissed ? "Dismissed" : (props.verdict ?? null);
-    return props.renderRequest({
+    const render: RenderProposalRequest =
+      props.renderRequest ??
+      ((request) => (
+        <ProposalRequestShell
+          blockId={props.blockId}
+          request={request}
+          askedAt={null}
+        />
+      ));
+    return render({
+      link: props.reopen,
       kind: resumes ? "Resume trigger" : "Trigger",
       readOnly,
       subject: words

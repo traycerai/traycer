@@ -76,10 +76,15 @@ export function ConnectorBotsButton(props: {
   if (usedBy === null) return null;
   if (usedBy === "unread")
     return <span className="text-ui-sm text-muted-foreground">Unknown</span>;
-  const count = usedBy.bots.length + usedBy.more;
+  // Every bot of a team answers on GitHub when named. Those behind the fold
+  // aren't set up for it, so they don't count here.
+  const { configured, named, fold } = githubGroups(usedBy.bots, "");
+  const count =
+    configured.length + (fold === null ? named.length : 0) + usedBy.more;
+  const unsure = usedBy.configuredOnly && count > 0;
   return (
     <BotCountButton
-      count={usedBy.configuredOnly && count > 0 ? null : count}
+      count={unsure || (fold !== null && count === 0) ? null : count}
       expanded={props.expanded}
       onToggle={props.onToggle}
     />
@@ -512,7 +517,11 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
           <TriggerLine>{line}</TriggerLine>
           {added?.trigger.bindingId === bindingId ? (
             <TriggerLine>
-              <PagerDutyWeek bot={bot} installKey={added.installKey} />
+              <PagerDutyWeek
+                bot={bot}
+                installKey={added.installKey}
+                serviceId={added.trigger.serviceId}
+              />
             </TriggerLine>
           ) : null}
           {/* An older server doesn't say where the answers go. */}
