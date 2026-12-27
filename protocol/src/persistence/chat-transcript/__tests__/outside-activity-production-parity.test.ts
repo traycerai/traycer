@@ -75,6 +75,42 @@ function apply(store: RowFoldStore, change: RowFoldChangeInput) {
 }
 
 describe("outside activity through the production skeleton builder", () => {
+  it("keeps untimed prose on the turn's day when it completes after midnight", () => {
+    const store = new RowFoldStore("chat");
+    const midnight = 86_400_000;
+    const startedAt = midnight - 5_000;
+    const timestamp = midnight + 1_000;
+    apply(store, {
+      ...initial,
+      upserts: [{ ...incoming, timestamp: midnight - 10_000 }],
+      events: [{ ...started, timestamp: startedAt }],
+    });
+    const turn = assistantTurnWith([text({ timestamp })], "turn", {
+      startedAt,
+      timestamp,
+    });
+    apply(store, { ...settled, upserts: [turn] });
+    expect(store.skeletonSorted()[1].outside).toMatchObject({
+      kind: "work",
+      at: startedAt,
+    });
+  });
+
+  it("keeps a post when a later turn reuses its block id", () => {
+    const store = new RowFoldStore("chat");
+    const first = assistantTurn([post("block", "posted", 1)], "first");
+    apply(store, { ...settled, upserts: [first] });
+    const later = assistantTurnWith([text({ blockId: "block" })], "later", {
+      startedAt: 21,
+      timestamp: 30,
+    });
+    apply(store, { ...settled, upserts: [later] });
+    expect(store.skeletonSorted()[0].outside).toMatchObject({
+      kind: "work",
+      posts: [{ blockId: "block", status: "posted" }],
+    });
+  });
+
   it("keeps a post, approval and another post in a mixed slice after separate arrival, start and response commits", () => {
     const store = new RowFoldStore("chat");
     apply(store, { ...settled, upserts: [incoming] });
@@ -160,6 +196,35 @@ describe("outside activity through the production skeleton builder", () => {
       undefined,
       "end",
     ]);
+  });
+
+  it("needs no outside rows for a local child moved across a person's steer", () => {
+    const store = new RowFoldStore("chat");
+    const first = userMessage("first", PERSON_SENDER, { type: "doc" });
+    apply(store, {
+      ...initial,
+      upserts: [first],
+      events: [eventOf("turn.started", { turnId: "turn", messageId: "first" })],
+    });
+    const turn = assistantTurn(
+      [
+        toolCall({ blockId: "parent" }),
+        humanSteer,
+        text({ blockId: "child", parentBlockId: "parent" }),
+      ],
+      "turn",
+    );
+    apply(store, { ...settled, upserts: [person, turn] });
+    const sends = Array.from({ length: 100 }, (_, i) =>
+      assistantTurnWith([sendToPerson({ blockId: `send-${i}` })], `local-${i}`, {
+        startedAt: 20 + i,
+        timestamp: 20 + i,
+      }),
+    );
+    apply(store, { ...settled, upserts: sends });
+    const rows = store.skeletonSorted();
+    expect(rows).toHaveLength(104);
+    expect(rows.filter((row) => row.outside?.kind === "mixed")).toEqual([]);
   });
 
   it("leaves a reply homed under an earlier card on the person's side of the steer", () => {

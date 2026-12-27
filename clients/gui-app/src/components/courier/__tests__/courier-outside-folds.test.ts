@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildRowSkeleton,
+  transcriptPreviewProjection,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { foldOutsideActivity } from "../courier-outside-folds";
+import {
   DAY_ONE,
   DAY_TWO,
   asListed,
@@ -77,6 +82,36 @@ function summaries(
 }
 
 describe("outside activity intervals", () => {
+  it("keeps the same line across hydration when untimed words finish after midnight", () => {
+    const midnight = new Date(2026, 11, 12).getTime();
+    const start = midnight - 5_000;
+    const messages = [
+      outsideRow(priya("ask", midnight - 10_000)),
+      turn("t", start, [words("words", midnight + 1_000, null)]),
+    ];
+    const events = [event("turn.started", "t", "ask", start)];
+    const skeleton = buildRowSkeleton(
+      { messages, events, activeTurnId: null, chatId: "chat" },
+      transcriptPreviewProjection,
+      null,
+    );
+    const cold = foldOutsideActivity({
+      rows: skeleton.map((entry, ordinal) => ({
+        kind: "placeholder",
+        ordinal,
+        key: entry.rowId,
+        entry,
+        provenance: "index",
+      })),
+      skeleton,
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    const loaded = drawRun(messages, { events, activeTurn: null }, [], asListed);
+    expect(loaded.lines.size).toBe(1);
+    expect([...cold.lines.keys()]).toEqual([...loaded.lines.keys()]);
+  });
+
   it("folds an arrival and its confirmed post into one line with exact counts", () => {
     const drawn = draw([
       outsideRow(priya("ask", DAY_ONE)),

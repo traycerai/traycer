@@ -3,6 +3,7 @@ import { isTranscriptListRowUnchanged } from "@/components/chat/chat-stable-rows
 import {
   outsideArrival,
   outsidePost,
+  outsidePartTime,
   outsideBlockDisposition,
 } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import type {
@@ -269,13 +270,6 @@ function incoming(
   return outsideArrival(externalMessage, id, active ? "active" : "unknown");
 }
 
-function segmentAt(segment: MessageSegment, at: number): number {
-  if (segment.kind === "tool") return segment.startedAt;
-  if (segment.kind === "text" && segment.sentAt !== undefined)
-    return segment.sentAt;
-  return courierItemTime(segment, at);
-}
-
 interface Slice {
   readonly outsideOnly: boolean;
   readonly target?: string;
@@ -367,7 +361,7 @@ function assistant(
       segment.externalReply?.status === "posted"
     )
       walk.index.posted.add(answers);
-    at = segmentAt(segment, at);
+    at = outsidePartTime(courierItemTime(segment, at), segment);
     const post = postAt(segment, fact, at, answers);
     return {
       segment,

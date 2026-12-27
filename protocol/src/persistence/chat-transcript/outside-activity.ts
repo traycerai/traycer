@@ -336,17 +336,50 @@ function turnOf(source: Slice, lookup: Lookup): Turn {
       })
     : [];
   const plan = planAssistantTurnRows(blocks);
+  const inputs = outsideTurnInputs(starter, blocks, lookup.messagesById, plan);
+  const hasActivity =
+    inputs.get(0)?.outsideOnly === true ||
+    blocks.some(
+      (block) =>
+        outsideBlockDisposition(block, false) === "fold" ||
+        ((block.type === "tool_call" || block.type === "text") &&
+          block.externalReply !== undefined),
+    );
   return {
-    inputs: outsideTurnInputs(starter, blocks, lookup.messagesById, plan),
-    homed: sliceBlockIndicesHomedToCards(plan, blocks).size > 0,
+    inputs,
+    homed: hasActivity && sliceBlockIndicesHomedToCards(plan, blocks).size > 0,
     stopped: outsideTurnStopped(events.filter((event) => event !== undefined)),
   };
+}
+
+// A normal text block's timestamp is when the words finished streaming.
+// Only a send has its own time. Untimed work stays with the preceding part.
+export function outsidePartTime(
+  previous: number,
+  part: OpenContentBlock | {
+    readonly kind: string;
+    readonly startedAt?: number | null;
+    readonly sentAt?: number;
+  },
+): number {
+  if ("kind" in part) {
+    if (part.kind === "tool") return part.startedAt ?? previous;
+    return part.sentAt ?? previous;
+  }
+  if (part.type === "tool_call") return part.startedAt ?? part.timestamp;
+  if (
+    part.type === "text" &&
+    (part.externalReply !== undefined || part.answersEvent !== undefined)
+  )
+    return part.timestamp;
+  return previous;
 }
 
 function workOf(
   source: Slice,
   turn: Turn,
   blocks: ReadonlyMap<string, OpenContentBlock>,
+  rowTime: number,
   last: boolean,
 ): OutsideRow | undefined {
   if (source.synthesizedBoundary) return { kind: "end" };
@@ -356,6 +389,7 @@ function workOf(
   let fold = false;
   let quiet = false;
   let at: number | undefined;
+  let time = rowTime;
   let mixed = turn.homed;
   let nonPost = false;
   let spansBoundary = false;
@@ -365,10 +399,7 @@ function workOf(
       mixed = true;
       continue;
     }
-    const time =
-      block.type === "tool_call"
-        ? (block.startedAt ?? block.timestamp)
-        : block.timestamp;
+    time = outsidePartTime(time, block);
     const disposition = outsideBlockDisposition(block, inputs.outsideOnly);
     if (disposition === "end") end = true;
     else if (disposition === "quiet") quiet = true;
@@ -418,14 +449,12 @@ function workOf(
 }
 
 /** The same walk serves one changed unit and a complete transcript. */
-export function outsideRows(
-  lookup: Lookup,
-  blocks: ReadonlyMap<string, OpenContentBlock>,
-) {
+export function outsideRows(lookup: Lookup) {
   const turns = new Map<string, Turn>();
   return (
     row: TranscriptRowDescriptor,
     last: boolean,
+    blocks: ReadonlyMap<string, OpenContentBlock>,
   ): OutsideRow | undefined => {
     const source = row.source;
     switch (source.kind) {
@@ -468,7 +497,7 @@ export function outsideRows(
           turn = turnOf(source, lookup);
           turns.set(source.turnKey, turn);
         }
-        return workOf(source, turn, blocks, last);
+        return workOf(source, turn, blocks, row.createdAt, last);
       }
       case "stopped-turn":
       case "notification-anchor":
