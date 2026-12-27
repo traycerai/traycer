@@ -278,7 +278,7 @@ function repositoryWords(
   if (press.kind === "unfollowed")
     return items.length === 0
       ? "Stopped following"
-      : `Stopped following, ${skills} ${press.skills}`;
+      : `Stopped following, ${press.skills} ${skills}`;
   if (press.kind === "imported")
     return `${skills} imported as ${skillModeLabel(press.mode)}`;
   const off = items.filter(({ among }) => among === OFF).length;
@@ -553,7 +553,7 @@ function settingWords(change: SkillSettingChanged): string {
         : `Folder for new skills in ${start.repository}: ${start.folder}`;
     }
     case "later_traycer_skills":
-      return laterWords("New built-in skills", change.on);
+      return laterWords("Traycer", change.on);
     case "later_repository_skills": {
       const { to, repository } = change;
       switch (to.set) {
@@ -562,14 +562,15 @@ function settingWords(change: SkillSettingChanged): string {
         case "agents_propose":
           return `New skills from ${repository} start as ${skillModeLabel(to.agentsPropose ? "auto_update_proposing" : "auto_update")}`;
         case "on":
-          return laterWords(`New skills from ${repository}`, to.on);
+          return laterWords(repository, to.on);
       }
     }
   }
 }
 
-function laterWords(skills: string, on: boolean): string {
-  return on ? `${skills} are used right away` : `${skills} start as Turned off`;
+/** Whether the skills that `source` adds later are used as they come. */
+function laterWords(source: string, on: boolean): string {
+  return `New skills from ${source} ${on ? "are used right away" : "stay off until you turn them on"}`;
 }
 
 /** What a row was, as the filter names it. A row can be several. */
