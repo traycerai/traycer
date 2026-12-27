@@ -187,8 +187,8 @@ type AdmittedAnswer = Exclude<
  * The state after a write's answer that kept standing. A saved change to the
  * instructions ends the draft. A `stale` instructions save shows the policy as
  * it stands and keeps the sent text to copy, never re-sent; a `stale` reset or
- * mode change keeps the draft, unless the reset saved an emptied field, which
- * holds nothing to keep.
+ * mode change keeps the draft. After a `stale` reset an emptied draft ends
+ * instead: it holds no text, and would hide the instructions that still apply.
  */
 function afterAnswer(
   state: ReviewState,
@@ -235,8 +235,8 @@ interface InstructionsView {
   readonly tooLong: boolean;
   readonly canSave: boolean;
   /**
-   * The saved instructions an emptied field would remove, else `null`. The
-   * wire holds no empty instructions, so a save of these is a reset.
+   * The saved instructions an emptied field would remove, else `null`. Saving
+   * such a field is a reset, never a save of blank instructions.
    */
   readonly removes: SavedInstructions | null;
 }
@@ -254,14 +254,17 @@ function instructionsView(
       canSave: false,
       removes: null,
     };
+  const tooLong =
+    utf8.encode(draft.text).byteLength >
+    ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES;
   const removes =
-    policy.guide !== null && isEmptied(draft.text) ? draft.base : null;
+    policy.guide !== null && !tooLong && isEmptied(draft.text)
+      ? draft.base
+      : null;
   return {
     text: draft.text,
     revision: revisionFrom(policy, draft.base),
-    tooLong:
-      utf8.encode(draft.text).byteLength >
-      ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
+    tooLong,
     canSave:
       removes !== null ||
       (draft.text !== saved &&
