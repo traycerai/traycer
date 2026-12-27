@@ -435,6 +435,49 @@ describe("chat find projection", () => {
     ]);
   });
 
+  it("does not attach a reply's thread chips to a browser card in Focused search", () => {
+    const rows = buildChatFindRows(
+      [
+        {
+          ...makeMessage(1, "assistant"),
+          segments: [
+            {
+              id: "browser",
+              kind: "text",
+              markdown: "Browser · Primary",
+              isStreaming: false,
+              browserSession: {
+                hostId: "studio",
+                sessionId: "trail",
+                tabId: "map",
+                profile: "primary",
+              },
+            },
+          ],
+        },
+      ],
+      TILE_INSTANCE_ID,
+      new Set(),
+      {
+        ...PLAIN_FIND_RENDERING,
+        isBotConversationRow: () => true,
+        courierNames: {
+          ...PLAIN_FIND_RENDERING.courierNames,
+          threadsFrom: () => [
+            {
+              threadId: "thread",
+              title: "Hidden thread",
+              newest: "Hidden reply",
+            },
+          ],
+        },
+      },
+    );
+    expect(rows.flatMap((row) => row.units.map((unit) => unit.text))).toEqual([
+      "Browser · Primary",
+    ]);
+  });
+
   it("projects the names on a line in a bot's conversation", () => {
     const sent = markCourierExchange(sendTool("sent", "Check the build"), {
       direction: "sent",

@@ -1,3 +1,4 @@
+import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import {
   releaseScreenForJump,
   rememberDrawnScreen,
@@ -375,7 +376,7 @@ import {
   IncidentNewsContext,
   sameIncidentNews,
 } from "./segments/incident-news";
-import { isLinesOnly } from "@/components/courier/courier-lines";
+import { isCourierLine } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
   courierHidesUnloadedRow,
@@ -617,13 +618,21 @@ interface LayoutWaiter {
  */
 type RenderedWindow = "unmeasured" | "measured" | "empty";
 
-function isLinesOnlyTurn(message: ChatMessageModel): boolean {
-  return message.role === "assistant" && isLinesOnly(message.segments);
+function isSilentRow(message: ChatMessageModel): boolean {
+  return (
+    message.role === "assistant" &&
+    message.segments.length > 0 &&
+    message.segments.every(
+      (segment) =>
+        isCourierLine(segment) ||
+        (segment.kind === "text" && !isReplyBubble(segment)),
+    )
+  );
 }
 
 /**
  * `rows` without the bot turns that told the person nothing: turns whose
- * every row is nothing but lines. A turn is judged whole, by the turn key
+ * every row is made up of quiet lines and browser shortcuts. A turn is judged whole, by the turn key
  * its rows share, so a turn the person steered keeps its last row, which
  * carries the turn's completion, whatever that row draws.
  */
@@ -634,12 +643,10 @@ function replyRows(
     assistantRowTurnKey(row.id) ?? row.id;
   const replied = new Set(
     rows
-      .filter((row) => row.role === "assistant" && !isLinesOnlyTurn(row))
+      .filter((row) => row.role === "assistant" && !isSilentRow(row))
       .map(turnOf),
   );
-  return rows.filter(
-    (row) => !isLinesOnlyTurn(row) || replied.has(turnOf(row)),
-  );
+  return rows.filter((row) => !isSilentRow(row) || replied.has(turnOf(row)));
 }
 
 /**
@@ -10736,13 +10743,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // this view keeps, so a bot turn the bot view hides announces nothing, and
   // before they join: a turn's last row carries its completion even when what
   // it holds is drawn on an earlier row's line.
-  // A bot turn of nothing but lines naming the chats it messaged or the
-  // documents it changed told the person nothing: no reply to announce, mark
-  // as new, run or read aloud.
+  // A turn with only quiet lines and browser shortcuts has no reply to
+  // announce, mark as new or read aloud.
   const replyMessages = useMemo(
     () =>
-      rowsInView.some(isLinesOnlyTurn) ? replyRows(rowsInView) : rowsInView,
-    [rowsInView],
+      courierSkin && rowsInView.some(isSilentRow)
+        ? replyRows(rowsInView)
+        : rowsInView,
+    [courierSkin, rowsInView],
   );
   const announcement = useChatAnnouncements({
     messages: replyMessages,

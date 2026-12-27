@@ -169,6 +169,66 @@ describe("<BrowserSessionRow />", () => {
     vi.clearAllMocks();
   });
 
+  it("uses only the viewer's live title and follows a new reference in place", () => {
+    const items = [
+      sessionInfo({
+        sessionId: "sess-a",
+        tabs: [
+          tab({ tabId: "tab-original", title: "Trail search" }),
+          tab({ tabId: "map", title: "Lake Alder trail map" }),
+        ],
+      }),
+    ];
+    mocks.reachability = reachability({});
+    mocks.sessionsState = sessionsState({ items, inventoryReady: false });
+    const row = (tabId: string) => (
+      <BrowserSessionRow
+        session={reference({ tabId, title: "Private saved title" })}
+        findUnitId="find-1"
+      />
+    );
+    const { rerender } = render(row("tab-original"));
+    const button = screen.getByRole("button", { name: "Open browser" });
+    expect(isDisabled(button)).toBe(true);
+    expect(screen.queryByText(/Private saved title|Trail search/)).toBeNull();
+    mocks.sessionsState = sessionsState({ items });
+    rerender(row("tab-original"));
+    expect(screen.getByText("Browser · Trail search")).toBeTruthy();
+    expect(screen.getByText("Primary · My Machine")).toBeTruthy();
+    rerender(row("map"));
+    expect(screen.getByText("Browser · Lake Alder trail map")).toBeTruthy();
+    expect(screen.queryByText(/Trail search/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open browser" }));
+    expect(firstOpenIntent().node).toMatchObject({ tabId: "map" });
+  });
+
+  it.each(["pointer", "keyboard", "closed"])(
+    "never redirects a held press to another tab (%s)",
+    (kind) => {
+      const original = tab({ tabId: "tab-original", title: "Trail search" });
+      const map = tab({ tabId: "map", title: "Lake Alder trail map" });
+      const inventory = (tabs: BrowserTabInfo[]) =>
+        sessionsState({ items: [sessionInfo({ sessionId: "sess-a", tabs })] });
+      mocks.reachability = reachability({});
+      mocks.sessionsState = inventory([original, map]);
+      const row = (tabId: string) => (
+        <BrowserSessionRow session={reference({ tabId })} findUnitId="find-1" />
+      );
+      const { rerender } = render(row("tab-original"));
+      const button = screen.getByRole("button", { name: "Open browser" });
+      if (kind === "keyboard") fireEvent.keyDown(button, { key: " " });
+      else fireEvent.pointerDown(button, { button: 0, isPrimary: true });
+      if (kind === "closed") mocks.sessionsState = inventory([map]);
+      rerender(row("map"));
+      if (kind === "keyboard") fireEvent.keyUp(button, { key: " " });
+      else fireEvent.pointerUp(button);
+      fireEvent.click(button, { detail: kind === "keyboard" ? 0 : 1 });
+      if (kind === "closed") expect(mocks.openTile).not.toHaveBeenCalled();
+      else
+        expect(firstOpenIntent().node).toMatchObject({ tabId: "tab-original" });
+    },
+  );
+
   it("opens the exact bound host/session/tab ids when the original tab is live", () => {
     mocks.sessionsState = sessionsState({
       items: [
@@ -194,10 +254,10 @@ describe("<BrowserSessionRow />", () => {
       tabId: "tab-original",
     });
     expect(intent.target).toEqual({ epicId: EPIC_ID });
-    expect(screen.queryByText(/original tab closed/i)).toBeNull();
+    expect(screen.queryByText(/last page closed/i)).toBeNull();
   });
 
-  it("falls back to a surviving tab and marks the original tab closed", () => {
+  it("falls back to a surviving tab and marks the last page closed", () => {
     mocks.sessionsState = sessionsState({
       items: [
         sessionInfo({
@@ -210,7 +270,8 @@ describe("<BrowserSessionRow />", () => {
 
     render(<BrowserSessionRow session={reference({})} findUnitId="find-1" />);
 
-    expect(screen.getByText(/original tab closed/i)).not.toBeNull();
+    expect(screen.getByText("Browser · Dashboard")).toBeTruthy();
+    expect(screen.getByText(/Last page closed/)).toBeTruthy();
     const button = screen.getByRole("button", { name: /open browser/i });
     expect(isDisabled(button)).toBe(false);
     fireEvent.click(button);
@@ -309,7 +370,7 @@ describe("<BrowserSessionRow />", () => {
     ).toBe(true);
   });
 
-  it("shows Loading browser… while the inventory is still connecting on a reachable host", () => {
+  it("keeps the two generic lines while waiting for inventory", () => {
     mocks.sessionsState = sessionsState({
       lifecycle: "connecting",
       inventoryReady: false,
@@ -319,7 +380,9 @@ describe("<BrowserSessionRow />", () => {
 
     render(<BrowserSessionRow session={reference({})} findUnitId="find-1" />);
 
-    expect(screen.getByText(/Loading browser…/)).not.toBeNull();
+    expect(screen.queryByText(/Loading browser…/)).toBeNull();
+    expect(screen.getByText("Browser")).toBeTruthy();
+    expect(screen.getByText("Primary · My Machine")).toBeTruthy();
     expect(
       isDisabled(screen.getByRole("button", { name: /open browser/i })),
     ).toBe(true);
@@ -383,6 +446,46 @@ describe("dragging Open browser", () => {
       button: screen.getByRole("button", { name: /open browser/i }),
     };
   }
+
+  it("starts a drag on the pressed tab even when a bot retargets before movement", () => {
+    mocks.sessionsState = sessionsState({
+      items: [
+        sessionInfo({
+          sessionId: "sess-a",
+          tabs: [tab({ tabId: "tab-original" }), tab({ tabId: "next" })],
+        }),
+      ],
+    });
+    mocks.reachability = reachability({});
+    const onDrag = vi.fn<(source: EpicCanvasDragSourceData | null) => void>();
+    const row = (tabId: string) => (
+      <DragSurface onDrag={onDrag}>
+        <EpicViewTabContext value="view-tab">
+          <BrowserSessionRow
+            session={reference({ tabId })}
+            findUnitId="find-1"
+          />
+        </EpicViewTabContext>
+      </DragSurface>
+    );
+    const { rerender } = render(row("tab-original"));
+    const button = screen.getByRole("button", { name: "Open browser" });
+    const press = {
+      pointerType: "mouse",
+      isPrimary: true,
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+    };
+    fireEvent.pointerDown(button, press);
+    fireEvent.mouseDown(button, press);
+    rerender(row("next"));
+    fireEvent.pointerMove(document, { ...press, clientY: 100 });
+    fireEvent.pointerUp(document, { ...press, clientY: 100 });
+    expect(onDrag.mock.calls).toMatchObject([
+      [{ tile: { tabId: "tab-original" } }],
+    ]);
+  });
 
   it.each([
     { tabShown: "the original tab", tabId: "tab-original" },
