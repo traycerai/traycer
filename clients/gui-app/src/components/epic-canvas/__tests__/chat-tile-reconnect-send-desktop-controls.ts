@@ -7,15 +7,27 @@ import {
   landingSends,
 } from "./chat-tile-reconnect-send-desktop-bridge-setup";
 import "./chat-tile-evicted-send-stubs";
-import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
-import { act, cleanup, screen } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import {
   parseMirroredDraftRow,
   type LandingSendsRequest,
 } from "@traycer-clients/shared/landing-send-operations";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
+  ADMITTED_SAVED_CREATOR_ACCESS,
   CHAT_ADDRESS,
+  TEAM_CREATOR_CHAT_SOURCE,
+  mountOnItsHost,
+  sendFramesOf,
+  streams,
+  textInContent,
   resetEvictedSendFixture,
   settleEvictedSendHostTier,
   teardownEvictedSendFixture,
@@ -160,4 +172,38 @@ export function firstTrackedDraft() {
   const first = landingRequests.find((r) => r.kind === "track-chat-draft-send");
   if (!first) throw new Error("Expected a parked desktop draft");
   return first;
+}
+
+export type TrackChatDraft = Extract<
+  LandingSendsRequest,
+  { readonly kind: "track-chat-draft-send" }
+>;
+
+export function trackedDrafts(): TrackChatDraft[] {
+  return landingRequests.filter(
+    (request): request is TrackChatDraft =>
+      request.kind === "track-chat-draft-send",
+  );
+}
+
+export function draftParagraphText(
+  content: Parameters<typeof textInContent>[0],
+): string {
+  return content.content?.map(textInContent).join("\n") ?? "";
+}
+
+export async function parkFromEnter(text: string): Promise<TrackChatDraft> {
+  await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+  act(() => {
+    streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
+  });
+  putText(text);
+  fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+  await waitFor(() => expect(waitingRows()).toHaveLength(1));
+  const tracked = trackedDrafts();
+  expect(tracked).toHaveLength(1);
+  expect(tracked[0].send.drafts).toHaveLength(1);
+  expect(tracked[0].send.drafts[0]?.source).toBeDefined();
+  expect(sendFramesOf(streams[0])).toEqual([]);
+  return tracked[0];
 }
