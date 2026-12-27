@@ -2,7 +2,12 @@ import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
-import { TEAM_OWNER, WHOLE_ENVIRONMENT, skillOn } from "./skill-list-world";
+import {
+  EVERYWHERE,
+  TEAM_OWNER,
+  WHOLE_ENVIRONMENT,
+  skillOn,
+} from "./skill-list-world";
 import {
   branchSkillSource,
   importedSkill,
@@ -14,6 +19,7 @@ import {
 } from "./skill-bot-table-test-support";
 import {
   SkillStoreShell,
+  answered,
   binOf,
   findListRow,
   findNotice,
@@ -112,6 +118,31 @@ describe("what a deletion says it reaches", () => {
       ).toBeTruthy();
     },
   );
+});
+
+describe("a member's deletion in Personal of what a team gives everyone", () => {
+  it("says it is deleted there, and that an admin decides for the rest", async () => {
+    const shell = shellWith({
+      ...skillOn(TEAM_OWNER, "notes", [EVERYWHERE]),
+      reviewer: false,
+    });
+    shell.reviewer = false;
+    shell.onWrite = () =>
+      answered({ outcome: "live_here", skillId: "notes", version: "v2" });
+    mountSkillsPage(shell, "personal", "owner");
+    const user = userEvent.setup();
+    await user.click(binOf(await findListRow("notes"), "notes"));
+
+    await user.click(
+      within(await question()).getByRole("button", { name: "Delete" }),
+    );
+
+    expect(
+      await findNotice(
+        "Deleted in your Personal. An admin decides for the rest.",
+      ),
+    ).toBeTruthy();
+  });
 });
 
 describe("a skill on which something waits that the person may not see", () => {
