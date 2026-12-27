@@ -1,16 +1,24 @@
-import { use, useEffect, useState, type ReactNode } from "react";
+import { createContext, use, useEffect, useState, type ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 
-export const CHAT_STREAM_RECONNECTING_COPY =
+const CHAT_STREAM_RECONNECTING_COPY =
   "Reconnecting. Your messages go out when the connection is back.";
 
-/** One mount per uninterrupted, visible outage. A brief retry must not
- * displace a delivery warning or move the transcript under the reader. */
-function ReconnectingStatus({ children }: { readonly children: ReactNode }) {
+const ReconnectNotice = createContext<string | null>(null);
+
+/** Keep time above the editor, which remounts when a queue edit ends. */
+export function ChatReconnectClock(props: {
+  readonly hideReconnecting: boolean;
+  readonly children: ReactNode;
+}) {
+  const stages = use(QueuedMessageStagesContext);
+  const active = stages.streamReconnecting && !props.hideReconnecting;
   const [notice, setNotice] = useState<string | null>(null);
+  if (!active && notice !== null) setNotice(null);
   useEffect(() => {
+    if (!active) return;
     const show = setTimeout(
       () => setNotice(CHAT_STREAM_RECONNECTING_COPY),
       3_000,
@@ -23,8 +31,13 @@ function ReconnectingStatus({ children }: { readonly children: ReactNode }) {
       clearTimeout(show);
       clearTimeout(prolonged);
     };
-  }, []);
-  if (notice === null) return children;
+  }, [active]);
+  return <ReconnectNotice value={notice}>{props.children}</ReconnectNotice>;
+}
+
+export function ChatComposerDeliveryStatus(): ReactNode {
+  const notice = use(ReconnectNotice);
+  if (notice === null) return <UnconfirmedDelivery />;
   return (
     <div
       role="status"
@@ -38,18 +51,6 @@ function ReconnectingStatus({ children }: { readonly children: ReactNode }) {
       />
       <span className="min-w-0 flex-1">{notice}</span>
     </div>
-  );
-}
-
-export function ChatComposerDeliveryStatus(props: {
-  readonly hideReconnecting: boolean;
-}): ReactNode {
-  const stages = use(QueuedMessageStagesContext);
-  const delivery = <UnconfirmedDelivery />;
-  return stages.streamReconnecting && !props.hideReconnecting ? (
-    <ReconnectingStatus>{delivery}</ReconnectingStatus>
-  ) : (
-    delivery
   );
 }
 

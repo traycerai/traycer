@@ -1187,6 +1187,7 @@ test.describe("a notice inside the composer above the box", () => {
       reconnecting: true,
     });
 
+    await expect(page.getByTestId("chat-composer-reconnecting")).toHaveCount(0);
     await expect(page.getByTestId("chat-composer-reconnecting")).toBeVisible();
     const withNotice = await composer(page).evaluate((element) => {
       const style = getComputedStyle(element);

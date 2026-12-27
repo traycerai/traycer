@@ -203,7 +203,10 @@ import {
   useRunningManagedCommandsForChat,
 } from "@/stores/managed-commands/managed-commands-for-chat";
 import { cn } from "@/lib/utils";
-import { ChatComposerDeliveryStatus } from "@/components/chat/composer/chat-composer-delivery-status";
+import {
+  ChatComposerDeliveryStatus,
+  ChatReconnectClock,
+} from "@/components/chat/composer/chat-composer-delivery-status";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
 import {
   clearChatLiveMove,
@@ -2704,10 +2707,7 @@ function LiveChatComposer(props: {
           chatId={chatId}
           ownerUserId={model.access.ownerUserId ?? undefined}
         />
-        <ChatComposerDeliveryStatus
-          key={chatId}
-          hideReconnecting={sandboxSays || isLiveMoving}
-        />
+        <ChatComposerDeliveryStatus />
         <ChatComposerOpencodeLineHeld />
       </>
     ),
@@ -2715,7 +2715,6 @@ function LiveChatComposer(props: {
       accessPending,
       chatId,
       focusLayout,
-      isLiveMoving,
       keptAutoLate,
       liveMoveBanner,
       model.access.ownerUserId,
@@ -2723,7 +2722,6 @@ function LiveChatComposer(props: {
       model.composer.currentEpicId,
       model.composer.onContinueOnTeamHosts,
       onRetryAccess,
-      sandboxSays,
       tabHostId,
     ],
   );
@@ -2791,7 +2789,12 @@ function LiveChatComposer(props: {
   );
   return (
     <QueueEditReplyQuoteContext value={queueEditReplyQuote}>
-      {composer}
+      <ChatReconnectClock
+        key={chatId}
+        hideReconnecting={sandboxSays || isLiveMoving}
+      >
+        {composer}
+      </ChatReconnectClock>
     </QueueEditReplyQuoteContext>
   );
 }
