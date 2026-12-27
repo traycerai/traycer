@@ -7,7 +7,8 @@
  * a client offers no choice on a computer without it.
  *
  * 1. A `save` sends the whole list as it shall be. To take a choice back is to
- *    leave it out, to undo a save is to send the list from before.
+ *    leave it out. To undo a save is to send the list as it is now, with only
+ *    the chats of that save as they were before it.
  * 2. It is kept only while `open`, and only with the `mark` of the list as it
  *    is now. Every change of the list or of `open` gives a new mark, and none
  *    comes back. So a save that got no answer can be sent again as it is. It is
