@@ -27,7 +27,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
-import { deferred, pairCursor } from "./pair-read-fixtures";
+import { deferred, pairCursor, pairPosition } from "./pair-read-fixtures";
 
 describe("a conversation with nobody to ask", () => {
   describe.each([
@@ -83,7 +83,11 @@ describe("a conversation with nobody to ask", () => {
 
     it("draws the shared feed's older message beside the newest page", async () => {
       await holdInSharedFeed([sent(50, "Shared row")]);
-      pairReadFixture.pages = [onlyPage("Page row")];
+      // The page stops short of the shared row, so it says nothing of it.
+      pairReadFixture.pages = [
+        { ...onlyPage("Page row"), next: pairPosition(100) },
+        deferred<PairReadPageFixture>().promise,
+      ];
       const { handle, view } = setup(true, true);
       await reads(1);
       expect(screen.queryByText("Shared row")).toBeNull();

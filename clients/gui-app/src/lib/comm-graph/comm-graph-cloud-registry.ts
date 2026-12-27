@@ -2,11 +2,12 @@ import {
   CommGraphCloudSubscriptionManager,
   type CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import {
-  EMPTY_COMM_GRAPH_SNAPSHOT,
-  type CommGraphSnapshot,
-} from "@/lib/comm-graph/comm-graph-events";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import type { CommGraphDirectory } from "@/lib/comm-graph/comm-graph-feed";
+import {
+  EMPTY_COMM_GRAPH_LOG,
+  type CommGraphCloudLog,
+} from "@/lib/comm-graph/comm-graph-feed-evidence";
 import { dropCommGraphRowOpenKeys } from "@/stores/epics/comm-graph-row-open-store";
 
 const DETACHED_CLOUD_MANAGER_LIMIT = 3;
@@ -31,6 +32,25 @@ const watchersByEpicId = new Map<
   string,
   Set<(manager: CommGraphCloudSubscriptionManager) => void>
 >();
+
+/** Whose each computer is, as the surface that last heard of it said. */
+let knownDirectory: CommGraphDirectory = undefined;
+
+/**
+ * Tells the feed of every task whose each computer is
+ * (`CommGraphCloudSubscriptionManager.setDirectory`), also of those no surface
+ * reads now: what they hold can be read again after a computer has changed
+ * owners.
+ */
+export function tellCommGraphCloudDirectory(
+  directory: CommGraphDirectory,
+): void {
+  if (directory === knownDirectory) return;
+  knownDirectory = directory;
+  for (const { manager } of entriesByEpicId.values()) {
+    manager.setDirectory(directory);
+  }
+}
 
 function newestLiveClaim(
   epicId: string,
@@ -71,6 +91,7 @@ export function getCommGraphCloudSubscriptionManager(
     claimByRelayHostId: new Map(),
     observers: new Set(),
   };
+  entry.manager.setDirectory(knownDirectory);
   entriesByEpicId.set(epicId, entry);
   return entry.manager;
 }
@@ -78,7 +99,7 @@ export function getCommGraphCloudSubscriptionManager(
 /** What the task's shared feed holds, for `useSyncExternalStore`. */
 export interface CommGraphCloudFeedWatch {
   readonly subscribe: (listener: () => void) => () => void;
-  readonly getSnapshot: () => CommGraphSnapshot;
+  readonly getLog: () => CommGraphCloudLog;
 }
 
 /**
@@ -86,7 +107,7 @@ export interface CommGraphCloudFeedWatch {
  * makes none, claims none and keeps none alive. What the last one held can
  * still be read once that is gone, until a surface reads another.
  *
- * What `getSnapshot` answers changes only as the listener is told, or as it
+ * What `getLog` answers changes only as the listener is told, or as it
  * subscribes, after which `useSyncExternalStore` reads it again.
  */
 export function commGraphCloudFeedWatch(
@@ -113,7 +134,7 @@ export function commGraphCloudFeedWatch(
         if (watchers.size === 0) watchersByEpicId.delete(epicId);
       };
     },
-    getSnapshot: () => manager?.getSnapshot() ?? EMPTY_COMM_GRAPH_SNAPSHOT,
+    getLog: () => manager?.getLog() ?? EMPTY_COMM_GRAPH_LOG,
   };
 }
 
@@ -217,4 +238,5 @@ export function __resetCommGraphCloudRegistryForTests(): void {
   entriesByEpicId.clear();
   detachedEpicIds.length = 0;
   pendingEvictionsByEpicId.clear();
+  knownDirectory = undefined;
 }

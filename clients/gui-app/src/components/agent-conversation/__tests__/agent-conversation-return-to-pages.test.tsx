@@ -245,7 +245,11 @@ describe("a conversation that goes back to its pages", () => {
 
     /** The whole feed, the second stream of the tile, holding `wholeRow`. */
     async function wholeShown(): Promise<void> {
-      await catchUpWith(await wholeFeed(1), [wholeRow], 120);
+      await catchUpWith(
+        await wholeFeed(1),
+        [...rows, liveMessage("Live row"), wholeRow],
+        120,
+      );
       expect(screen.getByText("Whole row")).toBeTruthy();
     }
 

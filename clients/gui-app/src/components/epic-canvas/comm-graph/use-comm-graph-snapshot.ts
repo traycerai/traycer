@@ -11,6 +11,7 @@
  */
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -20,13 +21,15 @@ import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/hos
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   EMPTY_COMM_GRAPH_SNAPSHOT,
-  type CommGraphEvent,
   type CommGraphHostStatus,
   type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
-import type { CommGraphSettled } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import { commGraphFeedOf } from "@/lib/comm-graph/comm-graph-feed";
+import type { CommGraphDirectory } from "@/lib/comm-graph/comm-graph-feed";
+import {
+  EMPTY_COMM_GRAPH_LOG,
+  type CommGraphCloudLog,
+} from "@/lib/comm-graph/comm-graph-feed-evidence";
 import {
   acquireCommGraphCloudSubscription,
   commGraphCloudFeedWatch,
@@ -34,6 +37,7 @@ import {
   releaseCommGraphCloudSubscription,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
+  tellCommGraphCloudDirectory,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import {
   authorizesCloudCapability,
@@ -101,6 +105,18 @@ export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
 );
 
 /**
+ * The computers the app knows. Whoever reads them here has the feeds of every
+ * task told, before anything is drawn from one.
+ */
+export function useCommGraphDirectory(): CommGraphDirectory {
+  const directory = useHostDirectoryList().data;
+  useLayoutEffect(() => {
+    tellCommGraphCloudDirectory(directory);
+  }, [directory]);
+  return directory;
+}
+
+/**
  * The hosts that can relay the task's cloud graph feed, in the order the feed
  * tries them: the task session's host first, then every other dialable host,
  * the pool ahead of all when the session is the pool's.
@@ -113,8 +129,7 @@ export function useCommGraphRelayHostIds(
   tabHostId: string | null,
 ): {
   readonly relayHostIds: ReadonlyArray<string>;
-  /** The directory's rows, `undefined` while it is still loading. */
-  readonly directory: readonly HostDirectoryEntry[] | undefined;
+  readonly directory: CommGraphDirectory;
   /**
    * What each relay is dialed by. A relay that failed is worth asking again
    * once its key has changed.
@@ -126,7 +141,7 @@ export function useCommGraphRelayHostIds(
    */
   readonly noneDialable: boolean;
 } {
-  const hostDirectory = useHostDirectoryList();
+  const directory = useCommGraphDirectory();
   // Any signed-in host may relay the cloud feed. Origin hosts can all be
   // offline (or absent for legacy agents), but the cloud view remains
   // available through another host in the user's directory. Relay choice
@@ -137,8 +152,8 @@ export function useCommGraphRelayHostIds(
   // flip, which recomputes the two memos below and reconciles the new relay
   // set and readiness keys into the cloud manager as one update.
   const directoryHostIdsForReadiness = useMemo(
-    () => (hostDirectory.data ?? []).map((entry) => entry.hostId),
-    [hostDirectory.data],
+    () => (directory ?? []).map((entry) => entry.hostId),
+    [directory],
   );
   const hasReadySessionFor = useRemoteSessionsPollReadiness(
     directoryHostIdsForReadiness,
@@ -162,7 +177,6 @@ export function useCommGraphRelayHostIds(
   // Traycer cloud is never a directory row: the directory resolves it by id
   // and lists hosts only. So a task the cloud serves leads with it here,
   // ahead of whatever computers can also relay.
-  const directory = hostDirectory.data;
   const dialableHostIds = useMemo(
     () => dialableHostIdsOf(directory, hasReadySessionFor),
     [directory, hasReadySessionFor],
@@ -248,12 +262,8 @@ export function useCommGraphComposition(
   readonly isWhole: boolean;
   /** No event is on its way that is not here yet. */
   readonly isComplete: boolean;
-  /**
-   * By feed (`commGraphFeedOf`), the ingest version up to which every row is in
-   * the snapshot or has been deleted. A feed that is not in it says nothing of
-   * its rows.
-   */
-  readonly settled: ReadonlyMap<string, number>;
+  /** The snapshot without the team environments' events, and what is known of it. */
+  readonly log: CommGraphCloudLog;
 } {
   // Stable for this component's lifetime, and reads every host dependency live
   // on each dial - but only while this component is mounted to keep refreshing
@@ -355,10 +365,10 @@ export function useCommGraphComposition(
     () => cloudManager.getPublishedRelayStatus(),
     (): CommGraphHostStatus => "connecting",
   );
-  const cloudSettled = useSyncExternalStore(
+  const log = useSyncExternalStore(
     (listener) => cloudManager.subscribe(listener),
-    () => cloudManager.getSettled(),
-    () => NOTHING_SETTLED,
+    () => cloudManager.getLog(),
+    () => EMPTY_COMM_GRAPH_LOG,
   );
   const historyRead = useSyncExternalStore(
     (listener) => cloudManager.subscribe(listener),
@@ -409,49 +419,23 @@ export function useCommGraphComposition(
     caughtUp,
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
-  const settled = useMemo(
-    () => settledByFeed(cloudSettled, directory),
-    [cloudSettled, directory],
-  );
   return useMemo(
-    () => ({ snapshot, history, isComplete, isWhole, settled }),
-    [history, isComplete, isWhole, settled, snapshot],
+    () => ({ snapshot, history, isComplete, isWhole, log }),
+    [history, isComplete, isWhole, log, snapshot],
   );
 }
 
-const NOTHING_SETTLED: CommGraphSettled = { version: 0, hostIds: new Set() };
-
 /**
- * The feed the shared one has settled, and how far. It keeps one cursor whoever
- * relays it, so its version counts in a feed only while every host that moved
- * it is known to read that one.
+ * What the task's shared feed already holds, for a reader that cannot read for
+ * itself: it opens nothing (`commGraphCloudFeedWatch`).
  */
-function settledByFeed(
-  { version, hostIds }: CommGraphSettled,
-  directory: ReadonlyArray<HostDirectoryEntry> | undefined,
-): ReadonlyMap<string, number> {
-  const feeds = new Set(
-    Array.from(hostIds, (hostId) => commGraphFeedOf(hostId, directory)),
-  );
-  const [feed] = feeds;
-  return feeds.size === 1 && feed !== null
-    ? new Map([[feed, version]])
-    : new Map();
-}
-
-/**
- * The rows the task's shared feed already holds, for a reader that cannot read
- * for itself: it opens nothing (`commGraphCloudFeedWatch`).
- */
-export function useHeldCommGraphEvents(
-  epicId: string,
-): ReadonlyArray<CommGraphEvent> {
+export function useHeldCommGraphLog(epicId: string): CommGraphCloudLog {
   const watch = useMemo(() => commGraphCloudFeedWatch(epicId), [epicId]);
   return useSyncExternalStore(
     watch.subscribe,
-    watch.getSnapshot,
-    () => EMPTY_COMM_GRAPH_SNAPSHOT,
-  ).events;
+    watch.getLog,
+    () => EMPTY_COMM_GRAPH_LOG,
+  );
 }
 
 /**

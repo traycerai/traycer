@@ -40,6 +40,7 @@ import {
 } from "@/components/agent-conversation/use-pair-conversation";
 import {
   conversationSource,
+  NOTHING_HELD,
   openedConversation,
   type ConversationAction,
   type PairState,
@@ -369,7 +370,7 @@ const SIDES_KEY = "browser-sides";
 
 function PairConversationBrowserFixture(): ReactNode {
   const [source, dispatch] = useReducer(conversationSource, null, () =>
-    openedConversation(SIDES, SIDES_KEY, new Map()),
+    openedConversation(SIDES, SIDES_KEY, NOTHING_HELD),
   );
   if (source.kind !== "pair") return null;
   return <PairBrowserBody read={source.read} dispatch={dispatch} />;
@@ -383,8 +384,8 @@ function pairReaders(dispatch: Dispatch<ConversationAction>): PairReaders {
     onUnserved: () => {
       dispatch({ type: "leave", key: SIDES_KEY });
     },
-    onDenied: () => {
-      dispatch({ type: "denied" });
+    onDenied: (feed) => {
+      dispatch({ type: "denied", feed });
     },
   };
 }

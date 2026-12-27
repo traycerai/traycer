@@ -110,29 +110,33 @@ vi.mock(
       graph.feedListeners.add(listener);
       return () => graph.feedListeners.delete(listener);
     };
-    const held: ReadonlyArray<never> = [];
+    const { personComputer } =
+      await import("@/lib/comm-graph/__tests__/listed-computers");
+    const directory = [personComputer("host-a")];
+    const { EMPTY_COMM_GRAPH_LOG } =
+      await import("@/lib/comm-graph/comm-graph-feed-evidence");
     const relayHosts = {
       relayHostIds: ["host-a"],
       relayReadinessKeys: new Map<string, string>(),
-      directory: [],
+      directory,
       noneDialable: false,
     };
     return {
       UNDELIVERABLE_STATUSES: new Set<string>(),
+      useCommGraphDirectory: () => directory,
       useCommGraphRelayHostIds: () => relayHosts,
-      useHeldCommGraphEvents: () => held,
+      useHeldCommGraphLog: () => EMPTY_COMM_GRAPH_LOG,
       useCommGraphComposition: () => {
         graph.fed = true;
         const rows = useSyncExternalStore(subscribe, () => graph.events);
-        const snapshot = useMemo(
-          () => ({ events: rows.map(normalize) }),
+        const log = useMemo(
+          () => ({
+            events: rows.map(normalize),
+            evidence: EMPTY_COMM_GRAPH_LOG.evidence,
+          }),
           [rows],
         );
-        return {
-          snapshot,
-          history: graph.pending ? "loading" : "complete",
-          settled: new Map(),
-        };
+        return { history: graph.pending ? "loading" : "complete", log };
       },
     };
   },

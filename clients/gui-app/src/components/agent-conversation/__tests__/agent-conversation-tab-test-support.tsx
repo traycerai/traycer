@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -159,11 +159,14 @@ const chatMessagesFixture = vi.hoisted(
   (): {
     captureCallbacks: boolean;
     drawnRows: number;
+    /** How many rows the list there is was made with. */
+    rowsAsMade: number | null;
     readerMoved: (() => void) | null;
     onListStartVisibleChange: ((startVisible: boolean) => void) | null;
   } => ({
     captureCallbacks: false,
     drawnRows: 0,
+    rowsAsMade: null,
     readerMoved: null,
     onListStartVisibleChange: null,
   }),
@@ -294,6 +297,9 @@ vi.mock("@/components/chat/chat-messages", async (importOriginal) => {
   return {
     ...actual,
     ChatMessages: (props: Parameters<typeof actual.ChatMessages>[0]) => {
+      useState(() => {
+        chatMessagesFixture.rowsAsMade = props.messages.length;
+      });
       chatMessagesFixture.drawnRows = props.messages.length;
       chatMessagesFixture.readerMoved = props.onReaderMoved;
       chatMessagesFixture.onListStartVisibleChange =
@@ -794,6 +800,7 @@ beforeEach(() => {
   armFixture.events = [];
   chatMessagesFixture.captureCallbacks = false;
   chatMessagesFixture.drawnRows = 0;
+  chatMessagesFixture.rowsAsMade = null;
   chatMessagesFixture.readerMoved = null;
   chatMessagesFixture.onListStartVisibleChange = null;
   useAgentConversationFocus.getState().focus(NODE.id, null);
@@ -826,6 +833,7 @@ afterEach(() => {
   evictChatTabState([SAVED_POSITION_IDENTITY.tileInstanceId]);
   chatMessagesFixture.captureCallbacks = false;
   chatMessagesFixture.drawnRows = 0;
+  chatMessagesFixture.rowsAsMade = null;
   chatMessagesFixture.readerMoved = null;
   chatMessagesFixture.onListStartVisibleChange = null;
 });

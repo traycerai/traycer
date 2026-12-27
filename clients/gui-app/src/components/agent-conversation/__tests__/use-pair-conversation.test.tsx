@@ -23,7 +23,8 @@ import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscript
 import type { CommGraphHostStatus } from "@/lib/comm-graph/comm-graph-events";
 import {
   conversationSource,
-  messagesOf,
+  heldMessages,
+  NOTHING_HELD,
   openedConversation,
   type ConversationAction,
   type ConversationSource,
@@ -272,8 +273,8 @@ function PairBody(props: {
       onUnserved: () => {
         dispatch({ type: "leave", key: SIDES_KEY });
       },
-      onDenied: () => {
-        dispatch({ type: "denied" });
+      onDenied: (feed) => {
+        dispatch({ type: "denied", feed });
       },
     }),
     [dispatch],
@@ -309,7 +310,7 @@ function LeftPair(props: {
     shownRef.current = {
       ...NOTHING_SHOWN,
       status: source.kind,
-      events: source.kind === "feed" ? messagesOf(source.held) : [],
+      events: heldMessages(source.read),
     };
   });
   return null;
@@ -322,7 +323,7 @@ function Tab(props: {
 }) {
   const { current, shownRef } = props;
   const [source, dispatch] = useReducer(conversationSource, null, () =>
-    openedConversation(current.sides, SIDES_KEY, new Map()),
+    openedConversation(current.sides, SIDES_KEY, NOTHING_HELD),
   );
   return source.kind === "pair" ? (
     <PairBody
@@ -503,6 +504,62 @@ const NEWEST = page(
   pairPosition(8),
   INITIAL_CURSOR,
 );
+
+const PERSON_PAGE = page(
+  [event(9, "bot-a", "bot-b")],
+  pairPosition(8),
+  INITIAL_CURSOR,
+);
+const TEAM_PAGE = page(
+  [event(20, "bot-b", "bot-a")],
+  pairPosition(19),
+  pairCursor(30),
+);
+
+interface Reading {
+  readonly fake: HeldClient;
+  readonly tail: RecordedOpener;
+  readonly result: { readonly current: Shown };
+  readonly props: Relayed;
+  /** The turn of `hostId`, which reads the feed `next`. */
+  readonly move: (hostId: string, next: string) => Turn;
+}
+
+/** The first newest page in from a computer of `first`, its feed open. */
+async function reading(
+  first: string,
+  answerWith: PairResponse,
+): Promise<Reading> {
+  const fake = createHeldClient();
+  const tail = createOpener();
+  const props = {
+    ...relayed(fake.client, tail.opener, turn("host-a")),
+    feed: first,
+  };
+  const { result, rerender } = renderPair(props);
+  await answered(fake, 1);
+  await answer(fake.answers[0], answerWith);
+  return {
+    fake,
+    tail,
+    result,
+    props,
+    move: (hostId, next) => {
+      const moved = turn(hostId);
+      rerender({ ...props, turn: moved, feed: next });
+      return moved;
+    },
+  };
+}
+
+async function answerNext(
+  { fake }: Reading,
+  count: number,
+  response: PairResponse,
+): Promise<void> {
+  await answered(fake, count);
+  await answer(fake.answers[count - 1], response);
+}
 
 describe("usePairConversation", () => {
   it("shows the first page and becomes ready", async () => {
@@ -1776,60 +1833,6 @@ describe("usePairConversation", () => {
   });
 
   describe("feeds", () => {
-    const PERSON_PAGE = page(
-      [event(9, "bot-a", "bot-b")],
-      pairPosition(8),
-      INITIAL_CURSOR,
-    );
-    const TEAM_PAGE = page(
-      [event(20, "bot-b", "bot-a")],
-      pairPosition(19),
-      pairCursor(30),
-    );
-
-    interface Reading {
-      readonly fake: HeldClient;
-      readonly tail: RecordedOpener;
-      readonly result: { readonly current: Shown };
-      readonly props: Relayed;
-      /** The turn of `hostId`, which reads the feed `next`. */
-      readonly move: (hostId: string, next: string) => void;
-    }
-
-    /** The first newest page in from a computer of `first`, its feed open. */
-    async function reading(
-      first: string,
-      answerWith: PairResponse,
-    ): Promise<Reading> {
-      const fake = createHeldClient();
-      const tail = createOpener();
-      const props = {
-        ...relayed(fake.client, tail.opener, turn("host-a")),
-        feed: first,
-      };
-      const { result, rerender } = renderPair(props);
-      await answered(fake, 1);
-      await answer(fake.answers[0], answerWith);
-      return {
-        fake,
-        tail,
-        result,
-        props,
-        move: (hostId, next) => {
-          rerender({ ...props, turn: turn(hostId), feed: next });
-        },
-      };
-    }
-
-    async function answerNext(
-      { fake }: Reading,
-      count: number,
-      response: PairResponse,
-    ): Promise<void> {
-      await answered(fake, count);
-      await answer(fake.answers[count - 1], response);
-    }
-
     it("goes on from the feed's cursor and older place with another computer of it", async () => {
       const tab = await reading(PERSON, PERSON_PAGE);
       act(() =>
@@ -1896,22 +1899,6 @@ describe("usePairConversation", () => {
 
       expect(rowIds(tab.result.current.events)).toEqual([9]);
     });
-
-    it("puts the pages of a computer's feed, once known, in place of what it had brought", async () => {
-      const unknown = "computer:host-a";
-      const tab = await reading(unknown, PERSON_PAGE);
-      expect(rowIds(tab.result.current.events)).toEqual([9]);
-      act(() =>
-        feed(tab.tail, 0).handlers.onEvent(event(11, "bot-b", "bot-a")),
-      );
-
-      // The computer now has an owner.
-      tab.move("host-a", TEAM);
-      await answerNext(tab, 2, TEAM_PAGE);
-
-      expect(tab.fake.requests[1]?.before).toBeNull();
-      expect(rowIds(tab.result.current.events)).toEqual([20]);
-    });
   });
 
   describe("a refusal", () => {
@@ -1937,22 +1924,18 @@ describe("usePairConversation", () => {
     );
 
     it.each(REFUSERS)(
-      "from $of fails its turn on its live feed, keeping the rows",
+      "from $of on its live feed takes that feed's rows off, keeping another's",
       async ({ refuser }) => {
-        const fake = createClient(() => NEWEST);
-        const tail = createOpener();
-        const relay = turn("host-a");
-        const { result } = renderPair({
-          ...relayed(fake.client, tail.opener, relay),
-          feed: refuser,
-        });
-        await answered(fake, 1);
+        const tab = await reading(PERSON, PERSON_PAGE);
+        const refused = tab.move("host-b", refuser);
+        await answerNext(tab, 2, TEAM_PAGE);
+        expect(rowIds(tab.result.current.events)).toEqual([9, 20]);
 
-        act(() => feed(tail, 0).handlers.onStatus("denied"));
+        act(() => feed(tab.tail, 1).handlers.onStatus("denied"));
 
-        expect(relay.report.mock.calls).toEqual([["unreachable"]]);
-        expect(result.current.status).toBe("ready");
-        expect(rowIds(result.current.events)).toEqual([9]);
+        expect(refused.report.mock.calls).toEqual([["unreachable"]]);
+        expect(tab.result.current.status).toBe("ready");
+        expect(rowIds(tab.result.current.events)).toEqual([9]);
       },
     );
   });

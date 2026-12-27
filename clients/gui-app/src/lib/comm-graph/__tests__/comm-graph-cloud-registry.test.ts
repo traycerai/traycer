@@ -7,13 +7,16 @@ import {
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
   releaseCommGraphCloudSubscription,
+  tellCommGraphCloudDirectory,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type {
   CommGraphCloudSubscriptionOpener,
   CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import { settledCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed-evidence";
 import { pairEvent } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
+import { teamComputer } from "./listed-computers";
 
 describe("comm-graph cloud subscription registry", () => {
   beforeEach(() => {
@@ -133,7 +136,7 @@ describe("comm-graph cloud subscription registry", () => {
     fillSharedFeed("epic-1");
 
     expect(listener).toHaveBeenCalled();
-    expect(watch.getSnapshot().events).toHaveLength(1);
+    expect(watch.getLog().events).toHaveLength(1);
   });
 
   it("follows a manager made while it was unsubscribed", () => {
@@ -146,7 +149,7 @@ describe("comm-graph cloud subscription registry", () => {
     fillSharedFeed("epic-1");
 
     expect(listener).toHaveBeenCalled();
-    expect(watch.getSnapshot().events).toHaveLength(1);
+    expect(watch.getLog().events).toHaveLength(1);
   });
 
   it("tells the listener no longer once unsubscribed, of a manager that still publishes", () => {
@@ -167,7 +170,7 @@ describe("comm-graph cloud subscription registry", () => {
 
     opened[0].handlers.onEvent(sharedRow());
 
-    expect(watch.getSnapshot().events).toHaveLength(1);
+    expect(watch.getLog().events).toHaveLength(1);
     expect(listener).not.toHaveBeenCalled();
   });
 
@@ -184,16 +187,16 @@ describe("comm-graph cloud subscription registry", () => {
     watch.subscribe(listener);
     await evict(release);
     listener.mockClear();
-    const held = watch.getSnapshot();
+    const held = watch.getLog();
 
     const made = getCommGraphCloudSubscriptionManager("epic-1");
     expect(listener).not.toHaveBeenCalled();
-    expect(watch.getSnapshot()).toBe(held);
+    expect(watch.getLog()).toBe(held);
     observeCommGraphCloudSubscription("epic-1", {});
 
     expect(listener).toHaveBeenCalledTimes(1);
-    expect(watch.getSnapshot()).toBe(made.getSnapshot());
-    expect(watch.getSnapshot()).not.toBe(held);
+    expect(watch.getLog()).toBe(made.getLog());
+    expect(watch.getLog()).not.toBe(held);
   });
 
   it("tells nobody when the manager it follows is observed again", () => {
@@ -222,7 +225,7 @@ describe("comm-graph cloud subscription registry", () => {
     fillSharedFeed("epic-1");
 
     expect(listener).toHaveBeenCalled();
-    expect(watch.getSnapshot().events).toHaveLength(1);
+    expect(watch.getLog().events).toHaveLength(1);
   });
 
   it("tells every watch of a task of a manager made after them", () => {
@@ -237,8 +240,8 @@ describe("comm-graph cloud subscription registry", () => {
 
     expect(firstListener).toHaveBeenCalled();
     expect(secondListener).toHaveBeenCalled();
-    expect(first.getSnapshot().events).toHaveLength(1);
-    expect(second.getSnapshot().events).toHaveLength(1);
+    expect(first.getLog().events).toHaveLength(1);
+    expect(second.getLog().events).toHaveLength(1);
   });
 
   it("still tells a watch of a new manager once another has unsubscribed", () => {
@@ -251,7 +254,7 @@ describe("comm-graph cloud subscription registry", () => {
     fillSharedFeed("epic-1");
 
     expect(listener).toHaveBeenCalled();
-    expect(stays.getSnapshot().events).toHaveLength(1);
+    expect(stays.getLog().events).toHaveLength(1);
   });
 
   it("reads the rows of a manager that was there before the watch", () => {
@@ -259,7 +262,7 @@ describe("comm-graph cloud subscription registry", () => {
 
     const watch = commGraphCloudFeedWatch("epic-1");
 
-    expect(watch.getSnapshot().events).toHaveLength(1);
+    expect(watch.getLog().events).toHaveLength(1);
   });
 
   it("still reads the rows of an evicted manager", async () => {
@@ -271,7 +274,7 @@ describe("comm-graph cloud subscription registry", () => {
     await evictOlderFeeds();
 
     expect(manager.isDisposed()).toBe(true);
-    expect(watch.getSnapshot().events).toHaveLength(1);
+    expect(watch.getLog().events).toHaveLength(1);
   });
 
   it("keeps the rows of an evicted manager when it is subscribed again", async () => {
@@ -285,7 +288,7 @@ describe("comm-graph cloud subscription registry", () => {
     watch.subscribe(vi.fn());
 
     expect(manager.isDisposed()).toBe(true);
-    expect(watch.getSnapshot().events).toHaveLength(1);
+    expect(watch.getLog().events).toHaveLength(1);
   });
 
   it("keeps no manager alive", async () => {
@@ -305,6 +308,28 @@ describe("comm-graph cloud subscription registry", () => {
     await Promise.resolve();
 
     expect(watched.isDisposed()).toBe(true);
+  });
+
+  function settledFeedOf(epicId: string): string | null {
+    return settledCommGraphFeed(
+      commGraphCloudFeedWatch(epicId).getLog().evidence,
+    );
+  }
+
+  it("tells the directory to a feed that no surface reads", () => {
+    fillSharedFeed("epic-1")();
+
+    tellCommGraphCloudDirectory([teamComputer("relay-a", "launch")]);
+
+    expect(settledFeedOf("epic-1")).toBe("team:launch");
+  });
+
+  it("tells the directory to a feed made afterwards", () => {
+    tellCommGraphCloudDirectory([teamComputer("relay-a", "launch")]);
+
+    fillSharedFeed("epic-1");
+
+    expect(settledFeedOf("epic-1")).toBe("team:launch");
   });
 
   it("makes no manager for a task it watches", () => {

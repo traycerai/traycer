@@ -3,27 +3,26 @@ import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   commGraphFeedOf,
+  isListedTeamCommGraphFeed,
   isPersonCommGraphFeed,
   ownCommGraphFeed,
+  verifiedCommGraphFeed,
 } from "@/lib/comm-graph/comm-graph-feed";
-
-function computer(
-  hostId: string,
-  owner: HostDirectoryEntry["owner"],
-): HostDirectoryEntry {
-  return { ...mockLocalHostEntry, hostId, owner };
-}
+import {
+  listedComputer,
+  personComputer,
+  teamComputer,
+} from "./listed-computers";
 
 const DIRECTORY: ReadonlyArray<HostDirectoryEntry> = [
-  computer("mine", { kind: "user", id: "viewer" }),
-  computer("launch-1", { kind: "team", id: "launch", name: "launch" }),
-  computer("launch-2", { kind: "team", id: "launch", name: "launch" }),
-  computer("docs", { kind: "team", id: "docs", name: "docs" }),
-  computer("unclaimed", null),
-  computer("unsaid", undefined),
+  personComputer("mine"),
+  teamComputer("launch-1", "launch"),
+  teamComputer("launch-2", "launch"),
+  teamComputer("docs", "docs"),
+  listedComputer("unclaimed", null),
+  listedComputer("unsaid", undefined),
 ];
 
 /** The feed `hostId` reads, which the test expects to be known. */
@@ -72,5 +71,70 @@ describe("isPersonCommGraphFeed", () => {
     },
   ])("answers $own for the feed of $of", ({ feed, own }) => {
     expect(isPersonCommGraphFeed(feed)).toBe(own);
+  });
+});
+
+describe("isListedTeamCommGraphFeed", () => {
+  it.each([
+    {
+      of: "a team with a computer listed",
+      feed: knownFeed("docs"),
+      directory: DIRECTORY,
+      listed: true,
+    },
+    {
+      of: "a team with none",
+      feed: knownFeed("docs"),
+      directory: [teamComputer("launch-1", "launch")],
+      listed: false,
+    },
+    {
+      of: "a team while there is no directory yet",
+      feed: knownFeed("docs"),
+      directory: undefined,
+      listed: true,
+    },
+    {
+      of: "the person",
+      feed: knownFeed("mine"),
+      directory: undefined,
+      listed: false,
+    },
+  ])("answers $listed for the feed of $of", ({ feed, directory, listed }) => {
+    expect(isListedTeamCommGraphFeed(feed, directory)).toBe(listed);
+  });
+});
+
+describe("verifiedCommGraphFeed", () => {
+  it("keeps the name of a known feed, whoever its computer belongs to", () => {
+    const feed = knownFeed("launch-1");
+
+    expect(verifiedCommGraphFeed(feed, [personComputer("launch-1")])).toBe(
+      feed,
+    );
+  });
+
+  it("names a computer's feed once the directory says whose it is", () => {
+    expect(verifiedCommGraphFeed(ownCommGraphFeed("launch-1"), DIRECTORY)).toBe(
+      knownFeed("launch-1"),
+    );
+  });
+
+  it.each([
+    { while: "there is no directory yet", directory: undefined },
+    {
+      while: "the computer is listed with no owner",
+      directory: [listedComputer("mine", null)],
+    },
+  ])("leaves a computer's feed as it is while $while", ({ directory }) => {
+    const feed = ownCommGraphFeed("mine");
+
+    expect(verifiedCommGraphFeed(feed, directory)).toBe(feed);
+  });
+
+  it("has no feed for a computer that a known directory does not list", () => {
+    expect(
+      verifiedCommGraphFeed(ownCommGraphFeed("elsewhere"), DIRECTORY),
+    ).toBeNull();
   });
 });
