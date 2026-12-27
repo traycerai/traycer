@@ -9,6 +9,7 @@ import type {
   ChatRecordSummaryV17,
   ChatRecordSummaryStreamV112,
   ChatRecordSummaryStreamV114,
+  ChatRecordSummaryV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   answeringWorkspaceContext,
@@ -17,6 +18,15 @@ import {
   laneTask,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { threadWritten } from "@/components/task-bots/chat-authority";
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
+import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
+import { taskPanelBotsAndThreads } from "@/components/task-bots/chat-rows";
+import {
+  chatWorkerRows,
+  summarizeTaskBots,
+  taskChatRowOf,
+  threadPathCandidates,
+} from "@/components/task-bots/task-panel/task-bots-model";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import {
@@ -29,7 +39,19 @@ type ListedWatermark = Pick<
   ChatRecordSummaryStreamV112,
   "publicId" | "ownerEpoch"
 >;
-type ListedRow = ChatRecordSummaryV17 & ListedWatermark;
+type ListedRow = ChatRecordSummaryV17 &
+  ListedWatermark &
+  Partial<
+    Pick<
+      ChatRecordSummaryV116,
+      | "chatKind"
+      | "threadOf"
+      | "anchorMessageId"
+      | "anchorAt"
+      | "parentKind"
+      | "firstMessageAt"
+    >
+  >;
 /**
  * An `epic.listChatRecords@1.7` row. `docResident: false` by default because
  * that is what this builder models - a row the host's chat REGISTRY answered
@@ -692,6 +714,230 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
       .getState()
       .applyChatRecords([record({ chatId: "a", revision: 2 })], null);
     expect(store.getState().chats).toBe(afterFirstRemove);
+    session.handle.dispose();
+  });
+});
+
+describe("a chat's changed place reaches task panel views", () => {
+  function move(session: LaneSession, row: ListedRow): void {
+    session.handle.store
+      .getState()
+      .applyChatRecordDeltas([
+        { kind: "upsert", epicId: "epic-test", record: row },
+      ]);
+  }
+
+  function view(session: LaneSession) {
+    const state = session.handle.store.getState();
+    const chats = state.chats.allIds.map((id) =>
+      taskChatRowOf(state.chats.byId[id], state.chatRecordStarters),
+    );
+    const census = censusOf({
+      chatIds: chats.map((chat) => chat.id),
+      uncheckedChatIds: [],
+    });
+    const bots = summarizeTaskBots({
+      chats,
+      census,
+      activity: EMPTY_EPIC_AGENT_ACTIVITY,
+      needsYou: new Map(),
+      failures: new Map(),
+    });
+    return {
+      panel: taskPanelBotsAndThreads(state),
+      bots,
+      chats,
+      census,
+      state,
+    };
+  }
+
+  it("shows a worker moved to bot with its own worker under it", () => {
+    const session = newLaneSession();
+    session.handle.store.getState().applyChatRecords(
+      [
+        record({ chatId: "parent-bot", chatKind: "bot" }),
+        record({
+          chatId: "moving",
+          chatKind: "agent",
+          parentChatId: "parent-bot",
+        }),
+        record({
+          chatId: "child-worker",
+          chatKind: "agent",
+          parentChatId: "moving",
+        }),
+      ],
+      null,
+    );
+
+    move(session, record({ chatId: "moving", revision: 2, chatKind: "bot" }));
+
+    const views = view(session);
+    expect(views.panel.map(({ chat }) => chat.id)).toContain("moving");
+    expect(views.bots.map(({ chat }) => chat.id)).toContain("moving");
+    expect(
+      chatWorkerRows({
+        chatId: "moving",
+        chats: views.chats,
+        uncheckedChatIds: [],
+      }).map(({ id }) => id),
+    ).toEqual(["child-worker"]);
+    session.handle.dispose();
+  });
+
+  it("shows a bot moved to worker under its new bot", () => {
+    const session = newLaneSession();
+    session.handle.store
+      .getState()
+      .applyChatRecords(
+        [
+          record({ chatId: "bot-a", chatKind: "bot" }),
+          record({ chatId: "bot-b", chatKind: "bot" }),
+        ],
+        null,
+      );
+
+    move(
+      session,
+      record({
+        chatId: "bot-a",
+        revision: 2,
+        chatKind: "agent",
+        parentChatId: "bot-b",
+      }),
+    );
+
+    const views = view(session);
+    expect(views.panel.map(({ chat }) => chat.id)).toEqual(["bot-b"]);
+    expect(
+      chatWorkerRows({
+        chatId: "bot-b",
+        chats: views.chats,
+        uncheckedChatIds: [],
+      }).map(({ id }) => id),
+    ).toEqual(["bot-a"]);
+    session.handle.dispose();
+  });
+
+  it("removes a thread moved to worker from its bot and its path", () => {
+    const session = newLaneSession();
+    session.handle.store.getState().applyChatRecords(
+      [
+        record({ chatId: "bot-a", chatKind: "bot" }),
+        record({
+          chatId: "thread-a",
+          chatKind: "thread",
+          parentChatId: "bot-a",
+          threadOf: "bot-a",
+          anchorMessageId: "start-a",
+          anchorAt: 10,
+          firstMessageAt: 11,
+        }),
+      ],
+      null,
+    );
+
+    move(
+      session,
+      record({
+        chatId: "thread-a",
+        revision: 2,
+        chatKind: "agent",
+        parentChatId: "bot-a",
+      }),
+    );
+
+    const views = view(session);
+    expect(views.panel.map(({ chat }) => chat.id)).toEqual(["bot-a"]);
+    expect(
+      chatWorkerRows({
+        chatId: "bot-a",
+        chats: views.chats,
+        uncheckedChatIds: [],
+      }).map(({ id }) => id),
+    ).toEqual(["thread-a"]);
+    expect(
+      threadPathCandidates({
+        chats: views.chats,
+        census: views.census,
+        botId: "bot-a",
+        threadId: "thread-a",
+      }),
+    ).toEqual([]);
+    session.handle.dispose();
+  });
+
+  it("accepts a worker before its new bot arrives and resolves it when both rows are present", () => {
+    const session = newLaneSession();
+    const store = session.handle.store;
+    store
+      .getState()
+      .applyChatRecords([record({ chatId: "moving", chatKind: "bot" })], null);
+
+    move(
+      session,
+      record({
+        chatId: "moving",
+        revision: 2,
+        chatKind: "agent",
+        parentChatId: "new-bot",
+      }),
+    );
+    expect(view(session).panel.map(({ chat }) => chat.id)).toEqual([]);
+
+    move(session, record({ chatId: "new-bot", chatKind: "bot" }));
+    const views = view(session);
+    expect(views.panel.map(({ chat }) => chat.id)).toEqual(["new-bot"]);
+    expect(
+      chatWorkerRows({
+        chatId: "new-bot",
+        chats: views.chats,
+        uncheckedChatIds: [],
+      }).map(({ id }) => id),
+    ).toEqual(["moving"]);
+    session.handle.dispose();
+  });
+
+  it("shows the changed place on a later list after this session missed its frame", () => {
+    const session = newLaneSession();
+    const store = session.handle.store;
+    store
+      .getState()
+      .applyChatRecords(
+        [
+          record({ chatId: "bot-a", chatKind: "bot" }),
+          record({ chatId: "moving", chatKind: "bot" }),
+        ],
+        null,
+      );
+    expect(view(session).panel.map(({ chat }) => chat.id)).toEqual([
+      "bot-a",
+      "moving",
+    ]);
+
+    store.getState().applyChatRecords(
+      [
+        record({ chatId: "bot-a", chatKind: "bot" }),
+        record({
+          chatId: "moving",
+          revision: 2,
+          chatKind: "agent",
+          parentChatId: "bot-a",
+        }),
+      ],
+      null,
+    );
+
+    const views = view(session);
+    expect(views.panel.map(({ chat }) => chat.id)).toEqual(["bot-a"]);
+    expect(
+      chatWorkerRows({
+        chatId: "bot-a",
+        chats: views.chats,
+        uncheckedChatIds: [],
+      }).map(({ id }) => id),
+    ).toEqual(["moving"]);
     session.handle.dispose();
   });
 });

@@ -427,7 +427,7 @@ function DiscordServerMenu(props: DiscordServerProps): ReactNode {
       external: true,
       destructive: false,
       opensPanel: false,
-      onSelect: () => void openLink(server.openUrl, "app", null),
+      onSelect: () => void openLink(server.openUrl, "service", null),
     });
   }
   /** Stays as it was asked while its dialog closes. */

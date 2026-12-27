@@ -230,6 +230,7 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
           })
         }
         onAdd={onAdd}
+        onReconnect={connect}
         onGoOn={onGoOn}
       />
     ),
