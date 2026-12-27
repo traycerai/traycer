@@ -18,6 +18,17 @@ async function openBar(page: Page, query: string): Promise<void> {
   await page.evaluate(() => document.fonts.ready);
 }
 
+/**
+ * Another window of the app, behind `page`: the one a person drags in is in
+ * front. On Linux, Chrome draws a page behind another once a second.
+ */
+async function openOtherWindow(page: Page, query: string): Promise<Page> {
+  const other = await page.context().newPage();
+  await openBar(other, query);
+  await page.bringToFront();
+  return other;
+}
+
 const bar = (page: Page) => page.getByTestId("comm-graph-transport");
 const track = (page: Page) => page.getByTestId("comm-graph-transport-track");
 const marks = (page: Page) =>
@@ -829,8 +840,7 @@ test.describe("a text size set in another window while the track is held", () =>
           const askedAfter = await asked(page).innerText();
           const boxesAfter = await boxesBesideTrack(page);
 
-          const otherWindow = await page.context().newPage();
-          await openBar(otherWindow, query(from));
+          const otherWindow = await openOtherWindow(page, query(from));
           await openBar(page, query(from));
           expect(await trackLayout(page)).toEqual(before);
           const { y } = await centreOf(track(page));
@@ -943,8 +953,7 @@ test.describe("a font that arrives after a text size set in another window", () 
   }) => {
     await openBar(page, "?font=16");
     const loadedTrack = await boxOf(track(page));
-    const otherWindow = await page.context().newPage();
-    await openBar(otherWindow, "?font=20");
+    const otherWindow = await openOtherWindow(page, "?font=20");
     const letFontIn = await openBeforeFont(page, {
       query: "?font=20",
       fallback: FALLBACK,
@@ -978,8 +987,7 @@ test.describe("a font that arrives after a text size set in another window", () 
   }) => {
     await openBar(page, "?font=16");
     const loaded = await trackLayout(page);
-    const otherWindow = await page.context().newPage();
-    await openBar(otherWindow, "?font=16");
+    const otherWindow = await openOtherWindow(page, "?font=16");
     const letFontIn = await openBeforeFont(page, {
       query: "?font=16",
       fallback: FALLBACK,
@@ -1020,8 +1028,7 @@ test.describe("a font that arrives after a text size set in another window", () 
     const askedLoaded = await asked(page).innerText();
     expect(askedLoaded).not.toBe(askedInFallback);
 
-    const otherWindow = await page.context().newPage();
-    await openBar(otherWindow, "?font=20");
+    const otherWindow = await openOtherWindow(page, "?font=20");
     await openBar(page, "?font=20");
     const start = await pointOn(page, 12);
     await page.mouse.move(start.x, start.y);
