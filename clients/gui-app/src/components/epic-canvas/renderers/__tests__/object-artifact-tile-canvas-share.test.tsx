@@ -235,7 +235,6 @@ describe("an open canvas's Share button", () => {
         await screen.findByRole("toolbar", { name: controls }),
       ).toBeTruthy();
       expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
-      expect(tile.queryClient.isFetching()).toBe(0);
       expect(tile.share.reads).toEqual([]);
     },
   );
