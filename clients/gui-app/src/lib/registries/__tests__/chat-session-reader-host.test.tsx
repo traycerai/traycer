@@ -326,7 +326,7 @@ describe("a chat its host's list says was dropped, opened from that host", () =>
     hostListsChatDropped(task, chatId);
     const wrapper = inTask(task);
     const chat: ChatServingKey = { hostId: HOST_ID, epicId: EPIC_ID, chatId };
-    const peer = renderHook(() => useChatPeer(chat).state, { wrapper });
+    const peer = renderHook(() => useChatPeer(chat, null).state, { wrapper });
     expect(peer.result.current).toBe("dropped");
 
     const opened = renderHook(

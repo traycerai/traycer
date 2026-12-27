@@ -108,7 +108,10 @@ import {
   sweepRemovedCanvasTabs,
   takeRestoredOwnDeletions,
 } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
+import { noteRecordsOfFinishedMoves } from "@/lib/chats/chat-live-move-state";
 import {
+  projectedTitleOfTab,
+  readCachedCloudChatsForTask,
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
   unseenTransferDeltaRefetchKey,
@@ -1717,6 +1720,7 @@ function useReconcileMovedChatTabs(input: {
         refetchedMoveRef,
       });
       followMovedCopies({
+        epicId,
         tabId,
         epicState,
         viewerUserId,
@@ -1816,7 +1820,11 @@ function reconcileMovedChatTabsInCanvas(input: {
           ownerHostId: movedHostId,
           sourceHostId: tile.hostId,
           ownerUserId: tile.ownerUserId,
-          name: projectedChat?.title,
+          name: projectedTitleOfTab(
+            projectedChat,
+            tile.ownerUserId,
+            viewerUserId,
+          ),
         });
       }
     }
@@ -1853,14 +1861,22 @@ function reconcileMovedChatTabsInCanvas(input: {
  * Until the list of them is in, a record that is missing says nothing.
  */
 function followMovedCopies(input: {
+  readonly epicId: string;
   readonly tabId: string;
   readonly epicState: OpenEpicState;
   readonly viewerUserId: string | null;
   readonly rows: readonly CloudChatSummary[];
 }): void {
-  const { tabId, epicState, viewerUserId, rows } = input;
+  const { epicId, tabId, epicState, viewerUserId, rows } = input;
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (canvas === undefined || !epicState.chatRecordListAuthoritative) return;
+  const refs = epicState.chatRecordRefs.byKey;
+  noteRecordsOfFinishedMoves(epicId, refs);
+  // The list as it is now: a row can be in before this tab is drawn with it.
+  const listed = [
+    ...rows,
+    ...(readCachedCloudChatsForTask(queryClient, epicId, null) ?? []),
+  ];
   for (const tile of Object.values(canvas.tilesByInstanceId)) {
     if (tile === undefined || !isPublishedChatTileRef(tile)) continue;
     const { taskId, chatId, ownerUserId, ownerHostId } = tile;
@@ -1873,11 +1889,7 @@ function followMovedCopies(input: {
       })
     )
       continue;
-    const moved = copyMovedByRecords(
-      tile,
-      epicState.chatRecordRefs.byKey,
-      rows,
-    );
+    const moved = copyMovedByRecords(tile, refs, listed);
     if (moved !== null) giveCopysTab(tabId, moved);
   }
 }

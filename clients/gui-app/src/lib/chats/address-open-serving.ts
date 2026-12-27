@@ -61,7 +61,7 @@ export function useAddressServingHost(input: {
   readonly listHostId: string | null;
 }): string | null {
   const { chat, ownerUserId, listedStore, listHostId } = input;
-  const { state } = useChatPeer(chat);
+  const { state } = useChatPeer(chat, null);
   const withoutCopy = useSyncExternalStore(
     listedStore.subscribe,
     useCallback(

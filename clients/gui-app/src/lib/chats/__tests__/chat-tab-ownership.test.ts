@@ -288,12 +288,13 @@ describe("resolveMovedChatOwnerHostId", () => {
     expect(ownerFor(OLD_HOST, { chatRecordRefs })).toBeNull();
   });
 
-  it("puts an in-flight move, then the serving witness, ahead of the lists", () => {
+  it("puts an in-flight move, then the chat's own cloud row, ahead of the serving witness", () => {
     const sources = {
       cloudChats: [cloudSays(NEW_HOST)],
       witnessOwnerHostId: "host-witness",
     };
-    expect(ownerFor(OLD_HOST, sources)).toBe("host-witness");
+    expect(ownerFor(OLD_HOST, sources)).toBe(NEW_HOST);
+    expect(ownerFor(NEW_HOST, sources)).toBeNull();
 
     beginChatLiveMove({
       epicId: EPIC_ID,
@@ -310,7 +311,32 @@ describe("resolveMovedChatOwnerHostId", () => {
     expect(ownerFor(OLD_HOST, sources)).toBe("host-target");
     expect(ownerFor("host-target", sources)).toBeNull();
     // A computer the move neither leaves nor goes to.
-    expect(ownerFor("host-third", sources)).toBe("host-witness");
+    expect(ownerFor("host-third", sources)).toBe(NEW_HOST);
+  });
+
+  it("takes the serving witness before a record, where no cloud row of the chat says", () => {
+    const sources = {
+      witnessOwnerHostId: "host-witness",
+      chatRecordRefs: recordRefs([
+        { hostId: NEW_HOST, ownerEpoch: 1, pendingMove: false, deltaSeq: null },
+      ]),
+    };
+    expect(ownerFor(OLD_HOST, sources)).toBe("host-witness");
+  });
+
+  it.each([
+    {
+      unsure: "the cloud list is being read",
+      value: { cloudChatsFetching: true },
+    },
+    {
+      unsure: "the chat is known to be published under a second id",
+      value: { publishedUnderAnotherId: true },
+    },
+  ])("does not follow the serving witness while $unsure", ({ value }) => {
+    expect(
+      ownerFor(OLD_HOST, { ...value, witnessOwnerHostId: "host-witness" }),
+    ).toBeNull();
   });
 });
 

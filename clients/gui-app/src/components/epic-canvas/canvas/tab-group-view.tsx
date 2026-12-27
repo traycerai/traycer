@@ -6,7 +6,9 @@ import { useInlineAnswer } from "../first-chat-pending";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useChatMoveOfTab } from "@/lib/chats/chat-live-move-state";
+import type { ChatTabIdentity } from "@/lib/chats/known-chat-tile-owner";
 import {
+  projectedTitleOfTab,
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
 } from "@/lib/chats/chat-tab-ownership";
@@ -92,7 +94,10 @@ import {
   type ChatDeadTileBannerReason,
 } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
-import { useChatServing } from "@/lib/chats/chat-serving-witness";
+import {
+  catchingUpReasonFor,
+  useChatServing,
+} from "@/lib/chats/chat-serving-witness";
 import {
   chatTileSessionStillServes,
   useChatTileSessionBinding,
@@ -1472,6 +1477,7 @@ function substitutionBannerReason(input: {
 function useChatTabServing(
   activeTab: EpicCanvasTileRef,
   epicId: string,
+  movesTo: string | null,
 ): {
   readonly hostUnreachable: boolean;
   readonly catchingUp: ChatCatchingUpReason | null;
@@ -1483,7 +1489,7 @@ function useChatTabServing(
   const reachability = useHostReachability(hostId);
   return {
     hostUnreachable: reachability.status === "unreachable",
-    catchingUp: serving?.state === "catching-up" ? serving.catchingUp : null,
+    catchingUp: catchingUpReasonFor({ hostId, movesTo }, serving),
     witnessOwnerHostId: isChat ? (serving?.ownerHostId ?? null) : null,
   };
 }
@@ -1988,6 +1994,19 @@ function usePoolCopyPresentation(args: {
   };
 }
 
+function chatTabOf(
+  activeTab: EpicCanvasTileRef,
+  epicId: string,
+): ChatTabIdentity {
+  return {
+    epicId,
+    chatId: activeTab.id,
+    hostId: activeTab.hostId,
+    instanceId: activeTab.instanceId,
+    ownerUserId: activeTab.type === "chat" ? activeTab.ownerUserId : undefined,
+  };
+}
+
 function openedChatOwnerUserId(activeTab: EpicCanvasTileRef): string | null {
   return activeTab.type === "chat" ? (activeTab.ownerUserId ?? null) : null;
 }
@@ -2009,12 +2028,17 @@ function useScopedPoolChatFallback(
     openedChatOwnerUserId(activeTab) ??
     admitted?.expected.ownerUserId ??
     open.recordedOwnerUserId;
-  const peer = useChatPeer({
-    hostId:
-      openedOwnerUserId === null ? UNKNOWN_HOST_PLACEHOLDER : activeTab.hostId,
-    epicId,
-    chatId: activeTab.id,
-  });
+  const peer = useChatPeer(
+    {
+      hostId:
+        openedOwnerUserId === null
+          ? UNKNOWN_HOST_PLACEHOLDER
+          : activeTab.hostId,
+      epicId,
+      chatId: activeTab.id,
+    },
+    chatTabOf(activeTab, epicId),
+  );
   const ownerState = openedOwnerUserId === null ? "legacy" : peer.state;
   const managedPoolRead = ownerState !== "legacy";
   return {
@@ -2550,15 +2574,23 @@ function resolveNotVisibleMovedHost(input: {
       },
     ),
   });
-  return { movedHostId, projectedTitle: projectedChat?.title ?? null };
+  return {
+    movedHostId,
+    projectedTitle:
+      projectedTitleOfTab(
+        projectedChat,
+        openedChatOwnerUserId(input.activeTab) ?? undefined,
+        input.viewerUserId,
+      ) ?? null,
+  };
 }
 
 /**
  * Silently follows a moved bot when its stale tab receives `CHAT_NOT_VISIBLE`
  * before the task projection has caught up.
  *
- * Checks already-loaded ownership sources first (witness, epic projection,
- * cloud/arm rows); if none shows a new host yet, triggers a single bounded
+ * Checks already-loaded ownership sources first (cloud/arm rows, witness, epic
+ * projection); if none shows a new host yet, triggers a single bounded
  * refetch of `epic.listCloudChats` while holding off the `CHAT_NOT_VISIBLE`
  * published-copy / Clone fallback so a moved bot never flashes a Clone banner.
  * Only when the check settles with no new owning host does the ordinary
@@ -2648,18 +2680,15 @@ function useMovedChatRedirectOnNotVisible(input: {
   return active && (movedHostId !== null || shouldCheckCloud);
 }
 
-function useTabLiveMoveHold(
+/** The computer a move under way takes the tab's chat to, `null` for none. */
+function useTabMovesTo(
   activeTab: EpicCanvasTileRef,
   epicId: string,
-): boolean {
-  const move = useChatMoveOfTab({
-    epicId,
-    chatId: activeTab.id,
-    hostId: activeTab.hostId,
-    instanceId: activeTab.instanceId,
-    ownerUserId: activeTab.type === "chat" ? activeTab.ownerUserId : undefined,
-  });
-  return activeTab.type === "chat" && move?.phase === "moving";
+): string | null {
+  const move = useChatMoveOfTab(chatTabOf(activeTab, epicId));
+  return activeTab.type === "chat" && move?.phase === "moving"
+    ? move.targetHostId
+    : null;
 }
 
 function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
@@ -2698,9 +2727,10 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     isChat ? activeTab.hostId : UNKNOWN_HOST_PLACEHOLDER,
   );
   const ownerHostLabel = useChatTileHostLabel(reachability, activeTab.hostId);
-  const tabServing = useChatTabServing(activeTab, epicId);
+  const movesTo = useTabMovesTo(activeTab, epicId);
+  const holdingForLiveMove = movesTo !== null;
+  const tabServing = useChatTabServing(activeTab, epicId, movesTo);
   const identity = useFallbackIdentity(args, tabServing.hostUnreachable);
-  const holdingForLiveMove = useTabLiveMoveHold(activeTab, epicId);
   const liveTileKeepsScreen = useChatTileKeepsScreen(activeTab.instanceId);
   const suppressNotVisibleForMove = useMovedChatRedirectOnNotVisible({
     activeTab,

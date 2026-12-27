@@ -1667,7 +1667,17 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { epicCollaboratorsQueryKey } from "@/hooks/epics/epic-collaborators-query-key";
 import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
-import { createAppQueryClient } from "@/lib/query-client";
+import {
+  cloudChatListQueryKey,
+  cloudChatViewerIdSnapshot,
+} from "@/lib/chats/cloud-chat-list-cache";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import { FakeServingWitness } from "@/lib/chats/test-support/fake-serving-witness";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import {
+  createAppQueryClient,
+  queryClient as appQueryClient,
+} from "@/lib/query-client";
 import {
   ChatTile,
   ChatTileSessionView,
@@ -23745,7 +23755,6 @@ describe("<ChatTile />", () => {
           epicId: EPIC_ID,
           chatId: CHAT_ARTIFACT.id,
           ownerUserId: "owner-1",
-          sourceTransfer: 0,
           sourceHostId: "host-source",
           ownerHostId: HOST_ID,
           targetLabel: null,
@@ -23788,7 +23797,6 @@ describe("<ChatTile />", () => {
           epicId: EPIC_ID,
           chatId: CHAT_ARTIFACT.id,
           ownerUserId: "owner-1",
-          sourceTransfer: 0,
           sourceHostId: "host-source",
           ownerHostId: HOST_ID,
           targetLabel: null,
@@ -24173,6 +24181,111 @@ describe("<ChatTile />", () => {
       expectNothingOfTheirMove();
     });
 
+    it.each<{
+      readonly known: string;
+      readonly otherKnown: boolean;
+      readonly ownerHostId: string;
+      readonly shown: boolean;
+    }>([
+      {
+        known: "another person's chat of the id is known too",
+        otherKnown: true,
+        ownerHostId: HOST_ID,
+        shown: false,
+      },
+      {
+        known: "the server names another computer",
+        otherKnown: false,
+        ownerHostId: "host-target",
+        shown: false,
+      },
+      {
+        known: "it is the only one known under the id and takes the chat",
+        otherKnown: false,
+        ownerHostId: HOST_ID,
+        shown: true,
+      },
+    ])(
+      "says a transfer on a loaded tab only where it can be the tab's: $known",
+      async ({ otherKnown, ownerHostId, shown }) => {
+        poolChatRoutingTestState.enabled = true;
+        poolChatRoutingTestState.directoryEnabled = true;
+        poolChatRoutingTestState.directoryConcluded = true;
+        poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+        onTestFinished(() => appQueryClient.clear());
+        if (otherKnown) {
+          appQueryClient.setQueryData(
+            cloudChatListQueryKey({
+              hostId: HOST_ID,
+              viewerUserId: cloudChatViewerIdSnapshot(),
+              taskId: EPIC_ID,
+            }),
+            {
+              chats: [
+                cloudRowOwnedBy({
+                  taskId: EPIC_ID,
+                  chatId: CHAT_ARTIFACT.id,
+                  ownerUserId: "owner-2",
+                  isOwnedByViewer: false,
+                  ownerHostId: "host-target",
+                }),
+              ],
+            },
+          );
+        }
+        const witness = new FakeServingWitness();
+        const client = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        });
+        const tree = () => (
+          <ChatServingWitnessContext.Provider value={witness}>
+            {chatTileTestTree(client, true, {
+              ...CHAT_ARTIFACT,
+              ownerUserId: "owner-1",
+            })}
+          </ChatServingWitnessContext.Provider>
+        );
+        // The tab is on the task's canvas, which is where the window reads
+        // whose chats it has open.
+        const canvas = useEpicCanvasStore.getState();
+        canvas.openEpicTabWithId(CHAT_TILE_TAB_ID, EPIC_ID, "Task");
+        canvas.openTileInTab(CHAT_TILE_TAB_ID, {
+          ...CHAT_ARTIFACT,
+          ownerUserId: "owner-1",
+        });
+        const view = render(tree());
+        await waitForChatTileLoaded();
+        // Another host serves the task's list, so the server is asked about the
+        // chat.
+        const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+        if (handle === null) throw new Error("expected live epic handle");
+        act(() => {
+          handleHostIds.set(handle, "host-listing");
+          view.rerender(tree());
+        });
+        expect(sendRefused()).toBe(false);
+
+        act(() => {
+          witness.set({
+            ownerHostId,
+            state: "catching-up",
+            catchingUp: "transfer",
+          });
+        });
+        await settleLegendList();
+
+        // A transfer onto an awake computer draws as a move there, which takes
+        // the place of the catching-up line.
+        expect
+          .soft(screen.queryByTestId("chat-live-move-status") !== null)
+          .toBe(shown);
+        expect.soft(sendRefused()).toBe(shown);
+        expect(
+          screen.queryByTestId(`chat-catching-up-${CHAT_ARTIFACT.id}`),
+        ).toBeNull();
+      },
+    );
+
     it("keeps another person's tab on the target still through a move pressed in the dialog, and moves the mover's copy at its answer", async () => {
       // The viewer moves their own chat of this id onto the computer where
       // they have the other person's chat open.
@@ -24209,6 +24322,7 @@ describe("<ChatTile />", () => {
         .peek(source.epicId, source.chatId, source.hostId)
         ?.store.setState({
           snapshotLoaded: true,
+          access: { role: "owner", ownerUserId: "owner-2", canAct: true },
           messages: [CARRIED_MESSAGE],
         });
       const theirs = { ...CHAT_ARTIFACT, ownerUserId: "owner-1" };

@@ -238,7 +238,6 @@ describe("a moved chat's old host closing it CHAT_NOT_VISIBLE", () => {
     completeChatLiveMoveRequest({
       ...move,
       ownerUserId: "user-1",
-      sourceTransfer: 0,
       ownerHostId: "host-2",
     });
     clearChatLiveMoveForOperation(move.epicId, move.chatId, "move-1");

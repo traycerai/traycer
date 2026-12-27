@@ -18,6 +18,16 @@ import {
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
+import { queryClient } from "@/lib/query-client";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  noteKnownChatTileOwnersChanged,
+  readShownChatTileOwnerWith,
+} from "@/lib/chats/known-chat-tile-owner";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import {
   ChatServingWitnessContext,
   readChatDropped,
@@ -173,6 +183,46 @@ function armRow(chatId: string): CloudChatSummary {
     publishedAt: null,
     throughRecordSeq: null,
     isOwnedByViewer: true,
+  };
+}
+
+/** The cloud's list of the task, holding a row of the chat for each owner. */
+function listOwners(ownerUserIds: readonly string[]): void {
+  act(() => {
+    queryClient.setQueryData(
+      cloudChatListQueryKey({
+        hostId: CHAT.hostId,
+        viewerUserId: "viewer-1",
+        taskId: CHAT.epicId,
+      }),
+      {
+        chats: ownerUserIds.map((ownerUserId) => ({
+          ...armRow(CHAT.chatId),
+          identity: {
+            taskId: CHAT.epicId,
+            chatId: CHAT.chatId,
+            ownerUserId,
+          },
+          isOwnedByViewer: ownerUserId === "viewer-1",
+        })),
+      },
+    );
+  });
+}
+
+/** A chat tab at the chat's id, on `hostId`, that names `ownerUserId`. */
+function askedTab(
+  instanceId: string,
+  hostId: string,
+  ownerUserId: string | undefined,
+) {
+  return {
+    id: CHAT.chatId,
+    instanceId,
+    type: "chat" as const,
+    name: "Agent",
+    hostId,
+    ...(ownerUserId === undefined ? {} : { ownerUserId }),
   };
 }
 
@@ -407,7 +457,7 @@ describe("whether a chat's host dropped it", () => {
   const droppedReadings: DroppedChat[] = [];
 
   function Probe(): ReactNode {
-    droppedReadings.push(useDroppedChat(CHAT));
+    droppedReadings.push(useDroppedChat(CHAT, null));
     return null;
   }
 
@@ -439,6 +489,7 @@ describe("whether a chat's host dropped it", () => {
     for (const release of released.splice(0)) release();
     cleanup();
     resetChatLiveMovesForTests();
+    queryClient.clear();
     state.entry = null;
     state.armChats = [];
     droppedReadings.length = 0;
@@ -593,6 +644,80 @@ describe("whether a chat's host dropped it", () => {
       witness.dispose();
     },
   );
+
+  it("is not overruled by the server's word once two people's chats of the id are known", () => {
+    const { witness, epic, frame } = mount(machine(), CHAT.hostId);
+    evict(epic);
+    frame(LIVE);
+    expect(latest()).toEqual(THERE);
+
+    listOwners(["viewer-1", "viewer-2"]);
+
+    expect(latest()).toEqual(DROPPED);
+    witness.dispose();
+  });
+
+  it("is not overruled by a transfer that another computer takes", () => {
+    const { witness, epic, frame } = mount(machine(), CHAT.hostId);
+    evict(epic);
+
+    frame({
+      ownerHostId: "host-other",
+      state: "catching-up",
+      catchingUp: "transfer",
+    });
+
+    expect(latest()).toEqual(DROPPED);
+    witness.dispose();
+  });
+
+  it("is dropped for another person's tab while the viewer's move brings the viewer's chat here", () => {
+    state.entry = machine();
+    const epic = openEpic(CHAT.hostId);
+    const { witness } = connectedWitness();
+    const readings = new Map<string, DroppedChat>();
+    function AskingTab(props: {
+      readonly name: string;
+      readonly ownerUserId: string | null;
+    }): ReactNode {
+      readings.set(
+        props.name,
+        useDroppedChat(
+          CHAT,
+          props.ownerUserId === null
+            ? null
+            : {
+                epicId: CHAT.epicId,
+                chatId: CHAT.chatId,
+                hostId: CHAT.hostId,
+                instanceId: `inst-${props.name}`,
+                ownerUserId: props.ownerUserId,
+              },
+        ),
+      );
+      return null;
+    }
+    render(
+      <EpicSessionContext.Provider value={epic}>
+        <ChatServingWitnessContext.Provider value={witness}>
+          <AskingTab name="theirs" ownerUserId="viewer-2" />
+          <AskingTab name="mine" ownerUserId="viewer-1" />
+          <AskingTab name="none" ownerUserId={null} />
+        </ChatServingWitnessContext.Provider>
+      </EpicSessionContext.Provider>,
+    );
+    evict(epic);
+
+    beginMoveHere();
+
+    const arriving: DroppedChat = { dropped: false, held: true };
+    expect(Object.fromEntries(readings)).toEqual({
+      theirs: DROPPED,
+      mine: arriving,
+      none: arriving,
+    });
+    witness.dispose();
+  });
 });
 
 describe("what a click reads of a dropped chat", () => {
@@ -601,6 +726,7 @@ describe("what a click reads of a dropped chat", () => {
   afterEach(() => {
     for (const release of released.splice(0)) release();
     resetChatLiveMovesForTests();
+    queryClient.clear();
   });
 
   function listedFacts(witness: PoolChatServingWitness): DroppedChatFacts {
@@ -619,6 +745,17 @@ describe("what a click reads of a dropped chat", () => {
 
     expect(readChatDropped(CHAT, listedFacts(witness))).toBe(true);
     witness.dispose();
+  });
+
+  it("is dropped for a chat the server says is live, once two people's chats of the id are known", () => {
+    const connected = connectedWitness();
+    const facts = listedFacts(connected.witness);
+    released.push(connected.witness.retain(CHAT));
+    connected.frame(LIVE);
+    listOwners(["viewer-1", "viewer-2"]);
+
+    expect(readChatDropped(CHAT, facts)).toBe(true);
+    connected.witness.dispose();
   });
 
   it.each<{
@@ -676,7 +813,7 @@ describe("a chat's peer state, as a tile and a click read it", () => {
   const peers: ChatPeerState[] = [];
 
   function PeerProbe(): ReactNode {
-    peers.push(useChatPeer(CHAT).state);
+    peers.push(useChatPeer(CHAT, null).state);
     return null;
   }
 
@@ -781,4 +918,206 @@ describe("a chat's peer state, as a tile and a click read it", () => {
       );
     },
   );
+});
+
+describe("a chat's serving state while the window knows chats of several people under its id", () => {
+  const TAB_ID = "tab-1";
+
+  afterEach(() => {
+    cleanup();
+    queryClient.clear();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    readShownChatTileOwnerWith(() => null);
+    state.entry = null;
+    state.armChats = [];
+    readings.length = 0;
+  });
+
+  /**
+   * Two holders of the chat's state, which is live on its host, in a task whose
+   * canvas has a tab of the viewer's chat.
+   */
+  function mountLive(): Mounted {
+    state.entry = machine();
+    const epic = openEpic(LISTING_HOST_ID);
+    const connected = connectedWitness();
+    const canvas = useEpicCanvasStore.getState();
+    canvas.openEpicTabWithId(TAB_ID, CHAT.epicId, "Task");
+    canvas.openTileInTab(
+      TAB_ID,
+      askedTab("inst-mine", CHAT.hostId, "viewer-1"),
+    );
+    const tree = () => (
+      <EpicSessionContext.Provider value={epic}>
+        <Tree witness={connected.witness} />
+      </EpicSessionContext.Provider>
+    );
+    const view = render(tree());
+    connected.frame(LIVE);
+    return {
+      ...connected,
+      epic,
+      redraw: () => view.rerender(tree()),
+    };
+  }
+
+  interface Mounted extends ConnectedWitness {
+    readonly epic: OpenEpicStoreHandle;
+    /** Draws the holders again, as a change of the environment rows would. */
+    readonly redraw: () => void;
+  }
+
+  const latest = (): ChatServing | null | undefined => readings.at(-1)?.serving;
+
+  function record(ownerUserId: string): ChatRecordRef {
+    return {
+      chatId: CHAT.chatId,
+      ownerUserId,
+      hostId: CHAT.hostId,
+      ownerEpoch: 0,
+      title: "Agent",
+      publicId: null,
+      pendingMove: false,
+      listedHarnessId: null,
+      runSettingsSummary: null,
+      deltaSeq: null,
+    };
+  }
+
+  function holdRecords(
+    epic: OpenEpicStoreHandle,
+    records: readonly ChatRecordRef[],
+  ): void {
+    act(() => {
+      epic.store.setState({
+        chatRecordRefs: {
+          ...epic.store.getState().chatRecordRefs,
+          byKey: Object.fromEntries(
+            records.map((ref) => [`${ref.ownerUserId}-${ref.hostId}`, ref]),
+          ),
+        },
+      });
+    });
+  }
+
+  function openTile(tile: EpicCanvasTileRef): () => void {
+    const before = useEpicCanvasStore.getState();
+    act(() => {
+      useEpicCanvasStore.getState().openTileInTab(TAB_ID, tile);
+    });
+    return () => {
+      act(() => {
+        useEpicCanvasStore.setState(before, true);
+      });
+    };
+  }
+
+  it.each<{
+    readonly source: string;
+    /** Makes a second owner known by this source; returns its end. */
+    readonly add: (mounted: Mounted) => () => void;
+  }>([
+    {
+      source: "a tab that names a second person",
+      add: () => openTile(askedTab("inst-theirs", "host-other", "viewer-2")),
+    },
+    {
+      source: "a tab that shows a second person's chat",
+      add: () => {
+        readShownChatTileOwnerWith((tab) =>
+          tab.instanceId === "inst-shown" ? "viewer-2" : null,
+        );
+        const close = openTile(askedTab("inst-shown", "host-other", undefined));
+        act(() => noteKnownChatTileOwnersChanged());
+        return close;
+      },
+    },
+    {
+      source: "a second person's copy",
+      add: () =>
+        openTile(
+          makePublishedChatTileRef({
+            taskId: CHAT.epicId,
+            chatId: CHAT.chatId,
+            ownerUserId: "viewer-2",
+            ownerHostId: CHAT.hostId,
+            name: "Agent",
+            hostId: CHAT.hostId,
+          }),
+        ),
+    },
+    {
+      source: "a row of the cloud's list",
+      add: () => {
+        listOwners(["viewer-2"]);
+        return () => listOwners([]);
+      },
+    },
+    {
+      source: "a row of a team environment",
+      add: ({ redraw }) => {
+        state.armChats = [
+          {
+            ...armRow(CHAT.chatId),
+            identity: {
+              taskId: CHAT.epicId,
+              chatId: CHAT.chatId,
+              ownerUserId: "viewer-2",
+            },
+          },
+        ];
+        redraw();
+        return () => {
+          state.armChats = [];
+          redraw();
+        };
+      },
+    },
+    {
+      source: "a record of the task",
+      add: ({ epic }) => {
+        holdRecords(epic, [record("viewer-2")]);
+        return () => holdRecords(epic, []);
+      },
+    },
+  ])("is not read once $source is known, and is again after", ({ add }) => {
+    const mounted = mountLive();
+    expect(latest()).toEqual(LIVE);
+
+    const end = add(mounted);
+    expect(latest()).toBeNull();
+
+    end();
+    expect(latest()).toEqual(LIVE);
+    mounted.witness.dispose();
+  });
+
+  it("is not read once a tab already open comes to show a second person's chat", () => {
+    const mounted = mountLive();
+    openTile(askedTab("inst-shown", "host-other", undefined));
+    expect(latest()).toEqual(LIVE);
+
+    act(() => {
+      readShownChatTileOwnerWith((tab) =>
+        tab.instanceId === "inst-shown" ? "viewer-2" : null,
+      );
+      noteKnownChatTileOwnersChanged();
+    });
+
+    expect(latest()).toBeNull();
+    mounted.witness.dispose();
+  });
+
+  it("is read while the tabs, rows and records are all one person's", () => {
+    const mounted = mountLive();
+
+    openTile(askedTab("inst-again", "host-other", "viewer-1"));
+    listOwners(["viewer-1"]);
+    holdRecords(mounted.epic, [record("viewer-1")]);
+    state.armChats = [armRow(CHAT.chatId)];
+    mounted.redraw();
+
+    expect(latest()).toEqual(LIVE);
+    mounted.witness.dispose();
+  });
 });

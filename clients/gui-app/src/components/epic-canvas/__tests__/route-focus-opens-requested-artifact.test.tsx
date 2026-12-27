@@ -35,7 +35,7 @@ import {
   replaceMovedChatTabsInEpic,
   resolveCurrentChatOwnerHostId,
 } from "@/lib/chats/chat-tab-ownership";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -686,6 +686,9 @@ function holdRecordList(
     });
   });
 }
+
+// A route left mounted would go on answering for the next case's stores.
+afterEach(cleanup);
 
 describe("route focus opens the requested artifact", () => {
   beforeEach(async () => {
@@ -3007,6 +3010,7 @@ describe("the tabs of a chat the task's records have on another computer", () =>
   const SECOND_ID = "chat-second";
   const NEW_HOST_ID = "host-2";
   const THIRD_HOST_ID = "host-3";
+  const FOURTH_HOST_ID = "host-4";
   const OTHER_OWNER = "owner-b";
   const NAME = "A's chat";
   const COPY = makePublishedChatTileRef({
@@ -3144,8 +3148,8 @@ describe("the tabs of a chat the task's records have on another computer", () =>
 
   const beside: unknown = expect.objectContaining({ chatId: "chat-beside" });
 
-  /** A move as this window makes it; `number` is the source record's. */
-  function finishMove(from: string, to: string, number: number): void {
+  /** A move as this window makes it. */
+  function finishMove(from: string, to: string): void {
     beginChatLiveMove({
       epicId: EPIC_ID,
       chatId: CHAT_ID,
@@ -3161,7 +3165,6 @@ describe("the tabs of a chat the task's records have on another computer", () =>
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       ownerUserId: VIEWER,
-      sourceTransfer: number,
       sourceHostId: from,
       ownerHostId: to,
       targetLabel: null,
@@ -3204,7 +3207,7 @@ describe("the tabs of a chat the task's records have on another computer", () =>
 
   it("gives a copy's tab to the computer this window saw the chat move to", () => {
     openBeforeAnother(COPY);
-    finishMove(HOST_ID, NEW_HOST_ID, 0);
+    finishMove(HOST_ID, NEW_HOST_ID);
 
     mountRoute();
 
@@ -3216,7 +3219,7 @@ describe("the tabs of a chat the task's records have on another computer", () =>
     mountRoute();
     expect(panes()).toEqual([[copyOn(HOST_ID), beside]]);
 
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
+    act(() => finishMove(HOST_ID, NEW_HOST_ID));
 
     expect(panes()).toEqual([[copyOn(NEW_HOST_ID), beside]]);
   });
@@ -3224,8 +3227,8 @@ describe("the tabs of a chat the task's records have on another computer", () =>
   it("brings a copy back with a chat that moved there and back, and leaves it there", () => {
     openBeforeAnother(COPY);
     const first = mountRoute();
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
-    act(() => finishMove(NEW_HOST_ID, HOST_ID, 0));
+    act(() => finishMove(HOST_ID, NEW_HOST_ID));
+    act(() => finishMove(NEW_HOST_ID, HOST_ID));
     expect(panes()).toEqual([[copyOn(HOST_ID), beside]]);
     const [[returned]] = panes();
     let writes = 0;
@@ -3256,7 +3259,7 @@ describe("the tabs of a chat the task's records have on another computer", () =>
   ])("keeps a moved copy on the move's computer over $older", ({ records }) => {
     openBeforeAnother(COPY);
     mountRoute();
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
+    act(() => finishMove(HOST_ID, NEW_HOST_ID));
 
     holdRecords(records);
 
@@ -3266,8 +3269,8 @@ describe("the tabs of a chat the task's records have on another computer", () =>
   it("keeps a copy on the latest move's computer over a record of the transfer before it", () => {
     openBeforeAnother(COPY);
     mountRoute();
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
-    act(() => finishMove(NEW_HOST_ID, THIRD_HOST_ID, 0));
+    act(() => finishMove(HOST_ID, NEW_HOST_ID));
+    act(() => finishMove(NEW_HOST_ID, THIRD_HOST_ID));
 
     holdRecords([recordOn(NEW_HOST_ID, 1)]);
 
@@ -3275,7 +3278,7 @@ describe("the tabs of a chat the task's records have on another computer", () =>
   });
 
   it("leaves a copy opened from the left computer's row after the move", () => {
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
+    act(() => finishMove(HOST_ID, NEW_HOST_ID));
     openTheRowBesideTheirTab();
     expect(copiesIn(TAB_ID)).toEqual([copyOn(HOST_ID)]);
     mountRoute();
@@ -3302,7 +3305,7 @@ describe("the tabs of a chat the task's records have on another computer", () =>
       .openTileInTab(secondTabId, { ...COPY, instanceId: "inst-second-copy" });
     mountRoute();
 
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
+    act(() => finishMove(HOST_ID, NEW_HOST_ID));
 
     const theirs: unknown = expect.objectContaining({
       ownerUserId: OTHER_OWNER,
@@ -3338,7 +3341,7 @@ describe("the tabs of a chat the task's records have on another computer", () =>
     const left = closedCanvas();
     mountRoute();
 
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
+    act(() => finishMove(HOST_ID, NEW_HOST_ID));
 
     expect(panes()).toEqual([[copyOn(NEW_HOST_ID), beside]]);
     expect(closedCanvas()).toBe(left);
@@ -3347,23 +3350,37 @@ describe("the tabs of a chat the task's records have on another computer", () =>
   it.each([
     {
       held: "nothing of the chat on the computer it left",
+      movedTo: NEW_HOST_ID,
       records: [recordOn(NEW_HOST_ID, 1)],
       ownerHostId: NEW_HOST_ID,
     },
     {
       held: "its own record still on the computer it left",
+      movedTo: NEW_HOST_ID,
       records: [recordOn(HOST_ID, 0), recordOn(NEW_HOST_ID, 1)],
+      ownerHostId: HOST_ID,
+    },
+    {
+      held: "the chat on the computer the move reached",
+      movedTo: FOURTH_HOST_ID,
+      records: [recordOn(FOURTH_HOST_ID, 5)],
+      ownerHostId: FOURTH_HOST_ID,
+    },
+    {
+      held: "the chat on a computer it was on before the move",
+      movedTo: FOURTH_HOST_ID,
+      records: [recordOn(NEW_HOST_ID, 2)],
       ownerHostId: HOST_ID,
     },
   ])(
     "has a header tab opened again follow the records, which hold $held",
-    ({ records, ownerHostId }) => {
+    ({ movedTo, records, ownerHostId }) => {
       const closedTabId = "route-focus-closed-tab";
       const store = useEpicCanvasStore.getState();
       store.openEpicTabWithId(closedTabId, EPIC_ID, "Route focus, closed");
       store.openTileInTab(closedTabId, COPY);
       store.closeTab({ tabId: closedTabId, nextActiveTabId: TAB_ID });
-      finishMove(HOST_ID, NEW_HOST_ID, 0);
+      finishMove(HOST_ID, movedTo);
 
       useEpicCanvasStore.getState().setActiveTab(closedTabId);
       seedActiveHeaderTab(closedTabId);
@@ -3374,56 +3391,133 @@ describe("the tabs of a chat the task's records have on another computer", () =>
     },
   );
 
-  it.each([
-    { after: "straight away", earlier: [] },
-    { after: "after the move's own", earlier: [recordOn(NEW_HOST_ID, 1)] },
-  ])(
-    "takes a moved copy on with a later transfer the records list $after",
-    ({ earlier }) => {
-      openBeforeAnother(COPY);
-      mountRoute();
-      act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
-      holdRecords(earlier);
-      expect(panes()).toEqual([[copyOn(NEW_HOST_ID), beside]]);
-
-      holdRecords([recordOn(THIRD_HOST_ID, 2)]);
-
-      expect(panes()).toEqual([[copyOn(THIRD_HOST_ID), beside]]);
-    },
-  );
-
-  it("counts a transfer elsewhere only above the number the move had at its press", () => {
+  it("takes a moved copy on with a later transfer the records list after the move's own", () => {
     openBeforeAnother(COPY);
     mountRoute();
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 4));
+    act(() => finishMove(HOST_ID, NEW_HOST_ID));
+    holdRecords([recordOn(NEW_HOST_ID, 1)]);
+    expect(panes()).toEqual([[copyOn(NEW_HOST_ID), beside]]);
 
-    for (const number of [3, 5]) {
-      holdRecords([recordOn(THIRD_HOST_ID, number)]);
-      expect(panes()).toEqual([[copyOn(NEW_HOST_ID), beside]]);
-    }
-    holdRecords([recordOn(THIRD_HOST_ID, 6)]);
+    holdRecords([recordOn(THIRD_HOST_ID, 2)]);
 
     expect(panes()).toEqual([[copyOn(THIRD_HOST_ID), beside]]);
   });
 
-  it("counts each move made here while the records lag behind them", () => {
+  /**
+   * A's chat was moved from `HOST_ID` to `NEW_HOST_ID`, and here moves on from
+   * the third computer to the fourth. A copy of it stands on the second
+   * computer and another on the fourth.
+   */
+  function moveOnBesideAnEarlierCopy(): ReadonlyArray<
+    EpicCanvasTileRef | undefined
+  > {
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, {
+      ...COPY,
+      ownerHostId: NEW_HOST_ID,
+      hostId: NEW_HOST_ID,
+    });
+    openBesideInItsPane({
+      ...COPY,
+      instanceId: "inst-copy-reached",
+      ownerHostId: FOURTH_HOST_ID,
+      hostId: FOURTH_HOST_ID,
+    });
+    mountRoute();
+    const [tiles] = panes();
+    expect(tiles).toEqual([copyOn(NEW_HOST_ID), copyOn(FOURTH_HOST_ID)]);
+    act(() => finishMove(THIRD_HOST_ID, FOURTH_HOST_ID));
+    return tiles;
+  }
+
+  function expectUntouched(
+    tiles: ReadonlyArray<EpicCanvasTileRef | undefined>,
+  ): void {
+    expect(panes()).toEqual([tiles]);
+    tiles.forEach((tile, index) => expect(panes()[0][index]).toBe(tile));
+  }
+
+  it.each([2, 9])(
+    "keeps the copies where the records have only an earlier stay's, numbered %d",
+    (number) => {
+      const tiles = moveOnBesideAnEarlierCopy();
+
+      holdRecords([recordOn(NEW_HOST_ID, number)]);
+
+      expectUntouched(tiles);
+    },
+  );
+
+  it("follows a transfer from the computer a move reached once the records have the move", () => {
+    const tiles = moveOnBesideAnEarlierCopy();
+    holdRecords([recordOn(NEW_HOST_ID, 2)]);
+
+    const reached = tiles[1];
+
+    // The records have the move: the earlier copy follows the chat to the
+    // computer whose tab it then doubles, and closes.
+    holdRecords([recordOn(FOURTH_HOST_ID, 5)]);
+    expectUntouched([reached]);
+    for (const number of [5, 4]) {
+      holdRecords([recordOn(NEW_HOST_ID, number)]);
+      expectUntouched([reached]);
+    }
+    holdRecords([recordOn(THIRD_HOST_ID, 6)]);
+    expect(copiesIn(TAB_ID)).toEqual([copyOn(THIRD_HOST_ID)]);
+    const followed = copiesIn(TAB_ID);
+
+    // A list from before that transfer.
+    holdRecords([recordOn(FOURTH_HOST_ID, 5)]);
+
+    expect(copiesIn(TAB_ID)).toEqual(followed);
+  });
+
+  it.each([
+    { destination: 1, earlier: 2 },
+    { destination: 0, earlier: 1 },
+  ])(
+    "does not count a record of the computer a move reached, numbered $destination beside an earlier stay's $earlier",
+    ({ destination, earlier }) => {
+      openBeforeAnother(COPY);
+      mountRoute();
+      act(() => finishMove(HOST_ID, FOURTH_HOST_ID));
+      holdRecords([
+        recordOn(FOURTH_HOST_ID, destination),
+        recordOn(NEW_HOST_ID, earlier),
+      ]);
+
+      holdRecords([recordOn(NEW_HOST_ID, earlier)]);
+
+      expect(panes()).toEqual([[copyOn(FOURTH_HOST_ID), beside]]);
+    },
+  );
+
+  it("keeps a copy on its computer by a cloud row the task has not been drawn with yet", () => {
     openBeforeAnother(COPY);
     mountRoute();
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
-    act(() => finishMove(NEW_HOST_ID, HOST_ID, 0));
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
+    cacheCloudChatList({
+      hostId: HOST_ID,
+      epicId: EPIC_ID,
+      viewerUserId: VIEWER,
+      chats: [
+        cloudRowOwnedBy({
+          taskId: EPIC_ID,
+          chatId: CHAT_ID,
+          ownerUserId: VIEWER,
+          isOwnedByViewer: true,
+          ownerHostId: HOST_ID,
+        }),
+      ],
+    });
 
-    holdRecords([recordOn(HOST_ID, 2)]);
-    expect(panes()).toEqual([[copyOn(NEW_HOST_ID), beside]]);
-    holdRecords([recordOn(THIRD_HOST_ID, 4)]);
+    holdRecords([recordOn(NEW_HOST_ID, 5)]);
 
-    expect(panes()).toEqual([[copyOn(THIRD_HOST_ID), beside]]);
+    expect(panes()).toEqual([[copyOn(HOST_ID), beside]]);
   });
 
   it("goes on following the records after an answer that leaves the chat where it was", () => {
     openBeforeAnother(COPY);
     mountRoute();
-    act(() => finishMove(HOST_ID, HOST_ID, 0));
+    act(() => finishMove(HOST_ID, HOST_ID));
 
     holdRecords([recordOn(NEW_HOST_ID, 1)]);
 
@@ -3455,7 +3549,7 @@ describe("the tabs of a chat the task's records have on another computer", () =>
 
     // What the move's answer does; the list is then left as it was patched.
     act(() => {
-      finishMove(HOST_ID, NEW_HOST_ID, 0);
+      finishMove(HOST_ID, NEW_HOST_ID);
       patchCachedCloudChatOwnerHost({
         queryClient,
         epicId: EPIC_ID,
@@ -3489,7 +3583,7 @@ describe("the tabs of a chat the task's records have on another computer", () =>
     openBeforeAnother(COPY);
     mountRoute();
 
-    act(() => finishMove(HOST_ID, NEW_HOST_ID, 0));
+    act(() => finishMove(HOST_ID, NEW_HOST_ID));
 
     expect(panes()).toEqual([[copyOn(HOST_ID), beside]]);
   });

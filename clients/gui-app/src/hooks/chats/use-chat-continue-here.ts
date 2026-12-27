@@ -19,12 +19,14 @@ import {
   clearChatLiveMoveForOperation,
   completeChatLiveMoveRequest,
   failChatLiveMove,
-  isChatLiveMoveSuperseded,
+  settleChatMovePress,
 } from "@/lib/chats/chat-live-move-state";
 import {
   patchCachedCloudChatOwnerHost,
   replaceMovedChatTabsInEpic,
 } from "@/lib/chats/chat-tab-ownership";
+import { sessionSnapshotOwner } from "@/lib/chats/chat-tile-surface-owner";
+import { endFinishedMoveByCloudRow } from "@/lib/chats/moved-chat-cloud-row";
 import { transcriptIndexToOpen } from "@/lib/chats/transcript-index-to-open";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import { chatContinueMutationKeys, hostQueryKeys } from "@/lib/query-keys";
@@ -35,7 +37,6 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import { wakeSandboxOnPickAndReach } from "@/lib/sandboxes/sandbox-wake";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -44,7 +45,6 @@ import {
   makeOpenableNodeRef,
   type EpicArtifactRef,
 } from "@/stores/epics/canvas/types";
-import { chatRecordWatermarkRank } from "@/stores/epics/open-epic/chat-record-head";
 
 /** The task lists that place a chat under its owning host. */
 const TASK_LIST_METHODS = ["epic.listCloudChats", "epic.listTaskHosts"];
@@ -192,28 +192,6 @@ export function replaceMovedChatTabs(args: {
   return replaced;
 }
 
-/** The transfer number the task's record states for a chat on `hostId`, 0 for none. */
-function recordedTransfer(
-  epicId: string,
-  chat: {
-    readonly chatId: string;
-    readonly ownerUserId: string;
-    readonly hostId: string;
-  },
-): number {
-  const session = getOpenEpicRegistry().peek(epicId);
-  const refs = session?.store.getState().chatRecordRefs.byKey ?? {};
-  const ref = Object.values(refs).find(
-    (record) =>
-      record.chatId === chat.chatId &&
-      record.ownerUserId === chat.ownerUserId &&
-      record.hostId === chat.hostId,
-  );
-  return ref === undefined
-    ? 0
-    : Math.max(0, chatRecordWatermarkRank(ref.ownerEpoch));
-}
-
 /** The older refusal of a chat with no stated kind, behind a machine prefix. */
 function isKindUnstated(error: HostRpcError): boolean {
   return (
@@ -287,7 +265,6 @@ export function useChatMove(args: {
     mapVariables: (variables: {
       readonly operationId: string;
       readonly ownerUserId: string;
-      readonly sourceTransfer: number;
     }) => ({
       epicId,
       chatId,
@@ -299,9 +276,8 @@ export function useChatMove(args: {
       // A Give can close the source session before the reply arrives.
       // Mutation-level callbacks survive the source tile unmounting.
       onSuccess: (answer, variables) => {
-        if (isChatLiveMoveSuperseded(epicId, chatId, variables.operationId)) {
-          return;
-        }
+        const chat = { epicId, chatId, ownerUserId: variables.ownerUserId };
+        if (!settleChatMovePress(chat, variables.operationId)) return;
         if (answer.kind === "refused") {
           if (answer.reason === "other-environment") {
             refuse("not-taken", variables.operationId);
@@ -329,10 +305,7 @@ export function useChatMove(args: {
         evictStaleNotVisibleChatSessions(epicId, chatId, ownerHostId);
         reopenFailedMoveChatSessions(epicId, chatId, ownerHostId);
         completeChatLiveMoveRequest({
-          epicId,
-          chatId,
-          ownerUserId: variables.ownerUserId,
-          sourceTransfer: variables.sourceTransfer,
+          ...chat,
           operationId: variables.operationId,
           sourceHostId,
           ownerHostId,
@@ -340,20 +313,17 @@ export function useChatMove(args: {
         });
         patchCachedCloudChatOwnerHost({
           queryClient,
-          epicId,
-          chatId,
-          ownerUserId: variables.ownerUserId,
+          ...chat,
           sourceHostId,
           ownerHostId,
         });
+        endFinishedMoveByCloudRow(queryClient, chat);
         invalidateTaskLists(queryClient, epicId, TASK_LIST_METHODS);
         if (
           replaceMovedChatTabsInEpic({
-            epicId,
-            chatId,
+            ...chat,
             sourceHostId,
             ownerHostId,
-            ownerUserId: variables.ownerUserId,
             name,
           })
         ) {
@@ -382,9 +352,8 @@ export function useChatMove(args: {
         );
       },
       onError: (error, variables) => {
-        if (isChatLiveMoveSuperseded(epicId, chatId, variables.operationId)) {
-          return;
-        }
+        const chat = { epicId, chatId, ownerUserId: variables.ownerUserId };
+        if (!settleChatMovePress(chat, variables.operationId)) return;
         if (isUnservedMethodCode(error.code)) {
           refuse("not-taken", variables.operationId);
           return;
@@ -406,9 +375,7 @@ export function useChatMove(args: {
           toastFromHostError(error, `Couldn't continue this ${noun} here.`);
         }
         failChatLiveMove({
-          epicId,
-          chatId,
-          ownerUserId: variables.ownerUserId,
+          ...chat,
           operationId: variables.operationId,
           sourceHostId,
           targetHostId: targetHostId ?? sourceHostId,
@@ -433,7 +400,8 @@ export function useChatMove(args: {
       sourceHostId,
     );
     // The rows on screen are carried: those of the view the chat is shown in,
-    // or the session's while that view is still loading behind them.
+    // or the session's while that view is still loading behind them. Another
+    // person's chat can have the session at this address.
     const shown = transcriptIndexToOpen({
       epicId,
       chatId,
@@ -445,12 +413,10 @@ export function useChatMove(args: {
       shownState?.snapshotLoaded === true
         ? shownState
         : (sourceHandle?.store.getState() ?? null);
-    // Read before the move: by its answer the source's record can be gone.
-    const sourceTransfer = recordedTransfer(epicId, {
-      chatId,
-      ownerUserId,
-      hostId: sourceHostId,
-    });
+    const carried =
+      sourceState !== null && sessionSnapshotOwner(sourceState) === ownerUserId
+        ? sourceState
+        : null;
     beginChatLiveMove({
       epicId,
       chatId,
@@ -459,16 +425,14 @@ export function useChatMove(args: {
       sourceHostId,
       targetHostId,
       targetLabel,
-      carriedMessages:
-        sourceState?.snapshotLoaded === true ? sourceState.messages : null,
+      carriedMessages: carried?.messages ?? null,
       carriedTranscriptWindow:
-        sourceState?.snapshotLoaded === true &&
-        sourceState.transcriptWindow.rowCount > 0
-          ? sourceState.transcriptWindow
+        carried !== null && carried.transcriptWindow.rowCount > 0
+          ? carried.transcriptWindow
           : null,
       retry: () => startRef.current?.(),
     });
-    mutate({ operationId, ownerUserId, sourceTransfer });
+    mutate({ operationId, ownerUserId });
   }, [
     chatId,
     epicId,

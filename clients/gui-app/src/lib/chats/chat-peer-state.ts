@@ -9,6 +9,7 @@ import {
   useDroppedChat,
   type DroppedChatFacts,
 } from "@/lib/chats/chat-serving-witness";
+import type { AskedChatTab } from "@/lib/chats/known-chat-tile-owner";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 
 /**
@@ -23,9 +24,13 @@ export interface ChatPeer {
   readonly held: boolean;
 }
 
-export function useChatPeer(chat: ChatServingKey): ChatPeer {
+/** `tab` is the tab that asks, `null` for a reader that is none. */
+export function useChatPeer(
+  chat: ChatServingKey,
+  tab: AskedChatTab | null,
+): ChatPeer {
   const host = useChatOwnerPoolState(chat.hostId);
-  const { dropped, held } = useDroppedChat(chat);
+  const { dropped, held } = useDroppedChat(chat, tab);
   return { state: host === "ready" && dropped ? "dropped" : host, held };
 }
 

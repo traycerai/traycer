@@ -5877,6 +5877,59 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
     },
   );
 
+  it.each([
+    {
+      whose: "another person's",
+      ownerUserId: "collaborator-1",
+      name: "Theirs",
+    },
+    { whose: "the record's own", ownerUserId: "user-1", name: "A's chat" },
+  ])(
+    "gives $whose tab on the new host the title of the task's record only where the record is of its chat",
+    async ({ ownerUserId, name }) => {
+      holdTaskChats([
+        {
+          ...settledBotChat(MOVED_CHAT_ID),
+          title: "A's chat",
+          hostId: OLD_TAB.hostId,
+        },
+      ]);
+      testState.cloudOwnerHostId = NEW_HOST;
+      if (ownerUserId === "user-1") {
+        testState.cloudChatIds = new Set([MOVED_CHAT_ID]);
+      } else {
+        testState.cloudCollaboratorChatIds = new Set([MOVED_CHAT_ID]);
+      }
+
+      await withRealCanvas("Moved bot", async ({ store, tabId, mount }) => {
+        store
+          .getState()
+          .openTileInTab(tabId, { ...OLD_TAB, name: "Theirs", ownerUserId });
+
+        mount({
+          epicId: EPIC_ID,
+          tabId,
+          focusedAt: undefined,
+          focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
+          focusThreadId: undefined,
+          focusPaneId: undefined,
+          focusTileInstanceId: undefined,
+        });
+
+        await waitFor(() => {
+          expect(
+            Object.values(
+              store.getState().canvasByTabId[tabId]?.tilesByInstanceId ?? {},
+            ),
+          ).toEqual([
+            expect.objectContaining({ hostId: NEW_HOST, ownerUserId, name }),
+          ]);
+        });
+      });
+    },
+  );
+
   it("reads the list again for a live transfer, moves only once the list names the new host, and stays there", async () => {
     holdCloudRowOwnedBy(OLD_TAB.hostId);
     const movedHost = (pane: MountedPane): string | undefined => {

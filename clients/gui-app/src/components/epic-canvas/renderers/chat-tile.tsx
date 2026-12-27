@@ -575,7 +575,10 @@ import {
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
-import { useChatServing } from "@/lib/chats/chat-serving-witness";
+import {
+  catchingUpReasonFor,
+  useChatServing,
+} from "@/lib/chats/chat-serving-witness";
 import {
   pendingRowsWithParked,
   useEvictedChatSend,
@@ -1103,7 +1106,11 @@ export function ChatTile(props: ChatTileProps) {
 
 function useChatTileOwnerScope(node: EpicNodeRef, servingKey: ChatServingKey) {
   const tag = node.type === "chat" ? node.ownerUserId : undefined;
-  const { state: hostState, held } = useChatPeer(servingKey);
+  const { state: hostState, held } = useChatPeer(servingKey, {
+    ...servingKey,
+    instanceId: node.instanceId,
+    ownerUserId: tag,
+  });
   const publishedOwner = useTagPublishedChatTile(servingKey, node.instanceId, {
     untagged: node.type === "chat" && tag === undefined,
     hostState,
@@ -2515,15 +2522,15 @@ function ChatTileCatchingUpBanner(props: {
 }): ReactNode {
   const serving = useChatServing(props.chat);
   const chatKind = useChatTitleKind(props.chat.chatId);
-  if (
-    props.sandboxSays ||
-    serving?.state !== "catching-up" ||
-    serving.catchingUp === null
-  )
-    return null;
+  // A move of the tile's own has a line of its own, in this one's place.
+  const reason = catchingUpReasonFor(
+    { hostId: props.chat.hostId, movesTo: null },
+    serving,
+  );
+  if (props.sandboxSays || reason === null) return null;
   return (
     <ChatCatchingUpBanner
-      reason={serving.catchingUp}
+      reason={reason}
       chatKind={chatKind}
       testId={`chat-catching-up-${props.chat.chatId}`}
     />

@@ -232,8 +232,9 @@ export function copiesOfMovedChat(
  * copy's computer any more, no record and no row of the cloud lists `rows`, and
  * one other computer has it by a transfer. Until then it is a chat of its own
  * there, whatever another computer took under the id. A copy that names no
- * computer is of none of them. Where a move this window saw took the copy to its
- * computer, a transfer that can be older than that move says nothing.
+ * computer is of none of them. After a move this window saw finish, a record
+ * elsewhere can be from before it: they say so only of the computer they have
+ * that move on, or a later one ({@link noteRecordsOfFinishedMoves}).
  */
 export function copyMovedByRecords(
   copy: PublishedChatTileRef,
@@ -258,10 +259,8 @@ export function copyMovedByRecords(
   const [ref] = taken;
   if (taken.length !== 1 || ref.pendingMove) return null;
   const move = finishedChatMove({ epicId: copy.taskId, chatId, ownerUserId });
-  const older =
-    move?.hostId === ownerHostId &&
-    chatRecordWatermarkRank(ref.ownerEpoch) <= move.leastTransfer;
-  return older ? null : issue(copy, { ...copy, ownerHostId: ref.hostId });
+  if (move !== null && ref.hostId !== move.hostId) return null;
+  return issue(copy, { ...copy, ownerHostId: ref.hostId });
 }
 
 /** `copy`, naming the id of the chat's live tab where that is another than its own. */

@@ -87,19 +87,22 @@ import {
   CHAT_EXPECTATION_MISMATCH_CODE,
   CHAT_EXPECTATION_UNCONFIRMED_CODE,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
-import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   poolEntry,
   remoteEntry,
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
-import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
+import {
+  cloudChatListQueryKey,
+  cloudChatViewerIdSnapshot,
+} from "@/lib/chats/cloud-chat-list-cache";
+import { queryClient as appQueryClient } from "@/lib/query-client";
+import { FakeServingWitness } from "@/lib/chats/test-support/fake-serving-witness";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import {
   createChatSessionStore,
@@ -3717,23 +3720,33 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     /** The open tab's chat, refused by its own host, over a held cloud read. */
     function renderRefusedChat(
       tab: EpicArtifactRef,
+      witness: FakeServingWitness | null,
     ): PromiseWithResolvers<void> {
       const answer = Promise.withResolvers<void>();
       testState.refetchCloudChats = vi.fn(() => answer.promise);
       testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
       testState.fatalCloseHostId = CHAT.hostId;
       testState.sessionHostId = "host-B";
+      renderLivePane(tab, witness);
+      return answer;
+    }
+
+    function renderLivePane(
+      tab: EpicArtifactRef,
+      witness: FakeServingWitness | null,
+    ): void {
       seedCanvas([tab], tab.instanceId);
       render(
         <QueryClientProvider client={routingMenuQueryClient}>
           <TooltipProvider>
             <PaneVisibilityContext.Provider value>
-              <LivePaneView />
+              <ChatServingWitnessContext.Provider value={witness}>
+                <LivePaneView />
+              </ChatServingWitnessContext.Provider>
             </PaneVisibilityContext.Provider>
           </TooltipProvider>
         </QueryClientProvider>,
       );
-      return answer;
     }
 
     function tabHostIds(): ReadonlyArray<string | undefined> {
@@ -3756,7 +3769,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
         retry: null,
       });
 
-      renderRefusedChat(CHAT);
+      renderRefusedChat(CHAT, null);
 
       expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
@@ -3776,7 +3789,10 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
         retry: null,
       });
 
-      const answer = renderRefusedChat({ ...CHAT, ownerUserId: "user-1" });
+      const answer = renderRefusedChat(
+        { ...CHAT, ownerUserId: "user-1" },
+        null,
+      );
 
       expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
       await act(async () => {
@@ -3791,7 +3807,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     });
 
     it("follows it to the new computer without ever drawing the published copy", async () => {
-      const answer = renderRefusedChat(CHAT);
+      const answer = renderRefusedChat(CHAT, null);
       expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
 
       testState.otherCloudRows.push(
@@ -3811,7 +3827,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     });
 
     it("draws the published copy only once the read finds no other owner", async () => {
-      const answer = renderRefusedChat(CHAT);
+      const answer = renderRefusedChat(CHAT, null);
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
 
       await act(async () => {
@@ -3825,6 +3841,151 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
         ).toBeTruthy();
       });
       expect(tabHostIds()).toEqual([CHAT.hostId]);
+    });
+
+    const THEIR_COPY_TILE_ID = "published-chat:epic-1:user-2:chat-1";
+
+    /** A witness saying that the chat of this id is on `NEW_HOST`. */
+    function witnessNamingNewHost(): FakeServingWitness {
+      // The server is asked in a build with a pool, about a chat of a computer
+      // another one lists the task for.
+      testState.poolConfigured = true;
+      testState.directoryEntries.set(
+        CHAT.hostId,
+        remoteEntry(CHAT.hostId, null),
+      );
+      // Its tile recorded the address its session is held at, and the chat's
+      // computer is up.
+      testState.tileSessionAddresses.set(CHAT.instanceId, CHAT.id);
+      testState.ownerPoolState = "ready";
+      onTestFinished(() => {
+        testState.poolConfigured = false;
+        testState.directoryEntries.clear();
+        testState.tileSessionAddresses.delete(CHAT.instanceId);
+        testState.ownerPoolState = null;
+      });
+      const witness = new FakeServingWitness();
+      witness.set({
+        ownerHostId: NEW_HOST,
+        state: "live",
+        catchingUp: null,
+      });
+      return witness;
+    }
+
+    it.each([
+      {
+        known: "the viewer's chat of the id on the named computer",
+        row: cloudRow(CHAT.id, "user-1", NEW_HOST, true),
+      },
+      {
+        known: "the tab's own chat on the computer it is on",
+        row: cloudRow(CHAT.id, "user-2", CHAT.hostId, false),
+      },
+    ])(
+      "leaves another person's tab where it is, to read its copy, though the server names another computer, with a cloud row of $known",
+      async ({ row }) => {
+        testState.otherCloudRows.push(row);
+        onTestFinished(() => {
+          testState.otherCloudRows.length = 0;
+        });
+        appQueryClient.setQueryData(
+          cloudChatListQueryKey({
+            hostId: CHAT.hostId,
+            viewerUserId: cloudChatViewerIdSnapshot(),
+            taskId: "epic-1",
+          }),
+          { chats: [row] },
+        );
+        onTestFinished(() => appQueryClient.clear());
+        testState.projectedOwnerUserId = "user-2";
+        onTestFinished(() => {
+          testState.projectedOwnerUserId = "user-1";
+        });
+        const theirs: EpicArtifactRef = { ...CHAT, ownerUserId: "user-2" };
+        const answer = renderRefusedChat(theirs, witnessNamingNewHost());
+
+        await act(async () => {
+          answer.resolve();
+          await answer.promise;
+        });
+
+        expect(tabHostIds()).toEqual([CHAT.hostId]);
+        expect(
+          useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
+            ?.tilesByInstanceId[CHAT.instanceId],
+        ).toBe(theirs);
+        await waitFor(() => {
+          expect(screen.getByTestId(`tile-${THEIR_COPY_TILE_ID}`)).toBeTruthy();
+        });
+      },
+    );
+
+    it.each([
+      {
+        named: "the computer its move goes to",
+        ownerHostId: NEW_HOST,
+        lines: 1,
+      },
+      { named: "a third computer", ownerHostId: "host-third", lines: 0 },
+    ])(
+      "says a transfer over the copy of a tab whose computer refuses the task's data only where it can be the tab's: $named",
+      async ({ ownerHostId, lines }) => {
+        const witness = witnessNamingNewHost();
+        witness.set({
+          ownerHostId,
+          state: "catching-up",
+          catchingUp: "transfer",
+        });
+        recordHostOlderThanDataRefusal({
+          hostId: CHAT.hostId,
+          epicId: "epic-1",
+          hostVersion: null,
+          now: 1,
+        });
+        onTestFinished(resetHostOlderThanDataRefusalsForTests);
+        beginChatLiveMove({
+          epicId: "epic-1",
+          chatId: CHAT.id,
+          sourceHostId: CHAT.hostId,
+          targetHostId: NEW_HOST,
+          targetLabel: null,
+          ownerUserId: "user-1",
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+          retry: null,
+        });
+
+        // The computer the copy is read through.
+        testState.sessionHostId = "host-B";
+
+        renderLivePane({ ...CHAT, ownerUserId: "user-1" }, witness);
+
+        await waitFor(() => {
+          expect(
+            screen.getByTestId("tile-published-chat:epic-1:user-1:chat-1"),
+          ).toBeTruthy();
+        });
+        expect(
+          screen.queryAllByTestId(`chat-catching-up-${CHAT.id}`),
+        ).toHaveLength(lines);
+      },
+    );
+
+    it("takes a tab to the computer the server names where only its own chat of the id is known", async () => {
+      const answer = renderRefusedChat(
+        { ...CHAT, ownerUserId: "user-2" },
+        witnessNamingNewHost(),
+      );
+
+      await act(async () => {
+        answer.resolve();
+        await answer.promise;
+      });
+
+      await waitFor(() => {
+        expect(tabHostIds()).toEqual([NEW_HOST]);
+      });
     });
   });
 
@@ -5788,33 +5949,6 @@ function closedWith(
 
 // The witness is a stub, and `testState.ownerPoolState` states the chat's host.
 // The hooks, the routing decision and the substitution all run for real.
-class FakeServingWitness implements RetainingChatServingWitness {
-  private serving: ChatServing | null = null;
-  private readonly listeners = new Set<() => void>();
-
-  set(serving: ChatServing | null): void {
-    this.serving = serving;
-    for (const listener of this.listeners) listener();
-  }
-
-  servingFor(_chat: ChatServingKey): ChatServing | null {
-    return this.serving;
-  }
-
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
-
-  retain(_chat: ChatServingKey): () => void {
-    return () => undefined;
-  }
-
-  reopen(_chat: ChatServingKey): void {}
-}
-
 describe("<TabGroupView /> published-copy fallback follows where the chat is read", () => {
   const PUBLISHED_COPY_TILE_ID = "published-chat:epic-1:user-1:chat-1";
   let witness: FakeServingWitness;
@@ -6448,101 +6582,124 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
     ).toHaveLength(0);
   });
 
-  it("reads the pool's copy once a running host dropped the chat, and gives the tile back once the chat is open on that host again", async () => {
-    const taggedChat: EpicCanvasTileRef = {
-      ...CHAT,
-      ownerUserId: "clicked-owner",
-    };
-    const copyId = "published-chat:epic-1:clicked-owner:chat-1";
-    signInAsClickedOwner();
-    testState.projectedOwnerUserId = "clicked-owner";
-    testState.useActualChatSessionRegistry = true;
-    testState.ownerPoolState = "ready";
-    mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: CHAT.hostId,
-          kind: "remote",
-          teamOwned: true,
-          route: "relay",
-        },
-      ],
-      readyComputers: [CHAT.hostId],
-    });
-    warmEpicAtHost(
-      "epic-1",
-      [
-        chatProjection(CHAT.id, {
-          hostId: CHAT.hostId,
-          userId: "clicked-owner",
-        }),
-      ],
-      CHAT.hostId,
-    );
-    onTestFinished(coolAllEpics);
-    const task = warmEpicHandle();
-    handleHostIds.set(task, CHAT.hostId);
-    const pool = createIndexUnavailableChatHandle(
-      taggedChat.instanceId,
-      "clicked-owner",
-    );
-    pool.callbacks.onConnectionStatus(
-      "closed",
-      {
-        kind: "fatalError",
-        signInVerdict: null,
-        details: closedWith("CHAT_INDEX_UNAVAILABLE", null),
-      },
-      null,
-      null,
-    );
-    const openOnHost = () => {
-      const owner = createChatHandle({
-        instanceId: null,
-        servingHostId: CHAT.hostId,
-        scopeKey: "clicked-owner:owner-chat",
-        expectedOwnerUserId: null,
+  it.each([
+    { during: "", movingIn: null },
+    {
+      during: ", while another person's move brings their chat of the id there",
+      movingIn: "user-2",
+    },
+  ])(
+    "reads the pool's copy once a running host dropped the chat, and gives the tile back once the chat is open on that host again$during",
+    async ({ movingIn }) => {
+      if (movingIn !== null) {
+        beginChatLiveMove({
+          epicId: "epic-1",
+          chatId: CHAT.id,
+          sourceHostId: "host-B",
+          targetHostId: CHAT.hostId,
+          targetLabel: null,
+          ownerUserId: movingIn,
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+          retry: null,
+        });
+        onTestFinished(resetChatLiveMovesForTests);
+      }
+      const taggedChat: EpicCanvasTileRef = {
+        ...CHAT,
+        ownerUserId: "clicked-owner",
+      };
+      const copyId = "published-chat:epic-1:clicked-owner:chat-1";
+      signInAsClickedOwner();
+      testState.projectedOwnerUserId = "clicked-owner";
+      testState.useActualChatSessionRegistry = true;
+      testState.ownerPoolState = "ready";
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: CHAT.hostId,
+            kind: "remote",
+            teamOwned: true,
+            route: "relay",
+          },
+        ],
+        readyComputers: [CHAT.hostId],
       });
-      owner.callbacks.onConnectionStatus("open", null, null, null);
-      owner.callbacks.onWindowedSnapshot(clickedOwnerPoolSnapshot());
-      return owner;
-    };
-    const owner = openOnHost();
-    seedCanvas([taggedChat], taggedChat.instanceId);
-    const { container } = render(
-      <EpicSessionContext.Provider value={task}>
-        <ChatServingWitnessContext.Provider value={witness}>
-          {groupView([taggedChat], taggedChat.instanceId, true)}
-        </ChatServingWitnessContext.Provider>
-      </EpicSessionContext.Provider>,
-    );
-    const shown = (id: string) =>
-      id === CHAT.id
-        ? liveChatSlot(container, taggedChat.instanceId) !== null
-        : container.querySelector(`[data-testid="tile-${id}"]`) !== null;
-    await waitFor(() => expect(shown(CHAT.id)).toBe(true));
+      warmEpicAtHost(
+        "epic-1",
+        [
+          chatProjection(CHAT.id, {
+            hostId: CHAT.hostId,
+            userId: "clicked-owner",
+          }),
+        ],
+        CHAT.hostId,
+      );
+      onTestFinished(coolAllEpics);
+      const task = warmEpicHandle();
+      handleHostIds.set(task, CHAT.hostId);
+      const pool = createIndexUnavailableChatHandle(
+        taggedChat.instanceId,
+        "clicked-owner",
+      );
+      pool.callbacks.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: closedWith("CHAT_INDEX_UNAVAILABLE", null),
+        },
+        null,
+        null,
+      );
+      const openOnHost = () => {
+        const owner = createChatHandle({
+          instanceId: null,
+          servingHostId: CHAT.hostId,
+          scopeKey: "clicked-owner:owner-chat",
+          expectedOwnerUserId: null,
+        });
+        owner.callbacks.onConnectionStatus("open", null, null, null);
+        owner.callbacks.onWindowedSnapshot(clickedOwnerPoolSnapshot());
+        return owner;
+      };
+      const owner = openOnHost();
+      seedCanvas([taggedChat], taggedChat.instanceId);
+      const { container } = render(
+        <EpicSessionContext.Provider value={task}>
+          <ChatServingWitnessContext.Provider value={witness}>
+            {groupView([taggedChat], taggedChat.instanceId, true)}
+          </ChatServingWitnessContext.Provider>
+        </EpicSessionContext.Provider>,
+      );
+      const shown = (id: string) =>
+        id === CHAT.id
+          ? liveChatSlot(container, taggedChat.instanceId) !== null
+          : container.querySelector(`[data-testid="tile-${id}"]`) !== null;
+      await waitFor(() => expect(shown(CHAT.id)).toBe(true));
 
-    const registry = __getChatSessionRegistryForTests();
-    act(() => {
-      registry.releaseHandle("epic-1", CHAT.id, CHAT.hostId, owner.handle);
-      registry.evictOldestEligibleForByteBudget();
-    });
-    expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBeNull();
-    expect(shown(CHAT.id)).toBe(true);
-    expect(shown(copyId)).toBe(false);
+      const registry = __getChatSessionRegistryForTests();
+      act(() => {
+        registry.releaseHandle("epic-1", CHAT.id, CHAT.hostId, owner.handle);
+        registry.evictOldestEligibleForByteBudget();
+      });
+      expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBeNull();
+      expect(shown(CHAT.id)).toBe(true);
+      expect(shown(copyId)).toBe(false);
 
-    act(() => {
-      task.store.setState({ evictedChatIds: new Set([CHAT.id]) });
-    });
-    await waitFor(() => expect(shown(copyId)).toBe(true));
-    expect(shown(CHAT.id)).toBe(false);
+      act(() => {
+        task.store.setState({ evictedChatIds: new Set([CHAT.id]) });
+      });
+      await waitFor(() => expect(shown(copyId)).toBe(true));
+      expect(shown(CHAT.id)).toBe(false);
 
-    act(() => {
-      openOnHost();
-    });
-    await waitFor(() => expect(shown(CHAT.id)).toBe(true));
-    expect(shown(copyId)).toBe(false);
-  });
+      act(() => {
+        openOnHost();
+      });
+      await waitFor(() => expect(shown(CHAT.id)).toBe(true));
+      expect(shown(copyId)).toBe(false);
+    },
+  );
 
   it("keeps the live tile while its running host cannot open the chat and the cloud refuses the copy, and shows the refused copy once the host is away", async () => {
     const taggedChat: EpicCanvasTileRef = {

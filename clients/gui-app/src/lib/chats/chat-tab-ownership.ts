@@ -124,6 +124,18 @@ function ownerMatchesProjection(
   );
 }
 
+/** The title the task's record gives a tab's own chat, if it has one of it. */
+export function projectedTitleOfTab(
+  chat: ChatProjection | null,
+  tileOwnerUserId: string | undefined,
+  viewerUserId: string | null,
+): string | undefined {
+  return chat !== null &&
+    ownerMatchesProjection(chat, tileOwnerUserId, viewerUserId)
+    ? chat.title
+    : undefined;
+}
+
 function ownerMatchesRecordRef(
   ref: ChatRecordRef,
   tileOwnerUserId: string | undefined,
@@ -173,7 +185,8 @@ function collectMatchingCloudRows(input: {
   return [];
 }
 
-function uniqueConcreteHostOf(
+/** The one computer `rows` place a chat on; `null` where they name none, or several. */
+export function uniqueConcreteHostOf(
   rows: readonly CloudChatSummary[],
 ): string | null {
   let host: string | null = null;
@@ -236,6 +249,7 @@ export interface ResolveMovedChatOwnerInput {
   readonly cloudChats: readonly CloudChatSummary[] | undefined;
   readonly cloudChatsFetching: boolean;
   readonly armChats: readonly CloudChatSummary[] | undefined;
+  /** Where the server says the chat of this id is; it names no owner. */
   readonly witnessOwnerHostId: string | null | undefined;
   /**
    * The tile's chat is known to be published under a second id. The rows and
@@ -263,15 +277,16 @@ function resolveAuthoritativeOwnerHost(
 ): string | null {
   const { epicId, chatId, tileHostId, tileOwnerUserId, viewerUserId } = input;
   // When the cloud row exists, it is the single global authority on which host
-  // currently owns `(taskId, ownerUserId, chatId)`. The old host's open epic
+  // currently owns `(taskId, ownerUserId, chatId)`. The serving witness speaks
+  // of `(taskId, chatId)` and can mean another owner's chat. The old host's open epic
   // projection can keep a pre-move `chats.byId` / `chatRecordRefs` entry (even
   // with `deltaSeq !== null` and a prior `ownerEpoch`) after the chat moved
   // away, so a local projection must never override the cloud owner.
   if (matchingCloudRows.length > 0) {
-    const cloudOwnerHostId = uniqueConcreteHostOf(matchingCloudRows);
-    if (cloudOwnerHostId === null) return null;
-    return cloudOwnerHostId;
+    return uniqueConcreteHostOf(matchingCloudRows);
   }
+  if (isConcreteChatHostId(input.witnessOwnerHostId))
+    return input.witnessOwnerHostId;
   const refHost = highestWatermarkRefHost(input.chatRecordRefs, {
     chatId,
     tileHostId,
@@ -306,8 +321,8 @@ function liveMoveHost(input: ResolveMovedChatOwnerInput): string | null {
  * tile should stay on `tileHostId`.
  *
  * Computes one deterministic owner host from the task's authoritative sources
- * (active live move, serving witness, cloud/arm rows, and projected chat
- * records) so swapping a tab to the returned host converges in one step with
+ * (active live move, cloud/arm rows, serving witness, and projected chat
+ * records, in that order) so swapping a tab to the returned host converges in one step with
  * no ping-pong. Fork/collaborator tabs whose own host still holds a matching
  * active record are never stolen.
  */
@@ -319,11 +334,6 @@ export function resolveMovedChatOwnerHostId(
 
   const movesTo = liveMoveHost(input);
   if (movesTo !== null) return movesTo === tileHostId ? null : movesTo;
-  if (isConcreteChatHostId(input.witnessOwnerHostId)) {
-    return input.witnessOwnerHostId === tileHostId
-      ? null
-      : input.witnessOwnerHostId;
-  }
   if (input.publishedUnderAnotherId) return null;
   // Never yank a tab based on a stale local projection or pre-refetch cloud
   // list while `epic.listCloudChats` is mid-flight.
@@ -406,7 +416,7 @@ export function unseenTransferDeltaRefetchKey(input: {
   return `${epicId}:${chatId}:${bestRef.hostId}:${String(bestRef.deltaSeq)}`;
 }
 
-function isCloudChatListData(
+export function isCloudChatListData(
   value: unknown,
 ): value is ListCloudChatsResponseV16 {
   return (

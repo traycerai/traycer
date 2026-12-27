@@ -940,7 +940,7 @@ function useReaderServingHostOverride(
   reads: boolean,
 ): string | undefined {
   const { epicId, chatId, hostId } = chat;
-  const { state } = useChatPeer(reads ? chat : NO_CHAT);
+  const { state } = useChatPeer(reads ? chat : NO_CHAT, null);
   const record = useChatById(reads ? chatId : null);
   const publishedOwner = usePublishedChatOwner(epicId, {
     chatId,

@@ -1,11 +1,24 @@
 import "./chat-tile-evicted-send-stubs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import { act, screen, waitFor } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { typeInto } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+import {
+  beginChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
+  HOST_ID,
   SAVED_CREATOR_USER_ID,
   TEAM_ENVIRONMENT_OWNER_ID,
   environmentListTestState,
@@ -13,6 +26,8 @@ import {
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
   CHAT_ADDRESS,
+  CHAT_ARTIFACT,
+  EPIC_ID,
   FIRST_TEXT,
   POOL_VIEWER_ACCESS,
   TEAM_CREATOR_CHAT_SOURCE,
@@ -135,7 +150,28 @@ beforeEach(resetEvictedSendFixture);
 afterEach(teardownEvictedSendFixture);
 
 describe("the text a restarted window holds for a chat its computer dropped", () => {
-  it("is sent once, from one message box", async () => {
+  it.each([
+    { during: "", arriving: null },
+    {
+      during:
+        ", while another person's move brings their chat of the id to that computer",
+      arriving: "another-person",
+    },
+  ])("is sent once, from one message box$during", async ({ arriving }) => {
+    if (arriving !== null) {
+      beginChatLiveMove({
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        sourceHostId: "host-elsewhere",
+        targetHostId: HOST_ID,
+        targetLabel: null,
+        ownerUserId: arriving,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+      onTestFinished(resetChatLiveMovesForTests);
+    }
     const editor = await typeInRestartedWindow(TEAM_CREATOR_CHAT_SOURCE);
 
     await sendsOnceFrom(editor);

@@ -11,7 +11,14 @@ import {
   readProcessHostRpcTierPlan,
   type ChatServingKey,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
+import type {
+  ChatCatchingUpReason,
+  ChatServing,
+} from "@traycer/protocol/host/chat-serving/index";
+import {
+  severalOwnersKnown,
+  useSeveralOwnersKnown,
+} from "@/lib/chats/chat-id-owners";
 import { isStartedHostEntry } from "@/lib/chats/chat-owner-pool-state";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import {
@@ -22,6 +29,7 @@ import {
   isChatLiveMoveActiveForHost,
   useChatLiveMoveActiveForHost,
 } from "@/lib/chats/chat-live-move-state";
+import type { AskedChatTab } from "@/lib/chats/known-chat-tile-owner";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -138,7 +146,11 @@ function useApplicableWitness(chat: ChatServingKey): ApplicableWitness | null {
   return watched === null || arm === null ? null : { witness: watched, arm };
 }
 
-/** The server's published state for `chat`, re-read on every change. */
+/**
+ * The server's published state for `chat`, re-read on every change. The server
+ * is asked by the chat's id and names no owner, so `null` while this window
+ * knows chats of several people under that id.
+ */
 export function useChatServing(chat: ChatServingKey): ChatServing | null {
   return useAppliedServing(chat, useApplicableWitness(chat));
 }
@@ -153,14 +165,39 @@ function useAppliedServing(
       witness === null ? () => undefined : witness.subscribe(listener),
     [witness],
   );
-  return useSyncExternalStore(subscribe, () =>
+  const serving = useSyncExternalStore(subscribe, () =>
     witness === null ? null : witness.servingFor(chat),
   );
+  const openEpic = useMaybeOpenEpicHandle();
+  const ambiguous = useSeveralOwnersKnown(
+    chat,
+    openEpic?.epicId === chat.epicId ? openEpic.store : null,
+    serving !== null,
+  );
+  return ambiguous ? null : serving;
 }
 
 /**
- * Whether `serving` is the short hydration window of a live move onto an
- * awake, reachable host (`catchingUp === "transfer"`). The destination host
+ * Why a chat is catching up, as a tab says it. A transfer concerns the tab only
+ * on the computer that takes the chat, where it is (`hostId`) or goes to
+ * (`movesTo`, `null` for no move under way).
+ */
+export function catchingUpReasonFor(
+  tab: { readonly hostId: string; readonly movesTo: string | null },
+  serving: ChatServing | null,
+): ChatCatchingUpReason | null {
+  if (serving?.state !== "catching-up") return null;
+  const { catchingUp, ownerHostId } = serving;
+  return catchingUp === "transfer" &&
+    ownerHostId !== tab.hostId &&
+    ownerHostId !== tab.movesTo
+    ? null
+    : catchingUp;
+}
+
+/**
+ * Whether `serving` is the short hydration window of a live move onto
+ * `chatHost`, an awake, reachable host (`catchingUp === "transfer"`). The destination host
  * already pauses `chat.subscribe` via `awaitPendingTransfer`, so keeping the
  * route on the destination avoids detouring through a read-only pool copy.
  * Sleeping sandboxes (`at-rest` or non-awake) and non-transfer catchups
@@ -173,7 +210,7 @@ function isActiveLiveTransferCatchUp(
   if (
     serving?.state !== "catching-up" ||
     serving.catchingUp !== "transfer" ||
-    chatHost === null ||
+    serving.ownerHostId !== chatHost?.hostId ||
     chatHost.transportDialability !== "dialable"
   ) {
     return false;
@@ -220,13 +257,19 @@ export interface DroppedChat {
   readonly held: boolean;
 }
 
-/** Whether `chat`'s host dropped its records, re-read on every change. */
-export function useDroppedChat(chat: ChatServingKey): DroppedChat {
+/**
+ * Whether `chat`'s host dropped its records, re-read on every change. `tab` is
+ * the tab that asks, `null` for a reader that is none.
+ */
+export function useDroppedChat(
+  chat: ChatServingKey,
+  tab: AskedChatTab | null,
+): DroppedChat {
   const applicable = useApplicableWitness(chat);
   const serving = useAppliedServing(chat, applicable);
   const chatHost = useHostDirectoryEntry(chat.hostId);
   const continuing = useChatContinuingOnItsHost(chat);
-  const liveMoveActive = useChatLiveMoveActiveForHost(chat);
+  const liveMoveActive = useChatLiveMoveActiveForHost(chat, tab);
   const held =
     applicable?.arm === "dropped" && !servedOnItsHost(chat, serving, chatHost);
   return { dropped: held && !continuing && !liveMoveActive, held };
@@ -250,11 +293,17 @@ export function readChatDropped(
   const { chatHost, listedStore, listHostId, witness } = facts;
   if (witness === null || readProcessHostRpcTierPlan().pool === null)
     return false;
+  if (
+    listHostId !== chat.hostId ||
+    listedStore?.getState().evictedChatIds.has(chat.chatId) !== true
+  )
+    return false;
+  const serving = severalOwnersKnown(chat, { task: listedStore, armChats: [] })
+    ? null
+    : witness.servingFor(chat);
   return (
-    listHostId === chat.hostId &&
-    listedStore?.getState().evictedChatIds.has(chat.chatId) === true &&
-    !servedOnItsHost(chat, witness.servingFor(chat), chatHost) &&
+    !servedOnItsHost(chat, serving, chatHost) &&
     !isChatContinuingOnItsHost(chat) &&
-    !isChatLiveMoveActiveForHost(chat)
+    !isChatLiveMoveActiveForHost(chat, null)
   );
 }

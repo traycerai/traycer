@@ -45,6 +45,15 @@ export function noteKnownChatTileOwnersChanged(): void {
   for (const listener of [...listeners]) listener();
 }
 
+/** Everybody whose chat a tab may be: one it shows, names or waits for. */
+export function ownersOfChatTab(tab: ChatTabIdentity): readonly string[] {
+  return [
+    readShownOwner(tab),
+    tab.ownerUserId ?? null,
+    readAwaitedOwner(tab),
+  ].filter((owner) => owner !== null);
+}
+
 /** What a chat tab is to one owner. */
 export type ChatTabStanding = "own" | "other" | "unknown";
 
@@ -58,11 +67,7 @@ export function chatTabStanding(
   tab: ChatTabIdentity,
   ownerUserId: string,
 ): ChatTabStanding {
-  const owners = [
-    readShownOwner(tab),
-    tab.ownerUserId ?? null,
-    readAwaitedOwner(tab),
-  ].filter((owner) => owner !== null);
+  const owners = ownersOfChatTab(tab);
   if (owners.length === 0) return "unknown";
   return owners.every((owner) => owner === ownerUserId) ? "own" : "other";
 }
