@@ -174,6 +174,12 @@ export interface EpicRecordsReplica {
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
   /**
+   * Which {@link EpicControlProjection.statusCycle} the list answer whose rows
+   * were just applied was asked under. One the table held a row back from is
+   * noted as `null`.
+   */
+  noteChatRecordListCycle(statusCycle: number): void;
+  /**
    * Withdraw the record list's authority for a NEW viewer.
    *
    * An answer scoped to the previous viewer cannot authorize absence for the
@@ -266,6 +272,8 @@ export function createEpicRecordsReplica(
    * replaces them whole. Never proof of what the host holds now.
    */
   let shownSlices: EpicLaneStateSlices = EMPTY_LANE_STATE_SLICES;
+  /** Whether the table took every row of the last list answer. */
+  let lastListWasTakenWhole = true;
 
   let standIns: RecordStandIns = EMPTY_RECORD_STAND_INS;
   function publish(patch: Partial<EpicRecordsProjection>): void {
@@ -1156,11 +1164,14 @@ export function createEpicRecordsReplica(
 
     applyChatRecords(records, issuedAtSeq): void {
       if (isDisposed()) return;
+      const incompleteBefore = chatTable.snapshotIncompleteSeq();
       publishRecordApply(
         chatTable,
         () => chatTable.applyRecords(records, issuedAtSeq),
         chatRecordPatch,
       );
+      lastListWasTakenWhole =
+        chatTable.snapshotIncompleteSeq() === incompleteBefore;
     },
 
     applyChatRecordTouches(patches): void {
@@ -1215,6 +1226,13 @@ export function createEpicRecordsReplica(
     markChatRecordListAuthoritative(): void {
       if (isDisposed() || sink.read().chatRecordListAuthoritative) return;
       publish({ chatRecordListAuthoritative: true });
+    },
+
+    noteChatRecordListCycle(statusCycle): void {
+      if (isDisposed()) return;
+      const cycle = lastListWasTakenWhole ? statusCycle : null;
+      if (sink.read().chatRecordListCycle === cycle) return;
+      publish({ chatRecordListCycle: cycle });
     },
 
     beginPendingChatCreation(pending): void {

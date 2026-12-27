@@ -1861,6 +1861,12 @@ export class RemoteSession<
    */
   private backoffCollapsed = false;
   /**
+   * A local credential write failure can hurry one fresh relay dial per
+   * outage. A replacement timer cancels a pending wake. Only sustained
+   * health earns another one, even across a successful claim or fresh open.
+   */
+  private credentialWake: "available" | "waiting" | "spent" = "available";
+  /**
    * Whether the pending `backoffTimer` was armed by the loss of an admitted
    * connection: the one wait a parked read's retryable rejection may still
    * pull forward (see `sendUnaryUntyped`).
@@ -3074,6 +3080,10 @@ export class RemoteSession<
 
   /** Pushes a rotated bearer in place if the host advertised the capability. */
   notifyBearerRotated(): void {
+    if (this.phase === "reconnecting") {
+      this.wakeCredentialRebuild();
+      return;
+    }
     const connection = this.connection;
     if (
       this.phase !== "ready" ||
@@ -8377,6 +8387,7 @@ export class RemoteSession<
     this.stableResetTimer = setTimeout(() => {
       this.stableResetTimer = null;
       this.reconnectAttempt = 0;
+      this.credentialWake = "available";
       // The dial-failure log's recovery line waits for the same proof: a
       // flapping connection that never survives the dwell never logs
       // "recovered", so the log cannot claim a recovery the ladder does not
@@ -8565,6 +8576,7 @@ export class RemoteSession<
    */
   private armBackoffTimer(armedAt: number, delayMs: number, now: number): void {
     this.finishDial();
+    if (this.credentialWake === "waiting") this.credentialWake = "available";
     this.backoffArmedAt = armedAt;
     this.backoffDelayMs = delayMs;
     this.backoffTimer = setTimeout(
@@ -9213,11 +9225,50 @@ export class RemoteSession<
    * and the next one starts a fresh ledger, with no resume.
    */
   private dropUnwritableCredential(generation: number): void {
+    if (!this.isCurrent(generation)) return;
+    const admittedRelay =
+      this.dial.kind === "relay" && this.connection?.admitted === true;
     this.handleConnectionLost(
       generation,
       "the session's credential can no longer be written",
       "not-host-evidence",
     );
+    // Arm the ordinary rung first. A rotation during teardown may already
+    // have supplied the credential. Otherwise its announcement can wake us.
+    if (
+      admittedRelay &&
+      generation === this.connectGeneration &&
+      this.backoffTimer !== null &&
+      this.credentialWake === "available"
+    ) {
+      this.credentialWake = "waiting";
+      this.wakeCredentialRebuild();
+    }
+  }
+
+  private wakeCredentialRebuild(): void {
+    const timer = this.backoffTimer;
+    if (
+      this.credentialWake !== "waiting" ||
+      timer === null ||
+      this.backoffCollapsed ||
+      this.dial.kind !== "relay"
+    )
+      return;
+
+    // Availability only. The fresh dial obtains its own grant and checks
+    // authority again at open and send, even if it changed during jitter.
+    this.credentialWake = "spent";
+    if (
+      !this.dial.identityAdmitted() ||
+      this.dial.auth.currentFingerprint() === null
+    ) {
+      this.credentialWake =
+        this.backoffTimer === timer ? "waiting" : "available";
+      return;
+    }
+    if (this.backoffTimer === timer)
+      this.collapseBackoff("credential available");
   }
 
   private pruneStateDeclarationWrites(connection: ActiveConnection): void {

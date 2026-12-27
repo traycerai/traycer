@@ -1,5 +1,6 @@
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { create } from "zustand";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import type { TaskListBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -57,14 +58,18 @@ const useNewTaskTargetStore = create<{
 }>()(() => ({ current: null }));
 
 /** A new task asked for before the shell published a target. */
-let newTaskRequested: NewTaskOptions | null = null;
+let newTaskRequested: {
+  readonly accountId: string | null;
+  readonly options: NewTaskOptions;
+} | null = null;
 
 export function registerNewTaskTarget(target: NewTaskTarget): () => void {
   useNewTaskTargetStore.setState({ current: target });
   const requested = newTaskRequested;
   if (requested !== null) {
     newTaskRequested = null;
-    startNewTask(requested);
+    if (requested.accountId === accountUserId(useAuthStore.getState()))
+      startNewTask(requested.options);
   }
   return () => {
     if (useNewTaskTargetStore.getState().current === target) {
@@ -89,15 +94,17 @@ export interface NewTaskOptions {
 }
 
 /**
- * Open the person's new task: a draft whose bot speaks first. It opens at
- * once, so what is typed straight after reaches it; asked for before the app
- * shell has published its navigation, it opens as soon as it has. It belongs
- * wherever the composer's computer belongs, read when it is drawn and sent.
+ * Open a draft whose bot speaks first once the shell has a navigation
+ * target and the window shows the account's saved tabs. Its computer is
+ * the composer's, read when the task is drawn and sent.
  */
 export function startNewTask(options: NewTaskOptions): void {
   const target = useNewTaskTargetStore.getState().current;
   if (target === null) {
-    newTaskRequested = options;
+    newTaskRequested = {
+      accountId: accountUserId(useAuthStore.getState()),
+      options,
+    };
     return;
   }
   if (options.text !== undefined) {

@@ -33,6 +33,7 @@ import {
   skillIsFollowed,
   type Author,
   type ListedSkill,
+  type ListedSkillSource,
   type SkillDerivation,
   type SkillMode,
   type SkillOwner,
@@ -56,10 +57,10 @@ import {
   deletedLine,
   derivedFromLine,
   pullRequestLine,
-  MADE_HERE_MARK,
   sourceMark,
   waitingLine,
   type SkillMark,
+  MADE_HERE_MARK,
 } from "./skill-dialog-words";
 import { EditableSkillFile, SkillFileOnGitHub } from "./skill-file-edit";
 import { SkillFilePreview, SkillFilesTab } from "./skill-files-tab";
@@ -135,7 +136,6 @@ export function SkillDialog(props: {
 }): ReactNode {
   const { skill, environment, deleted } = props;
   const { environmentId } = environment;
-  const team = ownedHere(environment, skill.owner) ? null : skill.owner;
   const version = useSkillVersionQuery(
     environmentId,
     skill.skillId,
@@ -187,7 +187,7 @@ export function SkillDialog(props: {
         name={skill.inUse.name}
         marks={copyMarks(
           skill,
-          team === null ? null : (team.name ?? "A team"),
+          environment,
           history.data?.derivedFrom ?? null,
           (source) => {
             const opens = props.openSource(source);
@@ -323,14 +323,20 @@ function whileChangeWaits(skill: SkillWithCopy): string | null {
 /** Marks beside an opened skill's name: source chip, Edited here, and derivation link. */
 function copyMarks(
   skill: SkillWithCopy,
-  team: string | null,
+  environment: SkillsPickEnvironment,
   source: SkillDerivation | null,
   openSource: (source: SkillDerivation) => (() => void) | null,
 ): SkillMarks {
   const label = source === null ? null : derivedFromLine(source);
+  const team = ownedHere(environment, skill.owner)
+    ? null
+    : (skill.owner.name ?? "A team");
+  // A team's own, seen from Personal, comes from that team.
+  const own = team === null ? [MADE_HERE_MARK] : [];
   return {
     team,
-    chips: importedMarks(skill.source, skill.mode),
+    chips:
+      skill.source === null ? own : importedMarks(skill.source, skill.mode),
     derivedFrom:
       source === null || label === null
         ? null
@@ -339,10 +345,9 @@ function copyMarks(
 }
 
 function importedMarks(
-  source: SkillWithCopy["source"],
+  source: ListedSkillSource,
   mode: SkillMode,
 ): readonly SkillMark[] {
-  if (source === null) return [MADE_HERE_MARK];
   return source.customized
     ? [sourceMark(source), customizedMark(source, mode)]
     : [sourceMark(source)];
@@ -461,26 +466,28 @@ export function SkillDialogFrame(props: {
             focusPanelRatherThanAppliesTo(event);
         }}
       >
-        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 py-3 ps-5 pe-3">
-          <div className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 sm:basis-0">
-            <DialogTitle className="max-w-full min-w-0 truncate">
-              {props.name}
-            </DialogTitle>
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-5 pe-3">
+          <DialogTitle className="min-w-0 flex-1 truncate">
+            {props.name}
+          </DialogTitle>
+          <DialogClose asChild>
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-sm"
+              aria-label="Close"
+            >
+              <XIcon />
+            </Button>
+          </DialogClose>
+          <div className="flex min-w-0 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 empty:hidden">
             {props.appliesTo}
             <SkillMarksView marks={props.marks} />
-          </div>
-          <div className="ms-auto flex shrink-0 items-center gap-1.5">
-            {props.controls}
-            <DialogClose asChild>
-              <Button
-                type="button"
-                variant="muted"
-                size="icon-sm"
-                aria-label="Close"
-              >
-                <XIcon />
-              </Button>
-            </DialogClose>
+            {props.controls === null ? null : (
+              <div className="ms-auto flex shrink-0 items-center gap-1.5">
+                {props.controls}
+              </div>
+            )}
           </div>
         </div>
         {/* Several can be open at once, and the text under them keeps its room. */}
@@ -549,10 +556,11 @@ function SkillMarkChip(props: SkillMark): ReactNode {
     >
       {/* A tab stop, so a tooltip shows on keyboard focus too. */}
       <Badge
-        variant="muted"
+        variant={props.warns ? "warning" : "muted"}
         wrap
         tabIndex={props.tooltip === null ? undefined : 0}
       >
+        {props.mark === null ? null : <SkillValueMark mark={props.mark} />}
         {props.label}
       </Badge>
     </TooltipWrapper>
@@ -628,7 +636,7 @@ function SkillDialogStrip(props: {
   readonly action: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 py-1.5 ps-5 pe-3">
+    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 px-5 py-1.5">
       <p className="min-w-0 flex-1 wrap-anywhere">{props.children}</p>
       {props.action}
     </div>

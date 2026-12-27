@@ -883,6 +883,15 @@ export function clearDesktopTabsPersistence(): void {
 }
 
 export function updateDesktopTabsActiveRoute(route: string): void {
+  // After startup, a rebind can offer the old route just before a queued
+  // New task commits. Don't replay that offer over the now-focused draft.
+  if (
+    landingRouteState === "done" &&
+    pendingRestoredRoute !== null &&
+    routeRef(route)?.kind === "draft" &&
+    isProjectionCoherent(route, currentLayout())
+  )
+    consumeDesktopRestoredRoute();
   activeController?.setActiveRoute(route);
 }
 

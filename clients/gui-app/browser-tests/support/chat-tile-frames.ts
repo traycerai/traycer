@@ -58,7 +58,7 @@ interface Frame {
   mounted: number;
   top: number;
   height: number;
-  banner: number;
+  endInset: number;
   width: number;
   index: (number | boolean)[];
   frame: number;
@@ -122,20 +122,15 @@ export async function record(page: Page) {
       const { visible, ph, ordinals } = readRows(n, box);
       const { epoch, through, sentId, index } = window.__resetTile.state();
       if (frames.at(-1)?.frame === frame) frames.pop();
-      const banner = document.querySelector<HTMLElement>(
-        '[data-testid="chat-composer-reconnecting"]',
-      );
-      const notice = banner
-        ? banner.getBoundingClientRect().height +
-          parseFloat(getComputedStyle(banner).marginBottom)
-        : 0;
       frames.push({
         listHeight: n?.scrollHeight ?? 0,
         mounted: n?.querySelectorAll("[data-row-key]").length ?? 0,
         top: box?.top ?? 0,
         height: box?.height ?? 0,
         width: innerWidth,
-        banner: notice,
+        endInset: n
+          ? parseFloat(n.style.getPropertyValue("--transcript-end-inset"))
+          : 0,
         index,
         frame,
         ms: performance.now(),
@@ -215,20 +210,23 @@ export function checkStationary(
     missing: 0,
     changed: 0,
   });
-  // When following the end, the composer takes room for the reconnect
-  // notice. Only discount the measured height while its inset changes.
-  // The scroll padding tracks that change one paint later.
+  // The reconnect notice can disappear before the measured dock height
+  // reaches the list. Only discount the inset actually applied in this frame.
+  const firstInset = frames[0].endInset;
+  if (followingReconnect) {
+    expect.soft(frames.at(-1)?.endInset, label).toBe(firstInset);
+    expect.soft(Math.max(...frames.map((f) => Math.abs(f.end))), label).toBe(0);
+  }
   const original = frames[0].visible.filter((r) => r.y >= 0);
-  const drift = frames.map((f, i) => {
+  const drift = frames.map((f) => {
+    const inset = followingReconnect ? f.endInset - firstInset : 0;
     const offsets = original.map((row) => {
       const current = f.visible.find((r) => r.id === row.id);
-      return current ? current.y - row.y : Number.POSITIVE_INFINITY;
+      return current
+        ? Math.abs(current.y - row.y + inset)
+        : Number.POSITIVE_INFINITY;
     });
-    const movement = (inset: number) =>
-      Math.max(...offsets.map((offset) => Math.abs(offset + inset)));
-    if (!followingReconnect) return movement(0);
-    const previous = frames[i - 1]?.banner ?? 0;
-    return Math.min(movement(previous), movement(f.banner));
+    return Math.max(...offsets);
   });
   expect.soft(Math.max(...drift), label).toBeLessThanOrEqual(1);
 }

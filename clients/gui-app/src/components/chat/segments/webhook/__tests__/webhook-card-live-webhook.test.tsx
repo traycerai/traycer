@@ -479,7 +479,7 @@ describe("WebhookCardLive, without the list", () => {
     expect(screen.getByRole("status").textContent).toBe(
       "Couldn’t add the webhook",
     );
-    expect(screen.queryByText("Adding")).toBeNull();
+    expect(screen.queryByText("Preparing")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(calls).toEqual([]);
   });

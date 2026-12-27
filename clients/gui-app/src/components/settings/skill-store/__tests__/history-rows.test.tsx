@@ -398,8 +398,19 @@ describe("History's rows", () => {
         "Folder for new skills in acme/playbook: team/skills",
       ],
       [
+        {
+          setting: "new_skills",
+          start: {
+            as: "pull_request",
+            repository: "acme/playbook",
+            folder: "",
+          },
+        },
+        "Folder for new skills in acme/playbook: the top of what is followed",
+      ],
+      [
         { setting: "later_traycer_skills", on: true },
-        "New skills from Traycer are used right away",
+        "New skills from Traycer are on from the start",
       ],
       [
         { setting: "later_traycer_skills", on: false },
@@ -411,7 +422,7 @@ describe("History's rows", () => {
           repository: "acme/playbook",
           to: { set: "on", on: true },
         },
-        "New skills from acme/playbook are used right away",
+        "New skills from acme/playbook are on from the start",
       ],
       [
         {

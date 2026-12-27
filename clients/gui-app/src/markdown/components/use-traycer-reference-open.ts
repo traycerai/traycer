@@ -1,3 +1,6 @@
+import { v4 as uuidv4 } from "uuid";
+import { useShallow } from "zustand/react/shallow";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, type MouseEvent } from "react";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
@@ -5,7 +8,7 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import {
   epicNodeRefForIndexArtifact,
-  epicNodeRefForNodeId,
+  epicNodeTargetForNodeId,
 } from "@/lib/epic-selectors";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
@@ -23,7 +26,7 @@ import {
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import type { EpicArtifactRef, EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 /**
@@ -137,7 +140,26 @@ export function useTraycerReferenceOpenHandler(input: {
     pinnedNodeId !== null &&
     (activeSession === null || liveIndexArtifact(pinned) === null);
 
+  const projected = useMaybeEpicStore(
+    useShallow((state) =>
+      handle !== null &&
+      handle.epicId === input.epicId &&
+      input.nodeId !== undefined &&
+      input.nodeId.length > 0 &&
+      activeHostId !== null &&
+      pinnedNodeId === null
+        ? epicNodeTargetForNodeId(
+            state,
+            input.nodeId,
+            activeHostId,
+            getEpicSessionHandleHostId(handle),
+          )
+        : null,
+    ),
+    null,
+  );
   const target = resolveOpenTarget({
+    projected,
     epicId: input.epicId,
     nodeId: input.nodeId,
     requiresNode: input.requiresNode,
@@ -217,6 +239,7 @@ function resolveOpenTarget(input: {
   readonly epicId: string | undefined;
   readonly nodeId: string | undefined;
   readonly requiresNode: boolean;
+  readonly projected: Omit<EpicArtifactRef, "instanceId"> | null;
   readonly handle: OpenEpicStoreHandle | null;
   readonly activeHostId: string | null;
   /**
@@ -250,12 +273,10 @@ function resolveOpenTarget(input: {
     if (activeHostId === null) return { kind: "none" };
     let ref: EpicNodeRef | null;
     if (pinned === null) {
-      ref = epicNodeRefForNodeId(
-        handle.store.getState(),
-        normalizedNodeId,
-        activeHostId,
-        getEpicSessionHandleHostId(handle),
-      );
+      ref =
+        input.projected === null
+          ? null
+          : { ...input.projected, instanceId: uuidv4() };
     } else {
       ref =
         pinned.artifact === null

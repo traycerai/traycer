@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ListRow } from "./skill-list-model";
-import { TableRow, type TableColumns } from "./skill-table-parts";
+import { TableHeads, TableRow, type TableColumns } from "./skill-table-parts";
 import { SkillValueMark } from "./skill-value-mark";
 import type { ValueMark } from "./table-values";
 
@@ -13,6 +13,38 @@ const COLUMNS: TableColumns = {
   count: 3,
 };
 
+const WHEN_ADDED = "When a skill is added there";
+
+/** The titles over the rows. Too narrow for them, only a screen reader has them, and each row's sentence says the second itself. */
+export function SourceHeads(): ReactNode {
+  return (
+    <div className="@max-xl/skills:sr-only">
+      <TableHeads columns={COLUMNS}>
+        {/* Over the names, past the pictures before them. */}
+        <span role="columnheader" className="ps-5.5">
+          Source
+        </span>
+        <span role="columnheader">{WHEN_ADDED}</span>
+        <span role="columnheader" className="sr-only">
+          More
+        </span>
+      </TableHeads>
+    </div>
+  );
+}
+
+/** How a row's sentence starts, which finishes the title over it: "It starts as". */
+export function ItWhenAdded(props: { readonly does: string }): ReactNode {
+  return (
+    <>
+      <span aria-hidden className="@xl/skills:hidden">
+        {WHEN_ADDED}, it {props.does}{" "}
+      </span>
+      <span className="@max-xl/skills:sr-only">It {props.does} </span>
+    </>
+  );
+}
+
 /** One of the places skills come from: its name over what is known of it, what becomes of a new skill from there, and what can be done with it. */
 export function SourceRow(props: {
   readonly rowIndex: number;
@@ -20,8 +52,8 @@ export function SourceRow(props: {
   readonly name: string;
   /** Its `Fact`s. */
   readonly facts: ReactNode;
-  /** A sentence, in which the words one can change are pickers. Null while it is not known. */
-  readonly newSkills: ReactNode;
+  /** What becomes of a skill that is added there: a sentence, in which the words one can change are pickers. */
+  readonly whenAdded: ReactNode;
   readonly end: ReactNode;
 }): ReactNode {
   return (
@@ -46,14 +78,12 @@ export function SourceRow(props: {
           <span className="-ms-3 flex flex-wrap">{props.facts}</span>
         </span>
       </span>
-      {props.newSkills === null ? null : (
-        <span
-          role="cell"
-          className="col-span-2 row-start-2 min-w-0 ps-5.5 leading-6 text-muted-foreground @xl/skills:col-span-1 @xl/skills:col-start-2 @xl/skills:row-start-1 @xl/skills:ps-0"
-        >
-          {props.newSkills}
-        </span>
-      )}
+      <span
+        role="cell"
+        className="col-span-2 row-start-2 min-w-0 ps-5.5 leading-6 text-muted-foreground @xl/skills:col-span-1 @xl/skills:col-start-2 @xl/skills:row-start-1 @xl/skills:ps-0"
+      >
+        {props.whenAdded}
+      </span>
       <span
         role="cell"
         className="col-start-2 row-start-1 flex justify-end @xl/skills:col-start-3"
@@ -88,36 +118,46 @@ export function FactForNow(props: {
   );
 }
 
-/** What is wrong with a source, and why on hover, or on a press where a finger has none. */
+/** What is wrong with a source, among its facts. */
 export function SourceMark(props: {
+  readonly label: string;
+  readonly why: string | null;
+}): ReactNode {
+  return (
+    <Fact>
+      <WarningMark {...props} />
+    </Fact>
+  );
+}
+
+/** What is wrong, and why on hover, or on a press where a finger has none. */
+export function WarningMark(props: {
   readonly label: string;
   readonly why: string | null;
 }): ReactNode {
   const [saysWhy, setSaysWhy] = useState(false);
   return (
-    <Fact>
-      <TooltipWrapper
-        open={saysWhy}
-        onOpenChange={setSaysWhy}
-        label={props.why}
-        side="top"
-        sideOffset={undefined}
-        align="center"
-      >
-        <Badge variant="warning" asChild>
-          <button
-            type="button"
-            onClick={(event) => {
-              // Else the tooltip takes it as a press to close on.
-              event.preventDefault();
-              setSaysWhy(true);
-            }}
-          >
-            {props.label}
-          </button>
-        </Badge>
-      </TooltipWrapper>
-    </Fact>
+    <TooltipWrapper
+      open={saysWhy}
+      onOpenChange={setSaysWhy}
+      label={props.why}
+      side="top"
+      sideOffset={undefined}
+      align="center"
+    >
+      <Badge variant="warning" asChild>
+        <button
+          type="button"
+          onClick={(event) => {
+            // Else the tooltip takes it as a press to close on.
+            event.preventDefault();
+            setSaysWhy(true);
+          }}
+        >
+          {props.label}
+        </button>
+      </Badge>
+    </TooltipWrapper>
   );
 }
 

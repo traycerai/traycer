@@ -1533,16 +1533,19 @@ whose change it was. `/deleted` is read only for a deleted skill that a chat's
 card opens.
 
 Sources (`skill-store/sources-tab.tsx`) is a table with a row for each place
-skills come from, and a sentence there on what happens with its new ones, whose
-words are the controls (`source-row.tsx`). What a skill already here does is set
+skills come from, and a sentence there that finishes the title over it, "When a
+skill is added there", and whose words are the controls (`source-row.tsx`). Where
+the table is too narrow for titles, the sentence says the whole. What a skill already here does is set
 on the skill, never here. A row's count opens Shared with that source ticked.
 
 - Over the table stands the switch that lets agents add and edit skills. Off,
   they go on using every skill. A line over the other tabs says so
   (`skills-off-note.tsx`), and a pause sign stands beside each mode it overrides
   (`paused-mark.tsx`).
-- **Made here** (`made-here-row.tsx`): what a skill an agent adds starts as. It
-  can be a pull request while Traycer may raise one in a followed repository.
+- Under the switch (`new-skills-from-agents.tsx`): what a skill an agent adds
+  starts as. It can be a pull request while Traycer may raise one in a followed
+  repository. With the switch off, its place says that updates from GitHub still
+  arrive, where there is a repository.
 - **A repository** (`repository-row.tsx`), followed or imported: what a skill that
   a followed one adds starts as and whom it reaches. **Stop following…** keeps a
   copy of its skills or deletes them (`stop-following-dialog.tsx`).
@@ -2621,7 +2624,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   Look holds Theme, Text and size, Motion and pointer, and Icon colors;
   Layout holds Layout presets, Task tabs, Sidebar, Conversation, Agent, Composer,
   and Usage and resources; Start page & tools holds Start page, Terminal, Diff viewer,
-  and Worker office. Each list item and tab has a second line. The card's width
+  and Office. Each list item and tab has a second line. The card's width
   controls when the list becomes a select and the tab details hide; below `md`
   the pane scrolls as one page. Visited tabs stay mounted; an unvisited tab's
   body mounts on first visit. Only the selected section is visible.
@@ -2813,7 +2816,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       visually distinct. `TerminalPreview` reflects the chosen shape/blink with a
       CSS-only cursor (reads the store directly, no xterm instance) so the effect
       is visible without spawning a real terminal.
-  - **Worker office default view** (in Worker office; a `Select` over
+  - **Office default view** (in Office; a `Select` over
     `agentOfficeDefaultView`, `"auto"` plus every id in `OFFICE_VIEW_IDS`,
     default `"auto"`) - which office view an epic's comm-graph tile opens on
     when nobody has picked one for that tile. The options are read from the
@@ -2962,7 +2965,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The phone sidebar's sort menu writes the same field with a **Show bots and threads** tick under its sorts.
     Tabs, bots and threads lists a task's live bots and threads under its row wherever a list has room: the desktop's expanded task list (every open task) and its split pairs, and the phone layout's task history (the task on screen lists them all, another open task those waiting on the person). A worker is never listed, its bot or thread shows its state.
     The collapsed rail groups its tiles in sections and nests nothing.
-    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
+    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Agent holds **`Highlight unread messages`** (`arrangement.highlightUnread`: All updates or Important only, All updates by default), offered on every layout: which unread messages make a task, a bot and the bot's open tab bold and put a task in To review.
     Important only leaves out a message its bot marked skippable; a message whose computer cannot say counts as important. `notificationIndicatorStateOf` alone applies it, so a reader takes `unreadDone` as it is. Questions, approvals, failures, the bell, popups and sounds are the same in both.

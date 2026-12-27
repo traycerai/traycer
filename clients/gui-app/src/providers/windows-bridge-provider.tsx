@@ -1,3 +1,9 @@
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import {
+  desktopSavedTabsPending,
+  subscribeDesktopLandingAdmission,
+} from "@/stores/tabs/desktop-landing-admission";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   bindStartupKeysToChat,
@@ -76,8 +82,11 @@ import type {
 } from "@/lib/windows/types";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
-import { subscribeAccountPreferences } from "@/lib/persist/preference-storage";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  retryDesktopAccountLoad,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 
 /** Reads of an admitted account's snapshot, the first included, each wait doubling. */
@@ -301,6 +310,56 @@ function installMissingDesktopWindowsBridge(): () => void {
       window.removeEventListener("beforeunload", flushFileEditRecovery);
     }
     clearDesktopWindowsBridge();
+  };
+}
+
+/** The window can open before its account loads, including on /draft/new. */
+function watchSavedTabs(retry: () => void): () => void {
+  let timer: number | null = null;
+  let notice: string | number | null = null;
+  const clear = () => {
+    if (timer !== null) window.clearTimeout(timer);
+    if (notice !== null) toast.dismiss(notice);
+    timer = null;
+    notice = null;
+  };
+  const update = () => {
+    if (
+      !desktopSavedTabsPending() ||
+      !admitsLocalPlane(useAuthStore.getState().status)
+    ) {
+      clear();
+      return;
+    }
+    if (timer !== null || notice !== null) return;
+    timer = window.setTimeout(() => {
+      timer = null;
+      notice = toast.warning("Still waiting for your saved tabs.", {
+        description: "New tasks will open when your tabs are ready.",
+        duration: Infinity,
+        dismissible: false,
+        action: (
+          <Button
+            size="sm"
+            onClick={() => {
+              if (notice === null) return;
+              clear();
+              retry();
+              update();
+            }}
+          >
+            Try again
+          </Button>
+        ),
+      });
+    }, 3_000);
+  };
+  const stopTabs = subscribeDesktopLandingAdmission(update);
+  const stopAuth = useAuthStore.subscribe(update);
+  return () => {
+    stopTabs();
+    stopAuth();
+    clear();
   };
 }
 
@@ -741,6 +800,10 @@ function installDesktopWindowsBridge(
     admissionRefreshRetry = null;
     read(1);
   };
+  const stopNotice = watchSavedTabs(() => {
+    if (agreedAdmission() === null) retryDesktopAccountLoad();
+    else refreshAccountProjection();
+  });
   const stopAccountProjection = subscribeAccountPreferences(
     refreshAccountProjection,
   );
@@ -843,6 +906,7 @@ function installDesktopWindowsBridge(
     uninstallDesktopBackgroundRendering();
     uninstallDesktopWindowVisibility();
     perWindowSubscription.dispose();
+    stopNotice();
     stopAccountProjection();
     stopAuthProjection();
     if (typeof window !== "undefined") {

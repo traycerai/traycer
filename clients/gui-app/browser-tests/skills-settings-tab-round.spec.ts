@@ -1,22 +1,27 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { boxOf } from "./support/fixtures.ts";
+import {
+  openSkillsSettings,
+  PERSONAL_ENVIRONMENT,
+} from "./support/skills-settings.ts";
 
-// SETTINGS > SKILLS, IN REAL CHROME: where Tab goes on the page's Sources tab.
+// SETTINGS > SKILLS, IN REAL CHROME: the page's Sources tab, where Tab goes on
+// it and how the answer of Check now stands in a narrow window.
 //
-// While agents can't add or edit skills, "Agents add no skills right now."
-// stands in place of the sentence of "Made here", which stays in the page,
-// only invisible, with its picker in it. Neither that picker nor the tab's
-// panel may be a stop. Both hang on CSS and on the browser's own Tab, which
-// jsdom doesn't have, so the fixture is the real Settings modal
-// (`settings-modal-only`) on its real Skills page.
+// While agents can't add or edit skills, "Updates from GitHub still arrive."
+// stands in place of how their new skills start, which stays in the page, only
+// invisible, with its picker in it. Neither that picker nor the tab's panel may
+// be a stop, and nothing under them moves as the switch is pressed. All of it
+// hangs on CSS and on the browser's own Tab, which jsdom doesn't have, so the
+// fixture is the real Settings modal (`settings-modal-only`) on its real Skills
+// page.
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
 const HANDLE = "acme/skills";
 
-/** A skill made here, so that "Made here" has a count to press. */
-const MADE_HERE = {
+const OWN_SKILL = {
   skillId: "notes",
   owner: { kind: "user", name: null },
   mode: "self_evolving",
@@ -46,44 +51,44 @@ const FOLLOWED = {
   failure: null,
 };
 
-/** Opens the page's Sources tab in Personal, where agents can't add or edit skills and one repository is followed. */
-async function openSkillSources(page: Page): Promise<void> {
-  await page.goto(
-    `${fixture("settings-modal-only")}?kind=settings&section=skills&theme=dark`,
-  );
-  await page.waitForFunction("window.__settingsModalOnly?.ready === true");
-  await page.evaluate(`(async () => {
-    const { getHostBindingSnapshot } = await import("/src/lib/host/runtime.ts");
-    const { useAuthStore } = await import("/src/stores/auth/auth-store.ts");
-    const { fakeEnvironmentCloud } = await import("/src/components/settings/host-scope/__tests__/host-access-test-support.ts");
-    const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
-    const { auth } = getHostBindingSnapshot();
-    const userId = "keyboard-viewer";
-    const { cloud } = fakeEnvironmentCloud(() => ({ status: 404, body: {} }));
-    auth.environmentCloud = () => cloud;
-    auth.listEnvironments = async () => ({ kind: "ok", list: { environments: [
-      { environmentId: "env-personal", ownerKind: "user", ownerId: userId, roomId: "room-personal", label: "Personal" },
-    ] } });
-    const answers = {
+/** Agents can't add or edit skills. */
+const AGENTS_ADD_NONE = { agentsChangeSkills: false };
+
+/** A name too long for one line of a narrow window, with the sentence before it. */
+const LONG_NAME = {
+  ...FOLLOWED,
+  owner: "acme-design-systems",
+  repo: "playbooks-for-every-product-team",
+};
+
+/** Opens the page's Sources tab in Personal, where one repository is followed. `list` says how agents' new skills start. */
+async function openSkillSources(
+  page: Page,
+  list: object,
+  repository: object,
+): Promise<void> {
+  await openSkillsSettings(page, {
+    query: "",
+    environments: [PERSONAL_ENVIRONMENT],
+    pick: { kind: "personal" },
+    answers: {
       list: {
-        skills: [${JSON.stringify(MADE_HERE)}],
+        skills: [OWN_SKILL],
         reviewer: true,
         newSkillsMode: "self_evolving",
-        agentsChangeSkills: false,
+        ...list,
       },
-      "repository/list": { repositories: [${JSON.stringify(FOLLOWED)}] },
+      "repository/list": { repositories: [repository] },
+      "repository/check": {
+        added: 1,
+        updated: 2,
+        removed: 0,
+        waiting: 1,
+        failures: [],
+      },
       deleted: { skills: [] },
-    };
-    auth.skillsRequest = async (route) =>
-      route in answers
-        ? { kind: "answered", status: 200, text: JSON.stringify(answers[route]) }
-        : { kind: "no_response" };
-    useAuthStore.setState({
-      status: "signed-in",
-      contextMetadata: { userId, username: "Keyboard" },
-    });
-    useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
-  })()`);
+    },
+  });
   await page
     .getByRole("dialog")
     .getByRole("tab", { name: "Sources", exact: true })
@@ -93,19 +98,18 @@ async function openSkillSources(page: Page): Promise<void> {
 test("Tab goes from the Sources tab to the switch and through the table, past the sentence that is out of sight", async ({
   page,
 }) => {
-  await openSkillSources(page);
+  await openSkillSources(page, AGENTS_ADD_NONE, FOLLOWED);
   const dialog = page.getByRole("dialog");
   const tab = dialog.getByRole("tab", { name: "Sources", exact: true });
   await expect(
-    dialog.getByText("Agents add no skills right now."),
+    dialog.getByText("Updates from GitHub still arrive."),
   ).toBeVisible();
   await expect(tab).toBeFocused();
 
   // The panel between the tab and the switch is no stop, and nor is the picker
-  // of "Made here", which is out of sight.
+  // of how agents' new skills start, which is out of sight.
   const stops = [
     dialog.getByRole("switch", { name: "Agents can add and edit skills" }),
-    dialog.getByRole("button", { name: "1 skill", exact: true }),
     dialog.getByRole("combobox", {
       name: `What becomes of new skills from ${HANDLE}`,
     }),
@@ -126,4 +130,101 @@ test("Tab goes from the Sources tab to the switch and through the table, past th
     await page.keyboard.press("Shift+Tab");
     await expect(before).toBeFocused();
   }
+});
+
+test("shows the whole answer of Check now in a narrow window, under the facts where it has no room", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 400, height: 800 });
+  await openSkillSources(page, AGENTS_ADD_NONE, FOLLOWED);
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: `More for ${HANDLE}` }).click();
+  await page.getByRole("menuitem", { name: /^Check now/ }).click();
+
+  const answer = dialog.getByRole("status").filter({ hasText: "to approve" });
+  const words = answer.getByText("1 added, 2 applied, 1 to approve", {
+    exact: true,
+  });
+  await expect(words).toBeInViewport({ ratio: 1 });
+  // Nothing of it is cut off.
+  expect(
+    await words.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(0);
+  const [wordsBox, factBox] = await Promise.all([
+    boxOf(words),
+    boxOf(answer.locator("xpath=preceding-sibling::*[1]")),
+  ]);
+  expect(wordsBox.y).toBeGreaterThanOrEqual(factBox.y + factBox.height - 1);
+});
+
+for (const width of [1280, 760, 400]) {
+  test(`keeps the table where it is while agents add no skills, at ${String(width)}px, also under a sentence that wraps`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const picked = { newSkillsIn: { sourceId: LONG_NAME.sourceId } };
+    const table = page.getByRole("dialog").getByRole("table", {
+      name: "Sources",
+    });
+    const sentence = page
+      .getByRole("dialog")
+      .getByText("New skills from agents start as");
+    const arrives = page
+      .getByRole("dialog")
+      .getByText("Updates from GitHub still arrive.");
+
+    await openSkillSources(
+      page,
+      { ...picked, agentsChangeSkills: true },
+      LONG_NAME,
+    );
+    await expect(sentence).toBeVisible();
+    await expect(arrives).toBeHidden();
+    const on = await boxOf(table);
+
+    await openSkillSources(page, { ...picked, ...AGENTS_ADD_NONE }, LONG_NAME);
+    await expect(arrives).toBeVisible();
+    await expect(sentence).toBeHidden();
+    expect(await boxOf(table)).toEqual(on);
+  });
+}
+
+test("says behind the sentence that new skills can't be saved, and why on a press, where Traycer can't write to their repository", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 400, height: 800 });
+  await openSkillSources(
+    page,
+    {
+      agentsChangeSkills: true,
+      newSkillsIn: { sourceId: LONG_NAME.sourceId },
+    },
+    { ...LONG_NAME, mayPropose: false },
+  );
+  const dialog = page.getByRole("dialog");
+  const mark = dialog.getByRole("button", {
+    name: "New skills can't be saved",
+  });
+  const picker = dialog.getByRole("combobox", {
+    name: "How new skills from agents start",
+  });
+  await expect(mark).toBeInViewport({ ratio: 1 });
+  const [markBox, pickerBox, tableBox] = await Promise.all([
+    boxOf(mark),
+    boxOf(picker),
+    boxOf(dialog.getByRole("table", { name: "Sources" })),
+  ]);
+  expect(markBox.y + markBox.height).toBeGreaterThan(pickerBox.y);
+  expect(markBox.y + markBox.height).toBeLessThanOrEqual(tableBox.y);
+
+  await mark.click();
+  await expect(
+    page
+      .getByRole("tooltip")
+      .getByText(
+        "Traycer can't write to acme-design-systems/playbooks-for-every-product-team.",
+      ),
+  ).toBeVisible();
 });

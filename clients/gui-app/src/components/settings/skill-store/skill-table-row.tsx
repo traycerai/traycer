@@ -33,12 +33,13 @@ import {
 import { fromValue, sourceValue, type PlaceValue } from "./skill-table-model";
 import {
   RowControls,
+  RowControlsPart,
   RowOpener,
   RowTick,
   TableRow,
   type TableColumns,
 } from "./skill-table-parts";
-import { SkillValueMark } from "./skill-value-mark";
+import { SkillValueMark, SkillValueName } from "./skill-value-mark";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
 /** What the environment's computers set differently, for the "Differs on …" beside a skill. */
@@ -151,26 +152,28 @@ export function SkillTableRow(props: {
           </RowControls>
         )}
       </span>
-      <RowControls className="col-start-3 row-start-1 flex justify-end @xl/skills:col-start-6">
-        {skill === null ? (
-          <TraycerSkillSwitchAndBin
-            place="row"
-            environment={environment}
-            bot={bot}
-            name={row.name}
-            off={row.off}
-          />
-        ) : (
-          <SkillSwitchAndBin
-            place="row"
-            environment={environment}
-            bot={bot}
-            skill={skill}
-            onDeleted={() => undefined}
-          />
-        )}
-      </RowControls>
-      <DiffersOn row={row} overrides={props.overrides} />
+      <span role="cell" className="contents">
+        <RowControlsPart className="col-start-3 row-start-1 flex justify-end @xl/skills:col-start-6">
+          {skill === null ? (
+            <TraycerSkillSwitchAndBin
+              place="row"
+              environment={environment}
+              bot={bot}
+              name={row.name}
+              off={row.off}
+            />
+          ) : (
+            <SkillSwitchAndBin
+              place="row"
+              environment={environment}
+              bot={bot}
+              skill={skill}
+              onDeleted={() => undefined}
+            />
+          )}
+        </RowControlsPart>
+        <DiffersOn row={row} overrides={props.overrides} />
+      </span>
     </TableRow>
   );
 }
@@ -251,13 +254,20 @@ function SourceCell(props: {
   return (
     <span
       role="cell"
-      className="flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground @xl/skills:col-start-4 @xl/skills:row-start-1"
+      className="flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-4 @xl/skills:row-start-1"
     >
       {props.blank ? null : (
-        <>
-          {mark === null ? null : <SkillValueMark mark={mark} />}
-          <span className="min-w-0 truncate">{label}</span>
-        </>
+        <TooltipWrapper
+          label={mark?.kind === "repository" ? label : null}
+          side="top"
+          sideOffset={undefined}
+          align="start"
+        >
+          <span className="flex min-w-0 items-center gap-1">
+            {mark === null ? null : <SkillValueMark mark={mark} />}
+            <SkillValueName mark={mark} name={label} />
+          </span>
+        </TooltipWrapper>
       )}
     </span>
   );
@@ -275,7 +285,7 @@ function DiffersOn(props: {
   );
   if (diffingIds.length === 0) return null;
   return (
-    <RowControls className="col-start-2 -col-end-1 row-start-3 flex @xl/skills:row-start-2">
+    <RowControlsPart className="col-start-2 -col-end-1 row-start-3 flex @xl/skills:row-start-2">
       <DiffersOnLink
         hosts={overrides.hosts}
         diffingHostIds={diffingIds}
@@ -290,7 +300,7 @@ function DiffersOn(props: {
         hostFilterLabel={row.name}
         className={undefined}
       />
-    </RowControls>
+    </RowControlsPart>
   );
 }
 

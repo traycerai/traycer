@@ -214,6 +214,7 @@ export interface EpicRuntimeCorePortSource {
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
   applyUnlistedChatRows(change: UnlistedChatRows): void;
   markChatRecordListAuthoritative(): void;
+  noteChatRecordListCycle(statusCycle: number): void;
   markChatRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
   carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
@@ -1074,6 +1075,7 @@ type RecordPlaneCommand = Extract<
       | "apply-confirmed-chat-mutation"
       | "apply-unlisted-chat-rows"
       | "mark-chat-records-authoritative"
+      | "note-chat-record-list-cycle"
       | "mark-chat-records-not-authoritative";
   }
 >;
@@ -1116,6 +1118,7 @@ function isRecordPlaneCommand(
     case "apply-unlisted-chat-rows":
     case "apply-chat-record-deltas":
     case "mark-chat-records-authoritative":
+    case "note-chat-record-list-cycle":
     case "mark-chat-records-not-authoritative":
       return true;
     default:
@@ -1161,6 +1164,9 @@ function applyRecordPlaneCommand(
       return;
     case "mark-chat-records-authoritative":
       source.markChatRecordListAuthoritative();
+      return;
+    case "note-chat-record-list-cycle":
+      source.noteChatRecordListCycle(command.payload.statusCycle);
       return;
     case "mark-chat-records-not-authoritative":
       source.markChatRecordListNotAuthoritative();
