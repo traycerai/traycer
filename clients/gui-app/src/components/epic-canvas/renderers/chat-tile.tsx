@@ -57,7 +57,10 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
-import { useLandedViewPick } from "@/stores/courier/courier-detailed-view-store";
+import {
+  useDetailedViewForLink,
+  useLandedViewPick,
+} from "@/stores/courier/courier-detailed-view-store";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { DetailedBotScope } from "@/components/courier/detailed-bot-scope";
 import {
@@ -525,6 +528,7 @@ import {
   sessionWithOpening,
   type ChatOpeningTranscript,
 } from "@/stores/chats/opening-transcript";
+import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
 import { useChatExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -542,6 +546,7 @@ import {
   landingOfJumpTarget,
   locatedLanding,
   messageIdForBlock,
+  detailedMessageRow,
   resolveApprovalJumpLanding,
   resolveRequestJumpTarget,
   scrollRequestRowToLoad,
@@ -4096,6 +4101,7 @@ function useMoveToPickedHost(input: {
  * switch. `ChatTileOnScreen` runs the load itself.
  */
 function useOtherViewInBackground(input: {
+  readonly exchangePeers: CourierExchangePeers;
   readonly handle: ChatSessionStoreHandle;
   readonly transcriptSession: StoreApi<ChatSessionState>;
   readonly courierSkin: boolean;
@@ -4105,7 +4111,7 @@ function useOtherViewInBackground(input: {
 }): BackgroundTranscript {
   const { chatId, setExchangePeers, transcripts } = input.handle;
   const switchOffered = useCourierViewSwitchOffered(chatId);
-  const exchangePeers = useChatExchangePeers(chatId);
+  const { exchangePeers } = input;
   // Before paint, so that a view never plans its loads around rows it hides.
   useLayoutEffect(() => {
     setExchangePeers?.(exchangePeers);
@@ -4192,7 +4198,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     [viewHandle],
   );
   const { transcriptSession } = props;
+  const exchangePeers = useChatExchangePeers(viewHandle.chatId);
   const otherView = useOtherViewInBackground({
+    exchangePeers,
     handle: viewHandle,
     transcriptSession,
     courierSkin,
@@ -4688,14 +4696,47 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     status: locateAnswer.status,
   });
   const holdRowInDetailed = useHoldRowInDetailed(viewHandle);
+  const leaving = useCourierChatSkin(view.node.id) !== courierSkin;
+  const { open: openDetailedForLink, cancel: cancelLinkedSwitch } =
+    useDetailedViewForLink(props.node.id, courierSkin);
   const scrollRequest = useScrollRequestForView({
     issued: issuedScrollRequest,
-    leaving: useCourierChatSkin(view.node.id) !== courierSkin,
+    leaving,
     session: transcriptSession,
     messages: view.messages,
     transcriptWindow: view.transcriptWindow,
     requestTranscriptOrdinal,
   });
+  // The list cancels a landing it has received. Until then the tile owns
+  // the lookup and any jump waiting for the other view's first page.
+  const { onReaderScrolled } = otherView;
+  const onReaderMoved = useCallback(() => {
+    onReaderScrolled();
+    cancelLinkedSwitch();
+    if (transcriptJump?.target.kind === "message") {
+      consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
+      requestTranscriptOrdinal(null);
+    }
+    if (scrollRequest !== null || issuedScrollRequest === null) return;
+    const { request } = issuedScrollRequest;
+    if (
+      request.kind !== "message" ||
+      request.requestId !== backgroundScrollRequestIdRef.current
+    )
+      return;
+    onSurfaceScrollRequestSettled(request.requestId);
+  }, [
+    onReaderScrolled,
+    cancelLinkedSwitch,
+    transcriptJump,
+    consumeTranscriptJump,
+    hostId,
+    props.node.id,
+    requestTranscriptOrdinal,
+    scrollRequest,
+    issuedScrollRequest,
+    onSurfaceScrollRequestSettled,
+  ]);
   // HOLD UNTIL THE TARGET RESOLVES, not merely until the snapshot loaded. The
   // chat transcript streams independently of the graph stream, so a warm tile
   // routinely learns about a message from the timeline BEFORE its own stream
@@ -4784,6 +4825,25 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       located,
       locateGivenUp,
     });
+    const detailedRow = detailedMessageRow({
+      focused: courierSkin,
+      target,
+      landing,
+      messages: view.messages,
+      oldHistory,
+      exchangePeers,
+      judgingApprovalIds,
+      transcriptWindow: view.transcriptWindow,
+      located,
+    });
+    if (detailedRow !== null) {
+      if (!leaving) openDetailedForLink();
+      // A quote's glide belongs to the view it came from. Hand the new
+      // view an ordinary row jump, which waits for its own copy to load.
+      scrollToMessage(detailedRow, NO_GLIDE);
+      consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
+      return;
+    }
     if (landing === null) {
       // Unresolved, and on the windowed line that is routinely because the
       // target row is COLD rather than because it does not exist yet. Waiting
@@ -4835,6 +4895,12 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     // be evictable while the viewport is still on its way there.
   }, [
     consumeTranscriptJump,
+    courierSkin,
+    leaving,
+    openDetailedForLink,
+    exchangePeers,
+    judgingApprovalIds,
+    oldHistory,
     highlightComposerBlock,
     hostId,
     // The host's answer arrives asynchronously, so it is the retry signal for
@@ -5160,9 +5226,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                             holdTranscriptOrdinal
                                           }
                                           onRowsDrawn={otherView.onRowsDrawn}
-                                          onReaderMoved={
-                                            otherView.onReaderScrolled
-                                          }
+                                          onReaderMoved={onReaderMoved}
                                           transcriptJumpPending={
                                             transcriptJump !== undefined
                                           }
