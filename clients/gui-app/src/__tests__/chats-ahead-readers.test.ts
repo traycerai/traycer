@@ -100,6 +100,8 @@ const ACTS: Readonly<Record<string, string>> = {
     "drawn where the task alone is read",
   "components/epic-canvas/sidebar/new-conversation-modal.tsx":
     "drawn where the task alone is read",
+  "components/migration-lesson/use-migration-lesson-window.ts":
+    "drawn where the task alone is read",
   "components/task-bots/bot-channels/jira-listening.tsx":
     "drawn in the bot settings, where the task alone is read",
   "components/task-bots/bot-people/bot-service-audience.tsx":
