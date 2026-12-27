@@ -227,7 +227,7 @@ export interface EpicRuntimeCorePortSource {
   reprojectForViewerChange(): void;
   discardUnsyncedEdits(): void;
   requestFreshSnapshot(hostChanged: boolean): void;
-  refreshArtifactMembership(): void;
+  refreshArtifactMembership(): Promise<boolean>;
   retryMigration(): void;
   retryChatMigration(): void;
   retryWriteCommand(commandId: string): void;
@@ -856,6 +856,7 @@ export function buildEpicRuntimeCorePorts(
   }
 
   return {
+    refreshArtifactMembership: () => source.refreshArtifactMembership(),
     bodies: {
       readTakeoverSeed: (input) =>
         source.readBodyTakeoverSeed?.(input) ?? Promise.resolve(null),
@@ -1089,7 +1090,6 @@ type ControlCommand = Extract<
       | "republish-records-for-current-user"
       | "reproject-for-viewer-change"
       | "request-fresh-snapshot"
-      | "refresh-artifact-membership"
       | "retry-migration"
       | "retry-chat-migration";
   }
@@ -1133,7 +1133,6 @@ function isControlCommand(command: RuntimeCommand): command is ControlCommand {
     case "republish-records-for-current-user":
     case "reproject-for-viewer-change":
     case "request-fresh-snapshot":
-    case "refresh-artifact-membership":
     case "retry-migration":
     case "retry-chat-migration":
       return true;
@@ -1190,9 +1189,6 @@ function applyControlCommand(
       return;
     case "request-fresh-snapshot":
       source.requestFreshSnapshot(command.payload.hostChanged === true);
-      return;
-    case "refresh-artifact-membership":
-      source.refreshArtifactMembership();
       return;
     case "retry-migration":
       source.retryMigration();

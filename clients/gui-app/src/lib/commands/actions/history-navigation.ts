@@ -209,7 +209,7 @@ function takeStep(
   // reacts. A prediction alongside it would be a second answer to one
   // question, and a prediction cannot tell a clamped or refused step from a
   // real one.
-  reopenClosedTilePreview(step.href);
+  if (!prepareClosedTilePreview(step.href)) return;
   router.history.go(step.offset);
   trackHistoryNavigationUsed(direction === -1 ? "back" : "forward");
 }
@@ -578,17 +578,18 @@ function closedTileAt(href: string): ClosedTile | null {
   return { epicId, tabId, paneId, preserved };
 }
 
-function reopenClosedTilePreview(href: string): void {
+/** Whether the route can be visited without discarding an unanswered saved tab. */
+function prepareClosedTilePreview(href: string): boolean {
   const closed = closedTileAt(href);
   if (closed === null) {
-    return;
+    return true;
   }
   const { epicId, tabId, paneId, preserved } = closed;
   const state = useEpicCanvasStore.getState();
   const { instanceId } = preserved.node;
   if (state.selfDeletedArtifactIds.has(preserved.node.id)) {
     state.discardClosedTilePayload(tabId, instanceId);
-    return;
+    return true;
   }
   if (
     rejectClosedPlainTerminalRestore({
@@ -597,9 +598,9 @@ function reopenClosedTilePreview(href: string): void {
       node: preserved.node,
     })
   ) {
-    return;
+    return true;
   }
-  if (artifactAnswerWithheld(preserved, epicId)) return;
+  if (artifactAnswerWithheld(preserved, epicId)) return false;
   if (
     !preservedTileRecordIsLive(
       preserved,
@@ -608,7 +609,7 @@ function reopenClosedTilePreview(href: string): void {
     )
   ) {
     state.discardClosedTilePayload(tabId, instanceId);
-    return;
+    return true;
   }
   const canvas = state.canvasByTabId[tabId];
   const preferredPaneId =
@@ -621,6 +622,7 @@ function reopenClosedTilePreview(href: string): void {
     preserved.node,
     resolveRestoredTileNode(epicId, tabId, preserved),
   );
+  return true;
 }
 
 type HistoryNavigationDirection = "back" | "forward";

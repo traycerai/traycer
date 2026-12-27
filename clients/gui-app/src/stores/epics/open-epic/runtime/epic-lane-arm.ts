@@ -157,7 +157,7 @@ export interface EpicLaneArmSources {
   readonly onRoomEvent: (event: EpicRoomEvent, bodyMoved: boolean) => void;
   /** A control frame proves the status lane can serve this connection. */
   readonly onProbeSucceeded: () => void;
-  readonly onMembershipTransportClosed?: () => void;
+  readonly onMembershipTransportInterrupted?: (terminal: boolean) => void;
   /** A required status, records or body lane was refused by the host. */
   readonly onRequiredLaneUnsupported: (
     lane: "status" | "other",
@@ -198,7 +198,7 @@ export interface EpicLaneArm {
   openTransport(): void;
   /** Re-open only the records subscription under the current resume policy. */
   reopenRecordsTransport(): void;
-  refreshArtifactMembership(restart: boolean): boolean;
+  refreshArtifactMembership(): boolean;
   /** Re-evaluate a selected state line when the effective offer changes. */
   syncTaskStateSelection(): void;
   /**
@@ -485,8 +485,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     return true;
   }
 
-  function refreshArtifactMembership(restart: boolean): boolean {
-    if (readingArtifactMembership && !restart) return true;
+  function refreshArtifactMembership(): boolean {
+    if (readingArtifactMembership) return true;
     if (!recordsOpen || !statusOpen || stateMajor !== 1) return false;
     readingArtifactMembership = true;
     if (refreshRecordsTransport()) return true;
@@ -498,9 +498,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     connection: "connecting" | "open" | "reconnecting" | "closed",
   ): void {
     recordsOpen = connection === "open";
-    if (connection === "reconnecting" || connection === "closed")
+    if (connection === "reconnecting" || connection === "closed") {
       readingArtifactMembership = false;
-    if (connection === "closed") sources.onMembershipTransportClosed?.();
+      sources.onMembershipTransportInterrupted?.(connection === "closed");
+    }
   }
 
   function refuseMissingIndex(): boolean {

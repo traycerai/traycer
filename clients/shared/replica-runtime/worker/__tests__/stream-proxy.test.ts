@@ -186,6 +186,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/pause-sending",
       "body/update",
       "mutation/apply",
+      "artifact-membership/refresh",
       "command/enqueue",
       "command/adopt-replacement",
       "chat-creations/read",

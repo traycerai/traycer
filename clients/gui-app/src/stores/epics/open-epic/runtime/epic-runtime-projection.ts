@@ -604,7 +604,6 @@ export interface EpicRuntimeProjection
   readonly artifactRecordMode: ArtifactRecordMode | null;
   /** A resume acknowledges the old cursor before replay sends its last delta. */
   readonly artifactMembershipNeedsSnapshot: boolean;
-  readonly artifactMembershipRefreshFailure: number;
   /** Lead snapshot publication only. Removed before applying the store patch. */
   readonly snapshotAppliedAt?: number;
   /** Viewer generation whose full chat-record answer reached this worker. */

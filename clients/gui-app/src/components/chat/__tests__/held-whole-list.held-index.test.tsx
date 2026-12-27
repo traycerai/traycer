@@ -20,7 +20,10 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
-import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import {
+  createPersistentMemoryHistory,
+  getHistoryController,
+} from "@/lib/persistent-history";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -358,7 +361,8 @@ async function closeTab(artifactId: string, mode: "held" | "current") {
     }),
   );
   const history = createPersistentMemoryHistory(null, WINDOW_ID);
-  vi.spyOn(history, "go").mockImplementation(() => {});
+  const controller = getHistoryController(history);
+  if (controller === null) throw new Error("no history controller");
   const saved = () =>
     useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
       closed.instanceId
@@ -366,6 +370,7 @@ async function closeTab(artifactId: string, mode: "held" | "current") {
   await waitFor(() => expect(saved()).toEqual(closed));
   return {
     back: () => act(() => goBack({ history })),
+    historyIndex: () => controller.getIndex(),
     task,
     closed,
     saved,
@@ -395,13 +400,16 @@ describe("going back to a closed tab on a held whole list", () => {
 
   it("preserves the saved tab on resume and reopens it once creation replays", async () => {
     const tab = await closeTab("missing", "held");
+    expect(tab.historyIndex()).toBe(1);
     publishResume(tab.task);
     tab.back();
+    expect(tab.historyIndex()).toBe(1);
     expect(tab.openTile()).toBeUndefined();
     expect(tab.saved()).toEqual(tab.closed);
 
     replayCreation(tab.task, "missing");
     tab.back();
+    expect(tab.historyIndex()).toBe(0);
     expect(tab.openTile()).toEqual(tab.closed);
   });
 
