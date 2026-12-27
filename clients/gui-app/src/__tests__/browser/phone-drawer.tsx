@@ -25,12 +25,18 @@ import {
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework";
 import type { HostNotificationsCloudFeedRowV17 } from "@traycer/protocol/host/notifications/contracts";
+import { toast } from "sonner";
 import { EpicsListPanel } from "@/components/epics/epics-list-panel";
 import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import { PhoneNavDrawer } from "@/components/layout/shell/phone-shell";
+import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
+import { useShellStrip } from "@/components/layout/shell/use-shell-strip";
+import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
+import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -89,8 +95,9 @@ import {
  * (`seedPhoneDrawerBots`), which nest under their rows once "Show bots and
  * threads" is ticked. `?phase=1` adds a phase row for its menu; `?host=1`
  * enables host-backed task menu actions for the phone row-menu fixture.
- * `?notices=1` mounts the app toaster, `?underlay=history` renders History
- * beneath the drawer, and `?fail=rename|delete|sweep` refuses that host action.
+ * `?notices=1` mounts the app toaster, `?sidebar=1` mounts the landscape
+ * sidebar, `?underlay=history` renders History beneath the drawer, and
+ * `?fail=rename|delete|sweep|pin` refuses that host action.
  */
 declare global {
   interface Window {
@@ -98,6 +105,8 @@ declare global {
       readonly ready: boolean;
       readonly deleteRequests: ReadonlyArray<ReadonlyArray<string>>;
       sweepProofShouldChange: boolean;
+      readonly raiseUnrelatedWarning: () => void;
+      readonly unrelatedWarningActionPressed: () => boolean;
     };
   }
 }
@@ -105,6 +114,7 @@ declare global {
 const params = new URLSearchParams(window.location.search);
 const HOST_ACTIONS = params.get("host") === "1";
 const NOTICE_FIXTURE = params.get("notices") === "1";
+const SIDEBAR_NOTICE_FIXTURE = params.get("sidebar") === "1";
 const HISTORY_UNDERLAY = params.get("underlay") === "history";
 const FAIL_METHOD = params.get("fail");
 
@@ -161,6 +171,7 @@ queryClient.getQueryCache().subscribe(() => {
 
 let requestCounter = 0;
 const deleteRequests: string[][] = [];
+let unrelatedWarningActionPressed = false;
 
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
@@ -215,6 +226,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       ...(HOST_ACTIONS
         ? {
             "epic.setPinned": (request) => {
+              if (FAIL_METHOD === "pin")
+                throw new Error("The fixture refused this pin update.");
               setPhoneDrawerPin(request.epicId, request.pinned);
               return { pinned: request.pinned, home: "cloud" as const };
             },
@@ -337,6 +350,18 @@ window.__phoneDrawerProbe = {
   ready: true,
   deleteRequests,
   sweepProofShouldChange: false,
+  raiseUnrelatedWarning: () => {
+    toast.warning("Unrelated draft warning", {
+      duration: Infinity,
+      action: {
+        label: "Review draft",
+        onClick: () => {
+          unrelatedWarningActionPressed = true;
+        },
+      },
+    });
+  },
+  unrelatedWarningActionPressed: () => unrelatedWarningActionPressed,
 };
 
 /**
@@ -431,22 +456,52 @@ function DrawerScene(): ReactNode {
       <NewTaskActionHost />
       {NOTICE_FIXTURE ? <Toaster /> : null}
       {NOTICE_FIXTURE ? <SweepReviewDialogHost /> : null}
-      <AppColumnFrame
-        placement="top"
-        titleBand="header"
-        columnRef={() => undefined}
-        header={null}
-        strip={null}
-        banners={null}
-        surface={underlay}
-        mainTail={null}
-        tail={null}
-      />
-      {NOTICE_FIXTURE ? <PhoneNavDrawer /> : <MobileNavDrawer />}
+      {SIDEBAR_NOTICE_FIXTURE ? (
+        <MobileStripFormScope>
+          <ThemeProvider>
+            <RootDndProvider>
+              <LandscapeSidebarShell surface={underlay} />
+            </RootDndProvider>
+          </ThemeProvider>
+        </MobileStripFormScope>
+      ) : (
+        <>
+          <AppColumnFrame
+            placement="top"
+            titleBand="header"
+            columnRef={() => undefined}
+            header={null}
+            strip={null}
+            banners={null}
+            surface={underlay}
+            mainTail={null}
+            tail={null}
+          />
+          {NOTICE_FIXTURE ? <PhoneNavDrawer /> : <MobileNavDrawer />}
+        </>
+      )}
     </>
   );
   const scene = <FixtureOrganizationContext>{page}</FixtureOrganizationContext>;
   return HOST_ACTIONS ? <SignedInClient>{scene}</SignedInClient> : scene;
+}
+
+function LandscapeSidebarShell(props: {
+  readonly surface: ReactNode;
+}): ReactNode {
+  const { chrome, strip, drawer } = useShellStrip();
+  return (
+    <AppColumnFrame
+      columnRef={() => undefined}
+      {...chrome}
+      header={<MobileAppHeader />}
+      strip={strip}
+      banners={null}
+      surface={props.surface}
+      mainTail={null}
+      tail={drawer}
+    />
+  );
 }
 
 function SignedInClient(props: { readonly children: ReactNode }): ReactNode {

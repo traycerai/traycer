@@ -139,7 +139,7 @@ async function openTaskMenuByHold(
 
 async function openNoticeDrawer(
   page: Page,
-  fail: "rename" | "delete" | "sweep",
+  fail: "rename" | "delete" | "sweep" | "pin",
   historyUnderlay: boolean,
 ): Promise<{ readonly drawer: Locator; readonly row: Locator }> {
   await page.clock.install();
@@ -162,6 +162,45 @@ async function openNoticeDrawer(
   await expect(row).toBeVisible();
   await nextFrames(page, 2);
   return { drawer, row };
+}
+
+async function openLandscapeSidebar(page: Page): Promise<{
+  readonly drawer: Locator;
+  readonly search: Locator;
+  readonly sort: Locator;
+  readonly filter: Locator;
+}> {
+  await page.setViewportSize({ width: 568, height: 320 });
+  const params = new URLSearchParams({
+    app: "1",
+    history: "1",
+    host: "1",
+    notices: "1",
+    sidebar: "1",
+  });
+  await page.goto(`${fixture("phone-drawer")}?${params.toString()}`);
+  await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
+  const drawer = page.getByTestId("mobile-nav-drawer");
+  const search = drawer.getByRole("searchbox", { name: "Search tasks" });
+  const sort = drawer.getByRole("button", { name: /^Sort:/u });
+  const filter = drawer.getByTestId("sidebar-task-history-filter");
+  await expect(drawer).toBeInViewport();
+  await expect(search).toBeVisible();
+  await expect(sort).toBeVisible();
+  await expect(filter).toBeVisible();
+  return { drawer, search, sort, filter };
+}
+
+async function expectCenterHitInside(control: Locator): Promise<void> {
+  const hitInside = await control.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const target = document.elementFromPoint(
+      bounds.left + bounds.width / 2,
+      bounds.top + bounds.height / 2,
+    );
+    return target !== null && (target === element || element.contains(target));
+  });
+  expect(hitInside).toBe(true);
 }
 
 async function expectNoticeButtonReachable(
@@ -721,4 +760,83 @@ test.describe("phone drawer task row menu", () => {
       });
     }
   }
+
+  test("landscape sidebar: an unrelated warning stays behind its controls", async ({
+    page,
+  }) => {
+    const { drawer, search, sort, filter } = await openLandscapeSidebar(page);
+    await page.evaluate("window.__phoneDrawerProbe.raiseUnrelatedWarning()");
+
+    const notice = page
+      .locator("[data-sonner-toast]")
+      .filter({ hasText: "Unrelated draft warning" });
+    await expect(notice).toHaveCount(1);
+    await expect(notice).not.toBeVisible();
+    await expectCenterHitInside(search);
+    await expectCenterHitInside(sort);
+    await expectCenterHitInside(filter);
+
+    await search.tap();
+    await expect(search).toBeFocused();
+    await drawer.getByRole("button", { name: "Hide sidebar" }).tap();
+    await expect(drawer).not.toBeInViewport();
+
+    const action = notice.getByRole("button", { name: "Review draft" });
+    await expectNoticeButtonReachable(notice, action);
+    await action.tap();
+    await page.waitForFunction(
+      "window.__phoneDrawerProbe.unrelatedWarningActionPressed() === true",
+    );
+  });
+
+  test("an unrelated warning does not dim a rejected Rename notice", async ({
+    page,
+  }) => {
+    const { drawer } = await openNoticeDrawer(page, "rename", false);
+    const held = await openTaskMenuByHold(
+      page,
+      drawer,
+      "fixture-history-3",
+      "Recent 1 · Delta migration",
+    );
+    await held.menu.getByRole("menuitem", { name: "Rename" }).tap();
+    await page
+      .getByTestId("switcher-rename-input-fixture-history-3")
+      .fill("Rejected phone rename");
+    await page.getByTestId("switcher-rename-save-fixture-history-3").tap();
+
+    const renameNotice = page
+      .locator("[data-sonner-toast]")
+      .filter({ hasText: "Couldn't rename task." });
+    const renameClose = renameNotice.getByRole("button");
+    await expectNoticeButtonReachable(renameNotice, renameClose);
+    await page.evaluate("window.__phoneDrawerProbe.raiseUnrelatedWarning()");
+
+    const warning = page
+      .locator("[data-sonner-toast]")
+      .filter({ hasText: "Unrelated draft warning" });
+    await expect(warning).toHaveCount(1);
+    await expect(warning).not.toBeVisible();
+    const renameContent = renameNotice.locator("[data-content]");
+    await expect(renameContent).toHaveCSS("opacity", "1");
+    await expectNoticeButtonReachable(renameNotice, renameClose);
+    await renameClose.tap();
+  });
+
+  test("a refused Pin result stays reachable above the open drawer", async ({
+    page,
+  }) => {
+    const { drawer } = await openNoticeDrawer(page, "pin", false);
+    const taskId = "fixture-history-3";
+    const title = "Recent 1 · Delta migration";
+    const held = await openTaskMenuByHold(page, drawer, taskId, title);
+    await held.menu.getByRole("menuitem", { name: "Pin" }).tap();
+    const pinNotice = page
+      .locator("[data-sonner-toast]")
+      .filter({ hasText: "Couldn't update pinned task." });
+    const pinNoticeButton = pinNotice.getByRole("button").last();
+    await expectNoticeButtonReachable(pinNotice, pinNoticeButton);
+    await pinNoticeButton.tap();
+    await expect(pinNotice).toHaveCount(0);
+  });
 });

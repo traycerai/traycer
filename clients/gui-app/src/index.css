@@ -1297,6 +1297,12 @@
     background-color: var(--color-zinc-950);
   }
 
+  /* The menu covers the screen's edge, and a notice is about what is under it,
+     unless it answers the menu itself (`overMenu`). */
+  html[data-mobile-menu-open] [data-sonner-toast]:not(.over-menu) {
+    visibility: hidden;
+  }
+
   ::selection {
     background: color-mix(in oklch, var(--primary) 35%, transparent);
   }

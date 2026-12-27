@@ -9,6 +9,7 @@ import {
 import { Toaster as Sonner, toast, type ToasterProps } from "sonner";
 import { createPortal, flushSync } from "react-dom";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { DismissableLayer } from "radix-ui/internal";
 import {
   CircleCheckIcon,
@@ -141,6 +142,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // Read at render, not at module load: the phone entry sets it before the
   // first render, which is after this module has been imported.
   const mobileApp = isMobileApp();
+  const menuOpen = useMobileNavStore((state) => state.open);
 
   const recomputeAnchor = useCallback(() => {
     if (toastVisibleRef.current) return;
@@ -216,7 +218,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
           },
         }}
         {...props}
-        expand={props.expand ?? moveInvitationVisible}
+        // A stack shows its newest notice alone, and that may be one the menu hides.
+        expand={
+          props.expand ?? (moveInvitationVisible || (mobileApp && menuOpen))
+        }
         theme={props.theme ?? resolvedTheme}
         closeButton={props.closeButton ?? true}
         position={
@@ -233,7 +238,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
     </DismissableLayer.Branch>
   );
   // Beside the app rather than in it: the open drawer makes the app inert, and
-  // the drawer's own task list raises notices with buttons to press.
+  // the drawer's own task list raises notices with buttons to press (`overMenu`).
   return mobileApp ? createPortal(toaster, document.body) : toaster;
 };
 
