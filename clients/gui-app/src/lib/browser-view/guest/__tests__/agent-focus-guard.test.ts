@@ -13,7 +13,9 @@ import { startAgentFocusGuard } from "../agent-focus-guard";
 import { defineElectronWebview } from "./electron-webview-definition";
 
 const registrationId = "r1";
-const beginSignal = (bracketId: string): BrowserViewAgentFocusSignal => ({
+const beginSignal = (
+  bracketId: string,
+): Extract<BrowserViewAgentFocusSignal, { kind: "begin" }> => ({
   kind: "begin",
   bracketId,
   registrationId,
@@ -713,7 +715,18 @@ describe("startAgentFocusGuard", () => {
     }
   });
 
-  it.each(["missing", "returned", "background", "moved", "stopped"] as const)(
+  it.each([
+    "missing",
+    "returned",
+    "background",
+    "moved",
+    "stopped",
+    "field",
+    "queued before field",
+    "one field still open",
+    "field ended",
+    "person pressed the tile",
+  ] as const)(
     "checks the restored element’s frame before paint (%s)",
     async (state) => {
       vi.useFakeTimers({
@@ -726,11 +739,25 @@ describe("startAgentFocusGuard", () => {
         setActiveElement(input);
       });
       vi.spyOn(input, "matches").mockReturnValue(state === "returned");
-      bridge.emitAgentFocusSignal(beginSignal("paint"));
+      const field = { ...beginSignal("edit"), holdsGuestFocus: true } as const;
+      bridge.emitAgentFocusSignal(
+        state === "field" ? field : beginSignal("paint"),
+      );
       setActiveElement(webview);
       guardHandlers.get("blur")?.(trustedFocusEvent("blur", window).event);
       await Promise.resolve();
       expect(document.activeElement).toBe(input);
+      if (state === "queued before field") bridge.emitAgentFocusSignal(field);
+      if (state === "one field still open" || state === "field ended") {
+        bridge.emitAgentFocusSignal(field);
+        if (state === "one field still open") {
+          bridge.emitAgentFocusSignal({ ...field, bracketId: "another" });
+        }
+        bridge.emitAgentFocusSignal({ kind: "end", bracketId: "edit" });
+      }
+      if (state === "person pressed the tile") {
+        bridge.emitAgentFocusSignal({ kind: "personPress", registrationId });
+      }
       if (state === "background") hasFocus.mockReturnValue(false);
       if (state === "moved") setActiveElement(document.createElement("button"));
       if (state === "stopped") {
@@ -738,7 +765,9 @@ describe("startAgentFocusGuard", () => {
         dispose = null;
       }
       vi.advanceTimersToNextFrame();
-      expect(windowFocus).toHaveBeenCalledTimes(state === "missing" ? 1 : 0);
+      expect(windowFocus).toHaveBeenCalledTimes(
+        state === "missing" || state === "field ended" ? 1 : 0,
+      );
       expect(move).toHaveBeenCalledTimes(1);
     },
   );

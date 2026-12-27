@@ -255,8 +255,9 @@ interface WindowFocus {
    */
   handedBack: Promise<void>;
   /**
-   * The app hand-back press has been answered. The frame focus change can
-   * still be on its way to Blink (see waitForAppFocus).
+   * The app hand-back press has been answered. Chromium sets page focus on
+   * the page's input channel, which is not ordered with the one `end` takes.
+   * The frame focus change can still be on its way to Blink (see waitForAppFocus).
    */
   appHandedBack: Promise<void>;
   /**
@@ -662,7 +663,7 @@ export class BrowserViewAgentFocus {
         try {
           const blocked = beforeMove();
           if (blocked !== null) throw new Error(blocked);
-          result = await this.begin(window, entry, bracketId);
+          result = await this.begin(window, entry, bracketId, kind);
         } catch (error) {
           release();
           throw error;
@@ -1468,7 +1469,8 @@ export class BrowserViewAgentFocus {
    * Electron can answer the buttonless press before Blink sees the move into
    * the guest. Closing the bracket then makes that blur look like the person's.
    * Ask the app renderer for a reply after the press, without executing page
-   * code. The key is already sent and the person's keyboard is already back.
+   * code. In Electron 45 the reply followed the focus change in our tests.
+   * Chromium does not guarantee that order across channels.
    */
   private async waitForAppFocus(
     window: WindowFocus,
@@ -1492,6 +1494,7 @@ export class BrowserViewAgentFocus {
     window: WindowFocus,
     entry: BrowserViewEntry,
     bracketId: string,
+    kind: InputKind,
   ): Promise<BeginOutcome> {
     const { promise, resolve } = Promise.withResolvers<BeginOutcome>();
     const finish = (outcome: BeginOutcome): void => {
@@ -1514,6 +1517,7 @@ export class BrowserViewAgentFocus {
       bracketId,
       registrationId: entry.identity.registrationId,
       agentRegistrationIds: this.agentRegistrationIds(window),
+      ...(kind === "field" ? { holdsGuestFocus: true } : {}),
     });
     const guard = this.guards.get(window.windowId);
     if (guard === undefined)

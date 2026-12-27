@@ -200,13 +200,11 @@ export interface BrowserViewGuestDrawHoldApplied {
 /**
  * Main's word to the app page about an agent's input to one of its guests.
  * Chromium moves window focus to any guest that gets a mouse press, an
- * agent's included, and tells the app page so over the same frame channel
- * these travel on. That order is what makes them usable:
+ * agent's included. Main and the app page coordinate that move:
  *
- * - `begin` / `end` bracket one agent input command. Any focus move the
- *   command causes reaches the page inside its bracket, so the page can put
- *   the person's element back and keep the move from app code. `end` follows
- *   once that move has been handed back, not the agent page's answer.
+ * - `begin` / `end` bracket one agent input command so the page can put the
+ *   person's element back and keep the move from app code. Field edits and
+ *   touch menu actions need guest focus until their last step.
  * - `personPress` arrives before the person's press moves focus into that
  *   guest, so the page leaves that move alone.
  * - `reclaim` asks the page to take focus back into its own frame now, and
@@ -224,6 +222,7 @@ export type BrowserViewAgentFocusSignal =
       readonly bracketId: string;
       readonly registrationId: string;
       readonly agentRegistrationIds: readonly string[];
+      readonly holdsGuestFocus?: true;
     }
   | {
       readonly kind: "end";
