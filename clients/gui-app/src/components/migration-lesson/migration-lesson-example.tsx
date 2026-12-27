@@ -54,6 +54,8 @@ export function MigrationLessonExample(props: {
   );
 }
 
+const NOT_PICKABLE: ReadonlySet<string> = new Set();
+
 function ExampleList(): ReactNode {
   const [state, setState] = useState(NOTHING_LIT_OR_OPEN);
   return (
@@ -61,6 +63,7 @@ function ExampleList(): ReactNode {
       pairs={EXAMPLE_PAIRS}
       state={state}
       onStateChange={setState}
+      pickable={NOT_PICKABLE}
       nowSlot="An example task"
       showsNumbers
       archived={null}

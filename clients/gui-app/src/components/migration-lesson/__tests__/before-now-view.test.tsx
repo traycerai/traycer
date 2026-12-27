@@ -31,6 +31,18 @@ function View(props: {
       pairs={props.pairs}
       state={state}
       onStateChange={setState}
+      pickable={
+        new Set(
+          props.pairs.flatMap(({ before, now }) => [
+            ...before.map(({ chat }) => chat.id),
+            ...now.flatMap(({ top, threads, workers }) => [
+              top.id,
+              ...threads.map(({ chat }) => chat.id),
+              ...workers.map(({ chat }) => chat.id),
+            ]),
+          ]),
+        )
+      }
       nowSlot={props.nowSlot}
       showsNumbers={props.showsNumbers ?? true}
       archived={props.archived ?? null}

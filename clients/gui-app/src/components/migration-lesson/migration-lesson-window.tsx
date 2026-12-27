@@ -1,8 +1,12 @@
-import { useEffect, useEffectEvent, useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
-import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
+import { ChatsHeading } from "@/components/chat-role-change/chats-heading";
 import { RoleChangeQuestions } from "@/components/chat-role-change/role-change-questions";
+import {
+  useChatPicking,
+  type ChatPicking,
+} from "@/components/chat-role-change/use-chat-picking";
 import {
   archivedChats,
   beforeNowPairs,
@@ -21,10 +25,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  subscribeDoneChange,
-  type DoneChange,
-} from "@/lib/chat-role-change/role-change-store";
 
 /** What the migration made of the person's own chats of the task around. */
 export function MigrationLessonContent(props: {
@@ -42,22 +42,9 @@ export function MigrationLessonContent(props: {
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
     [rows],
   );
-  const showDone = useEffectEvent(({ chatId, place }: DoneChange) => {
-    const { open } = visit.view;
-    changeLesson(visit, {
-      view: {
-        lit: { chatId, from: "before" },
-        open: place.kind === "bot" ? open : new Set(open).add(place.botChatId),
-      },
-    });
+  const picking = useChatPicking(epicId, visit.view, (view) => {
+    changeLesson(visit, { view });
   });
-  useEffect(
-    () =>
-      subscribeDoneChange(epicId, (done) => {
-        showDone(done);
-      }),
-    [epicId],
-  );
   const failed = visit.save === "failed";
   return (
     <>
@@ -73,14 +60,13 @@ export function MigrationLessonContent(props: {
       <BeforeNowView
         pairs={pairs}
         state={visit.view}
-        onStateChange={(view) => {
-          changeLesson(visit, { view });
-        }}
-        nowSlot={<RoleChangeHeading epicId={epicId} />}
+        onStateChange={picking.change}
+        pickable={picking.pickable}
+        nowSlot={<ChatsHeading epicId={epicId} picking={picking} />}
         showsNumbers={areWhole}
         archived={archived}
         notKnownLine={notKnownLine}
-        nowRowEnd={nowRowEnd}
+        nowRowEnd={nowRowEndWith(picking)}
       />
       <LessonBottomLine
         boxLabel="Don't show for other migrated tasks"
@@ -102,6 +88,8 @@ function notKnownLine(chat: BeforeNowChat): ReactNode {
   return <NotKnownChatLine chatId={chat.id} />;
 }
 
-function nowRowEnd(chat: BeforeNowChat): ReactNode {
-  return <ChatChangeRowEnd chatId={chat.id} />;
+function nowRowEndWith(
+  picking: ChatPicking,
+): (chat: BeforeNowChat) => ReactNode {
+  return (chat) => <ChatChangeRowEnd chatId={chat.id} picking={picking} />;
 }

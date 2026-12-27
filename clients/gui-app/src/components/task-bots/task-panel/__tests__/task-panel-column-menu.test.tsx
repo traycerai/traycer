@@ -10,6 +10,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -215,6 +216,7 @@ function menuOrder(menu: HTMLElement): string[] {
 }
 
 let sessionHandle: OpenedStoreForTest | null = null;
+let queryClient: QueryClient;
 
 function ensureSessionHandle(): OpenedStoreForTest {
   if (sessionHandle === null) {
@@ -244,21 +246,29 @@ function renderMenu(drawer: boolean): RenderResult {
     </TooltipProvider>
   );
   return render(
-    drawer ? (
-      <TaskPanelDrawerContext value={() => undefined}>
-        <TaskPanelDrawerFrontItemsContext
-          value={
-            <DropdownMenuItem data-testid="front-item">
-              Detailed view
-            </DropdownMenuItem>
-          }
-        >
-          {tree}
-        </TaskPanelDrawerFrontItemsContext>
-      </TaskPanelDrawerContext>
-    ) : (
-      tree
-    ),
+    <QueryClientProvider client={queryClient}>
+      {drawer ? (
+        <TaskPanelDrawerContext value={() => undefined}>
+          <TaskPanelDrawerFrontItemsContext
+            value={
+              <DropdownMenuItem data-testid="front-item">
+                Detailed view
+              </DropdownMenuItem>
+            }
+          >
+            {tree}
+          </TaskPanelDrawerFrontItemsContext>
+        </TaskPanelDrawerContext>
+      ) : (
+        tree
+      )}
+    </QueryClientProvider>,
+  );
+}
+
+function withQueryClient(children: ReactNode): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
 }
 
@@ -268,6 +278,7 @@ async function openMenu(): Promise<HTMLElement> {
 }
 
 beforeEach(() => {
+  queryClient = new QueryClient();
   state.severity = "steady";
   state.paused = false;
   state.hasDashboard = true;
@@ -468,11 +479,13 @@ describe("the dot on the menu's button", () => {
 
     state.severity = "warning";
     view.rerender(
-      <TooltipProvider>
-        <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
-        </EpicSessionContext>
-      </TooltipProvider>,
+      withQueryClient(
+        <TooltipProvider>
+          <EpicSessionContext value={ensureSessionHandle()}>
+            <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
+          </EpicSessionContext>
+        </TooltipProvider>,
+      ),
     );
     expect(screen.getByTestId("task-panel-more-status").className).toContain(
       "bg-warning",
@@ -481,11 +494,13 @@ describe("the dot on the menu's button", () => {
 
     state.severity = "danger";
     view.rerender(
-      <TooltipProvider>
-        <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
-        </EpicSessionContext>
-      </TooltipProvider>,
+      withQueryClient(
+        <TooltipProvider>
+          <EpicSessionContext value={ensureSessionHandle()}>
+            <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
+          </EpicSessionContext>
+        </TooltipProvider>,
+      ),
     );
     expect(screen.getByTestId("task-panel-more-status").className).toContain(
       "bg-destructive",
@@ -494,11 +509,13 @@ describe("the dot on the menu's button", () => {
 
     state.severity = "steady";
     view.rerender(
-      <TooltipProvider>
-        <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
-        </EpicSessionContext>
-      </TooltipProvider>,
+      withQueryClient(
+        <TooltipProvider>
+          <EpicSessionContext value={ensureSessionHandle()}>
+            <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
+          </EpicSessionContext>
+        </TooltipProvider>,
+      ),
     );
     expect(screen.queryByTestId("task-panel-more-status")).toBeNull();
     expect(more().getAttribute("aria-label")).toBe("More");
@@ -536,11 +553,13 @@ describe("the dot on the menu's button", () => {
       });
     });
     view.rerender(
-      <TooltipProvider>
-        <EpicSessionContext value={handle}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
-        </EpicSessionContext>
-      </TooltipProvider>,
+      withQueryClient(
+        <TooltipProvider>
+          <EpicSessionContext value={handle}>
+            <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
+          </EpicSessionContext>
+        </TooltipProvider>,
+      ),
     );
 
     expect(screen.getByTestId("task-panel-more-status").className).toContain(
@@ -672,25 +691,27 @@ describe("the phone drawer's menu", () => {
 
     state.severity = "warning";
     view.rerender(
-      <TaskPanelDrawerContext value={() => undefined}>
-        <TaskPanelDrawerFrontItemsContext
-          value={
-            <DropdownMenuItem data-testid="front-item">
-              Detailed view
-            </DropdownMenuItem>
-          }
-        >
-          <TooltipProvider>
-            <EpicSessionContext value={handle}>
-              <TaskPanelMoreMenu
-                epicId="epic-1"
-                tabId="tab-1"
-                titleRow={false}
-              />
-            </EpicSessionContext>
-          </TooltipProvider>
-        </TaskPanelDrawerFrontItemsContext>
-      </TaskPanelDrawerContext>,
+      withQueryClient(
+        <TaskPanelDrawerContext value={() => undefined}>
+          <TaskPanelDrawerFrontItemsContext
+            value={
+              <DropdownMenuItem data-testid="front-item">
+                Detailed view
+              </DropdownMenuItem>
+            }
+          >
+            <TooltipProvider>
+              <EpicSessionContext value={handle}>
+                <TaskPanelMoreMenu
+                  epicId="epic-1"
+                  tabId="tab-1"
+                  titleRow={false}
+                />
+              </EpicSessionContext>
+            </TooltipProvider>
+          </TaskPanelDrawerFrontItemsContext>
+        </TaskPanelDrawerContext>,
+      ),
     );
     expect(screen.getByTestId("task-panel-more-status").className).toContain(
       "bg-warning",

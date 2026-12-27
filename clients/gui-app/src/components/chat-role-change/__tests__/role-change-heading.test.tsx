@@ -19,6 +19,7 @@ import {
   type RoleChangeRig,
 } from "./role-change-rig";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
+import type { ChatPicking } from "@/components/chat-role-change/use-chat-picking";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import {
   roleChangeKey,
@@ -188,7 +189,17 @@ describe("the role-change heading", () => {
       parentKind: "chat",
     });
     const rig = await openRoleChangeWindow([parent, other, target, worker]);
-    render(<ChatChangeRowEnd chatId="worker" />, { wrapper: rig.wrapper });
+    const picking: ChatPicking = {
+      offered: new Map(),
+      pickable: new Set(),
+      picked: [],
+      areLatest: false,
+      change: () => undefined,
+      pickNoOthers: () => undefined,
+    };
+    render(<ChatChangeRowEnd chatId="worker" picking={picking} />, {
+      wrapper: rig.wrapper,
+    });
     const started = startWorkerChange(rig, "worker", "target");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));

@@ -15,7 +15,6 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 export interface RoleChange {
   readonly epicId: string;
   readonly hostId: string;
-  /** More than one is refused for now. */
   readonly chats: readonly { readonly id: string; readonly kind: ChatKind }[];
   readonly place: ChatRolePlace;
 }
@@ -30,9 +29,6 @@ export type RefusalCause = NonNullable<ForeseenChange["stopped"]>;
 
 /** The app's own reason: the computer is known to be off, nothing was sent. */
 export const COMPUTER_IS_OFF = "computer-is-off";
-
-/** The app's own reason: several chats were picked, nothing was sent. */
-export const ONE_AT_A_TIME = "one-at-a-time";
 
 export interface Refusal extends RefusalCause {
   readonly hostId: string;
@@ -72,37 +68,55 @@ export interface RoleChangeQuestion {
   /** The `order` of the press that asks. */
   readonly press: number;
   readonly epicId: string;
+  /** The bot it is about, or the first of several. */
   readonly chatId: string;
   readonly place: ChatRolePlace;
   readonly about:
-    | { readonly kind: "goes-along"; readonly along: GoingAlong }
+    | {
+        readonly kind: "goes-along";
+        /** How many bots become workers. */
+        readonly bots: number;
+        /** What goes along with all of them. */
+        readonly along: GoingAlong;
+      }
     | {
         readonly kind: "connected";
         readonly connections: RefusalCause["connections"];
+        /** Others were picked too, and none of them was changed. */
+        readonly isForSeveral: boolean;
       };
   readonly answer: (goOn: boolean) => void;
 }
 
-/** The last change of a task that is done. */
+/** What the last press in a task has changed. It grows until the press ends. */
 export interface DoneChange {
   /** The `order` of its press. */
   readonly order: number;
+  /** The computer of `chatId`. */
   readonly hostId: string;
   readonly chatId: string;
+  /** The other picked chats that are there now. */
+  readonly others: readonly string[];
   readonly place: ChatRolePlace;
+}
+
+/** What the heading over the chats of a task says. */
+export interface HeadingWord {
+  /**
+   * The last press that had a say, also when it left nothing to say: one before
+   * it has none any more.
+   */
+  readonly order: number;
+  readonly done: DoneChange | null;
+  /** Why none of several picked chats was changed. */
+  readonly stopped: "too-many" | "picked-together" | null;
 }
 
 interface RoleChangeState {
   /** By person, task and chat. */
   readonly changes: ReadonlyMap<string, ChatChange>;
-  /**
-   * By person and task. `order` is the last press that had a say, also when it
-   * left nothing to say: one before it has none any more.
-   */
-  readonly headings: ReadonlyMap<
-    string,
-    { readonly order: number; readonly done: DoneChange | null }
-  >;
+  /** By person and task. */
+  readonly headings: ReadonlyMap<string, HeadingWord>;
   readonly questions: readonly RoleChangeQuestion[];
 }
 
@@ -177,11 +191,12 @@ export function useChatChange(
 }
 
 export function useDoneChange(epicId: string): DoneChange | null {
-  const personId = useCloudChatViewerId();
-  return useRoleChangeStore(
-    (state) =>
-      state.headings.get(roleChangeKey(personId, epicId))?.done ?? null,
-  );
+  return useHeadingWord(epicId)?.done ?? null;
+}
+
+export function useHeadingWord(epicId: string): HeadingWord | null {
+  const key = roleChangeKey(useCloudChatViewerId(), epicId);
+  return useRoleChangeStore((state) => state.headings.get(key) ?? null);
 }
 
 /** Says nothing of `done` any more, also when its chat comes back. */
@@ -196,7 +211,10 @@ export function dropDoneChange(epicId: string, done: DoneChange): void {
   });
 }
 
-/** Calls `onDone` with each change of the task that is done from now on. */
+/**
+ * Calls `onDone` with each change of the task that is done from now on, and
+ * again when the same press has changed more.
+ */
 export function subscribeDoneChange(
   epicId: string,
   onDone: (done: DoneChange) => void,
@@ -204,7 +222,6 @@ export function subscribeDoneChange(
   return useRoleChangeStore.subscribe((now, before) => {
     const key = roleChangeKey(readCloudChatViewerId(), epicId);
     const done = now.headings.get(key)?.done ?? null;
-    if (done !== null && done.order !== before.headings.get(key)?.done?.order)
-      onDone(done);
+    if (done !== null && done !== before.headings.get(key)?.done) onDone(done);
   });
 }

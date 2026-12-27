@@ -1,4 +1,10 @@
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   asBot,
@@ -17,6 +23,8 @@ import {
 } from "./role-change-rig";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { changeChatRoles } from "@/lib/chat-role-change/change-chat-role";
+import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
 import {
   roleChangeKey,
   useRoleChangeStore,
@@ -90,7 +98,7 @@ describe("the role change sender", () => {
     expect(rig.host.asked).toHaveLength(1);
   });
 
-  it("refuses a multi-chat press while leaving an earlier chat in flight", async () => {
+  it("sends nothing for several chats while one of them is on its way", async () => {
     const third = roleChangeChat("third", {
       createdAt: 4,
       chatKind: "agent",
@@ -103,31 +111,35 @@ describe("the role change sender", () => {
     await chooseFor("worker", OWN);
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     const requestCount = rig.host.requests.length;
-    await rig.startChange({
-      epicId: rig.epicId,
-      hostId: ROLE_CHANGE_HOST_ID,
-      chats: [
-        { id: "worker", kind: "agent" },
-        { id: "second", kind: "agent" },
-        { id: "third", kind: "agent" },
-      ],
-      place: { kind: "bot" },
+    const workerNow = rig.chatRecord("worker");
+    const secondNow = rig.chatRecord("second");
+    const thirdNow = rig.chatRecord("third");
+    if (
+      workerNow === undefined ||
+      secondNow === undefined ||
+      thirdNow === undefined
+    )
+      throw new Error("the picked chats must remain in the task list");
+    const wayTo = renderHook(() => useRoleChangeWay(), {
+      wrapper: rig.wrapper,
     });
+    await changeChatRoles(
+      rig.epicId,
+      [workerNow, secondNow, thirdNow],
+      { kind: "bot" },
+      wayTo.result.current,
+    );
+
+    expect(rig.host.requests).toHaveLength(requestCount);
     expect(
       useRoleChangeStore
         .getState()
         .changes.get(roleChangeKey(ROLE_CHANGE_VIEWER, rig.epicId, "worker"))
         ?.kind,
     ).toBe("on-its-way");
-    await screen.findAllByText(/only one chat can be changed at a time/);
-    expect(
-      screen.queryByRole("button", { name: "Try again: second" }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Try again: third" }),
-    ).toBeNull();
-    expect(rig.host.requests).toHaveLength(requestCount);
-    expect(rig.office.requests).toHaveLength(0);
+    rig.host.setListChats([parent, asBot(worker), second, third]);
+    rig.host.respondNext(changedAnswer(["worker"], { statuses: undefined }));
+    await findSentence("worker is a bot now");
     expect(rig.host.changeRequests).toHaveLength(1);
   });
 

@@ -56,6 +56,7 @@ function Question(props: { readonly question: RoleChangeQuestion }): ReactNode {
           <GoesAlong
             chatId={chatId}
             place={place}
+            bots={about.bots}
             along={about.along}
             answer={answer}
           />
@@ -64,6 +65,7 @@ function Question(props: { readonly question: RoleChangeQuestion }): ReactNode {
             epicId={epicId}
             chatId={chatId}
             connections={about.connections}
+            isForSeveral={about.isForSeveral}
             answer={answer}
           />
         )}
@@ -81,27 +83,30 @@ function useBotName(chatId: string): string {
 function GoesAlong(props: {
   readonly chatId: string;
   readonly place: RoleChangeQuestion["place"];
+  readonly bots: number;
   readonly along: GoingAlong;
   readonly answer: RoleChangeQuestion["answer"];
 }): ReactNode {
-  const { place, answer } = props;
+  const { place, bots, answer } = props;
   const name = useBotName(props.chatId);
   const newBotName = useBotName(place.kind === "bot" ? "" : place.botChatId);
   return (
     <>
       <DialogHeader>
         <DialogTitle className="wrap-anywhere">
-          Make “{name}” a worker?
+          {bots === 1
+            ? `Make “${name}” a worker?`
+            : `Make ${countOf(bots, "bot")} workers?`}
         </DialogTitle>
         <DialogDescription className="wrap-anywhere">
           {[
             `You will write to ${newBotName} instead.`,
-            ...alongSentences(props.along),
+            ...alongSentences(props.along, bots === 1),
           ].join(" ")}
         </DialogDescription>
       </DialogHeader>
       <Buttons
-        label="Make worker"
+        label={bots === 1 ? "Make worker" : "Make workers"}
         disabled={false}
         onCancel={() => {
           answer(false);
@@ -114,17 +119,18 @@ function GoesAlong(props: {
   );
 }
 
-function alongSentences({
-  workers,
-  threadsToBots,
-  archivedThreadsToBots,
-}: GoingAlong): readonly string[] {
+function alongSentences(
+  { workers, threadsToBots, archivedThreadsToBots }: GoingAlong,
+  isOneBot: boolean,
+): readonly string[] {
+  const whose = isOneBot ? "Its" : "Their";
+  const them = isOneBot ? "it" : "them";
   return [
     {
       n: workers,
       noun: "worker",
-      one: "comes with it",
-      more: "come with it",
+      one: `comes with ${them}`,
+      more: `come with ${them}`,
     },
     {
       n: threadsToBots,
@@ -139,7 +145,7 @@ function alongSentences({
       more: "become archived bots",
     },
   ].flatMap(({ n, noun, one, more }) =>
-    n === 0 ? [] : [`Its ${countOf(n, noun)} ${n === 1 ? one : more}.`],
+    n === 0 ? [] : [`${whose} ${countOf(n, noun)} ${n === 1 ? one : more}.`],
   );
 }
 
@@ -150,6 +156,7 @@ function Connected(props: {
     RoleChangeQuestion["about"],
     { readonly kind: "connected" }
   >["connections"];
+  readonly isForSeveral: boolean;
   readonly answer: RoleChangeQuestion["answer"];
 }): ReactNode {
   const { epicId, chatId, answer } = props;
@@ -182,6 +189,7 @@ function Connected(props: {
           {inChannels
             ? `Only a bot can be connected to ${names}. Remove it from ${names} first. Then you can change it.`
             : "Only a bot can have a trigger. Remove it first. Then you can change it."}
+          {props.isForSeveral ? " Nothing was changed." : null}
         </DialogDescription>
       </DialogHeader>
       <Buttons

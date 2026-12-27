@@ -1,14 +1,13 @@
 import { useRef, type ComponentProps, type ReactNode } from "react";
+import { ChangePickedTo } from "@/components/chat-role-change/change-picked-to";
 import { ChangeTo } from "@/components/chat-role-change/change-to";
+import type { ChatPicking } from "@/components/chat-role-change/use-chat-picking";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
-import { wholeChatList } from "@/components/migration-lesson/use-lesson-rows";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   changeChatRole,
   refuseWhileOff,
@@ -25,17 +24,13 @@ import {
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
 import {
-  offeredPlaces,
   useComputerIsOff,
-  useLacksRoleChange,
-  useSupportedChanges,
   type OfferedPlace,
 } from "@/lib/chat-role-change/supported-changes";
 import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
 import { displayTitle } from "@/lib/display-title";
-import { isEditableRole } from "@/lib/epic-permissions";
-import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
+import { countOf } from "@/lib/task-bots/bot-rules-copy";
 import { cn } from "@/lib/utils";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -56,11 +51,17 @@ const UNSEEN_UNTIL_LIT = "not-group-data-lit/chat-row:hidden";
 /** "Change to…" at the end of a chat's row, and how its last press went. */
 export function ChatChangeRowEnd(props: {
   readonly chatId: string;
+  readonly picking: ChatPicking;
 }): ReactNode {
   const epicId = useEpicStore((state) => state.epicId);
   const chat = useEpicStore((state) => chatRow(state.chats.byId, props.chatId));
   return chat === null || chat.hostId === null ? null : (
-    <RowEnd epicId={epicId} chat={chat} hostId={chat.hostId} />
+    <RowEnd
+      epicId={epicId}
+      chat={chat}
+      hostId={chat.hostId}
+      picking={props.picking}
+    />
   );
 }
 
@@ -68,6 +69,7 @@ interface RowEndProps {
   readonly epicId: string;
   readonly chat: ChatProjection;
   readonly hostId: string;
+  readonly picking: ChatPicking;
 }
 
 function RowEnd(props: RowEndProps): ReactNode {
@@ -152,11 +154,11 @@ function ChangeButton(
     readonly onPress: () => void;
   },
 ): ReactNode {
-  const { epicId, chat, hostId, refused } = props;
-  const offered = useOfferedPlaces(props);
+  const { epicId, chat, hostId, picking, refused } = props;
+  const offered = picking.offered.get(chat.id);
   const isOff = useComputerIsOff(hostId);
   const wayTo = useRoleChangeWay();
-  if (offered === null || chat.chatKind === undefined) return null;
+  if (offered === undefined || chat.chatKind === undefined) return null;
   const { id, chatKind } = chat;
   const changeTo = (place: ChatRolePlace): void => {
     const chats = [{ id, kind: chatKind }];
@@ -176,14 +178,67 @@ function ChangeButton(
         }}
       />
     ) : null;
-  const list = (
+  return (
+    <>
+      {tryAgain}
+      <ListButton
+        {...props}
+        name={name}
+        offered={offered}
+        isOff={isOff}
+        isAgain={again !== null && place === null}
+        className={cn(
+          "my-0.5",
+          refused === null && UNSEEN_UNTIL_POINTED_AT,
+          tryAgain !== null && UNSEEN_UNTIL_LIT,
+        )}
+        onChoose={changeTo}
+      />
+    </>
+  );
+}
+
+/** The button with the list, for all that are picked when the chat is too. */
+function ListButton(
+  props: RowEndProps & {
+    readonly name: string;
+    readonly offered: readonly OfferedPlace[];
+    readonly isOff: boolean;
+    /** It says "Try again", for a chat that no place was chosen for. */
+    readonly isAgain: boolean;
+    readonly className: string;
+    readonly onPress: () => void;
+    readonly onChoose: (place: ChatRolePlace) => void;
+  },
+): ReactNode {
+  const { epicId, chat, hostId, picking, name, isOff, isAgain } = props;
+  const isPicked = picking.picked.some(({ id }) => id === chat.id);
+  const button = (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      aria-label={`Change to… ${isPicked ? countOf(picking.picked.length, "chat") : name}`}
+      className={props.className}
+      onClick={() => {
+        if (!isPicked) picking.pickNoOthers(chat.id);
+      }}
+    >
+      Change to…
+    </Button>
+  );
+  return isPicked && !isAgain ? (
+    <ChangePickedTo epicId={epicId} picking={picking} onChange={props.onPress}>
+      {button}
+    </ChangePickedTo>
+  ) : (
     <ChangeTo
       // An open list closes when the chat moves or its computer goes off.
       key={JSON.stringify([standingOf(chat), isOff])}
       epicId={epicId}
       chat={chat}
-      offered={offered}
-      onChoose={changeTo}
+      offered={props.offered}
+      onChoose={props.onChoose}
       onPressInstead={
         isOff
           ? () => {
@@ -192,30 +247,8 @@ function ChangeButton(
           : null
       }
     >
-      {again === null || place !== null ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          aria-label={`Change to… ${name}`}
-          className={cn(
-            "my-0.5",
-            refused === null && UNSEEN_UNTIL_POINTED_AT,
-            tryAgain !== null && UNSEEN_UNTIL_LIT,
-          )}
-        >
-          Change to…
-        </Button>
-      ) : (
-        <TryAgain name={name} />
-      )}
+      {isAgain ? <TryAgain name={name} /> : button}
     </ChangeTo>
-  );
-  return (
-    <>
-      {tryAgain}
-      {list}
-    </>
   );
 }
 
@@ -234,46 +267,4 @@ function TryAgain({
       Try again
     </Button>
   );
-}
-
-function isOwnBotOrWorker(chat: ChatProjection): boolean {
-  return (
-    chat.chatKind !== "thread" &&
-    chat.threadOf === undefined &&
-    chat.ownedByViewer &&
-    chat.archivedAt === null &&
-    !chat.pendingMove
-  );
-}
-
-/**
- * What the list of the chat offers, `null` where it has no button. Nothing yet
- * for a computer that is off and was not asked before.
- */
-function useOfferedPlaces({
-  epicId,
-  chat,
-  hostId,
-}: RowEndProps): readonly OfferedPlace[] | null {
-  const supported = useSupportedChanges(epicId, hostId);
-  const isOff = useComputerIsOff(hostId);
-  const lacksChange = useLacksRoleChange(hostId);
-  const powers = useChatRowPowers(chat.id, hostId);
-  const mayEdit = isEditableRole(useEpicPermissionRole());
-  const isAssistants = useIsAssistantTask(epicId);
-  const isListWhole = useEpicStore((state) => wholeChatList(state) !== null);
-  const { chatKind } = chat;
-  if (
-    chatKind === undefined ||
-    !isOwnBotOrWorker(chat) ||
-    powers !== "full" ||
-    !mayEdit ||
-    isAssistants ||
-    // Nothing is sent to a computer that is off, so there it does not matter.
-    (!isListWhole && !isOff)
-  )
-    return null;
-  if (supported === null) return isOff && !lacksChange ? [] : null;
-  const offered = offeredPlaces(supported, chatKind);
-  return offered.length === 0 ? null : offered;
 }

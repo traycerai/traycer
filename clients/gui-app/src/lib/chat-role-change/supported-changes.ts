@@ -1,10 +1,12 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import {
   useQueryClient,
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
+import { useShallow } from "zustand/react/shallow";
 import type { RequiredHostMethodVersion } from "@traycer-clients/shared/host-transport/host-messenger";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { PreviewChatRoleChangeResponse } from "@traycer/protocol/host/epic/chat-role-change";
@@ -17,13 +19,17 @@ import {
   useHostStreamClientBindingFor,
   type HostStreamClientBinding,
 } from "@/hooks/host/use-host-stream-client-for";
-import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import {
+  readHostMethodSupport,
+  useHostMethodSupport,
+} from "@/hooks/host/use-host-supports-method";
 import {
   ownerCannotServe,
   readSelectionFleetSnapshot,
   subscribeRecordWriteRouting,
 } from "@/lib/host/owner-gone-write-routing";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
+import { movesQueryState } from "@/lib/query/subscribe-to-query-family";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { queryKeys } from "@/lib/query-keys";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -120,6 +126,52 @@ export function useSupportedChanges(
     readSupportedChanges(queryClient, personId, epicId, hostId),
   );
   return useLacksRoleChange(hostId) ? null : supported;
+}
+
+/**
+ * {@link useSupportedChanges} for several computers, `null` for one that has
+ * not said yet. One that is known to lack a method is not in it.
+ */
+export function useSupportedChangesOf(
+  epicId: string,
+  hostIds: readonly string[],
+): ReadonlyMap<string, SupportedChanges | null> {
+  const queryClient = useQueryClient();
+  const personId = useCloudChatViewerId();
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const hashes = hostIds.map((hostId) => {
+        const queryKey = supportedChangesKey(personId, epicId, hostId);
+        return queryClient.defaultQueryOptions({ queryKey }).queryHash;
+      });
+      const stopAnswers = queryClient.getQueryCache().subscribe((event) => {
+        if (hashes.includes(event.query.queryHash) && movesQueryState(event))
+          onChange();
+      });
+      const stopManifests = subscribeNegotiatedManifests(onChange);
+      return () => {
+        stopAnswers();
+        stopManifests();
+      };
+    },
+    [queryClient, personId, epicId, hostIds],
+  );
+  const read = useShallow(
+    () =>
+      new Map(
+        hostIds
+          .filter(
+            (hostId) =>
+              readHostMethodSupport(hostId, ASK_METHOD) !== false &&
+              readHostMethodSupport(hostId, CHANGE_METHOD) !== false,
+          )
+          .map((hostId) => [
+            hostId,
+            readSupportedChanges(queryClient, personId, epicId, hostId),
+          ]),
+      ),
+  );
+  return useSyncExternalStore(subscribe, () => read(null));
 }
 
 /**
@@ -235,4 +287,12 @@ export function useComputerIsOff(hostId: string): boolean {
   return useSyncExternalStore(subscribeRecordWriteRouting, () =>
     computerIsOff(hostId),
   );
+}
+
+/** Which of the computers are off. */
+export function useComputersOff(
+  hostIds: readonly string[],
+): ReadonlySet<string> {
+  const read = useShallow(() => new Set(hostIds.filter(computerIsOff)));
+  return useSyncExternalStore(subscribeRecordWriteRouting, () => read(null));
 }

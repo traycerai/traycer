@@ -1,7 +1,6 @@
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   COMPUTER_IS_OFF,
-  ONE_AT_A_TIME,
   type Refusal,
 } from "@/lib/chat-role-change/role-change-store";
 import { ownValue } from "@/lib/own-value";
@@ -37,7 +36,6 @@ const CAUSES: Readonly<Partial<Record<string, string>>> = {
   "bot-on-another-computer": BOT_CANNOT,
   "under-itself": BOT_CANNOT,
   "changed-since-asked": "it was changed somewhere else",
-  [ONE_AT_A_TIME]: "only one chat can be changed at a time",
 };
 
 function causeWords(
@@ -49,6 +47,12 @@ function causeWords(
       return `${computer} is offline`;
     case "clock-wrong":
       return `the clock on ${computer} is wrong`;
+    case "connected": {
+      const channel = connections.find(({ kind }) => kind === "channel");
+      return channel === undefined
+        ? "it has a trigger"
+        : `it is connected to ${connectorProviderLabel(channel.provider)}`;
+    }
     case "outside-conversation": {
       const provider = connections.at(0)?.provider;
       return provider === undefined
@@ -75,7 +79,6 @@ export function canTryAgain({ reason }: Refusal): boolean {
     case "bot-on-another-computer":
     case "under-itself":
     case "on-another-computer":
-    case ONE_AT_A_TIME:
       return false;
     default:
       return true;

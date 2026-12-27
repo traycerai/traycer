@@ -30,9 +30,29 @@ import {
 import { TaskPanelMoreMenu } from "../task-panel";
 
 const tileNavigation = vi.hoisted(() => ({ openTile: vi.fn() }));
+const taskChatsEntry = vi.hoisted(() => ({ enabled: false }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigation,
 }));
+vi.mock(
+  "@/components/chat-role-change/task-chats-window",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/chat-role-change/task-chats-window")
+      >();
+    const { DropdownMenuItem } = await import("@/components/ui/dropdown-menu");
+    return {
+      ...actual,
+      TaskChatsMenuItem: (props: { readonly onSelect: () => void }) =>
+        taskChatsEntry.enabled ? (
+          <DropdownMenuItem onSelect={props.onSelect}>
+            Bots, threads and workers
+          </DropdownMenuItem>
+        ) : null,
+    };
+  },
+);
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
@@ -139,6 +159,7 @@ function resizeTo(width: number): void {
 
 beforeEach(() => {
   tileNavigation.openTile.mockClear();
+  taskChatsEntry.enabled = false;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
 
@@ -155,7 +176,8 @@ describe.each([
     resizeTo(width);
   });
 
-  it("offers Workers then Office between Usage and Clean up worktrees", async () => {
+  it("offers Workers, Office, then the chat window between Usage and Clean up worktrees", async () => {
+    taskChatsEntry.enabled = true;
     mountMenu(true, "with-usage", true);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
 
@@ -163,13 +185,35 @@ describe.each([
     const usage = labels.findIndex((label) => label.startsWith("Usage"));
     const workers = labels.indexOf("Workers");
     const office = labels.indexOf("Office");
+    const chats = labels.indexOf("Bots, threads and workers");
     const sweep = labels.findIndex((label) =>
       label.startsWith("Clean up worktrees"),
     );
     expect(usage).toBeGreaterThanOrEqual(0);
     expect(workers).toBe(usage + 1);
     expect(office).toBe(workers + 1);
-    expect(sweep).toBe(office + 1);
+    expect(chats).toBe(office + 1);
+    expect(sweep).toBe(chats + 1);
+  });
+
+  it("opens the chat window from the menu and returns focus to the ellipsis after Done", async () => {
+    taskChatsEntry.enabled = true;
+    mountMenu(true, "with-usage", true);
+    const user = userEvent.setup();
+    const more = screen.getByTestId("task-panel-more");
+    await user.click(more);
+    await user.click(
+      screen.getByRole("menuitem", { name: "Bots, threads and workers" }),
+    );
+
+    await screen.findByRole("dialog", { name: "Bots, threads and workers" });
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
+      ).toBeNull(),
+    );
+    expect(document.activeElement).toBe(more);
   });
 
   it("opens the office tile when it is chosen", async () => {

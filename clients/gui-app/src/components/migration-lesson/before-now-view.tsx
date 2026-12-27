@@ -11,9 +11,11 @@ import {
   type BeforeNowRow,
   type NowGroup,
 } from "@/components/migration-lesson/before-now-pairs";
-import type {
-  BeforeNowSide,
-  BeforeNowState,
+import {
+  afterPress,
+  type BeforeNowSide,
+  type BeforeNowState,
+  type RowPress,
 } from "@/components/migration-lesson/before-now-state";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -45,6 +47,8 @@ export function BeforeNowView(props: {
   readonly pairs: readonly BeforeNowPair[];
   readonly state: BeforeNowState;
   readonly onStateChange: (state: BeforeNowState) => void;
+  /** The chats that can be picked together. */
+  readonly pickable: ReadonlySet<string>;
   /** What stands at the end of the heading of Now. */
   readonly nowSlot: ReactNode;
   /** Whether every chat is there, so that they can be counted. */
@@ -56,21 +60,19 @@ export function BeforeNowView(props: {
   /** What stands at the end of a chat's row, on the right. */
   readonly nowRowEnd: ((chat: BeforeNowChat) => ReactNode) | null;
 }): ReactNode {
-  const { archived, showsNumbers } = props;
+  const { archived, showsNumbers, state } = props;
+  const groups = props.pairs.flatMap((pair) => pair.now);
   const list: List = {
-    ...listActions(props.pairs, props.state, props.onStateChange),
+    ...listActions(groups, props),
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
     showsNumbers,
+    isSearched: false,
   };
   const chatCount = props.pairs.reduce((n, p) => n + countChats(p.before), 0);
   return (
     <BeforeNowHalves
-      spoken={
-        props.state.lit === null
-          ? null
-          : changeOf(props.pairs, props.state.lit.chatId)
-      }
+      spoken={changeOf(groups, state)}
       beforeCount={showsNumbers ? countOf(chatCount, "chat") : null}
       nowTitle="Now"
       nowCount={showsNumbers ? nowCounts(props.pairs) : null}
@@ -104,6 +106,56 @@ export function BeforeNowView(props: {
 }
 
 /**
+ * The chats as they are now, alone and in the whole width. It fills the height
+ * its flex column leaves.
+ */
+export function NowView(props: {
+  readonly groups: readonly NowGroup[];
+  /** `groups` hold what was searched for: all of it is shown. */
+  readonly isSearched: boolean;
+  readonly state: BeforeNowState;
+  readonly onStateChange: (state: BeforeNowState) => void;
+  readonly pickable: ReadonlySet<string>;
+  /** "5 bots, 2 threads", `null` while not every chat is there. */
+  readonly count: string | null;
+  /** What stands at the end of the heading. */
+  readonly slot: ReactNode;
+  readonly notKnownLine: (chat: BeforeNowChat) => ReactNode;
+  readonly nowRowEnd: (chat: BeforeNowChat) => ReactNode;
+  /** What stands under the last chat. */
+  readonly children: ReactNode;
+}): ReactNode {
+  const { groups, state } = props;
+  const list: List = {
+    ...listActions(groups, props),
+    notKnownLine: props.notKnownLine,
+    nowRowEnd: props.nowRowEnd,
+    showsNumbers: props.count !== null,
+    isSearched: props.isSearched,
+  };
+  return (
+    <div className="@container flex min-h-0 flex-1 flex-col">
+      <p role="status" className="sr-only">
+        {changeOf(groups, state)}
+      </p>
+      <div className="shrink-0 border-b border-border/60">
+        <Heading title={null} count={props.count}>
+          {props.slot}
+        </Heading>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className={HALF}>
+          {groups.map((group) => (
+            <GroupRows key={group.top.id} group={group} list={list} />
+          ))}
+        </div>
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
+/**
  * The three words, and under them two halves with their headings: the rows are
  * the caller's.
  *
@@ -132,11 +184,11 @@ function BeforeNowHalves(props: {
           className="absolute inset-y-0 left-0 w-1/2 border-r border-border/60 bg-foreground/3"
         />
         <div className="relative grid shrink-0 grid-cols-2 border-b border-border/60">
-          <Heading title="Before" count={props.beforeCount} />
+          <Heading title="Before" count={props.beforeCount}>
+            {null}
+          </Heading>
           <Heading title={props.nowTitle} count={props.nowCount}>
-            <div className="min-w-0 text-muted-foreground @2xl:ml-auto">
-              {props.nowSlot}
-            </div>
+            {props.nowSlot}
           </Heading>
         </div>
         <div className="relative min-h-0 flex-1 overflow-y-auto">
@@ -232,7 +284,7 @@ export function BeforeNowShapes(props: {
 }
 
 interface ListActions extends BeforeNowState {
-  readonly press: (chatId: string, from: BeforeNowSide) => void;
+  readonly press: (press: RowPress) => void;
   readonly toggle: (topId: string) => void;
 }
 
@@ -240,29 +292,28 @@ interface List extends ListActions {
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
   readonly nowRowEnd: ((chat: BeforeNowChat) => ReactNode) | null;
   readonly showsNumbers: boolean;
+  /** It holds what was searched for, and shows all of it. */
+  readonly isSearched: boolean;
 }
 
 function listActions(
-  pairs: readonly BeforeNowPair[],
-  state: BeforeNowState,
-  onStateChange: (state: BeforeNowState) => void,
+  groups: readonly NowGroup[],
+  {
+    state,
+    pickable,
+    onStateChange,
+  }: {
+    readonly state: BeforeNowState;
+    readonly pickable: ReadonlySet<string>;
+    readonly onStateChange: (state: BeforeNowState) => void;
+  },
 ): ListActions {
   const { lit, open } = state;
   return {
     lit,
     open,
-    press: (chatId, from) => {
-      if (lit?.chatId === chatId) {
-        onStateChange({ lit: null, open });
-        return;
-      }
-      const above = pairs
-        .flatMap((pair) => pair.now)
-        .find(({ workers }) => workers.some(({ chat }) => chat.id === chatId));
-      onStateChange({
-        lit: { chatId, from },
-        open: above === undefined ? open : new Set(open).add(above.top.id),
-      });
+    press: (press) => {
+      onStateChange(afterPress(state, press, groups, pickable));
     },
     toggle: (topId) => {
       const next = new Set(open);
@@ -284,12 +335,14 @@ function roleNow(chat: BeforeNowChat, top: BeforeNowChat): string | null {
     : `a worker for ${top.name}`;
 }
 
-/** The sentence spoken for a pressed chat: its other row is lit unspoken. */
+/** The sentence spoken for one lit chat: its other row is lit unspoken. */
 function changeOf(
-  pairs: readonly BeforeNowPair[],
-  chatId: string,
+  groups: readonly NowGroup[],
+  { lit }: BeforeNowState,
 ): string | null {
-  for (const { top, threads, workers } of pairs.flatMap((pair) => pair.now)) {
+  if (lit?.chatIds.length !== 1) return null;
+  const [chatId] = lit.chatIds;
+  for (const { top, threads, workers } of groups) {
     const chat = [top, ...[...threads, ...workers].map((row) => row.chat)].find(
       ({ id }) => id === chatId,
     );
@@ -319,7 +372,7 @@ function ChatRow(props: {
 }): ReactNode {
   const { chat, side, list } = props;
   const descriptionId = useId();
-  const lit = list.lit?.chatId === chat.id;
+  const lit = list.lit?.chatIds.includes(chat.id) === true;
   return (
     <div
       data-lit={lit || undefined}
@@ -330,14 +383,23 @@ function ChatRow(props: {
       )}
     >
       <button
-        ref={lit && list.lit.from !== side ? scrollIntoSight : undefined}
+        ref={
+          list.lit?.chatIds.at(-1) === chat.id && list.lit.from !== side
+            ? scrollIntoSight
+            : undefined
+        }
         type="button"
         aria-pressed={lit}
         aria-describedby={
           props.description === null ? undefined : descriptionId
         }
-        onClick={() => {
-          list.press(chat.id, side);
+        onClick={(event) => {
+          list.press({
+            chatId: chat.id,
+            from: side,
+            adds: event.ctrlKey || event.metaKey,
+            extends: event.shiftKey,
+          });
         }}
         style={{ paddingLeft: props.paddingLeft }}
         className={cn(
@@ -457,7 +519,7 @@ function GroupRows(props: {
 }): ReactNode {
   const { list } = props;
   const { top, threads, workers } = props.group;
-  const open = list.open.has(top.id);
+  const open = list.isSearched || list.open.has(top.id);
   return (
     <>
       <ChatRow
@@ -487,7 +549,7 @@ function GroupRows(props: {
           <ChatMark chat={chat} />
         </ChatRow>
       ))}
-      {workers.length > 0 ? (
+      {workers.length > 0 && !list.isSearched ? (
         <button
           type="button"
           aria-expanded={open}
@@ -587,8 +649,8 @@ function MovedLine(props: { readonly pair: BeforeNowPair }): ReactNode {
   );
 }
 
-/** The archived chats one side leaves out, at its end. */
-function ArchivedLine(props: { readonly count: number }): ReactNode {
+/** The archived chats a list leaves out, at its end. */
+export function ArchivedLine(props: { readonly count: number }): ReactNode {
   return (
     <p
       className={cn(
@@ -602,17 +664,22 @@ function ArchivedLine(props: { readonly count: number }): ReactNode {
 }
 
 function Heading(props: {
-  readonly title: string;
+  readonly title: string | null;
   readonly count: string | null;
-  readonly children?: ReactNode;
+  /** What stands at its end. */
+  readonly children: ReactNode;
 }): ReactNode {
   return (
     <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2.5 px-3 py-2 @2xl:px-5">
-      <h3 className="text-ui font-semibold">{props.title}</h3>
+      {props.title === null ? null : (
+        <h3 className="text-ui font-semibold">{props.title}</h3>
+      )}
       {props.count === null ? null : (
         <span className="text-muted-foreground">{props.count}</span>
       )}
-      {props.children}
+      <div className="min-w-0 text-muted-foreground empty:hidden @2xl:ml-auto">
+        {props.children}
+      </div>
     </div>
   );
 }
