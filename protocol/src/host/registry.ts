@@ -770,9 +770,13 @@ import {
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
+  hostFileCopyStatusV11,
+  hostFileCopyStatusUpgradeV10ToV11,
   hostFileTransferCloseV10,
   hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
+  hostFileTransferEnumerateV11,
+  hostFileTransferEnumerateUpgradeV10ToV11,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
   hostFileTransferReadV10,
@@ -12785,11 +12789,15 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.fileCopy.status": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFileCopyStatusV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFileCopyStatusV11,
+          upgradeFromPreviousVersion: hostFileCopyStatusUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -12811,11 +12819,15 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.fileTransfer.enumerate": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFileTransferEnumerateV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFileTransferEnumerateV11,
+          upgradeFromPreviousVersion: hostFileTransferEnumerateUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
