@@ -898,36 +898,95 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     );
   });
 
+  // `reported` is the environment in the computer's own snapshot: none while it
+  // is offline, and no environment while it is Local. An offline computer of an
+  // unlisted team is planned from what the store holds of it (`storedTeamId`).
   it.each([
-    { from: "team" as const, sourceName: "Alpha" },
-    { from: "local" as const, sourceName: "Personal" },
+    {
+      computer: "a team computer",
+      from: "team" as const,
+      reported: {
+        environmentId: TEST_TEAM_A_ENV_ID,
+        teamId: TEST_TEAM_A_ID,
+      },
+      listedTeamId: TEST_TEAM_A_ID,
+      sourceName: "Alpha",
+      storedTeamId: null,
+    },
+    {
+      computer: "a computer listed under its old team",
+      from: "team" as const,
+      reported: {
+        environmentId: TEST_TEAM_B_ENV_ID,
+        teamId: TEST_TEAM_B_ID,
+      },
+      listedTeamId: TEST_TEAM_A_ID,
+      sourceName: "Beta",
+      storedTeamId: null,
+    },
+    {
+      computer: "an offline team computer",
+      from: "team" as const,
+      reported: null,
+      listedTeamId: TEST_TEAM_A_ID,
+      sourceName: "Alpha",
+      storedTeamId: null,
+    },
+    {
+      computer: "an offline computer of an unlisted team",
+      from: "team" as const,
+      reported: null,
+      listedTeamId: "66666666-6666-4666-8666-666666666666",
+      sourceName: "the team",
+      storedTeamId: "66666666-6666-4666-8666-666666666666",
+    },
+    {
+      computer: "a Local computer",
+      from: "local" as const,
+      reported: { environmentId: null, teamId: null },
+      listedTeamId: null,
+      sourceName: "Personal",
+      storedTeamId: null,
+    },
   ])(
-    "says whose skill of a shared name is replaced, moving from $from",
-    async ({ from, sourceName }) => {
-      const fromTeam = from === "team";
+    "says whose skill of a shared name is replaced, for $computer",
+    async ({ from, reported, listedTeamId, sourceName, storedTeamId }) => {
       boundary.moveSkills = {
         before: [{ key: "store:old", name: "triage-bugs" }],
         after: [{ key: "store:new", name: "triage-bugs" }],
       };
       mountRoutesDialog({
-        snapshot: makeEffectiveSnapshot({
-          hostId: TEST_HOST_ID,
-          hostOs: "macos",
-          bindingKind: from,
-          environmentId: fromTeam ? TEST_TEAM_A_ENV_ID : null,
-          teamId: fromTeam ? TEST_TEAM_A_ID : null,
-          detectedPathVersions: {},
-          declarative: {},
-        }),
-        destSnapshot: fromTeam
-          ? null
-          : makeCloudSnapshot({
-              kind: "team",
-              environmentId: TEST_TEAM_A_ENV_ID,
-              label: "Alpha",
-              teamId: TEST_TEAM_A_ID,
-            }),
-        storedSourceTeamSnapshot: null,
+        snapshot:
+          reported === null
+            ? null
+            : makeEffectiveSnapshot({
+                hostId: TEST_HOST_ID,
+                hostOs: "macos",
+                bindingKind: from,
+                ...reported,
+                detectedPathVersions: {},
+                declarative: {},
+              }),
+        destSnapshot:
+          from === "team"
+            ? null
+            : makeCloudSnapshot({
+                kind: "team",
+                environmentId: TEST_TEAM_A_ENV_ID,
+                label: "Alpha",
+                teamId: TEST_TEAM_A_ID,
+              }),
+        storedSourceTeamSnapshot:
+          storedTeamId === null
+            ? null
+            : {
+                environment: makeCloudSnapshot({
+                  kind: "team",
+                  environmentId: "env-unlisted",
+                  teamId: storedTeamId,
+                }),
+                hostOverrides: [],
+              },
         environments: [
           personalDescriptor(1),
           makeEnvironmentDescriptor({
@@ -935,21 +994,28 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
             ownerId: TEST_TEAM_A_ID,
             label: "Alpha",
           }),
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_B_ENV_ID,
+            ownerId: TEST_TEAM_B_ID,
+            label: "Beta",
+          }),
         ],
-        registeredOwner: fromTeam
-          ? { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" }
-          : undefined,
-        online: true,
-        handshook: true,
+        registeredOwner:
+          listedTeamId === null
+            ? undefined
+            : { kind: "team", id: listedTeamId, name: "Listed team" },
+        online: reported !== null,
+        handshook: reported !== null,
         activeTurns: 0,
       });
 
       openFor({
         hostId: TEST_HOST_ID,
         from,
-        to: fromTeam
-          ? { kind: "local" }
-          : { kind: "team", teamId: TEST_TEAM_A_ID },
+        to:
+          from === "team"
+            ? { kind: "local" }
+            : { kind: "team", teamId: TEST_TEAM_A_ID },
       });
 
       const gain = await screen.findByTestId("one-plan-move-section-gain");

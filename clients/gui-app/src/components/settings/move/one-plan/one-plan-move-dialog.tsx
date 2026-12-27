@@ -796,6 +796,15 @@ function handleConfirmOutcome(input: ConfirmOutcomeInput): void {
   }
 }
 
+/** The environment the computer named for this plan. The app's own record of it can lag behind. */
+function reportedEnvironmentId(
+  reading: OnePlanMoveReading,
+  from: MoveDialogRequest["from"],
+): string | null {
+  const snapshot = reading.target.sourceSnapshot;
+  return snapshot?.bindingKind === from ? snapshot.environmentId : null;
+}
+
 function usePlannedRouteEnvironments(
   currentTeamId: string | null,
   destination: MoveDestination,
@@ -803,13 +812,12 @@ function usePlannedRouteEnvironments(
 ) {
   const envList = useEnvironmentListQuery(true);
   const environments = envList.data?.environments ?? [];
-  const currentEnvironment =
+  const currentEnvironmentId =
     environments.find((env) =>
       from === "personal"
         ? env.kind === "personal"
         : env.kind === "team" && env.ownerId === currentTeamId,
-    ) ?? null;
-  const currentEnvironmentId = currentEnvironment?.environmentId ?? null;
+    )?.environmentId ?? null;
   const targetTeamEnv =
     destination.kind === "team"
       ? (environments.find(
@@ -830,11 +838,10 @@ function usePlannedRouteEnvironments(
     reading: OnePlanMoveReading,
     pending: boolean,
   ) => {
-    const snapshot = reading.target.sourceSnapshot;
-    const boundId =
-      snapshot?.bindingKind === from ? snapshot.environmentId : null;
     const sourceEnvironmentId =
-      from === "local" ? null : (boundId ?? currentEnvironmentId);
+      from === "local"
+        ? null
+        : (reportedEnvironmentId(reading, from) ?? currentEnvironmentId);
     const missingPersonalSource =
       from === "personal" && sourceEnvironmentId === null;
     return {
@@ -852,9 +859,6 @@ function usePlannedRouteEnvironments(
     confirmationSource,
     currentEnvironmentId,
     targetTeamEnvId: targetTeamEnv?.environmentId ?? null,
-    // A Local computer uses its owner's Personal skills.
-    sourceLabel:
-      from === "team" ? (currentEnvironment?.label ?? "the team") : "Personal",
     reviewDestination,
   };
 }
@@ -921,7 +925,6 @@ function PlannedRouteSession(props: {
     currentEnvironmentId,
     targetTeamEnvId,
     reviewDestination,
-    sourceLabel,
   } = usePlannedRouteEnvironments(currentTeamId, destination, request.from);
 
   const planQuery = useOnePlanMovePlanQuery({
@@ -1053,22 +1056,33 @@ function PlannedRouteSession(props: {
     // A failed refetch retains the rejected plan in data. Only a settled
     // successful read can supply the review and its Confirm handler.
     if (!planQuery.isSuccess || planQuery.fetchStatus !== "idle") return null;
+    const sourceEnvironmentId =
+      reportedEnvironmentId(planQuery.data, request.from) ??
+      currentEnvironmentId;
     return {
       reading: planQuery.data,
       review: buildMoveReview({
         plan: planQuery.data.plan,
         hostName,
-        sourceLabel,
+        // A Local computer uses its owner's Personal skills.
+        sourceLabel:
+          request.from === "team"
+            ? (envList.data?.environments.find(
+                (env) => env.environmentId === sourceEnvironmentId,
+              )?.label ?? "the team")
+            : "Personal",
         destination: reviewDestination,
       }),
     };
   }, [
+    currentEnvironmentId,
+    envList.data,
     hostName,
     planQuery.data,
     planQuery.fetchStatus,
     planQuery.isSuccess,
+    request.from,
     reviewDestination,
-    sourceLabel,
   ]);
 
   const dn = destinationLabel(reviewDestination);

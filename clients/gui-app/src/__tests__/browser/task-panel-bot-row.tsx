@@ -713,6 +713,7 @@ function localMovePlan(): EnvironmentTransportAnswer {
       sourceEnvironmentLabel: null,
       sourceTeamId: null,
       sourceSnapshot: LOCAL_SOURCE_SNAPSHOT,
+      skills: { before: [], after: [] },
       destSnapshot: LOCAL_PERSONAL_SNAPSHOT,
       storedSourceTeamSnapshot: null,
       isThisHost: true,
