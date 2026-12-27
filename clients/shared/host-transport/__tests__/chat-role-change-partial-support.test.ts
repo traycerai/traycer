@@ -448,3 +448,61 @@ describe("chat listing during migration support", () => {
     await expect(currentComputer.pending).resolves.toEqual(result);
   });
 });
+
+describe("chat choices partial support", () => {
+  it("refuses an older computer and preserves a save and answer on one that states the method", async () => {
+    const rig = makeClient(hostRpcRegistry);
+    const params: RequestOfMethod<typeof hostRpcRegistry, "epic.chatChoices"> =
+      {
+        kind: "save",
+        epicId: "epic-1",
+        life: "life-1",
+        requestId: "123e4567-e89b-42d3-a456-426614174000",
+        place: { kind: "bot" },
+        chats: [{ chatId: "chat-1", seen: 0, threadsTold: true }],
+      };
+    const oldComputer = await sendOnFreshSocket({
+      ...rig,
+      method: "epic.chatChoices",
+      params,
+      requiredHostMethodVersion: null,
+      openAck: ack({ "epic.retryChatMigration": { major: 1, minor: 0 } }),
+    });
+    await expect(oldComputer.pending).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED",
+    );
+    expect(oldComputer.socket.sent).toHaveLength(0);
+
+    const currentComputer = await sendOnFreshSocket({
+      ...rig,
+      method: "epic.chatChoices",
+      params,
+      requiredHostMethodVersion: null,
+      openAck: ack({ "epic.chatChoices": { major: 1, minor: 0 } }),
+    });
+    const request = await currentComputer.socket.nextRequest();
+    expect(request.method).toBe("epic.chatChoices");
+    expect(request.params).toEqual(params);
+    const result = {
+      kind: "choices",
+      life: "life-1",
+      number: 1,
+      open: true,
+      places: ["bot", "agent", "thread"],
+      results: [{ chatId: "chat-1", status: "saved" }],
+      choices: [
+        {
+          chatId: "chat-1",
+          number: 1,
+          status: "waiting",
+          place: { kind: "bot" },
+          threadsTold: true,
+        },
+      ],
+      undo: [],
+    };
+    answer(currentComputer.socket, request, result);
+    await expect(currentComputer.pending).resolves.toEqual(result);
+  });
+});

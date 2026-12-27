@@ -242,6 +242,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       "epic.closeMigrationLesson",
       "epic.migrationLessonSettings",
       "epic.listChatsDuringMigration",
+      "epic.chatChoices",
     ] as const) {
       const registryEntry = hostRpcRegistry[method];
       expect(registryEntry[1].latestMinor).toBe(0);
