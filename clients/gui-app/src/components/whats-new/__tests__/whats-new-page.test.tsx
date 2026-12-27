@@ -32,12 +32,12 @@ vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
   activateTabIntent,
 }));
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("sonner", () => ({ toast }));
 const startNewTask = vi.hoisted(() => vi.fn());
 vi.mock("@/components/task-bots/new-conversation-actions", () => ({
   startNewTask,
 }));
-const toast = vi.hoisted(() => vi.fn());
-vi.mock("sonner", () => ({ toast }));
 // The building needs a real canvas; `whats-new-tour.spec.ts` draws it.
 const scenes = vi.hoisted((): TourScene[] => []);
 vi.mock("@/components/whats-new/whats-new-stage", () => ({
@@ -46,6 +46,12 @@ vi.mock("@/components/whats-new/whats-new-stage", () => ({
     return null;
   },
 }));
+
+// So do its rooms on the menu.
+vi.mock("@/components/whats-new/building/room-picture", () => {
+  const picture = document.createElement("canvas");
+  return { drawRoomPictures: () => Array.from({ length: 6 }, () => picture) };
+});
 
 const press = (name: string): void => {
   fireEvent.click(screen.getByRole("button", { name }));
@@ -89,7 +95,7 @@ function rideTo(to: string): void {
   while (heading() !== to) {
     fireEvent.click(
       screen.getByRole("button", {
-        name: /^(Turn on the light|Next floor|Up to the roof)$/,
+        name: /^(Turn on the light|Next floor)$/,
       }),
     );
   }
@@ -112,12 +118,12 @@ const toTheLastScreen = (): void => {
 const lampSwitch = (): HTMLElement | null => screen.queryByRole("switch");
 
 describe("WhatsNewPage", () => {
-  it("never tells somebody new about version 1, on a shorter way up", () => {
+  it("shows somebody new every floor, and never tells them about version 1", () => {
     openTour("new");
     press("Show me around");
-    expect(screen.getAllByRole("button", { name: /^Floor / })).toHaveLength(4);
+    expect(screen.getAllByRole("button", { name: /^Floor / })).toHaveLength(6);
     let said = document.body.textContent;
-    for (let floor = 0; floor < 4; floor++) {
+    for (let floor = 0; floor < 6; floor++) {
       lightUp();
       expect(lampSwitch()).toBeNull();
       fireEvent.keyDown(window, { key: "ArrowRight" });
@@ -155,8 +161,19 @@ describe("WhatsNewPage", () => {
     press("Come in");
     expect(document.body.textContent).toContain("Every agent");
     expect(
-      within(screen.getByRole("navigation")).getAllByRole("button"),
-    ).toHaveLength(6);
+      within(screen.getByRole("navigation"))
+        .getAllByRole("button")
+        .map((way) => way.getAttribute("aria-label") ?? way.textContent),
+    ).toEqual([
+      "Your agents",
+      "Your work",
+      "Floor 1, Bots",
+      "Floor 2, Calls",
+      "Floor 3, Connectors",
+      "Floor 4, Factories",
+      "Floor 5, Environments",
+      "Floor 6, Sandboxes",
+    ]);
     press("Next");
     expect(document.body.textContent).toContain("Every session");
     expect(onStep.mock.calls).toEqual([["agents"], ["work"]]);
@@ -237,21 +254,50 @@ describe("WhatsNewPage", () => {
     expect(scenes.at(-1)).toMatchObject({ step: 2, lamp: false });
   });
 
-  it("shows somebody new the two floors they passed, and their bot again", () => {
+  it("keeps a floor lit for the way back, and plays its picture again", () => {
+    openTour("new");
+    press("Show me around");
+    lightUp();
+    press("Next floor");
+    lightUp();
+    press("Floor 1, Bots");
+    expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: true, round: 0 });
+    press("Play again");
+    expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: true, round: 1 });
+  });
+
+  it("closes the building before it leaves the tour", () => {
+    openTour("new");
+    press("Show me around");
+    press("All floors");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen
+        .getByRole("button", { name: "All floors" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(useWhatsNewStore.getState().phase).toBe("launch");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useWhatsNewStore.getState().phase).toBe("closed");
+  });
+
+  it("goes on by one screen at a double click", () => {
+    openTour("new");
+    const go = screen.getByRole("button", { name: "Show me around" });
+    fireEvent.click(go, { detail: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Next floor" }), {
+      detail: 2,
+    });
+    expect(heading()).toBe("Give a bot a task.");
+  });
+
+  it("keeps a bot that was dressed for the next task of whoever looks around first", () => {
     openTour("new");
     press("Show me around");
     rideTo("Close the laptop.");
     press("Light it all up");
     toTheEnd();
     press("Cat");
-    fireEvent.click(screen.getByRole("button", { name: /^Skills/ }));
-    expect(heading()).toBe("Teach every bot at once.");
-    press("Back to your bot");
-    expect(heading()).toBe("Now make one yours.");
-    fireEvent.click(screen.getByRole("button", { name: /^Environments/ }));
-    expect(document.body.textContent).not.toMatch(/version 1/i);
-    fireEvent.keyDown(window, { key: "ArrowRight" });
-    // Dressed, the bot is kept for the next task by whoever looks around first.
     press("Look around first");
     expect(useWhatsNewProgressStore.getState().progress).toMatchObject({
       botWaits: true,
@@ -343,16 +389,6 @@ describe("WhatsNewPage", () => {
     );
     openTour("new");
     expect(screen.queryByRole("button", { name: "See what moved" })).toBeNull();
-  });
-
-  it("goes on by one screen at a double click", () => {
-    openTour("new");
-    const go = screen.getByRole("button", { name: "Show me around" });
-    fireEvent.click(go, { detail: 1 });
-    fireEvent.click(screen.getByRole("button", { name: "Next floor" }), {
-      detail: 2,
-    });
-    expect(heading()).toBe("Give a bot a task.");
   });
 
   it("is left from the first screen, from a floor, with Escape and from the end", () => {
