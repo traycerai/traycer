@@ -99,9 +99,13 @@ export type ChatServingSubscribeClientFrame = z.infer<
  * and takes its writer lease; the witness turns `live` for this host once all
  * of it is done.
  *
- * `operationId` names the move: a retry with the same id (a lost answer, a
- * restarted host) resumes it and does not move the chat again. Once the chat
- * has moved on from this host, the same id starts a new move.
+ * `operationId` names one move. Mint a new id for every move, and send an id
+ * again only when no answer came: the host then resumes that move. An id whose
+ * move has landed starts no other, and is answered with where the chat is now.
+ *
+ * A restarted host can miss that, when it never installed the chat under the
+ * id, or has installed a later move of the chat since. It then takes the id
+ * for a new move, which installs like any other.
  */
 export const chatContinueHereRequestSchema = lazySchema(() =>
   z.object({
