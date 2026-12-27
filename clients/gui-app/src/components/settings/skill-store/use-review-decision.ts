@@ -6,19 +6,21 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import type { ListedSkill } from "@/lib/skill-store/skill-store-answers";
+import { SkillWriteUnknownError } from "@/lib/skill-store/skill-write";
 import { refusalWords } from "./refusal-words";
 
 /**
  * The decision on the review on screen. What comes of it is told in its window:
  * a notice would lie over the buttons, the next review's too, and take the next
- * press. Only once the window is closed is it a notice.
+ * press. Only once the window is closed is it a notice, and one that may have
+ * landed closes it: the list then shows whether the change still waits.
  */
 export function useReviewDecision(input: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   /** It landed: `said` is what there is to say of it. */
   readonly onDecided: (said: string) => void;
-  /** It came too late, so nothing was written. */
+  /** It came too late, so nothing was written, or nobody knows whether it landed. */
   readonly onClose: () => void;
 }): {
   readonly choose: (settlement: SkillSettlement) => void;
@@ -42,7 +44,8 @@ export function useReviewDecision(input: {
   }, []);
   const settle = useSkillSettle(input.environmentId, input.skill, {
     showFailure: (error, said) => {
-      if (isOpen.current) setFailure(refusalWords(error, said));
+      if (isOpen.current && !(error instanceof SkillWriteUnknownError))
+        setFailure(refusalWords(error, said));
       else toastFromAuthError(error, said);
     },
     showDone: (said) => {
@@ -59,6 +62,9 @@ export function useReviewDecision(input: {
           untold.current = null;
           if (said === null) onClose();
           else onDecided(said);
+        },
+        onError: (error) => {
+          if (error instanceof SkillWriteUnknownError) onClose();
         },
       });
     },

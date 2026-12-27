@@ -1,4 +1,10 @@
-import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ExternalLink, XIcon } from "lucide-react";
 import {
   useSkillHistoryQuery,
@@ -66,7 +72,7 @@ import { SkillSettingPicker } from "./skill-setting-picker";
 import { SkillSwitchAndBin } from "./skill-switch-and-bin";
 import { SkillValueMark } from "./skill-value-mark";
 import { useViewerLock } from "./viewer-lock";
-import { useFocusAfterClose } from "./use-focus-after-close";
+import { controlOf, useFocusAfterClose } from "./use-focus-after-close";
 
 function focusPanelRatherThanAppliesTo(event: Event): void {
   declineListSearchAutoFocus(event);
@@ -141,7 +147,7 @@ export function SkillDialog(props: {
   const editing = useSkillEditing({
     environmentId,
     skill,
-    version: version.data,
+    version,
     deleted,
     listed: props.listed,
   });
@@ -151,7 +157,16 @@ export function SkillDialog(props: {
     sayUnsaved(unsaved);
     return () => sayUnsaved(false);
   }, [unsaved]);
-  const [asksToDiscard, setAsksToDiscard] = useState(false);
+  // What waits for the answer to "Discard unsaved changes?".
+  const [leaves, setLeaves] = useState<(() => void) | null>(null);
+  const pressed = useRef<HTMLElement>(null);
+  const leave = (go: () => void) => {
+    if (unsaved) {
+      pressed.current = controlOf(document.activeElement);
+      setLeaves(() => go);
+    } else go();
+  };
+  const review = (change: WaitingChange) => leave(() => props.onReview(change));
   const drawText = (path: string, text: string | null) => {
     if (editing !== null)
       return <EditableSkillFile path={path} text={text} editing={editing} />;
@@ -174,7 +189,10 @@ export function SkillDialog(props: {
           skill,
           team === null ? null : (team.name ?? "A team"),
           history.data?.derivedFrom ?? null,
-          props.openSource,
+          (source) => {
+            const opens = props.openSource(source);
+            return opens === null ? null : () => leave(opens);
+          },
         )}
         appliesTo={
           deleted ? null : (
@@ -188,7 +206,7 @@ export function SkillDialog(props: {
                 environmentId={environmentId}
                 skill={skill}
                 look="boxed"
-                onReview={props.onReview}
+                onReview={review}
               />
               <SkillSwitchAndBin
                 place="opened"
@@ -206,7 +224,7 @@ export function SkillDialog(props: {
               {SKILL_WAS_DELETED} Copy what you typed before you close this.
             </SkillDialogStrip>
           ) : (
-            <SkillOpenChanges skill={skill} onReview={props.onReview} />
+            <SkillOpenChanges skill={skill} onReview={review} />
           )
         }
         files={
@@ -222,29 +240,31 @@ export function SkillDialog(props: {
           <SkillHistoryTab
             environmentId={environmentId}
             skill={skill}
-            openedAt={props.historyAt}
-            onMissing={() => {
-              if (!unsaved) props.onHistoryMissing();
-            }}
+            // Where the change is missing the window goes, and what was typed would go with it.
+            openedAt={unsaved ? null : props.historyAt}
+            onMissing={props.onHistoryMissing}
           />
         }
         opensOnHistory={props.historyAt !== null}
         opensAtReview={props.afterReview}
-        onClose={() => {
-          if (unsaved) setAsksToDiscard(true);
-          else props.onClose();
-        }}
+        onClose={() => leave(props.onClose)}
       />
       <ConfirmDestructiveDialog
-        open={asksToDiscard}
-        onOpenChange={setAsksToDiscard}
+        open={leaves !== null}
+        onOpenChange={(open) => {
+          if (!open) setLeaves(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          pressed.current?.focus();
+        }}
         title="Discard unsaved changes?"
         description={null}
         cascadeSummary={null}
         actionLabel="Discard changes"
         isPending={false}
         blockedReason={null}
-        onConfirm={props.onClose}
+        onConfirm={() => leaves?.()}
       />
     </>
   );

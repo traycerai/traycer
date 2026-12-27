@@ -129,7 +129,7 @@ export async function answerOrSeen<T>(
   }
 }
 
-/** {@link writeSkillStore}, of which no answer is lost ({@link answerOrSeen}). */
+/** {@link writeSkillStore}, told by the list where its answer is lost ({@link answerOrSeen}). */
 export function writeSkill(
   caller: SkillStoreCaller,
   operation: SkillOperation,
@@ -144,7 +144,7 @@ export function writeSkill(
   );
 }
 
-/** {@link writeTraycerSkillSetting}, of which no answer is lost ({@link answerOrSeen}). */
+/** {@link writeTraycerSkillSetting}, told by the list where its answer is lost ({@link answerOrSeen}). */
 export function turnTraycerSkill(
   caller: SkillStoreCaller,
   name: string,
@@ -180,16 +180,18 @@ export async function readRepositories(
   return repositories;
 }
 
-/**
- * The answer that `operation` would have had, where the list shows that what it
- * asked for is so. The list does not tell whose text a skill has, nor which
- * change was decided on, so for a write of those it is always null.
- */
+/** The answer that `operation` would have had, where the list shows that what it asked for is so. */
 async function seenOf(
   caller: SkillStoreCaller,
   operation: SkillOperation,
 ): Promise<SkillWritten | null> {
-  if (operation.kind === "create") return null;
+  // The list tells neither whose text a skill has nor which change was decided on.
+  if (
+    operation.kind === "create" ||
+    operation.kind === "edit" ||
+    operation.kind === "reconcile"
+  )
+    return null;
   const { skillId } = operation;
   const { skills } = await readList(caller);
   const skill = skills.find((each) => each.skillId === skillId);
@@ -229,9 +231,6 @@ async function seenOf(
       );
       return liveWhere(skill, () => gone);
     }
-    case "edit":
-    case "reconcile":
-      return null;
   }
 }
 

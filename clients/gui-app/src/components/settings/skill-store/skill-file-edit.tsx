@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { ExternalLink } from "lucide-react";
+import { TeamReadRetry } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -92,9 +93,10 @@ function FileEditor(props: {
   readonly editing: SkillEditing;
 }): ReactNode {
   const { path, draft, editing } = props;
-  const { unsavable, saving, writing } = editing;
+  const { unsavable, saving, busy, onReadAgain } = editing;
   const others = editing.drafts.size - 1;
   const lineId = useId();
+  const box = useRef<HTMLTextAreaElement>(null);
   const line =
     unsavable ??
     (editing.overtaken
@@ -124,11 +126,11 @@ function FileEditor(props: {
           <Button
             type="button"
             size="sm"
-            aria-disabled={writing || undefined}
+            aria-disabled={busy || undefined}
             {...unavailableAria(unsavable)}
             className="aria-disabled:cursor-default aria-disabled:opacity-50"
             onClick={() => {
-              if (unsavable === null && !writing) editing.onSave(path);
+              if (unsavable === null && !busy) editing.onSave(path);
             }}
           >
             {saving ? <MutedAgentSpinner /> : null}
@@ -143,9 +145,22 @@ function FileEditor(props: {
           className="text-ui-xs text-warning-foreground"
         >
           {line}
+          {onReadAgain === null ? null : (
+            <>
+              {" "}
+              <TeamReadRetry
+                onRetry={() => {
+                  // It goes with its press, and the keyboard with it.
+                  box.current?.focus();
+                  onReadAgain();
+                }}
+              />
+            </>
+          )}
         </p>
       )}
       <Textarea
+        ref={box}
         aria-label={`Text of ${path}`}
         aria-describedby={line === null ? undefined : lineId}
         size="code"
