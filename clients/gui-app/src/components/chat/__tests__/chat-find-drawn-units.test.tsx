@@ -672,7 +672,11 @@ describe("the words around a message, counted and drawn", () => {
   it("agree on an external message's sender", () => {
     const message = userMessage({
       externalMessage: {
-        sender: { displayName: "Ada Lovelace", provider: "slack" },
+        sender: {
+          displayName: "Ada Lovelace",
+          provider: "slack",
+          detail: "In this Slack workspace, not a guest.",
+        },
         replyable: true,
         late: false,
       },
@@ -689,7 +693,11 @@ describe("the words around a message, counted and drawn", () => {
   it("agree on the merge request a comment in GitLab is on", () => {
     const message = userMessage({
       externalMessage: {
-        sender: { displayName: "Sam Rivera", provider: "gitlab" },
+        sender: {
+          displayName: "Sam Rivera",
+          provider: "gitlab",
+          detail: "Guest",
+        },
         replyable: true,
         late: false,
         place: {
@@ -717,15 +725,15 @@ describe("the words around a message, counted and drawn", () => {
 
   it.each([
     {
-      name: "with facts",
+      provider: "sentry",
       facts: ["Issue created", "checkout-web"],
       words: "TypeError in checkout\nIssue created · checkout-web",
     },
-    { name: "with no facts", facts: [], words: "TypeError in checkout" },
-  ])("agree on an event's card $name", ({ facts, words }) => {
+    { provider: "github", facts: [], words: "TypeError in checkout" },
+  ])("agree on a $provider event card", ({ provider, facts, words }) => {
     const message = userMessage({
       externalMessage: {
-        sender: { displayName: "Ada Lovelace", provider: "sentry" },
+        sender: { displayName: "Ada Lovelace", provider },
         replyable: false,
         late: false,
         event: {
@@ -748,10 +756,11 @@ describe("the words around a message, counted and drawn", () => {
 
     const unitId = chatFindMessageContentUnitId(message.id);
     expect([...countedUnits(message).keys()]).toEqual([unitId]);
-    screen.getByText("Trigger · All checkouts · Issue created");
+    const card = screen.getByTestId("external-event");
+    expect(card.textContent).not.toContain("All checkouts");
     expect(
-      drawnTextMatches(document.body, "All checkouts", false),
-    ).toHaveLength(0);
+      within(card).queryByRole("button", { name: /^(Pause|Resume)$/ }),
+    ).toBeNull();
     expectUnit(message, unitId, words);
     expect(
       drawnTextMatches(document.body, "why is it red?", false),
