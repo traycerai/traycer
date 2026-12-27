@@ -1,3 +1,4 @@
+import { Factory, Layers, type LucideIcon } from "lucide-react";
 import {
   taskKindSchema,
   type TaskKind,
@@ -10,6 +11,12 @@ import { isAssistantTaskId } from "@traycer/protocol/host/epic/assistant-task";
  */
 export const listedTaskKindSchema = taskKindSchema.exclude(["assistant"]);
 export type ListedTaskKind = Exclude<TaskKind, "assistant">;
+
+/** The icon that stands for each kind, over its list and in a link to one. */
+export const TASK_KIND_ICON: Readonly<Record<ListedTaskKind, LucideIcon>> = {
+  task: Layers,
+  factory: Factory,
+};
 
 /**
  * The kind a list shows a task as, `null` where the answer names none, or
