@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { rowSkeletonEntriesForLine } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   rowSkeletonEntrySchema,
-  rowSkeletonEntrySchemaV175,
+  rowSkeletonEntrySchemaV176,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -290,7 +290,7 @@ describe("cross-connection digests fail safe", () => {
       // only when present.
       costEstimated: { ...usage, costEstimated: true },
     };
-    expect(Object.keys(rowSkeletonEntrySchemaV175.shape).sort()).toEqual(
+    expect(Object.keys(rowSkeletonEntrySchemaV176.shape).sort()).toEqual(
       Object.keys(entryVariants).sort(),
     );
     expect(Object.keys(tokenUsageSchema.shape).sort()).toEqual(

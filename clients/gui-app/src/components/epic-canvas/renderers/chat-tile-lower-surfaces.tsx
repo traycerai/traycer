@@ -191,6 +191,10 @@ import {
 } from "@/lib/chat/chat-lower-scroll-budget";
 import type { WorkspaceComposerAvailability } from "@/lib/composer/workspace-composer-availability";
 import type { ComposerFilesSupply } from "@/components/chat/composer/use-chat-composer-submit";
+import {
+  CHECKING_ACCESS_COPY,
+  type ChatAccessWait,
+} from "@/stores/chats/chat-access-wait";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
@@ -300,6 +304,12 @@ export interface ChatLowerRuntimeState {
    * conversation mounted and locks only the composer until live.
    */
   readonly movingInPlace?: boolean;
+  /**
+   * The chat is drawn as loaded while its host still asks whether the reader
+   * may open it (`useOpeningText`). The box shows and takes text; nothing in it
+   * sends, or starts the agent, before the first snapshot.
+   */
+  readonly awaitsAccess?: ChatAccessWait | undefined;
 }
 
 export interface ChatLowerAccessState {
@@ -377,7 +387,7 @@ function chatSendDisabledHint(
   chatKind: ChatTitleKind,
 ): string | null {
   if (sendOpen(access)) return null;
-  if (access.accessPending) return "Checking access…";
+  if (access.accessPending) return CHECKING_ACCESS_COPY;
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
     return `You have view-only access to this ${chatNoun(chatKind)}`;
@@ -2383,6 +2393,8 @@ function composerSendGate(
   readonly hint: string | null;
 } {
   if (heldForComposition) return { disabled: true, hint: null };
+  if (model.runtime.awaitsAccess !== undefined)
+    return { disabled: true, hint: CHECKING_ACCESS_COPY };
   const editing = model.queue.editingItem !== null;
   const overSandbox = model.access.restingSandbox !== undefined;
   const evictedMessage = model.access.parksEvictedSend === true && !editing;
@@ -2588,6 +2600,7 @@ function ChatLiveMoveComposerNotice(props: {
 }
 
 function resolveComposerSendState(input: {
+  readonly awaitsAccess: boolean;
   readonly sendGate: {
     readonly disabled: boolean;
     readonly hint: string | null;
@@ -2615,7 +2628,9 @@ function resolveComposerSendState(input: {
     sendDisabled: locked || input.sendGate.disabled,
     sendDisabledHint,
     sendDisabledNotice:
-      (input.sandboxSendRefusal ?? null) === null ? "toast" : "tooltip",
+      input.awaitsAccess || (input.sandboxSendRefusal ?? null) !== null
+        ? "tooltip"
+        : "toast",
   };
 }
 
@@ -2633,7 +2648,9 @@ function LiveChatComposer(props: {
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
   const sendGate = composerSendGate(model, chatKind, props.heldForComposition);
+  const accessWait = model.runtime.awaitsAccess;
   const sendState = resolveComposerSendState({
+    awaitsAccess: accessWait !== undefined,
     sendGate,
     liveMoveBanner,
     sandboxSendRefusal: model.access.sandboxSendRefusal,
@@ -2678,7 +2695,7 @@ function LiveChatComposer(props: {
             className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-muted-foreground"
             data-testid="chat-access-pending"
           >
-            <span>Checking access…</span>
+            <span>{CHECKING_ACCESS_COPY}</span>
             {onRetryAccess === undefined ? null : (
               <Button
                 type="button"
@@ -2740,6 +2757,7 @@ function LiveChatComposer(props: {
       sendDisabledNotice={sendState.sendDisabledNotice}
       sandboxSendRefusal={model.access.sandboxSendRefusal}
       onStartSandbox={model.access.onStartSandbox}
+      awaitsAccess={accessWait}
       mentionRoots={model.composer.mentionRoots}
       runWorkingDirectory={model.composer.runWorkingDirectory}
       fallbackToGlobalMentionRoots={model.composer.fallbackToGlobalMentionRoots}
