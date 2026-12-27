@@ -160,7 +160,7 @@ interface ChatFindControllerArgs {
   ) => "revealing" | "blocked" | "unchanged";
   readonly pieces?: FoldedOutsideRows["pieces"];
   /** True while the row is being added to the list by opening its container. */
-  readonly openFoldOverRow: (messageId: string, rowKey: string) => boolean | void;
+  readonly openFoldOverRow: (messageId: string, rowKey: string) => boolean;
   readonly getScroller: () => HTMLElement | null;
   /** Calls afterSettle only once row navigation can no longer correct the scroll. */
   readonly scrollToLocation: (
@@ -605,6 +605,10 @@ export function useChatFindController(
           target.unitId,
         );
         if (unitRoot === null) {
+          // Opening old history can expose another closed line. The rescan
+          // supplies its split row key before this step runs on the new list.
+          if (latestRef.current.openFoldOverRow(target.messageId, target.rowKey))
+            return;
           findRowNavigationPendingRef.current = true;
           scrollToMessageForFindRef.current(
             target.messageId,
@@ -696,19 +700,18 @@ export function useChatFindController(
       // own `maintainVisibleContentPosition`, unconditionally enabled - no
       // bespoke scroll-preservation wrapper needed here.
       applyFindOpenedTarget(target, true);
-      latestRef.current.openFoldOverRow(target.messageId, target.rowKey);
       cancelFindRevealFrame();
+      if (latestRef.current.openFoldOverRow(target.messageId, target.rowKey)) {
+        // Resume on the list commit, once the row can be located.
+        findRowNavigationPendingRef.current = false;
+        findRevealSkipUnitScrollRef.current = false;
+        return;
+      }
       findRevealFrameRef.current = window.requestAnimationFrame(() => {
         findRevealFrameRef.current = null;
         if (findRevealGenerationRef.current !== generation) return;
         const current = activeFindRevealRef.current;
         if (current === null) return;
-        // Opening old history can expose another closed line and split its
-        // rows. Wait for that commit before looking up the final list index.
-        if (latestRef.current.openFoldOverRow(current.messageId, current.rowKey)) {
-          findRowNavigationPendingRef.current = false;
-          return;
-        }
         if (!sameUnit) {
           scrollToMessageForFind(current.messageId, current.rowKey, () => {
             if (findRevealGenerationRef.current !== generation) return;
