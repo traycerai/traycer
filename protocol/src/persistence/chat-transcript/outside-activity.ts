@@ -277,8 +277,8 @@ export function outsideTurnStopped(events: readonly OpenChatEvent[]): boolean {
 export function outsideBlockRows(
   turnKey: string,
   blocks: readonly OpenContentBlock[],
+  plan: AssistantTurnRowPlan,
 ): ReadonlyMap<string, string> {
-  const plan = planAssistantTurnRows(blocks);
   const result = new Map<string, string>();
   for (const entry of plan.entries) {
     if (entry.kind === "steer") continue;
@@ -290,14 +290,6 @@ export function outsideBlockRows(
 }
 
 export function outsideTurnInputs(
-  first: string | null,
-  blocks: readonly OpenContentBlock[],
-  users: ReadonlyMap<string, OpenMessage>,
-): ReadonlyMap<number, Inputs> {
-  return sliceInputs(first, blocks, users, planAssistantTurnRows(blocks));
-}
-
-function sliceInputs(
   first: string | null,
   blocks: readonly OpenContentBlock[],
   users: ReadonlyMap<string, OpenMessage>,
@@ -345,7 +337,7 @@ function turnOf(source: Slice, lookup: Lookup): Turn {
     : [];
   const plan = planAssistantTurnRows(blocks);
   return {
-    inputs: sliceInputs(starter, blocks, lookup.messagesById, plan),
+    inputs: outsideTurnInputs(starter, blocks, lookup.messagesById, plan),
     homed: sliceBlockIndicesHomedToCards(plan, blocks).size > 0,
     stopped: outsideTurnStopped(events.filter((event) => event !== undefined)),
   };
