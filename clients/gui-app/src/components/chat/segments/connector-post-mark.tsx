@@ -210,8 +210,6 @@ function FailedMark(props: {
 }): ReactNode {
   const { blockId, post } = props;
   const bot = useOutsideBot();
-  const session = useChatTileSession();
-  const canEdit = useCanEditProposals();
   return (
     <div
       role="alert"
@@ -229,11 +227,20 @@ function FailedMark(props: {
           {postDeliveryText(post, outsideBotName(bot))}
         </span>
       </span>
-      {session === null || !canEdit ? null : (
-        <FailedActions session={session} blockId={blockId} post={post} />
-      )}
+      <FailedPostActions blockId={blockId} post={post} />
     </div>
   );
+}
+
+export function FailedPostActions(props: {
+  readonly blockId: string;
+  readonly post: ConnectorPostStamp;
+}): ReactNode {
+  const session = useChatTileSession();
+  const canEdit = useCanEditProposals();
+  return session && canEdit ? (
+    <FailedActions session={session} {...props} />
+  ) : null;
 }
 
 function FailedActions(props: {

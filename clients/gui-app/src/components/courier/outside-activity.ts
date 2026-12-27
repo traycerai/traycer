@@ -261,7 +261,8 @@ function activityCounts(
   complete: boolean,
 ) {
   const sum = (
-    field: "resolved" | "answered" | "unanswered" | "count" | "active" | "failed",
+    field:
+      "resolved" | "answered" | "unanswered" | "count" | "active" | "failed",
   ) => conversations.reduce((n, group) => n + group[field], 0);
   const count = sum("count"),
     resolved = sum("resolved"),
@@ -285,10 +286,7 @@ export function activityLine(
   { id, day, parts, complete }: Interval,
   index: Delivery,
 ): ActivityLine {
-  const { groups, places, kinds, posted, postsOnly } = collect(
-    parts,
-    index,
-  );
+  const { groups, places, kinds, posted, postsOnly } = collect(parts, index);
   const providers = [
     ...new Set([...places.values()].map((place) => place.provider)),
   ];
@@ -318,50 +316,96 @@ function byPlace(groups: readonly Conversation[]): Map<string, Conversation[]> {
 }
 
 /** The tab gives failed sends their own section, then each place one heading. */
-export function orderedConversations(groups: readonly Conversation[]): Conversation[] {
+export function orderedConversations(
+  groups: readonly Conversation[],
+): Conversation[] {
   const newest = groups.toSorted((a, b) => b.at - a.at);
   const places = byPlace(newest.filter((group) => !group.failed));
-  return [...newest.filter((group) => group.failed), ...Array.from(places.values()).flat()];
-}
-
-/** A thread with an unanswered follow-up still shows its last answer. */
-export function previewConversations(
-  line: ActivityLine,
-  opened: ReadonlySet<string>,
-): Conversation[] {
-  const available = line.conversations.filter(
-    (c) =>
-      c.failed || c.active || c.answered || !c.unanswered || opened.has(c.id),
-  );
-  const picked = new Set<Conversation>();
-  const represented = new Set<string>();
-  for (const group of available) {
-    if (picked.size === 4) break;
-    if (group.failed || group.active || !represented.has(group.place)) {
-      picked.add(group);
-      represented.add(group.place);
-    }
-  }
-  for (const group of available) {
-    if (picked.size === 4) break;
-    picked.add(group);
-  }
-  const selected = available.filter(
-    (group) => picked.has(group) || opened.has(group.id),
-  );
-  const places = new Map<string, Conversation[]>();
-  for (const group of selected) {
-    if (group.failed) continue;
-    const list = places.get(group.place) ?? [];
-    list.push(group);
-    places.set(group.place, list);
-  }
   return [
-    ...selected.filter((group) => group.failed),
-    ...[...places.values()].flatMap((list) => list.sort((a, b) => b.at - a.at)),
+    ...newest.filter((group) => group.failed),
+    ...Array.from(places.values()).flat(),
   ];
 }
 
+export interface ActivityPreview {
+  readonly group: Conversation;
+  readonly latest: OutsidePart;
+  readonly failure: OutsidePart | null;
+  readonly recipient: OutsidePart | null;
+}
+
+export interface ActivityCard {
+  readonly group: Conversation;
+  readonly counts: readonly string[];
+  readonly rows: readonly ActivityPreview[];
+}
+
+function newest(parts: readonly OutsidePart[]): OutsidePart {
+  return parts.reduce((a, b) => (a.at > b.at ? a : b));
+}
+
+/** A later answer or background step must not displace the incoming message. */
+function previewRow(groups: readonly Conversation[]): ActivityPreview {
+  const parts = groups.flatMap((group) => group.parts);
+  const arrivals = parts.filter((part) => part.arrival);
+  const messages = arrivals.length
+    ? arrivals
+    : parts.filter((part) => part.post);
+  const latest = newest(messages.length ? messages : parts);
+  const failed = parts.filter((part) => part.post?.status === "failed");
+  const failure = failed.length ? newest(failed) : null;
+  const recipient =
+    failure?.answers === undefined
+      ? null
+      : (arrivals.find((part) => part.arrival?.messageId === failure.answers) ??
+        null);
+  return { group: groups[0], latest, failure, recipient };
+}
+
+function byPriority(a: ActivityPreview, b: ActivityPreview): number {
+  return priority(a.group) - priority(b.group) || b.latest.at - a.latest.at;
+}
+
+export function previewConversations(line: ActivityLine): ActivityCard[] {
+  const places = byPlace(line.conversations);
+  if (places.size === 1) {
+    const rows = line.conversations
+      .map((group) => previewRow([group]))
+      .sort(byPriority)
+      .slice(0, 3);
+    return [{ group: rows[0].group, counts: [], rows }];
+  }
+  // Each place inherits the highest priority in the line's ordered conversations.
+  return Array.from(places.values(), previewRow)
+    .sort(byPriority)
+    .slice(0, 4)
+    .map((row) => {
+      const groups = places.get(row.group.place) ?? [];
+      const kinds = new Set<OutsideArrival["category"]>();
+      for (const group of groups) {
+        for (const { arrival } of group.parts) {
+          if (arrival?.count) kinds.add(arrival.category);
+        }
+      }
+      const { counts } = activityCounts(groups, kinds, line.complete);
+      return { group: row.group, counts, rows: [row] };
+    });
+}
+
+export interface ActivityItem {
+  readonly line: ActivityLine;
+  readonly open: boolean;
+  readonly content:
+    | { kind: "head"; sends: readonly BotSend[] }
+    | {
+        kind: "preview";
+        cards: readonly ActivityCard[];
+        expanded: ReadonlySet<string>;
+        more: boolean;
+      }
+    | { kind: "thread"; group: Conversation };
+  readonly demand: readonly number[];
+}
 export function conversationDemand(
   group: Conversation,
   expanded: boolean,
@@ -378,22 +422,4 @@ export function conversationDemand(
       needed.flatMap(({ row }) => (row.ordinal === null ? [] : [row.ordinal])),
     ),
   ];
-}
-
-export interface ActivityItem {
-  readonly line: ActivityLine;
-  readonly open: boolean;
-  readonly content:
-    | { kind: "head"; sends: readonly BotSend[] }
-    | {
-        kind: "preview";
-        group: Conversation;
-        heading: boolean;
-        expanded: boolean;
-      }
-    | { kind: "thread"; group: Conversation }
-    | { kind: "more"; all: boolean };
-  readonly first: boolean;
-  readonly last: boolean;
-  readonly demand: readonly number[];
 }

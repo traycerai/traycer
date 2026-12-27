@@ -5,9 +5,13 @@ import { Fragment, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, ArrowUpRight } from "lucide-react";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
-import { ConnectorPostMark } from "@/components/chat/segments/connector-post-mark";
+import {
+  ConnectorPostMark,
+  FailedPostActions,
+} from "@/components/chat/segments/connector-post-mark";
 import {
   externalSenderName,
+  externalSenderOwnName,
   slackSenderName,
 } from "@/components/chat/external-sender-label";
 import { computeInitials } from "@/lib/auth/compute-initials";
@@ -15,14 +19,20 @@ import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
 import { courierClockLabel } from "./courier-time-label";
-import { OutsideFoldBoxContext } from "./outside-fold-box";
+import { OutsideConversationContext } from "./outside-conversation-context";
 import { conversationId } from "./outside-fold-open";
 import type {
   ActivityItem,
+  ActivityCard,
+  ActivityLine,
+  ActivityPreview,
   Conversation,
   OutsidePart,
 } from "./outside-activity";
-import { useOpenActivityTab } from "./outside-activity-tab";
+import {
+  useOpenActivityTab,
+  useOpenPlaceActivityTab,
+} from "./outside-activity-tab";
 
 function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
   const { open, line } = item;
@@ -107,10 +117,9 @@ function partUrl(part: OutsidePart) {
 function avatarColor(writer: string): string {
   const colors = [
     "bg-info/30",
-    "bg-emerald-500/20",
-    "bg-violet-500/20",
-    "bg-orange-500/20",
-    "bg-pink-500/20",
+    "bg-success/20",
+    "bg-primary/20",
+    "bg-warning/20",
   ];
   let hash = 0;
   for (const letter of writer)
@@ -217,38 +226,265 @@ export function ConversationPreview(props: {
   );
 }
 
-function MoreActivity({ item }: { readonly item: ActivityItem }): ReactNode {
-  const open = useOpenActivityTab();
-  const { line, content } = item;
-  if (content.kind !== "more") return null;
-  const button =
-    "flex w-full items-center gap-1.5 rounded-md p-1.5 text-ui-sm text-muted-foreground hover:bg-foreground/5 hover:text-foreground";
+function CardHeading({
+  group,
+  at,
+}: {
+  readonly group: Conversation;
+  readonly at: number | null;
+}): ReactNode {
   return (
-    <div data-find-skip="">
-      {content.all ? (
-        <button
-          type="button"
-          className={button}
-          onClick={() => open(line, line.answered ? "answered" : "all")}
-        >
-          {line.answered && line.complete
-            ? `Show all ${String(line.answered)} answered`
-            : "Show all"}
-          <ChevronRight className="size-3" aria-hidden />
-        </button>
+    <span className="flex min-w-0 items-center gap-2">
+      {group.provider ? (
+        <ExternalProviderMark provider={group.provider} />
       ) : null}
-      {line.unanswered ? (
-        <button
-          type="button"
-          className={button}
-          onClick={() => open(line, "unanswered")}
+      <span className="truncate font-semibold" title={group.name}>
+        {group.name}
+      </span>
+      {at === null ? null : (
+        <time className="ml-auto shrink-0 text-ui-xs text-muted-foreground">
+          {courierClockLabel(at)}
+        </time>
+      )}
+    </span>
+  );
+}
+
+function FailureActions({
+  failure,
+}: {
+  readonly failure: OutsidePart;
+}): ReactNode {
+  const post = postOf(failure);
+  if (!failure.post || post?.status !== "failed" || post.dismissed) return null;
+  return (
+    <span className="relative shrink-0" data-mobile-shell-touch-scope="">
+      <FailedPostActions blockId={failure.post.blockId} post={post} />
+    </span>
+  );
+}
+
+function FailureWords({
+  recipient,
+}: {
+  readonly recipient: OutsidePart | null;
+}): ReactNode {
+  const sender =
+    recipient?.row.kind === "hydrated"
+      ? recipient.row.model.externalMessage?.sender
+      : undefined;
+  const name = sender && externalSenderOwnName(sender);
+  return (
+    <span
+      role="alert"
+      className="min-w-0 flex-1 text-foreground/80 wrap-anywhere"
+    >
+      {name ? (
+        <>
+          The answer to <b className="font-semibold">{name}</b> was not sent
+        </>
+      ) : (
+        "A message was not sent"
+      )}
+    </span>
+  );
+}
+
+function CardMessage({
+  part,
+  single,
+}: {
+  readonly part: OutsidePart;
+  readonly single: boolean;
+}): ReactNode {
+  const scope = useCourierChatScope();
+  if (part.row.kind === "placeholder")
+    return <span className="my-1 h-3 w-2/3 rounded-sm bg-foreground/10" />;
+  const model = part.row.model;
+  const incoming = model.externalMessage;
+  const post = postOf(part);
+  const bot = scope?.botName ?? "Bot";
+  const writer = incoming
+    ? (incoming.webhook?.name ?? externalSenderName(incoming.sender))
+    : bot;
+  const text = incoming
+    ? (incoming.webhook?.title ?? incoming.event?.title ?? model.content)
+    : post && part.answers === undefined
+      ? post.text || post.files.join(", ")
+      : post?.status === "posted"
+        ? "Sent"
+        : null;
+  return (
+    <>
+      {single ? (
+        <span
+          aria-hidden
+          className={cn(
+            "grid size-5.5 shrink-0 place-items-center rounded-full text-overline font-semibold",
+            avatarColor(writer),
+          )}
         >
-          {line.complete
-            ? `${String(line.unanswered)} not answered`
-            : "Not answered"}
-          <ChevronRight className="size-3" aria-hidden />
-        </button>
+          {computeInitials(writer, "")}
+        </span>
       ) : null}
+      <span className="min-w-0 flex-1 truncate text-foreground/80">
+        <b
+          className={cn(
+            "text-foreground",
+            single ? "font-semibold" : "font-medium",
+          )}
+        >
+          {writer}
+        </b>{" "}
+        {text}
+      </span>
+    </>
+  );
+}
+
+function PlaceCard({
+  card,
+  line,
+}: {
+  readonly card: ActivityCard;
+  readonly line: ActivityLine;
+}): ReactNode {
+  const open = useOpenPlaceActivityTab();
+  const { group, counts, rows } = card;
+  const { latest, failure, recipient } = rows[0];
+  return (
+    <div className="relative flex min-w-0 flex-col gap-1.5 rounded-xl border bg-foreground/3 px-3.5 py-3 transition-colors hover:bg-foreground/6">
+      <button
+        type="button"
+        onClick={() => open(line, group)}
+        className="flex min-w-0 flex-col gap-1.5 text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-1 focus-visible:after:ring-ring"
+      >
+        <CardHeading group={group} at={latest.at} />
+        {counts.length ? (
+          <span className="text-ui-xs text-muted-foreground">
+            {counts.map((count, i) => (
+              <Fragment key={count}>
+                {i > 0 ? " · " : null}
+                <span
+                  className={cn(
+                    "whitespace-nowrap",
+                    count.endsWith("not sent") && "text-destructive",
+                    count.endsWith("in progress") && "text-info-foreground",
+                  )}
+                >
+                  {count}
+                </span>
+              </Fragment>
+            ))}
+          </span>
+        ) : null}
+        {failure ? null : <CardMessage part={latest} single={false} />}
+      </button>
+      {failure ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <FailureWords recipient={recipient} />
+          <FailureActions failure={failure} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ConversationCardRow({
+  row,
+  line,
+  expanded,
+}: {
+  readonly row: ActivityPreview;
+  readonly line: ActivityLine;
+  readonly expanded: boolean;
+}): ReactNode {
+  const setOpen = useSetActivityGroupOpen();
+  const { latest, group, failure, recipient } = row;
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setOpen(conversationId(line.id, group.id), !expanded)}
+        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.75 text-left outline-none hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11"
+      >
+        {failure ? (
+          <FailureWords recipient={recipient} />
+        ) : (
+          <>
+            <CardMessage part={latest} single />
+            {group.active || group.answered ? (
+              <span
+                className={cn(
+                  "shrink-0 text-ui-xs @max-sm:sr-only",
+                  group.active
+                    ? "text-info-foreground"
+                    : "text-muted-foreground",
+                )}
+              >
+                {group.active ? "In progress" : "Answered"}
+              </span>
+            ) : null}
+            <time className="shrink-0 text-right text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums">
+              {courierClockLabel(latest.at)}
+            </time>
+          </>
+        )}
+      </button>
+      {failure && !expanded ? <FailureActions failure={failure} /> : null}
+    </div>
+  );
+}
+
+function ActivityCards({
+  line,
+  content,
+}: {
+  readonly line: ActivityLine;
+  readonly content: Extract<ActivityItem["content"], { kind: "preview" }>;
+}): ReactNode {
+  const open = useOpenActivityTab();
+  const { cards, expanded, more } = content;
+  const first = cards[0];
+  const showAll = more ? (
+    <button
+      type="button"
+      onClick={() => open(line, "all")}
+      className="w-fit rounded-sm px-1.5 pt-1.5 text-ui-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11"
+    >
+      {line.complete && line.count
+        ? `Show all ${String(line.count)}`
+        : "Show all"}
+    </button>
+  ) : null;
+  return (
+    <div data-find-skip="" className="@container min-w-0 text-ui-sm">
+      {cards.length === 1 ? (
+        <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border bg-foreground/3 px-2 pt-3 pb-2.5">
+          <div className="px-1.5 pb-1.5">
+            <CardHeading group={first.group} at={null} />
+          </div>
+          {first.rows.map((row) => (
+            <ConversationCardRow
+              key={row.group.id}
+              line={line}
+              row={row}
+              expanded={expanded.has(row.group.id)}
+            />
+          ))}
+          {showAll}
+        </div>
+      ) : (
+        <>
+          <div className="grid min-w-0 grid-cols-1 gap-2.5 @xl:grid-cols-2">
+            {cards.map((card) => (
+              <PlaceCard key={card.group.place} card={card} line={line} />
+            ))}
+          </div>
+          {showAll}
+        </>
+      )}
     </div>
   );
 }
@@ -262,39 +498,19 @@ export function OutsideActivityRow({
   readonly message: ChatMessage;
   readonly children: ReactNode;
 }): ReactNode {
-  const setOpen = useSetActivityGroupOpen();
-  const { content, first, last, line } = item;
-  if (content.kind === "head") return <ActivityHeader item={item} />;
-  return (
-    <div
-      data-testid="outside-fold-box"
-      className={cn(
-        "flex min-w-0 flex-col border-x border-border/60 bg-muted/30 px-2",
-        first && "mt-1 rounded-t-lg border-t pt-2",
-        last && "rounded-b-lg border-b pb-2",
-      )}
-    >
-      {content.kind === "preview" ? (
-        <ConversationPreview
-          group={content.group}
-          heading={content.heading}
-          expanded={content.expanded}
-          toggle={() =>
-            setOpen(
-              conversationId(line.id, content.group.id),
-              !content.expanded,
-            )
-          }
-        />
-      ) : null}
-      {content.kind === "more" ? <MoreActivity item={item} /> : null}
-      {content.kind === "thread" ? (
+  const { content, line } = item;
+  switch (content.kind) {
+    case "head":
+      return <ActivityHeader item={item} />;
+    case "preview":
+      return <ActivityCards line={line} content={content} />;
+    case "thread":
+      return (
         <OutsideConversationMessage message={message} group={content.group}>
           {children}
         </OutsideConversationMessage>
-      ) : null}
-    </div>
-  );
+      );
+  }
 }
 
 export function OutsideConversationMessage({
@@ -317,7 +533,7 @@ export function OutsideConversationMessage({
   );
   const openLink = useOpenLink();
   return (
-    <OutsideFoldBoxContext value={{ first: true, last: true, titled: true }}>
+    <OutsideConversationContext value>
       <div className="mr-1.5 ml-9 flex min-w-0 flex-col gap-1 border-l py-1 pl-3">
         {part && scope && message.role === "assistant" ? (
           <div className="flex gap-2 text-ui-xs text-muted-foreground">
@@ -337,6 +553,6 @@ export function OutsideConversationMessage({
           </button>
         ) : null}
       </div>
-    </OutsideFoldBoxContext>
+    </OutsideConversationContext>
   );
 }

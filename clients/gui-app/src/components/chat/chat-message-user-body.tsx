@@ -143,7 +143,7 @@ import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
-import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
+import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import { ConversationWords } from "@/components/chat/conversation-words";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
@@ -836,7 +836,7 @@ function WebhookMessageDisplayView(props: {
   const touch = useCourierTouchLine();
   const session = use(TriggerProposalContext);
   const parts = useMemo(() => webhookRequestParts(request), [request]);
-  const boxed = useOutsideFoldBox() !== null;
+  const inConversation = useOutsideConversation();
   const shownSentAt = userMessageShownSentAt(message);
   const line: Omit<UserMessageCourierInput, "place"> = {
     messageId: message.id,
@@ -873,7 +873,7 @@ function WebhookMessageDisplayView(props: {
           }
           className={cn(
             "relative w-full min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-            !boxed &&
+            !inConversation &&
               "max-w-lg rounded-xl border border-input bg-foreground/3 px-3.5 py-3",
           )}
         >
@@ -1972,11 +1972,11 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
 
 /**
  * How far down the corner actions stand: astride the bubble's bottom edge, or
- * in an open fold's box, where the answer follows right under the message, on
+ * in an open conversation, where the answer follows right under the message, on
  * the line of its time.
  */
 function useUserMessageCornerPlace(): string {
-  return useOutsideFoldBox() === null ? "top-full" : "top-2";
+  return useOutsideConversation() ? "top-2" : "top-full";
 }
 
 /** The name and tooltip of "Waiting", by the step a tap on it opens. */

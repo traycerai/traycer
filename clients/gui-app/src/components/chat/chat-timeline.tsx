@@ -1256,16 +1256,14 @@ function chatTimelineKeyExtractor(item: TranscriptListRow): string {
  * replaces: the row gap belongs under its LAST part, and the boundaries inside
  * it carry none. Each part's body already pads itself `py-1` at both ends, so
  * two adjacent parts meet at 8px - the same `gap-2` the body puts between two
- * items of one part. Nor do those inside an open fold's box, and what follows a
- * fold stands close under it, as in a bot's conversation.
+ * items of one part. Activity rows keep the smaller gap of a bot's conversation.
  */
 function chatTimelineRowBottomPaddingClassName(
   part: TranscriptRowPart | null,
   closeToNext: boolean,
   activity: ActivityItem | null,
 ): string {
-  const insideBox = activity?.last === false;
-  if (insideBox || (part !== null && part.index < part.count - 1)) {
+  if (part !== null && part.index < part.count - 1) {
     return "pb-0";
   }
   if (closeToNext || activity !== null)
@@ -1417,21 +1415,19 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
  * its top edge rises into the gap above it, which its row's paint clip
  * reaches over (`index.css`). A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
- * every row already drawn as it was. A phone's runs stand closer. The items of
- * an open fold's box meet, so the box's sides run on between them.
+ * every row already drawn as it was. A phone's runs stand closer.
  */
 function courierRowPaddingClassName(
   afterRunEnd: boolean,
   phone: boolean,
   activity: ActivityItem | null,
 ): string {
-  const box = activity;
   const above = phone
     ? "pt-1.75 [--chat-row-pad-top:0.4375rem]"
     : "pt-2.5 [--chat-row-pad-top:0.625rem]";
   return cn(
-    afterRunEnd && (box === null || box.first) && above,
-    (box === null || box.last) && "pb-2 [--chat-row-pad-bottom:0.5rem]",
+    afterRunEnd && (activity === null || activity.content.kind === "head") && above,
+    "pb-2 [--chat-row-pad-bottom:0.5rem]",
   );
 }
 
