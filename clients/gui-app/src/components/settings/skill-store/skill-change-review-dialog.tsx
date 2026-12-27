@@ -159,6 +159,8 @@ export function SkillChangeReviewDialog(props: {
   readonly said: Said | null;
   /** The reviewer's Accept or Decline landed: `said` is what there is to say of it. */
   readonly onDecided: (said: string) => void;
+  /** A decision came too late, or nobody knows whether it landed: the list then shows whether the change still waits. */
+  readonly onUndecided: () => void;
   readonly onClose: () => void;
   /** The person went on to a chat about it. */
   readonly onLeave: () => void;
@@ -261,7 +263,7 @@ export function SkillChangeReviewDialog(props: {
                         newSkillsMode={props.newSkillsMode}
                         onReady={() => onReady(review.key)}
                         onDecided={props.onDecided}
-                        onClose={props.onClose}
+                        onUndecided={props.onUndecided}
                       />
                     </div>
                   ),
@@ -327,7 +329,7 @@ function ReviewBody(props: {
   /** It is drawn, or could not be read and says so. */
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const { skill, change, waiting } = props.review;
   const body = {
@@ -336,7 +338,7 @@ function ReviewBody(props: {
     skill,
     onReady: props.onReady,
     onDecided: props.onDecided,
-    onClose: props.onClose,
+    onUndecided: props.onUndecided,
   };
   if (waiting.length > 1)
     return (
@@ -538,7 +540,7 @@ function CompetingReview(props: {
   readonly newSkillsMode: NewSkillsMode;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const [selectedVersion, setSelectedVersion] = useState(props.initialVersion);
   const [trackedInitial, setTrackedInitial] = useState(props.initialVersion);
@@ -619,7 +621,7 @@ function CompetingReview(props: {
           writing={writing}
           onReady={props.onReady}
           onDecided={props.onDecided}
-          onClose={props.onClose}
+          onUndecided={props.onUndecided}
         />
       ) : (
         <CompetingDiffReview
@@ -632,7 +634,7 @@ function CompetingReview(props: {
           writing={writing}
           onReady={props.onReady}
           onDecided={props.onDecided}
-          onClose={props.onClose}
+          onUndecided={props.onUndecided}
         />
       )}
     </Tabs>
@@ -665,7 +667,7 @@ function CompetingDiffReview(props: {
   readonly writing: boolean;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const versions = useComparedChange({
     environmentId: props.environmentId,
@@ -735,7 +737,7 @@ function CompetingDiffReview(props: {
         shown={shown}
         gives={NOTHING_CHOSEN}
         onDecided={props.onDecided}
-        onClose={props.onClose}
+        onUndecided={props.onUndecided}
       />
     </>
   );
@@ -752,7 +754,7 @@ function CompetingNewSkillReview(props: {
   readonly writing: boolean;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const review = useNewSkillReview(props);
   useReportSettled(props.onReady, review.loading ? null : "drawn");
@@ -791,7 +793,7 @@ function CompetingNewSkillReview(props: {
         shown={review.shown}
         gives={review.gives}
         onDecided={props.onDecided}
-        onClose={props.onClose}
+        onUndecided={props.onUndecided}
       />
     </>
   );
@@ -808,17 +810,18 @@ function CompetingFooter(props: {
   readonly shown: boolean;
   readonly gives: ReviewerChoice;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const settleSkill: ListedSkill = {
     ...props.skill,
     waiting: [props.reviewedChanges[0], ...props.reviewedChanges.slice(1)],
   };
+  const movesOn = useContext(MovesOn);
   const { choose, pending, failure } = useReviewDecision({
     ...props,
     skill: settleSkill,
+    movesOn,
   });
-  const movesOn = useContext(MovesOn);
   if (!props.skill.reviewer)
     return <MemberFooter environmentName={props.environmentName} />;
   const unavailable = !props.shown || props.writing;
@@ -890,7 +893,7 @@ function ChangeReview(props: {
   readonly change: WaitingChange;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const [sourceChanges, setSourceChanges] = useState(false);
   const {
@@ -970,7 +973,7 @@ function ChangeReview(props: {
           shown={shown}
           gives={NOTHING_CHOSEN}
           onDecided={props.onDecided}
-          onClose={props.onClose}
+          onUndecided={props.onUndecided}
         />
       ) : (
         <MemberFooter environmentName={props.environmentName} />
@@ -1010,7 +1013,7 @@ function NewSkillReview(props: {
   readonly newSkillsMode: NewSkillsMode;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
   const review = useNewSkillReview(props);
   const { loading, shown } = review;
@@ -1058,7 +1061,7 @@ function NewSkillReview(props: {
           shown={shown}
           gives={review.gives}
           onDecided={props.onDecided}
-          onClose={props.onClose}
+          onUndecided={props.onUndecided}
         />
       ) : (
         <MemberFooter environmentName={props.environmentName} />
@@ -1297,10 +1300,10 @@ function ReviewerFooter(props: {
   readonly shown: boolean;
   readonly gives: ReviewerChoice;
   readonly onDecided: (said: string) => void;
-  readonly onClose: () => void;
+  readonly onUndecided: () => void;
 }): ReactNode {
-  const { choose, pending, failure } = useReviewDecision(props);
   const movesOn = useContext(MovesOn);
+  const { choose, pending, failure } = useReviewDecision({ ...props, movesOn });
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const unavailable = !props.shown || writing;
   const { replacedBy } = props;

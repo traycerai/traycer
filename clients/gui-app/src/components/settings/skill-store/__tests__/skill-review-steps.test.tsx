@@ -11,6 +11,8 @@ import {
 import {
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
+  SkillStoreShell,
+  answered,
   findNotice,
   minutesAgo,
   mountSkillsPage,
@@ -363,33 +365,6 @@ describe("a review that steps through the changes waiting", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("stays on the review that a chat card opened while a decision was on its way, and tells what that came to", async () => {
-    const { alpha, beta, gamma } = threeSkills();
-    const shell = shellOf(alpha, beta, gamma);
-    const releaseGamma = shell.holdVersion("gamma-w");
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await openReviewAt(user, 0);
-    const review = await reviewShowing("alpha", "alpha-w");
-    const answer = shell.hold("write");
-    await decide(user, review, "Approve");
-    act(() =>
-      armSkillReviewOpenIntent({
-        environmentId: ENVIRONMENT_ID,
-        skillId: "gamma",
-        opens: { kind: "review", version: "gamma-w" },
-      }),
-    );
-    // Until the one asked for is drawn, the decided one is on screen.
-    expect(screen.getByRole("dialog", { name: "alpha" })).toBeTruthy();
-
-    answer();
-    await findNotice("Approved");
-    releaseGamma();
-
-    await reviewShowing("gamma", "gamma-w");
-  });
-
   it("steps nowhere while its decision is on its way, with the keyboard kept on the arrow, and then moves on", async () => {
     const { alpha, beta, gamma } = threeSkills();
     const shell = shellOf(alpha, beta, gamma);
@@ -449,5 +424,139 @@ describe("a review that steps through the changes waiting", () => {
 
       await reviewShowing("beta", "beta-w");
     });
+  });
+});
+
+/** Asks for a review as a chat's card does. */
+function askFor(skillId: string, version: string): void {
+  act(() =>
+    armSkillReviewOpenIntent({
+      environmentId: ENVIRONMENT_ID,
+      skillId,
+      opens: { kind: "review", version },
+    }),
+  );
+}
+
+describe("a review that a chat card opens while the decision on another is on its way", () => {
+  it.each<{
+    readonly what: string;
+    readonly arrange: (shell: SkillStoreShell) => void;
+    readonly notice: string;
+  }>([
+    { what: "landed", arrange: () => undefined, notice: "Approved" },
+    {
+      what: "got lost",
+      arrange: (shell) => {
+        shell.onWrite = () => ({ status: 500, body: {} });
+        shell.losing.add("write");
+      },
+      notice: "Couldn't reach Traycer.",
+    },
+    {
+      what: "came too late",
+      arrange: (shell) => {
+        shell.onWrite = () => {
+          shell.skills = shell.skills.map((skill) =>
+            skill.skillId === "alpha" ? { ...skill, waiting: [] } : skill,
+          );
+          return {
+            status: 409,
+            body: { outcome: "stale", skillId: "alpha", version: "alpha-v1" },
+          };
+        };
+      },
+      notice: CHANGED,
+    },
+    {
+      what: "was refused",
+      arrange: (shell) => {
+        shell.onWrite = () => ({
+          status: 403,
+          body: { code: "skill_reviewer_only" },
+        });
+      },
+      notice: "Couldn't approve the change.",
+    },
+  ])(
+    "stays, and a notice tells of the decision, where that $what",
+    async ({ arrange, notice }) => {
+      const { alpha, beta, gamma } = threeSkills();
+      const shell = shellOf(alpha, beta, gamma);
+      arrange(shell);
+      const releaseGamma = shell.holdVersion("gamma-w");
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      await openReviewAt(user, 0);
+      const review = await reviewShowing("alpha", "alpha-w");
+      const answer = shell.hold("write");
+      await decide(user, review, "Approve");
+      askFor("gamma", "gamma-w");
+      // Until the one asked for is drawn, the decided one is on screen.
+      expect(screen.getByRole("dialog", { name: "alpha" })).toBeTruthy();
+
+      answer();
+      await findNotice(notice);
+      releaseGamma();
+
+      await reviewShowing("gamma", "gamma-w");
+    },
+  );
+
+  it("stays on another change of the same skill after an answer that got lost", async () => {
+    const alpha = skillWaiting("alpha", [
+      changeOn("alpha", "alpha-1", minutesAgo(30)),
+      changeOn("alpha", "alpha-2", minutesAgo(40)),
+    ]);
+    const shell = shellOf(alpha);
+    shell.onWrite = () => ({ status: 500, body: {} });
+    shell.losing.add("write");
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    const review = await reviewShowing("alpha", "alpha-1");
+    const answer = shell.hold("write");
+    await decide(user, review, "Decline both");
+    askFor("alpha", "alpha-2");
+    await reviewShowing("alpha", "alpha-2");
+
+    answer();
+
+    await findNotice("Couldn't reach Traycer.");
+    await reviewShowing("alpha", "alpha-2");
+  });
+
+  it("stays on a change of the same skill that came after the decision, once that landed", async () => {
+    const { beta } = threeSkills();
+    const settled = [
+      changeOn("alpha", "alpha-1", minutesAgo(30)),
+      changeOn("alpha", "alpha-2", minutesAgo(40)),
+    ];
+    const later = changeOn("alpha", "alpha-later", minutesAgo(1));
+    const alpha = skillWaiting("alpha", [...settled, later]);
+    const shell = shellOf(alpha, beta);
+    shell.skills = [{ ...alpha, waiting: settled }, beta];
+    shell.onWrite = () => {
+      shell.skills = [{ ...alpha, waiting: [later] }, beta];
+      return answered({
+        outcome: "live",
+        skillId: "alpha",
+        version: "alpha-v1",
+      });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    const review = await reviewShowing("alpha", "alpha-1");
+    const answer = shell.hold("write");
+    await decide(user, review, "Decline both");
+    shell.skills = [alpha, beta];
+    askFor("alpha", "alpha-later");
+    await reviewShowing("alpha", "alpha-later");
+
+    answer();
+
+    await findNotice("Declined");
+    await reviewShowing("alpha", "alpha-later");
   });
 });
