@@ -9625,6 +9625,119 @@ describe("useChatTimelineFollowLatch", () => {
       shim.setGeometry(node, { scrollTop: 150, scrollHeight: 650 });
     }
 
+    it.each([
+      ["a step to the new end", 700, true],
+      ["a step short of it", 699, false],
+    ] as const)(
+      "checks %s after the tail remeasures before native wheel travel",
+      (_, deltaY, follows) => {
+        const mounted = mountSuppressibleLatch();
+        detachThenSuppress(mounted);
+        const { node, listRef } = mounted;
+        listRef.setRowSize(FAKE_LAST_ROW_KEY, 300);
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+        listRef.setRowSize(FAKE_LAST_ROW_KEY, 360);
+        shim.setGeometry(node, { scrollHeight: 1560 });
+        mounted.latch().followEndIfPermitted();
+        listRef.setRowSize(FAKE_LAST_ROW_KEY, 200);
+        shim.setGeometry(node, { scrollTop: 900, scrollHeight: 1400 });
+        fireNativeScroll(node);
+        shim.setGeometry(node, { scrollHeight: 1600 });
+        mounted.setSuppressed(false);
+        mounted.latch().followEndIfPermitted();
+        expect(mounted.onFollowIntentChange.mock.calls).toEqual(
+          follows ? [[true]] : [],
+        );
+      },
+    );
+
+    it.each([
+      ["lands on it", 900, 800, true],
+      ["stops short", 899, 800, false],
+      ["passes it", 901, 800, false],
+      ["could not reach it", 900, 699, false],
+    ] as const)(
+      "a wheel delivered after the shorter range grows again: %s",
+      (_, top, deltaY, follows) => {
+        const mounted = mountSuppressibleLatch();
+        detachThenSuppress(mounted);
+        const { node, listRef } = mounted;
+        listRef.setRowSize(FAKE_LAST_ROW_KEY, 300);
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+        // The inset falls away. The reply remeasures before Chromium
+        // reports the wheel clamped to the shorter range.
+        shim.setGeometry(node, { scrollHeight: 1400 });
+        mounted.latch().followEndIfPermitted();
+        listRef.setRowSize(FAKE_LAST_ROW_KEY, 500);
+        shim.setGeometry(node, { scrollHeight: 1600 });
+        mounted.latch().followEndIfPermitted();
+        shim.setGeometry(node, { scrollTop: top });
+        fireNativeScroll(node);
+        mounted.setSuppressed(false);
+        mounted.latch().followEndIfPermitted();
+        expect(mounted.onFollowIntentChange.mock.calls).toEqual(
+          follows ? [[true]] : [],
+        );
+      },
+    );
+
+    it("remembers End when maintenance sees the shorter landing first", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      mounted.latch().noteReaderGesture({
+        direction: "toward-end",
+        freezeInFlightScroll: true,
+        publishesReaderPosition: true,
+        stepPx: 800,
+      });
+      shim.setGeometry(mounted.node, { scrollTop: 900, scrollHeight: 1400 });
+      mounted.latch().followEndIfPermitted();
+      shim.setGeometry(mounted.node, { scrollHeight: 1600 });
+      mounted.setSuppressed(false);
+      mounted.latch().followEndIfPermitted();
+      expect(mounted.onFollowIntentChange.mock.calls).toEqual([[true]]);
+    });
+
+    it("does not count a list write to the shorter end as the wheel landing", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      mounted.node.dispatchEvent(new WheelEvent("wheel", { deltaY: 800 }));
+      fireAnnouncedListAdjust(mounted.node, {
+        scrollTop: 900,
+        scrollHeight: 1400,
+      });
+      fireNativeScroll(mounted.node);
+      shim.setGeometry(mounted.node, { scrollHeight: 1600 });
+      mounted.setSuppressed(false);
+      mounted.latch().followEndIfPermitted();
+      expect(mounted.onFollowIntentChange).not.toHaveBeenCalledWith(true);
+    });
+
+    it.each([
+      ["wheel to the old end", 800, 900, true],
+      ["wheel to the new end", 700, 900, true],
+      ["short wheel", 699, 900, false],
+      ["stationary reader", 0, 200, false],
+      ["wheel up", -50, 150, false],
+    ] as const)(
+      "judges a shrinking end by the reader's step: %s",
+      (_, delta, top, follows) => {
+        const mounted = mountSuppressibleLatch();
+        detachThenSuppress(mounted);
+        const { node, onFollowIntentChange } = mounted;
+        if (delta !== 0)
+          node.dispatchEvent(new WheelEvent("wheel", { deltaY: delta }));
+        shim.setGeometry(node, { scrollTop: top, scrollHeight: top + 500 });
+        fireNativeScroll(node);
+        shim.setGeometry(node, { scrollHeight: 1600 });
+        mounted.setSuppressed(false);
+        mounted.latch().followEndIfPermitted();
+        expect(onFollowIntentChange.mock.calls).toEqual(
+          follows ? [[true]] : [],
+        );
+      },
+    );
+
     it.each(["reported", "maintenance", "coalesced"] as const)(
       "does not credit a list adjustment after short wheel travel (%s)",
       (ordering) => {
@@ -9889,6 +10002,20 @@ describe("useChatTimelineFollowLatch", () => {
 
       expect(mounted.onFollowIntentChange).not.toHaveBeenCalled();
       expect(mounted.listRef.scrollToEnd).not.toHaveBeenCalled();
+    });
+
+    it("follows a finger that moves the content to a shorter live tail", () => {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      const { node } = mounted;
+      shim.setGeometry(node, { scrollTop: 900 });
+      fireNativeScroll(node);
+      installEdgeLayout(node);
+      fireTouch(node, "touchstart", 300);
+      fireTouch(node, "touchmove", 230);
+      shim.setGeometry(node, { scrollTop: 950, scrollHeight: 1450 });
+      fireNativeScroll(node);
+      expect(mounted.onFollowIntentChange).toHaveBeenLastCalledWith(true);
     });
 
     it("follows a finger that reaches the tail", () => {
