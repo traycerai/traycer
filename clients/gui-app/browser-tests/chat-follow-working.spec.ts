@@ -19,9 +19,7 @@ for (const viewport of [
       );
       const scroll = page.getByTestId("chat-messages-scroll");
       const message = outside
-        ? scroll
-            .locator('[data-row-key="incoming"]')
-            .or(scroll.getByTestId("outside-fold"))
+        ? scroll.getByTestId("outside-fold")
         : scroll.getByText("Checked step 8:");
       await expect(message).toBeVisible();
       await installFrameReader(page);
