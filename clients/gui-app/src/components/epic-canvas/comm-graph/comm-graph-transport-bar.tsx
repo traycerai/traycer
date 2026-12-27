@@ -35,6 +35,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -124,6 +125,15 @@ interface CommGraphBar extends CommGraphHeldRows {
   readonly markers: ReadonlyArray<CommGraphTransportMarker>;
 }
 
+/** What a drag keeps from its start to its end. */
+interface CommGraphDrag {
+  readonly bar: CommGraphBar;
+  /** The widths of the texts beside the track, in pixels. */
+  readonly speedWidth: number | null;
+  readonly timeWidth: number | null;
+  readonly labelWidth: number | null;
+}
+
 function markerTitle(event: CommGraphEvent): string {
   const cached = markerTitles.get(event);
   if (cached !== undefined) return cached;
@@ -161,12 +171,24 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
 
   // A DRAG KEEPS THE BAR IT BEGAN ON. Reaching for a message can bring a page
   // in and let another go, and marks that moved under the pointer would make
-  // the place it holds mean another message.
-  const [dragged, setDragged] = useState<CommGraphBar | null>(null);
-  const bar = dragged ?? current;
+  // the place it holds mean another message. So would a track that changed its
+  // width. The texts beside it decide that, and keep the widths they were drawn
+  // at when another font arrives.
+  const [drag, setDrag] = useState<CommGraphDrag | null>(null);
+  const bar = drag?.bar ?? current;
   const isEmpty = bar.events.length === 0;
-  const startDrag = useCallback(() => setDragged(current), [current]);
-  const endDrag = useCallback(() => setDragged(null), []);
+  const speedTextRef = useRef<HTMLSpanElement | null>(null);
+  const timeRef = useRef<HTMLSpanElement | null>(null);
+  const labelRef = useRef<HTMLSpanElement | null>(null);
+  const startDrag = useCallback(() => {
+    setDrag({
+      bar: current,
+      speedWidth: drawnWidth(speedTextRef.current),
+      timeWidth: drawnWidth(timeRef.current),
+      labelWidth: drawnWidth(labelRef.current),
+    });
+  }, [current]);
+  const endDrag = useCallback(() => setDrag(null), []);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const focusTrack = useCallback(() => trackRef.current?.focus(), []);
 
@@ -210,7 +232,11 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
             className="tabular-nums"
             onClick={transport.cycleSpeed}
           >
-            <ReservedText longest={LONGEST_SPEED_TEXT}>
+            <ReservedText
+              longest={LONGEST_SPEED_TEXT}
+              width={drag?.speedWidth ?? null}
+              textRef={speedTextRef}
+            >
               {speedText(transport.speed)}
             </ReservedText>
           </Button>
@@ -250,10 +276,22 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
         feed that is stuck, when the truth is that there has been nothing to
         feed. The track itself says so.
       */}
-        {isEmpty ? null : <CommGraphTimeAndLive transport={transport} />}
+        {isEmpty ? null : (
+          <CommGraphTimeAndLive
+            transport={transport}
+            timeRef={timeRef}
+            timeWidth={drag?.timeWidth ?? null}
+            labelRef={labelRef}
+            labelWidth={drag?.labelWidth ?? null}
+          />
+        )}
       </div>
     </div>
   );
+}
+
+function drawnWidth(element: Element | null): number | null {
+  return element === null ? null : element.getBoundingClientRect().width;
 }
 
 /**
@@ -765,15 +803,20 @@ function CommGraphEmptyTrack(props: {
  */
 function CommGraphTimeAndLive(props: {
   readonly transport: CommGraphTransport;
+  readonly timeRef: RefObject<HTMLSpanElement | null>;
+  /** The width the time keeps, or `null` for its own. */
+  readonly timeWidth: number | null;
+  /** The label at the width it takes. */
+  readonly labelRef: RefObject<HTMLSpanElement | null>;
+  /** The width the label keeps where it has the room, or `null` for its own. */
+  readonly labelWidth: number | null;
 }) {
-  const { transport } = props;
+  const { labelRef, labelWidth, timeRef, timeWidth, transport } = props;
   const [hasLabelRoom, setHasLabelRoom] = useState(true);
   const [hasOwnRow, setHasOwnRow] = useState(false);
   const groupRef = useRef<HTMLDivElement | null>(null);
-  const timeRef = useRef<HTMLSpanElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const labelBoxRef = useRef<HTMLSpanElement | null>(null);
-  const labelRef = useRef<HTMLSpanElement | null>(null);
   useLayoutEffect(() => {
     const [group, time, button, labelBox, label] = [
       groupRef.current,
@@ -804,20 +847,25 @@ function CommGraphTimeAndLive(props: {
       observer.observe(element);
     }
     return () => observer.disconnect();
-  }, []);
+  }, [labelRef, timeRef]);
   return (
     <div
       ref={groupRef}
       data-own-row={hasOwnRow}
       className="flex shrink-0 items-center justify-between gap-2 @max-[24rem]:flex-1 @max-[24rem]:gap-1"
     >
-      <CommGraphCursorTime cursorMs={transport.cursorMs} timeRef={timeRef} />
+      <CommGraphCursorTime
+        cursorMs={transport.cursorMs}
+        timeRef={timeRef}
+        width={timeWidth}
+      />
       <CommGraphFollowLiveButton
         transport={transport}
         hasLabelRoom={hasLabelRoom}
         buttonRef={buttonRef}
         labelBoxRef={labelBoxRef}
         labelRef={labelRef}
+        labelWidth={labelWidth}
       />
     </div>
   );
@@ -870,14 +918,16 @@ function CommGraphTimeAndLive(props: {
 function CommGraphCursorTime(props: {
   readonly cursorMs: number | null;
   readonly timeRef: RefObject<HTMLSpanElement | null>;
+  readonly width: number | null;
 }) {
-  const { cursorMs, timeRef } = props;
+  const { cursorMs, timeRef, width } = props;
   return (
     <span
       ref={timeRef}
       // `shrink-0` against a track that is `flex-1 min-w-0`: the readout is a
       // fixed handful of digits and the track is what should give up width.
       className="relative shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
+      style={{ width: width ?? undefined }}
     >
       <span
         aria-hidden
@@ -940,17 +990,34 @@ function cursorTimeText(timestamp: number): string {
  */
 const RESERVED_TIME_TEXT = cursorTimeText(0);
 
-/** A label in the room of the longest one its control shows. */
+interface ReservedTextStyle extends CSSProperties {
+  readonly "--text-width": string;
+}
+
+/**
+ * A label in the room of the longest one its control shows, or of `width`
+ * pixels. It asks for that width and can still be given less.
+ */
 function ReservedText(props: {
   readonly longest: string;
+  readonly width: number | null;
+  readonly textRef: RefObject<HTMLSpanElement | null> | null;
   readonly children: string;
 }) {
+  const { children, longest, textRef, width } = props;
+  const style: ReservedTextStyle | undefined =
+    width === null ? undefined : { "--text-width": `${width}px` };
   return (
-    <span className="grid text-left">
+    <span
+      ref={textRef}
+      // Without the variable the column is as wide as the longest text.
+      className="grid grid-cols-[minmax(0,var(--text-width))] text-left"
+      style={style}
+    >
       <span aria-hidden className="invisible col-start-1 row-start-1">
-        {props.longest}
+        {longest}
       </span>
-      <span className="col-start-1 row-start-1">{props.children}</span>
+      <span className="col-start-1 row-start-1">{children}</span>
     </span>
   );
 }
@@ -976,10 +1043,17 @@ function CommGraphFollowLiveButton(props: {
   readonly buttonRef: RefObject<HTMLButtonElement | null>;
   /** What holds the label, or the icon in its place. */
   readonly labelBoxRef: RefObject<HTMLSpanElement | null>;
-  /** The label at the width it takes. */
   readonly labelRef: RefObject<HTMLSpanElement | null>;
+  readonly labelWidth: number | null;
 }) {
-  const { buttonRef, hasLabelRoom, labelBoxRef, labelRef, transport } = props;
+  const {
+    buttonRef,
+    hasLabelRoom,
+    labelBoxRef,
+    labelRef,
+    labelWidth,
+    transport,
+  } = props;
   const canReturn = transport.following && transport.returnCursor !== null;
   const label = transport.following ? "Live" : FOLLOW_LIVE_LABEL;
   const [isTooltipOpen, setIsTooltipOpen] = useState(false);
@@ -1022,13 +1096,23 @@ function CommGraphFollowLiveButton(props: {
           ref={shownRef}
           data-testid="comm-graph-transport-live-label"
           // May break anywhere, so that it asks for no width of its own: it is
-          // cut off until the icon has its place.
+          // cut off until the icon has its place. At a kept width it asks for
+          // none either, and may stand out of it in a wider font.
           className={cn(
-            "h-lh overflow-hidden break-all whitespace-normal",
+            "h-lh",
+            labelWidth === null || !hasLabelRoom
+              ? "overflow-hidden break-all whitespace-normal"
+              : "whitespace-nowrap",
             !hasLabelRoom && "@max-[24rem]:sr-only",
           )}
         >
-          <ReservedText longest={FOLLOW_LIVE_LABEL}>{label}</ReservedText>
+          <ReservedText
+            longest={FOLLOW_LIVE_LABEL}
+            width={labelWidth}
+            textRef={null}
+          >
+            {label}
+          </ReservedText>
         </span>
         {/* Beside the dot, which alone does not say what it is. */}
         <RadioIcon
@@ -1040,6 +1124,7 @@ function CommGraphFollowLiveButton(props: {
             ref={labelRef}
             data-text={FOLLOW_LIVE_LABEL}
             className="block w-max whitespace-nowrap before:content-[attr(data-text)]"
+            style={{ width: labelWidth ?? undefined }}
           />
         </span>
       </span>
