@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 //     `<InputGroup>`, a find bar's own chrome), so the input contributes the
 //     caret and nothing visual. It is the exact class set `input-group-input`
 //     and the two find bars were repeating.
+//     A placeholder that does not fit ends in dots, not within a letter.
 //   - `variant="inset"` — the field sits inside a bot bubble (an agent's
 //     request), and takes the corner concentric with the bubble's.
 //   - `variant="title"` — a heading that can be edited in place: plain text,
@@ -27,7 +28,7 @@ const inputVariants = cva(
     variants: {
       variant: {
         default: "",
-        bare: "rounded-none border-0 bg-transparent ring-0 focus-visible:ring-0 disabled:bg-transparent aria-invalid:ring-0 dark:bg-transparent dark:disabled:bg-transparent",
+        bare: "placeholder-shown:text-ellipsis rounded-none border-0 bg-transparent ring-0 focus-visible:ring-0 disabled:bg-transparent aria-invalid:ring-0 dark:bg-transparent dark:disabled:bg-transparent",
         inset: "rounded-sm",
         // A cell of a table of fields: the table draws the lines, so the
         // field's own states are drawn inside its edge. A struck-out cell

@@ -279,7 +279,7 @@ function WaitingTable(props: {
       says={says}
       environment={environment}
       rows={reviewed}
-      busy={busy}
+      off={busy || reviewed.length === 0}
     />
   );
   const head = (column: WaitingSort, label: string): ReactNode => (
@@ -307,9 +307,10 @@ function WaitingTable(props: {
       <TableRowsTools
         table={table}
         searchLabel="Search changes"
+        beside={34.5}
         countedAs={{ one: "skill", many: "skills" }}
         after={
-          decides && table.shown.length > 0
+          decides
             ? review(
                 "Review all with an agent",
                 "Opens a chat with all of these attached.",
@@ -528,12 +529,13 @@ function ReviewWithAgent(props: {
   readonly says: string | null;
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
-  readonly busy: boolean;
+  /** Kept in its place while there is nothing to press it for. */
+  readonly off: boolean;
 }): ReactNode {
-  const { environment, rows, busy } = props;
+  const { environment, rows, off } = props;
   const review = useSkillAgentReview();
   if (review.hidden) return null;
-  const reason = busy || review.available ? null : NO_OWN_HOST_FOR_AGENT_REVIEW;
+  const reason = off || review.available ? null : NO_OWN_HOST_FOR_AGENT_REVIEW;
   return (
     <TooltipWrapper
       label={reason ?? props.says}
@@ -545,11 +547,11 @@ function ReviewWithAgent(props: {
         type="button"
         variant="outline"
         size="sm"
-        aria-disabled={busy || undefined}
+        aria-disabled={off || undefined}
         {...unavailableAria(reason)}
         className="aria-disabled:cursor-default aria-disabled:opacity-50"
         onClick={() => {
-          if (busy || !review.available) return;
+          if (off || !review.available) return;
           review.launch(
             REVIEW_ATTACHED_PROMPT,
             skillsToReview(environment, rows),
