@@ -4241,6 +4241,62 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     view.unmount();
   });
 
+  it("brings back a chat whose access came back, from the host's upsert alone", async () => {
+    const shared = chatRow({ chatId: "chat-shared", docResident: false });
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: { epoch: "E", revision: 4, touchRevision: 1 },
+      chats: [shared],
+    });
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    const state = () => fixture.handle.store.getState();
+    await waitForRecordEvent(() => {
+      expect(state().chats.allIds).toContain("chat-shared");
+    });
+
+    state().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: EPIC_ID,
+        chatId: "chat-shared",
+        ownerUserId: shared.ownerUserId,
+        originHostId: shared.originHostId,
+        ownerEpoch: 0,
+        reason: "revoked",
+      },
+    ]);
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+    await waitForRecordEvent(() => {
+      expect(state().chatRetractions).toHaveProperty("chat-shared");
+    });
+    expect(chatCalls(fixture.messenger)).toHaveLength(1);
+
+    // The host holds the same copy again and says so once on the stream.
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: { epoch: "E", revision: 6, touchRevision: 1 },
+      chats: [shared],
+    });
+    const { docResident: _home, ...streamRow } = shared;
+    state().applyChatRecordDeltas([
+      { kind: "upsert", epicId: EPIC_ID, record: streamRow },
+    ]);
+    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
+
+    await waitForRecordEvent(() => {
+      expect(state().chats.allIds).toContain("chat-shared");
+    });
+    expect(state().chatRetractions).toEqual({});
+    expect(chatCalls(fixture.messenger)).toHaveLength(2);
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+
+    view.unmount();
+  });
+
   it("a delta carrying a KNOWN home forward costs no snapshot", async () => {
     // The steady state, and the saving this epic exists for. If this
     // re-read, every rename on every chat would cost a full list.

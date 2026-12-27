@@ -658,13 +658,14 @@ export interface OpenEpicState {
    * poll included, unless a later copy of it comes back (a chat moved away and
    * back), which also takes it out of here. So an in-flight
    * `epic.listChatRecords` that was issued before the retraction cannot
-   * resurrect the row seconds after the tab announced it was gone. The cost is
-   * the re-share case - a chat unshared and then shared again stays hidden
-   * until the epic session is disposed and rebuilt (closing and reopening the
-   * epic) - which is the contract the stream declares ("removal is terminal and
-   * absorbing; no later upsert resurrects the row on this client") and is
-   * strictly preferable to a tile that flickers back to life after saying it
-   * was revoked.
+   * resurrect the row seconds after the tab announced it was gone.
+   *
+   * `revoked` alone can end, because access can come back: a list answer
+   * issued AFTER the removal that still carries the chat takes it out of here,
+   * and the open tab shows the chat again. An upsert never does that by itself
+   * ("removal is terminal and absorbing; no later upsert resurrects the row on
+   * this client"); it asks for that list read. `deleted` never ends that
+   * way.
    */
   readonly chatRetractions: ChatRetractions;
   /** Projected - see `EpicRecordsProjection.holdsPendingChatCreations`. */
