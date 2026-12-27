@@ -529,7 +529,7 @@ describe("the migration lesson window", () => {
     expect(screen.getByText("Not updated yet")).not.toBeNull();
   });
 
-  it("Open, then `drop`: same DOM node. New connection says `pending`: same node. Then `due`, same `migratedAt`: same DOM node, box as the person left it.", async () => {
+  it("keeps the same window and its box through a short disconnect", async () => {
     const task = await dueTask(FIRST_MIGRATED_AT + 3, "unset");
     const original = task.windowNode();
     const checkbox = screen.getByRole("checkbox", {
@@ -544,6 +544,45 @@ describe("the migration lesson window", () => {
     await task.reconnect(dueLesson(FIRST_MIGRATED_AT + 3, "unset"), EPOCH_TWO);
     expect(task.windowNode()).toBe(original);
     expect(boxState()).toBe("unchecked");
+  });
+
+  it("keeps the window and its box while the app rebuilds the connection", async () => {
+    const migratedAt = FIRST_MIGRATED_AT + 31;
+    const task = await dueTask(migratedAt, "unset");
+    const original = task.windowNode();
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: "Don't show for other migrated tasks",
+      }),
+    );
+    expect(boxState()).toBe("unchecked");
+
+    await act(async () => {
+      task.rig.handle.requestFreshSnapshot();
+      await task.rig.handle.flush();
+    });
+    expect(task.rig.handle.store.getState().lesson).toBeNull();
+    expect(task.rig.handle.store.getState().hasCurrentStatusSnapshot).toBe(
+      false,
+    );
+    expect(task.windowNode()).toBe(original);
+    expect(boxState()).toBe("unchecked");
+
+    await act(async () => {
+      task.rig.openStateLaneSocket();
+      task.transport.open();
+      await task.rig.handle.flush();
+    });
+    await act(async () => {
+      task.transport.send(
+        lessonSnapshot(dueLesson(migratedAt, "unset"), EPOCH_ONE, null),
+      );
+      task.rig.deliverStateSnapshot(EPOCH_ONE, "cold", 1);
+      await task.rig.handle.flush();
+    });
+    expect(task.windowNode()).toBe(original);
+    expect(boxState()).toBe("unchecked");
+    expect(task.closeCalls()).toHaveLength(0);
   });
 
   it("opens after `pending` was interrupted and a new connection says `due`", async () => {
@@ -684,8 +723,10 @@ describe("the migration lesson window", () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(screen.getByText("Couldn't save. Try again.")).not.toBeNull();
-    const retryButton = screen.getByRole("button", { name: "Continue" });
-    expect((retryButton as HTMLButtonElement).disabled).toBe(false);
+    const retryButton = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Continue",
+    });
+    expect(retryButton.disabled).toBe(false);
     fireEvent.click(retryButton);
     lateFirst.resolve(saved());
     await act(async () => firstAnswerReturned.promise);
