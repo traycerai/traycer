@@ -340,9 +340,14 @@ describe("an open by address", () => {
   });
 
   /** The pane holds CHAT_A as `inst-chat-a`, tagged with `owner` (untagged for `null`). */
-  function holding(owner: string | null): EpicCanvasState {
+  function holding(
+    owner: string | null,
+    publicId: string | null,
+  ): EpicCanvasState {
     const held: EpicCanvasTileRef =
-      owner === null ? CHAT_A : { ...CHAT_A_ARTIFACT, ownerUserId: owner };
+      owner === null
+        ? CHAT_A
+        : { ...CHAT_A_ARTIFACT, ownerUserId: owner, publicId };
     return canvasOf({
       root: pane("p1", [held.instanceId]),
       activePaneId: "p1",
@@ -370,8 +375,8 @@ describe("an open by address", () => {
     });
   }
 
-  it("is a no-op, never a focus or a new tile, when the checked chat has another public identity at the held storage address", () => {
-    const canvas = holding("owner-a");
+  it("places nothing when another owner holds the storage address", () => {
+    const canvas = holding("owner-a", null);
 
     expect(resolveOn(canvas, byAddress("owner-b", "other-chat"))).toEqual({
       kind: "noop",
@@ -379,9 +384,17 @@ describe("an open by address", () => {
     expect(openTileHit(byAddress("owner-b", "other-chat"), canvas)).toBeNull();
   });
 
+  it("refuses a conflicting stated public ID at the same owner and computer", () => {
+    const canvas = holding("owner-a", "held-public-id");
+    const request = byAddress("owner-a", "different-public-id");
+
+    expect(openTileHit(request, canvas)).toBeNull();
+    expect(resolveOn(canvas, request)).toEqual({ kind: "noop" });
+  });
+
   it("is a no-op too when the open does not dedupe", () => {
     expect(
-      resolveOn(holding("owner-a"), {
+      resolveOn(holding("owner-a", null), {
         ...byAddress("owner-b", "other-chat"),
         dedupe: false,
       }),
@@ -392,7 +405,7 @@ describe("an open by address", () => {
     ["tagged with the verified owner", "owner-b"],
     ["untagged", null],
   ])("focuses the held tile when it is %s", (_name, tag) => {
-    const canvas = holding(tag);
+    const canvas = holding(tag, null);
 
     expect(resolveOn(canvas, byAddress("owner-b", null))).toEqual({
       kind: "focus-existing",
@@ -407,7 +420,9 @@ describe("an open by address", () => {
   });
 
   it("focuses the held tile whatever its tag when the open names no owner", () => {
-    expect(resolveOn(holding("owner-a"), byAddress(null, null))).toMatchObject({
+    expect(
+      resolveOn(holding("owner-a", null), byAddress(null, null)),
+    ).toMatchObject({
       kind: "focus-existing",
       instanceId: CHAT_A.instanceId,
     });

@@ -221,6 +221,26 @@ const ENDED_CHATS: ChatsState = Object.freeze({
 });
 const chatLanes = createEnvironmentArmLanes<ChatsState, ChatsFrame>();
 
+/** The team's already held chat rows, without starting an arm. */
+export function readHeldEnvironmentArmChats(
+  taskId: string,
+  viewerId: string,
+  environmentId: string,
+): readonly CloudChatSummaryV17[] {
+  const scope = readEnvironmentArmScope();
+  if (
+    scope?.viewerId !== viewerId ||
+    !scope.supported.has("environment.chats.subscribe") ||
+    !scope.environmentIds.includes(environmentId)
+  ) {
+    return NO_CHATS.chats;
+  }
+  return chatLanes.read(
+    laneKey("environment.chats.subscribe", scope, environmentId, taskId),
+    NO_CHATS,
+  ).chats;
+}
+
 /**
  * The task's chats that its team environments own, as the pool's
  * environment arm serves them to a member - private ones included. Each

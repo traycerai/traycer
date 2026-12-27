@@ -5828,41 +5828,6 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
     }, OLD_TAB);
   });
 
-  it("updates an echoed storage ID in place when the same record states its public ID", async () => {
-    const publicId = "claimed-chat-id";
-    holdProjectionOn(OLD_TAB.hostId);
-    holdCloudRowOwnedBy(OLD_TAB.hostId);
-    await withMovedBotPane((pane) => {
-      pane.announce(() =>
-        holdChatRefs([
-          {
-            hostId: OLD_TAB.hostId,
-            ownerEpoch: 1,
-            deltaSeq: null,
-            publicId: OLD_TAB.id,
-          },
-        ]),
-      );
-      expect(pane.read().tiles[OLD_TAB.instanceId]).toMatchObject({
-        publicId: OLD_TAB.id,
-      });
-      pane.announce(() =>
-        holdChatRefs([
-          {
-            hostId: OLD_TAB.hostId,
-            ownerEpoch: 1,
-            deltaSeq: null,
-            publicId,
-          },
-        ]),
-      );
-      expect(pane.read().tiles[OLD_TAB.instanceId]).toMatchObject({
-        publicId,
-      });
-      expect(pane.read().activeTabId).toBe(OLD_TAB.instanceId);
-    }, OLD_TAB);
-  });
-
   it.each([null, "claimed-chat-id"])(
     "refetches the list on a live transfer and follows its answer, with public ID %s",
     async (publicId) => {

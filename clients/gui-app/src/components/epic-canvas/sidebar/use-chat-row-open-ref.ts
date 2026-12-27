@@ -3,7 +3,7 @@ import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
   makeChatOpenTileRef,
-  publicIdOfHeldChat,
+  knownChatPublicId,
 } from "@/lib/chats/chat-open-tile-ref";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
@@ -63,7 +63,7 @@ export function useChatRowOpenRef(args: {
   const publicId = useSyncExternalStore(
     (listener) => subscribeToRegisteredEpics(registry, [epicId], listener),
     () =>
-      publicIdOfHeldChat(
+      knownChatPublicId(
         {
           taskId: epicId,
           chatId: nodeId,

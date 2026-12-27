@@ -1,6 +1,5 @@
 import { useLandingDecision } from "../first-landing-state";
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
-import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import {
   publishedChatOwner,
   type PublishedChatRecords,
@@ -61,7 +60,6 @@ import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import {
   isChatTabTileRef,
   isPublishedChatTileRef,
-  sameChat,
   type ChatTabTileRef,
   type EpicCanvasState,
   type EpicCanvasTileRef,
@@ -83,6 +81,7 @@ import {
 import {
   MANUAL_TILE_OPEN,
   openTileExistingInstanceId,
+  openTileExistingInstanceIn,
   opensPendingMove,
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
@@ -1663,16 +1662,6 @@ function recordUnseenTransferRefetchKey(
   return true;
 }
 
-function heldCanvasChatPublicId(
-  tile: ChatTabTileRef,
-  input: Parameters<typeof publicIdForCanvasChat>[1],
-): string | null | undefined {
-  const chatId = tile.type === "published-chat" ? tile.chatId : tile.id;
-  if (typeof tile.publicId === "string" && !sameChat(tile, { chatId }))
-    return tile.publicId;
-  return publicIdForCanvasChat(tile, input) ?? tile.publicId;
-}
-
 function publicIdForCanvasChat(
   tile: ChatTabTileRef,
   input: {
@@ -1745,8 +1734,8 @@ function reconcileMovedChatTabsInCanvas(input: {
     for (const instanceId of pane.tabInstanceIds) {
       const tile = canvas.tilesByInstanceId[instanceId];
       if (tile === undefined || !isChatTabTileRef(tile)) continue;
-      const publicId = heldCanvasChatPublicId(tile, input);
-      if (typeof publicId === "string" && tile.publicId !== publicId) {
+      const publicId = tile.publicId ?? publicIdForCanvasChat(tile, input);
+      if (typeof publicId === "string" && typeof tile.publicId !== "string") {
         fillChatTilePublicId(tabId, tile, publicId);
       }
       if (tile.type !== "chat") continue;
@@ -3524,12 +3513,10 @@ function withRoutePlacementAuthority(
         if (answer.joinConnection)
           return placement.kind === "created" && listed === "same";
         if (placement.kind === "created") return !listedRefusesNewOpen(listed);
-        const canvas = state.canvasByTabId[tabId];
         return (
           listed === "same" &&
-          canvas !== undefined &&
           placement.instanceId === existing &&
-          openTileHit(intent, canvas)?.instanceId === existing
+          openTileExistingInstanceIn(intent, state, tabId) === existing
         );
       },
     }),

@@ -22,10 +22,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
-import {
-  cloudChatIdentity,
-  makeBoundChatTileRef,
-} from "@/lib/chats/chat-open-tile-ref";
+import { makeBoundChatTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { pane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 
@@ -190,12 +187,14 @@ describe("useCloudChatList with the environment arm", () => {
     });
   });
 
-  it("uses the latest stated 1.2 ID to find the existing tab", async () => {
+  it("uses a stated 1.2 ID to find the existing tab after a null update", async () => {
     const row = chat("m", "member", "sandbox-1");
     const publicId = "exposed-m";
-    const rendered = renderList([], [{ ...row, publicId: "m" }], 2);
+    const rendered = renderList([], [row], 2);
     await waitFor(() => {
-      expect(rendered.result.current.data?.chats[0]?.publicId).toBe("m");
+      expect(rendered.result.current.data?.chats[0]).toMatchObject({
+        publicId: null,
+      });
     });
     rendered.receive([{ ...row, publicId }]);
     rendered.receive([{ ...row, title: "New title" }]);
@@ -213,12 +212,8 @@ describe("useCloudChatList with the environment arm", () => {
     const existing = makeBoundChatTileRef({ ...address, publicId });
     await waitFor(() => {
       const received = rendered.result.current.data?.chats[0];
-      expect(received).toMatchObject({ title: "New title" });
-      if (received === undefined) return;
-      const request = makeBoundChatTileRef({
-        ...address,
-        ...cloudChatIdentity(received),
-      });
+      expect(received).toMatchObject({ title: "New title", publicId });
+      const request = makeBoundChatTileRef({ ...address, publicId: null });
       const hit = openTileHit(
         { node: request, dedupe: true, modifiers: null },
         {

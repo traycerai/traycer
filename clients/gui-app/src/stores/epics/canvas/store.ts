@@ -199,7 +199,6 @@ import {
 } from "@/stores/epics/canvas/tile-tree";
 import {
   isChatOpeningTileRef,
-  isChatTabTileRef,
   isPublishedChatTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
@@ -5033,13 +5032,7 @@ export function fillChatTilePublicId(
     (state) =>
       updateTabCanvas(state, tabId, (canvas) => {
         const held = canvas.tilesByInstanceId[tile.instanceId];
-        if (held !== tile || !isChatTabTileRef(held)) return canvas;
-        const chatId = held.type === "published-chat" ? held.chatId : held.id;
-        if (
-          held.publicId === publicId ||
-          (typeof held.publicId === "string" && !sameChat(held, { chatId }))
-        )
-          return canvas;
+        if (held !== tile || typeof held.publicId === "string") return canvas;
         return {
           ...canvas,
           tilesByInstanceId: {

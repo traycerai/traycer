@@ -38,14 +38,14 @@ function chatNode(instanceId: string): EpicArtifactRef {
 }
 
 /** The destination header tab holds the chat's tile `inst-held`, tagged with `owner` (untagged for `null`). */
-function holdChatTile(owner: string | null): void {
+function holdChatTile(owner: string | null, publicId: string | null): void {
   const store = useEpicCanvasStore.getState();
   store.openEpicTabWithId(TAB_ID, EPIC_ID, "Task");
   store.openTileInTab(
     TAB_ID,
     owner === null
       ? chatNode("inst-held")
-      : { ...chatNode("inst-held"), ownerUserId: owner },
+      : { ...chatNode("inst-held"), ownerUserId: owner, publicId },
   );
 }
 
@@ -79,8 +79,8 @@ afterEach(() => {
 });
 
 describe("an open by address, with the header tab holding a tile at the address", () => {
-  it("places nothing and focuses nothing, when the verified public ID differs at the held storage address: the resolver guard refuses it", () => {
-    holdChatTile(OWNER_A);
+  it("places nothing when a different owner holds the storage address", () => {
+    holdChatTile(OWNER_A, null);
     const intent = openByAddress(OWNER_B, "other-chat");
 
     expect(openTileLandsOnOpenTile(intent)).toBe(false);
@@ -96,8 +96,23 @@ describe("an open by address, with the header tab holding a tile at the address"
     );
   });
 
+  it("refuses a different stated public ID at the same owner and computer", () => {
+    holdChatTile(OWNER_A, "held-public-id");
+    const intent = openByAddress(OWNER_A, "different-public-id");
+
+    expect(openTileLandsOnOpenTile(intent)).toBe(false);
+    const { placement } = openTileReportingPlacement(
+      intent,
+      commitWithoutNavigation,
+      OPEN_OPTIONS,
+    );
+
+    expect(placement).toEqual({ kind: "not-placed" });
+    expect(chatTiles().map((ref) => ref.instanceId)).toEqual(["inst-held"]);
+  });
+
   it("places nothing either when the open does not dedupe", () => {
-    holdChatTile(OWNER_A);
+    holdChatTile(OWNER_A, null);
     const intent = { ...openByAddress(OWNER_B, "other-chat"), dedupe: false };
 
     const { placement } = openTileReportingPlacement(
@@ -116,7 +131,7 @@ describe("an open by address, with the header tab holding a tile at the address"
   ])(
     "focuses the held tile as it always did when it is %s: nothing is added",
     (_name, tag) => {
-      holdChatTile(tag);
+      holdChatTile(tag, null);
       const intent = openByAddress(OWNER_B, null);
 
       expect(openTileLandsOnOpenTile(intent)).toBe(true);
@@ -135,7 +150,7 @@ describe("an open by address, with the header tab holding a tile at the address"
   );
 
   it("is not an open by address when it names no owner: a held tile of any tag is focused as before", () => {
-    holdChatTile(OWNER_A);
+    holdChatTile(OWNER_A, null);
     const intent = openByAddress(null, null);
 
     const { placement } = openTileReportingPlacement(

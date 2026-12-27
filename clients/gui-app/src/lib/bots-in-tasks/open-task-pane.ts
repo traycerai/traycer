@@ -12,7 +12,7 @@ import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-op
 import {
   chatOpensPublishedCopy,
   makeChatOpenTileRef,
-  publicIdOfHeldChat,
+  knownChatPublicId,
 } from "@/lib/chats/chat-open-tile-ref";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { displayTitle } from "@/lib/display-title";
@@ -229,7 +229,7 @@ function withTaskChatPublicId<T extends Omit<TaskChatOpen, "name">>(
 ): T & { readonly publicId: string | null } {
   return {
     ...input,
-    publicId: input.publicId ?? publicIdOfHeldChat(input, undefined),
+    publicId: input.publicId ?? knownChatPublicId(input, undefined),
   };
 }
 
@@ -305,7 +305,7 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
     return;
   }
   const prepare = (): NestedFocusTarget | null => {
-    const tile = tileToSave(taskId, node);
+    const tile = tileToSave(taskId, node, undefined);
     replacePublishedCopyTabs(tabId, tile);
     return store.prepareOpenSidePaneTileFocusTarget(tabId, tile);
   };
@@ -353,7 +353,7 @@ export function openInBotsPaneOnLeft(
     return;
   }
   const prepare = (): NestedFocusTarget | null => {
-    const tile = tileToSave(taskId, node);
+    const tile = tileToSave(taskId, node, undefined);
     replacePublishedCopyTabs(tabId, tile);
     return store.prepareOpenBotsPaneTileFocusTarget(tabId, tile);
   };

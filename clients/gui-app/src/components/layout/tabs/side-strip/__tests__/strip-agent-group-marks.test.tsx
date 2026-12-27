@@ -1,4 +1,8 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { queryClient } from "@/lib/query-client";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 /**
  * What a nested agent row of the Activity view draws beside its status glyph:
  * the mark its chat wears in the open task, and for a prompt row with no agent
@@ -6,6 +10,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -57,6 +62,14 @@ afterEach(() => {
   openTile.mockReset();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+  queryClient.removeQueries({
+    queryKey: cloudChatListQueryKey({
+      hostId: "host-a",
+      taskId: EPIC_ID,
+      viewerUserId: OWNER,
+    }),
+  });
 });
 
 function agent(id: string, title: string): StripAgent {
@@ -151,77 +164,120 @@ describe("an open task's nested agent row", () => {
     ).toBe("0 0 14 14");
   });
 
-  it("highlights the task-pane chat and focuses that same instance when its public ID differs", () => {
-    const chatId = "bot-a";
-    const publicId = "claimed-bot-a";
-    const hostId = "host-a";
-    warmEpic(EPIC_ID, [chat(chatId, { hostId })]);
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error("expected the open task");
-    handle.store.getState().applyChatRecordRefs(
-      [
-        {
+  it.each(["record falls silent", "cloud row supplies the ID"])(
+    "highlights and reopens the existing public-ID tab when the %s",
+    (source) => {
+      const chatId = "bot-a";
+      const publicId = "claimed-bot-a";
+      const hostId = "host-a";
+      warmEpic(EPIC_ID, [chat(chatId, { hostId })]);
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error("expected the open task");
+      const viewerId =
+        source === "cloud row supplies the ID"
+          ? OWNER
+          : (useAuthStore.getState().contextMetadata?.userId ?? "");
+      if (source === "cloud row supplies the ID") {
+        useAuthStore.setState({
+          status: "signed-in",
+          contextMetadata: { userId: OWNER, username: OWNER },
+        });
+        queryClient.setQueryData(
+          cloudChatListQueryKey({
+            hostId,
+            taskId: EPIC_ID,
+            viewerUserId: OWNER,
+          }),
+          {
+            chats: [
+              {
+                ...cloudRowOwnedBy({
+                  taskId: EPIC_ID,
+                  chatId,
+                  ownerUserId: OWNER,
+                  isOwnedByViewer: true,
+                  ownerHostId: hostId,
+                }),
+                publicId,
+              },
+            ],
+          },
+        );
+      }
+      const showRecord = (id: string | null): void => {
+        handle.store.getState().applyChatRecordRefs(
+          [
+            {
+              chatId,
+              title: chatId,
+              ownerUserId: OWNER,
+              originHostId: hostId,
+              pendingMove: false,
+              runSettingsSummary: null,
+              ownerEpoch: 0,
+              publicId: id,
+            },
+          ],
+          null,
+          true,
+          viewerId,
+        );
+      };
+      showRecord(source === "record falls silent" ? publicId : null);
+
+      const canvas = useEpicCanvasStore.getState();
+      const tabId = canvas.openEpicTabWithId("tab-1", EPIC_ID, "Task");
+      const item = {
+        kind: "tab",
+        id: tabId,
+        ref: { kind: "epic", id: tabId },
+      } as const;
+      useTabsStore.setState({
+        items: [item],
+        activeItemId: item.id,
+        stripOrder: [item.ref],
+      });
+      openInBotsPane(
+        EPIC_ID,
+        taskChatTileRef({
+          taskId: EPIC_ID,
           chatId,
-          title: chatId,
+          name: chatId,
+          ownerHostId: hostId,
           ownerUserId: OWNER,
-          originHostId: hostId,
-          pendingMove: false,
-          runSettingsSummary: null,
-          ownerEpoch: 0,
-          publicId,
-        },
-      ],
-      null,
-      true,
-      useAuthStore.getState().contextMetadata?.userId ?? "",
-    );
+          sessionHostId: hostId,
+        }),
+      );
+      const readChatInstances = () =>
+        Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[tabId]
+            ?.tilesByInstanceId ?? {},
+        ).flatMap((tile) => (tile?.type === "chat" ? [tile] : []));
+      const [opened] = readChatInstances();
+      expect(opened).toMatchObject({ id: chatId, publicId });
+      openTile.mockImplementation((intent: TileOpenIntent) =>
+        openTileWithNavigation(intent, commitWithoutNavigation, {
+          ...MANUAL_TILE_OPEN,
+          provenance: "user",
+        }),
+      );
+      renderGroup(groupOf(EPIC_ID, [plainRow(agent(chatId, chatId))]));
 
-    const canvas = useEpicCanvasStore.getState();
-    const tabId = canvas.openEpicTabWithId("tab-1", EPIC_ID, "Task");
-    const item = {
-      kind: "tab",
-      id: tabId,
-      ref: { kind: "epic", id: tabId },
-    } as const;
-    useTabsStore.setState({
-      items: [item],
-      activeItemId: item.id,
-      stripOrder: [item.ref],
-    });
-    openInBotsPane(
-      EPIC_ID,
-      taskChatTileRef({
-        taskId: EPIC_ID,
-        chatId,
-        name: chatId,
-        ownerHostId: hostId,
-        ownerUserId: OWNER,
-        sessionHostId: hostId,
-      }),
-    );
-    const readChatInstances = () =>
-      Object.values(
-        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
-          {},
-      ).flatMap((tile) => (tile?.type === "chat" ? [tile] : []));
-    const [opened] = readChatInstances();
-    expect(opened).toMatchObject({ id: chatId, publicId });
-    openTile.mockImplementation((intent: TileOpenIntent) =>
-      openTileWithNavigation(intent, commitWithoutNavigation, {
-        ...MANUAL_TILE_OPEN,
-        provenance: "user",
-      }),
-    );
-    renderGroup(groupOf(EPIC_ID, [plainRow(agent(chatId, chatId))]));
-
-    const row = screen.getByTestId(`strip-agent-${chatId}`);
-    expect(row.getAttribute("aria-label")).toContain("on screen");
-    fireEvent.click(row);
-    expect(readChatInstances().map((ref) => ref.instanceId)).toEqual([
-      opened.instanceId,
-    ]);
-    expect(row.getAttribute("aria-label")).toContain("on screen");
-  });
+      act(() => showRecord(null));
+      const record =
+        handle.store.getState().chatRecordRefs.byKey[
+          chatRecordKey(OWNER, hostId, chatId)
+        ];
+      expect(record.publicId).toBeNull();
+      const row = screen.getByTestId(`strip-agent-${chatId}`);
+      expect(row.getAttribute("aria-label")).toContain("on screen");
+      fireEvent.click(row);
+      expect(readChatInstances().map((ref) => ref.instanceId)).toEqual([
+        opened.instanceId,
+      ]);
+      expect(row.getAttribute("aria-label")).toContain("on screen");
+    },
+  );
 
   it("draws no extra mark for a chat the task does not place", () => {
     warmKinds();

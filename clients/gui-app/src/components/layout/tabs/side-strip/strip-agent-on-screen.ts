@@ -1,4 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
+import { withKnownChatTilePublicId } from "@/lib/chats/chat-open-tile-ref";
 import {
   findPaneTabForRef,
   type TileIdentity,
@@ -65,8 +66,13 @@ export function useAgentOnScreen(
 ): AgentOnScreen | null {
   const presence = useTabsStore((state) => taskPresence(state, tabId));
   return useEpicCanvasStore(
-    useShallow((state) =>
-      onScreenTileOf(state.canvasByTabId[tabId], node, presence),
-    ),
+    useShallow((state) => {
+      const taskId = state.tabsById[tabId]?.epicId;
+      const identified =
+        taskId === undefined
+          ? node
+          : withKnownChatTilePublicId(taskId, node, undefined, state);
+      return onScreenTileOf(state.canvasByTabId[tabId], identified, presence);
+    }),
   );
 }
