@@ -25,6 +25,7 @@ import {
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
   CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR,
+  CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -12168,6 +12169,14 @@ export const chatSubscribeV177 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV176.openRequestSchema,
   serverFrameSchema: chatSubscribeV176.serverFrameSchema,
   clientFrameSchema: chatSubscribeV176.clientFrameSchema,
+});
+
+export const chatSubscribeV178 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR },
+  openRequestSchema: chatSubscribeV177.openRequestSchema,
+  serverFrameSchema: chatSubscribeV177.serverFrameSchema,
+  clientFrameSchema: chatSubscribeV177.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasLive = [

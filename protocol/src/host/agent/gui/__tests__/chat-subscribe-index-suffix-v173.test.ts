@@ -13,6 +13,7 @@ import {
   chatSubscribeV175,
   chatSubscribeV176,
   chatSubscribeV177,
+  chatSubscribeV178,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -155,7 +156,7 @@ describe("chat.subscribe@1.73", () => {
   });
 });
 
-it.each([chatSubscribeV176, chatSubscribeV177])(
+it.each([chatSubscribeV176, chatSubscribeV177, chatSubscribeV178])(
   "describes a long folded screen only when priming at 1.$schemaVersion.minor",
   (method) => {
     const entries = Array.from({ length: 4096 }, () => entry);
@@ -222,6 +223,7 @@ it("serves named first-screen runs from 1.76 and bounds their total", () => {
   for (const schema of [
     chatSubscribeV176.serverFrameSchema,
     chatSubscribeV177.serverFrameSchema,
+    chatSubscribeV178.serverFrameSchema,
     openChatSubscribeWindowedServerFrameSchema,
     chatSubscribeWindowedServerFrameSchema,
   ]) {
@@ -311,6 +313,7 @@ it("accepts a compact opening only as a complete suffix from 1.76", () => {
   for (const schema of [
     chatSubscribeV176.serverFrameSchema,
     chatSubscribeV177.serverFrameSchema,
+    chatSubscribeV178.serverFrameSchema,
     openChatSubscribeWindowedServerFrameSchema,
     chatSubscribeWindowedServerFrameSchema,
   ]) {

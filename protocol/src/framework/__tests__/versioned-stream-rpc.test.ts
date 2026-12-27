@@ -165,7 +165,8 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.75 the text before the first snapshot.
     // @1.76 outside activity in the index and reading on replies.
     // @1.77 opening rows from the owner’s other computers.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(77);
+    // @1.78 worker answers on the original arrival.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(78);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);

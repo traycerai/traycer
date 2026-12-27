@@ -12,6 +12,12 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // One value past its limit costs the key that carries it, never the row.
 export const outsideIdSchema = lazySchema(() => z.string().min(1).max(255));
 export const outsideTextSchema = lazySchema(() => z.string().min(1).max(1_000));
+/** The first worker that completed a service post for this arrival. */
+export const workerAnswerSchema = lazySchema(() =>
+  z.object({ chatId: outsideIdSchema, sendId: outsideIdSchema }),
+);
+export type WorkerAnswer = z.infer<typeof workerAnswerSchema>;
+
 /** A name that may be empty: the service, or Traycer, has none for it. */
 const outsideName = lazySchema(() => z.string().max(1_000));
 /** A thread's first message, cut to one line. */

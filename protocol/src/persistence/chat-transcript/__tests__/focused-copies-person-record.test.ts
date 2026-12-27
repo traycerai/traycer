@@ -427,6 +427,7 @@ describe("focused-copies external person records", () => {
         sender: { displayName: "Ana", provider: "linear", standing: "member" },
         replyable: true,
         late: true,
+        workerAnswer: { chatId: "worker", sendId: "send" },
         before: "PRIVATE-B",
         fromCreator: true,
         textAuthor: { displayName: "Mallory", standing: "outside" },
@@ -453,6 +454,7 @@ describe("focused-copies external person records", () => {
       sender: { displayName: "Ana", provider: "linear" },
       replyable: false,
       late: false,
+      workerAnswer: { chatId: "worker", sendId: "send" },
       occurredAt: 1700000000000,
     });
     expect(JSON.stringify(copy)).not.toContain("PRIVATE-");
