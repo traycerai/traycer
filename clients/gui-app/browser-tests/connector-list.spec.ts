@@ -2342,6 +2342,25 @@ for (const width of [390, 320]) {
   });
 }
 
+for (const width of [640, 704]) {
+  test(`a long Slack status keeps the bot count in its column at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const account =
+      "International Product Engineering and Infrastructure Operations";
+    await open(page, `settled&slackAccount=${encodeURIComponent(account)}`);
+    const slack = connector(page, "slack");
+    const status = slack.locator("[data-connector-status]");
+    await expect(status).toHaveText(`Connected · ${account}`);
+    await page.evaluate(() => document.fonts.ready);
+    const bots = await box(buttonIn(page, "slack", "3 bots"));
+    const sentry = await box(buttonIn(page, "sentry", "1 bot"));
+    expect(bots.top).toBeLessThan((await box(status)).bottom);
+    expect(Math.abs(bots.right - sentry.right)).toBeLessThanOrEqual(1);
+  });
+}
+
 test("a row that fits a phone keeps its bots beside its name", async ({
   page,
 }) => {
