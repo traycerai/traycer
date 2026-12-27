@@ -936,6 +936,24 @@ test("Focused fills a silent tail on the full index one bounded page at a time a
   await expectNoMoreReads(page, pages);
 });
 
+test("Focused opens a shared window at its one reply while the earlier page is held", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("courier-old-chat-eye") +
+      "?held=1&history=new&resetRows=393&fullIndex=1&quietTail=1",
+  );
+  await page.waitForFunction(() => "__resetTile" in window);
+  await page.evaluate(() => window.__resetTile.start());
+  await ready(page, "focused");
+  await expect(
+    page.locator('[data-row-key="assistant:row-392-turn"]'),
+  ).toBeVisible();
+  const { pages, held } = await page.evaluate(() => window.__resetTile.state());
+  expect(held).toBe(1);
+  expect(pages).toEqual([[356, 384]]);
+});
+
 for (const replies of [1, 18])
   test(
     "Focused on a full index only reads past silent turns while a placeholder is visible, replies " +

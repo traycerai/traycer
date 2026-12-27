@@ -290,13 +290,11 @@ describe("useFirstScreenLoaded", () => {
   function firstFocusedPage(harness: Harness, visible: () => boolean) {
     return renderHook(
       () =>
-        useFirstScreenLoaded(harness.handle.store, {
-          index: "focused",
+        useTranscriptOnScreen(harness.handle, "focused", null, {
           opening: AT_THE_NEWEST,
-          replaces: false,
-          standing: "current",
-          firstPresentation: true,
-        }),
+          newestFirst: false,
+          waitForFirstPage: true,
+        }).loaded,
       {
         wrapper: ({ children }) => (
           <TabBodySelectedContext value={visible()}>
@@ -307,10 +305,21 @@ describe("useFirstScreenLoaded", () => {
     );
   }
 
+  it("leaves paging to the list when the second stream answers with a full index", () => {
+    const harness = createHarness("detailed", true);
+    harnesses.push(harness);
+    const stream = streamAt(harness.session, 0);
+    answer(stream, silentTail(false));
+    const { result } = firstFocusedPage(harness, () => true);
+    expect(result.current).toBe(false);
+    act(() => answer(streamAt(harness.beside, 0), silentTail(false)));
+    expect(result.current).toBe(true);
+  });
+
   it.each([false, true])(
     "reads past silent work only when the first Focused page is visible (starts visible %s)",
     (visible) => {
-      const harness = singleWindow(false);
+      const harness = createHarness("detailed", true);
       harnesses.push(harness);
       const stream = streamAt(harness.session, 0);
       answer(stream, silentTail(false));

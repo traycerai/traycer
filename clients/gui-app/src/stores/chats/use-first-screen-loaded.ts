@@ -46,6 +46,7 @@ export interface FirstScreenView {
   readonly replaces: boolean;
   readonly standing: HeldRowsStanding;
   readonly firstPresentation?: boolean;
+  readonly borrowsFullIndex?: boolean;
 }
 
 interface FirstScreen {
@@ -110,8 +111,7 @@ export function useFirstScreenLoaded(
   view: FirstScreenView,
 ): boolean {
   const { standing, opening, firstPresentation } = view;
-  const firstFocused = firstPresentation === true && view.index === "focused";
-  const visible = useTileBodyVisibleWhile(firstFocused);
+  const visible = useTileBodyVisibleWhile(view.borrowsFullIndex === true);
   // In an object, because a bound store is a function, which `setSettled` would
   // call for the next state.
   const [settled, setSettled] = useState<{
@@ -138,7 +138,7 @@ export function useFirstScreenLoaded(
       // A hidden tile can still land a jump on a complete page. Defer only
       // the read for replies missing from its borrowed full window.
       if (
-        firstFocused &&
+        view.borrowsFullIndex &&
         !visible &&
         !state.transcriptWindow.focused &&
         !screen.loaded
@@ -331,7 +331,7 @@ function openingReadStart(
 
 function firstScreenOf(
   state: ChatSessionState,
-  { index, opening, replaces, firstPresentation }: FirstScreenView,
+  { index, opening, replaces, borrowsFullIndex }: FirstScreenView,
   held: OldestHeld | null,
 ): FirstScreen {
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
@@ -341,7 +341,7 @@ function firstScreenOf(
     window: transcript,
     index,
     opening,
-    filterFullIndex: replaces || firstPresentation === true,
+    filterFullIndex: replaces || borrowsFullIndex === true,
     screenHeightPx: window.innerHeight,
     exchangePeers: transcript.exchangePeers,
   });
