@@ -23,7 +23,7 @@ import {
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
 import {
-  courierClockLabel,
+  courierDayClockLabel,
   courierDayLabel,
 } from "@/components/courier/courier-time-label";
 import type { CourierUnseen } from "@/components/courier/use-courier-chat";
@@ -83,7 +83,7 @@ export interface CourierThreadMarks {
    * under that card. A run that ends on the running turn has none until it
    * ends.
    */
-  readonly cardRunTime: ReadonlyMap<string, string>;
+  readonly cardRunTime: ReadonlyMap<string, CourierBubbleTime>;
   /**
    * List key of the bot turn holding the first bubble the person had not
    * seen, which the New divider stands above; `null` for none.
@@ -119,7 +119,7 @@ const MARK_UNCHANGED: {
   group: (a, b) => a.group === b.group,
   authorStart: (a, b) => shallow(a.authorStart, b.authorStart),
   otherPersonRows: (a, b) => shallow(a.otherPersonRows, b.otherPersonRows),
-  cardRunTime: (a, b) => shallow(a.cardRunTime, b.cardRunTime),
+  cardRunTime: (a, b) => sameBubbleTimes(a.cardRunTime, b.cardRunTime),
   unreadFrom: (a, b) => a.unreadFrom === b.unreadFrom,
   unreadReply: (a, b) => shallow(a.unreadReply, b.unreadReply),
   unreadCount: (a, b) => a.unreadCount === b.unreadCount,
@@ -221,7 +221,7 @@ interface MutableMarks {
   readonly personBubbleTime: Map<string, CourierBubbleTime>;
   /** List key of the item each run ends on. */
   readonly runEnd: Set<string>;
-  readonly cardRunTime: Map<string, string>;
+  readonly cardRunTime: Map<string, CourierBubbleTime>;
   readonly group: boolean;
   readonly authorStart: Set<string>;
   readonly otherPersonRows: Map<string, string | null>;
@@ -305,9 +305,10 @@ function placeTime(
   times: Map<string, CourierBubbleTime>,
   key: string,
   at: number,
+  now: number,
 ): void {
   if (!hasRenderableMessageTime(at)) return;
-  times.set(key, { at, label: courierClockLabel(at) });
+  times.set(key, { at, label: courierDayClockLabel(at, now) });
 }
 
 /** The list key of the row drawn right after each of `keys`, in render order. */
@@ -325,13 +326,17 @@ function rowsAfter(
   return after;
 }
 
-function closeRun(run: OpenRun | null, marks: MutableMarks): void {
+function closeRun(run: OpenRun | null, marks: MutableMarks, now: number): void {
   if (run === null) return;
   marks.runEnd.add(run.anchor);
   // A person's runs end on their own bubbles or cards with their own times.
   if (!isBotSide(run.side) || run.endsOnBubble) return;
-  if (run.running || run.endsOnRequest || !Number.isFinite(run.time)) return;
-  marks.cardRunTime.set(run.anchor, courierClockLabel(run.time));
+  if (run.running || run.endsOnRequest || !hasRenderableMessageTime(run.time))
+    return;
+  marks.cardRunTime.set(run.anchor, {
+    at: run.time,
+    label: courierDayClockLabel(run.time, now),
+  });
 }
 
 function openRun(
@@ -354,6 +359,7 @@ function openRun(
 /** The open run and where the rows are read to, in render order. */
 interface Walk {
   run: OpenRun | null;
+  readonly now: number;
   readonly days: CourierDayWalk;
   /** The bubbles the person had not seen; `null` marks none. */
   readonly unseen: CourierUnseen | null;
@@ -501,7 +507,7 @@ function walkTurn(
   // the documents it changed stands between runs as a day does: it opens
   // none and shows no face.
   if (isLinesOnly(message.segments)) {
-    closeRun(walk.run, marks);
+    closeRun(walk.run, marks, walk.now);
     walk.run = null;
     return;
   }
@@ -513,7 +519,7 @@ function walkTurn(
     author !== null ||
     opensOnRunBreak(message)
   ) {
-    closeRun(walk.run, marks);
+    closeRun(walk.run, marks, walk.now);
     walk.run = openRun(side, rowKey, floor, message.id);
     if (marks.group) marks.authorStart.add(rowKey);
   }
@@ -534,6 +540,7 @@ function walkTurn(
       marks.botBubbleTime,
       courierSegmentKey(message.id, segment.id),
       at,
+      walk.now,
     );
     const sentAt = courierReplyTime(segment, message);
     if (sentAt !== null)
@@ -588,7 +595,7 @@ function walkPersonRow(
   if (row.side !== "you")
     marks.otherPersonRows.set(row.key, sideMember(row.side));
   if (walk.run === null || walk.run.side !== row.side) {
-    closeRun(walk.run, marks);
+    closeRun(walk.run, marks, walk.now);
     walk.run = openRun(row.side, row.key, row.at, row.messageId);
     if (row.side !== "you") marks.authorStart.add(row.key);
   }
@@ -618,7 +625,7 @@ function isGroupChat(
 type HydratedRow = Extract<TranscriptListRow, { readonly kind: "hydrated" }>;
 
 function endRun(walk: Walk, marks: MutableMarks): void {
-  closeRun(walk.run, marks);
+  closeRun(walk.run, marks, walk.now);
   walk.run = null;
 }
 
@@ -702,7 +709,12 @@ function walkMessage(
   const side = marks.group ? personSide(message, authorship) : "you";
   walkPersonRow(walk, { key: row.key, at, messageId: message.id, side }, marks);
   if (isPersonBubble(message)) {
-    placeTime(marks.personBubbleTime, message.id, personBubbleTime(message));
+    placeTime(
+      marks.personBubbleTime,
+      message.id,
+      personBubbleTime(message),
+      walk.now,
+    );
   }
 }
 
@@ -750,6 +762,7 @@ export function courierThreadMarks(
   };
   const walk: Walk = {
     run: null,
+    now: context.now,
     days: {
       floor: Number.NEGATIVE_INFINITY,
       day:
@@ -791,7 +804,7 @@ export function courierThreadMarks(
     const drawn = drawnSegments(row, rows, index);
     walkMessage(walk, { row, drawn, floor, authorship }, marks);
   }
-  closeRun(walk.run, marks);
+  closeRun(walk.run, marks, walk.now);
   return {
     dayBefore: marks.dayBefore,
     botBubbleTime: marks.botBubbleTime,
