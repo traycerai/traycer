@@ -350,7 +350,7 @@ function AddingBotFooter(props: {
 }): ReactNode {
   const { bot, jiraApp, onClose } = props;
   const phone = useBotEditorSheet();
-  const actions = useJiraAppActions(jiraApp, MAY_CHANGE, () => undefined);
+  const actions = useJiraAppActions(jiraApp, MAY_CHANGE, () => undefined, []);
   const state = jiraApp.query.data?.state;
   const refused = jiraAppRefused(jiraApp);
   const next = jiraAppNext(jiraApp);
