@@ -13,6 +13,7 @@ import {
 } from "./environment-connectors-support";
 import {
   SLACK_OWNERSHIP_GENERATION,
+  SLACK_INSTALL_KEY,
   catalogueEntryById,
   connectedOAuthAuthnServer,
   mountEnvPage,
@@ -290,7 +291,7 @@ export const RELEASE_BOT = {
 
 /** `bots` on the one install of `provider` that the fixtures here connect. */
 export function usageOf(
-  provider: "discord" | "pagerduty" | "github",
+  provider: "discord" | "pagerduty" | "github" | "sentry",
   bots: readonly ConnectorUsageBot[],
 ): ConnectorUsageResponse {
   return {
@@ -298,7 +299,8 @@ export function usageOf(
     installs: [
       {
         provider,
-        installKey: EVENTS_INSTALL_KEY,
+        installKey:
+          provider === "sentry" ? SLACK_INSTALL_KEY : EVENTS_INSTALL_KEY,
         ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
         complete: true,
         total: bots.length,
