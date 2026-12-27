@@ -2,6 +2,7 @@ import {
   infiniteQueryOptions,
   useInfiniteQuery,
   useQueryClient,
+  type GetNextPageParamFunction,
   type InfiniteData,
   type QueryKey,
   type UseInfiniteQueryResult,
@@ -12,10 +13,12 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
+import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { computerNeededError } from "@/hooks/host/use-computer-needed";
 import {
   hostClientUnavailableError,
+  dispatchLifetime,
+  failedAttemptOutcome,
   runHostQueryPreflight,
   useHostQueryEntry,
   type HostQueryEntryArgs,
@@ -35,13 +38,15 @@ export interface UseHostInfiniteQueryOptions<
   readonly pageRequest: (
     cursor: string | null,
   ) => RequestOfMethod<Registry, Method>;
-  readonly nextCursor: (
-    page: ResponseOfMethod<Registry, Method>,
-  ) => string | null;
+  readonly nextCursor: GetNextPageParamFunction<
+    string | null,
+    ResponseOfMethod<Registry, Method>
+  >;
   /** Throws for an answer that is not the page asked for, failing the read. */
   readonly checkPage: (
     page: ResponseOfMethod<Registry, Method>,
     cursor: string | null,
+    queryKey: QueryKey,
   ) => void;
   readonly select: (
     data: InfiniteData<ResponseOfMethod<Registry, Method>, string | null>,
@@ -51,6 +56,16 @@ export interface UseHostInfiniteQueryOptions<
   /** The method's declared response allowance; `null` keeps the ordinary one. */
   readonly responseTimeoutMs: number | null;
   readonly enabled: boolean;
+  readonly subscribed?: boolean;
+  readonly dispatchIsCurrent?: (signal: AbortSignal) => boolean;
+  readonly placeholderData?: (
+    previous:
+      | InfiniteData<ResponseOfMethod<Registry, Method>, string | null>
+      | undefined,
+    query: { readonly queryKey: QueryKey } | undefined,
+  ) =>
+    | InfiniteData<ResponseOfMethod<Registry, Method>, string | null>
+    | undefined;
   /** Empty keeps the app's default. */
   readonly freshness: { readonly staleTime?: number };
 }
@@ -94,9 +109,15 @@ export function useHostInfiniteQuery<
     readonly signal: AbortSignal;
   }): Promise<Page> =>
     withHostQueryErrorBoundary(method, async () => {
+      const guardRecord = { asked: false, refused: false };
+      const checkStanding = () => {
+        if (args.dispatchIsCurrent?.(signal) === false)
+          throw new HostRequestControlFlowError("request-superseded");
+      };
       if (computerNeeded) throw computerNeededError(method);
       if (client === null) throw hostClientUnavailableError(method);
       runHostQueryPreflight(args.preflight, signal, cancelCurrentFetch);
+      runHostQueryPreflight(checkStanding, signal, cancelCurrentFetch);
       try {
         const page = await client.requestWithOptions(
           method,
@@ -106,13 +127,18 @@ export function useHostInfiniteQuery<
             idempotencyKey: null,
             requiredHostMethodVersion: null,
             signal,
+            ...dispatchLifetime(signal, args.dispatchIsCurrent, guardRecord),
           },
         );
-        args.checkPage(page, pageParam);
+        runHostQueryPreflight(checkStanding, signal, cancelCurrentFetch);
+        args.checkPage(page, pageParam, queryKey);
         return page;
       } catch (error) {
-        if (error instanceof HostBelowMinimumError) cancelCurrentFetch();
-        throw error;
+        throw failedAttemptOutcome(error, {
+          guardRecord,
+          signal,
+          cancelCurrentFetch,
+        });
       }
     });
   return useInfiniteQuery(
@@ -128,6 +154,10 @@ export function useHostInfiniteQuery<
       initialPageParam: null,
       getNextPageParam: args.nextCursor,
       select: guardedHostSelect(args.select, method),
+      ...(args.placeholderData === undefined
+        ? {}
+        : { placeholderData: args.placeholderData }),
+      ...(args.subscribed === undefined ? {} : { subscribed: args.subscribed }),
       meta: stampHostRpcMethod(undefined, method),
       // A computer-needed read runs, to settle on its refusal at once.
       enabled:

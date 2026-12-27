@@ -218,6 +218,10 @@ let restoreRequests: {
   readonly computer: unknown[];
   readonly pool: unknown[];
 };
+/** The versions computer A lists. */
+let computerVersions: Array<typeof VERSION | typeof NEWER_VERSION>;
+/** The versions whose bodies computer A was asked for. */
+let computerBodyReads: string[];
 const sessions: OpenedStoreForTest[] = [];
 
 const FILE_ARTIFACT = {
@@ -352,6 +356,13 @@ const VERSION = {
   degraded: false,
 } as const;
 const VERSION_PAGE = { entries: [VERSION], nextCursor: null };
+const NEWER_VERSION = {
+  ...VERSION,
+  observationId: "version-0",
+  contentHash: "f".repeat(64),
+  localSeq: 2,
+  capturedAt: VERSION.capturedAt + 60_000,
+} as const;
 const VERSION_BODY = {
   contentHash: VERSION.contentHash,
   markdown: "Saved version",
@@ -397,8 +408,14 @@ function startPeers(): void {
         entries: [],
         nextCursor: null,
       }),
-      "epic.artifactVersions.list": () => VERSION_PAGE,
-      "epic.artifactVersions.getBlob": () => VERSION_BODY,
+      "epic.artifactVersions.list": () => ({
+        entries: computerVersions,
+        nextCursor: null,
+      }),
+      "epic.artifactVersions.getBlob": (params) => {
+        computerBodyReads.push(params.observationId);
+        return VERSION_BODY;
+      },
       // The token another server issued is stale here; its own is not.
       "epic.artifactVersions.restore": (params) => {
         restoreRequests.computer.push(params);
@@ -524,6 +541,8 @@ beforeEach(() => {
   wrapperHosts.chat = [];
   wrapperHosts.terminal = [];
   restoreRequests = { computer: [], pool: [] };
+  computerVersions = [VERSION];
+  computerBodyReads = [];
   startPeers();
 });
 
@@ -841,5 +860,34 @@ describe("history and recovery on a Traycer cloud that offers them", () => {
       );
     });
     expect(restoreRequests.pool).toEqual([preflightRequest]);
+  });
+
+  it("keeps the version asked about shown when the computer the task moved to lists a newer one", async () => {
+    updatePool();
+    computerVersions = [NEWER_VERSION, VERSION];
+    const session = await openTaskSession();
+    const onA = handleOn(session, A);
+    const onPool = handleOn(session, POOL_HOST_ID);
+    const tile = mount(onPool, artifactRef("spec", "spec-1", POOL_HOST_ID));
+    await askToRestore();
+    await screen.findByRole("button", { name: "Restore as new version" });
+
+    tile.repointTo(onA);
+    await screen.findByTestId(
+      `artifact-version-observation-${NEWER_VERSION.observationId}`,
+    );
+
+    await confirmRestore();
+    await waitFor(() => {
+      expect(restoreRequests.computer.at(-1)).toEqual(preflightRequest);
+    });
+    // Until the restore lands, the body shown stays the asked-about version's.
+    expect(computerBodyReads).not.toContain(NEWER_VERSION.observationId);
+    await confirmRestore();
+    await waitFor(() => {
+      expect(restoreRequests.computer.at(-1)).toEqual(
+        executeRequest(COMPUTER_TOKEN),
+      );
+    });
   });
 });

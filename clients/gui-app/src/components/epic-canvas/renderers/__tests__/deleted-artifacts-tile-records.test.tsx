@@ -70,6 +70,14 @@ const state = vi.hoisted(() => ({
   /** While set, a list read answers with the pages as they stand when it is sent, not when it is released. */
   answerAtCall: false,
   revives: [] as unknown[],
+  /** Answers the next revive sent through `requestWithOptions`, once. */
+  nextReviveDispatch: null as
+    | null
+    | ((
+        method: string,
+        params: { readonly cursor?: string | null },
+        options: { readonly dispatchSignal?: AbortSignal },
+      ) => Promise<unknown>),
   /** Every method the tile sent the host, in order. */
   methods: [] as string[],
   /** The answer to a preview read, by `artifactId:deleteId`. */
@@ -147,10 +155,16 @@ const hostClient = vi.hoisted(() => {
         method: string,
         params: { readonly cursor?: string | null },
         options: { readonly dispatchSignal?: AbortSignal },
-      ): Promise<unknown> =>
-        hostDispatchIsCurrent(options.dispatchSignal ?? null)
+      ): Promise<unknown> => {
+        const held = state.nextReviveDispatch;
+        if (held !== null && method === "epic.deletedArtifacts.revive") {
+          state.nextReviveDispatch = null;
+          return held(method, params, options);
+        }
+        return hostDispatchIsCurrent(options.dispatchSignal ?? null)
           ? send(method, params)
-          : Promise.reject(new Error("the dispatch lost standing")),
+          : Promise.reject(new Error("the dispatch lost standing"));
+      },
     ),
   };
 });
@@ -339,6 +353,7 @@ beforeEach(() => {
   state.holdFirstPage = null;
   state.answerAtCall = false;
   state.revives = [];
+  state.nextReviveDispatch = null;
   hostClient.requestWithOptions.mockClear();
   state.methods = [];
   state.previews = new Map();
@@ -401,6 +416,12 @@ function tileElement(): ReactNode {
     </ArtifactIndexSessionContext>
   );
 }
+
+/** The revives sent through `requestWithOptions`, which list reads share. */
+const reviveDispatches = () =>
+  hostClient.requestWithOptions.mock.calls.filter(
+    ([method]) => method === "epic.deletedArtifacts.revive",
+  );
 
 const previewName = /^Preview deleted artifact /;
 const listedTitles = (): string[] =>
@@ -789,20 +810,18 @@ describe("the Deleted tile on records", () => {
     const release = Promise.withResolvers<void>();
     state.answerRevive = () =>
       Promise.resolve(answer(plan, "waiting-for-text"));
-    hostClient.requestWithOptions.mockImplementationOnce(
-      async (method, params, options) => {
-        queued.resolve();
-        await release.promise;
-        if (!hostDispatchIsCurrent(options.dispatchSignal ?? null))
-          throw new HostRequestAbortedError({
-            message: "Host write lifetime ended",
-            requestId: "",
-            method,
-            mayHaveDispatched: false,
-          });
-        return hostClient.request(method, params);
-      },
-    );
+    state.nextReviveDispatch = async (method, params, options) => {
+      queued.resolve();
+      await release.promise;
+      if (!hostDispatchIsCurrent(options.dispatchSignal ?? null))
+        throw new HostRequestAbortedError({
+          message: "Host write lifetime ended",
+          requestId: "",
+          method,
+          mayHaveDispatched: false,
+        });
+      return hostClient.request(method, params);
+    };
     const view = await renderTile([plan]);
     fireEvent.click(restoreIn(await row("Plan")));
     await act(() => queued.promise);
@@ -842,9 +861,12 @@ describe("the Deleted tile on records", () => {
     };
     const continuation = { ...request, continueWaiting: true };
     expect(state.revives).toEqual([request, continuation, continuation]);
-    expect(hostClient.requestWithOptions).toHaveBeenCalledTimes(2);
-    for (const [method, params, { dispatchSignal, ...options }] of hostClient
-      .requestWithOptions.mock.calls) {
+    expect(reviveDispatches()).toHaveLength(2);
+    for (const [
+      method,
+      params,
+      { dispatchSignal, ...options },
+    ] of reviveDispatches()) {
       expect(method).toBe("epic.deletedArtifacts.revive");
       expect(params).toEqual(continuation);
       if (!(dispatchSignal instanceof AbortSignal))
@@ -886,8 +908,7 @@ describe("the Deleted tile on records", () => {
     const view = await renderTile([plan]);
     fireEvent.click(restoreIn(await row("Plan")));
     await act(() => sent.promise);
-    const signal =
-      hostClient.requestWithOptions.mock.calls[0][2].dispatchSignal;
+    const signal = reviveDispatches()[0][2].dispatchSignal;
     if (signal === undefined)
       throw new Error("the restore needs a dispatch signal");
     expect(hostDispatchIsCurrent(signal)).toBe(true);
@@ -1452,6 +1473,210 @@ describe("the Deleted tile on records, off the index lane", () => {
   });
 });
 
+describe("the Deleted tile on records, across authority epochs", () => {
+  const enterEpoch = (authorityEpoch: string): void => {
+    const mode = { ...WHOLE_LIST_MODE, authorityEpoch };
+    act(() => {
+      task.handle.store.setState({
+        artifactRecordMode: mode,
+        artifactRecordDisplayMode: mode,
+      });
+    });
+  };
+
+  it.each(["at first open", "after Load more"] as const)(
+    "drops a held run of empty pages when the epoch changes %s",
+    async (when) => {
+      const newest = entry("Newest", 1, "spec");
+      state.pages.set(null, {
+        entries: when === "at first open" ? [] : [newest],
+        nextCursor: "c1",
+      });
+      state.pages.set("c1", { entries: [], nextCursor: "c2" });
+      state.pages.set("c2", { entries: [], nextCursor: null });
+      const later = Promise.withResolvers<void>();
+      state.holdPage = later.promise;
+      await renderTile([newest]);
+      if (when === "after Load more") {
+        await find("Newest");
+        fireEvent.click(loadMoreButton());
+      }
+      await waitFor(() => expect(state.listCursors).toEqual([null, "c1"]));
+
+      state.pages.set(null, {
+        entries: [entry("Fresh", 1, "spec")],
+        nextCursor: null,
+      });
+      const first = Promise.withResolvers<void>();
+      state.holdFirstPage = first.promise;
+      state.listCursors = [];
+      enterEpoch("epoch-2");
+      await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+      // The old epoch's c1 answers, naming c2, before the new first page does.
+      await act(async () => {
+        later.resolve();
+        await later.promise;
+      });
+      await idle();
+      expect(state.listCursors).toEqual([null]);
+
+      await act(async () => {
+        first.resolve();
+        await first.promise;
+      });
+      await find("Fresh");
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await idle();
+      expect(listedTitles()).toEqual(["Fresh"]);
+      expect(state.listCursors).toEqual([null]);
+    },
+  );
+
+  it("drops listed later pages for a new epoch and follows its cursor", async () => {
+    const [newest, older, oldest] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+      entry("Oldest", 3, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest], nextCursor: "e1-next" });
+    state.pages.set("e1-next", { entries: [older], nextCursor: null });
+    await renderTile([newest]);
+    await find("Newest");
+    fireEvent.click(loadMoreButton());
+    await find("Older");
+
+    state.pages.set(null, { entries: [newest], nextCursor: "e2-next" });
+    state.pages.set("e2-next", { entries: [oldest], nextCursor: null });
+    const first = Promise.withResolvers<void>();
+    state.holdFirstPage = first.promise;
+    state.listCursors = [];
+    enterEpoch("epoch-2");
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+    const early = loadMore();
+    if (early !== null) fireEvent.click(early);
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    state.holdFirstPage = null;
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
+    await waitFor(() =>
+      expect(loadMoreButton().hasAttribute("disabled")).toBe(false),
+    );
+    expect(listedTitles()).toEqual(["Newest"]);
+    fireEvent.click(loadMoreButton());
+    await find("Oldest");
+    expect(listedTitles()).toEqual(["Newest", "Oldest"]);
+    expect(state.listCursors).toEqual([null, "e2-next"]);
+  });
+});
+
+describe("the Deleted tile on records, shown again after its pages went stale", () => {
+  const titles = ["Newest", "Older", "Oldest"];
+
+  /** Three pages listed, the tile then hidden past the 60 s stale period. */
+  async function hiddenUntilStale(): Promise<{ readonly show: () => void }> {
+    const [newest, older, oldest] = [
+      entry("Newest", 1, "spec"),
+      entry("Older", 2, "spec"),
+      entry("Oldest", 3, "spec"),
+    ];
+    state.pages.set(null, { entries: [newest], nextCursor: "c1" });
+    state.pages.set("c1", { entries: [older], nextCursor: "c2" });
+    state.pages.set("c2", { entries: [oldest], nextCursor: null });
+    const view = await renderTile([newest]);
+    await find("Newest");
+    fireEvent.click(loadMoreButton());
+    await find("Older");
+    fireEvent.click(loadMoreButton());
+    await find("Oldest");
+    state.selected = false;
+    view.rerender(tileElement());
+    await idle();
+    state.listCursors = [];
+    return {
+      show: () => {
+        state.selected = true;
+        view.rerender(tileElement());
+      },
+    };
+  }
+
+  let clock: { mockRestore: () => void } | null = null;
+  const passStalePeriod = (): void => {
+    const later = Date.now() + 61_000;
+    clock = vi.spyOn(Date, "now").mockReturnValue(later);
+  };
+  afterEach(() => {
+    clock?.mockRestore();
+    clock = null;
+  });
+
+  it("reads each page again only after the one before it answered, keeping the rows", async () => {
+    const tile = await hiddenUntilStale();
+    passStalePeriod();
+    const first = Promise.withResolvers<void>();
+    const later = Promise.withResolvers<void>();
+    state.holdFirstPage = first.promise;
+    state.holdPage = later.promise;
+
+    tile.show();
+
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+    expect(listedTitles()).toEqual(titles);
+
+    state.holdFirstPage = null;
+    first.resolve();
+    await waitFor(() => expect(state.listCursors).toEqual([null, "c1"]));
+    await idle();
+    expect(state.listCursors).toEqual([null, "c1"]);
+    expect(listedTitles()).toEqual(titles);
+
+    state.holdPage = null;
+    later.resolve();
+    await waitFor(() => expect(state.listCursors).toEqual([null, "c1", "c2"]));
+    expect(listedTitles()).toEqual(titles);
+  });
+
+  it("follows a cursor that changed, never the old tail", async () => {
+    const tile = await hiddenUntilStale();
+    state.pages.set(null, {
+      entries: [entry("Newest", 1, "spec")],
+      nextCursor: "d1",
+    });
+    state.pages.set("d1", {
+      entries: [entry("Moved", 2, "spec")],
+      nextCursor: null,
+    });
+    passStalePeriod();
+
+    tile.show();
+
+    await find("Moved");
+    await idle();
+    expect(listedTitles()).toEqual(["Newest", "Moved"]);
+    expect(state.listCursors).toEqual([null, "d1"]);
+  });
+
+  it("does not go on past a page that fails to refresh", async () => {
+    const tile = await hiddenUntilStale();
+    state.failingCursors.add("c1");
+    passStalePeriod();
+
+    tile.show();
+
+    await waitFor(() => expect(state.listCursors).toContain("c1"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await idle();
+    expect(state.listCursors).not.toContain("c2");
+  });
+});
+
 describe("the Deleted tile on a task whose deletions the index lane reports", () => {
   async function openOnLane() {
     const open = await connectedIndexSession("epic-a");
@@ -1474,21 +1699,19 @@ describe("the Deleted tile on a task whose deletions the index lane reports", ()
       const view = await renderTile([]);
       const button = restoreIn(await row("Plan"));
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      hostClient.requestWithOptions.mockImplementationOnce(
-        async (method, params, options) => {
-          queued.resolve();
-          await release.promise;
-          if (!hostDispatchIsCurrent(options.dispatchSignal ?? null)) {
-            throw new HostRequestAbortedError({
-              message: "Host write lifetime ended",
-              requestId: "",
-              method,
-              mayHaveDispatched: false,
-            });
-          }
-          return hostClient.request(method, params);
-        },
-      );
+      state.nextReviveDispatch = async (method, params, options) => {
+        queued.resolve();
+        await release.promise;
+        if (!hostDispatchIsCurrent(options.dispatchSignal ?? null)) {
+          throw new HostRequestAbortedError({
+            message: "Host write lifetime ended",
+            requestId: "",
+            method,
+            mayHaveDispatched: false,
+          });
+        }
+        return hostClient.request(method, params);
+      };
       fireEvent.click(button);
       await act(() => queued.promise);
       expect(queryClient.isMutating()).toBe(1);

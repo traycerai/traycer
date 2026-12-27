@@ -9,9 +9,12 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
   hashKey,
   useQueryClient,
+  type InfiniteData,
   type Mutation,
   type Query,
   type QueryKey,
+  type QueryClient,
+  type UseInfiniteQueryResult,
 } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -56,7 +59,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
-import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { useHostInfiniteQuery } from "@/hooks/host/use-host-infinite-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -352,6 +355,7 @@ function DeletedArtifactsTileSource(props: {
 }): ReactNode {
   const handle = useOpenEpicHandle();
   const source = useEpicStore(deletedListSource);
+  const authorityEpoch = useEpicStore(deletedListAuthority);
   const display = useArtifactIndexDisplaySession();
   const activeSession = useArtifactIndexSession();
   const displaySession = source === "paged" ? display : null;
@@ -366,6 +370,7 @@ function DeletedArtifactsTileSource(props: {
   const standsNow = useCallback((): boolean => {
     const state = handle.store.getState();
     const current = deletedListSource(state);
+    if (deletedListAuthority(state) !== authorityEpoch) return false;
     if (current === "whole-list") return source === current;
     if (current !== "paged" || displaySession === null || confirmation === null)
       return false;
@@ -375,7 +380,7 @@ function DeletedArtifactsTileSource(props: {
       state.artifactRecordMode.authorityEpoch === index.authorityEpoch &&
       epicIndexConfirmationOf(displaySession) === confirmation
     );
-  }, [confirmation, displaySession, handle, source]);
+  }, [authorityEpoch, confirmation, displaySession, handle, source]);
   // A read also answers for one generation of deletions.
   const canReadNow = useCallback((): boolean => {
     if (!standsNow()) return false;
@@ -405,9 +410,17 @@ function DeletedArtifactsTileSource(props: {
       key={drawnGeneration?.sessionKey}
       node={props.node}
       generation={drawnGeneration}
+      authorityEpoch={authorityEpoch}
       canReadNow={canReadNow}
       standsNow={standsNow}
     />
+  );
+}
+
+function deletedListAuthority(state: OpenEpicState): string | null {
+  return (
+    (state.artifactRecordMode ?? state.artifactRecordDisplayMode)
+      ?.authorityEpoch ?? null
   );
 }
 
@@ -495,6 +508,7 @@ function useReissueDeletedReads(
 function DeletedArtifactsTileContent(props: {
   readonly node: DeletedArtifactsTileRef;
   readonly generation: IndexDeletionsGeneration | null;
+  readonly authorityEpoch: string | null;
   readonly canReadNow: () => boolean;
   readonly standsNow: () => boolean;
 }): ReactNode {
@@ -506,11 +520,12 @@ function DeletedArtifactsTileContent(props: {
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
     null,
   );
-  const { deleted, generation, records } = useDeletedFirstPage({
+  const { deleted, records, scope, refreshFailed } = useDeletedPages({
     epicId: props.node.epicId,
     listMinor: support.listMinor,
     hostId,
     generation: props.generation,
+    authorityEpoch: props.authorityEpoch,
     canRead,
     canReadNow: props.canReadNow,
   });
@@ -519,11 +534,6 @@ function DeletedArtifactsTileContent(props: {
   const refreshDeleted = useCallback(() => {
     if (canReadNow()) void refetchDeleted();
   }, [canReadNow, refetchDeleted]);
-  const listPages = useDeletedListPages(
-    props.node.epicId,
-    generation,
-    refreshDeleted,
-  );
   const revive = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
     mutationKey: epicMutationKeys.reviveDeletedArtifact(),
@@ -531,7 +541,9 @@ function DeletedArtifactsTileContent(props: {
     invalidateMethods: ["epic.deletedArtifacts.list"],
   });
   const entries =
-    deleted.data?.source === "legacy" ? deleted.data.entries : NO_ENTRIES;
+    deleted.data?.pages[0]?.source === "legacy"
+      ? deleted.data.pages[0].entries
+      : NO_ENTRIES;
   // An HTML or file restore reports the host's refusals beside its entry
   // while a tile is open to show them; every other failure toasts.
   const objectReviveKey = epicMutationKeys.reviveDeletedObjectArtifact(
@@ -572,20 +584,17 @@ function DeletedArtifactsTileContent(props: {
     return (
       <RecordsDeletedArtifactsTile
         epicId={props.node.epicId}
-        firstPage={records.page}
-        firstPageFailed={deleted.isError}
-        firstPageFetching={deleted.isFetching}
-        firstPageCurrent={records.current}
+        pages={records.pages}
+        current={records.current}
+        read={deleted}
+        refreshFailed={refreshFailed}
         canRead={canRead}
         canReadNow={props.canReadNow}
         canRestore={canRestoreRecords}
         standsNow={props.standsNow}
         onRefresh={refreshDeleted}
-        generation={generation}
-        previewScope={props.generation?.sessionKey}
-        cursors={listPages.cursors}
-        onLoadMore={listPages.loadMore}
-        onListAgain={listPages.listAgain}
+        paged={props.generation !== null}
+        previewScope={scope}
       />
     );
   }
@@ -701,180 +710,167 @@ function sameDeletions(
   );
 }
 
-/**
- * The Deleted list's first page. On the index lane it is read under the
- * generation of deletions the lane has stated, once the lane has stated
- * one, so a change to the deleted set reads it again, while the tile is
- * open or before it opens again; the previous answer shows until the new
- * one arrives. `generation` names it, `undefined` off the lane.
- *
- * `records` is the records page to show, `null` for the legacy layout. It
- * follows the first page's answer, or, while a read of a new generation has
- * failed and so has no answer of its own, the last answer on this host, as
- * a failed refetch keeps its data. The layout, and the kept files inside it,
- * stay as they were. `current` says the page is this generation's own.
- */
-function useDeletedFirstPage({
-  epicId,
-  listMinor,
-  hostId,
-  generation,
-  canRead,
-  canReadNow,
-}: {
+type DeletedListData = InfiniteData<
+  DeletedArtifactsListResponseV20,
+  string | null
+>;
+type DeletedListRead = UseInfiniteQueryResult<DeletedListData, HostRpcError>;
+
+const deletedPageCursor = (
+  page: DeletedArtifactsListResponseV20,
+): string | null => (page.source === "records" ? page.nextCursor : null);
+
+function useWholeListRevision(paged: boolean): number {
+  const projected = useEpicStore((state) =>
+    !paged && state.snapshotLoaded ? state.deletedArtifacts : null,
+  );
+  const [last, setLast] = useState({ projected, revision: 0 });
+  if (last.projected === projected) return last.revision;
+  const changed =
+    projected !== null &&
+    (last.projected === null || !sameDeletions(projected, last.projected));
+  const revision = last.revision + Number(changed);
+  setLast({ projected, revision });
+  return revision;
+}
+
+function useDeletedPages(props: {
   readonly epicId: string;
   readonly listMinor: number | null;
   readonly hostId: string;
   readonly generation: IndexDeletionsGeneration | null;
+  readonly authorityEpoch: string | null;
   readonly canRead: boolean;
   readonly canReadNow: () => boolean;
 }) {
   const client = useTabHostClient();
+  const visible = useTileBodyVisible();
+  const queryClient = useQueryClient();
+  const { generation, hostId, canReadNow } = props;
+  const localRevision = useWholeListRevision(generation !== null);
+  const scope = hashKey([generation?.sessionKey ?? null, props.authorityEpoch]);
+  const identity = [
+    props.listMinor,
+    scope,
+    generation?.key ?? localRevision,
+  ] as const;
   const keepForHost = keepPreviousDataForSameHost(hostId);
-  const deleted = useHostQuery({
+  const dispatchIsCurrent = () =>
+    client?.getActiveHostId() === hostId && canReadNow();
+  const params = { epicId: props.epicId, cursor: null, limit: 50 };
+  const deleted = useHostInfiniteQuery<
+    HostRpcRegistry,
+    "epic.deletedArtifacts.list",
+    DeletedListData
+  >({
     client,
     method: "epic.deletedArtifacts.list",
-    params: { epicId, cursor: null, limit: 50 },
-    cacheKeyIdentity:
-      generation === null ? [listMinor] : [listMinor, generation.key],
-    ...(generation === null ? {} : { dispatchIsCurrent: canReadNow }),
-    options: {
-      enabled: canRead && (generation?.stated ?? true),
-      placeholderData: (previous, previousQuery) => {
-        const previousGeneration = previousQuery?.queryKey.at(-1);
-        const sameSession =
-          generation === null
-            ? typeof previousGeneration !== "string"
-            : typeof previousGeneration === "string" &&
-              previousGeneration.startsWith(`${generation.sessionKey}:`);
-        return sameSession ? keepForHost(previous, previousQuery) : undefined;
-      },
+    params,
+    cacheKeyIdentity: identity,
+    pageRequest: (cursor) => ({ ...params, cursor }),
+    nextCursor: (page, _pages, _cursor, cursors) => {
+      const next = deletedPageCursor(page);
+      return cursors.includes(next) ? null : next;
     },
+    checkPage: (page, cursor, key) =>
+      trimChangedDeletedTail(queryClient, key, cursor, page),
+    select: (data) => data,
+    preflight: () => undefined,
+    dispatchIsCurrent,
+    placeholderData: (previous, query) => {
+      if (query?.queryKey.at(-2) !== scope) return undefined;
+      const retained = keepForHost(previous, query);
+      return retained === undefined
+        ? undefined
+        : { pages: retained.pages.slice(0, 1), pageParams: [null] };
+    },
+    responseTimeoutMs: null,
+    enabled: props.canRead && visible && (generation?.stated ?? true),
+    subscribed: visible,
+    freshness: {},
   });
+  const refreshFailed = useHeldDeletedRefreshFailure(
+    deleted,
+    hashKey([hostId, ...identity]),
+  );
   return {
     deleted,
-    generation: generation?.key,
-    records: useShownRecordsPage(
-      deleted,
-      hostId,
-      generation?.sessionKey ?? null,
-    ),
+    scope,
+    refreshFailed,
+    records: useShownRecordsList(deleted, hostId, scope, refreshFailed),
   };
 }
 
-/**
- * The records page to show of the first page's read, `null` for the legacy
- * layout. A read with an answer shows that answer. A failed read with none
- * shows the last answer on this host: a records page as it was, and a
- * legacy answer as the legacy layout.
- */
-function useShownRecordsPage(
-  read: {
-    readonly data: unknown;
-    readonly isError: boolean;
-    readonly isPlaceholderData: boolean;
-  },
-  hostId: string,
-  sessionKey: string | null,
-): { readonly page: RecordsDeletedPage; readonly current: boolean } | null {
-  const { data } = read;
-  const [lastAnswer, setLastAnswer] = useState<{
-    readonly hostId: string;
-    readonly sessionKey: string | null;
-    readonly answer: unknown;
-  } | null>(null);
-  if (
-    data !== undefined &&
-    (lastAnswer === null ||
-      lastAnswer.answer !== data ||
-      lastAnswer.hostId !== hostId ||
-      lastAnswer.sessionKey !== sessionKey)
-  )
-    setLastAnswer({ hostId, sessionKey, answer: data });
-  const shown =
-    data === undefined &&
-    read.isError &&
-    lastAnswer !== null &&
-    lastAnswer.hostId === hostId &&
-    lastAnswer.sessionKey === sessionKey
-      ? lastAnswer.answer
-      : data;
-  return isRecordsPage(shown)
-    ? { page: shown, current: shown === data && !read.isPlaceholderData }
-    : null;
+/** A new generation may retry before its first page has ever succeeded. */
+function useHeldDeletedRefreshFailure(
+  read: DeletedListRead,
+  identity: string,
+): boolean {
+  const [failedIdentity, setFailedIdentity] = useState<string | null>(null);
+  const failed = read.isError && !read.isFetchNextPageError;
+  const retrying = read.isFetching && failedIdentity === identity;
+  const next = failed || retrying ? identity : null;
+  if (next !== failedIdentity) setFailedIdentity(next);
+  return failed || retrying;
 }
 
-const NO_CURSORS: readonly string[] = [];
-
-/**
- * The Deleted list's later pages, under the generation (`undefined` off the
- * lane) their first page is read in: a new generation starts from its first
- * page alone. Listing again, for a change the projection says, discards
- * every page of the task's list still in flight, drops the later pages and
- * reads the first page again.
- */
-function useDeletedListPages(
-  epicId: string,
-  generation: string | undefined,
-  refetchFirst: () => void,
-): {
-  readonly cursors: readonly string[];
-  readonly loadMore: (cursor: string) => void;
-  readonly listAgain: () => void;
-} {
-  const client = useTabHostClient();
-  const queryClient = useQueryClient();
-  const { hostId } = useReactiveHostReadiness(client);
-  const [listed, setListed] = useState<{
-    readonly generation: string | undefined;
-    readonly hostId: string | null;
-    readonly epicId: string;
-    readonly cursors: readonly string[];
-  }>({ generation, hostId, epicId, cursors: NO_CURSORS });
-  const cursors =
-    listed.generation === generation &&
-    listed.hostId === hostId &&
-    listed.epicId === epicId
-      ? listed.cursors
-      : NO_CURSORS;
-  const listAgain = useCallback((): void => {
-    const method = "epic.deletedArtifacts.list";
-    const matchesPage = (query: {
-      readonly queryKey: readonly unknown[];
-    }): boolean =>
-      hostQueryKeys.matchesTaskMethodOnAnyHost(query.queryKey, method, epicId);
-    const queryKey = hostQueryKeys.methodScope(hostId, method);
-    void queryClient.cancelQueries({ queryKey, predicate: matchesPage });
-    void queryClient.invalidateQueries({
-      queryKey,
-      predicate: matchesPage,
-      refetchType: "none",
-    });
-    setListed({ generation, hostId, epicId, cursors: NO_CURSORS });
-    refetchFirst();
-  }, [refetchFirst, epicId, queryClient, hostId, generation]);
-  const loadMore = useCallback(
-    (cursor: string): void => {
-      setListed((prior) => {
-        const kept =
-          prior.generation === generation &&
-          prior.hostId === hostId &&
-          prior.epicId === epicId
-            ? prior.cursors
-            : NO_CURSORS;
-        return kept.includes(cursor)
-          ? prior
-          : {
-              generation,
-              hostId,
-              epicId,
-              cursors: [...kept, cursor],
-            };
-      });
+/** A replaced cursor immediately retires its old tail, even if the new next page fails. */
+function trimChangedDeletedTail(
+  client: QueryClient,
+  key: QueryKey,
+  cursor: string | null,
+  replacement: DeletedArtifactsListResponseV20,
+): void {
+  const current = client.getQueryData<DeletedListData>(key);
+  if (current === undefined) return;
+  const at = current.pageParams.indexOf(cursor);
+  if (at < 0 || at >= current.pages.length - 1) return;
+  const previous = current.pages[at];
+  if (deletedPageCursor(previous) === deletedPageCursor(replacement)) return;
+  client.setQueryData<DeletedListData>(
+    key,
+    {
+      pages: [...current.pages.slice(0, at), replacement],
+      pageParams: current.pageParams.slice(0, at + 1),
     },
-    [generation, hostId, epicId],
+    { updatedAt: client.getQueryState(key)?.dataUpdatedAt },
   );
-  return { cursors, loadMore, listAgain };
+}
+
+/** Keep the last shown first page if a fresh generation fails for the same authority. */
+function useShownRecordsList(
+  read: DeletedListRead,
+  hostId: string,
+  scope: string,
+  refreshFailed: boolean,
+): {
+  readonly pages: readonly RecordsDeletedPage[];
+  readonly current: boolean;
+} | null {
+  const { data } = read;
+  const [last, setLast] = useState<{
+    readonly hostId: string;
+    readonly scope: string;
+    readonly page: DeletedArtifactsListResponseV20;
+  } | null>(null);
+  const first = data?.pages[0];
+  const sameScope = last?.hostId === hostId && last.scope === scope;
+  if (first !== undefined && (!sameScope || last.page !== first))
+    setLast({ hostId, scope, page: first });
+  if (isRecordsPage(first)) {
+    return {
+      pages: data?.pages.filter(isRecordsPage) ?? [],
+      current: !read.isPlaceholderData,
+    };
+  }
+  if (
+    first === undefined &&
+    refreshFailed &&
+    sameScope &&
+    isRecordsPage(last.page)
+  )
+    return { pages: [last.page], current: false };
+  return null;
 }
 
 interface RestorePress {
@@ -920,64 +916,25 @@ function DeletedListRetry(props: {
 /** The records list is paged in the order the host supplies. */
 function RecordsDeletedArtifactsTile(props: {
   readonly epicId: string;
-  readonly firstPage: RecordsDeletedPage;
-  readonly firstPageFailed: boolean;
-  readonly firstPageFetching: boolean;
-  /** Not an earlier generation's page shown while its own is read. */
-  readonly firstPageCurrent: boolean;
+  readonly pages: readonly RecordsDeletedPage[];
+  readonly current: boolean;
+  readonly read: DeletedListRead;
+  readonly refreshFailed: boolean;
   readonly canRead: boolean;
   readonly canReadNow: () => boolean;
   readonly canRestore: boolean;
   readonly standsNow: () => boolean;
   readonly onRefresh: () => void;
-  readonly generation: string | undefined;
-  readonly previewScope: string | undefined;
-  readonly cursors: readonly string[];
-  readonly onLoadMore: (cursor: string) => void;
-  readonly onListAgain: () => void;
+  readonly paged: boolean;
+  readonly previewScope: string;
 }): ReactNode {
   const handle = useOpenEpicHandle();
   const client = useTabHostClient();
   const { hostId: queryHostId } = useReactiveHostReadiness(client);
-  const { onRefresh, onListAgain, epicId } = props;
-  const paged = props.generation !== undefined;
-  const deletedArtifacts = useEpicStore((state) =>
-    paged ? null : state.deletedArtifacts,
-  );
-  const snapshotLoaded = useEpicStore((state) => state.snapshotLoaded);
-  const previousDeletedArtifacts = useRef<DeletedArtifactsSlice | null>(
-    snapshotLoaded ? deletedArtifacts : null,
-  );
+  const { epicId, paged } = props;
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [requested, setRequested] = useState<ReadonlySet<string>>(new Set());
   const visible = useTileBodyVisible();
-  const pageDispatch = useMemo(
-    () =>
-      paged
-        ? guardHostDispatch(AbortSignal.any([]), props.canReadNow)
-        : undefined,
-    [paged, props.canReadNow],
-  );
-  const pages = useHostQueries({
-    client,
-    requests: props.cursors.map((cursor) => ({
-      method: "epic.deletedArtifacts.list" as const,
-      params: { epicId: props.epicId, cursor, limit: 50 },
-      ...(pageDispatch === undefined ? {} : { dispatchSignal: pageDispatch }),
-    })),
-    cacheKeyIdentity: props.generation,
-    options: { enabled: props.canRead && visible },
-  });
-  // Off the lane, the projection's deleted set says the list changed; on
-  // it nothing is read here: the generation of deletions keys the pages.
-  useEffect(() => {
-    if (!snapshotLoaded) return;
-    const previous = previousDeletedArtifacts.current;
-    previousDeletedArtifacts.current = deletedArtifacts;
-    if (deletedArtifacts === null) return;
-    if (previous !== null && sameDeletions(previous, deletedArtifacts)) return;
-    onListAgain();
-  }, [deletedArtifacts, snapshotLoaded, onListAgain]);
   const restoreMutationKey = [
     ...epicMutationKeys.reviveDeletedArtifact(),
     queryHostId,
@@ -987,12 +944,7 @@ function RecordsDeletedArtifactsTile(props: {
     { mutationKey: restoreMutationKey },
     selectPendingRecordsRestore,
   );
-  const recordsPages = pages.flatMap((page) =>
-    page.data?.source === "records" ? [page.data] : [],
-  );
-  const entries = [props.firstPage, ...recordsPages].flatMap(
-    (page) => page.entries,
-  );
+  const entries = props.pages.flatMap((page) => page.entries);
   const active = useRef(new Map<string, RestorePress>());
   // A partial listing cannot disprove the deletion a paged press named.
   const listing = useRef<{
@@ -1006,7 +958,7 @@ function RecordsDeletedArtifactsTile(props: {
     return () => {
       presses.clear();
     };
-  }, [client, queryHostId, epicId]);
+  }, [client, queryHostId, epicId, props.previewScope]);
   useLayoutEffect(() => {
     const canKeepPress = paged
       ? isEditableRole(actingPermissionRole(handle.store.getState()))
@@ -1149,19 +1101,29 @@ function RecordsDeletedArtifactsTile(props: {
       },
     },
   });
-  const lastPage = recordsPages.at(-1) ?? props.firstPage;
-  const nextCursor = lastPage.nextCursor;
-  const { canReadNow, firstPageCurrent } = props;
+  const lastPage = props.pages.at(-1);
+  const { canReadNow, current } = props;
   useLayoutEffect(() => {
     listing.current = {
       entries,
-      complete: firstPageCurrent && nextCursor === null,
+      complete:
+        current &&
+        lastPage?.nextCursor === null &&
+        !props.read.isFetching &&
+        !props.read.isError,
       isCurrent: canReadNow,
     };
     return () => {
       listing.current = null;
     };
-  }, [entries, firstPageCurrent, nextCursor, canReadNow]);
+  }, [
+    entries,
+    current,
+    lastPage,
+    canReadNow,
+    props.read.isFetching,
+    props.read.isError,
+  ]);
   const restore = (entry: RecordsDeletedPage["entries"][number]): void => {
     const { artifactId, deleteId } = entry;
     const key = restoreKey(artifactId, deleteId);
@@ -1238,7 +1200,7 @@ function RecordsDeletedArtifactsTile(props: {
                     restoreKey(selected.artifactId, selected.deleteId) ===
                       restoreKey(entry.artifactId, entry.deleteId)
                   }
-                  disabled={!props.canRead || !props.firstPageCurrent}
+                  disabled={!props.canRead || !props.current}
                   className="min-w-0 flex-1 p-4 text-left"
                   onClick={() => {
                     if (props.canReadNow())
@@ -1287,18 +1249,13 @@ function RecordsDeletedArtifactsTile(props: {
             ))}
           </div>
           <DeletedListPaging
-            firstPageFailed={props.firstPageFailed}
-            firstPageFetching={props.firstPageFetching}
-            firstPageCurrent={firstPageCurrent}
+            read={props.read}
+            refreshFailed={props.refreshFailed}
+            current={current}
             canRead={props.canRead}
             canReadNow={canReadNow}
             visible={visible}
-            onRefresh={onRefresh}
-            onListAgain={onListAgain}
-            onLoadMore={props.onLoadMore}
-            pages={pages}
-            resolvedPages={recordsPages.length}
-            cursors={props.cursors}
+            onRefresh={props.onRefresh}
             lastPage={lastPage}
             hasEntries={entries.length > 0}
           />
@@ -1316,117 +1273,101 @@ function RecordsDeletedArtifactsTile(props: {
 }
 
 type DeletedListPagingProps = {
-  readonly firstPageFailed: boolean;
-  readonly firstPageFetching: boolean;
-  readonly firstPageCurrent: boolean;
+  readonly read: DeletedListRead;
+  readonly refreshFailed: boolean;
+  readonly current: boolean;
   readonly canRead: boolean;
   readonly canReadNow: () => boolean;
   readonly visible: boolean;
   readonly onRefresh: () => void;
-  readonly onListAgain: () => void;
-  readonly onLoadMore: (cursor: string) => void;
-  readonly pages: readonly {
-    readonly isFetching: boolean;
-    readonly isError: boolean;
-    readonly refetch: () => Promise<unknown>;
-  }[];
-  readonly resolvedPages: number;
-  readonly cursors: readonly string[];
-  readonly lastPage: RecordsDeletedPage;
+  readonly lastPage: RecordsDeletedPage | undefined;
   readonly hasEntries: boolean;
 };
 
-function deletedListContinuation(props: DeletedListPagingProps) {
-  const { nextCursor, entries: lastEntries } = props.lastPage;
-  const loadingNext = props.pages.some((page) => page.isFetching);
-  const failedPage = props.pages.find((page) => page.isError);
-  // A later page continues the first page it was read after.
-  const firstPageSettled =
-    props.canRead &&
-    props.firstPageCurrent &&
-    !props.firstPageFetching &&
-    !props.firstPageFailed;
-  const allPagesSettled =
-    props.pages.length === props.resolvedPages && !loadingNext;
-  const cursorRequested =
-    nextCursor !== null && props.cursors.includes(nextCursor);
-  const cursorRepeated = allPagesSettled && cursorRequested;
-  const autoCursor =
-    firstPageSettled &&
-    failedPage === undefined &&
-    !cursorRequested &&
-    lastEntries.length === 0 &&
-    allPagesSettled
-      ? nextCursor
-      : null;
-  return {
-    autoCursor,
-    failedPage,
-    cursorRepeated,
-    nextCursor,
-    loading: loadingNext || autoCursor !== null,
-    canLoadMore: firstPageSettled && !cursorRequested,
-    exhausted: firstPageSettled && allPagesSettled && nextCursor === null,
-  };
+function DeletedListPaging(props: DeletedListPagingProps): ReactNode {
+  const { read, canReadNow, visible } = props;
+  const { fetchNextPage } = read;
+  const nextCursor = props.lastPage?.nextCursor ?? null;
+  const cursorRepeated =
+    props.current &&
+    nextCursor !== null &&
+    read.data?.pageParams.includes(nextCursor) === true;
+  const nextFailed = read.isFetchNextPageError || cursorRepeated;
+  const ready =
+    props.canRead && props.current && !read.isFetching && !read.isError;
+  const autoAdvance =
+    ready && read.hasNextPage && props.lastPage?.entries.length === 0;
+  const loadMore = useCallback(() => {
+    if (canReadNow()) void fetchNextPage({ cancelRefetch: false });
+  }, [canReadNow, fetchNextPage]);
+  useEffect(() => {
+    if (visible && autoAdvance && nextCursor !== null) loadMore();
+  }, [visible, autoAdvance, nextCursor, loadMore]);
+
+  return (
+    <DeletedListPagingControls
+      hasEntries={props.hasEntries}
+      hasCursor={nextCursor !== null}
+      ready={ready}
+      fetching={read.isFetching || autoAdvance}
+      canRead={props.canRead}
+      nextFailed={nextFailed}
+      refreshFailed={props.refreshFailed}
+      onRefresh={props.onRefresh}
+      onMore={loadMore}
+      onRetryMore={cursorRepeated ? props.onRefresh : loadMore}
+    />
+  );
 }
 
-function DeletedListPaging(props: DeletedListPagingProps): ReactNode {
-  const {
-    autoCursor,
-    failedPage,
-    cursorRepeated,
-    nextCursor,
-    loading,
-    canLoadMore,
-    exhausted,
-  } = deletedListContinuation(props);
-  const pageError = failedPage !== undefined || cursorRepeated;
-  const { visible, canReadNow, onLoadMore } = props;
-  useEffect(() => {
-    if (visible && autoCursor !== null && canReadNow()) onLoadMore(autoCursor);
-  }, [visible, autoCursor, canReadNow, onLoadMore]);
-
+function DeletedListPagingControls(props: {
+  readonly hasEntries: boolean;
+  readonly hasCursor: boolean;
+  readonly ready: boolean;
+  readonly fetching: boolean;
+  readonly canRead: boolean;
+  readonly nextFailed: boolean;
+  readonly refreshFailed: boolean;
+  readonly onRefresh: () => void;
+  readonly onMore: () => void;
+  readonly onRetryMore: () => void;
+}): ReactNode {
   let emptyState: ReactNode = null;
-  if (!props.hasEntries && !props.firstPageFailed && !pageError) {
-    emptyState = exhausted ? (
-      <p>No deleted artifacts</p>
-    ) : (
-      <PreviewNote copy="Loading deleted artifacts…" />
-    );
+  if (!props.hasEntries && !props.refreshFailed && !props.nextFailed) {
+    emptyState =
+      props.ready && !props.hasCursor ? (
+        <p>No deleted artifacts</p>
+      ) : (
+        <PreviewNote copy="Loading deleted artifacts…" />
+      );
   }
   return (
     <>
       {emptyState}
-      {props.firstPageFailed ? (
+      {props.refreshFailed ? (
         <DeletedListRetry
           description="Couldn't refresh deleted artifacts."
           canRead={props.canRead}
-          fetching={props.firstPageFetching}
+          fetching={props.fetching}
           retry={props.onRefresh}
         />
       ) : null}
-      {pageError ? (
+      {props.nextFailed ? (
         <DeletedListRetry
           description="Couldn't load more deleted artifacts."
           canRead={props.canRead}
-          fetching={failedPage?.isFetching ?? false}
-          retry={() => {
-            if (!canReadNow()) return;
-            if (failedPage === undefined) props.onListAgain();
-            else void failedPage.refetch();
-          }}
+          fetching={props.fetching}
+          retry={props.onRetryMore}
         />
       ) : null}
-      {props.hasEntries && !pageError && nextCursor !== null ? (
+      {props.hasEntries && !props.nextFailed && props.hasCursor ? (
         <Button
           variant="outline"
           size="sm"
-          disabled={loading || !canLoadMore}
-          onClick={() => {
-            if (canReadNow()) onLoadMore(nextCursor);
-          }}
+          disabled={props.fetching || !props.ready}
+          onClick={props.onMore}
         >
-          {loading ? (
+          {props.fetching ? (
             <AgentSpinningDots
               className={undefined}
               testId={undefined}
@@ -1445,7 +1386,7 @@ function RecordsDeletedPreview(props: {
   readonly selected: RecordsDeletedPage["entries"][number] | null;
   readonly canRead: boolean;
   readonly canReadNow: () => boolean;
-  readonly scope: string | undefined;
+  readonly scope: string;
 }): ReactNode {
   const { selected } = props;
   if (selected === null)
@@ -1473,7 +1414,7 @@ function RecordsDeletedMarkdownPreview(props: {
   readonly title: string | null;
   readonly canRead: boolean;
   readonly canReadNow: () => boolean;
-  readonly scope: string | undefined;
+  readonly scope: string;
 }): ReactNode {
   const client = useTabHostClient();
   const preview = useHostQuery({
@@ -1484,11 +1425,9 @@ function RecordsDeletedMarkdownPreview(props: {
       artifactId: props.artifactId,
       deleteId: props.deleteId,
     },
-    cacheKeyIdentity: props.scope === undefined ? undefined : [props.scope],
+    cacheKeyIdentity: [props.scope],
     options: { enabled: props.canRead },
-    ...(props.scope === undefined
-      ? {}
-      : { dispatchIsCurrent: props.canReadNow }),
+    dispatchIsCurrent: props.canReadNow,
   });
   return (
     <section

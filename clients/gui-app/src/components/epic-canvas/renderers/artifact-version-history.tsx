@@ -2,7 +2,15 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
-import { use, useRef, useState, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   EpicSessionPresentationContext,
   getEpicSessionHandleHostId,
@@ -441,6 +449,11 @@ function ArtifactVersionHistoryPanel(props: {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [restoreTarget, setRestoreTarget] =
     useState<ArtifactVersionObservationEntry | null>(null);
+  const activeRestore = useRef<ArtifactVersionObservationEntry | null>(null);
+  const restorePresses = useRef(
+    new WeakMap<object, ArtifactVersionObservationEntry>(),
+  );
+  const [restoreFailure, setRestoreFailure] = useState<string | null>(null);
   const [preflight, setPreflight] = useState<RestorePreflight | null>(null);
   const [preflightRefreshing, setPreflightRefreshing] = useState(false);
   const [preflightFailed, setPreflightFailed] = useState(false);
@@ -492,6 +505,7 @@ function ArtifactVersionHistoryPanel(props: {
   const availableEntries = entries.filter((entry) => entry.available);
   const unavailableCount = entries.length - availableEntries.length;
   const selected =
+    restoreTarget ??
     entries.find((entry) => entry.observationId === selectedId) ??
     availableEntries.at(0) ??
     null;
@@ -540,87 +554,148 @@ function ArtifactVersionHistoryPanel(props: {
     mutationKey: epicMutationKeys.restoreArtifactVersion(),
     errorMessage: "Couldn't restore this version",
     invalidateMethods: [],
+    admitDispatch: (params) => {
+      const press = restorePresses.current.get(params);
+      return Promise.resolve({
+        signal: guardHostDispatch(
+          new AbortController().signal,
+          () => press !== undefined && activeRestore.current === press,
+        ),
+        release: () => restorePresses.current.delete(params),
+      });
+    },
   });
   const queryClient = useQueryClient();
+  const resetRestoreState = useCallback(() => {
+    setRestoreTarget(null);
+    setPreflight(null);
+    setPreflightFailed(false);
+    setPreflightRefreshing(false);
+    setUnavailable(null);
+  }, []);
+  const clearRestore = useCallback(() => {
+    activeRestore.current = null;
+    resetRestoreState();
+  }, [resetRestoreState]);
+  const listedTarget =
+    restoreTarget === null
+      ? undefined
+      : entries.find(
+          (entry) => entry.observationId === restoreTarget.observationId,
+        );
+  const targetGone =
+    restoreTarget !== null &&
+    (listedTarget?.available === false ||
+      (history.data !== undefined &&
+        !history.isFetching &&
+        !history.isError &&
+        nextCursor === null &&
+        listedTarget === undefined));
+  let targetFailure: string | null = null;
+  if (targetGone) targetFailure = RESTORE_UNAVAILABLE_COPY.target_not_found;
+  else if (restoreTarget !== null && selectedBlob.isError)
+    targetFailure = RESTORE_UNAVAILABLE_COPY.missing_blob;
+  const targetReady = selectedBlob.data !== undefined && !selectedBlob.isError;
+  if (targetFailure !== null) {
+    resetRestoreState();
+    setRestoreFailure(targetFailure);
+  }
+  useLayoutEffect(() => {
+    if (restoreTarget === null) activeRestore.current = null;
+  }, [restoreTarget]);
+  useLayoutEffect(
+    () => () => {
+      activeRestore.current = null;
+    },
+    [],
+  );
 
   const requestPreflight = (
     entry: ArtifactVersionObservationEntry,
     conflict: boolean,
   ): void => {
-    if (!canRestore) return;
+    if (!canRestore || activeRestore.current !== entry) return;
     setRestoreTarget(entry);
     setUnavailable(null);
     setPreflightFailed(false);
     setPreflightRefreshing(conflict);
-    restore.mutate(
-      {
-        epicId: props.epicId,
-        artifactId: props.artifactId,
-        targetObservationId: entry.observationId,
-        mode: "preflight",
-      },
-      {
-        onSuccess: (response) => {
-          setPreflightRefreshing(false);
-          setPreflightFailed(false);
-          if (response.kind === "preflight") {
-            setPreflight(response);
-            return;
-          }
-          if (response.kind === "unavailable") {
-            setPreflight(null);
-            setUnavailable(RESTORE_UNAVAILABLE_COPY[response.reason]);
-          }
-        },
-        onError: () => {
-          setPreflightRefreshing(false);
+    const request = {
+      epicId: props.epicId,
+      artifactId: props.artifactId,
+      targetObservationId: entry.observationId,
+      mode: "preflight" as const,
+    };
+    restorePresses.current.set(request, entry);
+    restore.mutate(request, {
+      onSuccess: (response) => {
+        if (activeRestore.current !== entry) return;
+        setPreflightRefreshing(false);
+        setPreflightFailed(false);
+        if (response.kind === "preflight") {
+          setPreflight(response);
+          return;
+        }
+        if (response.kind === "unavailable") {
           setPreflight(null);
-          setPreflightFailed(true);
-          setUnavailable("Couldn't check the current artifact. Try again.");
-        },
+          setUnavailable(RESTORE_UNAVAILABLE_COPY[response.reason]);
+        }
       },
-    );
+      onError: () => {
+        if (activeRestore.current !== entry) return;
+        setPreflightRefreshing(false);
+        setPreflight(null);
+        setPreflightFailed(true);
+        setUnavailable("Couldn't check the current artifact. Try again.");
+      },
+    });
   };
 
   const executeRestore = (): void => {
-    if (!canRestore || restoreTarget === null || preflight === null) return;
-    restore.mutate(
-      {
-        epicId: props.epicId,
-        artifactId: props.artifactId,
-        targetObservationId: restoreTarget.observationId,
-        mode: "execute",
-        expectedCurrentHash: preflight.currentHash,
-        bodyOnly: preflight.imagesMissing.length > 0,
+    if (
+      !canRestore ||
+      restoreTarget === null ||
+      activeRestore.current !== restoreTarget ||
+      preflight === null ||
+      targetFailure !== null ||
+      !targetReady
+    )
+      return;
+    const request = {
+      epicId: props.epicId,
+      artifactId: props.artifactId,
+      targetObservationId: restoreTarget.observationId,
+      mode: "execute" as const,
+      expectedCurrentHash: preflight.currentHash,
+      bodyOnly: preflight.imagesMissing.length > 0,
+    };
+    restorePresses.current.set(request, restoreTarget);
+    restore.mutate(request, {
+      onSuccess: (response) => {
+        if (activeRestore.current !== restoreTarget) return;
+        if (response.kind === "conflict") {
+          requestPreflight(restoreTarget, true);
+          return;
+        }
+        if (response.kind === "unavailable") {
+          setPreflightFailed(false);
+          setUnavailable(RESTORE_UNAVAILABLE_COPY[response.reason]);
+          return;
+        }
+        if (response.kind !== "outcome") return;
+        setOutcome({
+          status: response.status,
+          observationId: response.newObservationId,
+        });
+        setSelectedId(response.newObservationId);
+        clearRestore();
+        void queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(
+            props.hostId,
+            "epic.artifactVersions.list",
+          ),
+        });
       },
-      {
-        onSuccess: (response) => {
-          if (response.kind === "conflict") {
-            requestPreflight(restoreTarget, true);
-            return;
-          }
-          if (response.kind === "unavailable") {
-            setPreflightFailed(false);
-            setUnavailable(RESTORE_UNAVAILABLE_COPY[response.reason]);
-            return;
-          }
-          if (response.kind !== "outcome") return;
-          setOutcome({
-            status: response.status,
-            observationId: response.newObservationId,
-          });
-          setSelectedId(response.newObservationId);
-          setRestoreTarget(null);
-          setPreflight(null);
-          void queryClient.invalidateQueries({
-            queryKey: hostQueryKeys.methodScope(
-              props.hostId,
-              "epic.artifactVersions.list",
-            ),
-          });
-        },
-      },
-    );
+    });
   };
 
   const openProvenanceChat = (chatId: string): void => {
@@ -760,6 +835,7 @@ function ArtifactVersionHistoryPanel(props: {
               selectedId={selected === null ? null : selected.observationId}
               outcome={outcome}
               onSelect={(observationId) => {
+                if (restoreTarget !== null) return;
                 if (
                   !props.readOnly &&
                   showHostUpdateNeededForGesture(props.hostId)
@@ -847,27 +923,39 @@ function ArtifactVersionHistoryPanel(props: {
                 if (comparisonBlob.isError) void comparisonBlob.refetch();
               }}
               onRestore={() => {
-                if (selected !== null) requestPreflight(selected, false);
+                if (
+                  selected === null ||
+                  !canRestore ||
+                  activeRestore.current !== null
+                )
+                  return;
+                const press = { ...selected };
+                activeRestore.current = press;
+                setRestoreFailure(null);
+                requestPreflight(press, false);
               }}
               onBack={phone ? () => setDetailOpen(false) : null}
             />
           ) : null}
         </div>
+        {restoreFailure === null ? null : (
+          <p
+            role="status"
+            className="border-t p-3 text-ui-sm text-muted-foreground"
+          >
+            {restoreFailure}
+          </p>
+        )}
       </aside>
 
       <RestoreVersionDialog
-        target={restoreTarget}
+        target={targetFailure === null ? restoreTarget : null}
         preflight={preflight}
         unavailable={unavailable}
         retryable={preflightFailed}
         refreshing={preflightRefreshing}
-        pending={restore.isPending}
-        onCancel={() => {
-          setRestoreTarget(null);
-          setPreflight(null);
-          setPreflightFailed(false);
-          setUnavailable(null);
-        }}
+        pending={restore.isPending || (restoreTarget !== null && !targetReady)}
+        onCancel={clearRestore}
         onRetry={() => {
           redialHostForRetry(props.hostId);
           if (restoreTarget !== null) requestPreflight(restoreTarget, false);

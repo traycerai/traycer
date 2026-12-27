@@ -492,6 +492,72 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     ).toBe(false);
   });
 
+  /** Opens history on version A alone and asks to restore what it shows. */
+  function askToRestoreOnlyVersion(): {
+    readonly result: RenderResult;
+    readonly older: ArtifactVersionObservationEntry;
+    readonly newer: ArtifactVersionObservationEntry;
+  } {
+    const older = observation("observation-a", "Version A");
+    const newer = {
+      ...observation("observation-b", "Version B"),
+      contentHash: HASH_B,
+      localSeq: 2,
+      capturedAt: older.capturedAt + 60_000,
+    };
+    state.historyEntries = [older];
+    state.blobByObservationId.set("observation-a", {
+      contentHash: HASH_A,
+      markdown: "body A",
+    });
+    state.blobByObservationId.set("observation-b", {
+      contentHash: HASH_B,
+      markdown: "body B",
+    });
+    const result = openHistory();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore this version" }),
+    );
+    return { result, older, newer };
+  }
+
+  it("keeps showing and restoring the default version when a newer one is listed above it", () => {
+    const { result, older, newer } = askToRestoreOnlyVersion();
+
+    state.historyEntries = [newer, older];
+    state.historyDataUpdatedAt = 2;
+    result.rerender(historyTree(epicHandle, false));
+
+    const shown = screen.getByTestId("diff-content").textContent;
+    expect(shown).toContain("body A");
+    expect(shown).not.toContain("body B");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restore as new version" }),
+    );
+    expect(state.mutationCalls.at(-1)?.variables).toMatchObject({
+      mode: "execute",
+      targetObservationId: "observation-a",
+    });
+  });
+
+  it("closes the confirmation, restoring nothing, when the version asked about can no longer be shown", () => {
+    const { result, newer } = askToRestoreOnlyVersion();
+
+    state.historyEntries = [newer];
+    state.historyDataUpdatedAt = 2;
+    result.rerender(historyTree(epicHandle, false));
+
+    expect(
+      screen.queryByRole("button", { name: "Restore as new version" }),
+    ).toBeNull();
+    expect(
+      screen.getByText("This version is no longer in history."),
+    ).toBeTruthy();
+    expect(
+      state.mutationCalls.filter((call) => call.variables.mode === "execute"),
+    ).toEqual([]);
+  });
+
   it("loads older versions and drops accumulated pages after a first-page refetch", () => {
     state.historyEntries = [observation("observation-new", "Newest")];
     state.historyNextCursor = "older-cursor";
