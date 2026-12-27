@@ -562,8 +562,7 @@
 .chat-transcript-column.courier-navigation-highlight::before,
 .chat-transcript-column.courier-navigation-highlight::after {
   inset-block: var(--chat-row-pad-top, 0px) var(--chat-row-pad-bottom, 0px);
-  inset-inline: calc(1rem + var(--chat-column-extra-left, 0px))
-    calc(1rem + var(--chat-column-extra-right, 0px));
+  inset-inline: 1rem;
 }
 
 /* A bubble's actions show in a capsule on its top edge
@@ -2092,9 +2091,15 @@ html[data-chips-as-twins]
     100% - 2 * var(--chat-column-side) - var(--chat-column-extra-left) -
       var(--chat-column-extra-right)
   );
-  margin-inline: calc(var(--chat-column-side) - 1rem);
-  padding-left: calc(1rem + var(--chat-column-extra-left));
-  padding-right: calc(1rem + var(--chat-column-extra-right));
+  /* Reserve rail space outside the row. The highlight's inset is relative
+     to the row, where the same percentage would measure a narrower box. */
+  margin-left: calc(
+    var(--chat-column-side) - 1rem + var(--chat-column-extra-left)
+  );
+  margin-right: calc(
+    var(--chat-column-side) - 1rem + var(--chat-column-extra-right)
+  );
+  padding-inline: 1rem;
 }
 
 /* A list that scrolls inside its own box: its lower edge is dimmed while there
