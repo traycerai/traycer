@@ -66,6 +66,7 @@ export function holdSessionOfTask(
         }),
       }),
   );
+  const decideRequest = vi.fn(handle.store.getState().decideRequest);
   act(() => {
     handle.store.setState({
       snapshotLoaded: true,
@@ -73,7 +74,7 @@ export function holdSessionOfTask(
       access: { ...OWNER_ACCESS, ownerUserId: "owner" },
       requestsProtocolSupported: true,
       pendingRequests: [...requests],
-      decideRequest: vi.fn(() => null),
+      decideRequest,
     });
   });
   return handle;
@@ -151,6 +152,23 @@ export function warmTree(): void {
     chatProjection("stranger-agent", {
       title: "Other agent",
       parentId: "stranger",
+    }),
+  ]);
+}
+
+/** Two ordered workers for requests that stay mounted as the standing card changes. */
+export function warmTreeWithWorkers(): void {
+  warmEpic(EPIC, [
+    chatProjection(PARENT, { title: "Lead", parentId: null }),
+    chatProjection("worker-a", {
+      title: "First worker",
+      parentId: PARENT,
+      hostId: "host-a",
+    }),
+    chatProjection("worker-b", {
+      title: "Later worker",
+      parentId: PARENT,
+      hostId: "host-b",
     }),
   ]);
 }

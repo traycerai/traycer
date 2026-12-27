@@ -26,6 +26,7 @@ function makeSection(words: ReactNode): ChatDockLineSection {
     detail: "3 Questions",
     open: false,
     controls: null,
+    beside: null,
     pulseToken: null,
     toggle: () => undefined,
   };
@@ -48,6 +49,7 @@ const OTHER_SECTION: ChatDockLineSection = {
   detail: "4 files",
   open: false,
   controls: null,
+  beside: null,
   pulseToken: null,
   toggle: () => undefined,
 };

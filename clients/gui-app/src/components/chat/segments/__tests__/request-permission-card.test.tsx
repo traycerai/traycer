@@ -174,7 +174,7 @@ function open(
 }
 
 describe("RequestPermissionCard open", () => {
-  it("shows a connected Slack post as a plain-language ask with its full message", () => {
+  it("shows a connected Slack post as a plain-language ask with its full message, and denies it in the same words", () => {
     const id = "slack-post";
     const base = permissionRequest(id, {});
     if (base.payload.approval.kind !== "tool") throw new Error("not a tool");
@@ -232,6 +232,12 @@ describe("RequestPermissionCard open", () => {
         .getByRole("button", { name: "Details" })
         .getAttribute("aria-expanded"),
     ).toBe("false");
+
+    fireEvent.click(press("Don't post"));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Not yet." },
+    });
+    expect(press("Don't post").getAttribute("type")).toBe("submit");
   });
 
   it("draws the request in a shell with its footer actions and sends Allow once", () => {
@@ -436,6 +442,56 @@ describe("RequestPermissionCard open", () => {
     expect(decisions()).toEqual([
       expect.objectContaining({ decision: "deny", note: null }),
     ]);
+  });
+
+  it("keeps a typed denial note across a card remount without taking focus, and Cancel keeps it for the next Deny", () => {
+    const request = permissionRequest("deny-remount", {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, null, null);
+    const view = render(card(stamp));
+
+    fireEvent.click(press("Deny…"));
+    const note = screen.getByRole<HTMLInputElement>("textbox");
+    fireEvent.change(note, {
+      target: { value: "hold the export until legal signs off" },
+    });
+    note.blur();
+    view.unmount();
+    render(card(stamp));
+
+    const restored = screen.getByRole<HTMLInputElement>("textbox");
+    expect(restored.value).toBe("hold the export until legal signs off");
+    expect(document.activeElement).not.toBe(restored);
+
+    fireEvent.click(press("Cancel"));
+    fireEvent.click(press("Deny…"));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe(
+      "hold the export until legal signs off",
+    );
+  });
+
+  it("keeps one request's denial note away from another card and drops it after settlement", () => {
+    const first = permissionRequest("deny-private-first", {});
+    const second = permissionRequest("deny-private-second", {});
+    seatRequests(session, OWNER_ACCESS, [first]);
+    const view = render(card(stampOf(first.id, null, null)));
+    fireEvent.click(press("Deny…"));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "first request only" },
+    });
+
+    seatRequests(session, OWNER_ACCESS, [first, second]);
+    view.rerender(card(stampOf(second.id, null, null)));
+    fireEvent.click(press("Deny…"));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
+
+    view.rerender(card(stampOf(first.id, null, null)));
+    seatRequests(session, OWNER_ACCESS, []);
+    view.unmount();
+    seatRequests(session, OWNER_ACCESS, [first]);
+    render(card(stampOf(first.id, null, null)));
+    fireEvent.click(press("Deny…"));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
   });
 
   it("sends Always allow without drafting a judge rule, and stays open with the host's words when the rule is not saved", () => {

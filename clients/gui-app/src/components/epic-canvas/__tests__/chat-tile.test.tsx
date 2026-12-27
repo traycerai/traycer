@@ -23368,10 +23368,7 @@ describe("<ChatTile />", () => {
       onTestFinished(unsubscribe);
 
       fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
-      const list = screen.getByTestId("open-requests-list");
-      fireEvent.click(
-        within(list).getByRole("button", { name: "Next request" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Go to request" }));
 
       expect(parked).toHaveLength(1);
       expect(parked[0]?.glide).toBeUndefined();

@@ -755,9 +755,9 @@ function PermissionActions(props: {
   const [confirmingChat, setConfirmingChat] = useState(false);
   // Kept with the request, not the card: the reason survives the card giving
   // way to a list or to another request.
-  const denial = session.draft === null ? null : session.draft.denial;
-  const note = denial === null ? "" : denial.note;
-  const setDenial = (next: Partial<NonNullable<typeof denial>>): void => {
+  const denyDraft = session.draft === null ? null : session.draft.denial;
+  const note = denyDraft === null ? "" : denyDraft.note;
+  const setDenial = (next: Partial<NonNullable<typeof denyDraft>>): void => {
     updateRequestDraft(requestId, (current) => ({
       ...current,
       denial: { ...current.denial, ...next },
@@ -880,7 +880,7 @@ function PermissionActions(props: {
       </div>
     );
   }
-  if (denial?.open === true) {
+  if (denyDraft?.open === true) {
     const trimmed = note.trim();
     return (
       <form

@@ -85,12 +85,13 @@ import {
   createChatSurfaceAttention,
   type ChatSurfaceAttention,
 } from "@/components/chat/chat-surface-attention-context";
-import { ChildRequestStack } from "@/components/chat/open-requests-bar";
+import { ChildRequestSlot } from "@/components/chat/open-requests-bar";
 import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import {
   OpenRequestsShownContext,
   useOpenRequestsShown,
   useOpenRequestsShownSlot,
+  useStandingChild,
 } from "@/components/chat/open-requests-shown";
 
 const SCOPE = {
@@ -111,15 +112,13 @@ const NO_PICK = inputRequest(
 );
 
 function SurfaceProbe(): ReactNode {
+  const standing = useStandingChild();
   const shown = useOpenRequestsShown();
   if (shown === null) return null;
-  const hasChildCards =
-    !mocks.phone &&
-    shown.line.list === null &&
-    shown.entries.some((entry) => entry.child !== null);
+  const child = shown.line.list === null ? standing : null;
   return (
     <>
-      {hasChildCards ? <ChildRequestStack entries={shown.entries} /> : null}
+      {child === null ? null : <ChildRequestSlot entry={child} />}
       <ChatDockLineSegment section={shown.line.section} wordsShown={false} />
       {shown.line.list}
     </>
@@ -215,13 +214,9 @@ describe("OpenRequestsReader with a child agent's request", () => {
     );
 
     fireEvent.click(chip);
-    expect(screen.queryByTestId("child-request-stack")).toBeNull();
-    const list = screen.getByTestId("open-requests-list");
-    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
-    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
-    expect(
-      within(list).getByRole("button", { name: "Allow once" }),
-    ).toBeDefined();
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
     expect(
       useChatTranscriptJumpStore.getState().requestsByChatId[
         chatTranscriptJumpKey("host-a", PARENT)
@@ -238,7 +233,7 @@ describe("OpenRequestsReader with a child agent's request", () => {
     ]);
     renderSurface();
 
-    expect(screen.queryByTestId("child-request-stack")).toBeNull();
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
     expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
 
     fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
@@ -246,7 +241,7 @@ describe("OpenRequestsReader with a child agent's request", () => {
     fireEvent.click(
       within(list).getByRole("button", { name: /Permission · Builder/ }),
     );
-    fireEvent.click(within(list).getByRole("button", { name: "Allow once" }));
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
 
     expect(child.store.getState().decideRequest).toHaveBeenCalledWith(
       "child-perm",
@@ -255,30 +250,26 @@ describe("OpenRequestsReader with a child agent's request", () => {
     );
   });
 
-  it("draws Previous/Next and the child stack off a phone, and neither on one", () => {
+  it("shows the child's card at rest on desktop and the arrows on both layouts", () => {
     seedRows([asking("child")]);
     holdSession(PARENT, "host-a", [NO_PICK]);
     holdSession("child", "host-b", [permissionRequest("child-perm", {})]);
     const view = renderSurface();
 
-    expect(screen.getByTestId("child-request-stack")).toBeDefined();
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
     expect(screen.getByRole("button", { name: "Allow once" })).toBeDefined();
 
     fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
-    expect(screen.queryByTestId("child-request-stack")).toBeNull();
-    const list = screen.getByTestId("open-requests-list");
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
     expect(
-      within(list).getByRole("button", { name: "Previous request" }),
+      screen.getByRole("button", { name: "Previous request" }),
     ).toBeDefined();
-    expect(
-      within(list).getByRole("button", { name: "Next request" }),
-    ).toBeDefined();
-    fireEvent.click(
-      within(list).getByRole("button", { name: /Permission · Builder/ }),
-    );
-    expect(
-      within(list).getByRole("button", { name: "Allow once" }),
-    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Next request" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Previous request" }));
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeDefined();
 
     view.unmount();
     resetDockStore();
@@ -287,10 +278,10 @@ describe("OpenRequestsReader with a child agent's request", () => {
 
     fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
     expect(
-      screen.queryByRole("button", { name: "Previous request" }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Next request" })).toBeNull();
-    expect(screen.queryByTestId("child-request-stack")).toBeNull();
+      screen.getByRole("button", { name: "Previous request" }),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Next request" })).toBeDefined();
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
     expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
   });
 
@@ -402,14 +393,18 @@ describe("OpenRequestsReader with a child agent's request", () => {
     );
   });
 
-  it("keeps the earlier-request warning on a child card without a jump to it", () => {
+  it("keeps the earlier-request warning on a stepped-to worker card", () => {
     seedRows([asking("child")]);
-    holdSession(PARENT, "host-a", []);
+    holdSession(PARENT, "host-a", [NO_PICK]);
     holdSession("child", "host-b", [
       permissionRequest("earlier", {}),
       permissionRequest("later", { linkedRequestId: "earlier" }),
     ]);
     renderSurface();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
 
     expect(
       screen.getByText(/another way to do something you have not answered/),
@@ -417,7 +412,7 @@ describe("OpenRequestsReader with a child agent's request", () => {
     expect(screen.queryByRole("button", { name: "Show it" })).toBeNull();
   });
 
-  it("V7: Escape in a child card's denial note returns to the card's choices and keeps the phone list open; a second Escape closes the list", () => {
+  it("Escape in a worker denial note closes the editor and keeps its reason for the next Deny", () => {
     mocks.phone = true;
     seedRows([asking("child")]);
     holdSession(PARENT, "host-a", []);
@@ -429,24 +424,17 @@ describe("OpenRequestsReader with a child agent's request", () => {
     fireEvent.click(
       within(list).getByRole("button", { name: /Permission · Builder/ }),
     );
-    fireEvent.click(within(list).getByRole("button", { name: "Deny…" }));
+    expect(screen.queryByTestId("open-requests-list")).toBeNull();
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
 
-    const noteInput = within(list).getByRole("textbox");
+    const noteInput = screen.getByRole("textbox");
     fireEvent.change(noteInput, { target: { value: "not now" } });
     fireEvent.keyDown(noteInput, { key: "Escape" });
 
-    expect(screen.getByTestId("open-requests-list")).toBeDefined();
-    expect(within(list).queryByRole("textbox")).toBeNull();
-    expect(
-      within(list).getByRole("button", { name: "Allow once" }),
-    ).toBeDefined();
-
-    fireEvent.keyDown(
-      within(list).getByRole("button", { name: /Permission · Builder/ }),
-      {
-        key: "Escape",
-      },
-    );
-    expect(screen.queryByTestId("open-requests-list")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("not now");
   });
 });
