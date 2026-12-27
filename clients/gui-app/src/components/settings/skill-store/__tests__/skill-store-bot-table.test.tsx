@@ -385,11 +385,9 @@ describe("a bot's table", () => {
       kind: "personal",
     });
     const row = await findListRow("gamma");
-    expect(row.textContent).toContain(
-      "PersonalEvery agent in Personal, your own environment.",
-    );
+    expect(row.textContent).toContain("PersonalEvery agent in your Personal.");
     expect(await tooltipOf(within(row).getByText("Personal"))).toBe(
-      "Every agent in Personal, your own environment.",
+      "Every agent in your Personal.",
     );
     expect(inheritedFrom(await openFilter(user))).toEqual(["Personal1"]);
   });

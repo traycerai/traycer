@@ -418,7 +418,7 @@ export function reachWords(
     return environment === PERSONAL
       ? {
           text: "All your agents",
-          tooltip: "Every agent in Personal, your own environment.",
+          tooltip: "Every agent in your Personal.",
         }
       : {
           text: `All of ${environment}`,
