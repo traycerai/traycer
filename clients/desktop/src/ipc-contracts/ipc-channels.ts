@@ -518,6 +518,7 @@ export const RunnerHostInvoke = {
   // host's slice: this half empties the local jars and records the forget in
   // the ledger, which is what reaches the hosts that were not connected
   // (universal-sign-in decision 6).
+  browserViewDirectRemoval: "runnerHost:browserView:directRemoval",
   browserViewForgetLogins: "runnerHost:browserView:forgetLogins",
   // A task stopped being editable in this window: main closes that task's
   // real tabs in the sending window, and acts on nothing else in the message.
@@ -709,6 +710,7 @@ export const RunnerHostEvent = {
   // UX frame projection, the stream's lifecycle, and the identity-only tab
   // bindings. No cookie array, storage state or key material can appear here -
   // the payload's frame type is the protocol's `BrowserSessionsUxServerFrame`.
+  browserViewDirectRemoval: "runnerHost:event:browserView:directRemoval",
   browserViewSessionsEvent: "runnerHost:event:browserView:sessions:event",
   // Native-tab PiP capture frames (`started` / `frame` / `stalled`).
   pipCaptureFrame: "runnerHost:event:pipCapture:frame",

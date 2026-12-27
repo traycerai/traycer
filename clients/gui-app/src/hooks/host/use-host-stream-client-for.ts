@@ -570,7 +570,9 @@ export function buildHostStreamClient(
       // so the app-wide adoption claim still expires only on its TTL.
       onHostCredentialState: (hostId, state) => {
         noteHostCredentialState(hostId, state);
-        useHostCredentialStatusStore.getState().report(hostId, state);
+        useHostCredentialStatusStore
+          .getState()
+          .report(hostId, state, params.userId, null);
       },
       // The LOCAL host's long-lived connection, so this is the leg that hears a
       // restart tombstone from a local host restarted by somebody other than
@@ -690,6 +692,14 @@ export function buildHostStreamClient(
             const evidence = transportEvidenceRelay.localSessionEvidence(
               () => currentOpening?.() === true,
             );
+            const endOpening = () => {
+              if (currentOpening === null) return;
+              useHostCredentialStatusStore
+                .getState()
+                .clear(hostId, currentOpening);
+              currentOpening = null;
+              evidence.endOpening();
+            };
             const admission = new LocalStreamAdmission({
               hostId,
               userId: params.userId,
@@ -735,10 +745,7 @@ export function buildHostStreamClient(
                 return {
                   ...open,
                   onEnded: () => {
-                    if (currentOpening === open.mayContinue) {
-                      currentOpening = null;
-                      evidence.endOpening();
-                    }
+                    if (currentOpening === open.mayContinue) endOpening();
                     open.onEnded();
                   },
                 };
@@ -752,7 +759,13 @@ export function buildHostStreamClient(
               ) => {
                 admission.noteCredentialState(state);
                 noteHostCredentialState(hostId, state);
-                useHostCredentialStatusStore.getState().report(hostId, state);
+                if (currentOpening !== null)
+                  useHostCredentialStatusStore
+                    .getState()
+                    .report(hostId, state, params.userId, {
+                      opening: currentOpening,
+                      canProvision,
+                    });
                 provisioner.observe(state, canProvision);
                 const signedIn = readHostSignIn(
                   signInState ?? state,
@@ -780,8 +793,7 @@ export function buildHostStreamClient(
             });
             session.onClosed(() => {
               closed = true;
-              currentOpening = null;
-              evidence.endOpening();
+              endOpening();
               provisioner.close();
             });
             return session;

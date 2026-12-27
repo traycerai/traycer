@@ -1,5 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
+import { pasteHeldPicture } from "./support/held-picture.ts";
 import { fixture, nextFrames, recordTileCrashes } from "./support/fixtures.ts";
 
 /**
@@ -410,6 +411,42 @@ test("a changed model goes with the follow-up only", async ({ page }) => {
     .toBe(true);
   expect(await page.evaluate("window.__newBotProbe.streamSendCount()")).toBe(1);
 });
+
+for (const createFirst of [true, false]) {
+  test(`New bot keeps Enter while reading a follow-up picture (${createFirst ? "create first" : "picture first"})`, async ({
+    page,
+  }) => {
+    await openNewBot(page);
+    await page.keyboard.press("Enter");
+    await page.waitForFunction("window.__newBotProbe.createRequested()");
+    const editor = page.locator(EDITOR);
+    await editor.click();
+    await page.keyboard.type(LATER_TEXT);
+    const finish = await pasteHeldPicture(editor, 1);
+    await page.keyboard.press("Enter");
+    await expect(editor).toHaveText(LATER_TEXT);
+    if (createFirst) {
+      await page.evaluate("window.__newBotProbe.answerCreate()");
+      await page.waitForFunction(
+        "window.__newBotProbe.createDelivered() || window.__newBotProbe.streamConnected()",
+      );
+    }
+    await finish("ready");
+    await expect(editor).toHaveText("");
+    if (createFirst)
+      await page.waitForFunction("window.__newBotProbe.streamConnected()");
+    else await answerCreate(page);
+    await deliverFirstSnapshot(page);
+    await expect
+      .poll(() =>
+        page.evaluate('window.__newBotProbe.streamSentAt(0,"image/png")'),
+      )
+      .toBe(true);
+    expect(await page.evaluate("window.__newBotProbe.streamSendCount()")).toBe(
+      1,
+    );
+  });
+}
 
 test("a pasted picture goes with its follow-up", async ({ page }) => {
   await openNewBot(page);

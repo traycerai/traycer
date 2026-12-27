@@ -89,7 +89,12 @@ const mockAuth = {
 
 // This fixture has no connected remote hosts. Keep the real directory query
 // boundary mounted while notification consumption uses the local client below.
-const directory: Pick<HostDirectoryService, "list" | "onChange"> = {
+const directory: Pick<
+  HostDirectoryService,
+  "list" | "onChange" | "getLocalHostId"
+> = {
+  getLocalHostId: () =>
+    servingState.cloudOnly ? null : mockLocalHostEntry.hostId,
   list: () => Promise.resolve([]),
   onChange: () => ({ dispose: () => undefined }),
 };
