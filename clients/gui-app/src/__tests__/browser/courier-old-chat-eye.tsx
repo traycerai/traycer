@@ -81,6 +81,7 @@ import type {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
@@ -145,7 +146,7 @@ interface EyeProbe {
   readonly sendText: () => void;
   /** Bring the original computer back independently of the local draft. */
   readonly restoreComputer: () => void;
-  readonly saveDraft: (text: string) => void;
+  readonly saveDraft: (draft: string | JsonContent) => void;
   /** The host's no in place of that answer. */
   readonly refuse: () => void;
   /** What the tile has sent its host, by kind. */
@@ -1212,7 +1213,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   supportedReasoningEfforts: [],
   defaultServiceTier: null,
   supportedServiceTiers: [],
-  metadata: {},
+  metadata: { supportsImages: !PARAMS.has("noImages") },
 });
 
 const queryClient = createPageQueryClient();
@@ -1574,15 +1575,16 @@ window.__eyeProbe = {
       null,
     );
   },
-  saveDraft: (text) => {
-    useComposerDraftStore.getState().replaceDraft(
-      ADDRESS,
-      {
-        type: "doc",
-        content: plainTextParagraphs(text),
-      },
-      null,
-    );
+  saveDraft: (draft) => {
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(
+        ADDRESS,
+        typeof draft === "string"
+          ? { type: "doc", content: plainTextParagraphs(draft) }
+          : draft,
+        null,
+      );
   },
   sendText: () => {
     if (liveCallbacks === null) throw new Error("the chat asked nothing yet");

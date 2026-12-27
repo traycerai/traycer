@@ -1,3 +1,4 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { installFrameReader } from "./support/painted-frames";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
@@ -170,6 +171,152 @@ const multilineDraft = Array.from(
   (_, index) => `${index + 1}. ${reviewDraft}`,
 ).join("\n");
 
+function bulletList(count: number): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "bulletList",
+        content: Array.from({ length: count }, (_, index) => ({
+          type: "listItem",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: `Review the output for step ${index + 1}`,
+                },
+              ],
+            },
+          ],
+        })),
+      },
+    ],
+  };
+}
+const listDraft = bulletList(5);
+const longListDraft = bulletList(10);
+function chipDraft(
+  chip: JsonContent,
+  before: string,
+  after: string,
+): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: before },
+          chip,
+          { type: "text", text: after },
+        ],
+      },
+    ],
+  };
+}
+const pictureDraft = chipDraft(
+  {
+    type: "imageAttachment",
+    attrs: {
+      id: "screenshot",
+      fileName: "screen.png",
+      mimeType: "image/png",
+      size: 68,
+      b64content:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    },
+  },
+  "See ",
+  " Review this screenshot",
+);
+const mentionDraft = chipDraft(
+  {
+    type: "mention",
+    attrs: {
+      contextType: "file",
+      id: "app.ts",
+      path: "app.ts",
+      relPath: "app.ts",
+      pathKind: "file",
+    },
+  },
+  "Please check the latest file ",
+  " for me now.",
+);
+const fileDraft = chipDraft(
+  {
+    type: "fileAttachment",
+    attrs: {
+      id: "notes",
+      fileName: "notes.pdf",
+      hash: "ab".repeat(32),
+      mediaType: "application/pdf",
+      size: 48213,
+    },
+  },
+  "Please check the latest file ",
+  " for me.",
+);
+// The composer stores pasted headings as bold paragraphs.
+const blocksDraft: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "Output", marks: [{ type: "bold" }] }],
+    },
+    {
+      type: "blockquote",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "See the example" },
+            { type: "hardBreak" },
+            { type: "text", text: "below" },
+          ],
+        },
+      ],
+    },
+    { type: "paragraph" },
+    { type: "codeBlock", content: [{ type: "text", text: "first\nsecond" }] },
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "Check this output" }],
+    },
+  ],
+};
+async function expectRestoredDraft(
+  page: Page,
+  editor: Locator,
+  draft: string | JsonContent,
+  unsupported: boolean,
+) {
+  if (typeof draft === "string")
+    await expect(editor).toHaveText(draft, { useInnerText: true });
+  else if (draft === listDraft || draft === longListDraft)
+    await expect(editor.locator("li")).toHaveCount(
+      draft === listDraft ? 5 : 10,
+    );
+  else if (draft === pictureDraft) {
+    await expect(
+      page.locator("[data-composer-attachment-strip]"),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("composer-image-unsupported-message"),
+    ).toHaveCount(unsupported ? 1 : 0);
+  } else if (draft === blocksDraft) {
+    await expect(editor.locator("strong")).toHaveText("Output");
+    await expect(editor.locator("blockquote br")).toHaveCount(1);
+    await expect(editor.locator("pre")).toHaveText("first\nsecond");
+  } else
+    await expect(editor).toContainText(
+      draft === fileDraft ? "notes.pdf" : "app.ts",
+    );
+}
+
 for (const { title, width, draft, timing } of [
   {
     title: "a saved draft",
@@ -201,6 +348,49 @@ for (const { title, width, draft, timing } of [
     draft: multilineDraft,
     timing: "late",
   },
+  { title: "a list on a phone", width: 412, draft: listDraft, timing: "saved" },
+  {
+    title: "a list on desktop",
+    width: 1280,
+    draft: listDraft,
+    timing: "saved",
+  },
+  {
+    title: "a long list on desktop",
+    width: 1280,
+    draft: longListDraft,
+    timing: "saved",
+  },
+  {
+    title: "a picture on a phone",
+    width: 360,
+    draft: pictureDraft,
+    timing: "saved",
+  },
+  {
+    title: "a picture on a model without image input",
+    width: 360,
+    draft: pictureDraft,
+    timing: "unsupported",
+  },
+  {
+    title: "a file mention on a phone",
+    width: 360,
+    draft: mentionDraft,
+    timing: "saved",
+  },
+  {
+    title: "a file attachment on a phone",
+    width: 360,
+    draft: fileDraft,
+    timing: "saved",
+  },
+  {
+    title: "a quote and code on desktop",
+    width: 1280,
+    draft: blocksDraft,
+    timing: "saved",
+  },
   { title: "a set-aside notice", width: 1280, draft: "", timing: "refused" },
 ]) {
   test.describe(title, () => {
@@ -212,9 +402,10 @@ for (const { title, width, draft, timing } of [
       await openTile(
         page,
         "&history=new&fromCopy" +
+          (timing === "unsupported" ? "&noImages" : "") +
           (timing === "refused" ? "&detailed&lateKind=set-aside" : ""),
       );
-      if (timing === "saved")
+      if (timing === "saved" || timing === "unsupported")
         await page.evaluate(
           (text) => window.__eyeProbe?.saveDraft(text),
           draft,
@@ -267,7 +458,12 @@ for (const { title, width, draft, timing } of [
         ).toBeVisible();
         await expect(editor).toHaveCount(0);
       } else {
-        await expect(editor).toHaveText(draft, { useInnerText: true });
+        await expectRestoredDraft(
+          page,
+          editor,
+          draft,
+          timing === "unsupported",
+        );
         await expect(editor).toBeVisible();
       }
       const frames = await film.evaluate((read) => read());

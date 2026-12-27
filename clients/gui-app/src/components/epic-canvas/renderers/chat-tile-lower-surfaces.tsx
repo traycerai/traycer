@@ -5,9 +5,15 @@ import {
 } from "./use-chat-clone-offer";
 import { CHAT_EDITOR_CLASS } from "@/components/chat/composer/composer-frame";
 import { COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
-import { extractPlainTextFromComposerNodes } from "@traycer/protocol/common/composer-plain-text";
+import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
+import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
+import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import { ImageAttachmentWarning } from "@/components/chat/composer/image-attachment-warning";
+import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { findSelectedModel } from "@/components/home/data/landing-options";
+import { selectedModelRejectsImageAttachments } from "@/lib/composer/chat-run-settings";
 import {
   selectComposerDraft,
   useComposerDraftStore,
@@ -1636,9 +1642,7 @@ function composerStandIn(
           bottomSpacing="normal"
         >
           {explanation === null && model.access.reserveComposer ? (
-            <ComposerPlaceholder reserve={noticeChatOf(model)}>
-              {actions}
-            </ComposerPlaceholder>
+            <ComposerPlaceholder reserve={model}>{actions}</ComposerPlaceholder>
           ) : (
             actions
           )}
@@ -2043,38 +2047,88 @@ function useStartupKeysOnRefusal(model: ComposerSurfaceModel): void {
   }, [tile, refused]);
 }
 
+// A published copy can only use what this computer already knows. Never
+// wake a harness or fetch an attachment to measure a draft.
+function DraftImageWarning({
+  hostId,
+  settings,
+}: {
+  readonly hostId: string;
+  readonly settings: ChatRunSettings;
+}) {
+  const client = useHostClientForHostId(hostId);
+  const catalog = useGuiHarnessModelsQueryForClient(
+    client,
+    settings.harnessId,
+    null,
+    { enabled: false, subscribed: true, profileId: settings.profileId ?? null },
+  );
+  const selected = findSelectedModel(catalog.data?.models ?? [], {
+    harnessId: settings.harnessId,
+    profileId: settings.profileId ?? null,
+    modelSlug: settings.model,
+  });
+  return selectedModelRejectsImageAttachments(selected) ? (
+    <ImageAttachmentWarning />
+  ) : null;
+}
+
 const draftDocument = (content: JsonContent): JsonContent => content;
 
-// Lay out the saved paragraphs in the editor's column, including blank lines.
+// Lay out the saved document in the editor's column without mounting an editor.
 // The toolbar takes 11.5 spacing units, the gap 3 and the workspace row 7
 // plus two borders. The editor itself supplies the minimum and the scroll cap.
-function DraftSpace({ address }: { readonly address: ChatDraftAddress }) {
+function DraftSpace({ model }: { readonly model: ComposerSurfaceModel }) {
+  const address = noticeChatOf(model);
   const held = useHeldComposerFact(address, draftDocument);
   const saved = useComposerDraftStore(
     (state) => selectComposerDraft(state.drafts, address)?.content,
   );
-  const lines = (held ?? saved)?.content?.map((block) =>
-    extractPlainTextFromComposerNodes([block]),
+  const draft = held ?? saved;
+  const content = useMemo(
+    () =>
+      draft === undefined
+        ? null
+        : normalizeComposerContentWithSelection(draft, null).content,
+    [draft],
   );
+  const images = useMemo(
+    () => content !== null && containsImageAtoms(content),
+    [content],
+  );
+  const settings =
+    model.composer.sessionSettingsSeed ?? model.composer.fallbackSettingsSeed;
   return (
     <div
       aria-hidden="true"
       inert
-      className="invisible col-start-1 row-start-1 min-w-0 px-4 pt-4 pb-[calc(--spacing(21.5)+2px)]"
+      className="invisible col-start-1 row-start-1 min-w-0"
     >
-      <div
-        data-composer-draft-space=""
-        className={cn(COMPOSER_EDITOR_CLASSNAME, CHAT_EDITOR_CLASS)}
-      >
-        {lines?.join("\n")}
-        <br />
+      <div className="px-4 pt-4 pb-[calc(--spacing(21.5)+2px)]">
+        {images ? <div className="h-14 mb-2" /> : null}
+        <div
+          data-composer-draft-space=""
+          className={cn(COMPOSER_EDITOR_CLASSNAME, CHAT_EDITOR_CLASS)}
+        >
+          {content === null ? null : (
+            <ComposerContentRenderer
+              content={content}
+              variant="draft"
+              testId={undefined}
+              className={undefined}
+            />
+          )}
+        </div>
       </div>
+      {images && settings !== null ? (
+        <DraftImageWarning hostId={model.ownerHostId} settings={settings} />
+      ) : null}
     </div>
   );
 }
 
 function ComposerPlaceholder(props: {
-  readonly reserve: ChatDraftAddress | "empty" | null;
+  readonly reserve: ComposerSurfaceModel | "empty" | null;
   readonly children: ReactNode;
 }) {
   const focusLayout = useContext(ComposerFocusLayoutContext);
@@ -2093,7 +2147,7 @@ function ComposerPlaceholder(props: {
     );
   return (
     <div className="grid grid-cols-1">
-      <DraftSpace address={reserve} />
+      <DraftSpace model={reserve} />
       {notice}
     </div>
   );
@@ -2126,9 +2180,9 @@ function AgentChatNotice(props: {
     ) : (
       readOnlyChatNotice(migrationReason, chatKind)
     );
-  let reserve: ChatDraftAddress | "empty" | null = null;
+  let reserve: ComposerSurfaceModel | "empty" | null = null;
   if (props.workspace !== null) {
-    if (model.access.reserveComposer) reserve = chat;
+    if (model.access.reserveComposer) reserve = model;
     else if (migrationReason === "updating") reserve = "empty";
   }
   const olderHostId = olderNoticeHostId(migrationReason);
@@ -2462,7 +2516,7 @@ function ViewerComposerSurface(props: {
   return (
     <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
       <ComposerPlaceholder
-        reserve={model.access.reserveComposer ? noticeChatOf(model) : null}
+        reserve={model.access.reserveComposer ? model : null}
       >
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
