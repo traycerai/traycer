@@ -64,7 +64,10 @@ import {
   type SkillRepositoryScanAnswer,
 } from "@/lib/skill-store/skill-store-answers";
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
-import { nameFormLine, type BotPlace } from "@/lib/skill-store/skill-store-words";
+import {
+  nameFormLine,
+  type BotPlace,
+} from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";

@@ -1454,8 +1454,9 @@ Over each of the tables stand a search, Filter, whose ticks show as chips, and
 Group by, and over Shared also Sort by, which its column heads do too. Needs
 approval, History and Installed keep these in `useTableRows` and draw them with
 `table-rows.tsx`; Shared has its own model, since a task holds bots there. The
-page holds what the person set on Shared (`skill-list-view.ts`), so a visit to
-another tab keeps it, and what Add skill is open on. From elsewhere on the page,
+page holds what the person set on Shared (`skill-list-view.ts`) and on the other
+three (`use-kept-tables.ts`), so a visit to another tab keeps it, and what Add
+skill is open on. What the bell opens on a tab is never hidden by it. From elsewhere on the page,
 `showList` opens the list with given ticks and `moveToTab` shows another tab
 with the keyboard on its button. A bot's **Browse** in its settings and
 **Skills** in its row's menu (`hooks/skill-store/use-open-bot-skills.ts`) open
@@ -1501,8 +1502,8 @@ did something in the last 30 days, newest first, from the store's log
 (`history-entries.ts`). It opens under a heading for each day. A skill that is
 still deleted is there however long ago that was. A press about several skills is
 one row, "3 skills" or its repository's name, and a row for each skill only while
-grouped by skill. Edits one bot or person made of one skill in a row on one day
-are one row too. A row opens what it stands for (`history-change-dialog.tsx`): the
+grouped by skill. Edits one agent or person made of one skill in a row on one day
+are one row too; a worker goes by its own name here, and its bot's on hover. A row opens what it stands for (`history-change-dialog.tsx`): the
 change, the skills it was about, the skill as it is, its pull request on GitHub,
 or Sources. A deletion is restored from there, all of one press at once if need
 be, and off with its reason for whoever may not. A decision names the admin, and
@@ -1528,6 +1529,11 @@ on the skill, never here. A row's count opens Shared with that source ticked.
 Only an admin changes any of it; anyone else sees the values, off. A change sends
 only what the person changed, and changes go one after the other: a control stays
 on while it saves, so that it keeps the keyboard.
+
+Every write of the page goes through `lib/skill-store/skill-write.ts`. One whose
+answer is lost can be made all the same, so the store is read then: what it holds
+is told as a success, only what it does not as a failure, and where it can't be
+read either, that the change may have been made.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,
