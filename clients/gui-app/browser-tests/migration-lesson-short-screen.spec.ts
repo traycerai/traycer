@@ -11,6 +11,16 @@ async function hitAtCentre(control: Locator): Promise<boolean> {
   );
 }
 
+async function settled(dialog: Locator): Promise<void> {
+  await dialog.evaluate(async (element) => {
+    await document.fonts.ready;
+    // A viewport update can cancel the dialog's opening transition.
+    await Promise.allSettled(
+      element.getAnimations().map((animation) => animation.finished),
+    );
+  });
+}
+
 async function expectFooterHitTargets(page: Page): Promise<void> {
   const controls = [
     page.getByRole("checkbox", { name: "Don't show for migrated tasks" }),
@@ -33,7 +43,7 @@ async function checkShortScreen(
   });
   await expect(dialog).toBeVisible();
   await page.setViewportSize(viewport);
-  await nextFrames(page, 3);
+  await settled(dialog);
   const view = dialog
     .getByRole("heading", { name: "Before" })
     .locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
@@ -50,12 +60,17 @@ async function checkShortScreen(
   await expect(nowTests).toHaveAttribute("aria-pressed", "true");
   await expectFooterHitTargets(page);
 
-  const scrollArea = await centreOf(view);
-  await page.mouse.move(scrollArea.x, scrollArea.y);
+  await view.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  const dimensions = await view.evaluate((element) => ({
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+  }));
+  expect(dimensions.clientHeight).toBeLessThan(dimensions.scrollHeight);
+  const viewBounds = await boxOf(view);
+  await page.mouse.move(viewBounds.x + viewBounds.width / 2, viewBounds.y + 8);
   await page.mouse.wheel(0, 2000);
-  await expect
-    .poll(() => view.evaluate((element) => element.scrollTop))
-    .toBeGreaterThan(0);
   await expect
     .poll(() =>
       view.evaluate((element) => element.scrollTop + element.clientHeight),
@@ -94,13 +109,14 @@ test("320×568 keeps lesson controls hit-testable while its view scrolls", async
 test("the lesson view does not scroll on a tall screen", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(fixture("migration-lesson-short-screen"));
-  await expect(
-    page.getByRole("dialog", { name: "What changed in old tasks" }),
-  ).toBeVisible();
+  const dialog = page.getByRole("dialog", {
+    name: "What changed in old tasks",
+  });
+  await expect(dialog).toBeVisible();
+  await settled(dialog);
   const view = page
     .getByRole("heading", { name: "Before" })
     .locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
-  await nextFrames(page, 3);
   const dimensions = await view.evaluate((element) => ({
     scrollHeight: element.scrollHeight,
     clientHeight: element.clientHeight,
@@ -118,7 +134,7 @@ test("the lesson window stays out of the sensor area on a landscape phone", asyn
   });
   await expect(dialog).toBeVisible();
   await setInsets(page, { top: 0, left: 47, right: 0 });
-  await nextFrames(page, 3);
+  await settled(dialog);
   const bounds = await boxOf(dialog);
   expect(bounds.x).toBeGreaterThanOrEqual(47);
   expect(bounds.x + bounds.width).toBeLessThanOrEqual(844);
