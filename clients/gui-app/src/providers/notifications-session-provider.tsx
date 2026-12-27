@@ -918,6 +918,12 @@ function NotificationsSessionBody(
   // Losing cloud access must leave the local host feed open. Activity can
   // reopen on the local plane when the host supports that selection.
   const tearDownCloudLanes = useCallback((): void => {
+    // With no local feed, the cloud stream is the lease's only owner.
+    // Release it now so a computer joining while unverified gets its own.
+    if (hostDisposerRef.current === null) {
+      tearDown();
+      return;
+    }
     if (cloudDisposerRef.current !== null) {
       const disposer = cloudDisposerRef.current;
       cloudDisposerRef.current = null;
@@ -942,7 +948,7 @@ function NotificationsSessionBody(
     if (activityHostId !== null) {
       useAgentActivityStore.getState().resetHost(activityHostId);
     }
-  }, []);
+  }, [tearDown]);
 
   /**
    * Same recovery contract as `EpicSessionProvider`: an `UNAUTHORIZED`

@@ -1174,6 +1174,49 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     expect(screen.getByLabelText("Unread").textContent).toBe("1");
   });
 
+  it.each([
+    { from: "team", to: "personal" },
+    { from: "personal", to: "team" },
+  ])(
+    "keeps activity when switching from $from to $to while unverified",
+    async ({ from, to }) => {
+      const { serving, pool } = await renderPoolNotificationsProvider({
+        noComputer: false,
+        teamServing: from === "team",
+        servingPeer: "computer",
+        child: <BellAndDots />,
+      });
+      const activity = "agent.activity.subscribe";
+      const feed = "host.notifications.feed.subscribe";
+      const cloud = "host.notifications.cloudFeed.subscribe";
+      act(() => useAuthStore.setState({ status: "unverified" }));
+      expect(openMethods(serving).sort()).toEqual(
+        from === "team" ? [activity] : [activity, feed],
+      );
+      act(() => {
+        harness.teamServing = to === "team";
+        for (const listener of directoryListeners) listener();
+      });
+      expect(openMethods(pool)).toEqual([]);
+      expect(openMethods(serving).sort()).toEqual(
+        to === "team" ? [activity] : [activity, feed],
+      );
+      expect(
+        serving.subscribes.findLast(({ method }) => method === activity)
+          ?.params,
+      ).toEqual({ plane: "local-only" });
+      act(() => useAuthStore.setState({ status: "signed-in" }));
+      expect(openMethods(pool)).toEqual(to === "team" ? [cloud] : []);
+      expect(openMethods(serving).sort()).toEqual(
+        to === "team" ? [activity] : [activity, cloud, feed],
+      );
+      expect(
+        serving.subscribes.findLast(({ method }) => method === activity)
+          ?.params,
+      ).toEqual({});
+    },
+  );
+
   it("keeps team activity local during sign-in loss and resumes both streams on regain", async () => {
     const { serving, pool } = await renderPoolNotificationsProvider({
       noComputer: false,
