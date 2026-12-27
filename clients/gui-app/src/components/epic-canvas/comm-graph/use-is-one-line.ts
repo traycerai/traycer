@@ -1,30 +1,29 @@
 import { useCallback, useState, type RefCallback } from "react";
 
 /**
- * Whether the two names and the time of the heading that takes the returned ref
- * stand on one line, as they are laid out.
+ * Whether the two ends of the direction label that takes the returned ref stand
+ * on one line, as they are laid out.
+ *
+ * On one line the label is as high as the higher end, and on two as high as
+ * both together. So the answer cannot change without the size of one of the
+ * three, which are what is observed.
  */
 export function useIsOneLine(): readonly [
-  ref: RefCallback<HTMLDivElement>,
+  ref: RefCallback<HTMLSpanElement>,
   isOneLine: boolean,
 ] {
   const [isOneLine, setIsOneLine] = useState(true);
-  const ref = useCallback((heading: HTMLDivElement) => {
+  const ref = useCallback((label: HTMLSpanElement) => {
+    const [sender, receiver] = label.children;
     const read = (): void => {
-      const [first, ...others] = Array.from(
-        heading.querySelectorAll("[data-comm-graph-heading-part]"),
-        (part) => part.getBoundingClientRect(),
-      );
-      const middle = first.top + first.height / 2;
-      setIsOneLine(
-        others.every(({ bottom, top }) => top <= middle && middle <= bottom),
-      );
+      const { height, top } = sender.getBoundingClientRect();
+      const middle = top + height / 2;
+      const other = receiver.getBoundingClientRect();
+      setIsOneLine(other.top <= middle && middle <= other.bottom);
     };
     read();
-    // Another line makes it higher, and each form of the panel gives it another
-    // width.
     const observer = new ResizeObserver(read);
-    observer.observe(heading);
+    for (const element of [label, sender, receiver]) observer.observe(element);
     return () => observer.disconnect();
   }, []);
   return [ref, isOneLine];

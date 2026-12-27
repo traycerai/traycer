@@ -21,6 +21,7 @@
  * An endpoint with no id, or one this epic does not project, renders as plain
  * text: a dead-looking link is the one wrong answer.
  */
+import type { RefCallback } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -35,6 +36,7 @@ export interface CommGraphEndpointAction {
 }
 
 export interface CommGraphDirectionLabelProps {
+  readonly labelRef: RefCallback<HTMLSpanElement>;
   readonly senderLabel: string;
   readonly receiverLabel: string;
   readonly className: string | undefined;
@@ -120,6 +122,7 @@ const END_CLASS =
 export function CommGraphDirectionLabel(props: CommGraphDirectionLabelProps) {
   const {
     className,
+    labelRef,
     receiverAction,
     receiverLabel,
     senderAction,
@@ -128,9 +131,10 @@ export function CommGraphDirectionLabel(props: CommGraphDirectionLabelProps) {
   } = props;
   return (
     <span
+      ref={labelRef}
       className={cn("flex min-w-0 flex-wrap items-center gap-x-1", className)}
     >
-      <span data-comm-graph-heading-part="" className={END_CLASS}>
+      <span className={END_CLASS}>
         <CommGraphEndpoint
           label={senderLabel}
           action={senderAction}
@@ -139,7 +143,7 @@ export function CommGraphDirectionLabel(props: CommGraphDirectionLabelProps) {
           }
         />
       </span>
-      <span data-comm-graph-heading-part="" className={END_CLASS}>
+      <span className={END_CLASS}>
         <span aria-hidden className="shrink-0 text-muted-foreground">
           →
         </span>

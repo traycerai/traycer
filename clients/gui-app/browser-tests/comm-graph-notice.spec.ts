@@ -2360,7 +2360,13 @@ test.describe("a message's heading", () => {
 
   /** How far below the list's top the sender stands. */
   async function headingBelowTop(page: Page): Promise<number> {
-    return (await boxOf(sender(page))).y - (await boxOf(list(page))).y;
+    return sender(page).evaluate((element) => {
+      const around = element.closest('[data-testid$="-events"]');
+      if (around === null) throw new Error("no list");
+      return (
+        element.getBoundingClientRect().top - around.getBoundingClientRect().top
+      );
+    });
   }
 
   async function expectScrollsAway(page: Page): Promise<void> {
@@ -2412,6 +2418,38 @@ test.describe("a message's heading", () => {
     await widen(page);
 
     await expectStays(page);
+  });
+
+  test.describe("as the time changes lines and the heading keeps its size", () => {
+    test.use({ locale: "en-US" });
+
+    test("follows its lines through a resize to a narrow tile and back", async ({
+      page,
+    }) => {
+      await openPage(
+        page,
+        "mode=graph&width=800&height=500&font=20&messages&names=long-pair&bar",
+      );
+      await expect(page.locator("html")).toHaveCSS("font-size", "20px");
+      await page.locator(".react-flow__edge").focus();
+      await page.keyboard.press("Enter");
+      await rowPart(page, "toggle").focus();
+      await page.keyboard.press("Enter");
+      await expect(line(page, 12)).toBeAttached();
+      await expectStays(page);
+
+      // The list's width beside the canvas, and the panel's column of buttons.
+      await setTileSize(page, 423, 195);
+      await expect
+        .poll(() => linesOf(page, `${ENDS}, time`))
+        .toBeGreaterThan(1);
+      await scrollToStart(page, list(page));
+      await bringIntoView(page, list(page), line(page, 6));
+      await expect.poll(() => headingBelowTop(page)).toBeLessThan(0);
+
+      await setTileSize(page, 800, 500);
+      await expectStays(page);
+    });
   });
 
   test("stays and scrolls in turn as the tile is resized with the message open", async ({

@@ -226,7 +226,7 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
  * that differs.
  */
 function CommGraphRowHeader(props: {
-  readonly headingRef: RefCallback<HTMLDivElement>;
+  readonly namesRef: RefCallback<HTMLSpanElement>;
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly kind: CommGraphRowKind;
@@ -249,8 +249,8 @@ function CommGraphRowHeader(props: {
     canJumpToCreated,
     canJumpToSender,
     event,
-    headingRef,
     kind,
+    namesRef,
     onJump,
     onJumpToCreated,
     onJumpToSender,
@@ -261,12 +261,10 @@ function CommGraphRowHeader(props: {
   } = props;
   const when = new Date(event.timestamp);
   return (
-    <div
-      ref={headingRef}
-      className="flex w-full min-w-0 flex-col gap-1 comm-graph-names-alone:flex-row comm-graph-names-alone:flex-wrap comm-graph-names-alone:items-center comm-graph-names-alone:gap-x-1.5"
-    >
+    <div className="flex w-full min-w-0 flex-col gap-1 comm-graph-names-alone:flex-row comm-graph-names-alone:flex-wrap comm-graph-names-alone:items-center comm-graph-names-alone:gap-x-1.5">
       <div className="flex min-w-0 items-center gap-2 comm-graph-names-alone:contents">
         <CommGraphSubject
+          namesRef={namesRef}
           event={event}
           agentNames={agentNames}
           canOpenAgent={canOpenAgent}
@@ -280,7 +278,6 @@ function CommGraphRowHeader(props: {
           testIdPrefix={`${testIdPrefix}-${rowId}`}
         />
         <time
-          data-comm-graph-heading-part=""
           dateTime={when.toISOString()}
           className="shrink-0 text-micro font-normal tabular-nums text-muted-foreground/60 comm-graph-names-alone:order-last comm-graph-names-alone:ml-auto"
         >
@@ -361,6 +358,7 @@ const SCROLL_CLAIMS: ReadonlyArray<CommGraphScrollClaim> = [
  * text - a dead-looking link is the one wrong answer.
  */
 function CommGraphSubject(props: {
+  readonly namesRef: RefCallback<HTMLSpanElement>;
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly canOpenAgent: boolean;
@@ -380,6 +378,7 @@ function CommGraphSubject(props: {
     canJumpToCreated,
     canJumpToSender,
     event,
+    namesRef,
     onJump,
     onJumpToCreated,
     onJumpToSender,
@@ -438,6 +437,7 @@ function CommGraphSubject(props: {
   };
   return (
     <CommGraphDirectionLabel
+      labelRef={namesRef}
       senderLabel={labelOf(senderId)}
       receiverLabel={labelOf(receiverId)}
       className={SUBJECT_CLASS}
@@ -530,10 +530,15 @@ function CommGraphSectionedRow(props: {
   const collapsible =
     text !== null && (bodyIsCollapsible(text) || previewOverflows);
 
-  const [headingRef, isOneLine] = useIsOneLine();
+  const [namesRef, isOneLine] = useIsOneLine();
+  // It stays with the names and the time on one line. The style sheet knows where
+  // the names stand alone, with the time below them; elsewhere it is beside them.
+  const position = isOneLine
+    ? "sticky comm-graph-names-alone:static"
+    : "static";
   const header = (trailing: ReactNode) => (
     <CommGraphRowHeader
-      headingRef={headingRef}
+      namesRef={namesRef}
       event={event}
       agentNames={agentNames}
       kind={kind}
@@ -594,7 +599,7 @@ function CommGraphSectionedRow(props: {
         <div
           className={cn(
             "top-0 z-10 flex min-w-0 items-stretch bg-background",
-            isOneLine ? "sticky" : "static",
+            position,
             // Elevated only when a preview sits under it - a bodyless notice
             // row has nothing to separate itself from.
             hasBody && "border-b border-border/30 shadow-sm",
@@ -620,7 +625,7 @@ function CommGraphSectionedRow(props: {
       <div
         className={cn(
           "top-0 z-10 flex min-w-0 items-stretch bg-background",
-          isOneLine ? "sticky" : "static",
+          position,
           open && "border-b border-border/30 shadow-sm",
         )}
       >

@@ -28,6 +28,7 @@ describe("CommGraphDirectionLabel", () => {
     ({ name, asked }) => {
       const { container } = render(
         <CommGraphDirectionLabel
+          labelRef={() => undefined}
           senderLabel={name}
           receiverLabel={name}
           senderAction={LINK}

@@ -638,7 +638,8 @@ async function walkSwitch(
 
 /**
  * What is wrong with the open request's heading: its two ends have a line each
- * where `isApart`, and it stays at the list's top only where they share one.
+ * where `isApart`, and it stays at the list's top only where they and the time
+ * share one.
  */
 async function headingFaults(page: Page, isApart: boolean): Promise<string[]> {
   return page.getByTestId("tile").evaluate((tile, isApart) => {
@@ -648,7 +649,10 @@ async function headingFaults(page: Page, isApart: boolean): Promise<string[]> {
     const sender = list?.querySelector('[data-testid$="-host-a-7-sender"]');
     const receiver = list?.querySelector('[data-testid$="-host-a-7-receiver"]');
     const row = sender?.closest("[data-kind][data-collapsible]");
-    if (!list || !sender || !receiver || !row) return ["no open request"];
+    const time = row?.querySelector("time");
+    if (!list || !sender || !receiver || !row || !time) {
+      return ["no open request"];
+    }
     const faults: string[] = [];
     const [first, second] = [
       sender.getBoundingClientRect(),
@@ -656,6 +660,10 @@ async function headingFaults(page: Page, isApart: boolean): Promise<string[]> {
     ];
     const areApart = second.top >= first.bottom - 1;
     if (isApart && !areApart) faults.push("the two ends share a line");
+    const middle = first.top + first.height / 2;
+    const isOneLine = [second, time.getBoundingClientRect()].every(
+      ({ top, bottom }) => top <= middle && middle <= bottom,
+    );
     // Past the row's start by more than the room above its names.
     const scrolled = list.scrollTop;
     list.scrollTop +=
@@ -664,7 +672,7 @@ async function headingFaults(page: Page, isApart: boolean): Promise<string[]> {
       sender.getBoundingClientRect().top >=
       list.getBoundingClientRect().top - 0.5;
     list.scrollTop = scrolled;
-    if (stays === areApart) {
+    if (stays !== isOneLine) {
       faults.push(
         stays ? "a heading of several lines stays" : "the heading scrolls away",
       );
@@ -721,6 +729,59 @@ async function openRequest(page: Page): Promise<void> {
   await leave(page);
 }
 
+/** The box of the open request's heading, which stays or scrolls as one. */
+async function headingBox(
+  page: Page,
+): Promise<{ readonly width: number; readonly height: number }> {
+  return panel(page)
+    .getByTestId(/-row-host-a-7$/)
+    .evaluate((row) => {
+      const { width, height } =
+        row.firstElementChild?.getBoundingClientRect() ?? new DOMRect();
+      return { width, height };
+    });
+}
+
+/**
+ * The open request as one resize takes the panel from beside the canvas to over
+ * it and back, the heading keeping its size while the time changes lines.
+ */
+async function walkTurns(page: Page, setup: Setup): Promise<string[]> {
+  const beside = { width: 800, height: 500 };
+  const height = 195;
+  await load(page, setup, "long-pair", "replay");
+  await openRequest(page);
+  await resize(page, beside);
+  const list = panel(page).getByTestId(/-events$/);
+  const listWidth = (await boxOf(list)).width;
+  // What the panel keeps beside its list where it covers the canvas.
+  await resize(page, { width: 400, height });
+  const column = (await boxOf(panel(page))).width - (await boxOf(list)).width;
+  const narrow = { width: listWidth + column, height };
+  await resize(page, beside);
+  const wide = await headingBox(page);
+  const faults: string[] = [];
+  const read = async (at: string): Promise<void> => {
+    const found = [
+      ...(await headingFaults(page, false)),
+      ...(await requestFaults(page)),
+    ];
+    faults.push(...found.map((fault) => `${at}: ${fault}`));
+  };
+  await resize(page, narrow);
+  expect(await headingBox(page)).toEqual(wide);
+  await read("narrowed");
+  await resize(page, beside);
+  await read("widened");
+  // Again, from a panel whose heading has last changed its size while narrow.
+  await resize(page, { width: narrow.width + 40, height });
+  await resize(page, narrow);
+  await resize(page, beside);
+  expect(await headingBox(page)).toEqual(wide);
+  await read("widened from narrow");
+  return faults;
+}
+
 /** Every panel of one setup in the surroundings of `around`. */
 async function walkPanels(
   page: Page,
@@ -768,6 +829,18 @@ for (const mode of ["office", "graph"] as const) {
         expect(faults).toEqual({});
       });
     }
+  }
+}
+
+for (const text of TEXT_SIZES) {
+  for (const family of ["default", "mono"] as const) {
+    test(`an open request's heading with ${String(text)}px text in the ${family} font follows its lines through one resize`, async ({
+      page,
+    }) => {
+      expect(await walkTurns(page, { mode: "graph", text, family })).toEqual(
+        [],
+      );
+    });
   }
 }
 
