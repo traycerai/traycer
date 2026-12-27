@@ -155,6 +155,44 @@ describe("unread replies in the loaded conversation and chat.unreadReplies", () 
     ).toBe(target.line);
   });
 
+  it("keeps New on the first personal reply when a later folded send reuses its block id", () => {
+    const messages = [
+      ownerRow("mine", at),
+      turn("direct", at + 1, [reply("dup", at + 1, null)]),
+      outsideRow(priya("ask", at + 2)),
+      turn("external", at + 3, [
+        { ...reply("dup", at + 3, "ask"), reading: "skippable" },
+      ]),
+    ];
+    const events = [
+      event("turn.started", "direct", "mine", at),
+      event("turn.completed", "direct", null, at + 1),
+      event("turn.started", "external", "ask", at + 2),
+      event("turn.completed", "external", null, at + 4),
+    ];
+    const { rows, closedOver } = drawRun(
+      messages,
+      { events, activeTurn: null },
+      [],
+      asListed,
+    );
+    const answer = {
+      count: 2,
+      firstRowId: "assistant:direct",
+      firstBlockId: "dup",
+    };
+    expect(unreadMarks(answer, rows, closedOver).unreadFrom).toBe(
+      "assistant:direct",
+    );
+    expect(
+      unreadMarks(
+        { ...answer, count: 1, firstRowId: "assistant:external" },
+        rows,
+        closedOver,
+      ).unreadFrom,
+    ).toBe(rows[2].key);
+  });
+
   it("places New at the second hidden note across an important reply, then at the revealed piece", () => {
     const messages = [
       issueRow("ask", DAY_ONE, "CHECKOUT-1"),

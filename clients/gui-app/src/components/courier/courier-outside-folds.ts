@@ -628,12 +628,13 @@ function linkPart(
 ): void {
   const { targets, closedOver } = output;
   const row = part.row;
+  const partKey = activityPartTargetKey(part);
   if (!visible || row.kind === "placeholder") {
     closedOver.set(row.key, target.line);
-    if (part.send) closedOver.set(part.send.blockId, target.line);
+    if (part.send) closedOver.set(partKey, target.line);
   }
   if (!targets.has(row.key)) targets.set(row.key, target);
-  targets.set(activityPartTargetKey(part), target);
+  targets.set(partKey, target);
   if (part.post) targets.set(part.post.blockId, target);
   if (part.arrival) targets.set(part.arrival.messageId, target);
   if (row.kind === "hydrated") {
@@ -668,7 +669,9 @@ function materialize(
       );
   }
   const sends = parts.flatMap((part) =>
-    part.send && output.closedOver.has(part.send.blockId) ? [part.send] : [],
+    part.send && output.closedOver.has(activityPartTargetKey(part))
+      ? [part.send]
+      : [],
   );
   const at = line.conversations[0].at;
   rows.push(
