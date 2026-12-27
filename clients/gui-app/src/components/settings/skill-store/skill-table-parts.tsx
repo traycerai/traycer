@@ -434,15 +434,3 @@ export function RowControls(props: {
     </span>
   );
 }
-
-/** One of several places in the row where a cell has such controls. The cell itself takes none (`contents`). */
-export function RowControlsPart(props: {
-  readonly className: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <span data-slot="row-controls" className={props.className}>
-      {props.children}
-    </span>
-  );
-}

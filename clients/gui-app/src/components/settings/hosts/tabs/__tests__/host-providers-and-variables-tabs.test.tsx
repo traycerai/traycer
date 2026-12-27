@@ -17,8 +17,6 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-  SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION,
-  SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
@@ -27,7 +25,6 @@ import type { ProvidersListResponse } from "@traycer/protocol/host/provider-sche
 import { HostConnectorsSegment } from "@/components/settings/hosts/tabs/providers/host-connectors-segment";
 import { HostEnvSegment } from "@/components/settings/hosts/tabs/providers/host-env-segment";
 import { HostCliSegment } from "@/components/settings/hosts/tabs/providers/host-cli-segment";
-import { HostSkillsSegment } from "@/components/settings/hosts/tabs/providers/host-skills-segment";
 import { HostOverviewMainTab } from "@/components/settings/hosts/tabs/host-overview-main-tab";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
 import { PROVIDER_DESCRIPTIONS } from "@/components/settings/panels/provider-settings-tabs";
@@ -48,7 +45,6 @@ import {
   hostOverrideMutationKeys,
   hostOverrideQueryKeys,
 } from "@/lib/query-keys/host-override-keys";
-import type { SkillList } from "@/lib/skill-store/skill-store-answers";
 import {
   useHostsPageStore,
   type HostPageTarget,
@@ -168,43 +164,6 @@ function overrideRow(input: {
     value: input.value,
     revision: input.revision,
     updatedAt: "2026-12-18T00:00:00.000Z",
-  };
-}
-
-function storeSkillList(): SkillList {
-  return {
-    reviewer: false,
-    newSkillsMode: "self_evolving",
-    newSkillsIn: null,
-    agentsChangeSkills: true,
-    laterTraycerSkillsOn: true,
-    traycerSkills: [],
-    skills: [
-      {
-        skillId: "skill-1",
-        owner: { kind: "team", name: "Acme", environmentId: "env-a" },
-        mode: "self_evolving",
-        agentsPropose: false,
-        agentsStoppedBy: null,
-        moreWaits: false,
-        pullRequests: [],
-        source: null,
-        reviewer: false,
-        shared: null,
-        usedInstead: null,
-        inUse: {
-          version: "v1",
-          name: "triage-bugs",
-          description: "Bug triage workflow",
-          places: [{ kind: "environment" }],
-          changedAt: 1,
-          by: null,
-          on: true,
-          mayTurn: false,
-        },
-        waiting: [],
-      },
-    ],
   };
 }
 
@@ -576,7 +535,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
 
     // OpenCode is on via the environment's provider_enabled item. The segment
     // row follows that item, which arrives after the offline note. Offline,
-    // with zero dials, the menu lists OpenCode and its segments are the seven,
+    // with zero dials, the menu lists OpenCode and its segments are the six,
     // including Model Providers.
     await waitFor(() => {
       const segmentTabs = within(
@@ -591,7 +550,6 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         "Model Providers",
         "Connectors",
         "Plugins",
-        "Skills",
       ]);
     });
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
@@ -621,7 +579,6 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         "model-providers",
         "connectors",
         "plugins",
-        "skills",
       ]) {
         await user.click(
           screen.getByTestId(`host-provider-segment-${segment}`),
@@ -631,11 +588,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
           expect(
             document.querySelector("[data-host-override-only-tag]"),
           ).not.toBeNull();
-        } else if (
-          segment === "skills" ||
-          segment === "plugins" ||
-          segment === "model-providers"
-        ) {
+        } else if (segment === "plugins" || segment === "model-providers") {
           expect(
             screen.getByTestId(`host-${segment}-offline-note`),
           ).toBeTruthy();
@@ -728,7 +681,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     });
   });
 
-  it("renders 7 ordered segments with badges, menu search > 8 providers, Antigravity bar, combined skills, OpenCode model providers, and Cloud vs Local labels", async () => {
+  it("renders 6 ordered segments with badges, menu search > 8 providers, Antigravity bar, OpenCode model providers, and Cloud vs Local labels", async () => {
     const nineEnabled: EnvironmentConfigurationItem[] = [
       "opencode",
       "codex",
@@ -765,44 +718,23 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
           },
         ],
       }),
-      "providers.list": (raw): ProvidersListResponse => {
-        const isSkillsQuery =
-          raw.native !== null && raw.native.kind === "skills";
-        if (isSkillsQuery) {
-          return {
-            providers: [],
-            native: {
-              ok: true as const,
-              kind: "skills" as const,
-              skills: [
-                {
-                  name: "local-folder-skill",
-                  description: "Local only",
-                  path: "/tmp/local-only",
-                  source: "provider" as const,
-                },
-              ],
-            },
-          };
-        }
-        return {
-          providers: [
-            {
-              ...providerState("antigravity", null),
-              profiles: [
-                teamProviderProfile({
-                  profileId: "agy-1",
-                  label: "Work Agy",
-                  authStatus: "authenticated",
-                  personNotice: null,
-                  apiKeyConfigured: false,
-                }),
-              ],
-            },
-          ],
-          native: null,
-        };
-      },
+      "providers.list": (): ProvidersListResponse => ({
+        providers: [
+          {
+            ...providerState("antigravity", null),
+            profiles: [
+              teamProviderProfile({
+                profileId: "agy-1",
+                label: "Work Agy",
+                authStatus: "authenticated",
+                personNotice: null,
+                apiKeyConfigured: false,
+              }),
+            ],
+          },
+        ],
+        native: null,
+      }),
       "providers.listModelProviders": () => ({
         result: {
           ok: true,
@@ -837,16 +769,6 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     });
     await teamPageSignedIn();
     admitCurrentUserToTeamWindow();
-
-    vi.spyOn(harness.auth, "skillsRequest").mockImplementation((route) =>
-      Promise.resolve({
-        kind: "answered",
-        status: 200,
-        text: JSON.stringify(
-          route === "list" ? storeSkillList() : { skills: [] },
-        ),
-      }),
-    );
 
     harness.cloudResponses.set(
       "GET /api/v3/environments/env-a/hosts",
@@ -943,20 +865,6 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
         value: { enabled: true },
         revision: "5",
       }),
-      overrideRow({
-        hostId: localHostId,
-        kind: "skill_provider_toggle",
-        key: "claude:store:skill-1",
-        value: { enabled: false },
-        revision: "1",
-      }),
-      overrideRow({
-        hostId: localHostId,
-        kind: "host_skill",
-        key: "claude:host-only-skill",
-        value: { enabled: true },
-        revision: "1",
-      }),
     ];
     const connectorTogglePuts: Array<{
       readonly key: string;
@@ -1016,10 +924,10 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     const user = userEvent.setup();
     render(<LiveHostHarness />, { wrapper: harness.Wrapper });
 
-    // 7 segments in exact product order on OpenCode with override count badges.
+    // 6 segments in exact product order on OpenCode with override count badges.
     const segmentBar = await screen.findByTestId("host-provider-segments");
     await waitFor(() => {
-      expect(within(segmentBar).getAllByRole("tab")).toHaveLength(7);
+      expect(within(segmentBar).getAllByRole("tab")).toHaveLength(6);
     });
     const tabs = within(segmentBar).getAllByRole("tab");
     expect(
@@ -1031,7 +939,6 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       "Model Providers",
       "Connectors",
       "Plugins",
-      "Skills",
     ]);
     expect(
       screen
@@ -1047,12 +954,12 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       within(document.body).getByRole("menuitem", { name: /^Antigravity/ }),
     );
 
-    // Antigravity retains AntigravityAccountScopeBar on connectors/skills/plugins.
-    await user.click(screen.getByTestId("host-provider-segment-skills"));
+    // Antigravity retains AntigravityAccountScopeBar on connectors/plugins.
+    await user.click(screen.getByTestId("host-provider-segment-connectors"));
     await waitFor(() => {
       expect(
         screen
-          .getByTestId("host-provider-segment-skills")
+          .getByTestId("host-provider-segment-connectors")
           .getAttribute("aria-selected"),
       ).toBe("true");
     });
@@ -1132,7 +1039,6 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       },
     ]);
 
-    // Switch to Claude Code -> Skills segment: combined env skill card + host-added skill + live local folder skill.
     await user.click(screen.getByTestId("host-provider-menu-trigger"));
     await user.type(
       await screen.findByLabelText("Search providers"),
@@ -1141,76 +1047,30 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     await user.click(
       within(document.body).getByRole("menuitem", { name: /^Claude Code/ }),
     );
-    await user.click(screen.getByTestId("host-provider-segment-skills"));
-
-    expect(await screen.findByTestId("host-skill-card-skill-1")).toBeTruthy();
-    expect(
-      within(screen.getByTestId("host-skill-card-skill-1")).getByRole(
-        "button",
-        { name: "Use default" },
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("host-only-skill")).toBeTruthy();
-    const localSkillCard = screen.getByTestId(
-      "host-local-skill-local-folder-skill",
-    );
-    expect(localSkillCard).toBeTruthy();
-    expect(within(localSkillCard).getByText("Local only")).toBeTruthy();
-
     // Cloud Connectors uses "Add connector", while Local mode renders "Add MCP server" / "No MCP servers" and "Local" badge.
     await user.click(screen.getByTestId("host-provider-segment-connectors"));
     expect(screen.getByRole("button", { name: "Add connector" })).toBeTruthy();
 
     cleanup();
     render(
-      <>
-        <HostConnectorsSegment
-          environmentId={null}
-          hostId={localHostId}
-          hostDisplayName="Local Mac"
-          environmentName="Personal"
-          providerId="claude-code"
-          canEdit
-          focusKey={null}
-          overridesReady
-          envItems={[]}
-          overrides={[]}
-          antigravityContext={null}
-          antigravitySelection={null}
-        />
-        <HostSkillsSegment
-          environmentId={null}
-          hostId={localHostId}
-          hostDisplayName="Local Mac"
-          environmentName="Personal"
-          providerId="claude-code"
-          canEdit
-          focusKey={null}
-          overridesReady
-          envItems={[]}
-          overrides={[]}
-          readiness={{
-            liveReadable: true,
-            client:
-              requireTeamHostClient().createRequesterForHostId(localHostId),
-            isSandbox: false,
-            sandboxState: null,
-            offlineNote: null,
-          }}
-          liveState={null}
-          antigravityContext={null}
-          antigravitySelection={null}
-        />
-      </>,
+      <HostConnectorsSegment
+        environmentId={null}
+        hostId={localHostId}
+        hostDisplayName="Local Mac"
+        environmentName="Personal"
+        providerId="claude-code"
+        canEdit
+        focusKey={null}
+        overridesReady
+        envItems={[]}
+        overrides={[]}
+        antigravityContext={null}
+        antigravitySelection={null}
+      />,
       { wrapper: harness.Wrapper },
     );
     expect(screen.getByRole("button", { name: "Add MCP server" })).toBeTruthy();
     expect(screen.getByText("No MCP servers")).toBeTruthy();
-    expect(
-      within(
-        await screen.findByTestId("host-local-skill-local-folder-skill"),
-      ).getByText("Local"),
-    ).toBeTruthy();
 
     // Fewer than 9 enabled providers omits "Search providers" in the HostProvidersTab menu.
     cleanup();
@@ -1239,6 +1099,64 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     );
     await user.click(await screen.findByTestId("host-provider-menu-trigger"));
     expect(screen.queryByLabelText("Search providers")).toBeNull();
+  });
+
+  it("counts what is still stored of a skill's switch, or of a skill added for one computer, nowhere", async () => {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => []),
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    const { hostId } = reachableHost;
+    const cliPath = overrideRow({
+      hostId,
+      kind: "cli_path",
+      key: "claude",
+      value: { selection: "path", path: "/bin/claude", customPaths: [] },
+      revision: "1",
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () =>
+        jsonEnvironmentAnswer({
+          overrides: [
+            cliPath,
+            {
+              ...cliPath,
+              kind: "skill_provider_toggle",
+              key: "claude:store:skill-1",
+              value: { enabled: false },
+            },
+            {
+              ...cliPath,
+              kind: "host_skill",
+              key: "claude:host-only-skill",
+              value: { enabled: true },
+            },
+          ],
+        }),
+    );
+    render(
+      <HostProvidersTab
+        layout="menu"
+        environmentId="env-a"
+        hostId={hostId}
+        canEdit
+        providerId="claude-code"
+        segment={null}
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => {
+      expect(
+        [...document.querySelectorAll("[data-host-override-count-badge]")].map(
+          (badge) => badge.textContent,
+        ),
+      ).toEqual(["1", "1"]);
+    });
   });
 
   it("renders HostVariablesTab None shell, aligned override row, M4 locked names, and SaveAndNextButton integration", async () => {
@@ -2342,17 +2260,14 @@ async function flushQueryUpdates(): Promise<void> {
   });
 }
 
-async function waitForSavedAddition(
-  harness: TeamPageHarness,
-  kind: "host_mcp_server" | "host_skill",
-): Promise<void> {
+async function waitForSavedAddition(harness: TeamPageHarness): Promise<void> {
   await waitFor(() => {
     const writes = harness.queryClient.getMutationCache().findAll({
       mutationKey: hostOverrideMutationKeys.put(),
     });
     expect(writes.at(-1)?.state.data).toMatchObject({
       outcome: "saved",
-      row: { kind },
+      row: { kind: "host_mcp_server" },
     });
   });
   await flushQueryUpdates();
@@ -2531,7 +2446,7 @@ describe("Hosts overview settings links", () => {
 });
 
 describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, P33)", () => {
-  it("P02: switching provider A -> B on Connectors or Skills resets open drafts and keeps late A writes off B", async () => {
+  it("P02: switching provider A -> B on Connectors resets open drafts and keeps late A writes off B", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const enabledItems: EnvironmentConfigurationItem[] = [
       configurationItem({
@@ -2549,11 +2464,8 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     ];
     const currentOverrides: readonly HostOverrideRow[] = [];
     const putConnectorBodies: { readonly key: string }[] = [];
-    const putSkillBodies: { readonly key: string }[] = [];
     let heldConnectorPut = createDeferredAnswer<HostOverrideRow>();
     let holdConnectorPut = false;
-    let heldSkillPut = createDeferredAnswer<HostOverrideRow>();
-    let holdSkillPut = false;
 
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => enabledItems),
@@ -2589,26 +2501,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
             kind: "host_mcp_server",
             key: parsed.key,
             value: { transport: "stdio", command: "cmd", enabled: true },
-            revision: "2",
-          }),
-        });
-      },
-    );
-    harness.cloudResponses.set(
-      `PUT /api/v3/environments/env-a/host-overrides/${localHostId}/host_skill`,
-      async (req) => {
-        const parsed = z.object({ key: z.string() }).parse(req.body);
-        putSkillBodies.push(parsed);
-        if (holdSkillPut) {
-          const row = await heldSkillPut.promise;
-          return jsonEnvironmentAnswer({ override: row });
-        }
-        return jsonEnvironmentAnswer({
-          override: overrideRow({
-            hostId: localHostId,
-            kind: "host_skill",
-            key: parsed.key,
-            value: { enabled: true },
             revision: "2",
           }),
         });
@@ -2693,57 +2585,15 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
         revision: "3",
       }),
     );
-    await waitForSavedAddition(harness, "host_mcp_server");
+    await waitForSavedAddition(harness);
     expect(screen.getByLabelText("Connector name")).toHaveProperty(
       "value",
       "claude-draft",
     );
     expect(putConnectorBodies).toEqual([{ key: "codex:codex-inflight" }]);
-
-    // Repeat on Skills: open draft crossover + late A write while B draft is open.
-    await user.click(screen.getByTestId("host-provider-menu-trigger"));
-    await user.click(
-      await within(document.body).findByRole("menuitem", { name: /^Codex/ }),
-    );
-    await user.click(screen.getByTestId("host-provider-segment-skills"));
-    holdSkillPut = true;
-    heldSkillPut = createDeferredAnswer<HostOverrideRow>();
-    await user.click(screen.getByTestId("host-add-skill-button"));
-    await user.type(screen.getByLabelText("Skill name"), "codex-skill");
-    await user.click(screen.getByRole("button", { name: "Add" }));
-    await waitFor(() => {
-      expect(putSkillBodies).toEqual([{ key: "codex:codex-skill" }]);
-    });
-
-    await user.click(screen.getByTestId("host-provider-menu-trigger"));
-    await user.click(
-      await within(document.body).findByRole("menuitem", {
-        name: /^Claude Code/,
-      }),
-    );
-    expect(screen.queryByLabelText("Skill name")).toBeNull();
-    await user.click(screen.getByTestId("host-add-skill-button"));
-    expect(screen.getByLabelText("Skill name")).toHaveProperty("value", "");
-    await user.type(screen.getByLabelText("Skill name"), "claude-skill");
-
-    heldSkillPut.resolve(
-      overrideRow({
-        hostId: localHostId,
-        kind: "host_skill",
-        key: "codex:codex-skill",
-        value: { enabled: true },
-        revision: "4",
-      }),
-    );
-    await waitForSavedAddition(harness, "host_skill");
-    expect(screen.getByLabelText("Skill name")).toHaveProperty(
-      "value",
-      "claude-skill",
-    );
-    expect(putSkillBodies).toEqual([{ key: "codex:codex-skill" }]);
   });
 
-  it("P16: inline connector and skill forms autofocus on open, consume Escape without closing Settings, reset draft, and return focus to trigger", async () => {
+  it("P16: the inline connector form autofocuses on open, consumes Escape without closing Settings, resets its draft, and returns focus to its trigger", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => []),
@@ -2822,35 +2672,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     await waitFor(() => {
       expect(document.activeElement).toBe(
         screen.getByTestId("host-add-connector-button"),
-      );
-    });
-
-    // Skills inline form: open -> autofocus -> modal Escape consumer & keydown Escape & Cancel.
-    await user.click(screen.getByTestId("host-provider-segment-skills"));
-    const addSkillBtn = await screen.findByTestId("host-add-skill-button");
-    await user.click(addSkillBtn);
-    const skillInput = await screen.findByLabelText("Skill name");
-    await waitFor(() => {
-      expect(document.activeElement).toBe(skillInput);
-    });
-    await user.type(skillInput, "draft-skill");
-    expect(consumeSettingsEscape()).toBe(true);
-    await waitFor(() => {
-      expect(screen.queryByLabelText("Skill name")).toBeNull();
-      expect(document.activeElement).toBe(
-        screen.getByTestId("host-add-skill-button"),
-      );
-    });
-
-    await user.click(screen.getByTestId("host-add-skill-button"));
-    const reopenedSkill = await screen.findByLabelText("Skill name");
-    expect(reopenedSkill).toHaveProperty("value", "");
-    await user.type(reopenedSkill, "draft-skill-2");
-    fireEvent.keyDown(reopenedSkill, { key: "Escape" });
-    await waitFor(() => {
-      expect(screen.queryByLabelText("Skill name")).toBeNull();
-      expect(document.activeElement).toBe(
-        screen.getByTestId("host-add-skill-button"),
       );
     });
   });
@@ -3528,433 +3349,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
         screen.queryByRole("button", { name: "Remove playwright" }),
       ).toBeNull();
     });
-  });
-
-  it("P15: removes eligible live provider-folder skills via native confirmation while protecting shared-folder/plugin/conflict rows and preserving same-named shared skills", async () => {
-    const localHostId = mockLocalHostEntry.hostId;
-    negotiateMethodsOn(localHostId, {
-      "environment.status": { major: 1, minor: 0 },
-      "providers.list": SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION.version,
-      "providers.nativeMutate":
-        SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION.version,
-    });
-    let liveSkills = [
-      {
-        name: "triage-bugs",
-        description: "Provider folder copy",
-        path: "/Users/dev/.claude/skills/triage-bugs",
-        source: "provider" as const,
-      },
-      {
-        name: "shared-disk-skill",
-        description: "Shared .agents folder",
-        path: "/Users/dev/.agents/skills/shared-disk-skill",
-        source: "shared" as const,
-      },
-      {
-        name: "plugin-provided",
-        description: "From plugin",
-        path: "/Users/dev/.claude/plugins/p/skills/plugin-provided",
-        source: "plugin" as const,
-      },
-      {
-        name: "conflict-skill",
-        description: "Occupied link",
-        path: "/Users/dev/.claude/skills/conflict-skill",
-        source: "provider" as const,
-        conflict: true,
-      },
-    ];
-    const skillMutations: unknown[] = [];
-
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...providerHandlers(() => []),
-      "environment.host.list": () => ({
-        hosts: [
-          {
-            ...reachableHost,
-            hostId: localHostId,
-            hostLabel: "Local Mac",
-          },
-        ],
-      }),
-      "providers.list": (raw): ProvidersListResponse => {
-        if (raw.native !== null && raw.native.kind === "skills") {
-          return {
-            providers: [],
-            native: {
-              ok: true as const,
-              kind: "skills" as const,
-              skills: liveSkills.map((skill, index) => ({
-                ...skill,
-                removalId: String(index + 1).repeat(64),
-              })),
-            },
-          };
-        }
-        return {
-          providers: [
-            {
-              ...providerState("claude-code", null),
-              nativeCapabilities: {
-                ...providerState("claude-code", null).nativeCapabilities,
-                skills: {
-                  actionScopes: {
-                    list: ["global" as const],
-                    add: ["global" as const],
-                    create: ["global" as const],
-                    import: ["global" as const],
-                    remove: ["global" as const],
-                  },
-                },
-              },
-            },
-          ],
-          native: null,
-        };
-      },
-      "providers.nativeMutate": (raw) => {
-        skillMutations.push(raw);
-        if (
-          raw.mutation.kind === "skills" &&
-          raw.mutation.mutation.action === "remove"
-        ) {
-          const targetPath = raw.mutation.mutation.path;
-          liveSkills = liveSkills.filter((s) => s.path !== targetPath);
-        }
-        return {
-          result: {
-            ok: true as const,
-            kind: "skills" as const,
-            skills: liveSkills,
-          },
-        };
-      },
-    });
-    await teamPageSignedIn();
-    admitCurrentUserToTeamWindow();
-    vi.spyOn(harness.auth, "skillsRequest").mockImplementation((route) =>
-      Promise.resolve({
-        kind: "answered",
-        status: 200,
-        text: JSON.stringify(
-          route === "list" ? storeSkillList() : { skills: [] },
-        ),
-      }),
-    );
-    seedOverridesEndpoint(harness, () => []);
-    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
-      jsonEnvironmentAnswer({
-        hosts: [
-          {
-            hostId: localHostId,
-            hostName: "Local Mac",
-            hostPlatform: "darwin",
-            enrolledByUserId: "u-1",
-            hostKind: "personal",
-            boundAt: 1,
-            reportedAt: 1,
-            online: true,
-            purgePending: false,
-            hasLocalRow: false,
-            items: [],
-          },
-        ],
-      }),
-    );
-
-    const user = userEvent.setup();
-    const view = render(
-      <HostProvidersTab
-        layout="menu"
-        environmentId="env-a"
-        hostId={localHostId}
-        canEdit={false}
-        providerId="claude-code"
-        segment="skills"
-        focusKey={null}
-        onSelect={() => undefined}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-
-    // Viewer sees local folder row with local-only marker, zero Remove buttons.
-    const viewerRow = await screen.findByTestId("host-local-skill-triage-bugs");
-    expect(within(viewerRow).getByText("This host only")).toBeTruthy();
-    expect(
-      within(viewerRow).queryByRole("button", { name: "Remove triage-bugs" }),
-    ).toBeNull();
-
-    // Editor sees Remove ONLY on removable provider-folder row, never on shared-folder, plugin, or conflict rows.
-    view.rerender(
-      <HostProvidersTab
-        layout="menu"
-        environmentId="env-a"
-        hostId={localHostId}
-        canEdit
-        providerId="claude-code"
-        segment="skills"
-        focusKey={null}
-        onSelect={() => undefined}
-      />,
-    );
-    const removableRow = await screen.findByTestId(
-      "host-local-skill-triage-bugs",
-    );
-    const removeBtn = await within(removableRow).findByRole("button", {
-      name: "Remove triage-bugs",
-    });
-    expect(removeBtn).toBeTruthy();
-    expect(
-      within(
-        screen.getByTestId("host-local-skill-shared-disk-skill"),
-      ).queryByRole("button", { name: /Remove/ }),
-    ).toBeNull();
-    expect(
-      within(
-        screen.getByTestId("host-local-skill-plugin-provided"),
-      ).queryByRole("button", { name: /Remove/ }),
-    ).toBeNull();
-    expect(
-      within(screen.getByTestId("host-local-skill-conflict-skill")).queryByRole(
-        "button",
-        { name: /Remove/ },
-      ),
-    ).toBeNull();
-
-    // Cancel confirmation sends nothing; Confirm deletes folder skill natively and leaves same-named shared skill card intact.
-    await user.click(removeBtn);
-    const cancelDialog = await screen.findByRole("dialog");
-    expect(
-      within(cancelDialog).getByText(
-        /\/Users\/dev\/\.claude\/skills\/triage-bugs/,
-      ),
-    ).toBeTruthy();
-    await user.click(
-      within(cancelDialog).getByRole("button", { name: "Cancel" }),
-    );
-    expect(skillMutations).toHaveLength(0);
-
-    await user.click(
-      within(screen.getByTestId("host-local-skill-triage-bugs")).getByRole(
-        "button",
-        { name: "Remove triage-bugs" },
-      ),
-    );
-    const confirmDialog = await screen.findByRole("dialog");
-    await user.click(
-      within(confirmDialog).getByRole("button", { name: "Remove" }),
-    );
-
-    await waitFor(() => {
-      expect(screen.queryByTestId("host-local-skill-triage-bugs")).toBeNull();
-    });
-    expect(skillMutations).toHaveLength(1);
-    // Same-named shared environment skill card ("triage-bugs", skill-1) remains untouched!
-    expect(screen.getByTestId("host-skill-card-skill-1")).toBeTruthy();
-    expect(
-      harness.cloudRequests.filter(
-        (req) => req.method === "DELETE" && req.url.includes("host-overrides"),
-      ),
-    ).toHaveLength(0);
-  });
-
-  it("P15 review regression: respects Antigravity readOnly skills list and drops or refuses open Remove confirmation on account switch or readOnly refresh with zero writes", async () => {
-    const localHostId = mockLocalHostEntry.hostId;
-    negotiateMethodsOn(localHostId, {
-      "providers.list": SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION.version,
-      "providers.nativeMutate":
-        SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION.version,
-    });
-
-    const agyProfileA = teamProviderProfile({
-      profileId: "agy-a",
-      label: "Work Agy A",
-      authStatus: "authenticated",
-      personNotice: null,
-      apiKeyConfigured: false,
-    });
-    const agyProfileB = teamProviderProfile({
-      profileId: "agy-b",
-      label: "Work Agy B",
-      authStatus: "authenticated",
-      personNotice: null,
-      apiKeyConfigured: false,
-    });
-
-    let activeProfiles = [agyProfileA];
-    let listReadOnly = true;
-    const skillMutations: unknown[] = [];
-    const folderSkill = {
-      name: "agy-local-helper",
-      removalId: "a".repeat(64),
-      description: "Antigravity folder skill",
-      path: "/Users/dev/.gemini/antigravity/skills/agy-local-helper/SKILL.md",
-      source: "provider" as const,
-    };
-
-    const items = [
-      configurationItem({
-        kind: "provider_enabled",
-        key: "antigravity",
-        value: { enabled: true },
-        revision: 1,
-      }),
-    ];
-
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...providerHandlers(() => items),
-      "environment.host.list": () => ({
-        hosts: [
-          {
-            ...reachableHost,
-            hostId: localHostId,
-            hostLabel: "Local Mac",
-          },
-        ],
-      }),
-      "providers.list": (raw): ProvidersListResponse => {
-        if (raw.native !== null && raw.native.kind === "skills") {
-          return {
-            providers: [],
-            native: {
-              ok: true as const,
-              kind: "skills" as const,
-              skills: [folderSkill],
-              readOnly: listReadOnly,
-            },
-          };
-        }
-        return {
-          providers: [
-            {
-              ...providerState("antigravity", null),
-              profiles: activeProfiles,
-              nativeCapabilities: {
-                ...providerState("antigravity", null).nativeCapabilities,
-                skills: {
-                  actionScopes: {
-                    list: ["global" as const],
-                    add: ["global" as const],
-                    create: ["global" as const],
-                    import: ["global" as const],
-                    remove: ["global" as const],
-                  },
-                },
-              },
-            },
-          ],
-          native: null,
-        };
-      },
-      "providers.nativeMutate": (raw) => {
-        skillMutations.push(raw);
-        return {
-          result: {
-            ok: true as const,
-            kind: "skills" as const,
-            skills: [],
-          },
-        };
-      },
-    });
-    await teamPageSignedIn();
-    admitCurrentUserToTeamWindow();
-    vi.spyOn(harness.auth, "skillsRequest").mockResolvedValue({
-      kind: "answered",
-      status: 200,
-      text: JSON.stringify({
-        reviewer: false,
-        newSkillsMode: "self_evolving",
-        skills: [],
-      }),
-    });
-    seedOverridesEndpoint(harness, () => []);
-    harness.cloudResponses.set("GET /api/v3/environments/env-a/hosts", () =>
-      jsonEnvironmentAnswer({
-        hosts: [
-          {
-            hostId: localHostId,
-            hostName: "Local Mac",
-            hostPlatform: "darwin",
-            enrolledByUserId: "u-1",
-            hostKind: "personal",
-            boundAt: 1,
-            reportedAt: 1,
-            online: true,
-            purgePending: false,
-            hasLocalRow: false,
-            items: [],
-          },
-        ],
-      }),
-    );
-
-    const user = userEvent.setup();
-    render(
-      <HostProvidersTab
-        layout="menu"
-        environmentId="env-a"
-        hostId={localHostId}
-        canEdit
-        providerId="antigravity"
-        segment="skills"
-        focusKey={null}
-        onSelect={() => undefined}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-
-    // 1. Server-runtime readOnly Antigravity account lists the folder skill with NO Remove button.
-    const readOnlyRow = await screen.findByTestId(
-      "host-local-skill-agy-local-helper",
-    );
-    expect(
-      within(readOnlyRow).queryByRole("button", {
-        name: "Remove agy-local-helper",
-      }),
-    ).toBeNull();
-
-    // 2. Writable account agy-a offers Remove; refreshing providers.list so default resolves to agy-b closes agy-a's confirmation with 0 writes.
-    listReadOnly = false;
-    await harness.queryClient.invalidateQueries();
-    const removeOnA = await screen.findByRole("button", {
-      name: "Remove agy-local-helper",
-    });
-    await user.click(removeOnA);
-    expect(await screen.findByRole("dialog")).toBeTruthy();
-
-    activeProfiles = [agyProfileB];
-    await harness.queryClient.invalidateQueries();
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(skillMutations).toHaveLength(0);
-
-    // 3. Opening Remove on agy-b and refreshing its skills list to readOnly: true before confirming refuses with 0 writes.
-    const removeOnB = await screen.findByRole("button", {
-      name: "Remove agy-local-helper",
-    });
-    await user.click(removeOnB);
-    const dialogOnB = await screen.findByRole("dialog");
-
-    listReadOnly = true;
-    await harness.queryClient.invalidateQueries();
-    await waitFor(() => {
-      expect(
-        within(
-          screen.getByTestId("host-local-skill-agy-local-helper"),
-        ).queryByRole("button", { name: "Remove agy-local-helper" }),
-      ).toBeNull();
-    });
-    await user.click(within(dialogOnB).getByRole("button", { name: "Remove" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(screen.getByRole("alert").textContent).toContain(
-        "legacy Antigravity server runtime",
-      );
-    });
-    expect(skillMutations).toHaveLength(0);
   });
 
   it("P10 review regression: gates native model-provider Remove on authoritative shared-key metadata across delayed overlap and cloud read errors", async () => {

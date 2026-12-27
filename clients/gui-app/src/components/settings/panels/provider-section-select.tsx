@@ -7,7 +7,6 @@ import {
   Puzzle,
   Server,
   ShieldCheck,
-  Sparkles,
   SquareTerminal,
   type LucideIcon,
 } from "lucide-react";
@@ -38,7 +37,6 @@ const PROVIDER_SECTION_ICONS: Record<Section, LucideIcon> = {
   connectors: Server,
   mcp: Server,
   plugins: Puzzle,
-  skills: Sparkles,
 };
 
 /** The section picker shares the tab list's order and controlled selection. */

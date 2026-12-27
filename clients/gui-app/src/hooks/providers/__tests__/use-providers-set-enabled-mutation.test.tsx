@@ -46,17 +46,17 @@ describe("useProvidersSetEnabled native invalidation", () => {
       HostRpcRegistry,
       "providers.list"
     >("host-a", "providers.list", { native: null });
-    const hostANativeSelected = providersNativeQueryKeys.skillsList("host-a", {
+    const hostANativeSelected = providersNativeQueryKeys.pluginsList("host-a", {
       providerId: "codex",
       scope: "global",
       workspaceRoot: null,
     });
-    const hostANativeOther = providersNativeQueryKeys.skillsList("host-a", {
+    const hostANativeOther = providersNativeQueryKeys.pluginsList("host-a", {
       providerId: "claude-code",
       scope: "global",
       workspaceRoot: null,
     });
-    const hostBNativeSelected = providersNativeQueryKeys.skillsList("host-b", {
+    const hostBNativeSelected = providersNativeQueryKeys.pluginsList("host-b", {
       providerId: "codex",
       scope: "global",
       workspaceRoot: null,

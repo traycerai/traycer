@@ -536,24 +536,6 @@ vi.mock("@/hooks/providers/use-providers-plugins-mutate-mutation", () => ({
   }),
 }));
 
-vi.mock("@/hooks/providers/use-providers-skills-list-query", () => ({
-  useProvidersSkillsList: () => ({
-    data: { skills: [] },
-    isPending: false,
-    isLoading: false,
-    isError: false,
-    error: null,
-  }),
-}));
-
-vi.mock("@/hooks/providers/use-providers-skills-mutate-mutation", () => ({
-  useProvidersSkillsMutate: () => ({
-    mutate: vi.fn(),
-    mutateAsync: vi.fn(),
-    isPending: false,
-  }),
-}));
-
 // The MCP tab is owned elsewhere; mock its hooks so panel tests stay isolated.
 vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
   useProvidersMcpList: () => ({
@@ -2424,9 +2406,7 @@ vi.mock(
 );
 
 // This file draws the Providers page of a Local row: the computer's own tabs.
-// The cases for Personal's MCP and Skills tabs set their own pick.
-// Skills initializes host-scoped configuration hooks even in render-only
-// cases, which have no host runtime to resolve a client from.
+// The cases for Personal's MCP tab set their own pick.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === hostScopeMocks.hostId ? providerMocks.liveClient : null,
@@ -6147,10 +6127,10 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       screen.getByRole("tab", { name: "Profiles & Limits" }),
     ).toBeDefined();
-    // Providers draws MCP and Skills wherever the provider advertises them.
+    // Providers draws MCP wherever the provider advertises it, and never Skills.
     expect(screen.getByRole("tab", { name: "MCP" })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Plugins" })).toBeDefined();
-    expect(screen.getByRole("tab", { name: "Skills" })).toBeDefined();
+    expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
 
     expectPinnedRailLayout();
 
@@ -6161,7 +6141,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.getByRole("tab", { name: "Env" })).toBeDefined();
     expect(screen.getByRole("tab", { name: "MCP" })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Plugins" })).toBeDefined();
-    expect(screen.getByRole("tab", { name: "Skills" })).toBeDefined();
+    expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
   });
 
   it("offers the provider's Limits pick on its usage tab, which the Layout page no longer carries", () => {
@@ -7002,9 +6982,12 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(useProvidersFocusStore.getState().focusTab).toBeNull();
   });
 
-  it("ignores focusTab when the target provider does not support it", () => {
+  it.each([
+    { focusTab: "general", why: "the target provider does not support it" },
+    { focusTab: "skills", why: "it names the skills a computer advertises" },
+  ])("ignores a focusTab of $focusTab, when $why", ({ focusTab }) => {
     useProvidersFocusStore.getState().setFocusHarnessId("cursor");
-    useProvidersFocusStore.getState().setFocusTab("general");
+    useProvidersFocusStore.getState().setFocusTab(focusTab);
 
     providerMocks.listResult.data = {
       providers: [
@@ -7045,8 +7028,6 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       screen.getByRole("button", { name: /^Plugins location/ }),
     ).toBeDefined();
-
-    expect(screen.queryByRole("textbox", { name: "Search skills" })).toBeNull();
   });
 
   it("does not render profile management when the host reports no profiles", () => {
@@ -13133,7 +13114,6 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
       "Model Providers",
       "MCP",
       "Plugins",
-      "Skills",
     ]);
   });
 
@@ -13235,7 +13215,7 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
   });
 });
 
-describe("<ProvidersSettingsPanel /> MCP and Skills tabs by pick", () => {
+describe("<ProvidersSettingsPanel /> MCP tab by pick", () => {
   afterEach(() => {
     cleanup();
   });
@@ -13254,7 +13234,7 @@ describe("<ProvidersSettingsPanel /> MCP and Skills tabs by pick", () => {
     };
   });
 
-  it("draws the computer's own MCP and Skills tabs on a Local row", () => {
+  it("draws the computer's own MCP tab on a Local row", () => {
     render(
       <TooltipProvider>
         <ProvidersSettingsPanel />
@@ -13263,14 +13243,10 @@ describe("<ProvidersSettingsPanel /> MCP and Skills tabs by pick", () => {
 
     selectTab("MCP");
     expect(screen.getByTestId("provider-mcp-tab")).toBeDefined();
-    selectTab("Skills");
-    expect(
-      screen.getByRole("textbox", { name: "Search skills" }),
-    ).toBeDefined();
     expect(screen.queryByTestId("environment-mcp-tab")).toBeNull();
   });
 
-  it("draws the host's own MCP and Skills tabs rather than retired Personal environment MCP UI", () => {
+  it("draws the host's own MCP tab rather than retired Personal environment MCP UI", () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <TooltipProvider>
@@ -13284,9 +13260,5 @@ describe("<ProvidersSettingsPanel /> MCP and Skills tabs by pick", () => {
     expect(within(hostMcpTab).getByText("No MCP servers")).toBeTruthy();
     expect(screen.queryByTestId("boundary-personal")).toBeNull();
     expect(screen.queryByTestId("environment-mcp-tab")).toBeNull();
-    selectTab("Skills");
-    expect(
-      screen.getByRole("textbox", { name: "Search skills" }),
-    ).toBeDefined();
   });
 });

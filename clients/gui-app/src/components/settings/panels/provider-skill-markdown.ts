@@ -1,6 +1,9 @@
 /** The file a skill directory is defined by, per the Agent Skills layout. */
 export const SKILL_ENTRY_FILE = "SKILL.md";
 
+/** Agent Skills name pattern (open standard). Mirrors the host's own copy. */
+export const SKILL_NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
 type SplitSkillMarkdown = {
   /** The front matter as written, its two `---` lines included. */
   readonly frontmatter: string | null;
@@ -42,8 +45,7 @@ export type ParsedSkillMarkdown = {
 
 /**
  * Name + description from the leading YAML block, body via
- * {@link splitSkillFrontmatter}. Used to prefill Edit from the file on disk
- * rather than from the list-row snapshot.
+ * {@link splitSkillFrontmatter}.
  */
 export function parseSkillMarkdown(raw: string): ParsedSkillMarkdown {
   const split = splitSkillFrontmatter(raw);

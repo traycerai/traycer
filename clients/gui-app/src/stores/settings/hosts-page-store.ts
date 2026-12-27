@@ -39,8 +39,7 @@ export type HostProviderSegment =
   | "permissions"
   | "model-providers"
   | "connectors"
-  | "plugins"
-  | "skills";
+  | "plugins";
 
 /** The way back shown on the Hosts subtitle line, e.g. "← Providers · Codex". */
 export interface HostPageReturn {
