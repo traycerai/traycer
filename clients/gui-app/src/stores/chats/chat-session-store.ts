@@ -10607,6 +10607,20 @@ function buildChatSessionStore(
       requestPlannedHydration();
     };
 
+    // A folded opening still needs the whole original run, even if an
+    // append has just moved its top row off screen. A truncated answer
+    // replans the remaining gap. Saved reader positions require an exact hit.
+    const coversDemand = (
+      request: HydrationRequest,
+      range: OrdinalRange,
+    ): boolean =>
+      request.foldedOpening &&
+      visibleTranscriptRange?.openingEpoch === request.epoch
+        ? request.range.fromOrdinal <= range.fromOrdinal &&
+          request.range.toOrdinal >= range.toOrdinal
+        : request.range.fromOrdinal === range.fromOrdinal &&
+          request.range.toOrdinal === range.toOrdinal;
+
     const resumeMatchingRead = (
       range: OrdinalRange,
       epoch: number,
@@ -10615,16 +10629,13 @@ function buildChatSessionStore(
       // During a live turn a later read can carry writes a previous one
       // missed. Leave the streaming repair sequence in charge of those reads.
       const writing = writingTurnId() !== null;
-      // Only an exact match is safe for a middle gap. A wider request can
-      // be truncated before the saved row. This map shares the ledger's cap.
       for (const { write, wait } of hydrationRequestMarks.values()) {
         if (
           wait !== null &&
           (!writing || wait.foldedOpening) &&
           !wait.speculative &&
           wait.epoch === epoch &&
-          wait.range.fromOrdinal === range.fromOrdinal &&
-          wait.range.toOrdinal === range.toOrdinal &&
+          coversDemand(wait, range) &&
           wait.deadline > now &&
           write === activeTurnWriteMark &&
           !recovery.rangeAnswerIsStale({
@@ -11323,9 +11334,10 @@ function buildChatSessionStore(
     /** What a read of `range` declares it holds; nothing on a stopped connection. */
     const declareHeldRecords = (
       client: ChatStreamClientHandle,
+      requestId: string,
       range: OrdinalRange,
     ): RangeDeclaration | null =>
-      heldRecordsStoppedAt === connectionEpoch || openingRead?.range === range
+      heldRecordsStoppedAt === connectionEpoch || openingReads.has(requestId)
         ? null
         : rangeRecordCache.declare(
             client.heldRecordsLine(),
@@ -11374,7 +11386,7 @@ function buildChatSessionStore(
     ): void => {
       const passiveRead = passive?.read;
       const { requestId, epoch, range: next } = request;
-      const declaration = declareHeldRecords(client, next);
+      const declaration = declareHeldRecords(client, requestId, next);
       const { capEvicted } = recovery.openRange({
         requestId,
         epoch,
@@ -11473,7 +11485,11 @@ function buildChatSessionStore(
         );
         const widerRequestId = uuidv4();
         const widerRange = { fromOrdinal: evictedFrom, toOrdinal: evictedTo };
-        const widerDeclaration = declareHeldRecords(client, widerRange);
+        const widerDeclaration = declareHeldRecords(
+          client,
+          widerRequestId,
+          widerRange,
+        );
         recovery.openRange({
           requestId: widerRequestId,
           epoch,
@@ -11821,6 +11837,7 @@ function buildChatSessionStore(
     const readFoldedScreen = (
       client: ChatStreamClientHandle,
       transcript: TranscriptWindow,
+      ahead: boolean,
     ): boolean => {
       const screen = visibleTranscriptRange;
       if (screen?.openingEpoch !== transcript.epoch || !screen.runs)
@@ -11828,10 +11845,14 @@ function buildChatSessionStore(
       const gaps = transcriptHydrationGaps(transcript, screen);
       for (const range of gaps.toReversed()) {
         if (
-          keepHydrationWait(range, transcript, {
-            required: true,
-            passive: false,
-          })
+          ahead
+            ? [...openingReads.values()].some((read) =>
+                coversDemand(read, range),
+              )
+            : keepHydrationWait(range, transcript, {
+                required: true,
+                passive: false,
+              })
         )
           continue;
         // Evicting a request would coalesce disjoint runs across hidden rows.
@@ -11845,7 +11866,8 @@ function buildChatSessionStore(
           deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
           speculative: false,
         };
-        awaitHydration(request);
+        if (ahead) openingReads.set(request.requestId, request);
+        else awaitHydration(request);
         sendHydrationRequest(client, request, null, false);
       }
       return gaps.length > 0;
@@ -11869,7 +11891,7 @@ function buildChatSessionStore(
         requestResnapshotOnceForEpoch(transcriptWindow.epoch);
         return;
       }
-      if (readFoldedScreen(client, transcriptWindow)) return;
+      if (readFoldedScreen(client, transcriptWindow, false)) return;
       const required = requiredHydrationOrdinalsOf(state);
       const ordinary = nextHydrationRange(state, required);
       const passive =
@@ -13909,11 +13931,8 @@ function buildChatSessionStore(
         : { ...snapshotWindow, outsideView };
     };
 
-    /**
-     * The read out for the rows of `openingTranscript`. One at a time: what
-     * else is on screen is asked for once it is answered.
-     */
-    let openingRead: HydrationRequest | null = null;
+    // One ordinary read or the disjoint runs above a collapsed tail.
+    const openingReads = new Map<string, HydrationRequest>();
 
     // A deferred first snapshot keeps the painted opening on screen, but
     // subsequent chunks and range replies already belong to the live window.
@@ -13924,27 +13943,27 @@ function buildChatSessionStore(
 
     const readOpeningRows = (): void => {
       const opening = openingAhead();
+      if (opening === null || opening.frozen || streamClient === null) return;
+      const { transcriptWindow } = opening;
       if (
-        opening === null ||
-        opening.frozen ||
-        openingRead !== null ||
-        streamClient === null
+        readFoldedScreen(streamClient, transcriptWindow, true) ||
+        openingReads.size
       )
         return;
-      const { transcriptWindow } = opening;
       const range = planTranscriptHydration(
         transcriptWindow,
         visibleTranscriptRange,
         get().heldReadOrdinals,
       );
       if (range === null) return;
-      openingRead = {
+      const openingRead: HydrationRequest = {
         requestId: uuidv4(),
         epoch: transcriptWindow.epoch,
         range,
         deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
         speculative: false,
       };
+      openingReads.set(openingRead.requestId, openingRead);
       // Only mixed rows are needed by the line itself. Ordinary opening
       // reads still yield to the live snapshot's own request.
       const mixed =
@@ -13976,12 +13995,11 @@ function buildChatSessionStore(
       range,
     }: Parameters<ChatStreamCallbacks["onRange"]>[0]): boolean => {
       if (
-        openingRead === null ||
-        range.requestId !== openingRead.requestId ||
+        !openingReads.has(range.requestId) ||
         !matchesChat(options, epicId, chatId)
       )
         return false;
-      openingRead = null;
+      openingReads.delete(range.requestId);
       recovery.closeRange(range.requestId);
       takeHydrationRequestMark(range.requestId);
       return takeOpeningRows((window) =>
@@ -16111,37 +16129,37 @@ function buildChatSessionStore(
 
     // An opening read is already on this connection. Keep its original
     // deadline and body evidence only while the same index owns its seats.
-    const adoptOpeningRead = (window: TranscriptWindow): void => {
-      const read = openingRead;
-      if (!read) return;
-      openingRead = null;
-      if (
-        read.epoch !== window.epoch ||
-        window.invalidated ||
-        read.range.toOrdinal > window.rowCount ||
-        hydrationRequestMarks.get(read.requestId)?.connectionEpoch !==
-          connectionEpoch ||
-        hydrationWaitWasSuperseded(read)
-      )
-        return;
-      if (read.range.toOrdinal === transcriptTailEnd(window))
-        pendingTail = read;
-      awaitHydration(read);
+    const adoptOpeningReads = (window: TranscriptWindow): void => {
+      for (const read of openingReads.values()) {
+        if (
+          read.epoch !== window.epoch ||
+          window.invalidated ||
+          read.range.toOrdinal > window.rowCount ||
+          hydrationRequestMarks.get(read.requestId)?.connectionEpoch !==
+            connectionEpoch ||
+          hydrationWaitWasSuperseded(read)
+        )
+          continue;
+        if (read.range.toOrdinal === transcriptTailEnd(window))
+          pendingTail = read;
+        awaitHydration(read);
+      }
+      openingReads.clear();
     };
 
-    const keepOpeningRead = (
+    const keepOpeningReads = (
       before: TranscriptWindow,
       window: TranscriptWindow,
       keepRequests: Set<string>,
     ): void => {
-      if (
-        openingRead !== null &&
-        recovery.range(openingRead.requestId) !== undefined &&
-        openingRead.epoch === before.epoch &&
-        before.epoch === window.epoch &&
-        !window.invalidated
-      )
-        keepRequests.add(openingRead.requestId);
+      for (const openingRead of openingReads.values())
+        if (
+          recovery.range(openingRead.requestId) !== undefined &&
+          openingRead.epoch === before.epoch &&
+          before.epoch === window.epoch &&
+          !window.invalidated
+        )
+          keepRequests.add(openingRead.requestId);
     };
 
     const crossSnapshotBoundary = (
@@ -16169,7 +16187,7 @@ function buildChatSessionStore(
       if (frame.snapshot.indexRevision === null) {
         suffixStream = suffix?.base === null ? connectionEpoch : null;
       }
-      keepOpeningRead(before, window, keepRequests);
+      keepOpeningReads(before, window, keepRequests);
       resetHydration(window.epoch, keepRequests);
       recovery.authorityBoundary({
         epoch: window.epoch,
@@ -16490,7 +16508,7 @@ function buildChatSessionStore(
           imageWitnesses.invalidateAll();
           clearBufferedDeltasForSnapshotBoundary(rebased, window);
         }
-        adoptOpeningRead(window);
+        adoptOpeningReads(window);
         window = reconcileUnconfirmedColdSnapshotWrites({
           window,
           snapshot: frame.snapshot,
@@ -16930,7 +16948,7 @@ function buildChatSessionStore(
           ) {
             return;
           }
-          openingRead = null;
+          openingReads.clear();
           const opening = openingTranscriptOf(frame, {
             personWrite: personWriteOf(frame),
             ...accessPublicationFromSnapshot(frame),

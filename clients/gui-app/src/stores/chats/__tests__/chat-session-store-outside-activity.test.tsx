@@ -110,6 +110,36 @@ function coldChat(
     ).result;
   return {
     draw,
+    openingTail: () =>
+      emitOpeningText(callbacks, inIndex(index, snapshotOf(chat, 60)), []),
+    ordinaryPrefix: (count: number) => {
+      entries.splice(0, count, ...base.entries.slice(0, count));
+    },
+    reviseBody: (ordinal: number) => {
+      entries[ordinal] = { ...entries[ordinal], bodyDigest: "different" };
+    },
+    append: () => {
+      const longer = chatOf(81, () => false);
+      const tail = snapshotOf(longer, 60);
+      callbacks.onWindowedSnapshot(
+        inIndex(index, {
+          ...tail,
+          snapshot: {
+            ...tail.snapshot,
+            chatKind: kind,
+            chatRole: { kind },
+            transcriptEpoch: 2,
+            indexRevision: 2,
+            indexSuffix: {
+              base: { epoch: 1, indexRevision: 1 },
+              indexRevision: 2,
+              fromOrdinal: 80,
+              entries: longer.entries.slice(80),
+            },
+          },
+        }),
+      );
+    },
     prime: (fromOrdinal: number) => {
       const tail = snapshotOf(chat, 60);
       callbacks.onWindowedSnapshot(
@@ -523,3 +553,53 @@ it("ignores superseded classes before and inside the priming suffix", () => {
   act(() => chat.chunk(0, 50));
   expect(chat.asked()).toEqual([[51, 51]]);
 });
+
+it.each(["same", "changed", "append", "split"])(
+  "keeps matching first-screen reads when the index arrives (%s)",
+  (change) => {
+    const chat = coldChat("focused", "bot", current, [40, 51]);
+    chat.ordinaryPrefix(30);
+    chat.prime(0);
+    const ready = chat.draw(AT_THE_NEWEST);
+    const original = [
+      [51, 51],
+      [40, 40],
+      [14, 29],
+    ];
+    expect(chat.asked()).toEqual(original);
+    if (change === "changed") chat.reviseBody(40);
+    if (change === "split") act(() => chat.chunk(0, 45));
+    act(() => chat.chunk(change === "split" ? 45 : 0, 80));
+    if (change === "append") act(chat.append);
+    expect(chat.asked()).toEqual(
+      change === "changed" ? [...original, [40, 40]] : original,
+    );
+    act(() => chat.answer(2));
+    act(() => chat.answer(0));
+    act(() => chat.answer(1));
+    if (change === "changed") {
+      expect(ready.current).toBe(false);
+      act(() => chat.answer(3));
+    }
+    expect(ready.current).toBe(true);
+  },
+);
+it.each(["before", "after"])(
+  "starts both reads on opening text and answers %s adoption",
+  (order) => {
+    const chat = coldChat("focused", "bot", current, [29, 51]);
+    chat.openingTail();
+    const ready = chat.draw(AT_THE_NEWEST);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([
+      [51, 51],
+      [29, 29],
+    ]);
+    if (order === "after") act(() => chat.prime(0));
+    act(() => chat.answer(1));
+    act(() => chat.answer(0));
+    if (order === "before") act(() => chat.prime(0));
+    expect(ready.current).toBe(true);
+    expect(chat.asked()).toHaveLength(2);
+  },
+);

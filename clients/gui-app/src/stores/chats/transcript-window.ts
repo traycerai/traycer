@@ -4032,17 +4032,20 @@ function primeIndexTail(
     // The stream still has to prove every position, starting at zero.
     // Never write over the skeleton used to prove a resume claim.
     const display = boundedBase.carriedSkeleton.slice(0, input.rowCount);
-    for (const [i, entry] of suffix.entries.entries())
+    let hasActivity = false;
+    for (const [i, entry] of suffix.entries.entries()) {
+      hasActivity ||= indexedActivity(entry);
       display[suffix.fromOrdinal + i] = reuseEntry(
         boundedBase,
         suffix.fromOrdinal + i,
         entry,
         suffix.fromOrdinal,
       );
+    }
     return {
       ...boundedBase,
       carriedSkeleton: display,
-      openingSuffixFrom: suffix.fromOrdinal,
+      openingSuffixFrom: hasActivity ? suffix.fromOrdinal : undefined,
       indexRevision: suffix.indexRevision,
       indexRevisionRebuilding: false,
     };
@@ -5226,6 +5229,18 @@ export function restreamBodyObservations(
   return preservePositionalIndexUpdates(window, chunk).entries.flatMap(
     (entry, index) => {
       const ordinal = chunk.fromOrdinal + index;
+      // The first live screen can already be reading the current primer.
+      // Only a matching seat and body preserve a read across its index echo.
+      if (
+        window.openingSuffixFrom !== undefined &&
+        ordinal >= window.openingSuffixFrom
+      ) {
+        const primed = openingEntry(window, ordinal);
+        return primed?.rowId === entry.rowId &&
+          primed.bodyDigest === entry.bodyDigest
+          ? []
+          : [ordinal];
+      }
       return restreamBodyObservation(window.skeleton.at(ordinal), entry)
         ? [ordinal]
         : [];
