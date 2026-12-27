@@ -143,23 +143,36 @@ function partSource(part: OutsidePart, index: Delivery) {
   return part.arrival ?? (samePlace ? target : part.post) ?? target;
 }
 
+interface ActivityPlace {
+  readonly key: string;
+  readonly threads: Map<string, Conversation>;
+}
+
 function conversationFor(
   part: OutsidePart,
   index: Delivery,
-  groups: Map<string, Conversation>,
+  providers: Map<string, Map<string | undefined, ActivityPlace>>,
+  groups: Conversation[],
 ): Conversation {
   const source = partSource(part, index);
   const provider = source?.provider ?? "";
-  const place = JSON.stringify([provider, source?.placeId]);
-  const id = JSON.stringify([
-    place,
-    source?.conversation ?? part.answers ?? part.row.key,
-  ]);
-  const known = groups.get(id);
+  let places = providers.get(provider);
+  if (!places) {
+    places = new Map();
+    providers.set(provider, places);
+  }
+  const placeId = source?.placeId;
+  let place = places.get(placeId);
+  if (!place) {
+    place = { key: JSON.stringify([provider, placeId]), threads: new Map() };
+    places.set(placeId, place);
+  }
+  const thread = source?.conversation ?? part.answers ?? part.row.key;
+  const known = place.threads.get(thread);
   if (known) return known;
   const group: Conversation = {
-    id,
-    place,
+    id: JSON.stringify([place.key, thread]),
+    place: place.key,
     provider,
     name:
       source?.name ||
@@ -173,7 +186,8 @@ function conversationFor(
     active: 0,
     failed: 0,
   };
-  groups.set(id, group);
+  place.threads.set(thread, group);
+  groups.push(group);
   return group;
 }
 
@@ -259,7 +273,8 @@ function countIncidentStates(
 }
 
 function collect(parts: readonly OutsidePart[], index: Delivery) {
-  const groups = new Map<string, Conversation>();
+  const providers = new Map<string, Map<string | undefined, ActivityPlace>>();
+  const groups: Conversation[] = [];
   const places = new Map<string, Conversation>();
   const kinds = new Set<OutsideArrival["category"]>();
   const incidents = new Map<string, Incident>();
@@ -268,7 +283,7 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
   let postsOnly = true;
   let knownResolution = true;
   for (const part of parts) {
-    const group = conversationFor(part, index, groups);
+    const group = conversationFor(part, index, providers, groups);
     recordPart(group, part, index);
     const { arrival, post } = part;
     if (!arrival && !post) continue;
@@ -325,13 +340,13 @@ export function activityLine(
 ): ActivityLine {
   const { groups, places, kinds, posted, postsOnly } = collect(parts, index);
   if (!places.size) {
-    for (const group of groups.values())
+    for (const group of groups)
       if (group.provider) places.set(group.place, group);
   }
   const providers = [
     ...new Set([...places.values()].map((place) => place.provider)),
   ];
-  const conversations = [...groups.values()].sort(
+  const conversations = groups.sort(
     (a, b) => priority(a) - priority(b) || b.at - a.at,
   );
   const totals = activityCounts(conversations, kinds, complete);
