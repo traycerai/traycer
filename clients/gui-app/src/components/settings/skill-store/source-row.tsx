@@ -1,9 +1,8 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { cn } from "@/lib/utils";
 import type { ListRow } from "./skill-list-model";
 import { TableRow, type TableColumns } from "./skill-table-parts";
 import { SkillValueMark } from "./skill-value-mark";
@@ -74,40 +73,48 @@ export function Fact(props: { readonly children: ReactNode }): ReactNode {
   return <span className={FACT}>{props.children}</span>;
 }
 
-/**
- * What is said of a source for a moment, after its facts; null for nothing. It
- * takes the room they leave on their line, so the row stays as high as it is.
- */
+/** What is said of a source for a moment, after its facts, or under them where it has no room there; null for nothing. */
 export function FactForNow(props: {
   readonly words: string | null;
 }): ReactNode {
   return (
-    <span role="status" className={cn(FACT, "flex-1 basis-0")}>
+    <span role="status" className={FACT}>
       {props.words === null ? null : (
-        <TruncatedTextWithTooltip
-          text={props.words}
-          className="block min-w-0 truncate text-foreground"
-        />
+        <span className="min-w-0 wrap-anywhere text-foreground">
+          {props.words}
+        </span>
       )}
     </span>
   );
 }
 
-/** What is wrong with a source, and why on hover. */
+/** What is wrong with a source, and why on hover, or on a press where a finger has none. */
 export function SourceMark(props: {
   readonly label: string;
   readonly why: string | null;
 }): ReactNode {
+  const [saysWhy, setSaysWhy] = useState(false);
   return (
     <Fact>
       <TooltipWrapper
+        open={saysWhy}
+        onOpenChange={setSaysWhy}
         label={props.why}
         side="top"
         sideOffset={undefined}
         align="center"
       >
-        <Badge variant="warning" tabIndex={0}>
-          {props.label}
+        <Badge variant="warning" asChild>
+          <button
+            type="button"
+            onClick={(event) => {
+              // Else the tooltip takes it as a press to close on.
+              event.preventDefault();
+              setSaysWhy(true);
+            }}
+          >
+            {props.label}
+          </button>
         </Badge>
       </TooltipWrapper>
     </Fact>

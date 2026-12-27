@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   ACME_PLACE,
   ENVIRONMENT_ID,
+  SkillStoreShell,
   answered,
   botRow,
   environmentRow,
@@ -26,6 +27,12 @@ import {
   scanned,
   shellFinding,
 } from "./follow-repository-test-support";
+import {
+  BRANCH_SCAN_SOURCE,
+  PINNED_SCAN_SOURCE,
+  openAddSkillDialog,
+  submitRepoInput,
+} from "./skill-repository-import-test-support";
 import {
   onceApproved,
   pickEveryone,
@@ -277,6 +284,62 @@ describe("AD13: a member importing", () => {
       expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
         mode: row.newSkillsMode,
       });
+    },
+  );
+});
+
+describe("AD13: an import from a tag or a commit, where new skills start Self-evolving", () => {
+  it.each([
+    {
+      who: "a member",
+      reviewer: false,
+      from: "a tag or a commit",
+      source: PINNED_SCAN_SOURCE,
+      words: /^Ask to add 1$/,
+      line: onceApproved("them"),
+    },
+    {
+      who: "a member",
+      reviewer: false,
+      from: "a branch",
+      source: BRANCH_SCAN_SOURCE,
+      words: /^Import 1$/,
+      line: null,
+    },
+    {
+      who: "an admin",
+      reviewer: true,
+      from: "a tag or a commit",
+      source: PINNED_SCAN_SOURCE,
+      words: /^Import 1$/,
+      line: null,
+    },
+  ])(
+    "has $who importing from $from press $words",
+    async ({ reviewer, source, words, line }) => {
+      const shell = new SkillStoreShell();
+      shell.reviewer = reviewer;
+      shell.newSkillsMode = "self_evolving";
+      shell.onRepositoryScan = () =>
+        answered({
+          outcome: "ok",
+          source,
+          truncated: false,
+          mayPropose: true,
+          skills: [scanned("deploy", {})],
+        });
+      mountSkillsPage(shell, "team", reviewer ? "admin" : "editor");
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+      await submitRepoInput(user, dialog, "acme/skills");
+      await user.click(
+        await within(dialog).findByRole("checkbox", { name: "deploy" }),
+      );
+
+      expect(within(dialog).queryByText(/approve/)?.textContent ?? null).toBe(
+        line,
+      );
+      expect(within(dialog).getByRole("button", { name: words })).toBeTruthy();
     },
   );
 });

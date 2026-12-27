@@ -271,11 +271,6 @@ describe("every failure is said with what failed and why", () => {
     readonly line: string | null;
   }> = [
     {
-      cause: "no answer",
-      answer: { kind: "no_response" },
-      line: "Couldn't reach Traycer. Try again in a moment.",
-    },
-    {
       cause: "no sign-in held by the shell",
       answer: { kind: "unauthorized" },
       line: "Sign in again.",

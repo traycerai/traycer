@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -72,6 +80,7 @@ export function SkillHistoryTab(props: {
   /** The skills listed with it, whose names a version of it cannot bring back. */
   readonly listed: readonly ListedSkill[];
   readonly openedAt: string | null;
+  readonly onMissing: () => void;
 }): ReactNode {
   const { skill } = props;
   const locked = useViewerLock();
@@ -83,6 +92,7 @@ export function SkillHistoryTab(props: {
       owner={skill.owner}
       inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
       openedAt={props.openedAt}
+      onMissing={props.onMissing}
       restore={
         changeable === null
           ? null
@@ -135,7 +145,8 @@ type RestoreTarget = {
 /**
  * A skill's History: its entries, newest first, and what the chosen one
  * changed. It opens on the entry for `openedAt`, the version itself or the
- * waiting change it accepted, and otherwise on the newest. `restore` offers
+ * waiting change it accepted, and on the newest where that is null. Where it
+ * has none for it, no other change stands in: `onMissing`. `restore` offers
  * "Restore this version" beside a version the skill can go back to; null
  * where it cannot.
  */
@@ -145,11 +156,11 @@ export function SkillHistory(props: {
   readonly owner: SkillOwner;
   readonly inUseVersion: string;
   readonly openedAt: string | null;
+  readonly onMissing: () => void;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
   const history = useSkillHistoryQuery(props.environmentId, props.skillId);
   const [chosenVersion, setChosenVersion] = useState<string | null>(null);
-  const openedEntry = useRef<HTMLLIElement>(null);
   const read = history.data;
   const drawn =
     read === null || read === undefined
@@ -158,14 +169,12 @@ export function SkillHistory(props: {
           ...historyEntries(read, props.inUseVersion),
           derivedFrom: read.derivedFrom,
         };
-  const opened =
-    props.openedAt === null
-      ? undefined
-      : drawn?.entries.find(
-          (entry) =>
-            entry.version === props.openedAt ||
-            entry.request === props.openedAt,
-        );
+  const { opened, openedEntry, isMissing } = useOpenedEntry({
+    history,
+    entries: drawn?.entries,
+    openedAt: chosenVersion === null ? props.openedAt : null,
+    onMissing: props.onMissing,
+  });
   useComparedChangesReadAhead(
     props.environmentId,
     (drawn?.entries.slice(0, ENTRIES_READ_AHEAD) ?? []).map(
@@ -176,18 +185,11 @@ export function SkillHistory(props: {
       }),
     ),
   );
-  // Once History has drawn the entry asked for, it is brought into view: on
-  // a long History it may sit far below the newest.
-  const openedVersion = opened?.version;
-  useEffect(() => {
-    if (openedVersion !== undefined)
-      openedEntry.current?.scrollIntoView({ block: "nearest" });
-  }, [openedVersion]);
   // Null is a refusal stored in place of the versions, so a later transport
   // failure has nothing authorized to put back, including after this tab
   // remounts. A transport failure of a read that had versions leaves them.
   // A cold read, with nothing stored, still offers Retry.
-  if (drawn === null) {
+  if (drawn === null || isMissing) {
     if (read === null || history.isError)
       return (
         <div className="px-5 py-4">
@@ -249,6 +251,52 @@ export function SkillHistory(props: {
       </div>
     </div>
   );
+}
+
+/**
+ * The entry for `openedAt`, undefined for null. `isMissing`: those read so far
+ * do not have it, and once a read that ended does not either, `onMissing`.
+ */
+function useOpenedEntry(input: {
+  readonly history: Pick<UseQueryResult, "isFetching" | "isError">;
+  readonly entries: readonly HistoryEntry[] | undefined;
+  readonly openedAt: string | null;
+  readonly onMissing: () => void;
+}): {
+  readonly opened: HistoryEntry | undefined;
+  readonly openedEntry: RefObject<HTMLLIElement | null>;
+  readonly isMissing: boolean;
+} {
+  const { history, entries, openedAt } = input;
+  const openedEntry = useRef<HTMLLIElement>(null);
+  const opened =
+    openedAt === null
+      ? undefined
+      : entries?.find(
+          ({ version, request }) =>
+            version === openedAt || request === openedAt,
+        );
+  // Once History has drawn the entry asked for, it is brought into view: on
+  // a long History it may sit far below the newest.
+  const openedVersion = opened?.version;
+  useEffect(() => {
+    if (openedVersion !== undefined)
+      openedEntry.current?.scrollIntoView({ block: "nearest" });
+  }, [openedVersion]);
+  const isMissing =
+    openedAt !== null &&
+    entries !== undefined &&
+    opened === undefined &&
+    // A server that does not say which change an entry accepted may have it there.
+    !entries.some(
+      ({ approvedBy, request }) => approvedBy !== null && request === null,
+    );
+  const isKnown = isMissing && !history.isFetching && !history.isError;
+  const sayMissing = useEffectEvent(input.onMissing);
+  useEffect(() => {
+    if (isKnown) sayMissing();
+  }, [isKnown]);
+  return { opened, openedEntry, isMissing };
 }
 
 function HistoryEntryButton(props: {

@@ -140,8 +140,8 @@ type ShowWriteFailure = (error: Error, said: string) => void;
  * next is the server's: a skill of another environment that a write takes off
  * this page's list goes while the write is pending, not as someone else's
  * change. Only a write whose answer says all of that itself (`leaves`) ends
- * before the read. One whose answer was lost is told by what the store holds
- * since (`writeSkill`), and is not sent a second time.
+ * before the read. One whose answer was lost is not sent a second time
+ * (`writeSkill`).
  */
 function useSkillStoreWrite<TVariables>(
   environmentId: string,
@@ -1170,21 +1170,21 @@ export function useSkillRepositoryImport(
   });
 }
 
-/** What an import left, by the list since: the skills chosen that are in it, none of which was before. Null where none is. */
+/** What an import left, by the list since. Null unless all the skills chosen are in it, of which none was before. */
 function importedOf(
-  list: SkillList,
+  { skills }: SkillList,
   skillNames: readonly string[],
 ): SkillRepositoryImportAnswer | null {
-  const skills = list.skills.flatMap((skill) => {
-    const name = skillName(skill);
-    const version = skill.inUse?.version ?? skill.waiting.at(0)?.version;
-    if (version === undefined || !skillNames.includes(name)) return [];
+  const imported = skillNames.flatMap((name) => {
+    const skill = skills.find((each) => skillName(each) === name);
+    const version = skill?.inUse?.version ?? skill?.waiting.at(0)?.version;
+    if (skill === undefined || version === undefined) return [];
     const status = skill.inUse === null ? "waiting" : "live";
     return [{ skillId: skill.skillId, name, version, status } as const];
   });
-  return skills.length === 0
+  return imported.length < skillNames.length
     ? null
-    : { outcome: "imported", skills, skipped: [], tooLarge: [] };
+    : { outcome: "imported", skills: imported, skipped: [], tooLarge: [] };
 }
 
 export interface SkillRepositoryFollowInput extends FollowedSkillsStart {

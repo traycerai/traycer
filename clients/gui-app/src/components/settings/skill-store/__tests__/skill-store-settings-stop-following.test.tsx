@@ -8,9 +8,7 @@ import {
 } from "./skill-repository-world";
 import {
   NEW_FROM_AGENTS,
-  NO_ANSWER,
   TRAYCER_SOURCE,
-  UNREACHABLE,
   changesAsked,
   followedSkill,
   isSpinning,
@@ -20,6 +18,7 @@ import {
   picker,
   shellWith,
   sourceNames,
+  REFUSED,
 } from "./skill-settings-test-support";
 import {
   ENVIRONMENT_ID,
@@ -252,7 +251,7 @@ describe("ST: Stop following", () => {
 
   it("says why it couldn't stop, keeps the repository and the choice, and puts the keyboard back on the button", async () => {
     const shell = shellFollowing();
-    shell.failing.set("repository/stop", NO_ANSWER);
+    shell.failing.set("repository/stop", REFUSED);
     const release = shell.hold("repository/stop");
     await openSources(shell, "admin");
     const user = userEvent.setup();
@@ -265,7 +264,7 @@ describe("ST: Stop following", () => {
     release();
 
     const notice = await findNotice(`Couldn't stop following ${HANDLE}.`);
-    expect(within(notice).getByText(UNREACHABLE)).toBeTruthy();
+    expect(within(notice).getByText("Only an admin can do this.")).toBeTruthy();
     expect(noticeIsShown(`Stopped following ${HANDLE}.`)).toBe(false);
     expect(
       radio(dialog, "Delete its skills").getAttribute("aria-checked"),

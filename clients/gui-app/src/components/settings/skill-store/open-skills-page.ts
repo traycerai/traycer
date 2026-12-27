@@ -77,7 +77,7 @@ export function openBotSkills(bot: BotPick, hostId: string | null): void {
  * skill as a click on its row opens it, a waiting change's review as the
  * bell's Review does, or the skill's History at the change that a chat's card
  * or the bell's line stands for. The page opens it from the list it holds, else once its own read
- * shows it.
+ * shows it, and its own History where that change can't be opened.
  */
 export function openSkill(
   environment: SkillsPickEnvironment,

@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { PICKER_NAME } from "./skill-store-test-support";
 
@@ -90,4 +90,30 @@ export async function pickOnly(
   for (const box of boxes)
     await user.click(await within(panel).findByRole("checkbox", { name: box }));
   await user.click(within(panel).getByRole("button", { name: "Apply" }));
+}
+
+/** Picks `files` with the window's folder picker. */
+export function giveFolderPicker(
+  dialog: HTMLElement,
+  files: readonly File[],
+): void {
+  const folderInput = dialog.querySelector("input[webkitdirectory]");
+  if (!(folderInput instanceof HTMLInputElement)) {
+    throw new Error("expected the folder chooser input");
+  }
+  fireEvent.change(folderInput, { target: { files } });
+}
+
+/** Chooses a folder holding `files`, each by its path from the folder. */
+export function chooseFolder(
+  dialog: HTMLElement,
+  files: readonly { readonly path: string; readonly bytes: Uint8Array }[],
+): void {
+  // jsdom gives a File no webkitRelativePath, which a real folder pick sets.
+  const chosen = files.map(({ path, bytes }) => {
+    const file = makeFile(path.split("/").at(-1) ?? path, bytes);
+    Object.defineProperty(file, "webkitRelativePath", { value: path });
+    return file;
+  });
+  giveFolderPicker(dialog, chosen);
 }

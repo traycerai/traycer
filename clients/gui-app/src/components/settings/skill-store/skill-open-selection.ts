@@ -18,7 +18,8 @@ import {
  * What is open over the list. Only which: the entry is looked up in the list
  * each time it is read, one of Traycer's skills by its name. `history`: a skill opened on its History at a
  * version, as a chat's card asks, also once it is under Deleted. `gone`: it
- * left the list without the person acting on it, which the page says once.
+ * left the list without the person acting on it, which the page says once; of
+ * one opened on its History, the page shows its own instead.
  */
 export type OpenOverList =
   | { readonly kind: "traycer-skill"; readonly name: string }
@@ -256,7 +257,8 @@ function openOfAsk(
     return { kind: "history", skillId, version: opens.version };
   const skill = skills.find((entry) => entry.skillId === skillId);
   if (skill === undefined) return null;
-  if (opens.kind === "skill") return { kind: "skill", skillId };
+  if (opens.kind === "skill")
+    return skill.inUse === null ? null : { kind: "skill", skillId };
   return skill.waiting.some((change) => change.version === opens.version)
     ? {
         kind: "review",

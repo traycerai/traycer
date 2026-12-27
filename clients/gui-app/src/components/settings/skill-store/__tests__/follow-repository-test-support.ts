@@ -1,6 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { type UserEvent } from "@testing-library/user-event";
+import { expect } from "vitest";
 import type { ScannedRepositorySkill } from "@/lib/skill-store/skill-store-answers";
 import {
   BRANCH_SCAN_SOURCE,
@@ -144,4 +145,11 @@ export async function chooseIn(
   await user.click(
     await screen.findByRole("option", { name: new RegExp(`^${label}`) }),
   );
+}
+
+/** Until the window of a follow that was made has gone. */
+export async function followClosed(): Promise<void> {
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: /^Add/ })).toBeNull();
+  });
 }
