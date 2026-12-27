@@ -241,7 +241,7 @@ const workspaceRpcTestState = vi.hoisted(() => ({
   }>,
   /** How the host answers a settings write; `null` takes it at once. */
   answerSettingsWrite: null as (() => Promise<{ updated: boolean }>) | null,
-  answerPutBlob: null as Promise<{ ok: true }> | null,
+  answerPutBlob: null as (() => Promise<{ ok: true }>) | null,
   /** How the host answers `drafts.findFiles`; `null` answers none missing. */
   answerFindFiles: null as
     | (() => Promise<{
@@ -656,7 +656,9 @@ function requestWithOptionsFromHost(
   if (method !== "drafts.putBlob")
     return Promise.reject(new Error(`${method} is not answered here`));
   void requestFromHost(hostId, method, params);
-  return workspaceRpcTestState.answerPutBlob ?? Promise.resolve({ ok: true });
+  return (
+    workspaceRpcTestState.answerPutBlob?.() ?? Promise.resolve({ ok: true })
+  );
 }
 
 const MOCK_HOST_CLIENT = {
@@ -29027,7 +29029,11 @@ describe("<ChatTile />", () => {
           });
         onTestFinished(() => write.mockRestore());
         const put = Promise.withResolvers<{ ok: true }>();
-        workspaceRpcTestState.answerPutBlob = put.promise;
+        const started = Promise.withResolvers<void>();
+        workspaceRpcTestState.answerPutBlob = () => {
+          started.resolve();
+          return put.promise;
+        };
         onTestFinished(() => {
           workspaceRpcTestState.answerPutBlob = null;
           put.resolve({ ok: true });
@@ -29040,9 +29046,21 @@ describe("<ChatTile />", () => {
         const file = await screen.findByLabelText("Attached file report.pdf");
         const draft = readComposerDraftSnapshot(CHAT_ADDRESS).content;
         const [id] = pendingFileAttachmentIds(draft);
-        await waitFor(() =>
-          expect(workspaceRpcTestState.methods).toContain("drafts.putBlob"),
-        );
+        // The chip appears before the second read, digest and encoding.
+        // Put the sandbox to sleep only once its host has the PDF request.
+        await started.promise;
+        expect(
+          workspaceRpcTestState.calls.find(
+            (call) => call.method === "drafts.putBlob",
+          ),
+        ).toMatchObject({
+          hostId: HOST_ID,
+          params: {
+            kind: "file",
+            fileName: "report.pdf",
+            bytesBase64: btoa("%PDF pending over sleep"),
+          },
+        });
 
         await sandboxGoesToSleep(chat);
         await chat.cloudCopy();
