@@ -370,7 +370,7 @@ function DiscordServerButton(props: DiscordServerProps): ReactNode {
     <Button
       type="button"
       variant="outline"
-      onClick={(event) => void openLink(openUrl, "app", event)}
+      onClick={(event) => void openLink(openUrl, "service", event)}
     >
       Open in Discord
       <ArrowUpRight aria-hidden />

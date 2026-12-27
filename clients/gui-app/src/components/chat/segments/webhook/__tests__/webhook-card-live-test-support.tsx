@@ -39,6 +39,9 @@ export const BOT = {
   botChatId: "bot-chat",
 };
 export const WORKER_ID = "worker-chat";
+/** A thread of the bot, as the thread's own tile keys it. */
+export const THREAD = { ...BOT, botChatId: "thread-chat" };
+export const THREAD_BOT = { key: BOT, hostId: "bot-host" };
 export const HOUR_MS = 3_600_000;
 
 type Told = (request: ChatTriggerProposalRequest) => Promise<unknown>;
@@ -48,6 +51,10 @@ const hoisted = vi.hoisted(() => ({
   openedChats: [] as string[],
   /** Whether the card's computer has `chat.triggerProposal`. */
   settles: true,
+  /** The computers the app knows, by id: the name of each. */
+  computers: {} as Record<string, string>,
+  /** Whether the task has a record of the bot. */
+  recorded: true,
 }));
 export const state = hoisted;
 
@@ -74,6 +81,12 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
       state.computer?.(request),
   }),
 }));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId !== null && Object.hasOwn(state.computers, hostId)
+      ? { label: state.computers[hostId] }
+      : null,
+}));
 vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
   useMaybeEpicStore: (
@@ -85,7 +98,14 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
       chats: {
         byId: {
           [WORKER_ID]: chatProjection(WORKER_ID, { title: "Alert watcher" }),
-          [BOT.botChatId]: chatProjection(BOT.botChatId, { title: "The bot" }),
+          ...(state.recorded
+            ? {
+                [BOT.botChatId]: chatProjection(BOT.botChatId, {
+                  title: "The bot",
+                  userId: BOT.botOwnerKey,
+                }),
+              }
+            : {}),
         },
       },
     }),
@@ -153,6 +173,10 @@ interface Scene {
   /** Whether they may change the bot's connectors; "unread" never answers. */
   readonly right: "may" | "may_not" | "unread" | "failed";
   readonly session: boolean;
+  /** The chat the card is in. */
+  readonly chat: typeof BOT;
+  /** Whether the task has a record of the bot. */
+  readonly recorded: boolean;
   /** Drawn as the chat's published copy does. */
   readonly copy: boolean;
   readonly startedAt: number;
@@ -167,6 +191,8 @@ const SCENE: Scene = {
   canEdit: true,
   right: "may",
   session: true,
+  chat: BOT,
+  recorded: true,
   copy: false,
   startedAt: 0,
   turnId: null,
@@ -180,6 +206,7 @@ export function mount(changes: Partial<Scene>) {
     ...changes,
   };
   server.webhooks = scene.webhooks;
+  state.recorded = scene.recorded;
   readsRight = scene.session && scene.right !== "unread";
   state.computer = (request) => {
     calls.push(request);
@@ -210,7 +237,8 @@ export function mount(changes: Partial<Scene>) {
     },
   };
   const session: TriggerProposalSession = {
-    bot: BOT,
+    bot: scene.chat,
+    threadBot: scene.chat === THREAD ? THREAD_BOT : null,
     hostId: "host-1",
     canEdit: scene.canEdit,
     publishedCopy: scene.copy,
@@ -298,6 +326,7 @@ beforeEach(() => {
   state.openedChats = [];
   readsRight = false;
   state.settles = true;
+  state.computers = {};
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });

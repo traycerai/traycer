@@ -129,6 +129,8 @@ import {
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
+import { OpenChatRowsContext } from "@/providers/open-chat-rows-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import type {
@@ -191,6 +193,8 @@ import {
 } from "@/components/task-bots/chat-authority";
 import {
   BotListStatusContext,
+  type BotListStatus,
+  BotsAheadContext,
   useBotListPresentation,
   TaskBotsSearchDraftContext,
   TaskBotsSearchingContext,
@@ -246,7 +250,9 @@ export function TaskPanelBotsTab(props: {
     <SidebarChatSharingContext.Provider value={chatSharing}>
       <OpenBotSkillsContext value={openSkills}>
         <FrontBotContext value={frontBotId ?? sentBot}>
-          <BotsTabBody {...body} />
+          <ChatsAheadScope>
+            <BotsTabBody {...body} />
+          </ChatsAheadScope>
         </FrontBotContext>
       </OpenBotSkillsContext>
     </SidebarChatSharingContext.Provider>
@@ -303,15 +309,6 @@ export function WaitingBots(props: {
   );
 }
 
-function BotListNotice(props: { readonly failed: boolean }) {
-  if (props.failed) return <PanelListFailure list="bots" />;
-  return (
-    <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
-      Loading bots…
-    </p>
-  );
-}
-
 function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const [query, setQuery] = useSearchText(props.epicId);
   useReportSearching(query.trim().length > 0);
@@ -335,9 +332,10 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
     setQuery("");
   }
   const searching = query.trim().length > 0;
-  const drafts = useDraftTaskBots(props.epicId, props.tabId, props.bots);
+  const bots = use(BotsAheadContext) ?? props.bots;
+  const drafts = useDraftTaskBots(props.epicId, props.tabId, bots);
   const total =
-    props.bots.length + drafts.length + use(TeammateTaskBotsContext).length;
+    bots.length + drafts.length + use(TeammateTaskBotsContext).length;
   const showArchived =
     useChatArchiveVisibility(props.epicId) !==
       CHAT_ARCHIVE_VISIBILITY.Unarchived &&
@@ -346,20 +344,23 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const { count, pending, notice } = useBotListPresentation({
     epicId: props.epicId,
     tabId: props.tabId,
-    first: props.bots.at(0)?.chat.id,
+    first: bots.at(0)?.chat.id,
     rowCount: total,
     hasContent: searching || archived.length > 0,
   });
   const rows = searching ? (
-    <TaskBotsSearchList
-      epicId={props.epicId}
-      sessionHostId={props.sessionHostId}
-      query={query}
-      bots={props.bots}
-    />
+    <OpenChatRowsContext value={null}>
+      <TaskBotsSearchList
+        epicId={props.epicId}
+        sessionHostId={props.sessionHostId}
+        query={query}
+        bots={props.bots}
+      />
+    </OpenChatRowsContext>
   ) : (
     <TaskBotsList
       {...props}
+      bots={bots}
       drafts={drafts}
       archived={archived}
       showArchived={showArchived}
@@ -382,8 +383,25 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
       )}
       {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
       {pending ? <PanelLoadingRows /> : rows}
-      {notice === null ? null : <BotListNotice failed={notice === "failed"} />}
+      <BotListNotice notice={notice} searching={searching} />
     </>
+  );
+}
+
+/** Says below the rows that some may be missing, and why. */
+function BotListNotice(props: {
+  readonly notice: BotListStatus | null;
+  readonly searching: boolean;
+}): ReactNode {
+  const ahead = use(BotsAheadContext) !== null;
+  // A search asks the task itself, so it still waits for its list.
+  const notice = props.searching && ahead ? "pending" : props.notice;
+  if (notice === null) return null;
+  if (notice === "failed") return <PanelListFailure list="bots" />;
+  return (
+    <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
+      Loading bots…
+    </p>
   );
 }
 

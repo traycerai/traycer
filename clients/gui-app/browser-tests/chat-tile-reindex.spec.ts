@@ -946,9 +946,9 @@ test("Focused opens a shared window at its one reply while the earlier page is h
   await page.waitForFunction(() => "__resetTile" in window);
   await page.evaluate(() => window.__resetTile.start());
   await ready(page, "focused");
-  await expect(
-    page.locator('[data-row-key="assistant:row-392-turn"]'),
-  ).toBeVisible();
+  const reply = page.locator('[data-row-key="assistant:row-392-turn"]');
+  await expect(reply).toBeVisible();
+  await expect(reply).toBeInViewport();
   const { pages, held } = await page.evaluate(() => window.__resetTile.state());
   expect(held).toBe(1);
   expect(pages).toEqual([[356, 384]]);

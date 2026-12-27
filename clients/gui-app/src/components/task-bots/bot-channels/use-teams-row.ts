@@ -472,7 +472,12 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
         args.onPick();
       },
       rename: args.onRename,
-      open: (url) => void openLink(url, "app", null),
+      open: (url) =>
+        void openLink(
+          url,
+          url === connectedAppOf(app)?.openUrl ? "service" : "app",
+          null,
+        ),
       write,
       leave: () => {
         setAsking(false);

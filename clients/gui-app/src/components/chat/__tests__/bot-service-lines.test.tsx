@@ -587,6 +587,24 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     },
   );
 
+  it("hides a taken live Discord name while keeping another server's lost row", async () => {
+    const server = new SlackChatServer(NONE);
+    const discord = new BotDiscordWorld(
+      "name-taken-live-and-lost",
+      { taskId: EPIC_ID, botOwnerKey: "user-1", botChatId: BOT },
+      "Reviewer",
+    );
+    server.base.state.onDiscord = (request) =>
+      Promise.resolve(discord.answer(request) ?? { kind: "not_found" });
+    keptOutOf("discord", BOT, "removed");
+    mountBotLines(server, {});
+
+    await waitFor(() => {
+      expect(screen.queryByText("Acme HQ already has @Reviewer")).toBeNull();
+      expect(screen.getByText("Removed from Acme Community")).toBeDefined();
+    });
+  });
+
   it("keeps a removed bot's line through Add again until it is in Slack", async () => {
     const gate = Promise.withResolvers<void>();
     const server = new SlackChatServer(NONE);

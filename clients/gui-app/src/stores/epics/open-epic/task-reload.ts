@@ -1,6 +1,7 @@
 import type { ReplicaResetCause } from "@traycer-clients/shared/replica-runtime/replica";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { namesTaskEnd } from "@/stores/chats/opening-taken-back";
 
 /**
  * When a task that is on screen stays there while it loads again.
@@ -17,11 +18,14 @@ type TaskAccess = Pick<
 >;
 
 function mayStillSeeTask(access: TaskAccess): boolean {
-  return (
-    !access.accessLost &&
-    access.epicDeleted === null &&
-    actingPermissionRole(access) !== null
-  );
+  return !isGone(access) && actingPermissionRole(access) !== null;
+}
+
+/** Whether the viewer has lost the task: access to it, or the task itself. */
+function isGone(
+  access: Pick<OpenEpicState, "accessLost" | "epicDeleted">,
+): boolean {
+  return access.accessLost || access.epicDeleted !== null;
 }
 
 /**
@@ -59,11 +63,39 @@ export function reloadKeepsTask(
 
 /**
  * Whether the task's content belongs on screen: its records are current, or
- * they are the last ones known and it is loading again. For what is drawn
- * only. A check that needs current records reads `snapshotLoaded`.
+ * they are the last ones known and it is loading again. Not while its computer
+ * has taken back what it showed of the task ahead of its answer. For what is
+ * drawn only. A check that needs current records reads `snapshotLoaded`.
  */
 export function showsTask(
-  state: Pick<OpenEpicState, "snapshotLoaded" | "reloading"> & TaskAccess,
+  state: Pick<OpenEpicState, "snapshotLoaded" | "reloading"> &
+    TaskAccess &
+    TakenBack,
 ): boolean {
+  if (isTakenBack(state)) return false;
   return state.snapshotLoaded || (state.reloading && mayStillSeeTask(state));
+}
+
+type TakenBack = Pick<
+  OpenEpicState,
+  | "aheadTakenBack"
+  | "chatRecordListAuthoritative"
+  | "chatRecordListFailed"
+  | "accessLost"
+  | "epicDeleted"
+>;
+
+/**
+ * Whether the task's computer has taken back what it showed ahead of its
+ * answer, and none is there. The task's list, or its failure, is one, but not
+ * for a viewer who has lost the task.
+ */
+export function isTakenBack(state: TakenBack): boolean {
+  const { aheadTakenBack } = state;
+  const listAnswered =
+    state.chatRecordListAuthoritative || state.chatRecordListFailed;
+  return (
+    aheadTakenBack !== null &&
+    (namesTaskEnd(aheadTakenBack) || isGone(state) || !listAnswered)
+  );
 }

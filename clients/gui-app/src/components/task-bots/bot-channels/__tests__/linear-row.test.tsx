@@ -279,21 +279,21 @@ describe("Linear's row", () => {
       key: null,
       allowed: true,
       read: true,
-      url: "https://linear.app",
+      url: "https://linear.app/",
     },
     {
       when: "the viewer may not read the environment",
       key: "acme",
       allowed: false,
       read: true,
-      url: "https://linear.app",
+      url: "https://linear.app/",
     },
     {
       when: "the read has no data yet",
       key: "acme",
       allowed: true,
       read: false,
-      url: "https://linear.app",
+      url: "https://linear.app/",
     },
   ])("opens $url when $when", async ({ key, allowed, read, url }) => {
     Object.assign(workspace, { key, allowed, read });
