@@ -132,7 +132,9 @@ export function sharedTeamsBots(usage: ConnectorUsageRead): TeamsBots | null {
       provider === "teams" && installKey !== TEAMS_OWN_APPS_USAGE_KEY,
   );
   if (shared === undefined) return null;
-  return shared.complete ? { bots: shared.bots, more: null } : UNREAD;
+  return shared.complete
+    ? { bots: shared.bots, more: shared.more ?? null }
+    : UNREAD;
 }
 
 export function noTeamsBots(read: TeamsBots | null): boolean {

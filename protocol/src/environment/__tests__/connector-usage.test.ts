@@ -12,6 +12,7 @@ import {
   type GithubConnectorAccount,
 } from "../connector-installs";
 import {
+  connectorUnnamedBots,
   connectorUsageBots,
   teamsUsage,
   webhookUsageBots,
@@ -803,6 +804,7 @@ describe("connector usage projection", () => {
     expect(teamsUsage(usage([completeRow]))).toEqual({
       bots: [BOT],
       more: 3,
+      unnamed: 0,
     });
     expect(
       teamsUsage(
@@ -816,7 +818,36 @@ describe("connector usage projection", () => {
           },
         ]),
       ),
-    ).toEqual({ bots: [BOT], more: null });
+    ).toEqual({ bots: [BOT], more: null, unnamed: 0 });
+  });
+});
+
+describe("bots that a row only counts", () => {
+  const row = (provider: string, installKey: string, more: number) => ({
+    provider,
+    installKey,
+    complete: true,
+    bots: [BOT],
+    total: 1,
+    moreBots: true,
+    more,
+  });
+
+  it("belong to the service's own install", () => {
+    expect(
+      connectorUnnamedBots(
+        service("linear", "connected"),
+        usage([row("linear", INSTALL_KEY, 43), row("linear", "earlier", 5)]),
+      ),
+    ).toBe(43);
+  });
+
+  it("add to those that bots' own Teams apps count", () => {
+    expect(
+      teamsUsage(
+        usage([row("teams", "shared", 43), row("teams", "own-apps", 2)]),
+      ),
+    ).toEqual({ bots: [BOT], more: 45, unnamed: 43 });
   });
 });
 

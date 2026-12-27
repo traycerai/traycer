@@ -368,7 +368,7 @@ const usageInstall = lazySchema(() => {
      * Null when it is no longer known.
      */
     connectedBy: identifier.nullable().optional(),
-    /** There are bots here that this reader may not see. */
+    /** There are bots here that this answer doesn't name. */
     moreBots: z.literal(true).optional(),
   };
   return z.discriminatedUnion("complete", [
@@ -378,7 +378,8 @@ const usageInstall = lazySchema(() => {
         /** In addition to the configured bots. Null when the directory exceeded its budget. */
         githubNamedBots: z.array(usageBot).max(2000).nullable().optional(),
         /**
-         * On the row of bots' own Teams apps: how many more bots a Disconnect
+         * How many bots there are beyond the 1,000 that a row names.
+         * On the row of bots' own Teams apps also how many more a Disconnect
          * ends. This person can't see them, or their app isn't in Teams: it is
          * being made, waits for a Teams administrator, or was turned down.
          */
