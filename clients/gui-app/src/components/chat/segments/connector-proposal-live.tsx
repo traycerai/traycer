@@ -7,7 +7,7 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import {
   githubChoiceMatches,
-  hasBotsInJira,
+  connectsJiraTools,
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
 import {
@@ -1515,7 +1515,7 @@ function LiveCardFace(props: LiveCardFaceProps): ReactNode {
       workspace={props.workspace}
       connectedBy={props.connectedBy}
       forNotes={card.purpose === "notes"}
-      toolsAlone={hasBotsInJira(props.service)}
+      toolsAlone={connectsJiraTools(props.service)}
       waiting={waiting}
       connected={props.connected}
       dismissed={false}

@@ -108,6 +108,17 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 installLiveHarness();
 
+const LOST_JIRA = {
+  id: "77777777-7777-4777-8777-777777777777",
+  environmentId: ENVIRONMENT_ID,
+  provider: "jira",
+  vendorAccountId: "site-1",
+  vendorAccountLabel: "Acme",
+  botAddress: null,
+  status: "disconnected",
+  statusReason: "credential_revoked",
+};
+
 function mountFailedEnvironmentList(
   path: "personal-directory" | "full-list",
   peerBlockId: string | undefined,
@@ -543,27 +554,61 @@ describe("ConnectorProposalLive", () => {
   });
 
   it.each([
-    [0, "Connect Atlassian (Jira, Confluence) to Personal"],
-    [1, "Connect tools for Atlassian (Jira, Confluence)"],
-  ])("with %i bots in Jira says what is left: %s", async (count, title) => {
-    const { connectors } = listed("atlassian", "disconnected");
-    harness.servicesRoute = () =>
-      jsonResponse(200, {
-        connectors: connectors.map((row) => ({
-          ...row,
-          jiraBots: { count, siteUrls: [] },
-        })),
+    ["no bot is in Jira", 0, { tools: "disconnected", events: null }, false],
+    ["a bot is", 1, { tools: "disconnected", events: null }, true],
+    [
+      "the shared connection lost its sign-in",
+      1,
+      { tools: "disconnected", events: "credential_revoked" },
+      false,
+    ],
+    [
+      "no tools are offered",
+      1,
+      { tools: null, events: "never-connected" },
+      false,
+    ],
+  ] as const)(
+    "says what Connect asks for when %s",
+    async (_when, count, { tools, events }, toolsAlone) => {
+      const { connectors } = listed("atlassian", "disconnected");
+      const lost = events === "credential_revoked";
+      harness.servicesRoute = () =>
+        jsonResponse(200, {
+          connectors: connectors.map((row) => ({
+            ...row,
+            tools: tools === null ? null : row.tools,
+            events:
+              events === null
+                ? null
+                : { status: "disconnected", installs: lost ? [LOST_JIRA] : [] },
+            actionSnapshot: {
+              tools: null,
+              install: lost
+                ? {
+                    installKey: LOST_JIRA.id,
+                    ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+                    credentialRevision: 1,
+                  }
+                : null,
+            },
+            jiraBots: { count, siteUrls: [] },
+          })),
+        });
+      renderLive({
+        catalogueId: "atlassian",
+        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+        connect: vi.fn(),
+        dismiss: vi.fn(),
       });
-    renderLive({
-      catalogueId: "atlassian",
-      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      connect: vi.fn(),
-      dismiss: vi.fn(),
-    });
 
-    expect(await screen.findByText(markedLine(title))).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
-  });
+      const title = toolsAlone
+        ? "Connect tools for Atlassian (Jira, Confluence)"
+        : "Connect Atlassian (Jira, Confluence) to Personal";
+      expect(await screen.findByText(markedLine(title))).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    },
+  );
 
   it.each([
     ["isn't offered", null],
