@@ -29,7 +29,8 @@ import {
 import {
   openingPreviews,
   openingQueueItems,
-  queueOpeningFollowUp,
+  enqueueFollowUp,
+  useOpeningPress,
   useChatTileOpening,
   type ChatTileOpening,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
@@ -114,6 +115,7 @@ function OpeningChatDockOwner(
     initial !== null &&
     openingQueueItems(initial.rows.followUps, steerByDefault).length > 0;
   const unsent = useUnsentOpeningDraft(chat.epicId);
+  const capturePress = useOpeningPress(chat, focused);
   // The box's own settings, folders and Enter, from the first message, until
   // the live chat's composer takes the box over.
   const preLive = useMemo<OpeningComposerPreLive | null>(
@@ -132,8 +134,16 @@ function OpeningChatDockOwner(
                 viewTabId={tile.viewTabId}
               />
             ),
-            onSubmitMessage: (input) =>
-              queueOpeningFollowUp(chat, input, steerByDefault),
+            onSubmitMessage: (input) => {
+              const current = capturePress();
+              const held = pendingTaskText(chat.epicId);
+              return enqueueFollowUp(
+                chat,
+                input,
+                steerByDefault,
+                () => current() && pendingTaskText(chat.epicId) === held,
+              );
+            },
             topSpacing: lineDrawn || queued ? "connected" : "normal",
             openingDraft: unsent,
             sendDisabled: false,
@@ -146,6 +156,7 @@ function OpeningChatDockOwner(
             stopDisabled: false,
           },
     [
+      capturePress,
       chat,
       focused,
       lineDrawn,

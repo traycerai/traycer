@@ -1,3 +1,6 @@
+import { toast } from "sonner";
+import { appLogger } from "@/lib/logger";
+import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { returningMessages } from "@/lib/bots-in-tasks/sent-draft-box";
 import {
@@ -91,7 +94,14 @@ export function useOpeningPress(chat: OpeningChat | null, active: boolean) {
     () => () => {
       generation.current += 1;
     },
-    [chat, active],
+    [
+      active,
+      chat?.chatId,
+      chat?.epicId,
+      chat?.hostId,
+      chat?.userId,
+      chat?.sentDraftId,
+    ],
   );
   return useCallback(() => {
     const atPress = generation.current;
@@ -451,7 +461,38 @@ type FollowUpInput = Pick<
   | "deliveryPolicy"
 >;
 
+function refuseOpening(chat: OpeningChat, reason: string): false {
+  appLogger.info("[composer] opening follow-up refused", {
+    chatId: chat.chatId,
+    hostId: chat.hostId,
+    reason,
+  });
+  return false;
+}
+
 export function enqueueFollowUp(
+  chat: OpeningChat,
+  input: FollowUpInput,
+  steer: boolean,
+  stillEditing: (() => boolean) | null,
+): boolean | Promise<boolean> {
+  const accepted = tryEnqueueFollowUp(chat, input, steer, stillEditing);
+  // Only the opening queue knows this promise represents storage, not a
+  // dismissed consent dialog. A refusal is relevant only to the original box.
+  if (typeof accepted === "boolean" || chat.sentDraftId || !stillEditing)
+    return accepted;
+  const lifetime = captureDraftOwnerLifetime();
+  return accepted.then((ok) => {
+    if (!ok && stillEditing() && draftOwnerLifetimeCurrent(lifetime)) {
+      toast.info("Couldn't confirm the send. Try again.", {
+        id: `chat-composer-send-disabled:${chat.chatId}`,
+      });
+    }
+    return ok;
+  });
+}
+
+function tryEnqueueFollowUp(
   chat: OpeningChat,
   input: FollowUpInput,
   steer: boolean,
@@ -459,18 +500,20 @@ export function enqueueFollowUp(
 ): boolean | Promise<boolean> {
   const store = useInitialChatHandoffStore.getState();
   const handoff = selectOpeningHandoff(store, chat);
-  if (handoff === null || handoff.messageId === null) return false;
+  if (handoff === null || handoff.messageId === null)
+    return refuseOpening(chat, "missing-handoff");
   const draft = sentDraftScope(handoff);
   if (
     !queueCarries(chat, input, draft ? input.settings : handoff.settings, steer)
   )
-    return false;
+    return refuseOpening(chat, "unsupported-options");
   const text = typedText(input.content);
   const content = queuedContent(input, handoff, draft !== null);
-  if (content === null) return false;
+  if (content === null) return refuseOpening(chat, "unsupported-content");
   const drafts = input.restore.draftDeliveries ?? [];
   const hasDraft = drafts.length > 0;
-  if (!draftsMatchChat(chat, drafts)) return false;
+  if (!draftsMatchChat(chat, drafts))
+    return refuseOpening(chat, "draft-address");
   const deliveryPolicy: OpeningFollowUpDeliveryPolicy = steer
     ? "after_safe_point"
     : "after_turn";
@@ -485,7 +528,9 @@ export function enqueueFollowUp(
     ...(hasDraft ? { desktopDraft: true as const } : {}),
   };
   if (isBrowserOpening(handoff))
-    return appendBrowserFollowUp(handoff, item, stillEditing);
+    return appendBrowserFollowUp(handoff, item, stillEditing).then(
+      (ok) => ok || refuseOpening(chat, "browser-handoff"),
+    );
   if (!draft)
     return appendFollowUp(chat, input, handoff, { item, first: false });
   const lifetime = captureDraftOwnerLifetime();
@@ -500,18 +545,20 @@ export function enqueueFollowUp(
       !draftOwnerLifetimeCurrent(lifetime) ||
       (stillEditing && !stillEditing())
     )
-      return false;
-    if (!previewStillAccepts(preview, draft)) return false;
-    if (signedInUserId(useAuthStore.getState()) !== draft.userId) return false;
+      return refuseOpening(chat, "press-ended");
+    if (!previewStillAccepts(preview, draft))
+      return refuseOpening(chat, "preview-ended");
+    if (signedInUserId(useAuthStore.getState()) !== draft.userId)
+      return refuseOpening(chat, "signed-out");
     const row = refreshInitialHandoff(draft, false);
-    if (row === undefined) return false;
+    if (row === undefined) return refuseOpening(chat, "read-failed");
     if (
       !row &&
       (handoff === draft ||
         useInitialChatHandoffStore.getState().sentDrafts.get(handoff.key) !==
           handoff)
     )
-      return false;
+      return refuseOpening(chat, "handoff-ended");
     const current = row ?? draft;
     if (
       current.clientActionId !== draft.clientActionId ||
@@ -519,9 +566,9 @@ export function enqueueFollowUp(
       current.hostId !== chat.hostId ||
       current.chatId !== chat.chatId
     )
-      return false;
+      return refuseOpening(chat, "destination-changed");
     return appendFollowUp(chat, input, current, { item, first: !row });
-  }).catch(() => false);
+  }).catch(() => refuseOpening(chat, "storage-lock"));
 }
 
 function previewStillAccepts(
@@ -542,23 +589,24 @@ function appendFollowUp(
   handoff: InitialChatHandoff,
   { item, first }: { item: TaskFollowUp; first: boolean },
 ): boolean {
-  if (!handoff.messageId) return false;
+  if (!handoff.messageId) return refuseOpening(chat, "missing-first-message");
   const store = useInitialChatHandoffStore.getState();
   const previous = selectUnsettledFollowUps(store, handoff);
   const queued = [...previous, item];
   if (first) {
-    if (!saveSentDraftQueue({ ...handoff, followUps: queued })) return false;
+    if (!saveSentDraftQueue({ ...handoff, followUps: queued }))
+      return refuseOpening(chat, "save-queue");
   } else if (
     !store.attachFollowUps(handoff, chat.chatId, handoff.messageId, queued)
   )
-    return false;
+    return refuseOpening(chat, "save-queue");
   const drafts = input.restore.draftDeliveries ?? [];
   const deliveryPolicy = item.deliveryPolicy ?? "after_turn";
   const content = item.content ?? input.content;
   if (drafts.length === 0) return true;
   // Main must take this exact revision before the editor can be cleared.
   // Dispatch will use the same ids and submission, even after a reload.
-  if (
+  const take = (deliveries: typeof drafts) =>
     handoff.userId !== null &&
     trackDesktopChatDraftSend(
       {
@@ -568,7 +616,7 @@ function appendFollowUp(
         chatId: chat.chatId,
       },
       item.messageId,
-      drafts,
+      deliveries,
       {
         clientActionId: item.clientActionId,
         content,
@@ -580,12 +628,69 @@ function appendFollowUp(
           ? { fallbackDeliveryPolicy: "after_turn" }
           : {}),
       },
-    )
-  )
-    return true;
+    );
+  if (take(drafts)) return true;
+  const fresh = currentOpeningDraft(chat, input, drafts);
+  if (fresh && take(fresh)) return true;
   if (first) store.consume(handoff);
   else store.attachFollowUps(handoff, chat.chatId, handoff.messageId, previous);
-  return false;
+  return refuseOpening(chat, "desktop-draft-take");
+}
+
+type Deliveries = NonNullable<
+  ChatComposerSubmitInput["restore"]["draftDeliveries"]
+>;
+
+/** The opening editor can leave its displayed id behind when the live
+ * editor takes over. Retry only that stale take, with the same action ids.
+ * Never take another editor's newer text or change the other draft debts. */
+function currentOpeningDraft(
+  chat: OpeningChat,
+  input: FollowUpInput,
+  drafts: Deliveries,
+): Deliveries | null {
+  const index = drafts.findIndex(
+    (d) =>
+      d.sourceChatId === chat.chatId &&
+      d.source?.address.kind === "chat-composer" &&
+      d.target.accountId === chat.userId &&
+      d.target.hostId === chat.hostId,
+  );
+  if (
+    index < 0 ||
+    !chat.userId ||
+    signedInUserId(useAuthStore.getState()) !== chat.userId
+  )
+    return null;
+  const current = readComposerDraftSnapshot(chat);
+  if (
+    !current.draftId ||
+    current.draftId === drafts[index].draftId ||
+    !jsonValuesEqual(current.content, input.restore.content) ||
+    current.browserAnnotations.length !== 0
+  )
+    return null;
+  const fresh = captureComposerDraftDeliveries(
+    {
+      address: chat,
+      submittedContent: input.restore.content,
+      displayedDraftId: current.draftId,
+    },
+    chat.hostId,
+  ).draftDeliveries;
+  if (
+    !fresh ||
+    fresh.length !== drafts.length ||
+    fresh[index].draftId !== current.draftId ||
+    !jsonValuesEqual(
+      fresh[index].source?.address,
+      drafts[index].source?.address,
+    ) ||
+    !jsonValuesEqual(fresh[index].target, drafts[index].target) ||
+    !drafts.every((d, i) => i === index || jsonValuesEqual(d, fresh[i]))
+  )
+    return null;
+  return fresh;
 }
 
 function draftsMatchChat(
