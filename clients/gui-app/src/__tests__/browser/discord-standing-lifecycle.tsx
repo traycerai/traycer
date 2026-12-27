@@ -49,6 +49,7 @@ declare global {
   interface Window {
     __discordStandingLifecycle?: {
       resolveInitial(): void;
+      isSettled(): boolean;
       removeGrant(): Promise<void>;
     };
   }
@@ -160,6 +161,10 @@ if (cardType === "file-edits") {
       });
     },
   };
+  const standingKey = botConnectorQueryKeys.standing(
+    { client, signIn: client.signIn() },
+    botKey,
+  );
   window.__discordStandingLifecycle = {
     resolveInitial: () => {
       if (resolveFirst === null)
@@ -169,14 +174,13 @@ if (cardType === "file-edits") {
       resolveFirst({ kind: "ok", answer: { op: "standing.list", standing } });
       resolveFirst = null;
     },
+    isSettled: () => {
+      const state = queryClient.getQueryState(standingKey);
+      return state?.status === "success" && state.fetchStatus === "idle";
+    },
     removeGrant: async () => {
       standing = [];
-      await queryClient.invalidateQueries({
-        queryKey: botConnectorQueryKeys.standing(
-          { client, signIn: client.signIn() },
-          botKey,
-        ),
-      });
+      await queryClient.invalidateQueries({ queryKey: standingKey });
     },
   };
   recordNegotiatedHostMethods("host-a", ["chat.connectorProposal"]);

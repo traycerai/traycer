@@ -1,10 +1,17 @@
 import { expect, test } from "@playwright/test";
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  centreOf,
+  fixture,
+  nextFrames,
+  type Box,
+} from "./support/fixtures.ts";
 
 declare global {
   interface Window {
     __discordStandingLifecycle?: {
       resolveInitial(): void;
+      isSettled(): boolean;
       removeGrant(): Promise<void>;
     };
   }
@@ -13,49 +20,89 @@ declare global {
 const STANDING_LABEL =
   "Allow this bot to join other Discord servers without asking";
 
-for (const width of [335, 390, 1280]) {
-  test(`Discord standing changes from loading to granted to removed at ${width}px`, async ({
+const COLUMN_WIDTHS = [158, 335, 390, 480, 520, 600, 780] as const;
+
+for (const placement of ["top", "bottom"] as const) {
+  test(`Discord standing keeps Not now anchored at all seven column widths (${placement})`, async ({
     page,
   }) => {
-    await page.setViewportSize({ width, height: 860 });
-    await page.goto(`${fixture("discord-standing-lifecycle")}?width=${width}`);
+    await page.setViewportSize({ width: 1200, height: 844 });
+    await page.goto(`${fixture("discord-standing-lifecycle")}?width=780`);
+    const column = page.getByTestId("request-column");
+    // Model a chat following its last item: the lower edge stays put
+    // even when the row grows or shrinks after a permission read.
+    if (placement === "bottom") {
+      await page.addStyleTag({
+        content:
+          '[data-testid="request-column"] { position: fixed; bottom: 0; inset-inline: 0; }',
+      });
+    }
     await expect(
       page.getByRole("button", { name: "Allow", exact: true }),
     ).toBeVisible();
     const notNow = page.getByRole("button", { name: "Not now", exact: true });
     await expect(notNow).toBeVisible();
-    await page.evaluate(() => document.fonts.ready);
-    await nextFrames(page, 2);
-    const before = await boxOf(notNow);
+    const reserved = page.getByText(STANDING_LABEL, { exact: true });
     const grant = page.getByRole("button", {
       name: STANDING_LABEL,
       exact: true,
     });
-    await expect(grant).toHaveCount(0);
-    await page.evaluate(() =>
-      window.__discordStandingLifecycle?.resolveInitial(),
-    );
-    await expect(page.getByText(STANDING_LABEL, { exact: true })).toHaveCount(
-      0,
-    );
-    await nextFrames(page, 2);
-    const granted = await boxOf(notNow);
-    await page.evaluate(() => window.__discordStandingLifecycle?.removeGrant());
-    await expect(grant).toBeVisible();
-    await nextFrames(page, 2);
-    const offered = await boxOf(grant);
-    expect(await boxOf(notNow)).toEqual(before);
-    expect(granted).toEqual(before);
-    expect(offered.y).toBeGreaterThanOrEqual(before.y + before.height);
-    expect(
-      await notNow.evaluate((button, box) => {
-        const hit = document.elementFromPoint(
-          box.x + box.width / 2,
-          box.y + box.height / 2,
+    const initial = new Map<number, { card: Box; dismiss: Box }>();
+
+    for (const state of ["loading", "granted", "revoked"] as const) {
+      if (state === "granted") {
+        await page.evaluate(() =>
+          window.__discordStandingLifecycle?.resolveInitial(),
         );
-        return hit !== null && button.contains(hit);
-      }, before),
-    ).toBe(true);
+        await page.waitForFunction(
+          () => window.__discordStandingLifecycle?.isSettled() === true,
+        );
+        await nextFrames(page, 2);
+      }
+      if (state === "revoked") {
+        await page.evaluate(() =>
+          window.__discordStandingLifecycle?.removeGrant(),
+        );
+        await expect(grant).toBeVisible();
+      } else {
+        await expect(reserved).toBeDisabled();
+        await expect(reserved).toHaveAttribute("aria-hidden", "true");
+        await expect(reserved).toBeHidden();
+        await expect(grant).toHaveCount(0);
+      }
+
+      for (const width of COLUMN_WIDTHS) {
+        await column.evaluate((element, nextWidth) => {
+          element.style.width = `${String(nextWidth)}px`;
+        }, width);
+        await nextFrames(page, 2);
+        const card = await boxOf(column);
+        const dismiss = await boxOf(notNow);
+        expect(card.width).toBe(width);
+        if (placement === "bottom")
+          expect(card.y + card.height).toBeCloseTo(844, 0);
+        else expect(card.y).toBe(0);
+        if (state === "loading") initial.set(width, { card, dismiss });
+        else
+          expect({ card, dismiss }, `${state} at ${width}px`).toEqual(
+            initial.get(width),
+          );
+
+        const centre = await centreOf(notNow);
+        expect(
+          await notNow.evaluate(
+            (button, point) =>
+              button.contains(document.elementFromPoint(point.x, point.y)),
+            centre,
+          ),
+        ).toBe(true);
+        if (state === "revoked") {
+          expect((await boxOf(grant)).y).toBeGreaterThanOrEqual(
+            dismiss.y + dismiss.height,
+          );
+        }
+      }
+    }
   });
 }
 
