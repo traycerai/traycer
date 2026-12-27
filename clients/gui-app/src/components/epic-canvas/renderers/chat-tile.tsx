@@ -6182,6 +6182,7 @@ function useChatTileSessionViewModel(
         s.interviewDeliveryRetryProtocolSupported,
       turnInProgress: s.turnInProgress,
       pendingApprovals: s.pendingApprovals,
+      pendingRequests: s.pendingRequests,
       pendingFileEditApprovals: s.pendingFileEditApprovals,
       pendingInterviews: s.pendingInterviews,
       accumulatedFileChanges: s.accumulatedFileChanges,
@@ -6705,6 +6706,7 @@ function useChatTileSessionViewModel(
       liveAssistantMessage,
       activeTurn: state.activeTurn,
       pendingApprovals: state.pendingApprovals,
+      pendingRequests: state.pendingRequests,
       pendingFileEditApprovals: state.pendingFileEditApprovals,
       pendingInterviews: state.pendingInterviews,
       // Narrowed, not the raw `state.runStatus`: this drives the per-row

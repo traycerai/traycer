@@ -214,9 +214,9 @@ function lineAnchor(walk: Walk, part: OutsidePart): ActivityAnchor {
   }
   if (!walk.after) return "";
   const key = activitySourceId(walk.after);
-  return key === activitySourceId(part.row)
-    ? ["part", key, walk.after.key]
-    : key;
+  if (key === activitySourceId(part.row)) return ["part", key, walk.after.key];
+  // The first steer renames the existing assistant row after acceptance.
+  return key.startsWith("assistant:") ? key.replace(/:part:0$/, "") : key;
 }
 
 function addPart(walk: Walk, part: OutsidePart): void {

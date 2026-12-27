@@ -152,13 +152,21 @@ function supportHistory(count: number, answers: number, channels: number) {
   const arrivals = Array.from({ length: channels }, (_, i) =>
     outsideRow({ ...priya("channel-" + i, 70 + i), place: i ? ALERTS : ENG }),
   );
-  return [
-    ...requests,
-    turn("posts", 30, posts),
-    approval,
-    ...arrivals,
-    ownerRow("error", 140),
-  ];
+  return drawRun(
+    [
+      ...requests,
+      turn("posts", 30, posts),
+      approval,
+      ...arrivals,
+      ownerRow("error", 140),
+    ],
+    {
+      events: [event("turn.started", "permission", requests[0].messageId, 60)],
+      activeTurn: null,
+    },
+    [],
+    asListed,
+  );
 }
 
 it.each([
@@ -168,7 +176,7 @@ it.each([
   "holds the Support history as one picture at $width px during ten arrivals",
   ({ height, line, approval }) => {
     const owner = {};
-    const prior = draw(supportHistory(24, 24, 51), [], asListed);
+    const prior = supportHistory(24, 24, 51);
     expect(
       [...prior.lines.values()].map(({ count, answered }) => [count, answered]),
     ).toEqual([
@@ -185,7 +193,7 @@ it.each([
       atEnd: false,
       tail: { id: "below-viewport", createdAt: 200 },
     });
-    const partial = draw(supportHistory(22, 21, 50), [], asListed);
+    const partial = supportHistory(22, 21, 50);
     expect(
       [...partial.lines.values()].map(({ count, answered }) => [
         count,
@@ -368,7 +376,7 @@ it("shows a local send, question and approval, then the stopped reply during a r
   const { frame } = replacing(opening.rows);
   const live = [...opening.rows, ...next([pending, asking])];
   expect(visible(frame(live).rows)).toEqual(visible(live));
-  const approval = draw(supportHistory(1, 1, 1), [], asListed).rows[1];
+  const approval = supportHistory(1, 1, 1).rows[1];
   expect(frame([...live, approval]).rows.at(-1)).toMatchObject({
     model: { segments: [{ kind: "approval" }] },
   });
@@ -748,17 +756,25 @@ it.each([false, true])(
         splitLongTurns: true,
         oldHistory: null,
       }),
-      ...draw(
+      ...drawRun(
         [
+          outsideRow(priya("request", 11)),
           turn("p", 12, [permission(12)]),
           ...Array.from({ length: 20 }, (_, i) =>
             ownerRow("later" + i, 15 + i),
           ),
         ],
+        {
+          events: [event("turn.started", "p", "request", 12)],
+          activeTurn: null,
+        },
         [],
         asListed,
-      ).rows,
+      ).rows.slice(1),
     ];
+    expect(live[2]).toMatchObject({
+      model: { segments: [{ kind: "approval", id: "perm" }] },
+    });
     const rows = [...old.rows, ...live];
     const held = heldPresentation({
       owner,
@@ -911,8 +927,15 @@ it("preserves the exact list order of generated chats through invalidation", () 
 
 it("reads a mixed gap without drawing a new row until its approval arrives", () => {
   const saved = draw([outsideRow(priya("incoming", 1))], [], asListed);
-  const approval = draw([turn("followup", 2, [permission(3)])], [], asListed)
-    .rows[0];
+  const approval = drawRun(
+    [outsideRow(priya("incoming", 1)), turn("followup", 2, [permission(3)])],
+    {
+      events: [event("turn.started", "followup", "incoming", 2)],
+      activeTurn: null,
+    },
+    [],
+    asListed,
+  ).rows[1];
   const entry = skeletonEntry(approval.key);
   const window = windowOf({
     rowCount: 2,

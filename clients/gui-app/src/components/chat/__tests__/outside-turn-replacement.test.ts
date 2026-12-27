@@ -1,4 +1,19 @@
-import { cleanup } from "@testing-library/react";
+import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import type { RuntimeEvent } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  event,
+  steer,
+  alert,
+  requestRow,
+} from "@/components/courier/__tests__/courier-webhook-folds-support";
+import {
+  permissionRequest,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
+import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
+import { useRenderedMessages } from "@/stores/chats/rendered-messages";
+import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import { buildTranscriptRecordLookup } from "@traycer/protocol/persistence/chat-transcript/read-range";
@@ -10,10 +25,13 @@ import {
 } from "@traycer/protocol/persistence/epic/schemas";
 import { heldPresentation } from "../drawn-transcript-screen";
 import {
+  type ContentBlock,
+  agentRow,
   outsideRow,
   ownerRow,
   priya,
-  renderRows,
+  DISPLAY,
+  renderedInput,
   turn,
   words,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
@@ -97,16 +115,28 @@ function history(messages: Message[], activeTurnId: string | null) {
   };
 }
 
-function reader() {
+function reader(opened: ReadonlySet<string>) {
   const project = createActivityProjection();
   return (state: ChatSessionState) => {
     const window = state.transcriptWindow;
     const owner = window.screenScope;
     if (!owner) throw new Error("Missing transcript screen");
-    const messages = renderRows(
+    const input = renderedInput(
       state.messages.map((message) => messageSchema.parse(message)),
       state,
     );
+    const messages = renderHook(() =>
+      useRenderedMessages(
+        {
+          ...input,
+          liveAssistantMessage: state.liveAssistantMessage,
+          pendingApprovals: state.pendingApprovals,
+          pendingRequests: state.pendingRequests,
+          pendingInterviews: state.pendingInterviews,
+        },
+        DISPLAY,
+      ),
+    ).result.current;
     const rendered = projectActivityTranscript({
       messages,
       judgingApprovalIds: new Set(),
@@ -124,7 +154,7 @@ function reader() {
       carried: window.carriedSkeleton,
       awaitingIndex: !window.skeletonComplete,
       turnEvents: outsideTurnEvents(messages),
-      opened: new Set(),
+      opened,
     });
     const held = heldPresentation({ owner, identity, window, rows, rendered });
     const drawn = held?.rows ?? rows;
@@ -166,7 +196,7 @@ it("keeps six closed lines and the new seventh at every Support turn frame", () 
   });
   const stream = streamAt(session, 0);
   const cb = stream.callbacks;
-  const read = reader();
+  const read = reader(new Set());
   const picture = () => read(handle.store.getState());
   const prior = Array.from({ length: 602 }, (_, i) =>
     i < 335 || [336, 425, 470, 515, 560, 601].includes(i)
@@ -352,7 +382,7 @@ it.each([
   });
   const stream = streamAt(session, 0);
   const cb = stream.callbacks;
-  const read = reader();
+  const read = reader(new Set());
   const prior = [outsideRow(priya("arrival", 1)), ownerRow("owner", 2)];
   const first = history(prior, null);
   const records = [
@@ -500,3 +530,226 @@ it.each([
     vi.useRealTimers();
   }
 });
+
+function requestFrames(request: string) {
+  const common = { blockId: "Q2", timestamp: 20 };
+  const deltas: RuntimeEvent[] = [];
+  if (request.endsWith("interview")) {
+    deltas.push({
+      ...common,
+      type: "interview.requested",
+      toolName: "AskUserQuestion",
+      questions: [
+        {
+          question: "Which database?",
+          questionId: null,
+          header: null,
+          options: [],
+          multiSelect: false,
+          allowsCustomAnswer: null,
+        },
+      ],
+    });
+    return {
+      deltas,
+      pending: { pendingInterviews: [{ blockId: "Q2", requestedAt: 20 }] },
+    };
+  }
+  const card: ChatApprovalState = {
+    kind: "tool",
+    approvalId: "Q2",
+    toolName: "Bash",
+    description: "Use Bash?",
+    input: null,
+    planId: null,
+    actions: [],
+    requestedAt: 20,
+    reason: null,
+    reviewing: null,
+  };
+  deltas.push({
+    ...common,
+    type: "approval.requested",
+    toolName: card.toolName,
+    description: card.description,
+  });
+  if (request === "approval")
+    return { deltas, pending: { pendingApprovals: [card] } };
+  const permission = permissionRequest("permission-id", { blockId: "Q2" });
+  permission.payload.approval = { kind: "tool", card };
+  deltas.push({
+    ...common,
+    type: "request.stamped",
+    blockType: "approval",
+    request: stampOf(permission.id, null, null),
+  });
+  return { deltas, pending: { pendingRequests: [permission] } };
+}
+
+const starters = [
+  agentRow("agent-msg-post-reminder-R1", 10),
+  ownerRow("owner", 10),
+];
+const arrivals = [
+  outsideRow({ ...priya("E3", 30), ended: false }),
+  requestRow({
+    ...alert("U3", 30, null),
+    bindingId: "00000000-0000-4000-8000-000000000001",
+  }),
+];
+const requests = [
+  "approval",
+  "permission",
+  "interview",
+  "live approval",
+  "live interview",
+];
+const cases = starters.flatMap((starter) =>
+  arrivals.flatMap((incoming) =>
+    requests.flatMap((request) =>
+      [false, true].map((open) => ({ starter, incoming, request, open })),
+    ),
+  ),
+);
+it.each(cases)(
+  "holds the $request boundary from acceptance ($starter.messageId, $incoming.messageId, open=$open)",
+  ({ starter, incoming, request, open }) => {
+    const session = fakeStreams(true, CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
+    const handle = createChatSessionStore({
+      ...storeOptions(session),
+      transcriptViews: {
+        opensIn: "focused",
+        streamClientFactory: session.factory,
+      },
+    });
+    const stream = streamAt(session, 0);
+    const cb = stream.callbacks;
+    const opened = new Set<string>();
+    const read = reader(opened);
+    const ids = {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hasBinaryPayload: false,
+    } as const;
+
+    const initial = [ownerRow("base", 1), outsideRow(priya("old", 2)), starter];
+    const started = event("turn.started", "R1", starter.messageId, 11);
+    const { deltas, pending } = requestFrames(request);
+    const row = turn(
+      "R1",
+      11,
+      deltas.reduce<ContentBlock[]>(
+        (blocks, delta) => accumulateEvent(blocks, delta),
+        [],
+      ),
+    );
+    const historyOf = (messages: Message[], epoch: number) => {
+      const input = {
+        messages,
+        activeTurnId: "R1",
+        events: [started],
+        chatId: CHAT_ID,
+      };
+      const rows = projectTranscriptRows(input);
+      const { classes } = focusedRowClasses(rows, messages, input.events, null);
+      const entries = buildRowSkeleton(input, () => "", null)
+        .map((entry, i) => ({ ...entry, focusedClass: classes[i] }))
+        .filter((e) => e.focusedClass !== "none");
+      const base = snapshot({
+        rowCount: entries.length,
+        tailFromOrdinal: 0,
+        tailMessages:
+          entries.some((e) => e.rowId === "assistant:R1") || epoch !== 1
+            ? messages
+            : initial,
+      });
+      cb.onWindowedSnapshot(
+        focusedFrame({
+          ...base,
+          snapshot: {
+            ...base.snapshot,
+            transcriptEpoch: epoch,
+            runStatus: "running",
+            activeTurn: {
+              ...runningActiveTurn(),
+              turnId: "R1",
+              userMessageId: starter.messageId,
+              startedAt: 11,
+            },
+            ...pending,
+            tail: {
+              ...base.snapshot.tail,
+              events: input.events,
+              rowIds: entries.map((e) => e.rowId),
+            },
+          },
+        }),
+      );
+      return () =>
+        cb.onSkeletonChunk(
+          hostSkeleton(
+            {
+              entries,
+              rows,
+              lookup: buildTranscriptRecordLookup(messages, input.events),
+            },
+            epoch,
+            { fromOrdinal: 0, toOrdinal: entries.length },
+          ),
+        );
+    };
+    const picture = () =>
+      read(handle.store.getState()).filter(
+        (r) =>
+          typeof r !== "string" || r.startsWith("assistant:") || r === "owner",
+      );
+    try {
+      connect(stream);
+      if (request.startsWith("live")) {
+        historyOf(initial, 0)();
+        for (const delta of deltas)
+          cb.onBlockDelta({ ...ids, kind: "blockDelta", event: delta });
+        if (request === "live interview")
+          cb.onInterviewRequested({
+            ...ids,
+            kind: "interviewRequested",
+            blockId: "Q2",
+            requestedAt: 20,
+          });
+      }
+      historyOf([...initial, row], 1)();
+      const before = picture();
+      const old = before[0];
+      if (open && typeof old !== "string") opened.add(old.key);
+      picture();
+      cb.onMessageAccepted({
+        ...ids,
+        kind: "messageAccepted",
+        message: incoming,
+      });
+      const accepted = picture();
+      const continued = {
+        ...turn("R1", 11, [steer(incoming.messageId, 30)]),
+        messageId: "continued-E3",
+        timestamp: 30,
+      };
+      const publish = historyOf([...initial, row, incoming, continued], 2);
+      const snapshotRows = picture();
+      publish();
+      const indexed = picture();
+      const first = expect.objectContaining({ count: 1 });
+      const prefix = starter.messageId === "owner" ? [first, "owner"] : [first];
+      expect(before).toEqual(prefix);
+      for (const rows of [accepted, snapshotRows, indexed]) {
+        expect(rows).toEqual([
+          ...prefix,
+          expect.stringContaining("assistant:R1"),
+          first,
+        ]);
+        expect(rows.at(-1)).toEqual(accepted.at(-1));
+      }
+    } finally {
+      handle.dispose();
+    }
+  },
+);
