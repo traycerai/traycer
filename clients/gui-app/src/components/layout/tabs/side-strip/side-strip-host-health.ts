@@ -59,14 +59,15 @@ function olderComputerHealth(
 ): HostHealth | null {
   if (
     entry === null ||
+    !isRemoteHostDirectoryEntry(entry) ||
+    entry.sandbox !== null ||
     !hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
   )
     return null;
-  if (isRemoteHostDirectoryEntry(entry)) {
-    if (entry.sandbox !== null) return null;
-    if (entry.remoteStatus.connectivity === "offline") return "offline";
-  }
-  return lease?.dead?.reason === "offline" ? "offline" : "update-required";
+  return entry.remoteStatus.connectivity === "offline" ||
+    lease?.dead?.reason === "offline"
+    ? "offline"
+    : "update-required";
 }
 
 export function hostHealthOf(

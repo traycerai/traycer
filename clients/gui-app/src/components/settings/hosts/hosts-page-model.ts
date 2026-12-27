@@ -557,14 +557,23 @@ function resolveComputerDisplayStatus(
   readonly isOnline: boolean;
   readonly statusWord: string | null;
 } {
+  const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
+  if (scopeHost?.settingUp) {
+    return { dotTone: "idle", isOnline, statusWord: "Setting up" };
+  }
   if (scopeHost?.health.state === "update-required") {
+    // Version is independent of liveness. Only a positive report can put
+    // this remote computer in the batch update.
+    const status = scopeHost.item?.status;
     return {
       dotTone: "idle",
-      isOnline: true,
+      isOnline:
+        !scopeHost.isLocalMachine &&
+        status?.connectivity === "connectable" &&
+        status.clientCloud !== "down",
       statusWord: scopeHost.health.label,
     };
   }
-  const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
   let statusWord: string | null = null;
   if (isThisMac) {
     statusWord = "This Mac";

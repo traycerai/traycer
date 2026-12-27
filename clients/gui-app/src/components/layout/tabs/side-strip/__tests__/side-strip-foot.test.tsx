@@ -25,6 +25,7 @@ import {
 } from "@tanstack/react-router";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -498,13 +499,13 @@ describe("SideStripFoot", () => {
     },
   );
 
-  it("names a 1.x computer before the lease can connect", async () => {
+  it("names a remote 1.x computer before the lease can connect", async () => {
     seedHost("host-a", "Old Mac", "connecting");
+    const base = remoteEntry("host-a", null);
     directoryRef.value = {
       findById: () => ({
-        ...mockLocalHostEntry,
-        hostId: "host-a",
-        version: "1.5.4",
+        ...base,
+        remoteStatus: { ...base.remoteStatus, appVersion: "1.5.4" },
       }),
     };
     renderStrip();
@@ -512,6 +513,23 @@ describe("SideStripFoot", () => {
     expect(dot.getAttribute("aria-label")).toBe("Update required");
     expect(dot.classList.contains("bg-success")).toBe(false);
   });
+
+  it.each(["connecting", "restarting-expected"] as const)(
+    "keeps the local 1.x host %s while Traycer replaces it",
+    async (status) => {
+      seedHost("host-a", "Old Mac", status);
+      directoryRef.value = {
+        findById: () => ({
+          ...mockLocalHostEntry,
+          hostId: "host-a",
+          version: "1.5.4",
+        }),
+      };
+      renderStrip();
+      const dot = await screen.findByTestId("side-strip-host-health");
+      expect(dot.getAttribute("aria-label")).toBe("Host connecting");
+    },
+  );
 
   const PAUSED = {
     state: "paused",

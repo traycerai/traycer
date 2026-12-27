@@ -612,6 +612,35 @@ describe("buildHostScopeOptions settingUp", () => {
     expect(remote?.settingUp).toBe(false);
   });
 
+  it("keeps the local 1.x host setting up until its replacement finishes", () => {
+    const [host] = buildHostScopeOptions({
+      leases: [{ hostId: "host-a", status: "connecting", dead: null }],
+      authorityAttached: true,
+      directory: [entry({ kind: "local", version: "1.5.4" })],
+      registry: [registryItem("Local")],
+      localHostId: "host-a",
+      activeHostId: "host-a",
+      localService: {
+        state: "running",
+        version: "1.5.4",
+        listenUrl: null,
+        pid: null,
+      },
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: true,
+      localHostTerminalRunNote: null,
+      sandboxes: null,
+      sandboxListFailed: false,
+      nowMs: 0,
+    });
+    expect(host.health.state).toBe("online");
+    expect(
+      hostRowDemotion({ host, readRefused: false, outdated: false }),
+    ).toBeNull();
+    expect(composerComputerSubLine(host, false)).toContain("Setting up");
+  });
+
   it("marks nothing when the lane is idle", () => {
     const options = buildHostScopeOptions({
       leases: [],

@@ -83,10 +83,12 @@ export function hostRowDemotion(input: {
 }): "needs-update" | "refused" | null {
   const { host } = input;
   if (host === null || !host.registered) return null;
-  if (!hostListedOffline(host) && hostScopeNeedsUpdate(host))
-    return "needs-update";
-  if (!host.connectable) return null;
-  if (input.outdated) return "needs-update";
+  if (!host.connectable) {
+    return host.health.state === "update-required" && hostScopeNeedsUpdate(host)
+      ? "needs-update"
+      : null;
+  }
+  if (hostScopeNeedsUpdate(host) || input.outdated) return "needs-update";
   return input.readRefused ? "refused" : null;
 }
 

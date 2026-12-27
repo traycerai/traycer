@@ -261,11 +261,13 @@ function withComputerVersion(
   nowMs: number,
 ): HostScopeOption {
   const { entry, item, health } = host;
-  if (host.sandbox !== null) return host;
+  // The local controller can still be replacing the previous host.
+  // Let its setup state and the lease speak for this computer.
+  if (host.isLocalMachine || entry?.kind === "local" || host.sandbox !== null)
+    return host;
   const tooOld =
     entry === null
-      ? !host.isLocalMachine &&
-        hostVersionNeedsUpdate(item?.status.appVersion, MINIMUM_HOST_VERSION)
+      ? hostVersionNeedsUpdate(item?.status.appVersion, MINIMUM_HOST_VERSION)
       : hostScopeNeedsUpdate(host);
   if (!tooOld) return host;
   const remote =
@@ -273,7 +275,6 @@ function withComputerVersion(
       ? entry.remoteStatus
       : null;
   const offline =
-    !host.isLocalMachine &&
     (item?.status ?? remote)?.connectivity === "offline" &&
     (health.state === "unknown" || health.state === "update-required");
   return {
