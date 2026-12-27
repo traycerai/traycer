@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 
 import { CommentThreadSendToChat } from "@/components/comments/comment-thread-send-to-chat";
+import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   chatProjection,
@@ -68,6 +69,7 @@ function thread(threadId: string, quotedText: string): CommentThreadWire {
 
 function sendToTree(
   task: OpenEpicStoreHandle,
+  artifactKind: CommentArtifactKind,
   threads: readonly CommentThreadWire[],
   onQuoted: (() => void) | null,
 ): ReactNode {
@@ -77,7 +79,7 @@ function sendToTree(
         <CommentThreadSendToChat
           epicId={EPIC_ID}
           artifactId={ARTIFACT_ID}
-          artifactKind="html"
+          artifactKind={artifactKind}
           threads={threads}
           onQuoted={onQuoted}
         />
@@ -89,12 +91,14 @@ function sendToTree(
 /** Renders the button, and returns how to give it the thread as it changes. */
 function renderSendTo(
   task: OpenEpicStoreHandle,
+  artifactKind: CommentArtifactKind,
   threads: readonly CommentThreadWire[],
   onQuoted: (() => void) | null,
 ): { readonly rerenderWith: (next: readonly CommentThreadWire[]) => void } {
-  const view = render(sendToTree(task, threads, onQuoted));
+  const view = render(sendToTree(task, artifactKind, threads, onQuoted));
   return {
-    rerenderWith: (next) => view.rerender(sendToTree(task, next, onQuoted)),
+    rerenderWith: (next) =>
+      view.rerender(sendToTree(task, artifactKind, next, onQuoted)),
   };
 }
 
@@ -150,7 +154,7 @@ describe("a comment thread's Send to", () => {
       bot("bot-second", 2),
     ]);
     const onQuoted = vi.fn();
-    renderSendTo(task, [thread("thread-1", "the header")], onQuoted);
+    renderSendTo(task, "html", [thread("thread-1", "the header")], onQuoted);
 
     await userEvent.click(
       screen.getByRole("button", { name: /^Send 1 to\s*bot-first$/ }),
@@ -165,6 +169,21 @@ describe("a comment thread's Send to", () => {
     expect(onQuoted).toHaveBeenCalledOnce();
   });
 
+  // The host names a file's comment folder, so no path is made up here.
+  it("names a file's thread by its id alone", async () => {
+    const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
+    renderSendTo(task, "file", [thread("thread-1", "the header")], null);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Send to\s*bot-first$/ }),
+    );
+
+    const quoted = draftOf("bot-first");
+    expect(quoted).toContain("Thread: thread-1");
+    expect(quoted).not.toContain(".comments/");
+    expect(quoted).not.toContain(".md");
+  });
+
   // Without the item's key the bot could not tell which item of the canvas
   // the discussion is about.
   it("names the drawn item a discussion is on", async () => {
@@ -172,6 +191,7 @@ describe("a comment thread's Send to", () => {
     const onItem = thread("thread-1", "rectangle");
     renderSendTo(
       task,
+      "html",
       [
         {
           ...onItem,
@@ -202,6 +222,7 @@ describe("a comment thread's Send to", () => {
     ]);
     renderSendTo(
       task,
+      "html",
       [
         thread("thread-1", "the header"),
         thread("thread-2", "the footer"),
@@ -228,7 +249,7 @@ describe("a comment thread's Send to", () => {
   it("quotes the discussion as it stands at the click when the main part sends", async () => {
     const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
     const header = thread("thread-1", "the header");
-    const view = renderSendTo(task, [header], () => undefined);
+    const view = renderSendTo(task, "html", [header], () => undefined);
 
     view.rerenderWith([withReply(header, "a late reply")]);
     await userEvent.click(
@@ -241,7 +262,7 @@ describe("a comment thread's Send to", () => {
   it("quotes the discussion as it stood when the list opened when a pick from the list sends", async () => {
     const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
     const header = thread("thread-1", "the header");
-    const view = renderSendTo(task, [header], () => undefined);
+    const view = renderSendTo(task, "html", [header], () => undefined);
 
     await userEvent.click(
       screen.getByRole("button", { name: "Choose who to send to" }),
@@ -255,7 +276,7 @@ describe("a comment thread's Send to", () => {
 
   it("reads Send to without a count where nothing is selected", () => {
     const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
-    renderSendTo(task, [thread("thread-1", "the header")], null);
+    renderSendTo(task, "html", [thread("thread-1", "the header")], null);
 
     expect(
       screen.getByRole("button", { name: /^Send to\s*bot-first$/ }),
@@ -265,7 +286,7 @@ describe("a comment thread's Send to", () => {
   it("starts a new bot with the discussion when no bot is in the task", async () => {
     const task = warmSendToTask(EPIC_ID, []);
     const onQuoted = vi.fn();
-    renderSendTo(task, [thread("thread-1", "the header")], onQuoted);
+    renderSendTo(task, "html", [thread("thread-1", "the header")], onQuoted);
 
     await userEvent.click(screen.getByRole("button", { name: "New bot" }));
 
@@ -287,6 +308,7 @@ describe("a comment thread's Send to", () => {
     const task = warmSendToTask(EPIC_ID, [bot("bot-first", 1)]);
     renderSendTo(
       task,
+      "html",
       [{ ...thread("thread-1", "the header"), comments: [] }],
       null,
     );

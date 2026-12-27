@@ -143,6 +143,7 @@ export function AddToFirstBotButton(props: {
     <AddToBotButton
       title={title}
       environmentId={usedBy.environmentId}
+      place={usedBy.place ?? null}
       catalogueId={catalogueId}
       triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
       using={usedBy.bots}
@@ -293,6 +294,7 @@ function BotsByTrigger(props: BotListProps): ReactNode {
             <AddToBotButton
               title={title}
               environmentId={usedBy.environmentId}
+              place={usedBy.place ?? null}
               catalogueId={catalogueId}
               triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
               using={usedBy.bots}

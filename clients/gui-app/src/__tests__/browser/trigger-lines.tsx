@@ -129,12 +129,7 @@ const messages = [
   savedTurn("turn-1", BOT_NAME, asks ? ASKED : told(sceneNamed(scene))),
 ];
 mountFixturePage(() => (
-  <OutsideEventBot
-    service={SENTRY_ISSUES}
-    bindingId={TRIGGER_ID}
-    paused={false}
-    added={!asks}
-  >
+  <OutsideEventBot service={SENTRY_ISSUES} bindingId={TRIGGER_ID} added={!asks}>
     <SavedConversation
       botName={BOT_NAME}
       kind="bot"

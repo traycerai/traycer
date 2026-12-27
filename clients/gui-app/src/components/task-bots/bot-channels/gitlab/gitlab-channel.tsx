@@ -1,3 +1,4 @@
+import { ATTEMPT_TONES } from "../attempt-tones";
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Copy, Pencil, Trash2, X } from "lucide-react";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
@@ -32,6 +33,7 @@ import {
   type ServiceRowAction,
   type ServiceRowStatus,
 } from "../service-row";
+import { useServiceNameEditor } from "../service-name-dialog";
 import { useCodeEntry } from "../use-slack-row";
 import {
   gitlabBotLine,
@@ -342,7 +344,7 @@ function AttemptRow(props: {
     phase === "cancelling" || (phase === "checking" && !canCancelReturn(view));
   return (
     <PlainRow
-      tone={status.tone === "busy" ? "waiting" : "attention"}
+      tone={status.tone === "failed" ? "attention" : ATTEMPT_TONES[status.tone]}
       text={status.line}
       actions={
         code.view === null ? (
@@ -381,6 +383,16 @@ function BotRow(
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const triggers = useGitlabTriggers(channel.bot, connection);
+  const editor = useServiceNameEditor({
+    bot: channel.bot,
+    provider: "gitlab",
+    installKey:
+      channel.editable && bot.version !== null
+        ? (connection?.installKey ?? null)
+        : null,
+    disabled: channel.writes.holder !== null,
+    onConnect: channel.openConnectors,
+  });
   const { pause } = useServiceListening({
     bot: channel.bot,
     provider: "gitlab",
@@ -404,20 +416,20 @@ function BotRow(
             <GitlabTriggersFailed triggers={triggers} />
           )
         }
-        status={gitlabBotLine(
-          connection,
-          bot,
-          triggers.rows,
-          channel.hostTooOld,
-        )}
+        status={
+          editor.pending ??
+          gitlabBotLine(connection, bot, triggers.rows, channel.hostTooOld)
+        }
       >
         <BotMenu
           channel={channel}
+          nameActions={editor.unsupported ? null : editor.actions}
           bot={bot}
           name={props.name}
           triggers={triggers}
         />
       </ServiceRow>
+      {editor.dialog}
       {open ? (
         <GitlabPanel
           channel={channel}
@@ -434,6 +446,8 @@ function BotRow(
 }
 
 function BotMenu(props: {
+  /** Only an older server needs the original GitLab dialog. */
+  readonly nameActions: readonly ServiceRowAction[] | null;
   readonly channel: GitlabChannel;
   readonly bot: GitlabBot;
   readonly name: string;
@@ -461,16 +475,17 @@ function BotMenu(props: {
             onSelect: () => copy(handle),
           },
         ]),
-    ...(editable && bot.version !== null
-      ? [
-          {
-            ...item,
-            icon: Pencil,
-            label: "Change name",
-            onSelect: () => setAsked("name"),
-          },
-        ]
-      : []),
+    ...(props.nameActions ??
+      (editable && bot.version !== null
+        ? [
+            {
+              ...item,
+              icon: Pencil,
+              label: "Change name",
+              onSelect: () => setAsked("name"),
+            },
+          ]
+        : [])),
     ...(removable
       ? [
           {

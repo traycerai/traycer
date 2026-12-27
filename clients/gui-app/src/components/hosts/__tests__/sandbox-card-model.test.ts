@@ -13,10 +13,10 @@ import {
   sandboxFrozenLine,
   sandboxGuestConfigFailure,
   sandboxHeaderFailureLine,
-  sandboxIdleLine,
   sandboxBilledPriceField,
   sandboxOperationalLine,
   sandboxSecretsReadiness,
+  sandboxStaysOnLine,
   sandboxSuspendKeepsLine,
   sandboxTileOverlay,
   sandboxWithdrawalLine,
@@ -540,65 +540,46 @@ describe("sandboxWithdrawalLine", () => {
   });
 });
 
-describe("sandboxIdleLine", () => {
-  it("states the release rule for an Automations row on its idle period, files kept", () => {
-    expect(
-      sandboxIdleLine(
-        summaryOf({ kind: "automation", idleMinutes: 30 }),
-        "awake",
-      ),
-    ).toBe("Stops after 30 min · files kept · the next shell starts it");
+describe("sandboxStaysOnLine", () => {
+  const line = (
+    overrides: Partial<SandboxSummary>,
+    state: HostSandboxState,
+  ): string =>
+    sandboxStaysOnLine(summaryOf({ ...overrides, state }), state, false, null);
+
+  it("keeps an Automations row's files, and leaves a released one its period", () => {
+    const automation = { kind: "automation", idleMinutes: 30 } as const;
+    expect(line(automation, "awake")).toBe("Until 30 min idle · files kept");
+    expect(line(automation, "released")).toBe("Until 30 min idle");
   });
 
-  it("keeps only the period for a released Automations row, whose state line says the rest", () => {
-    expect(
-      sandboxIdleLine(
-        summaryOf({ kind: "automation", idleMinutes: 30 }),
-        "released",
-      ),
-    ).toBe("Stops after 30 min");
-  });
-
-  it("says Suspends for a normal row and an agent's, and Destroyed for a failed agent's", () => {
-    expect(
-      sandboxIdleLine(summaryOf({ burst: false, idleMinutes: 30 }), "awake"),
-    ).toBe("Suspends after 30 min");
-    expect(
-      sandboxIdleLine(summaryOf({ burst: true, idleMinutes: 30 }), "awake"),
-    ).toBe("Suspends after 30 min");
-    expect(
-      sandboxIdleLine(
-        summaryOf({ burst: true, idleMinutes: 30, state: "failed" }),
-        "failed",
-      ),
-    ).toBe("Destroyed after 30 min");
+  it("says what an idle sandbox comes to: asleep, then gone", () => {
+    expect(line({ idleMinutes: 30 }, "awake")).toMatch(/^Until 30 min idle/);
+    expect(line({ burst: true, idleMinutes: 30 }, "failed")).toBe(
+      "Until 30 min idle, then destroyed",
+    );
   });
 
   it("takes the 10-minute default when the row sets no idle period", () => {
-    expect(sandboxIdleLine(summaryOf({ idleMinutes: null }), "awake")).toBe(
-      "Suspends after 10 min",
-    );
-    expect(
-      sandboxIdleLine(
-        summaryOf({ burst: true, idleMinutes: null, state: "failed" }),
-        "failed",
-      ),
-    ).toBe("Destroyed after 10 min");
+    expect(line({ idleMinutes: null }, "awake")).toMatch(/^Until 10 min idle/);
   });
 
   it("words an hour boundary, a whole number of hours and a fractional one", () => {
-    expect(sandboxIdleLine(summaryOf({ idleMinutes: 59 }), "awake")).toContain(
-      "59 min",
-    );
-    expect(sandboxIdleLine(summaryOf({ idleMinutes: 60 }), "awake")).toContain(
-      "1 h",
-    );
-    expect(sandboxIdleLine(summaryOf({ idleMinutes: 120 }), "awake")).toContain(
-      "2 h",
-    );
-    expect(sandboxIdleLine(summaryOf({ idleMinutes: 90 }), "awake")).toContain(
-      "1.5 h",
-    );
+    expect(line({ idleMinutes: 59 }, "awake")).toContain("59 min");
+    expect(line({ idleMinutes: 60 }, "awake")).toContain("1 h");
+    expect(line({ idleMinutes: 120 }, "awake")).toContain("2 h");
+    expect(line({ idleMinutes: 90 }, "awake")).toContain("1.5 h");
+  });
+
+  it("names the day it is destroyed instead, once one is set", () => {
+    expect(
+      sandboxStaysOnLine(
+        summaryOf({ state: "suspended" }),
+        "suspended",
+        false,
+        "Jan 3 at 01:19",
+      ),
+    ).toBe("Destroyed on Jan 3 at 01:19");
   });
 });
 

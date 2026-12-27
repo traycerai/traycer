@@ -20,7 +20,7 @@ import { subscribeBotChoice } from "@/stores/settings/connectors-page-store";
 import { beginTeamsAdding } from "@/stores/task-bots/teams-adding-store";
 import { AddToBotPicker, type PickableBot } from "./add-to-bot-picker";
 import { triggersAtOnce, type AddingBots } from "./connector-added-bot";
-import { newBotMessage } from "./connector-list-model";
+import { newBotMessage } from "@/lib/new-bot-message";
 import { ADD_TO_A_BOT } from "./mcp-skills-copy";
 import { useNewBotWindow } from "./new-bot-context";
 import { usePickableBots } from "./use-pickable-bots";
@@ -36,6 +36,7 @@ export function AddToBotButton(props: {
   readonly title: string;
   readonly environmentId: string;
   readonly catalogueId: string | null;
+  readonly place?: string | null;
   /** The new-trigger form to open on, or null for the Triggers tab. */
   readonly triggersOn: TriggersOpening | null;
   /** The bots that use the connector already. */
@@ -110,7 +111,7 @@ export function AddToBotButton(props: {
           : (button) =>
               newBot.open({
                 environmentId,
-                message: newBotMessage(catalogueId),
+                message: newBotMessage(catalogueId, props.place ?? null),
                 opener: button,
               })
       }

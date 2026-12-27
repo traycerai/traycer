@@ -265,6 +265,19 @@ bot or thread is private answers the new `CHAT_PARENT_PRIVATE` error code
 (409), which an older peer narrows to `RPC_ERROR` with the status kept. Both
 methods stay optional capabilities that degrade `unsupported`.
 
+### Logged change: a chat's history fact says where the chat stood before
+
+`oldHistory` on a chat's list row and cloud summary takes two optional keys on
+`new`, `unfolded` and `folded`: `parentBefore`, the parent the chat had before
+its place first changed (`null` for none), and `madeNew`, `true` when the chat
+was `new` at that moment. No released host states the fact, so the lines that
+carry it grow in place and no minor opens: `epic.listChatRecords` from 1.10,
+`host.chatRecords.subscribe` from 1.9, `epic.listCloudChats` from 1.3,
+`epic.resolveCloudChatHead` 1.3 and `epic.setCloudChatVisibility` 1.2. A reader
+that predates the keys drops them. A caller reads an absent `parentBefore`, from
+an older host too, as today's place, never as `null`. `chat.subscribe`'s live
+fact does not carry them, and no record changes.
+
 ### Logged change: a steer with other settings ends the turn
 
 `chat.subscribe` 1.65 is 1.64's schema plus one optional key on the active

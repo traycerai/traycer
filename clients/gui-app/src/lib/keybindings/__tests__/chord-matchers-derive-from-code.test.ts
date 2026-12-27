@@ -179,6 +179,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // ArrowRight moves from a task menu's row to its pin: a named key.
   "gui-app/src/components/epic-canvas/panels/task-action-control.tsx": 1,
   "gui-app/src/components/epic-canvas/pip/agent-browser-pip.tsx": 6,
+  // A press before the task's answer is held on Enter, Space or, on a menu's
+  // opener, an arrow, and any other key but a modifier drops it. Named keys,
+  // not registered chords.
+  "gui-app/src/components/epic-canvas/renderers/held-presses.tsx": 6,
   "gui-app/src/components/epic-canvas/renderers/managed-command-output-tile.tsx": 3,
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
   "gui-app/src/components/epic-canvas/sidebar/epic-browser-sidebar-row.tsx": 1,

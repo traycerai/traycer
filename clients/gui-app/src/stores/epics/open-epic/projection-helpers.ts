@@ -227,13 +227,15 @@ export function chatOldHistoryKey(
   oldHistory: ChatOldHistory | undefined,
 ): string {
   if (oldHistory === undefined) return "";
-  if (oldHistory.state === "folded") {
-    return `folded:${oldHistory.messageId}:${String(oldHistory.at)}`;
-  }
   if (oldHistory.state === "unavailable") {
     return `unavailable:${oldHistory.reason}`;
   }
-  return oldHistory.state;
+  const { parentBefore, madeNew } = oldHistory;
+  // An object, not a list: JSON leaves an absent key out and writes `null`.
+  const placeBefore = JSON.stringify({ parentBefore, madeNew });
+  return oldHistory.state === "folded"
+    ? `folded:${oldHistory.messageId}:${String(oldHistory.at)}:${placeBefore}`
+    : `${oldHistory.state}:${placeBefore}`;
 }
 
 function chatAppearanceKey(appearance: ChatAppearance | undefined): string {
@@ -401,6 +403,9 @@ export function threadBotId(threadOf: string | undefined): string | null {
   return threadOf !== undefined && threadOf.length > 0 ? threadOf : null;
 }
 
+/** What a row is drawn from. The transfer watermark only orders its copies. */
+type ProjectableChatRow = Omit<HeldChatRecordRow, "ownerEpoch">;
+
 /**
  * One host-served registry row, in the renderer's chat-record shape.
  *
@@ -433,7 +438,7 @@ export function threadBotId(threadOf: string | undefined): string | null {
  * destination. The Bots list and header path use `originThreadId` to place nested threads.
  */
 export function chatProjectionFromRecord(
-  record: HeldChatRecordRow,
+  record: ProjectableChatRow,
   currentUserId: string | null,
   answeredForViewer: string | null,
 ): ChatProjection {
@@ -526,7 +531,7 @@ export function isChatPendingMoveOnHost(
  * switch republishes before it re-projects.
  */
 export function chatRecordsSlice(
-  records: readonly HeldChatRecordRow[],
+  records: readonly ProjectableChatRow[],
   currentUserId: string | null,
   answeredForViewer: string | null,
 ): ChatsSlice {
