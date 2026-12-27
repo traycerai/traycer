@@ -130,6 +130,7 @@ function scenario(overrides: Partial<Scenario>): Scenario {
 function inputFor(current: Scenario): HistorySelectionInput {
   return {
     selectionEnabled: true,
+    answersDeleteRetries: true,
     items: current.items,
     worktreesByEpicId: new Map(),
     search: { ...DEFAULT_HISTORY_SEARCH, query: current.query },

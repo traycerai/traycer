@@ -1,3 +1,5 @@
+import "@/components/layout/shell/__tests__/row-menu-list-host-stubs";
+
 /**
  * `SideTabStrip`, the vertical presentation of the task tabs, mounted over the
  * real controller, the real per-tab hook and the real row kit. It pins what
@@ -487,21 +489,6 @@ vi.mock(
     };
   },
 );
-
-vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
-    >();
-  // One value each, as the real hooks return: every row is keyed on them.
-  const setPinned = { mutate: vi.fn() };
-  const pending = new Set<string>();
-  return {
-    ...actual,
-    useEpicSetPinned: () => setPinned,
-    usePendingSetPinnedEpicIds: () => pending,
-  };
-});
 
 // The tab menu's pin row asks the epic's host; no host transport is mounted.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
