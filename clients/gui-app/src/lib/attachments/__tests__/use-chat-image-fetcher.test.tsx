@@ -845,6 +845,31 @@ describe("a sent picture published after its message", () => {
     expect(request).toHaveBeenCalledTimes(4);
   });
 
+  it.each([
+    [4, 1000, 1800],
+    [5, 2000, 1800],
+    [8, 20000, 12000],
+  ])(
+    "ignores a local miss settling after the account cleared during read %i",
+    async (attempt, before, during) => {
+      const thumb = mount("late-miss");
+      await advance(before);
+      const gate = Promise.withResolvers<undefined>();
+      landingMocks.getImageBytes.mockImplementationOnce(() => gate.promise);
+      await advance(during);
+      expect(request).toHaveBeenCalledTimes(attempt);
+      imageBlobCache.clear();
+      publish();
+      gate.resolve(undefined);
+      await advance(120_000);
+      expect(request).toHaveBeenCalledTimes(attempt);
+      const viewer = mount("late-miss");
+      await advance(1);
+      expect(viewer.result.current.status).toBe("ready");
+      expect(thumb.result.current.status).not.toBe("ready");
+    },
+  );
+
   it("drops a pending retry when the outgoing account's image cache clears", async () => {
     const thumb = mount("outgoing");
     await advance(1800);

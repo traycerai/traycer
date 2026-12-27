@@ -101,6 +101,10 @@ function useImageBlobAcquisition(
   useEffect(() => {
     if (hash === null || identity === null) return;
     let active = true;
+    // A local lookup can settle after clear() has cancelled every registered
+    // retry but before this reader unmounts. Never register a new one then.
+    const generation = imageBlobCache.generation;
+    const current = () => active && imageBlobCache.generation === generation;
     let refusals = 0;
     let retryDelay = IMAGE_FETCH_RETRY_BASE_MS;
     let retryTimer: number | null = null;
@@ -108,6 +112,7 @@ function useImageBlobAcquisition(
     let currentLease: ImageBlobLease | null = null;
 
     const acquire = (): void => {
+      if (!current()) return;
       const lease = imageBlobCache.acquire(
         // The HASH, which is what the RPC is asked for. The subject still
         // scopes the cache entry - `acquire` serves a resolved or in-flight
@@ -126,7 +131,7 @@ function useImageBlobAcquisition(
       currentLease = lease;
       lease.promise
         .then((resolution) => {
-          if (!active || currentLease !== lease) return;
+          if (!current() || currentLease !== lease) return;
           unsubscribeRetry?.();
           unsubscribeRetry = undefined;
           setResolved({
@@ -139,7 +144,7 @@ function useImageBlobAcquisition(
           });
         })
         .catch((error: unknown) => {
-          if (!active || currentLease !== lease) return;
+          if (!current() || currentLease !== lease) return;
           const refused = !canImageStillCome(error);
           if (refused) refusals += 1;
           const budgetSpent = refusals >= IMAGE_FETCH_MAX_ATTEMPTS;

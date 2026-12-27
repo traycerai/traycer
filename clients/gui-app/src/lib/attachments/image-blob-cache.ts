@@ -178,6 +178,8 @@ interface CacheEntry {
 }
 
 export interface ImageBlobCache {
+  /** A clear ends all reads begun in the outgoing account. */
+  readonly generation: number;
   /** Retry once when a matching read succeeds or the delay elapses. */
   retryWhenResolved: (
     identity: string,
@@ -254,6 +256,7 @@ export function createImageBlobCache(
   ops: ImageBlobOps,
   graceMs: number,
 ): ImageBlobCache {
+  let generation = 0;
   const entries = new Map<string, CacheEntry>();
   // A failed entry is evicted, but a mounted thumbnail may still want to
   // acquire the next successful read (for example, from the image viewer).
@@ -456,12 +459,16 @@ export function createImageBlobCache(
   };
 
   const clear = (): void => {
+    generation += 1;
     for (const group of listeners.values())
       group.forEach((finish) => finish(false));
     for (const [hash, entry] of entries) dropEntry(hash, entry);
   };
 
   return {
+    get generation() {
+      return generation;
+    },
     acquire,
     retryWhenResolved,
     supersedePending,
