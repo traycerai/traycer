@@ -996,13 +996,17 @@ import {
 import { chatConnectorPostV10 } from "@traycer/protocol/host/chat/connector-post";
 import {
   chatConnectorProposalUpgradeV10ToV11,
+  chatConnectorProposalUpgradeV11ToV12,
   chatConnectorProposalV10,
   chatConnectorProposalV11,
+  chatConnectorProposalV12,
 } from "@traycer/protocol/host/chat/connector-proposal";
 import {
   chatTriggerProposalUpgradeV10ToV11,
+  chatTriggerProposalUpgradeV11ToV12,
   chatTriggerProposalV10,
   chatTriggerProposalV11,
+  chatTriggerProposalV12,
 } from "@traycer/protocol/host/chat/trigger-proposal";
 import {
   epicBatchDeleteUpgradeV10ToV11,
@@ -12226,7 +12230,7 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   },
   "chat.connectorProposal": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: chatConnectorProposalV10,
@@ -12236,6 +12240,10 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
           contract: chatConnectorProposalV11,
           upgradeFromPreviousVersion: chatConnectorProposalUpgradeV10ToV11,
         },
+        2: {
+          contract: chatConnectorProposalV12,
+          upgradeFromPreviousVersion: chatConnectorProposalUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -12243,7 +12251,7 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   },
   "chat.triggerProposal": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: chatTriggerProposalV10,
@@ -12256,6 +12264,10 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
           // dispatch serves that caller
           // `projectChatTriggerProposalResponseToV10`.
           responseGrowthProjectionGated: true,
+        },
+        2: {
+          contract: chatTriggerProposalV12,
+          upgradeFromPreviousVersion: chatTriggerProposalUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

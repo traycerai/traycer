@@ -2,6 +2,7 @@ import {
   setupApprovalFailure,
   setupApprovalLabel,
 } from "./setup-approval-label";
+import { AskTriggerAgain } from "./ask-again";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
@@ -121,6 +122,11 @@ export function TriggerProposalLive(props: CardProps) {
         blockId={props.blockId}
         renderRequest={props.renderRequest}
         proposal={props.proposal}
+        reopen={
+          canEdit && session !== null ? (
+            <AskTriggerAgain blockId={props.blockId} />
+          ) : null
+        }
         eventLabel={proposedEventLabel(props.proposal, undefined)}
         disconnected={false}
         status={null}
@@ -770,6 +776,7 @@ function EditableCard(props: EditableProps) {
         blockId={props.blockId}
         renderRequest={props.renderRequest}
         proposal={{ ...proposal, dismissed }}
+        reopen={dismissed ? <AskTriggerAgain blockId={props.blockId} /> : null}
         eventLabel={label}
         disconnected={false}
         status={null}

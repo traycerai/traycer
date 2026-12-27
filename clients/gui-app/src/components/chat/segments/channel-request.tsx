@@ -2,6 +2,7 @@ import {
   setupApprovalFailure,
   setupApprovalLabel,
 } from "./setup-approval-label";
+import { AskConnectorAgain } from "./ask-again";
 import type { ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
 import { toast } from "sonner";
@@ -52,8 +53,6 @@ interface ChannelRequestProps {
   readonly catalogueId: string;
   readonly channel: Channel;
   readonly dismissed: boolean;
-  /** Whether a dismissed request leaves its closed card behind. */
-  readonly keepsDismissed: boolean;
   readonly renderRequest: RenderProposalRequest;
 }
 
@@ -94,18 +93,18 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
     return (
       <AddedRequest {...card} name={channel.name ?? name} url={channel.url} />
     );
+  const canAnswer = canEdit && rowBot !== null;
   if (props.dismissed)
-    return props.keepsDismissed
-      ? renderRequest({
-          kind: "Connector",
-          readOnly: true,
-          subject: `Add ${name} to ${service}`,
-          verdict: "Dismissed",
-          body: <ChannelAsk {...card} />,
-          footer: null,
-        })
-      : null;
-  if (!canEdit || rowBot === null) {
+    return renderRequest({
+      kind: "Connector",
+      readOnly: true,
+      subject: `Add ${name} to ${service}`,
+      verdict: "Dismissed",
+      link: canAnswer ? <AskConnectorAgain blockId={props.blockId} /> : null,
+      body: <ChannelAsk {...card} />,
+      footer: null,
+    });
+  if (!canAnswer) {
     const ask = (footer: ReactNode): ReactNode =>
       renderRequest({
         kind: "Connector",

@@ -15,16 +15,17 @@ import {
 import { useBotWebhookWriteMutation } from "@/hooks/bot-connectors/use-bot-webhooks";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMutation } from "@/hooks/host/use-host-query";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import {
+  useHostMethodSchemaVersion,
+  useHostSupportsMethod,
+} from "@/hooks/host/use-host-supports-method";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { botConnectorMutationKeys } from "@/lib/query-keys";
 
-type Answer = "allow" | "resume" | "dismiss";
+type Answer = "allow" | "resume" | "dismiss" | "reopen";
 
 /** What an answer made of the card, until the computer has written it down. */
 interface Given {
-  /** The card as it was answered; the computer's next word replaces this. */
-  readonly over: string;
   readonly stamp: WebhookStamp;
   readonly failure: string | null;
 }
@@ -52,6 +53,7 @@ export interface WebhookCardAnswer {
   readonly allow: (always: boolean) => void;
   readonly resume: (webhook: ConnectorWebhook) => void;
   readonly dismiss: () => void;
+  readonly reopen: (() => void) | null;
 }
 
 /** A person's answer to a webhook's card, one at a time. */
@@ -71,8 +73,25 @@ export function useWebhookCardAnswer(input: {
   const settles =
     useHostSupportsMethod(input.hostId, "chat.triggerProposal") &&
     !input.publishedCopy;
+  const version = useHostMethodSchemaVersion(
+    input.hostId,
+    "chat.triggerProposal",
+  );
   const slot = useWriteSlot<Answer>();
-  const [given, setGiven] = useState<Given | null>(null);
+  // Each observed transition starts a new lifetime, even when another
+  // window has brought the same card back to its earlier state.
+  const key = JSON.stringify([
+    input.hostId,
+    blockId,
+    bindingId,
+    stamp.kind,
+    stamp.state,
+  ]);
+  const [snapshot, setSnapshot] = useState<{
+    readonly key: string;
+    readonly given: Given | null;
+  }>({ key, given: null });
+  if (snapshot.key !== key) setSnapshot({ key, given: null });
   const [telling, setTelling] = useState(false);
   // Try again asks for what the answer asked for: an Always allow that could
   // not be written down is still the answer the person gave.
@@ -94,18 +113,19 @@ export function useWebhookCardAnswer(input: {
       action,
     });
 
-  const over = `${stamp.kind} ${stamp.state}`;
   const press = (
     kind: Answer,
     send: () => Promise<WebhookStamp>,
-    failed: (error: unknown) => Omit<Given, "over">,
+    failed: (error: unknown) => Given,
   ): void => {
     const release = slot.take(kind);
     if (release === null) return;
     void send()
       .then((next) => ({ stamp: next, failure: null }), failed)
       .then((next) => {
-        setGiven({ over, ...next });
+        setSnapshot((latest) =>
+          latest === snapshot ? { key, given: next } : latest,
+        );
         release();
       });
   };
@@ -129,7 +149,7 @@ export function useWebhookCardAnswer(input: {
     };
   };
 
-  const current = given?.over === over ? given : null;
+  const current = snapshot.key === key ? snapshot.given : null;
   const drawn = current?.stamp ?? stamp;
   return {
     stamp:
@@ -197,6 +217,23 @@ export function useWebhookCardAnswer(input: {
           failure: webhookFailure("Couldn’t resume", isOutage(error)),
         }),
       ),
+    reopen:
+      settles && version?.major === 1 && version.minor >= 2
+        ? () =>
+            press(
+              "reopen",
+              async () => {
+                const answer = await tell("reopen");
+                if (
+                  answer.kind !== "webhook" ||
+                  answer.webhook.state !== "waiting"
+                )
+                  throw new Error("Not reopened");
+                return answer.webhook;
+              },
+              () => ({ stamp: drawn, failure: "Couldn’t reopen this request" }),
+            )
+        : null,
     dismiss: () =>
       press(
         "dismiss",

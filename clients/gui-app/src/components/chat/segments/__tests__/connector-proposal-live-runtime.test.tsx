@@ -150,7 +150,7 @@ describe("ConnectorProposalLive through the mounted connector runtime", () => {
     notice.mockRestore();
   });
 
-  it("finishes an attempt already waiting when its card is dismissed, without showing the card", async () => {
+  it("finishes an attempt already waiting while its dismissed card stays closed", async () => {
     let connected = false;
     harness.servicesRoute = () => jsonResponse(200, slackServices(connected));
     const wire = newReturnsWire(["slack"]);
@@ -167,10 +167,12 @@ describe("ConnectorProposalLive through the mounted connector runtime", () => {
     deliverReturn(card, wire);
 
     // The started attempt is the operation's, not the card's: it commits and
-    // refreshes the app's reads while the retired card stays gone.
+    // refreshes the app's reads without reopening the request.
     await waitFor(() => expect(wireCalls(wire, "redeem")).toHaveLength(1));
     await waitFor(() => expect(card.botRefreshes()).toBe(1));
-    expect(screen.queryByTestId("connector-proposal")).toBeNull();
+    expect(screen.getByText("Dismissed")).toBeTruthy();
+    expect(screen.getByRole("button", { expanded: false })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
   });
 
   it.each([
