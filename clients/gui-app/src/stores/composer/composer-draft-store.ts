@@ -2099,8 +2099,34 @@ function keepClaimedDocument(key: string, current: DraftState): boolean {
   return slot === null || slot.row !== null;
 }
 
+export type ClaimedDraftExtras = Pick<
+  DraftState,
+  "browserAnnotations" | "returnedDraftDeliveries"
+>;
+
+// The desktop slot omits window-owned canvas cards and the deliveries the
+// draft owes. Carry them from this Edit only, without reusing its old text.
+function withClaimedExtras(
+  row: DraftState,
+  extras: ClaimedDraftExtras | null,
+): DraftState {
+  if (!extras) return row;
+  const browserAnnotations = mergeBrowserAnnotationRecords(
+    row.browserAnnotations,
+    extras.browserAnnotations.filter((card) => card.source.kind !== "browser"),
+  );
+  const returnedDraftDeliveries = row.returnedDraftDeliveries ?? extras.returnedDraftDeliveries;
+  return browserAnnotations === row.browserAnnotations &&
+    returnedDraftDeliveries === row.returnedDraftDeliveries
+    ? row
+    : { ...row, browserAnnotations, returnedDraftDeliveries };
+}
+
 /** A receipt proves the handoff, not that this window has drawn the draft. */
-export function projectClaimedComposerDraft(claim: ChatDraftRestoreClaim): boolean {
+export function projectClaimedComposerDraft(
+  claim: ChatDraftRestoreClaim,
+  extras: ClaimedDraftExtras | null,
+): boolean {
   const key = writableChatDraftKey(claim);
   const lifetime = captureDraftOwnerLifetime();
   if (!key || lifetime?.owner !== claim.accountId) return false;
@@ -2112,31 +2138,38 @@ export function projectClaimedComposerDraft(claim: ChatDraftRestoreClaim): boole
     const slot = readClaimedDesktopDraft(claim);
     if (!slot || !draftOwnerLifetimeCurrent(lifetime)) return false;
     if (readComposerDraftSnapshot(claim) !== before) continue;
-
     const saved = draftFromSlot(key, slot, before);
     if (!saved?.draftEditId) return false;
-    // If the editor advanced during the read, only verify its newer
-    // document against main. Never install a read over that edit.
-    if (before.draftId === saved.draftId && before.draftEditId === saved.draftEditId)
-      return jsonValuesEqual(before.content, saved.content);
-    if (
-      before !== original ||
-      staleOwnDraftProjection({ kind: "chat-composer", key }, before, saved)
-    )
-      return false;
-    claimedDocuments.set(saved.content, lifetime);
-    // Use the same preference write as a successful restore so a pending
-    // reply for the earlier, empty take cannot supersede this document.
-    useComposerDraftStore.setState((state) => ({
-      drafts: {
-        ...state.drafts,
-        [key]: { ...saved, resetEpoch: before.resetEpoch + 1 },
-      },
-    }));
-    publishRestoredComposerDraft(claim, saved.draftId);
+    const row = claimedDraftToShow(key, original, before, saved);
+    if (!row) return false;
+    const next = withClaimedExtras(row, slot.acknowledged ? null : extras);
+    claimedDocuments.set(next.content, lifetime);
+    if (next !== before) {
+      // The normal preference write also supersedes a pending empty take.
+      useComposerDraftStore.setState((state) => ({
+        drafts: { ...state.drafts, [key]: next },
+      }));
+      publishRestoredComposerDraft(claim, next.draftId);
+    }
     return true;
   }
   return false;
+}
+
+function claimedDraftToShow(
+  key: string,
+  original: DraftState,
+  before: DraftState,
+  saved: DraftState,
+): DraftState | null {
+  // If the editor advanced during the read, only verify its newer
+  // document against main. Never install a read over that edit.
+  if (before.draftId === saved.draftId && before.draftEditId === saved.draftEditId)
+    return jsonValuesEqual(before.content, saved.content) ? before : null;
+  if (before !== original ||
+      staleOwnDraftProjection({ kind: "chat-composer", key }, before, saved))
+    return null;
+  return { ...saved, resetEpoch: before.resetEpoch + 1 };
 }
 
 /** Sets this window's projection of one row without writing it to main. */

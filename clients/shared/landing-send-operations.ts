@@ -483,6 +483,7 @@ export type LandingSendsResponse =
   | { readonly kind: "draft-restore-claimed"; readonly acknowledged: boolean }
   | {
       readonly kind: "claimed-draft";
+      readonly acknowledged: boolean;
       readonly draftId: string;
       readonly row: string;
     }

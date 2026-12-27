@@ -1750,7 +1750,12 @@ export class LandingSendStore {
     ) {
       const row = ledger.composerSlotRow?.(address, saved.draftId);
       if (row)
-        return unchanged({ kind: "claimed-draft", draftId: saved.draftId, row });
+        return unchanged({
+          kind: "claimed-draft",
+          draftId: saved.draftId,
+          acknowledged: saved.acknowledged,
+          row,
+        });
     }
     return unchanged({ kind: "unavailable", reason: "draft no longer held" });
   }

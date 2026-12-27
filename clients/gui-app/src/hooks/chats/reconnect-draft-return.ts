@@ -27,6 +27,7 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
+  type ClaimedDraftExtras,
   projectClaimedComposerDraft,
   readComposerDraftSnapshot,
   restoreComposerDraft,
@@ -45,7 +46,10 @@ const desktopTakes = new WeakMap<
   {
     readonly scope: ChatDraftSendScope;
     readonly transferId: string;
-    saved?: ChatDraftRestoreClaim;
+    saved?: {
+      readonly claim: ChatDraftRestoreClaim;
+      readonly extras: ClaimedDraftExtras | null;
+    };
   }
 >();
 
@@ -57,7 +61,7 @@ export function finishReconnectDraft(restore: ChatSendRestore): void {
   const take = desktopTakes.get(restore);
   if (take === undefined) return;
   desktopTakes.delete(restore);
-  if (take.saved) acknowledgeDesktopDraftRestore(take.saved);
+  if (take.saved) acknowledgeDesktopDraftRestore(take.saved.claim);
   returnDesktopDraftTake(take.scope, take.transferId, { savedHandBack: true });
 }
 
@@ -108,6 +112,7 @@ export function imageRootsHolder(send: ParkedEvictedSend): string {
 }
 
 interface DraftReturn {
+  readonly source: "edit" | "close";
   readonly owner: string;
   readonly address: ChatDraftAddress;
   readonly messages: readonly ChatSendRestore[];
@@ -166,6 +171,8 @@ function writeWaiting(batch: DraftReturn, messages: readonly ChatSendRestore[]):
   const take = messages
     .map((message) => desktopTakes.get(message))
     .find((entry) => entry !== undefined);
+  if (take?.saved)
+    return projectClaimedComposerDraft(take.saved.claim, take.saved.extras);
   const claim: ChatDraftRestoreClaim | null = take
     ? {
         ...take.scope,
@@ -173,6 +180,7 @@ function writeWaiting(batch: DraftReturn, messages: readonly ChatSendRestore[]):
         id: UNSENT_EDIT_PREFIX + take.transferId,
       }
     : null;
+  let extras: ClaimedDraftExtras | null = null;
   const write = (): void => {
     const drafts = useComposerDraftStore.getState();
     const { content } = readComposerDraftSnapshot(address);
@@ -185,18 +193,23 @@ function writeWaiting(batch: DraftReturn, messages: readonly ChatSendRestore[]):
       address,
       messages.flatMap((message) => message.browserAnnotations),
     );
+    const { browserAnnotations, returnedDraftDeliveries } = readComposerDraftSnapshot(address);
+    extras = { browserAnnotations, returnedDraftDeliveries };
   };
   // Main saves the claim with the merged row. Ask once more under that
   // same claim if the answer was lost before leaving Edit dispatchable.
-  let result = take?.saved ? "claimed" : restoreComposerDraft(address, write, claim);
+  let result = restoreComposerDraft(address, write, claim);
   if (result === "refused" && claim !== null)
     result = restoreComposerDraft(address, write, claim);
   if (result === "refused") return false;
   if (claim && take && result !== "restored") {
     // Keep Edit and Remove on a failed read, but never dispatch a prompt
     // already committed to the draft. A later Edit only reads the slot.
-    take.saved = claim;
-    if (!projectClaimedComposerDraft(claim)) return false;
+    take.saved = { claim, extras: result === "unacknowledged" ? extras : null };
+    const shown = projectClaimedComposerDraft(claim, take.saved.extras);
+    // A closing window only needs proof of custody. Finish every take in
+    // the batch now, even if this window never receives the saved row.
+    return shown || batch.source === "close";
   } else if (claim) acknowledgeDesktopDraftRestore(claim);
   return true;
 }
@@ -266,6 +279,7 @@ export function editReconnectDraft(
     );
   }
   return restoreWaiting({
+    source: "edit",
     owner: sender.userId,
     address,
     messages: [send.input.restore],
@@ -335,6 +349,7 @@ export function returnReconnectDrafts(
     }
     returnToOwner(
       {
+        source: "close",
         owner,
         address,
         uncertain:
