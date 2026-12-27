@@ -39,8 +39,10 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Lock, X } from "lucide-react";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -67,6 +69,11 @@ import {
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 import { CHAT_COMPUTER_RETURN } from "./published-chat-lock-reason";
+import {
+  PaneActivationFocusIntentContext,
+  usePaneActivationFocusIntent,
+  type PaneActivationFocusIntent,
+} from "@/components/epic-canvas/pane-activation";
 import { MessageBotButton } from "./message-bot-button";
 import { WorkerRoleMenu } from "@/components/chat-role-change/worker-role-menu";
 import {
@@ -1605,8 +1612,58 @@ const ChatComposerRegion = memo(function ChatComposerRegion(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
-  return <ComposerSurface model={model} layout={layout} />;
+  const regionRef = useRef<HTMLDivElement>(null);
+  const focusIntent = useFocusStaysAsBoxComes(
+    regionRef,
+    model.access.messageInput,
+  );
+  return (
+    <div ref={regionRef} className="contents">
+      <PaneActivationFocusIntentContext value={focusIntent}>
+        <ComposerSurface model={model} layout={layout} />
+      </PaneActivationFocusIntentContext>
+    </div>
+  );
 });
+
+/**
+ * Keeps the message box from taking the focus by itself when it comes for a
+ * chat that was a worker until then, and the focus is elsewhere.
+ */
+function useFocusStaysAsBoxComes(
+  regionRef: RefObject<HTMLDivElement | null>,
+  boxOpen: boolean,
+): PaneActivationFocusIntent {
+  const parentIntent = usePaneActivationFocusIntent();
+  // The bar without another reason is the worker's.
+  const isWorker = useContext(ChatReadOnlyReasonContext) === null && !boxOpen;
+  const wasWorkerRef = useRef(false);
+  const focusElsewhereRef = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    focusElsewhereRef.current =
+      boxOpen && wasWorkerRef.current
+        ? focusedOutside(regionRef.current)
+        : null;
+    wasWorkerRef.current = isWorker;
+  }, [boxOpen, isWorker, regionRef]);
+  return useMemo(
+    () => ({
+      mark: parentIntent.mark,
+      shouldYieldAutoFocus: () =>
+        parentIntent.shouldYieldAutoFocus() ||
+        (focusElsewhereRef.current !== null &&
+          focusElsewhereRef.current === document.activeElement),
+    }),
+    [parentIntent],
+  );
+}
+
+/** What has the focus outside `region`: not the page, nor a pane around it. */
+function focusedOutside(region: Element | null): Element | null {
+  const active = document.activeElement;
+  if (region === null || active === null) return null;
+  return active.contains(region) || region.contains(active) ? null : active;
+}
 
 /**
  * What takes the composer's place: the chat's state line (with the pool's

@@ -148,7 +148,11 @@ describe("outside activity intervals", () => {
     timestamp: midnight + 700,
   };
   const read = call("read", midnight + 1_000);
-  const postAfterMidnight = posted("sent", midnight + 1_000, "ask");
+  const postAfterMidnight = posted(
+    "sent",
+    midnight + 1_000,
+    "another-question",
+  );
 
   it.each([
     {
@@ -187,7 +191,7 @@ describe("outside activity intervals", () => {
       worker: 2,
     },
     {
-      part: "reasoning and a post",
+      part: "reasoning and an unrelated post",
       start: after,
       blocks: [reasoning, postAfterMidnight],
       focused: 2,
@@ -293,6 +297,87 @@ describe("outside activity intervals", () => {
     expect(summaries(drawn.rows)).toHaveLength(1);
   });
 
+  it("shows late answers once with their questions and keeps the later arrivals", () => {
+    const drawn = draw([
+      outsideRow(priya("first", DAY_ONE)),
+      outsideRow(priya("second", DAY_ONE + 1)),
+      ownerRow("boundary", DAY_ONE + 2),
+      turn("delayed", DAY_ONE + 3, [
+        posted("reply-two", DAY_ONE + 3, "second"),
+        posted("reply-one", DAY_ONE + 4, "first"),
+      ]),
+      outsideRow(priya("next", DAY_ONE + 5)),
+    ]);
+
+    expect(lines(drawn)).toMatchObject([
+      { count: 2, answered: 2 },
+      { count: 1, answered: 0 },
+    ]);
+    for (const [question, answer] of [
+      ["first", "reply-one"],
+      ["second", "reply-two"],
+    ]) {
+      const target = drawn.targets.get(question);
+      expect(target?.line).toBe(lineAt(drawn, 0).id);
+      expect(drawn.targets.get(answer)).toMatchObject({
+        line: target?.line,
+        conversation: target?.conversation,
+      });
+    }
+    expect(
+      lineAt(drawn, 1).conversations.flatMap((group) => group.parts),
+    ).toHaveLength(1);
+  });
+
+  it("pairs each late answer with its own question in a shared thread", () => {
+    const question = (id: string, at: number) => {
+      const message = priya(id, at);
+      return outsideRow({
+        ...message,
+        place: { ...message.place, thread: "shared" },
+      });
+    };
+    const drawn = draw([
+      question("one", DAY_ONE),
+      question("two", DAY_ONE + 1),
+      ownerRow("boundary", DAY_ONE + 2),
+      turn("answers", DAY_ONE + 3, [
+        posted("for-two", DAY_ONE + 3, "two"),
+        posted("for-one", DAY_ONE + 4, "one"),
+        posted("more", DAY_ONE + 5, "one"),
+      ]),
+    ]);
+    expect(lines(drawn)).toHaveLength(1);
+    expect(
+      lineAt(drawn, 0).conversations[0].parts.map(
+        (part) => part.arrival?.messageId ?? part.post?.blockId,
+      ),
+    ).toEqual(["one", "for-one", "more", "two", "for-two"]);
+  });
+
+  it("keeps failed, checking and unmatched posts where they were sent", () => {
+    const drawn = draw([
+      outsideRow(priya("ask", DAY_ONE)),
+      ownerRow("boundary", DAY_ONE + 1),
+      turn("later", DAY_ONE + 2, [
+        post("failed", DAY_ONE + 2, "ask", {
+          status: "failed",
+          cause: "no_answer",
+          dismissed: false,
+        }),
+        post("checking", DAY_ONE + 3, "ask", {
+          status: "checking",
+          cause: null,
+          dismissed: false,
+        }),
+        posted("unmatched", DAY_ONE + 4, "missing"),
+      ]),
+    ]);
+
+    for (const id of ["failed", "checking", "unmatched"])
+      expect(drawn.targets.get(id)?.line).toBe(lineAt(drawn, 1).id);
+  });
+
   it("folds an unposted assistant note only when outside-only provenance is proven", () => {
     const proven = drawRun(
       [
@@ -353,6 +438,7 @@ describe("outside activity intervals", () => {
         posted("before", DAY_ONE + 1, "ask"),
         approval,
         posted("after", DAY_ONE + 3, "ask"),
+        posted("other", DAY_ONE + 4, null),
       ]),
     ];
     const closed = draw(messages);
@@ -364,6 +450,8 @@ describe("outside activity intervals", () => {
     const drawn = drawOpened(messages, opened);
 
     expect(lines(drawn)).toHaveLength(2);
+    expect(drawn.targets.get("after")?.line).toBe(lineAt(drawn, 0).id);
+    expect(drawn.targets.get("other")?.line).toBe(lineAt(drawn, 1).id);
     const segments = drawn.rows.flatMap((row) =>
       row.kind === "hydrated" ? row.model.segments : [],
     );
@@ -374,7 +462,7 @@ describe("outside activity intervals", () => {
           (segment.kind === "tool" || segment.kind === "text") &&
           segment.connectorPost !== undefined,
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 
   it("keeps a failed connector post in the line and counts it as not sent", () => {
@@ -671,9 +759,12 @@ describe("outside activity intervals", () => {
       outsideRow(priya("before-midnight", DAY_ONE)),
       turn("after-midnight", DAY_TWO, [
         posted("late-post", DAY_TWO, "before-midnight"),
+        posted("standalone", DAY_TWO + 1, null),
       ]),
     ]);
 
+    expect(drawn.targets.get("late-post")?.line).toBe(lineAt(drawn, 0).id);
+    expect(drawn.targets.get("standalone")?.line).toBe(lineAt(drawn, 1).id);
     const firstDay = new Date(DAY_ONE);
     firstDay.setHours(0, 0, 0, 0);
     const secondDay = new Date(DAY_TWO);
@@ -689,6 +780,176 @@ describe("outside activity intervals", () => {
       { day: secondDay.getTime(), count: 0, answered: 0 },
     ]);
   });
+
+  it.each(["issue", "event", "request", "incident"] as const)(
+    "ignores a saved active stamp on a trigger %s",
+    (category) => {
+      const messages = [
+        eventRow("delivery", DAY_ONE, { title: "Checkout", reference: "42" }),
+      ];
+      const [row] = buildRowSkeleton(
+        { messages, events: [], activeTurnId: null, chatId: "chat" },
+        transcriptPreviewProjection,
+        null,
+      );
+      if (row.outside?.kind !== "arrival") throw new Error("expected arrival");
+      const entry = {
+        ...row,
+        outside: {
+          ...row.outside,
+          category,
+          activity: "active" as const,
+          ...(category === "incident" && {
+            incidents: [{ id: "42", resolved: true, at: DAY_ONE }],
+          }),
+        },
+      };
+      const { lines } = foldOutsideActivity({
+        rows: [
+          {
+            kind: "placeholder",
+            key: row.rowId,
+            ordinal: 0,
+            entry,
+            provenance: "index",
+          },
+        ],
+        skeleton: [entry],
+        turnEvents: new Map(),
+        opened: new Set(),
+      });
+      expect([...lines.values()]).toMatchObject([
+        {
+          active: 0,
+          answered: 0,
+          unanswered: 0,
+          conversations: [
+            { active: 0, resolved: category === "incident" ? 1 : 0 },
+          ],
+        },
+      ]);
+    },
+  );
+
+  it("keeps a pending post in progress when it answers a trigger", () => {
+    const trigger = eventRow("ask", DAY_ONE, {
+      title: "Checkout",
+      reference: "42",
+    });
+    const pending = post("pending", DAY_ONE + 1, "ask", {
+      status: "checking",
+      cause: null,
+      dismissed: false,
+    });
+    const line = lineAt(
+      draw([trigger, turn("answer", DAY_ONE + 1, [pending])]),
+      0,
+    );
+    expect(line).toMatchObject({ active: 1, answered: 0, unanswered: 0 });
+  });
+
+  it.each([
+    ["gitlab", "GitLab", "repositories"],
+    ["pagerduty", "PagerDuty", "services"],
+  ] as const)(
+    "counts only named places on the %s line",
+    (provider, label, noun) => {
+      const trigger = (id: string, service: string | null) => {
+        const row = eventRow(id, DAY_ONE, { title: "Checkout", reference: id });
+        const { message } = row;
+        if (message.kind !== "external" || !message.event)
+          throw new Error("expected an event");
+        const facts =
+          provider === "gitlab" ? ["Issue opened"] : ["Incident triggered"];
+        if (service !== null) facts.push(service);
+        return {
+          ...row,
+          message: {
+            ...message,
+            sender: { displayName: null, provider },
+            event: { ...message.event, facts },
+          },
+        };
+      };
+      const named = (name: string) =>
+        provider === "gitlab"
+          ? outsideRow(
+              providerMessage(priya(name, DAY_ONE + 1), provider, name, name),
+            )
+          : trigger(name, name);
+      const unknown = trigger("without-place", null);
+      const first = named("checkout");
+      const second = named("billing");
+      const mixed = lineAt(draw([unknown, first]), 0);
+      expect(mixed.name).toBe(label);
+      expect(mixed.conversations.map((group) => group.name)).toContain(
+        "checkout",
+      );
+      expect(lineAt(draw([first, second, unknown]), 0).name).toBe(`2 ${noun}`);
+      expect(lineAt(draw([first]), 0).name).toBe("checkout");
+      expect(lineAt(draw([unknown]), 0).name).toBe(label);
+    },
+  );
+
+  it.each(["same", "different"])(
+    "keeps a named GitLab project with a blank name in a %s thread",
+    (thread) => {
+      const comment = (
+        id: string,
+        project: string,
+        name: string,
+        key: string,
+      ) => {
+        const input = providerMessage(
+          priya(id, DAY_ONE),
+          "gitlab",
+          project,
+          name,
+        );
+        return outsideRow({
+          ...input,
+          place: { ...input.place, kind: "project", thread: key },
+        });
+      };
+      const checkout = comment("first", "42", "checkout", "a");
+      const blank = comment("blank", "42", "", thread === "same" ? "a" : "b");
+      const billing = comment("second", "43", "billing", "c");
+      const deploy = comment("third", "44", "deploy", "d");
+      for (const [first, last] of [
+        [checkout, blank],
+        [blank, checkout],
+      ]) {
+        expect(lineAt(draw([first, billing, deploy, last]), 0).name).toBe(
+          "3 repositories",
+        );
+        expect(lineAt(draw([first, last]), 0).name).toBe("checkout");
+      }
+    },
+  );
+
+  it.each([
+    [1, "Sent to GitLab"],
+    [3, "Sent 3 messages to GitLab"],
+  ] as const)(
+    "keeps the send heading without a place name (confirmed posts %i)",
+    (count, expected) => {
+      const posts = Array.from({ length: count }, (_, i): ContentBlock => {
+        const block = posted(String(i), DAY_ONE + i, null);
+        if (!block.connectorPost) throw new Error("expected a post");
+        return {
+          ...block,
+          connectorPost: {
+            ...block.connectorPost,
+            provider: "gitlab",
+            place: { id: "42", name: "", kind: "project" },
+          },
+        };
+      });
+      expect(lineAt(draw([turn("sent", DAY_ONE, posts)]), 0).name).toBe(
+        expected,
+      );
+    },
+  );
 
   it("prioritizes failed and active conversations before the newest ones in a one-place card", () => {
     const arrivals = Array.from({ length: 6 }, (_, index) => {

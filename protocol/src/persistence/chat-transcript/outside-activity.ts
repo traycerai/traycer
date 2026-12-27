@@ -27,7 +27,14 @@ export type { OutsideArrival, OutsidePost, OutsideRow } from "./row-skeleton";
 
 type Arrival = Pick<
   ExternalUserMessage,
-  "sender" | "replyable" | "place" | "note" | "event" | "webhook" | "occurredAt"
+  | "workerAnswer"
+  | "sender"
+  | "replyable"
+  | "place"
+  | "note"
+  | "event"
+  | "webhook"
+  | "occurredAt"
 >;
 
 function shortName(name: string): string {
@@ -134,6 +141,7 @@ export function outsideArrival(
     note?.kind === "reaction";
   return {
     kind: "arrival",
+    ...(message.workerAnswer && { workerAnswer: message.workerAnswer }),
     messageId,
     provider,
     placeId: webhook?.bindingId ?? issue ?? place?.id ?? (service || provider),
@@ -153,7 +161,11 @@ export function outsideArrival(
     category,
     count: followUp ? 0 : (event?.batch?.count ?? 1),
     replyable: message.replyable,
-    activity,
+    // Trigger deliveries also have IDs, but only held place messages get an end mark.
+    activity:
+      activity === "active" && (!place || event || webhook || note)
+        ? "unknown"
+        : activity,
     ...(incidents === undefined ? {} : { incidents }),
   };
 }
