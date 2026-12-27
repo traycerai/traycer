@@ -1,6 +1,5 @@
 import { toast } from "sonner";
 import type { SkillReview } from "@/lib/composer/skill-review";
-import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   isNewSkill,
   isRestore,
@@ -14,6 +13,7 @@ import {
   type SkillSetting,
   type WaitingChange,
 } from "./skill-store-answers";
+import type { SkillsPickEnvironment } from "./skills-pick";
 
 /**
  * Said when what the person was looking at changed under them: a write that
@@ -336,18 +336,20 @@ export const REVIEW_ATTACHED_PROMPT = `Go through these skill changes with me. $
 
 /** The waiting skills of `items`, as `Review with an agent` attaches them. */
 export function skillsToReview(
-  environmentName: string,
+  environment: Pick<SkillsPickEnvironment, "environmentId" | "name">,
   items: readonly {
     readonly skill: ListedSkill;
     readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   }[],
 ): SkillReview {
   return {
-    environmentName,
+    environmentId: environment.environmentId,
+    environmentName: environment.name,
     skills: items.map(({ skill, changes }) => ({
       skillId: skill.skillId,
       name: skillName(skill),
       what: waitingRowPromptKind(skill, changes),
+      kind: waitingAction(skill, changes),
       changes: changes.length,
       included: true,
     })),
@@ -429,7 +431,7 @@ export function reachWords(
   const first = `Only ${taskOrBotName(only[0])}`;
   return {
     text: only.length > 1 ? `${first} +${String(only.length - 1)}` : first,
-    tooltip: only.map(usedOnlyIn).join(" "),
+    tooltip: usedOnly(only),
   };
 }
 
@@ -474,9 +476,35 @@ export function addedOutsideTable(
     : `Added ${added}. They don't reach ${name}, so they aren't in this table.`;
 }
 
-function usedOnlyIn(place: TaskOrBotPlace): string {
-  if (place.kind === "bot") return `Used only by ${place.name ?? "a bot"}.`;
-  return place.name === null
-    ? "Used only in a task."
-    : `Used only in the task ${place.name}.`;
+/** "Used only in the task Release week and by Changelog and a bot." */
+function usedOnly(places: readonly TaskOrBotPlace[]): string {
+  const [tasks, bots] = (["factory", "bot"] as const).map((kind) => {
+    const names = places
+      .filter((place) => place.kind === kind)
+      .map(({ name }) => name);
+    const known = names.filter((name) => name !== null);
+    return { known, unknown: names.length - known.length };
+  });
+  const the = tasks.known.length === 1 ? "the task " : "the tasks ";
+  const inTasks = formatNaturalList([
+    ...tasks.known,
+    ...unnamed(tasks.unknown, "task"),
+  ]);
+  const byBots = formatNaturalList([
+    ...bots.known,
+    ...unnamed(bots.unknown, "bot"),
+  ]);
+  const where = [
+    ...(inTasks === ""
+      ? []
+      : [`in ${tasks.known.length === 0 ? "" : the}${inTasks}`]),
+    ...(byBots === "" ? [] : [`by ${byBots}`]),
+  ];
+  return `Used only ${where.join(" and ")}.`;
+}
+
+/** Those this person cannot open, counted. */
+function unnamed(count: number, one: string): readonly string[] {
+  if (count === 0) return [];
+  return [count === 1 ? `a ${one}` : `${String(count)} ${one}s`];
 }

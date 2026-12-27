@@ -182,6 +182,20 @@ describe("a skill's controls in its row", () => {
     ]);
   });
 
+  it("open it for a press beside its mode, in the mode's own cell", async () => {
+    mountSkillsPage(shellOfEveryKind(), "team", "admin");
+    const user = userEvent.setup();
+    const row = await findListRow("notes");
+    const cell = labeledModeSelectOf(row, "Mode of notes").closest(
+      "[role=cell]",
+    );
+    if (cell === null) throw new Error("the mode stands in a cell");
+
+    await user.click(cell);
+
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+  });
+
   it("ask before Auto-update replaces the edits made here, and Cancel gives the keyboard back to the mode", async () => {
     const shell = shellOfEveryKind();
     mountSkillsPage(shell, "team", "admin");
@@ -397,6 +411,11 @@ describe("the skills that are ticked", () => {
     act(() => searchBox().focus());
     expect(taken()).toBe(false);
     expect(isTicked("notes")).toBe(true);
+    // With something in the search, it empties that first.
+    await user.type(searchBox(), "notes");
+    expect(taken()).toBe(true);
+    expect(searchBox()).toHaveProperty("value", "");
+    expect(taken()).toBe(false);
 
     act(() => box("notes").focus());
     expect(taken()).toBe(true);
@@ -408,6 +427,7 @@ describe("the skills that are ticked", () => {
     const user = userEvent.setup();
     await findListRow("deploy");
     await groupBy(user, "Source");
+    await user.click(heading("acme/skills"));
     const all = screen.getByRole("checkbox", {
       name: "Select all skills shown",
     });

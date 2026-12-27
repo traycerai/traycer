@@ -352,15 +352,15 @@ async function openBot(connector: string): Promise<HTMLElement> {
   return item;
 }
 
-/** Opens "Add to a bot" and returns the one bot in it. */
+/** Opens "Add a bot" and returns the one bot in it. */
 async function botToPick(row: "option" | "menuitem"): Promise<HTMLElement> {
   await setupConnectorUser().click(
-    await screen.findByRole("button", { name: "Add to a bot" }),
+    await screen.findByRole("button", { name: "Add a bot" }),
   );
   return screen.findByRole(row, { name: /Build bot/u });
 }
 
-/** Picks the one bot in PagerDuty's "Add to a bot". */
+/** Picks the one bot in PagerDuty's "Add a bot". */
 async function addToBot(): Promise<void> {
   await setupConnectorUser().click(await botToPick("option"));
 }
@@ -842,7 +842,7 @@ describe("a paused PagerDuty bot", () => {
     ).toEqual(left);
   });
 
-  it("has its tick in Add to a bot", async () => {
+  it("has its tick in Add a bot", async () => {
     await draw({ bots: [PAUSED] }, null);
     await openBot("PagerDuty");
 
@@ -860,7 +860,7 @@ describe("a paused PagerDuty bot", () => {
       screen.getByRole("button", { name: "More for PagerDuty" }),
     );
     await setupConnectorUser().click(
-      await screen.findByRole("menuitem", { name: "Disconnect" }),
+      await screen.findByRole("menuitem", { name: "Disconnect for Acme" }),
     );
 
     expect(
@@ -1126,7 +1126,7 @@ describe("adding PagerDuty to a bot", () => {
         query: { ...BOT_KEY, bindingId: created.binding.id },
       },
     ]);
-    expect(screen.getByRole("button", { name: "Add to a bot" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a bot" })).toBeTruthy();
   });
 
   it("keeps the list open through Undo until the bots are read again", async () => {
@@ -1196,7 +1196,7 @@ describe("adding PagerDuty to a bot", () => {
     });
 
     await waitFor(() => expect(screen.queryByText(BOT.title)).toBeNull());
-    expect(screen.getByRole("button", { name: "Add to a bot" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a bot" })).toBeTruthy();
   });
 
   it("waits on its button until the trigger is there", async () => {
@@ -1205,7 +1205,7 @@ describe("adding PagerDuty to a bot", () => {
 
     await addToBot();
 
-    const button = screen.getByRole("button", { name: /^Add to a bot/u });
+    const button = screen.getByRole("button", { name: /^Add a bot/u });
     await within(button).findByTestId("add-to-bot-opening");
     expect(button.getAttribute("aria-disabled")).toBe("true");
     expect(screen.queryByText("Added")).toBeNull();
@@ -1230,7 +1230,7 @@ describe("adding PagerDuty to a bot", () => {
     expect(screen.queryByText(BOT.title)).toBeNull();
     expect(
       screen
-        .getByRole("button", { name: "Add to a bot" })
+        .getByRole("button", { name: "Add a bot" })
         .hasAttribute("disabled"),
     ).toBe(false);
   });

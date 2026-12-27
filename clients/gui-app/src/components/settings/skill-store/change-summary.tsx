@@ -8,8 +8,7 @@ import { sourceUpdateName } from "@/lib/skill-store/skill-store-words";
 import {
   ACCEPTING_RESTORES,
   acceptingStopsFollowingNotice,
-  alreadyInUseLine,
-  alreadyRemovedLine,
+  declinedWhereMade,
   replacesEditsLine,
 } from "./skill-dialog-words";
 import { movesOnly, type VersionChange } from "./skill-version-change";
@@ -54,6 +53,7 @@ export function ChangeSummary(props: {
           are only filed, and in use nowhere until accepted. */}
       {props.skill.reviewer ? (
         <DecisionNotes
+          skill={props.skill}
           change={props.change}
           inUseWhereMade={inUseWhereMade}
           restores={props.compared?.restores === true}
@@ -70,6 +70,7 @@ export function ChangeSummary(props: {
 
 /** A decision settles every change waiting on the skill, not only this one. */
 export function DecisionNotes(props: {
+  readonly skill: ListedSkill;
   readonly change: WaitingChange;
   /** The change is already in use where it was made, or already removed there. */
   readonly inUseWhereMade: boolean;
@@ -83,9 +84,7 @@ export function DecisionNotes(props: {
     <>
       {props.inUseWhereMade ? (
         <p className="text-muted-foreground">
-          {props.change.gone
-            ? alreadyRemovedLine(props.change.environment)
-            : alreadyInUseLine(props.change.environment)}
+          {declinedWhereMade(props.skill, props.change)}
         </p>
       ) : null}
       {props.restores ? (

@@ -87,31 +87,54 @@ export function withToggled(
   );
 }
 
-/** What is ticked; a task ticked with all its bots is one, and else stands without them. */
+/** `value` with only its ticked keys, for what a value with a part unticked stands for. */
+export function tickedPart(
+  value: TableValue,
+  ticked: ReadonlySet<string>,
+): TableValue {
+  return { ...value, keys: value.keys.filter((key) => ticked.has(key)) };
+}
+
+/** What is ticked, a chip each: a task is one with its bots, also where some of them were unticked again. */
 export function tickedValues(
   values: readonly TableValue[],
   ticked: ReadonlySet<string>,
 ): readonly TableValue[] {
   return values.flatMap((value) => {
     if (tickState(value, ticked) === true) return [value];
-    const own = ticked.has(value.key) ? [plainValue(value)] : [];
-    return [...own, ...tickedValues(value.bots, ticked)];
+    if (!ticked.has(value.key)) return tickedValues(value.bots, ticked);
+    const left = value.bots.filter(({ key }) => !ticked.has(key));
+    const without =
+      left.length === 1 ? left[0].label : `${String(left.length)} bots`;
+    return [
+      {
+        ...tickedPart(value, ticked),
+        label: `${value.label} without ${without}`,
+      },
+    ];
   });
 }
 
 /**
  * Which headings are folded: `pressed` holds the ones the person set since
- * `every`, which is what Fold all or Open all set, null where each heading
- * stands as its column starts it.
+ * `every`, which is what Fold all or Open all set. All start open.
  */
 export interface Folding {
-  readonly every: "folded" | "open" | null;
+  readonly every: "folded" | "open";
   readonly pressed: ReadonlyMap<string, "folded" | "open">;
 }
 
-export const AS_GROUPED: Folding = { every: null, pressed: new Map() };
 export const ALL_FOLDED: Folding = { every: "folded", pressed: new Map() };
 export const ALL_OPEN: Folding = { every: "open", pressed: new Map() };
+
+export function isFolded(folding: Folding, key: string): boolean {
+  return (folding.pressed.get(key) ?? folding.every) === "folded";
+}
+
+/** Typing in the search opens every heading: what it finds must not end up under a folded one. */
+export function foldingOnSearch(folding: Folding, search: string): Folding {
+  return search.trim() === "" ? folding : ALL_OPEN;
+}
 
 export function withFold(
   folding: Folding,

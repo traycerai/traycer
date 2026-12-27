@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
 import { PlaceName, PlacesCell } from "./places-cell";
+import { UPDATES_WITH_THE_APP } from "./skill-dialog-words";
 import { placeKey, whoKeys, type ListRow } from "./skill-list-model";
 import type { ValueColumn } from "./skill-list-view";
 import { SkillSettingPicker } from "./skill-setting-picker";
@@ -127,7 +128,7 @@ export function SkillTableRow(props: {
         />
         {skill === null ? (
           <TooltipWrapper
-            label="Updates with the app."
+            label={UPDATES_WITH_THE_APP}
             side="top"
             sideOffset={undefined}
             align="start"
@@ -192,6 +193,7 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
           />
         )}
         <RowOpener
+          rowKey={row.key}
           className={cn(
             (row.notInUse !== null || row.off !== null) &&
               "text-muted-foreground",

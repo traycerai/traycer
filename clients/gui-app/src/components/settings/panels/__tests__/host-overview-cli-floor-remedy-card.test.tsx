@@ -102,8 +102,8 @@ function summary(remedy: CliFloorRemedy): HostOverviewUpdatesSummary {
     hostName: "build-host",
     description: remedy.sentence,
     answerKind: "available",
-    failureDescription: null,
     attemptFailureDescription: null,
+    checkFailureDescription: null,
     remedy,
     checking: false,
     updatableVersion: null,
@@ -112,6 +112,7 @@ function summary(remedy: CliFloorRemedy): HostOverviewUpdatesSummary {
     writable: true,
     onCheck: vi.fn(),
     onUpdateLatest: vi.fn(),
+    onRetryAttempt: null,
   };
 }
 

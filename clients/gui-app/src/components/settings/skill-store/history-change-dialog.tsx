@@ -346,6 +346,7 @@ function ChangeComparison(props: {
       compared={compared}
       headings={props.headings}
       movedAs="chips"
+      framed={false}
       readFailed={READ_CHANGE_FAILED}
       action={null}
       entryFileWhole={false}

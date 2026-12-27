@@ -244,11 +244,13 @@ describe("a repository's update to a skill edited here", () => {
   ] as const)(
     "$button reconciles the update to the selected version",
     async ({ button, resultVersion, reason }) => {
+      // The last to decide on, so the review closes after it.
+      const update = {
+        ...repositoryUpdate("upstream-v1"),
+        at: minutesAgo(60),
+      };
       const other = ordinaryWaitingSkill();
-      const shell = shellWith(
-        editedSkill([repositoryUpdate("upstream-v1")], {}),
-        other,
-      );
+      const shell = shellWith(editedSkill([update], {}), other);
       shell.onWrite = () => {
         shell.skills = [editedSkill([], { shared: "reconciled-v2" }), other];
         return answered({
@@ -299,12 +301,12 @@ describe("a repository's update to a skill edited here", () => {
   it("opens the next repository update against yours, whichever comparison the last one was on, once it is drawn", async () => {
     const reviewUpdate = {
       ...repositoryUpdate("upstream-v1"),
-      at: minutesAgo(60),
+      at: minutesAgo(30),
     };
     const planUpdate = {
       ...repositoryUpdate("plan-v1"),
       name: "plan-rules",
-      at: minutesAgo(30),
+      at: minutesAgo(60),
     };
     const planSkill = editedSkill([planUpdate], {
       skillId: "plan-rules",

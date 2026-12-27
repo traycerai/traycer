@@ -75,7 +75,7 @@ function rowsIn(table: HTMLElement): string[][] {
 }
 
 describe("the Needs approval table", () => {
-  it("lists one row per skill, longest-waiting first, with who asked and how long ago", async () => {
+  it("lists one row per skill, the newest first, with who asked and how long ago", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       waitingOn("alpha", {
@@ -109,10 +109,10 @@ describe("the Needs approval table", () => {
     expect(
       rowsIn(strip).map(([name, , from, , when]) => [name, from, when]),
     ).toEqual([
-      ["beta", "Dana", "3h"],
-      ["gamma", "A bot", "1h"],
-      ["alpha", "Scribe", "5m"],
       ["delta", "Someone", "2m"],
+      ["alpha", "Scribe", "5m"],
+      ["gamma", "A bot", "1h"],
+      ["beta", "Dana", "3h"],
     ]);
   });
 
@@ -148,9 +148,9 @@ describe("the Needs approval table", () => {
     const moved = needsApprovalRowOf(strip, "gamma");
 
     expect(rowsIn(strip)).toEqual([
-      ["beta", "Deletion", "Dana", "Every agent in traycerai.", "15m"],
-      ["alpha", "Change", "Scribe", "Bot · Release bot", "5m"],
       ["gamma", "Who gets it", "Dana", "Task · Release 2.1", "3m"],
+      ["alpha", "Change", "Scribe", "Bot · Release bot", "5m"],
+      ["beta", "Deletion", "Dana", "Every agent in traycerai.", "15m"],
     ]);
     // A bot who asked has its picture, and a person has no bot's sign.
     const from = (row: HTMLElement) => within(row).getAllByRole("cell")[3];
@@ -304,10 +304,10 @@ describe("the Needs approval table", () => {
     expect(
       rowsIn(strip).map(([name, what, from]) => [name, what, from]),
     ).toEqual([
-      ["imported-one", "Update", "acme/skills"],
-      ["style-guide", "Change", "Scribe"],
-      ["restoring-one", "Restore", "Scribe"],
       ["brand-new", "New skill", "Scribe"],
+      ["restoring-one", "Restore", "Scribe"],
+      ["style-guide", "Change", "Scribe"],
+      ["imported-one", "Update", "acme/skills"],
     ]);
   });
 

@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
@@ -16,18 +16,22 @@ import {
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { skillLine, textEdit } from "./history-test-support";
 import {
   ACME_PLACE,
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
+  byPerson,
   deletedSkill,
   findListRow,
   listedSkill,
+  minutesAgo,
   mountSkillsPage,
   mountSkillsPageInApp,
   searchBoxText,
+  traycerSkill,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -174,6 +178,41 @@ describe("the page's frame", () => {
       ]);
     },
   );
+
+  it.each(TABS)("goes from the tab %s with Tab to the first control under it, not to the panel around it", async (name) => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({
+        skillId: "notes",
+        waiting: [waitingChange({ version: "notes-w", name: "notes" })],
+      }),
+    ];
+    shell.traycerSkills = [traycerSkill({ name: "traycer-review" })];
+    shell.log = [
+      {
+        id: "edit",
+        at: minutesAgo(5),
+        by: byPerson("Dana"),
+        lines: [skillLine("notes", textEdit("notes-v0", "notes-v1"))],
+      },
+    ];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await findListRow("notes");
+    const tab = screen.getByRole("tab", { name: new RegExp(`^${name}`) });
+    await user.click(tab);
+    const panel = await screen.findByRole("tabpanel");
+    const first = await waitFor(() => {
+      const control = panel.querySelector("button, input");
+      if (control === null) throw new Error("nothing is drawn yet");
+      return control;
+    });
+    expect(document.activeElement).toBe(tab);
+
+    await user.tab();
+
+    expect(document.activeElement).toBe(first);
+  });
 
   it("keeps the search over a visit to another tab, and starts another environment on Shared with nothing searched", async () => {
     const shell = new SkillStoreShell();

@@ -305,8 +305,8 @@ export type OpenRow = (press: MouseEvent<HTMLElement>) => void;
 
 /**
  * A row with a cell for each column. A press anywhere on it opens it, but for
- * one in a `RowControls` cell or in something a control there has opened. The
- * keyboard opens it with its `RowOpener`.
+ * one on what a `RowControls` cell holds or on something a control there has
+ * opened. The keyboard opens it with its `RowOpener`.
  */
 export function TableRow({
   ref,
@@ -341,7 +341,9 @@ export function TableRow({
         if (onOpen === null || !(press.target instanceof Element)) return;
         // A list or a dialog that a control opened is this row's in React, not on the page.
         if (!press.currentTarget.contains(press.target)) return;
-        if (press.target.closest("[data-slot=row-controls]") !== null) return;
+        const controls = press.target.closest("[data-slot=row-controls]");
+        // The room beside them is the row's.
+        if (controls !== null && controls !== press.target) return;
         // What the row opens gives the keyboard back to what had it. A press
         // beside the name would have left that to the panel around the table.
         press.currentTarget
@@ -382,6 +384,8 @@ export function RowTick(props: {
 
 /** What the row opens, by name: the keyboard's way to it. Its press is the row's (`TableRow`). */
 export function RowOpener(props: {
+  /** The row's own among the table's, for a window that finds it again when it closes (`useFocusAfterClose`). */
+  readonly rowKey: string;
   readonly className: string;
   readonly children: ReactNode;
 }): ReactNode {
@@ -389,6 +393,7 @@ export function RowOpener(props: {
     <button
       type="button"
       data-slot="row-opener"
+      data-row-key={props.rowKey}
       className={cn(
         // Room for a heading in view, or the row the keyboard goes up to ends under it.
         "min-w-0 scroll-mt-14 truncate text-left outline-none",
@@ -400,7 +405,7 @@ export function RowOpener(props: {
   );
 }
 
-/** A cell whose controls are pressed on their own, without opening the row. */
+/** A cell whose controls are pressed on their own, without opening the row. The room beside them opens it. */
 export function RowControls(props: {
   readonly className: string;
   readonly children: ReactNode;

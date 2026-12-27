@@ -175,7 +175,7 @@ describe("a bot's table", () => {
     }
   });
 
-  it("filters and groups by where each comes from, with the environment and everyone folded unless ticked", async () => {
+  it("filters and groups by where each comes from", async () => {
     const shell = shellWithReleaseBot();
     shell.skills = world();
     const user = mountBesideReleaseBot(shell, "admin");
@@ -192,12 +192,14 @@ describe("a bot's table", () => {
 
     await groupBy(user, "Inherited from");
 
-    await showsRows("delta", "alpha");
-    expect(
-      ["Own", "Release 2.1", "Acme1", "Acme and everyone's Personal"].map(
-        (label) => heading(label).getAttribute("aria-expanded"),
-      ),
-    ).toEqual(["true", "true", "false", "false"]);
+    await showsRows("delta", "alpha", "gamma", "beta");
+    for (const label of [
+      "Own",
+      "Release 2.1",
+      "Acme1",
+      "Acme and everyone's Personal",
+    ])
+      expect(heading(label).getAttribute("aria-expanded")).toBe("true");
     // Under its heading a row's cell shows nothing, the task's too.
     expect((await findListRow("alpha")).textContent).not.toContain(
       "Release 2.1Task",

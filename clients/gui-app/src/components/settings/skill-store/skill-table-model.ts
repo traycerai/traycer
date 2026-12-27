@@ -661,25 +661,6 @@ function howItComes(table: TableContents, value: TableValue): RowGroup["how"] {
 }
 
 /**
- * A repository's heading starts folded, and in a bot's table the environment's
- * and everyone's, unless it is ticked.
- */
-export function isFolded(
-  { value }: RowGroup,
-  column: ValueColumn,
-  { folding, ticks }: Pick<SkillListView, "folding" | "ticks">,
-): boolean {
-  const set = folding.pressed.get(value.key) ?? folding.every;
-  if (set !== null) return set === "folded";
-  if (ticks[column].has(value.key)) return false;
-  const kind = value.mark?.kind;
-  return (
-    kind === "repository" ||
-    (column === "from" && (kind === "environment" || kind === "everyone"))
-  );
-}
-
-/**
  * The rows that reach the bot, one that is off among them, with "not in use" as
  * this bot has it: of several skills with one name that are on it gets the
  * nearest, and of two equally near the lower id. The order is the store's own (`skill-precedence.ts` in the services'

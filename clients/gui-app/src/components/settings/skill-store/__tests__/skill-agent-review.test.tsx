@@ -21,6 +21,7 @@ import {
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
+  ENVIRONMENT_ID,
   bySource,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
@@ -298,7 +299,7 @@ function waitingSkillsSet(): ListedSkill[] {
           description: "Deploy safely.",
           places: [WHOLE_ENVIRONMENT],
           by: byBot("Scribe"),
-          at: minutesAgo(90),
+          at: minutesAgo(15),
         }),
       ],
     }),
@@ -318,7 +319,7 @@ function waitingSkillsSet(): ListedSkill[] {
           version: "triage-w1",
           name: "triage",
           by: byPerson("Dana"),
-          at: minutesAgo(60),
+          at: minutesAgo(25),
           changes: { text: true, places: false },
         }),
       ],
@@ -341,14 +342,14 @@ function waitingSkillsSet(): ListedSkill[] {
           version: "review-agent-w1",
           name: "review-rules",
           by: byBot("Release bot"),
-          at: minutesAgo(25),
+          at: minutesAgo(40),
         }),
         waitingChange({
           version: "review-source-w2",
           name: "review-rules",
           by: bySource("acme/skills"),
           reason: "",
-          at: minutesAgo(40),
+          at: minutesAgo(55),
         }),
       ],
     }),
@@ -371,7 +372,7 @@ function waitingSkillsSet(): ListedSkill[] {
           name: "imported-notes",
           by: bySource("acme/skills"),
           reason: "",
-          at: minutesAgo(15),
+          at: minutesAgo(90),
         }),
       ],
     }),
@@ -404,21 +405,38 @@ const ATTACHED_PROMPT =
   "Go through these skill changes with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.";
 
 function toReview(
-  skillId: string,
-  name: string,
-  what: string,
+  skill: Pick<Attached, "skillId" | "name" | "what" | "kind">,
   changes: number,
-): SkillReview["skills"][number] {
-  return { skillId, name, what, changes, included: true };
+): Attached {
+  return { ...skill, changes, included: true };
 }
 
-const DEPLOY = toReview("deploy", "deploy", "new skill", 1);
-const TRIAGE = toReview("triage", "triage", "change", 1);
-const REVIEW_RULES = toReview("copy-review", "review-rules", "2 changes", 2);
+type Attached = SkillReview["skills"][number];
+
+const DEPLOY = toReview(
+  { skillId: "deploy", name: "deploy", what: "new skill", kind: "New skill" },
+  1,
+);
+const TRIAGE = toReview(
+  { skillId: "triage", name: "triage", what: "change", kind: "Change" },
+  1,
+);
+const REVIEW_RULES = toReview(
+  {
+    skillId: "copy-review",
+    name: "review-rules",
+    what: "2 changes",
+    kind: "2 changes",
+  },
+  2,
+);
 const IMPORTED_NOTES = toReview(
-  "copy-changed",
-  "imported-notes",
-  "update from acme/skills",
+  {
+    skillId: "copy-changed",
+    name: "imported-notes",
+    what: "update from acme/skills",
+    kind: "Update",
+  },
   1,
 );
 
@@ -426,7 +444,11 @@ const IMPORTED_NOTES = toReview(
 function attachment(text: string, skills: SkillReview["skills"]): JsonContent {
   return {
     type: "skillReview",
-    attrs: { environmentName: "Acme", skills },
+    attrs: {
+      environmentId: ENVIRONMENT_ID,
+      environmentName: "Acme",
+      skills,
+    },
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
   };
 }
@@ -724,7 +746,7 @@ describe("Review with an agent and Merge with an agent", () => {
         waitingChange({
           version: "old-notes-w1",
           name: "old-notes",
-          at: minutesAgo(10),
+          at: minutesAgo(100),
           changes: { text: true, places: true },
         }),
       ],
@@ -744,7 +766,7 @@ describe("Review with an agent and Merge with an agent", () => {
         waitingChange({
           version: "house-style-w1",
           name: "house-style",
-          at: minutesAgo(5),
+          at: minutesAgo(110),
           changes: { text: false, places: true },
         }),
       ],
@@ -784,8 +806,24 @@ describe("Review with an agent and Merge with an agent", () => {
         "Skills to review in Acme: review-rules (2 changes), old-notes (restore), house-style (who gets it).",
         [
           REVIEW_RULES,
-          toReview("old-notes", "old-notes", "restore", 1),
-          toReview("house-style", "house-style", "who gets it", 1),
+          toReview(
+            {
+              skillId: "old-notes",
+              name: "old-notes",
+              what: "restore",
+              kind: "Restore",
+            },
+            1,
+          ),
+          toReview(
+            {
+              skillId: "house-style",
+              name: "house-style",
+              what: "who gets it",
+              kind: "Who gets it",
+            },
+            1,
+          ),
         ],
       ),
     );
@@ -812,11 +850,11 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-active",
       "Go through these skill changes in Acme with me: triage (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.",
-      null,
+      attachment("Skills to review in Acme: triage (change).", [TRIAGE]),
     );
   });
 
-  it("opens a folderless chat with the (2 changes) prompt from a competing dialog's Merge with an agent", async () => {
+  it("opens a folderless chat with the (2 changes) prompt and the skill's card from a competing dialog's Merge with an agent", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
@@ -845,7 +883,7 @@ describe("Review with an agent and Merge with an agent", () => {
     );
   });
 
-  it("opens a folderless chat with the merge prompt for a repository's update from Merge with an agent", async () => {
+  it("opens a folderless chat with the merge prompt and the skill's card for a repository's update from Merge with an agent", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
@@ -1311,7 +1349,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft("personal-reported", ATTACHED_PROMPT, ALL_WAITING);
   });
 
-  it("prefills the team's environment name when reviewing a team's skill that everyone gets from Personal", async () => {
+  it("names and attaches the team's environment when reviewing a team's skill that everyone gets from Personal", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
@@ -1319,7 +1357,7 @@ describe("Review with an agent and Merge with an agent", () => {
     });
     const teamEverywhere = listedSkill({
       skillId: "team-shared",
-      owner: { kind: "team", name: "Acme" },
+      owner: { kind: "team", name: "Acme", environmentId: "env-acme" },
       reviewer: true,
       mode: "supervised",
       shared: "team-shared-v1",
@@ -1355,10 +1393,24 @@ describe("Review with an agent and Merge with an agent", () => {
     );
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const attached = attachment(
+      "Skills to review in Acme: team-shared (change).",
+      [
+        toReview(
+          {
+            skillId: "team-shared",
+            name: "team-shared",
+            what: "change",
+            kind: "Change",
+          },
+          1,
+        ),
+      ],
+    );
     expectFolderlessDraft(
       "personal-active",
       "Go through these skill changes in Acme with me: team-shared (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.",
-      null,
+      { ...attached, attrs: { ...attached.attrs, environmentId: "env-acme" } },
     );
   });
 });

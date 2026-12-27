@@ -97,7 +97,7 @@ function shellWaiting(
 }
 
 async function openReview(user: UserEvent): Promise<HTMLElement> {
-  // The longest-waiting skill row is on top of Needs approval.
+  // The skill with the newest change is on top of Needs approval.
   const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButtons(strip, false)[0]);
   return screen.findByRole("dialog");
@@ -368,7 +368,7 @@ describe("the review of a change", () => {
     expect(
       await within(review).findByText("Renames it to renamed."),
     ).toBeTruthy();
-    expect(within(review).queryByText(/Already in use/)).toBeNull();
+    expect(within(review).queryByText(/already use/)).toBeNull();
   });
 });
 
@@ -376,7 +376,7 @@ describe("the notes before a decision", () => {
   it.each([
     {
       change: CHANGE,
-      line: "Already in use on Acme's computers. Declining removes it there.",
+      line: "Agents in Acme already use this change. Declining takes it back there.",
     },
     {
       change: {
@@ -384,14 +384,14 @@ describe("the notes before a decision", () => {
         environment: { kind: "user", name: "Dana" } as const,
         by: byPerson("Dana"),
       },
-      line: "Already in use on Dana's own computers. Declining removes it there.",
+      line: "Agents in Dana's Personal already use this change. Declining takes it back there.",
     },
     {
       change: {
         ...CHANGE,
         environment: { kind: "team", name: null } as const,
       },
-      line: "Already in use on other computers. Declining removes it there.",
+      line: "Agents elsewhere already use this change. Declining takes it back there.",
     },
   ])(
     "says where a change not held back is already in use: $line",
@@ -414,21 +414,21 @@ describe("the notes before a decision", () => {
     const review = await openReview(user);
 
     await expectDecidable(review);
-    expect(within(review).queryByText(/Already in use/)).toBeNull();
+    expect(within(review).queryByText(/already use/)).toBeNull();
   });
 
   it.each([
     {
       made: { kind: "team", name: "Acme" } as const,
-      line: "Deleted on Acme's computers. Declining restores it there.",
+      line: "Deleted in Acme. Declining restores it there.",
     },
     {
       made: { kind: "user", name: "Dana" } as const,
-      line: "Deleted on Dana's own computers. Declining restores it there.",
+      line: "Deleted in Dana's Personal. Declining restores it there.",
     },
     {
       made: { kind: "team", name: null } as const,
-      line: "Deleted on other computers. Declining restores it there.",
+      line: "Deleted elsewhere. Declining restores it there.",
     },
   ])(
     "says where a deletion not held back already took the skill away: $line",
@@ -450,7 +450,7 @@ describe("the notes before a decision", () => {
       const review = await openReview(user);
 
       expect(await within(review).findByText(line)).toBeTruthy();
-      expect(within(review).queryByText(/Already in use/)).toBeNull();
+      expect(within(review).queryByText(/already use/)).toBeNull();
     },
   );
 
@@ -465,8 +465,8 @@ describe("the notes before a decision", () => {
     const review = await openReview(user);
 
     expect(await within(review).findByText("Deletes this skill.")).toBeTruthy();
-    expect(within(review).queryByText(/Deleted on/)).toBeNull();
-    expect(within(review).queryByText(/Already in use/)).toBeNull();
+    expect(within(review).queryByText(/^Deleted /)).toBeNull();
+    expect(within(review).queryByText(/already use/)).toBeNull();
   });
 
   it.each([
@@ -980,6 +980,94 @@ describe("deciding", () => {
     });
   });
 
+  describe("on a change of who gets the skill alone", () => {
+    const SCRIBE: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
+    const FILES = { "SKILL.md": "Write them down.\n", "short.md": "Short.\n" };
+    const MOVED = "Moves it from All of Acme to Only Scribe.";
+
+    function shellMoving(others: readonly WaitingChange[]): SkillStoreShell {
+      const move = waitingChange({ version: "w1", name: "notes" });
+      const shell = shellWaiting([move, ...others], { mode: "supervised" });
+      shell.addVersion("v1", FILES, {});
+      shell.addVersion("w1", FILES, { places: [SCRIBE] });
+      return shell;
+    }
+
+    function decisionsAreOff(review: HTMLElement): boolean {
+      return ["Approve", "Decline"].every((name) =>
+        within(review).getByRole("button", { name }).hasAttribute("disabled"),
+      );
+    }
+
+    it("shows the skill's files under what it says, and cannot be decided until they are read", async () => {
+      const shell = shellMoving([]);
+      const release = shell.hold("files");
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReview(user);
+      const sentence = await within(review).findByText(MOVED);
+      expect(decisionsAreOff(review)).toBe(true);
+
+      release();
+
+      const text = await within(review).findByText("Write them down.");
+      expect(sentence.compareDocumentPosition(text)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      await expectDecidable(review);
+      await user.click(within(review).getByRole("button", { name: "short.md" }));
+      expect(await within(review).findByText("Short.")).toBeTruthy();
+    });
+
+    it("cannot be decided when they could not be read, and Retry reads them again", async () => {
+      const shell = shellMoving([]);
+      shell.failing.set("files", { kind: "no_response" });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReview(user);
+      const retry = await within(review).findByRole("button", {
+        name: "Retry",
+      });
+      expect(within(review).getByText("Couldn't read this skill.")).toBeTruthy();
+      expect(decisionsAreOff(review)).toBe(true);
+
+      shell.failing.delete("files");
+      await user.click(retry);
+
+      expect(await within(review).findByText("Write them down.")).toBeTruthy();
+      await expectDecidable(review);
+    });
+
+    it("shows them beside a competing change to the text too", async () => {
+      const edit = waitingChange({
+        version: "w2",
+        name: "notes",
+        by: byPerson("Dana"),
+        at: minutesAgo(5),
+      });
+      const shell = shellMoving([edit]);
+      shell.addVersion("w2", { ...FILES, "SKILL.md": "Type them up.\n" }, {});
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReview(user);
+      await within(review).findByTestId("diff-patch");
+      expect(within(review).queryByText(MOVED)).toBeNull();
+
+      await user.click(within(review).getByRole("tab", { name: /Scribe/ }));
+
+      expect(await within(review).findByText(MOVED)).toBeTruthy();
+      expect(await within(review).findByText("Write them down.")).toBeTruthy();
+      expect(within(review).queryByTestId("diff-patch")).toBeNull();
+      await waitFor(() =>
+        expect(
+          within(review)
+            .getByRole("button", { name: "Approve Scribe's" })
+            .hasAttribute("disabled"),
+        ).toBe(false),
+      );
+    });
+  });
+
   it("cannot be decided when the change could not be read, and Retry reads it again", async () => {
     const shell = shellWaiting([CHANGE], { mode: "supervised" });
     shell.failing.set("version", { kind: "no_response" });
@@ -1084,6 +1172,6 @@ describe("an update from the repository a skill was imported from", () => {
     await user.click(needsApprovalRowButton(table, "notes", false));
 
     await screen.findByText(/^Update from acme\/skills/);
-    expect(screen.queryByText(/Already in use/)).toBeNull();
+    expect(screen.queryByText(/already use/)).toBeNull();
   });
 });

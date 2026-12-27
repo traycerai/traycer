@@ -206,6 +206,11 @@ describe("a followed skill's setting", () => {
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
       await expectOffered(dialog, [AUTO_UPDATE, PROPOSING_OFF, FROZEN]);
+      expect(
+        within(openModeSelect(dialog))
+          .getByRole("option", { name: /^Auto-update, agents open PRs/ })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
     },
   );
 
@@ -392,6 +397,22 @@ describe("what an admin and a member may do with a followed skill", () => {
     await user.keyboard("{Escape}");
 
     await chooseOlderVersion(user, dialog);
+    expect(await restoreReason(dialog)).toBe(
+      `Its text comes from ${REPOSITORY}. Restore it there.`,
+    );
+  });
+
+  it("says of one that is Frozen too that its repository restores it, not that another mode would", async () => {
+    mountSkillsPage(
+      shellFollowing(followedSkill({ mode: "frozen" }), MAY_PROPOSE),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+    const dialog = await openDeploy(user);
+
+    await chooseOlderVersion(user, dialog);
+
     expect(await restoreReason(dialog)).toBe(
       `Its text comes from ${REPOSITORY}. Restore it there.`,
     );

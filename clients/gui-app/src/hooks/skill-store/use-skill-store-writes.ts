@@ -380,10 +380,17 @@ export function useSkillEdit(
           files: await editedFiles(caller, skillId, version, texts),
           reason: "Edited",
         }),
-        notice: liveOrSentNotice("Saved"),
+        notice: liveOrSentNotice(savedWords(skill)),
       }),
     },
   );
+}
+
+/** Editing an import that takes its repository's updates at once stops that: it moves to Supervised. */
+function savedWords({ mode, source }: ListedSkill): string {
+  return mode === "auto_update" && source !== null
+    ? `Saved. Updates from ${source.label} now wait for approval.`
+    : "Saved";
 }
 
 /** Turns a skill off (`false`), so that no agent is given it, or back on, for everyone it reaches. */

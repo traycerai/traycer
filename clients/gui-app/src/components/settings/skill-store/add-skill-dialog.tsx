@@ -55,7 +55,6 @@ import {
   type SkillFolderFile,
 } from "@/lib/skill-store/skill-drop";
 import {
-  skillName,
   type NewSkillsMode,
   type SkillList,
   type SkillMode,
@@ -66,7 +65,6 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
 import {
-  NAME_ALREADY_HERE,
   nameFormLine,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
@@ -88,7 +86,7 @@ import {
 } from "./found-repository-form";
 import {
   addedForLine,
-  NAME_IS_TRAYCERS,
+  whyNameRefused,
   notASkillLine,
   skillModeOptions,
   tooLargeLine,
@@ -540,14 +538,6 @@ function settingsOf(
       newSkillsMode: "self_evolving",
     }
   );
-}
-
-/** Why a skill cannot be added under `name`; null when it can. `list` is null until read. */
-function whyNameRefused(name: string, list: SkillList | null): string | null {
-  if (name.startsWith("traycer-")) return NAME_IS_TRAYCERS;
-  return list?.skills.some((skill) => skillName(skill) === name) === true
-    ? NAME_ALREADY_HERE
-    : null;
 }
 
 /** Why nothing can be done with what was given; null where it can. */

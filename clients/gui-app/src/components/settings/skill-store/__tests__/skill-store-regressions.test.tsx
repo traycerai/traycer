@@ -512,7 +512,7 @@ describe("Approving restores this skill", () => {
     const review = await openDecision(user);
 
     const text = review.textContent;
-    const useAt = text.indexOf("Already in use");
+    const useAt = text.indexOf("already use");
     const restoreAt = text.indexOf(RESTORES);
     expect(useAt).toBeGreaterThanOrEqual(0);
     expect(restoreAt).toBeGreaterThan(useAt);

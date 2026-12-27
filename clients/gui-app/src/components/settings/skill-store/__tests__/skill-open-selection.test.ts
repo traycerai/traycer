@@ -40,7 +40,7 @@ describe("reviewSteps", () => {
       withWaiting(
         skillOn(TEAM_OWNER, "alpha", [WHOLE_ENVIRONMENT]),
         "alpha-w",
-        90,
+        30,
       ),
       withWaiting(
         skillOn(TEAM_OWNER, "beta", [WHOLE_ENVIRONMENT]),
@@ -50,7 +50,7 @@ describe("reviewSteps", () => {
       withWaiting(
         skillOn(TEAM_OWNER, "gamma", [WHOLE_ENVIRONMENT]),
         "gamma-w",
-        30,
+        90,
       ),
     ]);
     // Beta has just been decided, so the list no longer holds it.
@@ -83,7 +83,7 @@ describe("reviewSteps", () => {
     });
   });
 
-  it("counts a skill with multiple competing changes as one step ordered by its oldest wait and opens its newest change", () => {
+  it("counts a skill with multiple competing changes as one step, ordered by its newest change, which it opens", () => {
     const [alpha, beta] = answered([
       {
         ...skillOn(TEAM_OWNER, "alpha", [WHOLE_ENVIRONMENT]),
@@ -120,7 +120,7 @@ describe("reviewSteps", () => {
     });
   });
 
-  it("never double-counts or steps to the same skill when its older sibling change departs", () => {
+  it("never double-counts or steps to the same skill when its newer sibling change departs", () => {
     const [a, b, c] = answered([
       {
         ...skillOn(TEAM_OWNER, "a", [WHOLE_ENVIRONMENT]),
@@ -137,21 +137,22 @@ describe("reviewSteps", () => {
     ]);
     const waitingRows = needsApproval([a, b, c]);
 
-    expect(reviewSteps({ skill: a, oldestAt: 100 }, waitingRows, null)).toEqual(
+    // Opened when a newer change waited on it, which has gone since.
+    expect(reviewSteps({ skill: a, latestAt: 400 }, waitingRows, null)).toEqual(
       {
         position: 2,
         count: 3,
         previous: {
           kind: "review",
-          skillId: "b",
-          version: "b-w1",
+          skillId: "c",
+          version: "c-w1",
           fromSkill: false,
           through: null,
         },
         next: {
           kind: "review",
-          skillId: "c",
-          version: "c-w1",
+          skillId: "b",
+          version: "b-w1",
           fromSkill: false,
           through: null,
         },
@@ -159,7 +160,7 @@ describe("reviewSteps", () => {
     );
 
     expect(
-      reviewSteps({ skill: a, oldestAt: 100 }, needsApproval([a]), null),
+      reviewSteps({ skill: a, latestAt: 400 }, needsApproval([a]), null),
     ).toBeNull();
   });
 });

@@ -194,7 +194,13 @@ vi.mock("@/hooks/host/use-host-query", () => ({
       };
     }
     if (args.method === "epic.listCollaborators") {
-      return { data: { collaborators: state.collaborators }, error: null };
+      return {
+        data: {
+          collaborators: state.collaborators,
+          collaboratorsAvailable: true,
+        },
+        error: null,
+      };
     }
     const observationId = args.params.observationId;
     const blobFailed =

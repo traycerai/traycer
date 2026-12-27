@@ -15,6 +15,7 @@ import { useLiveFlag } from "@/components/settings/environment/configuration-sou
 import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotTeamsChoicesQuery,
+  useTeamsNamePoll,
   type BotTeamsApp,
   type TeamsAppWrite,
 } from "@/hooks/bot-connectors/use-bot-teams-app";
@@ -38,12 +39,17 @@ import {
   type TeamsRowInput,
   type TeamsRowStep,
 } from "./teams-row";
+import {
+  useServiceNameEditor,
+  type ServiceNameEditor,
+} from "./service-name-dialog";
 import { TEAMS_ROW_COPY as COPY } from "./teams-row-copy";
 
 /** The list of teams: to add the bot with, or to change where it is. */
 export type TeamsPanelKind = "add" | "change";
 
 export interface TeamsRowControl {
+  readonly nameEditor: ServiceNameEditor;
   /** Null while Teams is one of the services the bot can be added to. */
   readonly row: TeamsRow | null;
   /** The connected app itself, even while all of its teams are still adding. */
@@ -103,6 +109,8 @@ type TeamsRowControlArgs = {
   /** Shows the list of teams to add the bot with elsewhere. Null: here. */
   readonly onPick: (() => void) | null;
   readonly onRename: () => void;
+  /** Only Edit bot offers the name editor. */
+  readonly nameEditorDisabled?: boolean;
 };
 
 /**
@@ -346,6 +354,32 @@ async function runTeamsStep(
   }
 }
 
+function useTeamsNameEditor(
+  args: TeamsRowControlArgs,
+  app: OwnTeamsAppState | null,
+  mayEdit: boolean,
+  onConnect: () => void,
+) {
+  const { bot, nameEditorDisabled, teamsApp } = args;
+  const nameEditor = useServiceNameEditor({
+    bot,
+    provider: "teams",
+    installKey:
+      nameEditorDisabled !== undefined && mayEdit && app?.state === "connected"
+        ? app.installKey
+        : null,
+    disabled: nameEditorDisabled !== false || teamsApp.pending.length > 0,
+    onConnect,
+  });
+  // A reader has only the applied name. Preserve title comparison on older
+  // servers where no separate choice could have been saved.
+  const wantedName = nameEditor.unsupported
+    ? args.named.name
+    : (nameEditor.name?.name ?? null);
+  useTeamsNamePoll(teamsApp.query, nameEditor.refusal ? null : wantedName);
+  return { nameEditor, wantedName };
+}
+
 /** What a bot's Teams row shows, and what each press on it does. */
 export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   const { teamsApp, bot, named, canEdit } = args;
@@ -376,8 +410,18 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   const [opened, setOpened] = useState<TeamsPanelKind | null>(args.openedPanel);
 
   const trip = adding && mayAdd ? connect.view : null;
+  const { nameEditor, wantedName } = useTeamsNameEditor(
+    args,
+    app,
+    mayAdd,
+    () => {
+      begin?.();
+      connect.start("sign_in");
+    },
+  );
   const about: TeamsRowAbout = {
     bot: named,
+    wantedName,
     environment,
     canEdit,
     removalsOnly,
@@ -472,7 +516,12 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
         args.onPick();
       },
       rename: args.onRename,
-      open: (url) => void openLink(url, "app", null),
+      open: (url) =>
+        void openLink(
+          url,
+          url === connectedAppOf(app)?.openUrl ? "service" : "app",
+          null,
+        ),
       write,
       leave: () => {
         setAsking(false);
@@ -483,6 +532,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
 
   return {
     row,
+    nameEditor,
     connectedApp: connectedAppOf(app),
     trip,
     copyTripRequest: connect.copyRequest,

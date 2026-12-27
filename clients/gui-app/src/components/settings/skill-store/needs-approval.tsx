@@ -63,7 +63,7 @@ import {
 import { TableSortHead } from "./table-sort-head";
 import { unavailableAria } from "./unavailable-aria";
 import {
-  LONGEST_WAITING,
+  NEWEST_FIRST,
   type KeptWaitingView,
   type WaitingSort,
 } from "./use-kept-tables";
@@ -91,7 +91,7 @@ export function NeedsApproval(props: {
   readonly newSkillsMode: NewSkillsMode;
   readonly newSkillsIn: SkillList["newSkillsIn"];
   readonly onSources: () => void;
-  /** `through`: the skills as the table shows them, by their ids; null where that is all of them, the longest waiting first. */
+  /** `through`: the skills as the table shows them, by their ids; null where that is all of them, the newest first. */
   readonly onOpenReview: (
     row: WaitingRow,
     through: readonly string[] | null,
@@ -193,10 +193,8 @@ function sortedWaiting(
   rows: readonly WaitingRow[],
   { column, reversed }: TableSort<WaitingSort>,
 ): readonly WaitingRow[] {
-  if (column === "waiting") return rows;
+  if (column === "when") return reversed ? rows.toReversed() : rows;
   const direction = reversed ? -1 : 1;
-  if (column === "when")
-    return [...rows].sort((a, b) => direction * (b.latestAt - a.latestAt));
   const word = (row: WaitingRow): string => {
     switch (column) {
       case "name":
@@ -279,15 +277,12 @@ function WaitingTable(props: {
     <ReviewWithAgent
       label={label}
       says={says}
-      environmentName={environment.name}
+      environment={environment}
       rows={reviewed}
       busy={busy}
     />
   );
-  const head = (
-    column: Exclude<WaitingSort, "waiting">,
-    label: string,
-  ): ReactNode => (
+  const head = (column: WaitingSort, label: string): ReactNode => (
     <TableSortHead
       column={column}
       label={label}
@@ -297,7 +292,7 @@ function WaitingTable(props: {
       align={column === "when" ? "end" : "start"}
       className=""
       onSort={(pressed) =>
-        kept.onSort(sortAfterPress(sort, pressed, LONGEST_WAITING))
+        kept.onSort(sortAfterPress(sort, pressed, NEWEST_FIRST))
       }
     />
   );
@@ -507,7 +502,7 @@ function useSettling(input: {
             if (
               agentReview.launch(
                 REVIEW_ATTACHED_PROMPT,
-                skillsToReview(environment.name, askedOf),
+                skillsToReview(environment, askedOf),
               )
             )
               setConfirmState(null);
@@ -531,11 +526,11 @@ function ReviewWithAgent(props: {
   readonly label: string;
   /** On hover, while it can be pressed; null for nothing. */
   readonly says: string | null;
-  readonly environmentName: string;
+  readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly busy: boolean;
 }): ReactNode {
-  const { environmentName, rows, busy } = props;
+  const { environment, rows, busy } = props;
   const review = useSkillAgentReview();
   if (review.hidden) return null;
   const reason = busy || review.available ? null : NO_OWN_HOST_FOR_AGENT_REVIEW;
@@ -557,7 +552,7 @@ function ReviewWithAgent(props: {
           if (busy || !review.available) return;
           review.launch(
             REVIEW_ATTACHED_PROMPT,
-            skillsToReview(environmentName, rows),
+            skillsToReview(environment, rows),
           );
         }}
       >
@@ -626,7 +621,9 @@ function WaitingTableRow(props: {
         className="col-start-2 row-start-1 flex min-w-0 flex-col"
       >
         <span className="flex min-w-0 items-center gap-1.5 font-medium">
-          <RowOpener className="">{name}</RowOpener>
+          <RowOpener rowKey={skill.skillId} className="">
+            {name}
+          </RowOpener>
           <EditedHere row={row} />
         </span>
         <span className="truncate text-ui-xs text-muted-foreground">

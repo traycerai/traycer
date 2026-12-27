@@ -241,6 +241,7 @@ import {
   refusedChangeSchema,
 } from "@traycer/protocol/host/epic/refused-changes";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { epicMigrationLessonSchema } from "@traycer/protocol/host/epic/migration-lesson";
 import {
   epicArtifactPairSchema,
   type EpicArtifactPair,
@@ -1195,6 +1196,57 @@ export type EpicStatusSubscribeServerFrameV15 = z.infer<
   typeof epicStatusSubscribeServerFrameSchemaV15
 >;
 
+/** The minor from which `snapshot` and `cloudSyncStatus` carry `lesson`. */
+export const EPIC_STATUS_LESSON_MINOR = 6;
+
+/**
+ * Each of the two frames states the word as it is when the frame is sent, so
+ * one without `lesson` takes back the word before it. No other frame says
+ * anything about it. A word this build does not know reads as absent.
+ */
+const epicStatusLessonFields = {
+  lesson: lazySchema(() =>
+    epicMigrationLessonSchema.optional().catch(undefined),
+  ),
+};
+
+const epicStatusSubscribeSnapshotFrameSchemaV16 = lazySchema(() =>
+  epicStatusSubscribeSnapshotFrameSchemaV15.safeExtend(epicStatusLessonFields),
+);
+
+const epicStatusSubscribeCloudSyncStatusFrameSchemaV16 = lazySchema(() =>
+  epicStatusSubscribeCloudSyncStatusFrameSchemaV15.extend(
+    epicStatusLessonFields,
+  ),
+);
+
+/**
+ * `@1.6` server frames: `@1.5` plus optional `lesson` on `snapshot` and
+ * `cloudSyncStatus`.
+ */
+export const epicStatusSubscribeServerFrameSchemaV16 = lazySchema(() => {
+  const [, , ...epicStatusSubscribeSharedFrameSchemasV15] =
+    epicStatusSubscribeServerFrameSchemaV15.options;
+  return z.discriminatedUnion("kind", [
+    epicStatusSubscribeSnapshotFrameSchemaV16,
+    epicStatusSubscribeCloudSyncStatusFrameSchemaV16,
+    ...epicStatusSubscribeSharedFrameSchemasV15,
+  ]);
+});
+export type EpicStatusSubscribeServerFrameV16 = z.infer<
+  typeof epicStatusSubscribeServerFrameSchemaV16
+>;
+
+function epicStatusFrameBelowLesson(
+  frame: EpicStatusSubscribeServerFrameV16,
+): EpicStatusSubscribeServerFrameV15 {
+  if (frame.kind !== "snapshot" && frame.kind !== "cloudSyncStatus") {
+    return frame;
+  }
+  const { lesson: _lesson, ...projected } = frame;
+  return projected;
+}
+
 function stripConversionLoss<
   Frame extends Extract<
     EpicStatusSubscribeServerFrameV15,
@@ -1207,7 +1259,8 @@ function stripConversionLoss<
 }
 
 /**
- * The downgrade bridge for a peer below {@link EPIC_STATUS_CONVERSION_LOSS_MINOR},
+ * The downgrade bridge for a peer below {@link EPIC_STATUS_LESSON_MINOR},
+ * {@link EPIC_STATUS_CONVERSION_LOSS_MINOR},
  * {@link EPIC_STATUS_ARTIFACT_PAIR_MINOR},
  * {@link EPIC_STATUS_CHAT_MIGRATION_MINOR},
  * {@link EPIC_STATUS_ARTIFACT_SYNC_MINOR} or
@@ -1228,20 +1281,24 @@ function stripConversionLoss<
  * chat behaviour, and the host's own refusals still apply to it.
  */
 export function epicStatusFrameForNegotiatedMinor(
-  frame: EpicStatusSubscribeServerFrameV15,
+  frame: EpicStatusSubscribeServerFrameV16,
   negotiatedMinor: number,
 ):
+  | EpicStatusSubscribeServerFrameV16
   | EpicStatusSubscribeServerFrameV15
   | EpicStatusSubscribeServerFrameV14
   | EpicStatusSubscribeServerFrameV13
   | null {
-  if (negotiatedMinor >= EPIC_STATUS_CONVERSION_LOSS_MINOR) return frame;
+  if (negotiatedMinor >= EPIC_STATUS_LESSON_MINOR) return frame;
+  const withoutLesson = epicStatusFrameBelowLesson(frame);
+  if (negotiatedMinor >= EPIC_STATUS_CONVERSION_LOSS_MINOR)
+    return withoutLesson;
   const withoutConversionLoss: EpicStatusSubscribeServerFrameV14 =
-    frame.kind === "snapshot"
-      ? stripConversionLoss(frame)
-      : frame.kind === "cloudSyncStatus"
-        ? stripConversionLoss(frame)
-        : frame;
+    withoutLesson.kind === "snapshot"
+      ? stripConversionLoss(withoutLesson)
+      : withoutLesson.kind === "cloudSyncStatus"
+        ? stripConversionLoss(withoutLesson)
+        : withoutLesson;
   if (negotiatedMinor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR)
     return withoutConversionLoss;
   if (withoutConversionLoss.kind === "artifactPairSelected") return null;
@@ -1412,5 +1469,14 @@ export const epicStatusSubscribeV15 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 5 } as const,
   openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStatusSubscribeServerFrameSchemaV15,
+  clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
+});
+
+/** Additive minor: optional `lesson` on `snapshot` and `cloudSyncStatus`. */
+export const epicStatusSubscribeV16 = defineStreamRpcContract({
+  method: "epic.status.subscribe",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStatusSubscribeServerFrameSchemaV16,
   clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
 });

@@ -7,19 +7,34 @@ import { focusOpenTab } from "./focus-open-tab";
  * the window's own press took that away. The Settings window behind would
  * otherwise take it as a whole. `opener` is what opened it, for a window opened
  * from a menu, which is gone by then. Null for what has the keyboard as the
- * window opens: call it in the window itself.
+ * window opens: call it in the window itself. `rowKey` is the table's row the
+ * window is about, which can be another element by then, as after a save that
+ * put it first; null for none.
  */
 export function useFocusAfterClose(
   opener: HTMLElement | null,
+  rowKey: string | null,
 ): (event: Event) => void {
   const [openedBy] = useState(() => opener ?? pressed(document.activeElement));
   const [page] = useState(() => openedBy?.closest("[data-slot=tabs]") ?? null);
   return (event) => {
-    if (page === null || !(openedBy instanceof HTMLElement)) return;
+    const button =
+      page !== null && openedBy instanceof HTMLElement && openedBy.isConnected
+        ? openedBy
+        : openerOfRow(rowKey);
+    if (button === null && page === null) return;
     event.preventDefault();
-    if (openedBy.isConnected) openedBy.focus();
-    else focusOpenTab(page);
+    if (button === null) focusOpenTab(page);
+    else button.focus();
   };
+}
+
+function openerOfRow(rowKey: string | null): HTMLElement | null {
+  return rowKey === null
+    ? null
+    : document.querySelector<HTMLElement>(
+        `[data-row-key="${CSS.escape(rowKey)}"]`,
+      );
 }
 
 /** `focused`, or the select whose list it was picked from: the list is gone when the window closes. */
