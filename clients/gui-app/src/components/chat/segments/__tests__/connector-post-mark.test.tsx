@@ -392,6 +392,16 @@ describe("ConnectorPostMark", () => {
       line: "Couldn’t find that project in Jira.",
     },
     {
+      provider: "telegram",
+      kind: "public",
+      line: "Couldn’t find that chat in Telegram.",
+    },
+    {
+      provider: "telegram",
+      kind: "group",
+      line: "Couldn’t find that chat in Telegram.",
+    },
+    {
       provider: "slack",
       kind: "direct",
       line: "Not in a direct message. Add Reviewer there in Slack.",
