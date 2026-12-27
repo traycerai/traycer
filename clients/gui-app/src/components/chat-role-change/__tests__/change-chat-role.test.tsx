@@ -247,6 +247,38 @@ describe("the role change sender", () => {
     await findSentence("worker is a bot now");
   });
 
+  it("lets the row go at once when the list already shows the change, also while a list read hangs", async () => {
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await openWorkers(1);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
+    const started = chooseFor("worker", OWN);
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+
+    rig.host.setListChats([parent, asBot(worker)]);
+    const listReadsBeforeAnswer = rig.host.listRequests;
+    act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
+    await waitFor(() =>
+      expect(rig.host.listRequests).toBeGreaterThan(listReadsBeforeAnswer),
+    );
+    await waitFor(() => expect(rig.chatRecord("worker")?.chatKind).toBe("bot"));
+    expect(
+      useRoleChangeStore
+        .getState()
+        .changes.get(roleChangeKey(ROLE_CHANGE_VIEWER, rig.epicId, "worker"))
+        ?.kind,
+    ).toBe("on-its-way");
+    const readsAfterChangeAppeared = rig.host.listRequests;
+    rig.host.holdNextList();
+    rig.host.respondNext(changedAnswer(["worker"], { statuses: undefined }));
+
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    await started;
+    expect(useRoleChangeStore.getState().changes.size).toBe(0);
+    await findSentence("worker is a bot now");
+    expect(rig.host.listRequests).toBeGreaterThan(readsAfterChangeAppeared);
+  });
+
   it("asks again on the held connection after Continue when the chat is still a worker", async () => {
     const rig = await openRoleChangeWindow([parent, worker]);
     await openWorkers(1);

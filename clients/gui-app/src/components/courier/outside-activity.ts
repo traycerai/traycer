@@ -105,8 +105,10 @@ function placeNoun(provider: string): string {
   }
 }
 
+type LinePlace = Pick<Conversation, "provider" | "name">;
+
 function lineName(
-  places: ReadonlyMap<string, Conversation>,
+  places: ReadonlyMap<string, LinePlace>,
   providers: readonly string[],
   posted: number,
   complete: boolean,
@@ -120,12 +122,18 @@ function lineName(
     const last = names.pop();
     return `${names.join(", ")} and ${last}`;
   }
-  if (places.size > 1)
-    return `${formatCount(places.size)} ${placeNoun(first.provider)}`;
-  if (!complete || posted === 0) return first.name;
+  if (places.size > 1) {
+    let known = 0;
+    for (const place of places.values()) if (place.name) known++;
+    return known > 1
+      ? `${formatCount(known)} ${placeNoun(first.provider)}`
+      : connectorProviderLabel(first.provider);
+  }
+  const name = first.name || connectorProviderLabel(first.provider);
+  if (!complete || posted === 0) return name;
   return posted === 1
-    ? `Sent to ${first.name}`
-    : `Sent ${formatCount(posted)} messages to ${first.name}`;
+    ? `Sent to ${name}`
+    : `Sent ${formatCount(posted)} messages to ${name}`;
 }
 
 function noun(
@@ -150,6 +158,61 @@ function partSource(part: OutsidePart, index: Delivery) {
     part.post.provider === target.provider &&
     part.post.placeId === target.placeId;
   return part.arrival ?? (samePlace ? target : part.post) ?? target;
+}
+
+interface ReplyPosition {
+  readonly line: OutsidePart[];
+  last: OutsidePart;
+}
+
+function replyPosition(
+  part: OutsidePart,
+  index: Delivery,
+  questions: ReadonlyMap<OutsideArrival, ReplyPosition>,
+) {
+  if (part.post?.status !== "posted" || part.answers === undefined) return;
+  const source = partSource(part, index);
+  return source && "messageId" in source ? questions.get(source) : undefined;
+}
+
+// Cut intervals first so a moved answer cannot change the next line's anchor.
+// Keep the original lines until both the question and its answer can be shown.
+export function groupPostedAnswers(
+  order: readonly (TranscriptListRow | { parts: OutsidePart[] })[],
+  index: Delivery,
+): void {
+  if (!index.posted.size) return;
+  const questions = new Map<OutsideArrival, ReplyPosition>();
+  const moves = new Map<OutsidePart, OutsidePart[]>();
+  for (const item of order) {
+    if ("kind" in item) continue;
+    for (const part of item.parts) {
+      const { arrival } = part;
+      if (
+        arrival &&
+        part.row.kind === "hydrated" &&
+        index.posted.has(arrival.messageId)
+      )
+        questions.set(arrival, { line: item.parts, last: part });
+      const earlier = replyPosition(part, index, questions);
+      if (!earlier) continue;
+      // An indexed reply on this line still precedes any later answers.
+      if (earlier.line === item.parts) {
+        earlier.last = part;
+        continue;
+      }
+      if (part.row.kind !== "hydrated") continue;
+      const replies = moves.get(earlier.last);
+      if (replies) replies.push(part);
+      else moves.set(earlier.last, [earlier.last, part]);
+      moves.set(part, []);
+    }
+  }
+  if (!moves.size) return;
+  for (const item of order) {
+    if ("kind" in item || !item.parts.some((part) => moves.has(part))) continue;
+    item.parts = item.parts.flatMap((part) => moves.get(part) ?? part);
+  }
 }
 
 function conversationFor(
@@ -205,8 +268,13 @@ function countMessage(
   index: Delivery,
 ): void {
   const { messageId, activity, replyable, count } = arrival;
-  const answered = index.posted.has(messageId);
-  const active = activity === "active" || index.checking.has(messageId);
+  const answered =
+    arrival.workerAnswer !== undefined || index.posted.has(messageId);
+  // Older indexes marked every trigger delivery active, even after its turn.
+  const active =
+    (activity === "active" &&
+      (arrival.category === "message" || arrival.category === "comment")) ||
+    index.checking.has(messageId);
   if (active) group.active += count;
   if (answered) group.answered += count;
   else if (
@@ -229,7 +297,6 @@ interface Interval {
 interface Incident {
   at: number;
   resolved: boolean;
-  active: boolean;
   group: Conversation;
 }
 
@@ -247,7 +314,6 @@ function countIncidents(
       incidents.set(key, {
         ...incident,
         group,
-        active: arrival.activity === "active",
       });
   }
   return known.length >= arrival.count;
@@ -274,14 +340,26 @@ function countIncidentStates(
   knownResolution: boolean,
 ): void {
   for (const incident of incidents) {
-    if (incident.active) incident.group.active++;
     if (knownResolution && incident.resolved) incident.group.resolved++;
   }
 }
 
+function recordPlace(
+  places: Map<string, LinePlace>,
+  group: Conversation,
+  source: OutsideArrival | OutsidePost,
+): void {
+  // A name can arrive on any thread, even after the tab heading was set.
+  if (places.get(group.place)?.name) return;
+  let name = source.name.trim();
+  if (name && source.provider === "slack" && source.placeId.startsWith("D"))
+    name = group.name;
+  places.set(group.place, { provider: group.provider, name });
+}
+
 function collect(parts: readonly OutsidePart[], index: Delivery) {
   const groups = new Map<string, Conversation>();
-  const places = new Map<string, Conversation>();
+  const places = new Map<string, LinePlace>();
   const kinds = new Set<OutsideArrival["category"]>();
   const incidents = new Map<string, Incident>();
   const counted = new Set<string>();
@@ -292,8 +370,9 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     const group = conversationFor(part, index, groups);
     recordPart(group, part, index);
     const { arrival, post } = part;
-    if (!arrival && !post) continue;
-    if (group.provider) places.set(group.place, group);
+    const source = arrival ?? post;
+    if (!source) continue;
+    recordPlace(places, group, source);
     if (post?.status === "posted") posted++;
     else postsOnly = false;
     if (!arrival || counted.has(arrival.messageId)) continue;
@@ -301,6 +380,7 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     if (arrival.count > 0) kinds.add(arrival.category);
     group.count += arrival.count;
     if (arrival.category === "incident") {
+      if (index.checking.has(arrival.messageId)) group.active++;
       if (!countIncidents(group, arrival, incidents)) knownResolution = false;
     } else countMessage(group, arrival, index);
   }
@@ -545,16 +625,27 @@ export function activityTabWaiting(
   );
 }
 
+export function conversationPreviewParts(group: Conversation) {
+  const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
+  const question = first.arrival?.messageId;
+  const reply =
+    question === undefined
+      ? undefined
+      : group.parts.findLast(
+          (part) => part.post?.status === "posted" && part.answers === question,
+        );
+  return { first, reply };
+}
+
 export function conversationDemand(
   group: Conversation,
   expanded: boolean,
 ): number[] {
-  const first = group.parts.find((p) => p.arrival) ?? group.parts[0];
-  const last = group.parts.findLast((p) => p.post?.status === "posted");
+  const { first, reply } = conversationPreviewParts(group);
   const needed = expanded
     ? group.parts
     : group.parts.filter(
-        (p) => p === first || p === last || p.post?.status === "failed",
+        (p) => p === first || p === reply || p.post?.status === "failed",
       );
   return [
     ...new Set(

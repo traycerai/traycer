@@ -372,6 +372,7 @@ export function publishedChatSessionState(
     accessVerdictEpoch: 0,
     subscriberMayAct: false,
     history: null,
+    historyIsDue: false,
     retryingHistoryFromRevision: null,
     codexGoal: null,
     runStatus: "idle",
