@@ -3879,6 +3879,11 @@ function typingStartsSandbox(input: {
   );
 }
 
+function useShowUnreadReplies(courierChat: boolean): boolean {
+  const kind = use(ChatTitleKindContext);
+  return courierChat || kind === "agent";
+}
+
 // Drawn neither when its task leaves nor when it returns: what must follow the
 // screen is in `ChatTileOnScreen` and in the small components that ask for it.
 const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
@@ -3899,8 +3904,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const quoteView = botChatView(courierSkin);
   // The line above the message box says what the bot is doing in both views.
   const { courierChat } = view;
-  const worker = use(ChatTitleKindContext) === "agent";
-  const showUnreadReplies = courierChat || worker;
+  const showUnreadReplies = useShowUnreadReplies(courierChat);
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
   // The tile's own owner: the live tile's tab names it, a published copy's

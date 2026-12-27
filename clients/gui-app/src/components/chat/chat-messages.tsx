@@ -1047,6 +1047,26 @@ function unreadPressDestination(
   return report;
 }
 
+// A projected heading is hydrated even when the reply itself is cold.
+function unreadDestination(
+  line: CourierUnreadLine,
+  row: TranscriptListRow | undefined,
+) {
+  const hydrated = row?.kind === "hydrated";
+  const content = hydrated ? row.activity?.content : undefined;
+  const heading = content?.kind === "head" ? content : null;
+  const reply = heading ? line.loadedReply : null;
+  const blockId = line.target?.firstBlockId;
+  return {
+    messageId: line.target?.firstRowId ?? reply?.rowKey ?? line.rowKey,
+    loadedBlockId: reply?.blockId ?? null,
+    loaded:
+      hydrated &&
+      (heading === null ||
+        heading.sends.some((send) => send.blockId === blockId)),
+  };
+}
+
 function unreadLanding(
   line: CourierUnreadLine,
   rows: readonly TranscriptListRow[],
@@ -1054,37 +1074,24 @@ function unreadLanding(
   requestId: number,
 ): PendingScrollRequestLanding | null {
   const row = rows.find((candidate) => candidate.key === line.rowKey);
-  const content = row?.kind === "hydrated" ? row.activity?.content : undefined;
-  const activity = content?.kind === "head";
-  const id =
-    line.target?.firstRowId ??
-    (activity ? line.loadedReply?.rowKey : null) ??
-    line.rowKey;
+  const destination = unreadDestination(line, row);
   const base: PendingScrollRequestLanding = {
     kind: "boundary",
     source: "new-line",
     requestId,
-    messageId: id,
+    messageId: destination.messageId,
     blockId: null,
     glide: false,
     state: "pending",
   };
   if (line.pending) return { ...base, waitingForUnread: line.showing };
-  // A projected heading is hydrated even when the reply itself is cold.
   const blockId = line.target?.firstBlockId;
   if (!blockId)
     return row?.kind === "hydrated"
-      ? {
-          ...base,
-          blockId: activity ? (line.loadedReply?.blockId ?? null) : null,
-        }
+      ? { ...base, blockId: destination.loadedBlockId }
       : null;
   const unread = { blockId, showing: line.showing };
-  if (
-    row?.kind === "hydrated" &&
-    (!activity || content.sends.some((send) => send.blockId === blockId))
-  )
-    return { ...base, unread };
+  if (destination.loaded) return { ...base, unread };
   const ordinal = row?.ordinal ?? line.target.ordinal;
   if (ordinal === null || !hold) return null;
   return {
@@ -6628,9 +6635,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         ? unreadLinePlacement(unplacedRowKey(line.target.ordinal), null)
         : null);
     if (placement === "in-view" && !unreadChipHeldRef.current) {
-      // A row still loading shows the line but not the reply.
-      const row = rows.find(({ key }) => key === line.rowKey);
-      if (row?.kind === "hydrated" && row.activity?.content.kind !== "head") {
+      // A heading or placeholder can show New while the reply is hidden.
+      const revealed = rows.some(
+        (row) =>
+          row.key === line.rowKey &&
+          row.kind === "hydrated" &&
+          row.activity?.content.kind !== "head",
+      );
+      if (revealed) {
         unreadChipArmedRef.current = false;
         if (lineStandsAtReply(line, rows, unreadReplyPassedRef.current))
           markUnreadLineSeen(line, rows);
@@ -7407,31 +7419,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [restorePersistedTimelineLocation],
   );
 
-  /**
-   * Lands a cross-tile / panel scroll request's row. Same semantic-key,
-   * promise-settled, NON-animated mechanics as the reading-position restore
-   * above, because that is the path already proven across unmeasured rows on
-   * the windowed line: the row is placed where its position was computed
-   * from, so the first frame is right by construction, and the re-issue loop
-   * only absorbs the remeasurement of what just came into view. An ANIMATED
-   * `scrollToIndex` targets estimated geometry for the whole flight and the
-   * library never retargets mid-way, which is how a cold tile landed a
-   * viewport short with nothing to correct it.
-   *
-   * Success is the HYDRATED target row mounted at the navigation offset - a
-   * placeholder at the right pixel is still pending, since nothing can ring
-   * or center inside it. The row's index is re-read on every issue and check
-   * so a reindex mid-flight is followed rather than fought.
-   *
-   * Returns `false` when it could not issue at all (no list, or the row key
-   * is not in the rendered index yet); the request then stays pending and the
-   * `listRows` effect below re-attempts it. Navigation ownership and the
-   * reader-gesture generation are the same as `navigateToMessage`'s.
-   */
-  const landScrollRequestRow = useCallback(
-    (request: PendingScrollRequestLanding): boolean => {
-      const { requestId } = request;
-      if (request.waitingForUnread) return false;
+  // A block can be one of several pieces of a turn, separated by a card.
+  // Retry after disclosure or hydration before resolving its nested content.
+  const resolveScrollTarget = useCallback(
+    (request: PendingScrollRequestLanding) => {
+      if (request.waitingForUnread) return null;
       const target = request.messageId;
       const address = request.unread?.blockId ?? request.blockId;
       const partKey = chatTimelineRowKeyForBlock(
@@ -7451,13 +7443,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 ),
               );
       const rowKey = piece?.key ?? partKey;
-      if (openFoldOverRow(target, rowKey)) return false;
+      if (openFoldOverRow(target, rowKey)) return null;
       if (
         request.unread &&
         loadedUnreadKey(target, address, chatRowsRef.current, undefined) ===
           null
       )
-        return false;
+        return null;
+      return { target, address, piece, rowKey };
+    },
+    [openFoldOverRow, splitLongTurns],
+  );
+
+  const revealScrollTarget = useCallback(
+    (request: PendingScrollRequestLanding) => {
+      const resolved = resolveScrollTarget(request);
+      if (resolved === null) return null;
+      const { target, address, piece, rowKey } = resolved;
       // Hydration can reveal nested cards that were unknown at issue time.
       const owner = piece?.model.id ?? target;
       const requestedBlock = piece ? address : request.blockId;
@@ -7488,11 +7490,50 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           blockId: requestedBlock,
         },
       );
+      return {
+        messageId,
+        blockId,
+        fixedRowKey: piece || request.unread ? rowKey : null,
+      };
+    },
+    [resolveScrollTarget, activityGroupOpenStore, instanceId],
+  );
+
+  /**
+   * Lands a cross-tile / panel scroll request's row. Same semantic-key,
+   * promise-settled, NON-animated mechanics as the reading-position restore
+   * above, because that is the path already proven across unmeasured rows on
+   * the windowed line: the row is placed where its position was computed
+   * from, so the first frame is right by construction, and the re-issue loop
+   * only absorbs the remeasurement of what just came into view. An ANIMATED
+   * `scrollToIndex` targets estimated geometry for the whole flight and the
+   * library never retargets mid-way, which is how a cold tile landed a
+   * viewport short with nothing to correct it.
+   *
+   * Success is the HYDRATED target row mounted at the navigation offset - a
+   * placeholder at the right pixel is still pending, since nothing can ring
+   * or center inside it. The row's index is re-read on every issue and check
+   * so a reindex mid-flight is followed rather than fought.
+   *
+   * Returns `false` when it could not issue at all (no list, or the row key
+   * is not in the rendered index yet); the request then stays pending and the
+   * `listRows` effect below re-attempts it. Navigation ownership and the
+   * reader-gesture generation are the same as `navigateToMessage`'s.
+   */
+  const landScrollRequestRow = useCallback(
+    (request: PendingScrollRequestLanding): boolean => {
+      const { requestId } = request;
+      const revealed = revealScrollTarget(request);
+      if (revealed === null) return false;
+      const { messageId, blockId, fixedRowKey } = revealed;
       const list = chatTimelineRef.current;
       const lookup = createLandingRowLookup(messageId, blockId, splitLongTurns);
       const landingRow = () => {
-        if (piece || request.unread) {
-          return { rowKey, index: rowIndexByKeyRef.current.get(rowKey) };
+        if (fixedRowKey !== null) {
+          return {
+            rowKey: fixedRowKey,
+            index: rowIndexByKeyRef.current.get(fixedRowKey),
+          };
         }
         return lookup(renderedMessagesRef.current, rowIndexByKeyRef.current);
       };
@@ -7967,9 +8008,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return true;
     },
     [
-      activityGroupOpenStore,
-      instanceId,
-      openFoldOverRow,
+      revealScrollTarget,
       beginImperativeScrollOperation,
       blockReveal,
       courierSkin,
