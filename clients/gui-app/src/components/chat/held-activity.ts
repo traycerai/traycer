@@ -51,6 +51,11 @@ function matchLine(row: TranscriptListRow, { heads, sources }: SavedRows) {
   return undefined;
 }
 
+function followsLine(rows: readonly TranscriptListRow[]): boolean {
+  const last = rows.at(-1);
+  return last?.kind === "hydrated" && !!last.activity;
+}
+
 // The live list owns every position, including split turns and local sends.
 // A saved line replaces only its own fragments. Without a match we cannot
 // place it safely, so give the list back to the live view.
@@ -68,11 +73,14 @@ export function drawActivity(
       if (!seen.has(head.key)) result.push(head);
       seen.add(head.key);
     } else if (row.kind === "placeholder" && !row.unavailable) {
-      // Mixed rows still contribute to hydration demand. Until their bodies
-      // arrive they may be entirely folded, so reserve no new bubble.
+      // A pending index slice can still belong to the preceding line.
+      // Hydration follows the live list until the boundary is known.
       const previous = saved.bodies.get(row.key);
       if (previous) result.push(previous);
-      else if (row.entry?.outside?.kind !== "mixed") result.push(row);
+      else if (
+        row.entry ? row.entry.outside?.kind !== "mixed" : !followsLine(result)
+      )
+        result.push(row);
     } else result.push(row);
   }
   return seen.size === saved.heads.size ? result : [];
