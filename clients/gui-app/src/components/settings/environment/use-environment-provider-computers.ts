@@ -177,6 +177,11 @@ export function useEnvironmentProviderComputers(
   inventory: UseQueryResult<EnvironmentHostSummaries, HostRpcError>,
   scope: CloudProviderKeyScope,
   personal: boolean,
+  /**
+   * One computer alone, and whether it may be asked now: unasked, it shows its
+   * last report. Null reads every computer of the environment.
+   */
+  only: { readonly hostId: string; readonly readable: boolean } | null,
 ): readonly EnvironmentProviderComputer[] {
   const binding = useHostBinding();
   const auth = useAuthService();
@@ -237,8 +242,9 @@ export function useEnvironmentProviderComputers(
           ? `${names[index]} (${host.hostId.slice(0, 8)})`
           : names[index],
       client: resolveNamedHostClient(binding, host.hostId),
-      routable: routes.has(host.hostId),
+      routable: routes.has(host.hostId) && only?.readable !== false,
     }))
+    .filter((host) => only === null || host.hostId === only.hostId)
     .sort(
       (a, b) =>
         a.name.localeCompare(b.name) || a.hostId.localeCompare(b.hostId),

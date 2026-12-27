@@ -88,7 +88,7 @@ export function SkillTableRow(props: {
       onOpen={props.onOpen}
       ticked={tick !== null && tick.on}
       className={cn(
-        "scroll-my-12 grid-cols-[1rem_minmax(0,1fr)_auto]",
+        "scroll-my-12 grid-cols-[1rem_minmax(0,1fr)] @3xs/skills:grid-cols-[1rem_minmax(0,1fr)_auto]",
         tinted && "skill-row-added",
       )}
     >
@@ -103,7 +103,7 @@ export function SkillTableRow(props: {
         )}
       </RowControls>
       <NameCell row={row} />
-      <span className="col-span-2 col-start-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @xl/skills:contents">
+      <span className="col-span-2 row-start-2 @3xs/skills:col-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @xl/skills:contents">
         {bot === null ? (
           <PlacesCell
             environment={environment}
@@ -142,7 +142,7 @@ export function SkillTableRow(props: {
             </span>
           </TooltipWrapper>
         ) : (
-          <RowControls className="ms-auto flex min-w-0 shrink-0 @xl/skills:col-start-5 @xl/skills:row-start-1 @xl/skills:ms-0 @xl/skills:shrink">
+          <RowControls className="ms-auto flex min-w-0 @3xs/skills:shrink-0 @xl/skills:col-start-5 @xl/skills:row-start-1 @xl/skills:ms-0 @xl/skills:shrink">
             <SkillSettingPicker
               environmentId={environment.environmentId}
               skill={skill}
@@ -153,7 +153,7 @@ export function SkillTableRow(props: {
         )}
       </span>
       <span role="cell" className="contents">
-        <RowControlsPart className="col-start-3 row-start-1 flex justify-end @xl/skills:col-start-6">
+        <RowControlsPart className="flex justify-end @max-3xs/skills:col-span-full @3xs/skills:col-start-3 @3xs/skills:row-start-1 @xl/skills:col-start-6">
           {skill === null ? (
             <TraycerSkillSwitchAndBin
               place="row"
@@ -185,7 +185,7 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
     .find((publisher): publisher is string => publisher !== null);
   return (
     <span role="cell" className="col-start-2 row-start-1 flex min-w-0 flex-col">
-      <span className="flex min-w-0 items-center gap-1.5 font-medium">
+      <span className="flex min-w-0 items-center gap-1.5 font-medium @max-3xs/skills:flex-wrap">
         {row.waiting.length === 0 ? null : (
           <SkillWaitingDot
             words={
@@ -285,7 +285,7 @@ function DiffersOn(props: {
   );
   if (diffingIds.length === 0) return null;
   return (
-    <RowControlsPart className="col-start-2 -col-end-1 row-start-3 flex @xl/skills:row-start-2">
+    <RowControlsPart className="col-span-full flex @3xs/skills:col-start-2 @3xs/skills:row-start-3 @xl/skills:row-start-2">
       <DiffersOnLink
         hosts={overrides.hosts}
         diffingHostIds={diffingIds}

@@ -120,6 +120,7 @@ export function LinearChannelRow(
     label: "Remove from Linear",
     external: false,
     destructive: true,
+    offersRemoval: props.retry === null && props.service?.canEdit !== false,
     disabled: props.removeLocked || pending || names.opening,
     onSelect: () => mentions.toggle(linear, false),
   };

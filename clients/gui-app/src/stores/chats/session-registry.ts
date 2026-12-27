@@ -1,3 +1,4 @@
+import { forgetSentPictures } from "@/lib/attachments/sent-chat-pictures";
 import {
   createSessionRegistry,
   sessionKeyOf,
@@ -201,7 +202,18 @@ export class ChatSessionRegistry {
         dispose: (handle) => {
           handle.dispose();
         },
-        onParked: () => {},
+        onParked: (handle) => {
+          const hostId = this.hostIdByHandle.get(handle);
+          if (hostId)
+            forgetSentPictures(
+              {
+                hostId,
+                epicId: handle.epicId,
+                chatId: handle.chatId,
+              },
+              null,
+            );
+        },
         onRevived: () => {},
       },
     });
