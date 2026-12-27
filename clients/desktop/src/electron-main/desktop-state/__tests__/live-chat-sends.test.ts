@@ -223,8 +223,14 @@ it("never grants another dispatch for a lost reply and announces the original de
 it("commits before taking the draft, then keeps local preflight failure solely with the original take", async () => {
   const input = typed();
   const apply = vi.spyOn(service, "applyChatDraftTake");
-  const result = track(input, "w1");
-  expect(result).toMatchObject({
+  const answer = store.call(
+    { kind: "track-chat-draft-send", send: input },
+    "w1",
+    {},
+  );
+  expect(answer.changed).toBe(false);
+  expect(store.retirementSnapshot().retiredIds).toContain(source.draftId);
+  expect(answer.response).toMatchObject({
     kind: "chat-draft-send-tracked",
     version: 0,
     memoryHeld: false,

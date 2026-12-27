@@ -2322,9 +2322,10 @@ export class LandingSendStore {
       other.epicId === send.epicId;
     const { live, waitingRelease } = send;
     if (
-      !this.isCurrentDraftAccount(send.accountId) ||
-      this.isRetiredAccount(send.accountId) ||
-      ((live || waitingRelease) && !this.liveAccount(send.accountId)) ||
+      (live || waitingRelease
+        ? !this.liveAccount(send.accountId)
+        : !this.isCurrentDraftAccount(send.accountId) ||
+          this.isRetiredAccount(send.accountId)) ||
       send.drafts.some(({ target }) => target.accountId !== send.accountId)
     )
       return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
@@ -2695,7 +2696,12 @@ export class LandingSendStore {
                 memoryHeld: admission.memoryHeld,
               }),
             },
-      changed: !!admission || saved || retiredRemapped,
+      // A healthy live send has no recovery row to read yet. Draft
+      // retirement was published above. Wake recovery readers on a lost
+      // document, failure, deadline or disposition.
+      changed:
+        retiredRemapped ||
+        (admission ? !saved || this.requiresRecovery(captured) : saved),
       delivered: null,
     };
   }

@@ -157,11 +157,13 @@ function unseenDraftRow(
 ): Record<string, unknown> | null {
   const held = parseMirroredDraftRow(current?.row);
   if (held === null) return null;
-  if (draftPayloadFingerprint(held) === draftPayloadFingerprint(submitted))
-    return null;
   const editId = current?.editId ?? null;
-  if (editId !== null && editId !== source.observedEditId) return held;
-  return hasNewerHostDraft(held, submitted) ? held : null;
+  const unseenEdit = editId !== null && editId !== source.observedEditId;
+  // Only a concurrent edit or a newer host row can have content to keep.
+  if (!unseenEdit && !hasNewerHostDraft(held, submitted)) return null;
+  return draftPayloadFingerprint(held) === draftPayloadFingerprint(submitted)
+    ? null
+    : held;
 }
 
 const EMPTY_COMPOSER_DOC = {
