@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import {
   outcomeLook,
+  REQUEST_INSET,
   type OutcomeTone,
 } from "@/components/chat/segments/request-look";
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
@@ -176,6 +177,7 @@ export function RequestShell(props: {
       className={cn(
         "@container flex w-full min-w-0 scroll-mb-12 flex-col gap-2 text-ui-sm",
         COURIER_BOT_BUBBLE,
+        REQUEST_INSET,
       )}
     >
       <div
@@ -254,6 +256,7 @@ function SettledShell(props: {
       className={cn(
         "group/settled @container flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-3 has-[[data-settled-toggle]:focus-visible]:ring-ring/40 motion-reduce:transition-none",
         COURIER_BOT_BUBBLE,
+        REQUEST_INSET,
         "py-2",
         !open && "border-input/60 pointer-fine:hover:border-input",
       )}

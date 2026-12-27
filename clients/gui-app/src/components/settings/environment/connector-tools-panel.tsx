@@ -1,11 +1,8 @@
-import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import { ToolsUnavailableState } from "../panels/mcp-tools-unavailable";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
 import { useRef, type ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
 import { X } from "lucide-react";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -14,20 +11,18 @@ import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { EnvironmentMcpServer } from "@/hooks/environment/team/use-mcp-servers";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
-import type { McpListData } from "@/hooks/providers/native-response-map";
-import { useProvidersMcpList } from "@/hooks/providers/use-providers-mcp-list-query";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorLine } from "./connector-list-row";
+import { connectionReason, type ToolListQuery } from "./connector-reach";
+import { McpToolReads } from "./connector-tool-reads";
 import { providersUsing, type McpToolToggles } from "./mcp-servers-model";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { useConnectorToolSaves } from "./use-connector-tool-saves";
 import { focusConnectorMenu } from "./use-connector-focus";
-
-type ToolListQuery = UseQueryResult<McpListData, HostRpcError>;
 
 /** Where a connector's menu puts focus once it opened this panel. */
 function ToolsPanelFrame(props: {
@@ -79,34 +74,6 @@ function ToolsPanelFrame(props: {
 }
 
 const ENABLE_TOOLS = "Enable this server to discover tools.";
-const SIGN_IN = "Sign in to discover tools for this server.";
-
-// A server can echo a private header in its diagnostic. Only a numeric HTTP
-// status and fixed labels may cross from that text into the connector panel.
-function connectionReason(server: ProviderMcpServer): string {
-  const detail = server.statusDetail ?? "";
-  if (server.status === "needs_auth") return SIGN_IN;
-  if (server.status === "config_only") return "Not checked yet";
-  if (server.status === "unknown")
-    return /needs approval/i.test(detail)
-      ? "Needs approval"
-      : COPY.notConnected;
-  const http =
-    /\b(?:HTTP(?: status)?|The server returned)\s+([45]\d{2})\b/i.exec(detail);
-  if (http) return `HTTP ${Number(http[1])}`;
-  if (/\b(?:unauthorized|forbidden|authentication failed)\b/i.test(detail))
-    return SIGN_IN;
-  if (/\b(?:ETIMEDOUT|timed out|timeout)\b/i.test(detail)) return "Timed out";
-  if (/\b(?:stopped|not running)\b/i.test(detail)) return "Stopped";
-  if (
-    (server.statusSource === "probe" && server.status === "disconnected") ||
-    /\b(?:ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|unreachable|fetch failed)\b/i.test(
-      detail,
-    )
-  )
-    return "Couldn’t reach this address";
-  return COPY.notConnected;
-}
 
 function NoTools(): ReactNode {
   return <ConnectorLine tone="plain">No tools listed yet</ConnectorLine>;
@@ -145,34 +112,10 @@ export function ConnectorToolsPanel(
   if (disabled) return unlisted;
   return (
     <TeamViewingHostBinding unavailable={unlisted}>
-      <McpToolReads providers={using} lists={[]}>
+      <McpToolReads providers={using} lists={[]} polls>
         {(lists) => <ListedTools {...props} using={using} lists={lists} />}
       </McpToolReads>
     </TeamViewingHostBinding>
-  );
-}
-
-/** Each provider retains its own cached read and discovery polling. */
-function McpToolReads(props: {
-  readonly providers: readonly ProviderId[];
-  readonly lists: readonly ToolListQuery[];
-  readonly children: (lists: readonly ToolListQuery[]) => ReactNode;
-}): ReactNode {
-  const providerId = props.providers.at(0);
-  const list = useProvidersMcpList({
-    providerId: providerId ?? "claude-code",
-    scope: "global",
-    workspaceRoot: null,
-    enabled: providerId !== undefined && providerId !== "antigravity",
-  });
-  if (providerId === undefined) return props.children(props.lists);
-  return (
-    <McpToolReads
-      providers={props.providers.slice(1)}
-      lists={[...props.lists, list]}
-    >
-      {props.children}
-    </McpToolReads>
   );
 }
 

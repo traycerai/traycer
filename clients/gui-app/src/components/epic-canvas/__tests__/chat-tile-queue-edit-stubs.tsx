@@ -4,7 +4,7 @@
  * these stubs are registered before anything imports the tile. What they
  * record is in `chat-tile-queue-edit-captures.ts`.
  */
-import { onTestFinished, vi } from "vitest";
+import { vi } from "vitest";
 import type { ComponentProps } from "react";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -62,20 +62,6 @@ const MOCK_HOST_DIRECTORY = {
     hostId === MOCK_HOST_ENTRY.hostId ? MOCK_HOST_ENTRY : null,
 };
 
-let reconnectBinding:
-  | typeof import("./chat-tile-evicted-send-mock-state").MOCK_HOST_BINDING
-  | null = null;
-
-/** A reconnect send must be able to check its original sign-in again. */
-export async function bindReconnectOwner(): Promise<void> {
-  const { MOCK_HOST_BINDING } =
-    await import("./chat-tile-evicted-send-mock-state");
-  reconnectBinding = MOCK_HOST_BINDING;
-  onTestFinished(() => {
-    reconnectBinding = null;
-  });
-}
-
 // ENUMERATES deliberately - do NOT convert to an `importOriginal` spread.
 // `@/lib/host` is a barrel of provider-coupled hooks, so the un-overridden
 // residue is not inert: spreading leaks the real `useAuthService` into
@@ -86,7 +72,7 @@ export async function bindReconnectOwner(): Promise<void> {
 vi.mock("@/lib/host", () => ({
   useHostBinding: () =>
     liveCloneFixture.current === null
-      ? reconnectBinding
+      ? null
       : {
           hostClient: liveCloneFixture.current.spine,
           directory: liveCloneFixture.current.directory,

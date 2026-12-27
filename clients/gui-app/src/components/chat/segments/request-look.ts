@@ -76,12 +76,17 @@ export function listeningLook(
     : look;
 }
 
+/** Give labels 6rem before spending space on the sides of a narrow card. */
+export const REQUEST_INSET = "px-[clamp(0.25rem,50%_-_3rem,1rem)]";
+
 /**
  * A narrow card gives each action its own row. Measure the card, because a
- * desktop chat between two panels can be narrower than a phone.
+ * desktop chat between two panels can be narrower than a phone. Keep whole
+ * words together even inside a transcript that wraps arbitrary text. Icons
+ * can take their own line when the card is narrower than a phone.
  */
 export const REQUEST_TARGET =
-  "@max-md:h-auto @max-md:min-h-11 @max-md:w-full @max-md:min-w-0 @max-md:py-2 @max-md:whitespace-normal @max-md:wrap-anywhere";
+  "@max-md:h-auto @max-md:min-h-11 @max-md:w-full @max-md:min-w-0 @max-md:py-2 @max-md:whitespace-normal break-normal wrap-normal @max-[8rem]:flex-wrap @max-[8rem]:px-0.5 @max-[8rem]:text-ui-xs";
 export const REQUEST_END_TARGET = `ml-auto ${REQUEST_TARGET}`;
 export const REQUEST_PROPOSAL_TARGET = REQUEST_TARGET;
 export const REQUEST_PRIMARY_TARGET = REQUEST_TARGET;

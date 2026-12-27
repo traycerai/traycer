@@ -13,7 +13,11 @@ import {
   triggerProposalText,
   type TriggerCardText,
 } from "./proposal-card-text";
-import { REQUEST_END_TARGET, REQUEST_TARGET } from "./request-look";
+import {
+  REQUEST_END_TARGET,
+  REQUEST_INSET,
+  REQUEST_TARGET,
+} from "./request-look";
 import { resumesTrigger } from "./trigger-proposal-policy";
 import { TriggerRow } from "./trigger-row";
 import { proposedRowWords, type ProposedRowWords } from "./trigger-row-words";
@@ -180,7 +184,7 @@ export function TriggerFrame(props: {
       aria-label={props.label}
       data-testid="trigger-proposal"
       data-mobile-shell-touch-scope=""
-      className="@container flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
+      className={`@container flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 py-4 text-ui-sm ${REQUEST_INSET}`}
     >
       {props.children}
     </div>
