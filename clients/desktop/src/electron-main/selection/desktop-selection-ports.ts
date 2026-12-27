@@ -1007,15 +1007,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
           admitted.personal === null ? null : admittedRows(admitted.personal),
         team: admitted.team === null ? null : admittedRows(admitted.team),
       };
-      const mergedHosts = () => {
-        const personalRows = admitted.personal ?? this.rows.personal;
-        return [
-          ...personalRows,
-          ...otherTeamRows(personalRows, admitted.team ?? this.rows.team),
-        ];
-      };
       const publishedHosts = stillCurrent
-        ? mergedHosts()
+        ? this.mergedHosts(admitted)
         : [...(personal?.hosts ?? []), ...(team?.hosts ?? [])];
       this.registryPublishRevision += 1;
       const fleetRevision = this.registryPublishRevision;
@@ -1056,7 +1049,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           result: {
             kind: "ok",
             response: registeredHostList({
-              hosts: mergedHosts(),
+              hosts: this.mergedHosts(admitted),
               // Never describe a row from a superseded scope as blocked.
               offered: [
                 ...(admitted.personal === null ? [] : (scoped.personal ?? [])),
@@ -1362,7 +1355,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
       watermark.generation = generation;
       this.rows[scope] = scoped[scope] ?? [];
     }
-    this.rows.team = otherTeamRows(this.rows.personal, this.rows.team);
     // The ID is fenced SEPARATELY from the rows: this refresh's row projection
     // can be the current one while the id it read before the fetch has since
     // been superseded by a local-identity change. Adopting the tuple wholesale
@@ -1414,6 +1406,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
       : { kind: "unavailable" };
   }
 
+  // A personal push can overlap a team poll for the same computer. Keep
+  // both observations so the team row reappears when the push omits it.
+  private mergedHosts(admitted: ScopedRows | null): HostListItem[] {
+    const personal = admitted?.personal ?? this.rows.personal;
+    const team = admitted?.team ?? this.rows.team;
+    const ids = new Set(personal.map((row) => row.hostId));
+    return [...personal, ...team.filter((row) => !ids.has(row.hostId))];
+  }
+
   /** Publishes under the generation that is current right now. */
   private publish(): void {
     this.publishAt(this.options.identity.current().generation, null);
@@ -1427,10 +1428,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.publishSnapshot(
       generation,
       this.localHostId,
-      projectFleetRows(
-        [...this.rows.personal, ...this.rows.team],
-        this.options.now(),
-      ),
+      projectFleetRows(this.mergedHosts(null), this.options.now()),
     );
   }
 
@@ -1498,16 +1496,6 @@ function projectFleetRows(
  * the team rows. A row with no `owner` counts as personal.
  */
 type RegistryScope = "personal" | "team";
-
-// A poll that wins both scopes replaces personal rows too. If its team row
-// overlaps a personal row, the personal push has won that scope since.
-function otherTeamRows(
-  personal: readonly HostListItem[],
-  team: readonly HostListItem[],
-): readonly HostListItem[] {
-  const ids = new Set(personal.map((row) => row.hostId));
-  return team.filter((row) => !ids.has(row.hostId));
-}
 
 function admittedRows(rows: readonly HostListItem[]): HostListItem[] {
   return rows.filter((row) =>
