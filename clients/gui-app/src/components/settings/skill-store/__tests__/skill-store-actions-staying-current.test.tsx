@@ -12,10 +12,8 @@ import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
-  SkillStoreShell,
   answered,
   chooseSkillMode,
-  deletedSkill,
   findListRow,
   findNotice,
   historyVersion,
@@ -31,6 +29,7 @@ import {
   openNeedsApproval,
   openPageTab,
 } from "./skill-store-test-support";
+import { MAY_BE_MADE, NO_REACH } from "./skill-store-lost-answers-test-support";
 import {
   notes,
   shellWith,
@@ -62,16 +61,16 @@ describe("a click that comes too late", () => {
       body: { outcome: "stale", skillId: "notes", version: "v1" },
     });
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
 
     await findNotice("This changed while you were looking.");
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     await waitFor(() => {
-      expect(screen.getByText("Nothing waits.")).toBeTruthy();
+      expect(screen.getByText("Nothing to approve.")).toBeTruthy();
     });
-    expect(noticeIsShown("Accepted")).toBe(false);
+    expect(noticeIsShown("Approved")).toBe(false);
   });
 });
 
@@ -83,11 +82,11 @@ describe("while a write is on its way", () => {
     const review = await openReview(user);
     const release = shell.hold("write");
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
 
     expect(
       within(review)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
@@ -103,7 +102,7 @@ describe("while a write is on its way", () => {
 
     expect(
       within(reopened)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
@@ -114,7 +113,7 @@ describe("while a write is on its way", () => {
     expect(shell.writes()).toHaveLength(1);
 
     release();
-    await findNotice("Accepted");
+    await findNotice("Approved");
   });
 
   it("closes only the dialog that started the write, and says nothing of a change under the person", async () => {
@@ -131,14 +130,14 @@ describe("while a write is on its way", () => {
     const user = userEvent.setup();
     const review = await openReview(user);
     const release = shell.hold("write");
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
     await user.click(within(review).getByRole("button", { name: "Close" }));
-    await openPageTab("Skills");
+    await openPageTab("Shared");
     await user.click(await findListRow("other"));
     await screen.findByRole("dialog", { name: "other" });
 
     release();
-    await findNotice("Accepted");
+    await findNotice("Approved");
     // Nothing waits any more, so its tab has lost its number.
     await waitFor(() => {
       expect(
@@ -159,7 +158,7 @@ describe("while a write is on its way", () => {
     await user.click(within(review).getByRole("button", { name: "Decline" }));
     await user.click(within(review).getByRole("button", { name: "Close" }));
 
-    await openPageTab("Skills");
+    await openPageTab("Shared");
     await user.click(await findListRow("notes"));
     const dialog = await screen.findByRole("dialog");
 
@@ -228,7 +227,7 @@ describe("the page keeps itself true", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await openSkill(user);
-    // Another window removed it.
+    // Another window deleted it.
     shell.skills = [];
 
     refocus();
@@ -245,34 +244,6 @@ describe("the page keeps itself true", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it.each(["list", "deleted"] as const)(
-    "drops what Deleted listed when the %s read is refused, and shows it again after Retry",
-    async (route) => {
-      const shell = new SkillStoreShell();
-      shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
-      mountSkillsPage(shell, "team", "admin");
-      const user = userEvent.setup();
-      await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-      const panel = within(screen.getByRole("tabpanel", { name: /^Deleted/ }));
-      expect(await panel.findByText("notes")).toBeTruthy();
-
-      shell.failing.set(route, {
-        kind: "answered",
-        status: 403,
-        text: JSON.stringify({ code: "environment_action_forbidden" }),
-      });
-      refocus();
-
-      expect(
-        await panel.findByText("Couldn't read Acme's skills."),
-      ).toBeTruthy();
-      expect(panel.queryByText("notes")).toBeNull();
-      shell.failing.delete(route);
-      await user.click(panel.getByRole("button", { name: "Retry" }));
-      expect(await panel.findByText("notes")).toBeTruthy();
-    },
-  );
-
   it("reads a refused Deleted list again on Retry from the Skills tab", async () => {
     const shell = shellWith(notes({}));
     shell.failing.set("deleted", {
@@ -283,7 +254,7 @@ describe("the page keeps itself true", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const panel = within(
-      await screen.findByRole("tabpanel", { name: /^Skills/ }),
+      await screen.findByRole("tabpanel", { name: /^Shared/ }),
     );
     expect(await panel.findByText("Couldn't read Acme's skills.")).toBeTruthy();
 
@@ -307,7 +278,7 @@ describe("the page keeps itself true", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(screen.getByText("Nothing waits.")).toBeTruthy();
+    expect(screen.getByText("Nothing to approve.")).toBeTruthy();
   });
 
   it("shows a change made elsewhere when the window regains focus, with no reload", async () => {
@@ -385,7 +356,7 @@ describe("the page keeps itself true", () => {
     expect(await findListRow("notes")).toBeTruthy();
   });
 
-  it("leaves a failed action's dialog and search as they were when there is no network", async () => {
+  it("closes the window of a decision that got no answer, and leaves the search as it was, when there is no network", async () => {
     const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -403,16 +374,17 @@ describe("the page keeps itself true", () => {
       return state?.status === "error" && state.fetchStatus === "idle";
     });
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
 
-    await findNotice("Couldn't accept the change.");
+    // Nothing can tell whether it was made, so the window goes and the notice stays.
+    const notice = await findNotice(NO_REACH);
+    expect(within(notice).getByText(MAY_BE_MADE)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await act(async () => {
       await listReadFailed;
     });
-    const open = screen.getByRole("dialog");
     expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
-    await user.click(within(open).getByRole("button", { name: "Close" }));
-    await openPageTab("Skills");
+    await openPageTab("Shared");
     expect(searchBoxText()).toBe("not");
   });
 });

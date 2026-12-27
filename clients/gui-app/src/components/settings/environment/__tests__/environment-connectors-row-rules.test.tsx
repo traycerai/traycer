@@ -38,6 +38,7 @@ import {
   isTile,
   offeredBy,
   standingOf,
+  waitForConnectorList,
 } from "./connector-list-test-support";
 import { CONNECTOR_SERVICES_PATH } from "./environment-connectors-support";
 import { act, render, screen } from "@testing-library/react";
@@ -420,7 +421,7 @@ describe("connector rows over every service and state", () => {
       (id) => step.listed.has(id),
     );
     renderSweepPage(harness);
-    await screen.findByRole("region", { name: "Connectors" });
+    await waitForConnectorList();
 
     const byName = new Map(SERVICES.map((service) => [service.name, service]));
     const stateOf = (name: string): string => {
@@ -444,16 +445,8 @@ describe("connector rows over every service and state", () => {
           await act(() => harness.queryClient.invalidateQueries());
         else await rereadServices(harness);
         await settled(harness);
-        const reading = readRows(stateOf);
+        const reading = readRows(stateOf, step.github.accounts);
         expect(reading.services, server.name).toEqual(namesDrawn(step));
-        const { accounts } = step.github;
-        const folded =
-          accounts.length === 1 &&
-          accounts[0].status === "connected" &&
-          githubAccountView(accounts[0], step.github, null).tone === "done";
-        expect(reading.accountLines, stateOf(GITHUB_NAME)).toBe(
-          folded ? 0 : accounts.length,
-        );
         disconnects += reading.disconnects;
         broken.push(...reading.broken);
       }
@@ -472,7 +465,7 @@ describe("connector rows over every service and state", () => {
     );
     failServicesRead(harness);
     renderSweepPage(harness);
-    await screen.findByRole("region", { name: "Connectors" });
+    await waitForConnectorList();
 
     for (const nextServer of CLASSES) {
       server = nextServer;
@@ -505,7 +498,7 @@ describe("a listed server the services read doesn't name", () => {
       }),
     });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("region", { name: "Connectors" });
+    await waitForConnectorList();
     await settled(harness);
 
     const rows = connectorsNamed("Slack").filter((row) =>
@@ -569,7 +562,7 @@ describe("a row the services read can't confirm", () => {
       );
       failServicesRead(harness);
       render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-      await screen.findByRole("region", { name: "Connectors" });
+      await waitForConnectorList();
       await settled(harness);
 
       expectUnsure(connectorNamed("Slack"));
@@ -595,7 +588,7 @@ describe("a row the services read can't confirm", () => {
       return { status: 500, text: "{}" };
     });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("region", { name: "Connectors" });
+    await waitForConnectorList();
     await settled(harness);
 
     expect(screen.queryByRole("region", { name: "Connectors" })).not.toBeNull();
@@ -612,7 +605,7 @@ describe("a row the services read can't confirm", () => {
       services: () => ({ connectors: [slackServiceRow(null, false)] }),
     });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("region", { name: "Connectors" });
+    await waitForConnectorList();
     await settled(harness);
 
     // Slack's own tile can stand beside its server's row, and takes no press.

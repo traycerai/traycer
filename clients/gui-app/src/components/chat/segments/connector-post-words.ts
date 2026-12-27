@@ -71,6 +71,14 @@ export function postFailureText(
     }
     case "no_answer":
     case null:
+      // Only these two messages confirm that the computer never sent the post.
+      if (
+        post.cause === "no_answer" &&
+        post.provider === "github" &&
+        (post.reason === "The comment wasn’t sent" ||
+          post.reason === "It wasn’t sent to GitHub")
+      )
+        return post.reason;
       return post.threadReference === undefined
         ? `${service} didn’t answer`
         : `Couldn’t send to ${post.threadReference}`;

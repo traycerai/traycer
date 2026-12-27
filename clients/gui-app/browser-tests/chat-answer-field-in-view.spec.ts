@@ -81,7 +81,7 @@ async function startSampling(
       });
       requestAnimationFrame(sample);
     };
-    requestAnimationFrame(sample);
+    sample();
     window.__answerFieldSamples = {
       stop: () => {
         active = false;
@@ -153,16 +153,28 @@ async function visibleParagraphAboveEditor(page: Page): Promise<Point> {
 async function withFingerDown(
   page: Page,
   point: Point,
-  body: () => Promise<void>,
+  body: (move: (dy: number) => Promise<void>) => Promise<void>,
 ): Promise<void> {
   const cdp = await page.context().newCDPSession(page);
+  let y = point.y;
   await cdp.send("Input.dispatchTouchEvent", {
     type: "touchStart",
     touchPoints: [{ x: point.x, y: point.y }],
   });
   try {
     await nextFrames(page, 2);
-    await body();
+    const move = async (dy: number): Promise<void> => {
+      const steps = Math.max(1, Math.round(Math.abs(dy) / 5));
+      for (let step = 0; step < steps; step += 1) {
+        y += dy / steps;
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x: point.x, y }],
+        });
+        await nextFrames(page, 1);
+      }
+    };
+    await body(move);
   } finally {
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchEnd",
@@ -207,7 +219,7 @@ async function startSecretSampling(page: Page): Promise<void> {
       });
       requestAnimationFrame(sample);
     };
-    requestAnimationFrame(sample);
+    sample();
     window.__secretSamples = {
       stop: () => {
         active = false;
@@ -222,6 +234,29 @@ async function stopSecretSampling(page: Page): Promise<SecretFieldSample[]> {
     const samples = window.__secretSamples?.stop() ?? [];
     window.__secretSamples = null;
     return samples;
+  });
+}
+
+async function answerInnerScrollTop(page: Page): Promise<number> {
+  return page.locator(SCROLL).evaluate((node) => {
+    const field = document.activeElement;
+    if (!(field instanceof HTMLElement) || !node.contains(field)) {
+      throw new Error("answer field is not focused in the transcript");
+    }
+    for (
+      let candidate: HTMLElement | null = field;
+      candidate !== null && candidate !== node;
+      candidate = candidate.parentElement
+    ) {
+      const overflowY = getComputedStyle(candidate).overflowY;
+      if (
+        (overflowY === "auto" || overflowY === "scroll") &&
+        candidate.scrollHeight > candidate.clientHeight
+      ) {
+        return candidate.scrollTop;
+      }
+    }
+    throw new Error("answer has no inner scrolling element");
   });
 }
 
@@ -482,6 +517,29 @@ test.describe("answer field stays in view while the chat grows", () => {
     expect(Math.abs(afterClick.scrollTop - before)).toBeLessThanOrEqual(1);
   });
 
+  test("a finger resting above an answer keeps it in place through the first reply", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await prepareAnswer(page, "view=detailed&question=text", false);
+    const paragraph = await visibleParagraphAboveEditor(page);
+    await withFingerDown(page, paragraph, async (move) => {
+      const stop = await startSampling(page);
+      await streamUntilGrowth(page);
+      await nextFrames(page, 22);
+      await stopStream(page);
+      expectStayed(await stop(), "first reply during touch");
+      await expectHeld(page, "first reply during touch");
+
+      const scroll = page.locator(SCROLL);
+      const before = await scroll.evaluate((node) => node.scrollTop);
+      await move(110);
+      expect(await scroll.evaluate((node) => node.scrollTop)).toBeLessThan(
+        before - 30,
+      );
+    });
+  });
+
   test("a held answer stays put when its caret returns during touch on phone", async ({
     page,
   }) => {
@@ -513,6 +571,58 @@ test.describe("answer field stays in view while the chat grows", () => {
       await stopStream(page);
       expectStayed(await stop(), "caret returned during touch");
     });
+  });
+
+  test("scrolling inside a long answer keeps following on phone", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, "view=detailed&question=text");
+    await ask(page, "q1");
+    await focusAnswer(page, false);
+    for (let line = 1; line <= 8; line += 1) {
+      if (line > 1) await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type(`Answer line ${String(line)} Friday`);
+    }
+    const innerScrollBefore = await answerInnerScrollTop(page);
+    expect(
+      innerScrollBefore,
+      "answer starts scrolled inside its field",
+    ).toBeGreaterThan(0);
+
+    await streamUntilGrowth(page);
+    await stopStream(page);
+    await expectHeld(page, "long answer before inner scroll");
+    const transcriptScrollBefore = await page
+      .locator(SCROLL)
+      .evaluate((node) => node.scrollTop);
+    const fieldPoint = await centreOf(page.locator(FIELD).last());
+    await withFingerDown(page, fieldPoint, async (move) => {
+      await move(200);
+      expect(await answerInnerScrollTop(page)).toBe(0);
+      const transcriptScrollAfter = await page
+        .locator(SCROLL)
+        .evaluate((node) => node.scrollTop);
+      expect(transcriptScrollAfter).toBe(transcriptScrollBefore);
+    });
+
+    await expectHeld(page, "long answer after inner scroll");
+    const stop = await startSampling(page);
+    await streamUntilGrowth(page);
+    await stopStream(page);
+    expectStayed(await stop(), "answer while its inner scroll reached top");
+
+    const send = page.getByRole("button", { name: "Send answer" });
+    const sendPoint = await centreOf(send);
+    await page.mouse.click(sendPoint.x, sendPoint.y);
+    await expect(page.locator("[data-request-card][data-settled]")).toHaveCount(
+      1,
+    );
+    const settled = await settle(page, 12);
+    expect(settled.mode).toBe("following-end");
+    expect(
+      settled.scrollHeight - settled.clientHeight - settled.scrollTop,
+    ).toBeLessThanOrEqual(1);
   });
 
   for (const streaming of [false, true]) {

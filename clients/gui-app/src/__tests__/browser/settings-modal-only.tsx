@@ -20,6 +20,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { SettingsSurface } from "@/components/settings/settings-surface";
@@ -74,6 +75,7 @@ interface Variant {
   readonly path: string;
   readonly active: SystemModalActive;
   readonly theme: "dark" | "light";
+  readonly finishMoving: boolean;
 }
 
 function readSection(value: string | null): SettingsSectionId | null {
@@ -92,6 +94,7 @@ function readVariant(): Variant {
       section: readSection(params.get("section")),
     },
     theme: params.get("theme") === "light" ? "light" : "dark",
+    finishMoving: params.get("finishMoving") === "1",
   };
 }
 
@@ -104,7 +107,7 @@ const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   version: "2.0.0",
   pid: 1,
   systemHostName: "mac-studio.local",
-  displayName: "Mac Studio",
+  displayName: VARIANT.finishMoving ? "Studio" : "Mac Studio",
   availability: "available",
 };
 
@@ -119,6 +122,25 @@ const runnerHost = new MockRunnerHost({
 });
 
 const queryClient = createPageQueryClient();
+
+const FIXTURE_ENVIRONMENT_STATUS = VARIANT.finishMoving
+  ? environmentStatusFixture({
+      principal: null,
+      planes: { records: "moved", broker: "local", room: "local" },
+      pendingUploads: [
+        {
+          uploadId: "fixture-secret-upload",
+          kind: "secret",
+          key: "FIXTURE_KEY",
+          os: "macos",
+          queuedAt: 1,
+          receipt: "pending",
+          code: null,
+        },
+      ],
+      setup: { stage: "moving_settings", state: "stalled" },
+    })
+  : environmentStatusFixture({});
 
 queryClient.setQueryData(listingQueryKeyFor(FIXTURE_LOCAL_HOST.hostId), {
   pages: [
@@ -173,12 +195,23 @@ const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
 });
 
 // The fixture has no live handshake. Supply the computer's catalog so the
-// Providers panel can read the same answer before the host reports ready.
-if (VARIANT.active.section === "providers") {
+// panel can read the same answer before the host reports ready.
+if (
+  VARIANT.active.section === "providers" ||
+  VARIANT.active.section === "environments"
+) {
   recordNegotiatedHostManifest(
     FIXTURE_LOCAL_HOST.hostId,
     buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
   );
+}
+if (VARIANT.active.section === "environments") {
+  queryClient.setQueryData(
+    hostQueryKeys.method(FIXTURE_LOCAL_HOST.hostId, "environment.status", {}),
+    FIXTURE_ENVIRONMENT_STATUS,
+  );
+}
+if (VARIANT.active.section === "providers") {
   queryClient.setQueryData(
     hostQueryKeys.method(FIXTURE_LOCAL_HOST.hostId, "providers.list", {
       native: null,
@@ -194,6 +227,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     registry,
     requestId: () => `settings-modal-only-${String(++requestCounter)}`,
     handlers: {
+      ...(VARIANT.active.section === "environments"
+        ? { "environment.status": () => FIXTURE_ENVIRONMENT_STATUS }
+        : {}),
       "host.status": () => ({
         ready: true,
         hostVersion: "2.0.0",
