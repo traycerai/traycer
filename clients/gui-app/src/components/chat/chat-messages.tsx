@@ -173,7 +173,10 @@ import type {
 } from "@/stores/chats/transcript-window";
 import { ChatListHandoff } from "./chat-list-handoff";
 import { needsFreshChatList } from "./chat-pane-transition";
-import { useResolvedChatHistoryFact } from "@/components/courier/chat-history-fact";
+import {
+  ChatSessionHandleContext,
+  useResolvedChatHistoryFact,
+} from "@/components/courier/chat-history-fact";
 import {
   useCourierViewChoice,
   useDefaultDetailedView,
@@ -3889,9 +3892,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [endInset]);
   const worker = useChatTitleKind(taskId) === "agent";
   const historyState = useResolvedChatHistoryFact(taskId)?.state;
-  // The classic list can already be on screen while history or kind is
-  // pending. Keep its arrivals grouped until the conversation takes over.
+  // Only the tile waiting for its own session can hand this list over to
+  // a conversation. A standalone transcript already chose its view.
+  const session = use(ChatSessionHandleContext);
   const awaitingConversation =
+    session?.chatId === taskId &&
     !courierSkin &&
     props.prefersConversation &&
     (historyState === "pending" ||
