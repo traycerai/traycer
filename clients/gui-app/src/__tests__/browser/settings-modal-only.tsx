@@ -212,7 +212,10 @@ if (VARIANT.active.section === "environments") {
     environmentStatusFixture({}),
   );
 }
-if (VARIANT.active.section === "providers") {
+if (
+  VARIANT.active.section === "providers" ||
+  VARIANT.active.section === "skills"
+) {
   queryClient.setQueryData(
     hostQueryKeys.method(FIXTURE_LOCAL_HOST.hostId, "providers.list", {
       native: null,
