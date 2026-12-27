@@ -5,10 +5,12 @@ description: "Start a bot from a Sentry issue or an alert rule and approve comme
 
 A bot can investigate issues from the projects you choose. You can also start it when a Sentry alert rule fires.
 
+Before you start, check that the Traycer integration is available to your Sentry organization.
+
 1. Open **Settings → Connectors → Sentry → Connect** in Traycer. A Sentry **Owner** or **Manager** must approve the organization. If you do not have that role, send the approval request to someone who does. The link lasts 24 hours.
 2. Sign in and choose **Authorize**. If you belong to several organizations, select the one you want. Review the permissions and choose **Accept & Install**. In Traycer, verify **Connected** beside that organization. Traycer uses this authorization to verify your access and manage the bot integrations.
 3. Add Sentry to a bot. Choose a test project and **Issue created**. You can also select regressions, assignments or resolutions. For alerts, give the alert rule a distinct name, add Traycer as an action on it and select **Alert triggered** for that rule in Traycer.
-4. Generate a fresh test issue. Look for the issue in the bot's chat. Ask the bot to investigate. Review any proposed change before approving it. Traycer creates the bot's own integration on its first approved change, so its comment appears under its own name.
+4. Generate a fresh test issue. Look for its card in the bot's chat. Ask the bot to investigate. Review any proposed change before approving it. Traycer creates the bot's own integration on its first approved change, so its comment appears under its own name.
 5. Pause or remove a trigger to stop just that work. Choose **Disconnect** in Connectors to end the connection. The app remains installed in Sentry. Remove it separately in your organization's integration settings if required.
 
 If events arrive but changes stop, use **Reconnect** to renew the approval. If no events arrive, check the organization, project, selected trigger and alert action. For help, contact [Traycer support](mailto:support@traycer.ai) with the failed step and time, without sending credentials or private event details.
