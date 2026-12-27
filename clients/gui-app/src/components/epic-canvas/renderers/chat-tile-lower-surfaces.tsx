@@ -303,6 +303,7 @@ export interface ChatLowerRuntimeState {
    * the box and the working line show, and Enter queues behind it.
    */
   readonly opening?: boolean;
+  readonly openingSend?: ChatComposerProps["openingSend"];
   /**
    * A live move (`chat.continueHere` or live transfer catchup) keeps the
    * conversation mounted and locks only the composer until live.
@@ -2771,6 +2772,7 @@ function LiveChatComposer(props: {
       sandboxSendRefusal={model.access.sandboxSendRefusal}
       onStartSandbox={model.access.onStartSandbox}
       awaitsAccess={accessWait}
+      openingSend={model.runtime.openingSend}
       mentionRoots={model.composer.mentionRoots}
       runWorkingDirectory={model.composer.runWorkingDirectory}
       fallbackToGlobalMentionRoots={model.composer.fallbackToGlobalMentionRoots}

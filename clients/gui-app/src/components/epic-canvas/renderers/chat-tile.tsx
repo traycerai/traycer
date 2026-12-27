@@ -710,6 +710,7 @@ import {
   openingQueueItems,
   enqueueFollowUp,
   useOpeningPress,
+  refuseOpeningFollowUp,
   queueWithOpeningFollowUps,
   sessionDrawsOpening,
   useChatTileOpening,
@@ -1478,6 +1479,7 @@ function openingHoldsMessage(
   editingQueueItemId: string | null,
 ): boolean {
   return (
+    opening !== null &&
     editingQueueItemId === null &&
     waitsForOpeningSend(opening, state, selectUserMessageIds(state))
   );
@@ -8118,7 +8120,7 @@ function useChatTileSessionViewModel(
       }
       const liveVerdict = effectiveChatAccessVerdict(liveState);
       if (liveVerdict.kind !== "allowed" && !canParkMessage) {
-        return false;
+        return opening === null ? false : refuseOpeningFollowUp("access");
       }
       if (activeEditingQueueItemId !== null) {
         const editSessionId = uiState.queueEditSessionId;
@@ -8820,16 +8822,24 @@ function useChatTileSessionViewModel(
     () => chatAccessWait(handle.store),
     [handle.store],
   );
+  const openingSend = useStore(handle.store, (live) =>
+    openingHoldsMessage(opening, live, activeEditingQueueItemId) &&
+    effectiveChatAccessVerdict(live).kind !== "refused"
+      ? openingChat
+      : undefined,
+  );
   const lowerRuntime = useMemo(
     () => ({
       snapshotLoaded: state.snapshotLoaded,
       opening: drawsOpening,
+      openingSend,
       movingInPlace: props.liveMoveInPlace === true,
       awaitsAccess: asksAccess ? accessWait : undefined,
     }),
     [
       state.snapshotLoaded,
       drawsOpening,
+      openingSend,
       props.liveMoveInPlace,
       asksAccess,
       accessWait,

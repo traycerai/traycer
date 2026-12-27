@@ -22,6 +22,7 @@ import {
 import { NO_FILES } from "@/lib/composer/message-files";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
+import { appLogger } from "@/lib/logger";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   useWorktreeIntentStagingStore,
@@ -534,6 +535,35 @@ describe("queueOpeningFollowUp", () => {
     expect(followUps()).toEqual([]);
   });
 
+  it("logs only the reason when a desktop draft comes from another source", () => {
+    registerOpening(true, null);
+    const info = vi.spyOn(appLogger, "info").mockImplementation(() => {});
+
+    expect(
+      queueOpeningFollowUp(
+        CHAT,
+        submit(doc("look"), {
+          restore: {
+            content: doc("look"),
+            browserAnnotations: [],
+            draftDeliveries: [
+              {
+                draftId: "draft-1",
+                target: { hostId: CHAT.hostId, accountId: "account-1" },
+              },
+            ],
+          },
+        }),
+        false,
+      ),
+    ).toBe(false);
+
+    expect(info).toHaveBeenCalledWith("[composer] opening follow-up refused", {
+      reason: "draft-source",
+    });
+    info.mockRestore();
+  });
+
   it("queues nothing when the chat has no opening handoff", () => {
     registerOpening(false, null);
 
@@ -659,6 +689,7 @@ describe("queueOpeningFollowUp", () => {
       ).toBe(true);
       const before = followUps();
       tracking.track.mockReturnValue(false);
+      const info = vi.spyOn(appLogger, "info").mockImplementation(() => {});
 
       expect(
         queueOpeningFollowUp(
@@ -669,6 +700,24 @@ describe("queueOpeningFollowUp", () => {
       ).toBe(false);
 
       expect(followUps()).toEqual(before);
+      expect(info).toHaveBeenCalledWith(
+        "[composer] opening follow-up refused",
+        { reason: "draft-take" },
+      );
+      info.mockRestore();
+
+      tracking.track.mockReturnValue(true);
+      expect(
+        queueOpeningFollowUp(
+          CHAT,
+          withDeliveries("Try the follow-up again"),
+          false,
+        ),
+      ).toBe(true);
+      expect(followUps().map((item) => item.text)).toEqual([
+        "Then list PRs",
+        "Try the follow-up again",
+      ]);
     });
   });
 });

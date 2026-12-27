@@ -41,6 +41,7 @@ import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { appLogger } from "@/lib/logger";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import {
@@ -427,6 +428,37 @@ export function useKeptOpeningFollowUps(
   return waiting;
 }
 
+/** New bot and New thread have their own local queue and Sending state. */
+export function useOpeningTaskQueue(
+  chat: OpeningChat | undefined,
+): "missing" | ChatRunSettings | null {
+  return useInitialChatHandoffStore((state) => {
+    if (chat === undefined) return null;
+    const handoff = selectOpeningHandoff(state, chat);
+    if (handoff === null) return "missing";
+    if (!handoff.opensNewTask) return null;
+    return handoff.opening?.withdrawn ? "missing" : handoff.settings;
+  });
+}
+
+export function refuseOpeningFollowUp(
+  reason:
+    | "handoff"
+    | "editor"
+    | "model"
+    | "settings"
+    | "settings-or-delivery"
+    | "content"
+    | "draft-source"
+    | "draft-take"
+    | "attach"
+    | "browser-write"
+    | "access",
+): false {
+  appLogger.info("[composer] opening follow-up refused", { reason });
+  return false;
+}
+
 /**
  * Queues a message typed before the chat could take it behind the task's
  * first message, for the handoff's driver to send once the first message is
@@ -459,18 +491,20 @@ export function enqueueFollowUp(
 ): boolean | Promise<boolean> {
   const store = useInitialChatHandoffStore.getState();
   const handoff = selectOpeningHandoff(store, chat);
-  if (handoff === null || handoff.messageId === null) return false;
+  if (handoff === null || handoff.messageId === null)
+    return refuseOpeningFollowUp("handoff");
   const draft = sentDraftScope(handoff);
   if (
     !queueCarries(chat, input, draft ? input.settings : handoff.settings, steer)
   )
-    return false;
+    return refuseOpeningFollowUp("settings-or-delivery");
   const text = typedText(input.content);
   const content = queuedContent(input, handoff, draft !== null);
-  if (content === null) return false;
+  if (content === null) return refuseOpeningFollowUp("content");
   const drafts = input.restore.draftDeliveries ?? [];
   const hasDraft = drafts.length > 0;
-  if (!draftsMatchChat(chat, drafts)) return false;
+  if (!draftsMatchChat(chat, drafts))
+    return refuseOpeningFollowUp("draft-source");
   const deliveryPolicy: OpeningFollowUpDeliveryPolicy = steer
     ? "after_safe_point"
     : "after_turn";
@@ -485,7 +519,9 @@ export function enqueueFollowUp(
     ...(hasDraft ? { desktopDraft: true as const } : {}),
   };
   if (isBrowserOpening(handoff))
-    return appendBrowserFollowUp(handoff, item, stillEditing);
+    return appendBrowserFollowUp(handoff, item, stillEditing).then(
+      (accepted) => accepted || refuseOpeningFollowUp("browser-write"),
+    );
   if (!draft)
     return appendFollowUp(chat, input, handoff, { item, first: false });
   const lifetime = captureDraftOwnerLifetime();
@@ -551,7 +587,7 @@ function appendFollowUp(
   } else if (
     !store.attachFollowUps(handoff, chat.chatId, handoff.messageId, queued)
   )
-    return false;
+    return refuseOpeningFollowUp("attach");
   const drafts = input.restore.draftDeliveries ?? [];
   const deliveryPolicy = item.deliveryPolicy ?? "after_turn";
   const content = item.content ?? input.content;
@@ -585,7 +621,7 @@ function appendFollowUp(
     return true;
   if (first) store.consume(handoff);
   else store.attachFollowUps(handoff, chat.chatId, handoff.messageId, previous);
-  return false;
+  return refuseOpeningFollowUp("draft-take");
 }
 
 function draftsMatchChat(
@@ -678,6 +714,14 @@ function queuedContent(
   return content;
 }
 
+/** A New task's queue uses the first message's settings for every follow-up. */
+export function openingSettingsMatch(
+  submitted: ChatRunSettings,
+  opening: ChatRunSettings,
+): boolean {
+  return jsonValuesEqual(submitted, opening);
+}
+
 /** Whether a queued follow-up would carry all of `input`. */
 function queueCarries(
   chat: OpeningChat,
@@ -690,7 +734,7 @@ function queueCarries(
     !input.restartConfirmed &&
     // Detailed view queues after the turn; an explicit steer stays in the box.
     (steer || input.deliveryPolicy !== "after_safe_point") &&
-    jsonValuesEqual(input.settings, settings) &&
+    openingSettingsMatch(input.settings, settings) &&
     // Only a live submit can ask for rebind consent and consume the pick.
     readStagedWorktreeIntent({
       surface: "owner",

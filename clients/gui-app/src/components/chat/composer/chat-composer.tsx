@@ -11,6 +11,7 @@ import {
   settingsFromDerived,
   withoutDefaultAccount,
   type ComposerToolbarStore,
+  type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import {
@@ -162,6 +163,12 @@ import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { takeComposerFocusHandover } from "@/lib/composer/composer-focus-handover";
+import {
+  useOpeningTaskQueue,
+  openingSettingsMatch,
+  refuseOpeningFollowUp,
+  type OpeningChat,
+} from "@/components/epic-canvas/renderers/chat-tile-opening";
 import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
@@ -219,7 +226,10 @@ import {
   type ComposerFilesSupply,
 } from "./use-chat-composer-submit";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
-import { sideChatSlashCommands } from "@/lib/chats/side-chat-command";
+import {
+  sideChatSlashCommands,
+  splitLeadingSideChatCommand,
+} from "@/lib/chats/side-chat-command";
 import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import {
   continueOnTerminalOffered,
@@ -290,6 +300,8 @@ export interface ChatComposerProps {
   /** The confirmed host-bound dock is inert while the task changes hosts. */
   readonly inertForHostChange?: boolean;
   readonly openingDraft?: OpeningChatDraft | undefined;
+  /** Present only while a follow-up must go through the opening queue. */
+  readonly openingSend?: OpeningChat | undefined;
   readonly startupInputAllowed?: boolean;
   /**
    * The chat's host still asks whether the reader may open it. The box is drawn
@@ -1484,11 +1496,7 @@ function ChatComposerImpl(
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
 
-  // Excludes the model-resolution gate: ComposerToolbarRight ANDs the
-  // store-derived `modelResolved` onto the send button, and the submit hook
-  // re-checks it at dispatch, so this composer never re-renders when the
-  // model catalog resolves.
-  const { canSubmit, maySubmit, sendOffHint } = composerSubmitAvailability({
+  const availability = composerSubmitAvailability({
     dispatchBlocked,
     awaitsAccess,
     sendBlockedHint,
@@ -1503,6 +1511,18 @@ function ChatComposerImpl(
     draftHasFiles,
     unsentSubmittable,
   });
+  const { canSubmit, maySubmit, waitAtPress, sendPending, toolbarTurn } =
+    useOpeningSend({
+      chat: props.openingSend,
+      availability,
+      activeTurnStatus,
+      onStopTurn,
+      holdsSend,
+      toolbarStore,
+      editorReadyTick,
+      draftAddress,
+      onSideChat,
+    });
   // Sending drops the phone sheet back to the compact card: an empty
   // full-screen editor over a reply that just started is the wrong thing to
   // be looking at. Gated the way the send button is, so a submit the composer
@@ -1510,6 +1530,11 @@ function ChatComposerImpl(
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       if (repeatsRefusal()) return;
+      const reason = waitAtPress(editorRef.current);
+      if (reason !== null) {
+        refuseOpeningFollowUp(reason);
+        return;
+      }
       if (startsSandboxOnly && maySubmit) {
         onStartSandbox?.("send");
         return;
@@ -1519,6 +1544,7 @@ function ChatComposerImpl(
     },
     [
       maySubmit,
+      waitAtPress,
       onStartSandbox,
       repeatsRefusal,
       setComposerExpanded,
@@ -1737,12 +1763,12 @@ function ChatComposerImpl(
                           onAttachImages={attachImageFiles}
                           onAttachFiles={attachFiles}
                           canSubmit={canSubmit}
-                          attachmentPending={holdsSend}
+                          attachmentPending={sendPending}
                           onSubmit={handleSubmitFromButton}
-                          activeTurnStatus={activeTurnStatus}
+                          activeTurnStatus={toolbarTurn}
                           stopDisabled={stopDisabled}
                           onStopTurn={onStopTurn}
-                          composerDisabledHint={sendOffHint}
+                          composerDisabledHint={availability.sendOffHint}
                           dictation={dictationControl}
                           dictationPreparing={dictationPreparing}
                           settingsLocked={false}
@@ -2227,6 +2253,74 @@ function fallbackControlsCanAct(sendDisabled: boolean | undefined): boolean {
   return sendDisabled !== true;
 }
 
+interface SubmitAvailability {
+  readonly canSubmit: boolean;
+  readonly maySubmit: boolean;
+  /** Why Send is off, where it says so. */
+  readonly sendOffHint: string | null;
+}
+
+/** Keep the running turn's controls until a typed follow-up has to wait. */
+function useOpeningSend(input: {
+  readonly chat: OpeningChat | undefined;
+  readonly availability: SubmitAvailability;
+  readonly activeTurnStatus: ChatComposerProps["activeTurnStatus"];
+  readonly onStopTurn: ChatComposerProps["onStopTurn"];
+  readonly holdsSend: boolean;
+  readonly toolbarStore: ComposerToolbarStore;
+  readonly editorReadyTick: number;
+  readonly draftAddress: ChatDraftAddress;
+  readonly onSideChat: ChatComposerProps["onSideChat"];
+}) {
+  const { chat, toolbarStore, draftAddress, onSideChat, availability } = input;
+  const queue = useOpeningTaskQueue(chat);
+  // /btw creates its own chat, even while this chat cannot queue a message.
+  const sideChat = useComposerDraftStore(
+    (state) =>
+      queue !== null &&
+      onSideChat !== null &&
+      splitLeadingSideChatCommand(
+        selectComposerDraft(state.drafts, draftAddress)?.content ??
+          EMPTY_COMPOSER_DRAFT.content,
+      ) !== null,
+  );
+  const maySend = availability.maySubmit;
+  const waitReason = useCallback(
+    (state: ComposerToolbarStoreState, editorReady: boolean) => {
+      if (!maySend || queue === null) return null;
+      if (composerModelUnresolved(state.selection.modelSlug)) return "model";
+      if (!editorReady) return "editor";
+      if (sideChat) return null;
+      if (queue === "missing") return "handoff";
+      return openingSettingsMatch(buildChatRunSettings(state), queue)
+        ? null
+        : "settings";
+    },
+    [maySend, queue, sideChat],
+  );
+  const waiting = useStore(
+    toolbarStore,
+    (state) => waitReason(state, input.editorReadyTick > 0) !== null,
+  );
+  // The model or editor can already be ready before the next paint.
+  const waitAtPress = useCallback(
+    (editor: ComposerPromptEditorHandle | null) =>
+      waiting
+        ? waitReason(toolbarStore.getState(), editor?.isReady() === true)
+        : null,
+    [waiting, waitReason, toolbarStore],
+  );
+  return {
+    waitAtPress,
+    canSubmit: availability.canSubmit && !waiting,
+    maySubmit: availability.maySubmit && !waiting,
+    sendPending: input.holdsSend || waiting,
+    // Only the inert placeholder Stop gives way to the waiting Send.
+    toolbarTurn:
+      waiting && input.onStopTurn === null ? null : input.activeTurnStatus,
+  };
+}
+
 function composerSubmitAvailability(
   args: CanSubmitDraftArgs & {
     readonly dispatchBlocked: boolean;
@@ -2235,12 +2329,7 @@ function composerSubmitAvailability(
     readonly awaitsAccess: boolean;
     readonly sendBlockedHint: string | null;
   },
-): {
-  readonly canSubmit: boolean;
-  readonly maySubmit: boolean;
-  /** Why Send is off, where it says so. */
-  readonly sendOffHint: string | null;
-} {
+): SubmitAvailability {
   const holdsDraft =
     args.draftHasText ||
     args.draftHasImages ||

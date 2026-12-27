@@ -179,6 +179,7 @@ export type OpeningComposerPreLive = Pick<
   | "onSubmitMessage"
   | "topSpacing"
   | "openingDraft"
+  | "openingSend"
   | "sendDisabled"
   | "sendDisabledHint"
   | "sendDisabledNotice"

@@ -762,7 +762,10 @@ export function useChatComposerSubmit(
         // then, so a submit in that window would read the fallback initial JSON
         // and clear nothing, letting the just-submitted text resurrect once the
         // editor finishes initializing from that same stale initial content.
-        if (editor === null || !editor.isReady()) return null;
+        if (editor === null || !editor.isReady()) {
+          appLogger.info("[composer] submit refused", { reason: "editor" });
+          return null;
+        }
         if (annotationPrepFlight.current) return null;
         const { annotationRecords } = readDraftSidecars(storedDraft);
         const editorContent = editor.getJSON();
@@ -783,6 +786,7 @@ export function useChatComposerSubmit(
         if (
           composerModelUnresolved(toolbarStore.getState().selection.modelSlug)
         ) {
+          appLogger.info("[composer] submit refused", { reason: "model" });
           return null;
         }
         return readDraftToSend();

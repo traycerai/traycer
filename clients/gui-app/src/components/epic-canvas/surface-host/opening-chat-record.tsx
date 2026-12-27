@@ -136,6 +136,7 @@ function OpeningChatDockOwner(
               queueOpeningFollowUp(chat, input, steerByDefault),
             topSpacing: lineDrawn || queued ? "connected" : "normal",
             openingDraft: unsent,
+            openingSend: chat,
             sendDisabled: false,
             sendDisabledHint: null,
             sendDisabledNotice: "toast",
