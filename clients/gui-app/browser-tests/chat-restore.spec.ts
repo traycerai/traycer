@@ -659,6 +659,47 @@ test("both chunks land at the saved caret and undo together", async ({
   await expect(input).toHaveText("abcd");
 });
 
+for (const count of [1, 2]) {
+  test(`the selected model is visible on the first complete frame of a ${count}-model list`, async ({
+    page,
+  }) => {
+    const url = fixture("chat-unlabelled-closed") + "?restore&personal&known";
+    await page.goto(count === 1 ? url : url + "&twoModels");
+    await page.waitForFunction(() => window.__restoreChat !== undefined);
+    await page.evaluate(() => window.__restoreChat?.arrive());
+    await expect(page.getByText("An earlier message")).toBeVisible();
+    await installFrameReader(page);
+    const firstFrame = await page.evaluateHandle((size) => {
+      const visible = { opacityProperty: true, visibilityProperty: true };
+      const painted = new Promise<boolean>((resolve) => {
+        const stop = window.__inEveryFrame((_, finalLayout) => {
+          if (!finalLayout) return;
+          const list = document.querySelector(
+            '[role="dialog"] [role="listbox"]',
+          );
+          if (!list?.checkVisibility(visible)) return;
+          const rows = list.querySelectorAll('[role="option"]');
+          if (rows.length !== size) return;
+          const selected = rows.item(size - 1);
+          const box = list.getBoundingClientRect();
+          const item = selected.getBoundingClientRect();
+          resolve(
+            selected.getAttribute("aria-selected") === "true" &&
+              item.top >= box.top &&
+              item.bottom <= box.bottom &&
+              Array.from(rows).every((row) => row.checkVisibility(visible)),
+          );
+          stop();
+        });
+      });
+      return { painted };
+    }, count);
+
+    await page.getByRole("button", { name: /^Sonnet/ }).click();
+    expect(await firstFrame.evaluate((frame) => frame.painted)).toBe(true);
+  });
+}
+
 for (const { kept, page: option, before, moves } of [
   {
     kept: "the name alone",

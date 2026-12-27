@@ -1,6 +1,6 @@
 import {
   Virtuoso,
-  type IndexLocationWithAlign,
+  type FlatIndexLocationWithAlign,
   type VirtuosoHandle,
 } from "react-virtuoso";
 import type { HarnessModelRow } from "@/components/home/data/harness-model-search";
@@ -10,7 +10,7 @@ import { HarnessModelPickerItem } from "@/components/home/pickers/harness-model-
 import { ModelRowsState } from "@/components/home/pickers/harness-model-picker-empty";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import type { ReactNode, RefObject } from "react";
+import { useCallback, type ReactNode, type RefObject } from "react";
 import { Badge } from "@/components/ui/badge";
 
 interface HarnessModelPickerListProps {
@@ -24,7 +24,7 @@ interface HarnessModelPickerListProps {
   readonly activeRowId: string;
   readonly hoveredRowId: string;
   readonly hasQuery: boolean;
-  readonly initialTopMostItemIndex: IndexLocationWithAlign;
+  readonly initialTopMostItemIndex: FlatIndexLocationWithAlign;
   readonly catalogLoading: boolean;
   readonly catalogError: boolean;
   readonly hostUnavailableLabel: string | null;
@@ -84,6 +84,24 @@ export function HarnessModelPickerList(
     onRetryModels,
   } = props;
 
+  // Virtuoso initially mounts a slice starting at the selected row. Only
+  // reveal a short list early once every option is mounted and fits.
+  const revealIfFits = useCallback(
+    (first: HTMLDivElement | null) => {
+      const list = first?.closest('[role="listbox"]');
+      if (
+        !list ||
+        list.querySelectorAll('[role="option"]').length !== rows.length ||
+        list.clientHeight === 0 ||
+        list.scrollHeight > list.clientHeight
+      )
+        return;
+      list.setAttribute("data-models-fit", "");
+      return () => list.removeAttribute("data-models-fit");
+    },
+    [rows.length],
+  );
+
   const stateRow = ModelRowsState({
     catalogLoading,
     catalogError,
@@ -116,6 +134,8 @@ export function HarnessModelPickerList(
     );
   }
 
+  const initialCount = Math.min(rows.length, 12);
+  const startsAtTop = initialTopMostItemIndex.index === 0;
   return (
     <Virtuoso<undefined>
       key={listKey}
@@ -127,8 +147,9 @@ export function HarnessModelPickerList(
       computeItemKey={(index) => rows.at(index)?.id ?? index}
       defaultItemHeight={44}
       increaseViewportBy={120}
-      initialItemCount={Math.min(rows.length, 12)}
-      initialTopMostItemIndex={initialTopMostItemIndex}
+      initialItemCount={initialCount}
+      // Centering even the first row hides the list until a no-op scroll settles.
+      initialTopMostItemIndex={startsAtTop ? 0 : initialTopMostItemIndex}
       totalCount={rows.length}
       // eslint-disable-next-line react/no-unstable-nested-components
       itemContent={(index) => {
@@ -137,7 +158,14 @@ export function HarnessModelPickerList(
         const previous = index > 0 ? rows.at(index - 1) : null;
         const groupHeader = providerGroupHeader(row, previous ?? null);
         return (
-          <div className="px-1 py-0.5">
+          <div
+            ref={
+              index === 0 && !startsAtTop && initialCount === rows.length
+                ? revealIfFits
+                : undefined
+            }
+            className="px-1 py-0.5 [[data-models-fit]_&]:visible"
+          >
             {groupHeader === null ? null : (
               <ProviderGroupHeader
                 label={groupHeader}
