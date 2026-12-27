@@ -7,6 +7,7 @@ declare global {
   interface Window {
     /** Brings the next message of `?scene=reading` or `?scene=asked`. */
     __nextMessage?: () => void;
+    __loadEarlierActivity?: () => void;
     /** Leaves the chat's tab, or with `null` comes back to it. */
     __hideChat?: (hidden: "kept" | "collapsed" | null) => void;
   }
@@ -29,6 +30,31 @@ async function open(page: Page, width: number, query: string): Promise<void> {
   });
 }
 
+function activityLine(page: Page): Locator {
+  return page.getByTestId("outside-fold").getByRole("button");
+}
+
+function previews(page: Page): Locator {
+  return page.getByTestId("outside-activity-cards");
+}
+
+async function openLine(page: Page, name: string): Promise<void> {
+  const line = activityLine(page);
+  await expect(line).toHaveAccessibleName(name);
+  await expect(line).toHaveAttribute("aria-expanded", "false");
+  await expect(previews(page)).toHaveCount(0);
+  await line.click();
+  await expect(line).toHaveAttribute("aria-expanded", "true");
+  await expect(previews(page)).toBeVisible();
+}
+
+async function openConversation(page: Page, title: RegExp): Promise<void> {
+  const conversation = previews(page).getByRole("button", { name: title });
+  await expect(conversation).toHaveAttribute("aria-expanded", "false");
+  await conversation.click();
+  await expect(conversation).toHaveAttribute("aria-expanded", "true");
+}
+
 async function pageWidth(page: Page): Promise<number> {
   return page.evaluate(() => document.documentElement.scrollWidth);
 }
@@ -40,6 +66,10 @@ for (const scene of ["incident", "worker"] as const) {
     }) => {
       for (const width of WIDTHS) {
         await open(page, width, `scene=${scene}&detailed=${detailed}`);
+        if (scene === "worker" || detailed === "0") {
+          await openLine(page, "Sentry · 1 issue");
+          await openConversation(page, /TypeError/);
+        } else await expect(activityLine(page)).toHaveCount(0);
         const card = page.getByTestId("external-event");
         await expect(card).toBeVisible();
         await nextFrames(page, 2);
@@ -101,6 +131,8 @@ test("the line of several events is cut where it doesn't fit", async ({
   page,
 }) => {
   await open(page, 200, "scene=missed&detailed=0");
+  await openLine(page, "Sentry · 4 issues");
+  await openConversation(page, /4 issues/);
   const words = await page
     .getByRole("button", { name: /^4 issues/ })
     .getByText(/^4 issues/)
@@ -116,6 +148,9 @@ test("several events stand as one line that opens on a press", async ({
 }) => {
   for (const width of WIDTHS) {
     await open(page, width, "scene=missed&detailed=0");
+    await expect(page.getByText(/^4 issues came in/)).toBeVisible();
+    await openLine(page, "Sentry · 4 issues");
+    await openConversation(page, /4 issues/);
     const line = page.getByRole("button", { name: /^4 issues/ });
     await expect(line).toHaveAttribute("aria-expanded", "false");
     await nextFrames(page, 2);
@@ -172,6 +207,12 @@ for (const theme of ["dark", "light"] as const) {
           width,
           `scene=missed-incidents&open=${String(still)}&resolved=${String(resolved)}&theme=${theme}`,
         );
+        const count = String(still + resolved);
+        await openLine(
+          page,
+          `PagerDuty · ${count} incidents · ${String(resolved)} resolved`,
+        );
+        await openConversation(page, /incidents/);
         const openCard = page.getByRole("group", {
           name: "PagerDuty incidents still open",
         });
@@ -211,12 +252,6 @@ for (const theme of ["dark", "light"] as const) {
   }
 }
 
-const BUSY_DAY_DIVIDERS = [
-  "Sentry · API-118",
-  "Sentry · CHECKOUT-42",
-  "Sentry · PAYMENTS-9",
-  "Sentry · API-121",
-];
 const BUSY_DAY_QUESTION = "Which of these is worst?";
 const BUSY_DAY_REPLY = "CHECKOUT-42. 96 people couldn’t pay today.";
 
@@ -231,53 +266,63 @@ async function boxOf(locator: Locator) {
 }
 
 for (const theme of ["dark", "light"] as const) {
-  test(`a day of issues folds, and one opens in place, ${theme}`, async ({
+  test(`a day of issues shares a line before the person's question, ${theme}`, async ({
     page,
   }) => {
     for (const width of WIDTHS) {
       await open(page, width, `scene=busy-day&theme=${theme}`);
-      const dividers = page.getByTestId("outside-fold");
-      await expect(dividers).toHaveText(BUSY_DAY_DIVIDERS);
-      await expect(page.getByTestId("external-event")).toHaveCount(0);
+      const line = activityLine(page);
+      const card = page.getByTestId("external-event");
       const question = page.getByText(BUSY_DAY_QUESTION);
       const reply = page.getByText(BUSY_DAY_REPLY);
+      const answer = page.getByText(/^Carts with a removed coupon/);
+      await expect(line).toHaveCount(1);
+      await expect(card).toHaveCount(0);
+      await expect(answer).toHaveCount(0);
       await expect(question).toBeVisible();
       await expect(reply).toBeVisible();
-      await nextFrames(page, 2);
-      expect(await top(question)).toBeGreaterThan(await top(dividers.nth(3)));
+      expect(await top(question)).toBeGreaterThan(await top(line));
       expect(await top(reply)).toBeGreaterThan(await top(question));
       expect(await pageWidth(page)).toBeLessThanOrEqual(width);
       await saveShot(page, `busy-day-${theme}-${String(width)}.png`);
 
-      const toggles = dividers.getByRole("button");
-      await toggles.nth(1).click();
-      await expect(toggles.nth(1)).toHaveAttribute("aria-expanded", "true");
-      for (const closed of [0, 2, 3]) {
-        await expect(toggles.nth(closed)).toHaveAttribute(
-          "aria-expanded",
-          "false",
-        );
-      }
-      const card = page.getByTestId("external-event");
+      await openLine(page, "Sentry · 4 issues");
+      const choices = previews(page).locator("button[aria-expanded]");
+      await expect(choices).toHaveText([
+        /RangeError/,
+        /CardError/,
+        /TypeError/,
+      ]);
+      await expect(
+        previews(page).getByRole("button", { name: "Show all 4" }),
+      ).toBeVisible();
+      await expect(answer).toHaveCount(0);
+      await openConversation(page, /TypeError/);
       await expect(card).toHaveCount(1);
-      const answer = page.getByText(/^Carts with a removed coupon/);
+      await expect(card.getByText(/^TypeError/)).toBeVisible();
       await expect(answer).toBeVisible();
       await nextFrames(page, 2);
-      const toggleBox = await boxOf(toggles.nth(1));
+      const toggleBox = await boxOf(line);
+      const previewBox = await boxOf(previews(page));
       const cardBox = await boxOf(card);
       const answerBox = await boxOf(answer);
-      const nextTop = await top(dividers.nth(2));
-      expect(
-        cardBox.y - (toggleBox.y + toggleBox.height),
-      ).toBeGreaterThanOrEqual(8);
+      expect(previewBox.y).toBeGreaterThanOrEqual(
+        toggleBox.y + toggleBox.height,
+      );
+      expect(cardBox.y).toBeGreaterThanOrEqual(
+        previewBox.y + previewBox.height,
+      );
       expect(answerBox.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height);
-      expect(answerBox.y + answerBox.height).toBeLessThanOrEqual(nextTop);
+      expect(answerBox.y + answerBox.height).toBeLessThanOrEqual(
+        await top(question),
+      );
       expect(await pageWidth(page)).toBeLessThanOrEqual(width);
       await saveShot(page, `busy-day-open-${theme}-${String(width)}.png`);
 
-      await toggles.nth(1).click();
-      await expect(toggles.nth(1)).toHaveAttribute("aria-expanded", "false");
+      await line.click();
+      await expect(line).toHaveAttribute("aria-expanded", "false");
       await expect(card).toHaveCount(0);
+      await expect(answer).toHaveCount(0);
     }
   });
 }
@@ -335,241 +380,204 @@ async function hideChat(
   await nextFrames(page, 4);
 }
 
-function toggle(page: Page, reference: string): Locator {
-  return page
-    .getByTestId("outside-fold")
-    .getByRole("button", { name: `Sentry · ${reference}` });
-}
-
 const READ = "CHECKOUT-42";
 const NEXT = "PAYMENTS-9";
 
-async function expectFold(
+function expandedIssue(page: Page, title: RegExp): Locator {
+  return page.getByTestId("external-event").filter({ hasText: title });
+}
+
+async function startReading(
   page: Page,
-  reference: string,
-  open: boolean,
+  width: number,
+  scene: "reading" | "asked",
 ): Promise<void> {
-  await expect(toggle(page, reference)).toHaveAttribute(
-    "aria-expanded",
-    String(open),
+  await open(page, width, `scene=${scene}`);
+  await openLine(page, "Sentry · 1 issue");
+  await openConversation(page, /TypeError/);
+  const last = page.getByText(`${READ}, paragraph 24.`);
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport();
+}
+
+async function readMiddle(
+  page: Page,
+  issue: string,
+): Promise<readonly string[]> {
+  // On a wide screen the ninth paragraph can already be in view at the
+  // end. Wheel away from the tail before measuring a free-scrolling reader.
+  await scrollUpTo(page, page.getByText(`${issue}, paragraph 6.`));
+  await expect(page.getByTestId("chat-messages-scroll")).toHaveAttribute(
+    "data-scroll-mode",
+    "free-scrolling",
   );
+  const seen = await paragraphsInView(page);
+  expect(seen.length).toBeGreaterThan(3);
+  return seen;
+}
+
+async function readCard(page: Page, issue: string): Promise<Locator> {
+  if (issue === NEXT) {
+    await nextMessage(page);
+    await nextMessage(page);
+    await scrollUpTo(page, previews(page));
+    await openConversation(page, /CardError/);
+  }
+  const card = expandedIssue(page, issue === READ ? /TypeError/ : /CardError/);
+  await scrollUpTo(page, card);
+  await expect(card).toBeInViewport();
+  return card;
 }
 
 for (const width of WIDTHS) {
-  test(`an answer being read keeps its place as other issues arrive, ${String(width)}`, async ({
+  test(`opening a line above an unmarked answer preserves the reading position, ${String(width)}`, async ({
     page,
   }) => {
-    await open(page, width, "scene=reading");
-    // Its card is above the view: only the answer is on the screen.
-    await scrollUpTo(page, page.getByText(`${READ}, paragraph 9.`));
+    await open(page, width, "scene=visible-answer");
+    const line = activityLine(page);
+    await expect(page.getByText(`${READ}, paragraph 24.`)).toBeInViewport();
+    await scrollUpTo(page, line);
+    await line.focus();
+    // Keep keyboard focus on the disclosure while wheeling into the answer.
+    const paragraph = page.getByText(`${READ}, paragraph 1.`);
+    await wheelsDelivered(
+      page,
+      [{ deltaX: 0, deltaY: Math.round(await top(paragraph)) + 40 }],
+      0,
+    );
+    await nextFrames(page, 4);
+    await expect(line).toBeFocused();
+    expect(await top(paragraph)).toBeLessThan(0);
     const seen = await paragraphsInView(page);
     expect(seen.length).toBeGreaterThan(3);
+    await page.keyboard.press("Enter");
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+    await expect(previews(page)).toBeAttached();
+    await nextFrames(page, 4);
+    expect(await paragraphsInView(page)).toEqual(seen);
+  });
 
-    // An issue, its answer, one more issue, then the person's own message.
+  test(`an expanded note keeps its place across new issues and older history, ${String(width)}`, async ({
+    page,
+  }) => {
+    await startReading(page, width, "reading");
+    const seen = await readMiddle(page, READ);
+    await page.evaluate(() => window.__loadEarlierActivity?.());
+    await nextFrames(page, 4);
+    expect(await paragraphsInView(page)).toEqual(seen);
+    // An issue, its note, another issue, and a message from the person.
     for (let arrived = 0; arrived < 4; arrived += 1) {
       await nextMessage(page);
       expect(await paragraphsInView(page)).toEqual(seen);
     }
     await saveShot(page, `reading-${String(width)}.png`);
-
-    await scrollUpTo(page, toggle(page, READ));
-    await expectFold(page, READ, true);
-    await toggle(page, READ).click();
-    await expectFold(page, READ, false);
+    await scrollUpTo(page, activityLine(page));
+    await expect(activityLine(page)).toHaveAccessibleName("Sentry · 4 issues");
+    await expect(activityLine(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      previews(page).getByRole("button", { name: /TypeError/ }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await activityLine(page).click();
+    await expect(activityLine(page)).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByText(`${READ}, paragraph 1.`)).toHaveCount(0);
   });
 
-  test(`a card in view keeps its place and focus under its new line, ${String(width)}`, async ({
+  test(`a focused issue keeps its place as a new conversation joins the card, ${String(width)}`, async ({
     page,
   }) => {
-    await open(page, width, "scene=reading");
-    const button = page.getByRole("button", { name: "Open in Sentry" }).first();
-    await scrollUpTo(page, button);
+    await startReading(page, width, "reading");
+    const card = await readCard(page, READ);
+    const button = card.getByRole("button", { name: "Open in Sentry" });
     await button.focus();
     const before = await top(button);
     const seen = await paragraphsInView(page);
-
     await nextMessage(page);
-    await expect(toggle(page, READ)).toBeVisible();
     await expect(button).toBeFocused();
     expect(Math.abs((await top(button)) - before)).toBeLessThanOrEqual(1);
     expect(await paragraphsInView(page)).toEqual(seen);
     await saveShot(page, `reading-card-${String(width)}.png`);
   });
 
-  test(`an answer read to its end stays above the next issue, ${String(width)}`, async ({
+  test(`the end follows a person's question without closing the chosen conversation, ${String(width)}`, async ({
     page,
   }) => {
-    await open(page, width, "scene=reading");
-    const last = page.getByText(`${READ}, paragraph 24.`);
-    await expect(last).toBeInViewport();
-    await nextFrames(page, 2);
-
-    await nextMessage(page);
-    await expect(page.getByTestId("external-event").last()).toBeInViewport({
-      ratio: 1,
-    });
-    await expect(last).toBeInViewport();
-    await saveShot(page, `reading-end-${String(width)}.png`);
-
-    // At the chat's end, the person's own message folds what stayed open.
-    await nextMessage(page);
-    await nextMessage(page);
+    await startReading(page, width, "asked");
     await nextMessage(page);
     await expect(page.getByText(BUSY_DAY_QUESTION)).toBeInViewport();
-    await scrollUpTo(page, toggle(page, READ));
-    await expectFold(page, READ, false);
-    await expectFold(page, NEXT, false);
+    await expect(page.getByText(`${READ}, paragraph 24.`)).toBeInViewport();
+    await scrollUpTo(page, activityLine(page));
+    await expect(activityLine(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      previews(page).getByRole("button", { name: /TypeError/ }),
+    ).toHaveAttribute("aria-expanded", "true");
   });
 
-  test(`the person's own message folds what they read only at the chat's end, ${String(width)}`, async ({
+  test(`a second issue stays closed until chosen and keeps its note in place, ${String(width)}`, async ({
     page,
   }) => {
-    await open(page, width, "scene=asked");
-    await expect(page.getByText(`${READ}, paragraph 24.`)).toBeInViewport();
-    await nextFrames(page, 2);
+    await startReading(page, width, "reading");
     await nextMessage(page);
-    await expect(page.getByText(BUSY_DAY_QUESTION)).toBeInViewport();
-    await expectFold(page, READ, false);
-
-    await open(page, width, "scene=asked");
-    await scrollUpTo(page, page.getByText(`${READ}, paragraph 9.`));
-    const seen = await paragraphsInView(page);
-    expect(seen.length).toBeGreaterThan(3);
+    await nextMessage(page);
+    await scrollUpTo(page, previews(page));
+    await expect(expandedIssue(page, /CardError/)).toHaveCount(0);
+    await openConversation(page, /CardError/);
+    await page.getByText(`${NEXT}, paragraph 24.`).scrollIntoViewIfNeeded();
+    const seen = await readMiddle(page, NEXT);
     await nextMessage(page);
     expect(await paragraphsInView(page)).toEqual(seen);
-    await scrollUpTo(page, toggle(page, READ));
-    await expectFold(page, READ, true);
+    await scrollUpTo(page, previews(page));
+    await expect(
+      previews(page).getByRole("button", { name: /CardError/ }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      previews(page).getByRole("button", { name: /TypeError/ }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      previews(page).getByRole("button", { name: /RangeError/ }),
+    ).toHaveAttribute("aria-expanded", "false");
   });
 
   for (const hidden of ["kept", "collapsed"] as const) {
     test(`an answer being read is there after the tab was left, ${hidden}, ${String(width)}`, async ({
       page,
     }) => {
-      await open(page, width, "scene=reading");
-      await scrollUpTo(page, page.getByText(`${READ}, paragraph 9.`));
-      const seen = await paragraphsInView(page);
-      expect(seen.length).toBeGreaterThan(3);
-
-      // An issue comes while the tab is left, then its answer and one more.
+      await startReading(page, width, "reading");
+      const seen = await readMiddle(page, READ);
       for (const arrivals of [1, 2]) {
         await hideChat(page, hidden);
-        for (let arrived = 0; arrived < arrivals; arrived += 1) {
+        for (let arrived = 0; arrived < arrivals; arrived += 1)
           await nextMessage(page);
-        }
         await hideChat(page, null);
         expect(await paragraphsInView(page)).toEqual(seen);
       }
-      await scrollUpTo(page, toggle(page, READ));
-      await expectFold(page, READ, true);
+      await scrollUpTo(page, activityLine(page));
+      await expect(activityLine(page)).toHaveAccessibleName(
+        "Sentry · 3 issues",
+      );
+      await expect(activityLine(page)).toHaveAttribute("aria-expanded", "true");
     });
 
-    test(`a card in view keeps its place after the tab was left, ${hidden}, ${String(width)}`, async ({
-      page,
-    }) => {
-      await open(page, width, "scene=reading");
-      const button = page
-        .getByRole("button", { name: "Open in Sentry" })
-        .first();
-      await scrollUpTo(page, button);
-      const before = await top(button);
-
-      await hideChat(page, hidden);
-      await nextMessage(page);
-      await hideChat(page, null);
-      await expect(toggle(page, READ)).toBeVisible();
-      expect(Math.abs((await top(button)) - before)).toBeLessThanOrEqual(1);
-    });
-
-    for (const [reference, arrivals] of [
-      [READ, 0],
-      [NEXT, 2],
-    ] as const) {
-      // Its row is the one the chat puts back.
-      test(`${reference}'s card at the view's top edge keeps its place after the tab was left, ${hidden}, ${String(width)}`, async ({
+    for (const issue of [READ, NEXT]) {
+      test(`${issue}'s event at the view's top edge keeps its place after the tab was left, ${hidden}, ${String(width)}`, async ({
         page,
       }) => {
-        await open(page, width, "scene=reading");
-        for (let arrived = 0; arrived < arrivals; arrived += 1) {
-          await nextMessage(page);
-        }
-        const card = page.getByTestId("external-event").last();
-        await scrollUpTo(
+        await startReading(page, width, "reading");
+        const card = await readCard(page, issue);
+        await wheelsDelivered(
           page,
-          reference === READ ? card : page.getByText(`${READ}, paragraph 24.`),
+          [{ deltaX: 0, deltaY: Math.round((await top(card)) - 5) }],
+          0,
         );
-        await expect(card).toBeInViewport();
-        const wheel = { deltaX: 0, deltaY: Math.round((await top(card)) - 5) };
-        await wheelsDelivered(page, [wheel], 0);
         await nextFrames(page, 4);
         expect(Math.abs((await top(card)) - 5)).toBeLessThanOrEqual(1);
         const seen = await paragraphsInView(page);
-
+        expect(seen.length).toBeGreaterThan(0);
         await hideChat(page, hidden);
         await nextMessage(page);
         await hideChat(page, null);
+        expect(Math.abs((await top(card)) - 5)).toBeLessThanOrEqual(1);
         expect(await paragraphsInView(page)).toEqual(seen);
-        await expectFold(page, reference, true);
       });
     }
-
-    test(`the card under an answer's end keeps its place after the tab was left, ${hidden}, ${String(width)}`, async ({
-      page,
-    }) => {
-      await open(page, width, "scene=reading");
-      await nextMessage(page);
-      await nextMessage(page);
-      await scrollUpTo(page, page.getByText(`${READ}, paragraph 24.`));
-      const card = page.getByTestId("external-event").last();
-      await expect(card).toBeInViewport({ ratio: 1 });
-      const before = await top(card);
-
-      await hideChat(page, hidden);
-      await nextMessage(page);
-      await hideChat(page, null);
-      await expect(toggle(page, NEXT)).toBeVisible();
-      expect(Math.abs((await top(card)) - before)).toBeLessThanOrEqual(1);
-    });
   }
-
-  test(`the card under an answer's end keeps its place as a third issue arrives, ${String(width)}`, async ({
-    page,
-  }) => {
-    await open(page, width, "scene=reading");
-    await nextMessage(page);
-    await nextMessage(page);
-    await scrollUpTo(page, page.getByText(`${READ}, paragraph 24.`));
-    const card = page.getByTestId("external-event").last();
-    await expect(card).toBeInViewport({ ratio: 1 });
-    const before = await top(card);
-    const seen = (await paragraphsInView(page)).filter((line) =>
-      line.startsWith(NEXT),
-    );
-
-    await nextMessage(page);
-    await expect(toggle(page, NEXT)).toBeVisible();
-    expect(Math.abs((await top(card)) - before)).toBeLessThanOrEqual(1);
-    // The line comes in between them, so only what stands under it can stay.
-    expect(
-      (await paragraphsInView(page)).filter((line) => line.startsWith(NEXT)),
-    ).toEqual(seen);
-    await saveShot(page, `reading-between-${String(width)}.png`);
-  });
-
-  test(`an issue left behind folds as another arrives, ${String(width)}`, async ({
-    page,
-  }) => {
-    await open(page, width, "scene=reading");
-    await nextMessage(page);
-    await nextMessage(page);
-    await scrollUpTo(page, page.getByText(`${NEXT}, paragraph 5.`));
-    const seen = await paragraphsInView(page);
-
-    await nextMessage(page);
-    expect(await paragraphsInView(page)).toEqual(seen);
-
-    await scrollUpTo(page, toggle(page, READ));
-    await expectFold(page, READ, false);
-    await expectFold(page, NEXT, true);
-  });
 }

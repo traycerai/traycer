@@ -6,6 +6,11 @@
 interface Window {
   __eyeProbe?: {
     readonly ready: boolean;
+    readonly finishIndex: () => void;
+    readonly sendGap: () => void;
+    readonly reads: readonly number[][];
+    readonly indexPending: () => boolean;
+    readonly gapPending: () => boolean;
     readonly answer: () => void;
     readonly sendText: () => void;
     readonly refuse: () => void;

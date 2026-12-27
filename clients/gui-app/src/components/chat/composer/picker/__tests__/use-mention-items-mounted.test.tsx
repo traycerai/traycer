@@ -805,6 +805,7 @@ describe("ComposerPickerItems", () => {
         mentionRoots={["/repo"]}
         currentEpicId={null}
         currentChatId={null}
+        agentSkills={null}
         isActive
         localSlashCommands={localCommands}
       />,

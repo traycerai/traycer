@@ -26,6 +26,7 @@ import {
 } from "./chat-tile-queue-edit-captures";
 import {
   CHAT_ARTIFACT,
+  EPIC_ID,
   QUEUED_CONTENT,
   QUEUED_SETTINGS,
   SIDE_CHAT_CONTENT,
@@ -667,6 +668,15 @@ describe("chat-tile composer folders while a queued message is edited", () => {
       expect(submitCapture.mentionRoots).toEqual([PROJECT_PATH]);
     });
     expect(submitCapture.runWorkingDirectory).toBe(PROJECT_PATH);
+  });
+
+  it("looks up the tile's own slash commands for its chat, whose agent may have skills of its own", async () => {
+    await renderEditingLocalMessage();
+
+    expect(tileSlashLookups.at(-1)?.agentSkills).toEqual({
+      epicId: EPIC_ID,
+      chat: { kind: "existing", chatId: CHAT_ARTIFACT.id },
+    });
   });
 
   it("keeps the tile's own send paths looking up slash commands in the chat's next-send folders", async () => {

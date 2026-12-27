@@ -8,6 +8,7 @@ import {
   EPIC,
   HOST,
   mountDraftTileRig,
+  pickerSeam,
   startDraftTileCase,
   USER,
   type MountedTileRig,
@@ -206,6 +207,15 @@ beforeEach(() => {
 afterEach(endDraftTileCase);
 
 describe("ChatDraftTile thread computer and folders", () => {
+  it("lists its bot's skills before the thread exists", async () => {
+    await mountThread(unchanged, {});
+
+    expect(pickerSeam.agentSkills).toEqual({
+      epicId: EPIC,
+      chat: { kind: "new", botChatId: BOT },
+    });
+  });
+
   it("starts a thread on the computer and in the folder picked, with its bot's settings", async () => {
     const { draft, messenger, created } = await mountThread(unchanged, {});
 

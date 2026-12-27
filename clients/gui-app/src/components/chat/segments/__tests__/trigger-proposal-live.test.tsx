@@ -1069,17 +1069,23 @@ describe("TriggerProposalLive", () => {
       triggers: [
         { kind: "issue.regressed", parameters: { levels: ["error"] } },
       ],
+      instruction: "Page the owner.",
     };
     state.binding = edited;
     state.decision = {
       state: "removed",
       edited: { bindingId: edited.id, createdAt: edited.createdAt },
     };
-    mount(PROPOSAL, { canEdit: true });
+    mount(
+      { ...PROPOSAL, instruction: "Only summarise it." },
+      { canEdit: true },
+    );
 
     await screen.findByRole("button", { name: "Manage" });
 
     expect(screen.getByText("Paused")).toBeTruthy();
+    expect(screen.getByText("Page the owner.")).toBeTruthy();
+    expect(screen.queryByText("Only summarise it.")).toBeNull();
     expect(screen.getByText(/Billing/)).toBeTruthy();
     expect(screen.getByText(/Issue regressed/)).toBeTruthy();
     expect(screen.getByText(/Error/)).toBeTruthy();
@@ -1870,10 +1876,13 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       state.installKeys = ["traycer"];
     });
 
-    it.each(["allow", "turned_down"] as const)(
-      "takes one Allow for the trigger and the later ones, held for %s",
-      async (heldBecause) => {
-        mount({ ...TRAYCER, heldBecause }, { canEdit: true });
+    it.each([
+      { heldBecause: "allow" as const, instruction: "Sort it.\nThen tell me." },
+      { heldBecause: "turned_down" as const, instruction: undefined },
+    ])(
+      "takes one Allow for the trigger and the later ones, held for $heldBecause",
+      async ({ heldBecause, instruction }) => {
+        mount({ ...TRAYCER, heldBecause, instruction }, { canEdit: true });
         const allow = await pressable("Allow");
         screen.getByText(
           "Allow also lets Tracy add and change these triggers without asking again.",
@@ -1887,6 +1896,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
         await waitFor(() =>
           expect(writes()).toEqual(["bindings.allow", "standing.allow"]),
         );
+        expect(state.allowWrites).toMatchObject([{ instruction }]);
         expect(state.requests).toContainEqual({
           op: "standing.allow",
           write: {

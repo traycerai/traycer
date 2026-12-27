@@ -1,5 +1,9 @@
 export { TraycerApp, type TraycerAppProps } from "@/traycer-app";
 export { installLaunchGroundMemory } from "@/lib/launch/launch-ground";
+export {
+  APP_FONT_WAIT_LIMIT_MS,
+  waitForAppFonts,
+} from "@/lib/wait-for-app-fonts";
 export { initializeWindowLineage } from "@/lib/host/window-lineage";
 export { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 export {

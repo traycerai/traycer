@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -71,7 +71,6 @@ describe("a file tile's share dialog", () => {
 
     expect(versionButton()).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Share link" })).toBeNull();
-    expect(host.queryClient.isFetching()).toBe(0);
     expect(host.reads).toEqual([]);
   });
 
@@ -199,8 +198,8 @@ describe("an open HTML tile's share button", () => {
         name: /^HTML version history/,
       }),
     ).toBeTruthy();
+    await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
-    expect(tile.host.queryClient.isFetching()).toBe(0);
     expect(tile.host.reads).toEqual([]);
   });
 

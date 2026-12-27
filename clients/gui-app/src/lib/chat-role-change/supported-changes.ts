@@ -48,7 +48,6 @@ export type SupportedChanges = Extract<
 /** The changes this app offers. A computer can name more. */
 const OFFERED_CHANGES = [
   { from: "agent", to: "bot" },
-  { from: "agent", to: "agent" },
   { from: "agent", to: "thread" },
   { from: "thread", to: "bot" },
 ] as const;
