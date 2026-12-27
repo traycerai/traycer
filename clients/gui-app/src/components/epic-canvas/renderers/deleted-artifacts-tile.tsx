@@ -720,18 +720,34 @@ const deletedPageCursor = (
   page: DeletedArtifactsListResponseV20,
 ): string | null => (page.source === "records" ? page.nextCursor : null);
 
-function useWholeListRevision(paged: boolean): number {
-  const projected = useEpicStore((state) =>
-    !paged && state.snapshotLoaded ? state.deletedArtifacts : null,
-  );
-  const [last, setLast] = useState({ projected, revision: 0 });
-  if (last.projected === projected) return last.revision;
-  const changed =
+// The first page's projection belongs to the cache entry, including while the tile is closed.
+const wholeListProjectionAtRead = new WeakMap<Query, DeletedArtifactsSlice>();
+
+function isWholeListOutdated(
+  query: Query,
+  projected: DeletedArtifactsSlice | null,
+): boolean {
+  const sampled = wholeListProjectionAtRead.get(query);
+  return (
+    sampled !== undefined &&
     projected !== null &&
-    (last.projected === null || !sameDeletions(projected, last.projected));
-  const revision = last.revision + Number(changed);
-  setLast({ projected, revision });
-  return revision;
+    !sameDeletions(sampled, projected)
+  );
+}
+
+function useWholeListInvalidation(
+  client: QueryClient,
+  query: Query | undefined,
+  projected: DeletedArtifactsSlice | null,
+): boolean {
+  // Query's observer installs this render's dispatch guard in a passive effect.
+  useEffect(() => {
+    if (query === undefined || !isWholeListOutdated(query, projected)) return;
+    const filter = { queryKey: query.queryKey, exact: true } as const;
+    void client.cancelQueries(filter);
+    void client.invalidateQueries(filter);
+  }, [client, query, projected]);
+  return query !== undefined && isWholeListOutdated(query, projected);
 }
 
 function useDeletedPages(props: {
@@ -746,17 +762,19 @@ function useDeletedPages(props: {
   const client = useTabHostClient();
   const visible = useTileBodyVisible();
   const queryClient = useQueryClient();
+  const handle = useOpenEpicHandle();
   const { generation, hostId, canReadNow } = props;
-  const localRevision = useWholeListRevision(generation !== null);
+  const projected = useEpicStore((state) =>
+    generation === null && state.snapshotLoaded ? state.deletedArtifacts : null,
+  );
   const scope = hashKey([generation?.sessionKey ?? null, props.authorityEpoch]);
-  const identity = [
-    props.listMinor,
-    scope,
-    generation?.key ?? localRevision,
-  ] as const;
+  const identity = [props.listMinor, scope, generation?.key ?? null] as const;
   const keepForHost = keepPreviousDataForSameHost(hostId);
   const dispatchIsCurrent = () =>
-    client?.getActiveHostId() === hostId && canReadNow();
+    client?.getActiveHostId() === hostId &&
+    canReadNow() &&
+    (projected === null ||
+      sameDeletions(projected, handle.store.getState().deletedArtifacts));
   const params = { epicId: props.epicId, cursor: null, limit: 50 };
   const deleted = useHostInfiniteQuery<
     HostRpcRegistry,
@@ -775,7 +793,11 @@ function useDeletedPages(props: {
     checkPage: (page, cursor, key) =>
       trimChangedDeletedTail(queryClient, key, cursor, page),
     select: (data) => data,
-    preflight: () => undefined,
+    preflight: (cursor, queryKey) => {
+      if (cursor !== null || projected === null || !dispatchIsCurrent()) return;
+      const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+      if (query !== undefined) wholeListProjectionAtRead.set(query, projected);
+    },
     dispatchIsCurrent,
     placeholderData: (previous, query) => {
       if (query?.queryKey.at(-2) !== scope) return undefined;
@@ -789,6 +811,18 @@ function useDeletedPages(props: {
     subscribed: visible,
     freshness: {},
   });
+  const query = queryClient.getQueryCache().find({
+    queryKey: [
+      ...hostQueryKeys.method<HostRpcRegistry, "epic.deletedArtifacts.list">(
+        hostId,
+        "epic.deletedArtifacts.list",
+        params,
+      ),
+      ...identity,
+    ],
+    exact: true,
+  });
+  const outdated = useWholeListInvalidation(queryClient, query, projected);
   const refreshFailed = useHeldDeletedRefreshFailure(
     deleted,
     hashKey([hostId, ...identity]),
@@ -797,7 +831,12 @@ function useDeletedPages(props: {
     deleted,
     scope,
     refreshFailed,
-    records: useShownRecordsList(deleted, hostId, scope, refreshFailed),
+    records: useShownRecordsList(deleted, {
+      hostId,
+      scope,
+      refreshFailed,
+      outdated,
+    }),
   };
 }
 
@@ -840,13 +879,17 @@ function trimChangedDeletedTail(
 /** Keep the last shown first page if a fresh generation fails for the same authority. */
 function useShownRecordsList(
   read: DeletedListRead,
-  hostId: string,
-  scope: string,
-  refreshFailed: boolean,
+  options: {
+    readonly hostId: string;
+    readonly scope: string;
+    readonly refreshFailed: boolean;
+    readonly outdated: boolean;
+  },
 ): {
   readonly pages: readonly RecordsDeletedPage[];
   readonly current: boolean;
 } | null {
+  const { hostId, scope, refreshFailed, outdated } = options;
   const { data } = read;
   const [last, setLast] = useState<{
     readonly hostId: string;
@@ -860,7 +903,7 @@ function useShownRecordsList(
   if (isRecordsPage(first)) {
     return {
       pages: data?.pages.filter(isRecordsPage) ?? [],
-      current: !read.isPlaceholderData,
+      current: !read.isPlaceholderData && !outdated,
     };
   }
   if (

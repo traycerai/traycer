@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   EpicSessionPresentationContext,
   getEpicSessionHandleHostId,
@@ -866,7 +867,7 @@ function ArtifactVersionHistoryPanel(props: {
                 </Button>
               </div>
             )}
-            {unavailableCount > 0 ? (
+            {props.hostId !== POOL_HOST_ID && unavailableCount > 0 ? (
               <p className="border-t p-3 text-ui-xs text-muted-foreground">
                 {unavailableCount} older{" "}
                 {unavailableCount === 1 ? "version is" : "versions are"}{" "}

@@ -22,6 +22,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
@@ -106,10 +107,12 @@ const state = vi.hoisted(() => ({
   preflightError: false,
   restoreExecute: null as ArtifactVersionsRestoreResponse | null,
   permissionRole: "owner" as PermissionRole | null,
+  /** The host the tab is on. */
+  hostId: "host-a",
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => "host-a",
+  useTabHostId: () => state.hostId,
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -418,6 +421,7 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     state.preflightError = false;
     state.restoreExecute = null;
     state.permissionRole = "owner";
+    state.hostId = "host-a";
   });
 
   afterEach(() => {
@@ -588,6 +592,79 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.getByText("Refetched")).toBeTruthy();
     expect(screen.queryByText("Older")).toBeNull();
   });
+
+  it.each([
+    {
+      server: "a computer",
+      hostId: "host-a",
+      unavailable: 1,
+      copy: "1 older version is unavailable from this computer.",
+    },
+    {
+      server: "a computer",
+      hostId: "host-a",
+      unavailable: 3,
+      copy: "3 older versions are unavailable from this computer.",
+    },
+    {
+      server: "Traycer cloud",
+      hostId: POOL_HOST_ID,
+      unavailable: 1,
+      copy: null,
+    },
+    {
+      server: "Traycer cloud",
+      hostId: POOL_HOST_ID,
+      unavailable: 3,
+      copy: null,
+    },
+  ])(
+    "counts $unavailable unavailable versions on $server only where it names a computer",
+    ({ hostId, unavailable, copy }) => {
+      state.hostId = hostId;
+      state.historyEntries = [
+        observation("observation-kept", "Kept"),
+        ...Array.from({ length: unavailable }, (_, at) => ({
+          ...observation(`observation-gone-${at}`, `Gone ${at}`),
+          available: false,
+        })),
+      ];
+
+      openHistory();
+
+      expect(
+        screen.getByTestId("artifact-version-observation-observation-kept"),
+      ).toBeTruthy();
+      expect(
+        screen.queryByText(/older versions? (is|are) unavailable/)
+          ?.textContent ?? null,
+      ).toBe(copy);
+    },
+  );
+
+  it.each([
+    { server: "a computer", hostId: "host-a" },
+    { server: "Traycer cloud", hostId: POOL_HOST_ID },
+  ])(
+    "keeps the history panel on $server when no listed version is available",
+    ({ hostId }) => {
+      state.hostId = hostId;
+      state.historyEntries = [
+        { ...observation("observation-gone", "Gone"), available: false },
+      ];
+
+      openHistory();
+
+      expect(screen.getByTestId("artifact-version-history-panel")).toBeTruthy();
+      expect(screen.getByTestId("artifact-version-history-close")).toBeTruthy();
+      expect(
+        screen.queryByTestId("artifact-version-observation-observation-gone"),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Restore this version" }),
+      ).toBeNull();
+    },
+  );
 
   it("shows a retry control when history loading fails", () => {
     state.historyIsError = true;

@@ -994,21 +994,29 @@ describe("the Deleted tile on records", () => {
       deliver: () => task.deleted(entry("Older", 0, "spec")),
     },
   ])(
-    "reloads the first page once and drops the later ones when $change",
+    "reads the first page, then the page behind its new cursor, when $change",
     async ({ after, deliver }) => {
       await twoPagesLoaded();
       state.pages.set(null, { entries: after, nextCursor: "after-latest" });
+      state.pages.set("after-latest", {
+        entries: [entry("Behind", 5, "spec")],
+        nextCursor: null,
+      });
 
       await deliver();
 
-      // The fresh first page names a next one; the two loaded pages did not.
-      await screen.findByRole("button", { name: "Load more" });
-      expect(listedTitles()).toEqual(after.map(({ title }) => title));
-      expect(state.listCursors).toEqual([null]);
+      await find("Behind");
+      expect(listedTitles()).toEqual([
+        ...after.map(({ title }) => title),
+        "Behind",
+      ]);
+      // The cursor the old first page named is never sent again.
+      expect(state.listCursors).toEqual([null, "after-latest"]);
+      expect(loadMore()).toBeNull();
     },
   );
 
-  it("asks the host for the same next cursor again after a restore reset the list, never reusing the cached page", async () => {
+  it("reads the next cursor again after the first page once a restore changes the list, never reusing the cached page", async () => {
     const [newest, older, oldest] = [
       entry("Newest", 1, "spec"),
       entry("Older", 2, "spec"),
@@ -1021,31 +1029,30 @@ describe("the Deleted tile on records", () => {
     });
     await renderTile([newest, older, oldest]);
     await find("Newest");
-    const first = loadMore();
-    if (first === null) throw new Error("no Load more button");
-    fireEvent.click(first);
+    fireEvent.click(loadMoreButton());
     await find("Older");
-    expect(listedTitles()).toEqual(["Newest", "Older", "Oldest"]);
     expect(state.listCursors).toEqual([null, "after-newest"]);
 
     // Another computer restores Older: the first page is unchanged and keeps its next cursor,
     // but the page behind that cursor no longer holds Older.
     state.pages.set("after-newest", { entries: [oldest], nextCursor: null });
+    const first = Promise.withResolvers<void>();
+    state.holdFirstPage = first.promise;
     state.listCursors = [];
     await task.restored(older);
-    await screen.findByRole("button", { name: "Load more" });
-    expect(listedTitles()).toEqual(["Newest"]);
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+    expect(listedTitles()).toEqual(["Newest", "Older", "Oldest"]);
 
-    const again = loadMore();
-    if (again === null) throw new Error("no Load more button");
-    fireEvent.click(again);
-    await find("Oldest");
+    state.holdFirstPage = null;
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
 
-    expect(state.listCursors).toContain("after-newest");
-    expect(listedTitles()).toEqual(["Newest", "Oldest"]);
-    expect(
-      screen.queryByRole("button", { name: "Preview deleted artifact Older" }),
-    ).toBeNull();
+    await waitFor(() => expect(listedTitles()).toEqual(["Newest", "Oldest"]));
+    expect(state.listCursors).toEqual([null, "after-newest"]);
   });
 
   it("leaves another host's cached page of the same task alone when a deletion changes", async () => {
@@ -1378,28 +1385,38 @@ describe("the Deleted tile on records, past empty pages", () => {
 });
 
 describe("the Deleted tile on records, off the index lane", () => {
-  it("reads a later page again after a projection change, though its first read resolves between the invalidation and the cursor reset", async () => {
-    const [newest, gone, stale, fresh] = [
+  it("reads the loaded pages again in order after a projection change, though a later page's first read resolves as the list is invalidated", async () => {
+    const [newest, gone, stale, staleTail, fresh, freshTail] = [
       entry("Newest", 1, "spec"),
       entry("Gone", 2, "spec"),
       entry("Stale", 3, "spec"),
-      entry("Fresh", 4, "spec"),
+      entry("Stale tail", 4, "spec"),
+      entry("Fresh", 5, "spec"),
+      entry("Fresh tail", 6, "spec"),
     ];
     state.answerAtCall = true;
     state.pages.set(null, { entries: [newest], nextCursor: "after-newest" });
-    state.pages.set("after-newest", { entries: [stale], nextCursor: null });
+    state.pages.set("after-newest", {
+      entries: [stale],
+      nextCursor: "after-second",
+    });
+    state.pages.set("after-second", {
+      entries: [staleTail],
+      nextCursor: null,
+    });
     await renderTile([gone]);
     await find("Newest");
+    fireEvent.click(loadMoreButton());
+    await find("Stale");
     const release = Promise.withResolvers<void>();
     state.holdPage = release.promise;
     fireEvent.click(loadMoreButton());
     await waitFor(() =>
-      expect(state.listCursors).toEqual([null, "after-newest"]),
+      expect(state.listCursors).toEqual([null, "after-newest", "after-second"]),
     );
 
-    // The page's answer arrives right after the tile invalidates, while
-    // React has yet to commit the reset of the cursors: the window the
-    // tile's own cancel of that read has to cover.
+    // The held answer arrives right after the tile invalidates, before React
+    // has committed anything for the change.
     const invalidate = queryClient.invalidateQueries.bind(queryClient);
     vi.spyOn(queryClient, "invalidateQueries").mockImplementation(
       (filters, options) => {
@@ -1409,7 +1426,15 @@ describe("the Deleted tile on records, off the index lane", () => {
       },
     );
     state.holdPage = null;
-    state.pages.set("after-newest", { entries: [fresh], nextCursor: null });
+    state.pages.set("after-newest", {
+      entries: [fresh],
+      nextCursor: "after-second",
+    });
+    state.pages.set("after-second", {
+      entries: [freshTail],
+      nextCursor: null,
+    });
+    state.listCursors = [];
     const actEnvironment: unknown = Reflect.get(
       globalThis,
       "IS_REACT_ACT_ENVIRONMENT",
@@ -1418,24 +1443,24 @@ describe("the Deleted tile on records, off the index lane", () => {
     try {
       await task.restoredUnbatched(gone);
       await waitFor(() =>
-        expect(state.listCursors).toEqual([null, "after-newest", null]),
+        expect(state.listCursors).toEqual([null, "after-newest"]),
       );
     } finally {
       Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
     }
+    await find("Fresh");
     await waitFor(() =>
       expect(loadMoreButton().hasAttribute("disabled")).toBe(false),
     );
-    fireEvent.click(loadMoreButton());
-    await find("Fresh");
-
+    await idle();
+    // The held answer for the third page is neither shown nor read on past.
     expect(listedTitles()).toEqual(["Newest", "Fresh"]);
-    expect(state.listCursors).toEqual([
-      null,
-      "after-newest",
-      null,
-      "after-newest",
-    ]);
+    expect(state.listCursors).toEqual([null, "after-newest"]);
+
+    fireEvent.click(loadMoreButton());
+    await find("Fresh tail");
+    expect(listedTitles()).toEqual(["Newest", "Fresh", "Fresh tail"]);
+    expect(state.listCursors).toEqual([null, "after-newest", "after-second"]);
   });
 
   it("refuses Load more while a projection change reads the first page again, then sends the cursor the new page names", async () => {
@@ -2005,6 +2030,78 @@ describe("the Deleted tile on a task whose deletions the index lane reports", ()
       expect(state.listCursors).toEqual([null, "after-newest"]);
     });
   });
+});
+
+/* A closed tile leaves its pages cached, on the one query client the app has. */
+describe("the Deleted tile opened again on the same query client", () => {
+  const [newest, older, latest] = [
+    entry("Newest", 2, "spec"),
+    entry("Older", 3, "spec"),
+    entry("Latest", 1, "spec"),
+  ];
+  const CHANGES = [
+    {
+      change: "a deletion",
+      whileClosed: false,
+      after: [latest, newest, older],
+      titles: ["Latest", "Newest", "Older"],
+    },
+    {
+      change: "a restore",
+      whileClosed: false,
+      after: [newest],
+      titles: ["Newest"],
+    },
+    {
+      change: "a deletion made while it was closed",
+      whileClosed: true,
+      after: [latest, newest, older],
+      titles: ["Latest", "Newest", "Older"],
+    },
+  ];
+
+  it.each(
+    (["whole list", "paged"] as const).flatMap((read) =>
+      CHANGES.map((change) => ({ read, ...change })),
+    ),
+  )(
+    "lists the deletions as they are after $change, read as the $read",
+    async ({ read, whileClosed, after, titles }) => {
+      let touch: (() => void) | null = null;
+      if (read === "paged") {
+        const open = await connectedIndexSession("epic-a");
+        indexSession = open.session;
+        indexSessions.push(open.session);
+        touch = () => act(() => open.lane.touchDeletions());
+      }
+      state.pages.set(null, { entries: [newest, older], nextCursor: null });
+      const view = await renderTile([newest, older]);
+      await find("Older");
+      expect(listedTitles()).toEqual(["Newest", "Older"]);
+      const apply = async (): Promise<void> => {
+        state.pages.set(null, { entries: after, nextCursor: null });
+        if (touch !== null) touch();
+        else if (after.includes(latest)) await task.deleted(latest);
+        else await task.restored(older);
+      };
+
+      if (whileClosed) {
+        view.unmount();
+        await apply();
+      } else {
+        await apply();
+        await waitFor(() => expect(listedTitles()).toEqual(titles));
+        view.unmount();
+      }
+      mountTile();
+
+      await find("Newest");
+      await waitFor(() => expect(listedTitles()).toEqual(titles));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await idle();
+      expect(listedTitles()).toEqual(titles);
+    },
+  );
 });
 
 describe("the Deleted tile when a read of the first page fails with nothing to keep", () => {

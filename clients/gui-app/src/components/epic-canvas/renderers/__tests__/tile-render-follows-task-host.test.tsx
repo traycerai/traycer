@@ -219,7 +219,11 @@ let restoreRequests: {
   readonly pool: unknown[];
 };
 /** The versions computer A lists. */
-let computerVersions: Array<typeof VERSION | typeof NEWER_VERSION>;
+let computerVersions: Array<
+  typeof VERSION | typeof NEWER_VERSION | typeof UNAVAILABLE_VERSION
+>;
+/** The versions Traycer cloud lists. */
+let poolVersions: Array<typeof VERSION | typeof UNAVAILABLE_VERSION>;
 /** The versions whose bodies computer A was asked for. */
 let computerBodyReads: string[];
 const sessions: OpenedStoreForTest[] = [];
@@ -355,13 +359,17 @@ const VERSION = {
   available: true,
   degraded: false,
 } as const;
-const VERSION_PAGE = { entries: [VERSION], nextCursor: null };
 const NEWER_VERSION = {
   ...VERSION,
   observationId: "version-0",
   contentHash: "f".repeat(64),
   localSeq: 2,
   capturedAt: VERSION.capturedAt + 60_000,
+} as const;
+const UNAVAILABLE_VERSION = {
+  ...VERSION,
+  observationId: "version-gone",
+  available: false,
 } as const;
 const VERSION_BODY = {
   contentHash: VERSION.contentHash,
@@ -438,7 +446,10 @@ function startPeers(): void {
         kind: "markdown",
         markdown: "Saved plan",
       }),
-      "epic.artifactVersions.list": () => VERSION_PAGE,
+      "epic.artifactVersions.list": () => ({
+        entries: poolVersions,
+        nextCursor: null,
+      }),
       "epic.artifactVersions.getBlob": () => VERSION_BODY,
       "epic.artifactVersions.restore": (params) => {
         restoreRequests.pool.push(params);
@@ -542,6 +553,7 @@ beforeEach(() => {
   wrapperHosts.terminal = [];
   restoreRequests = { computer: [], pool: [] };
   computerVersions = [VERSION];
+  poolVersions = [VERSION];
   computerBodyReads = [];
   startPeers();
 });
@@ -860,6 +872,39 @@ describe("history and recovery on a Traycer cloud that offers them", () => {
       );
     });
     expect(restoreRequests.pool).toEqual([preflightRequest]);
+  });
+
+  it("counts unavailable versions only while a computer serves the open history", async () => {
+    updatePool();
+    computerVersions = [VERSION, UNAVAILABLE_VERSION];
+    poolVersions = [VERSION, UNAVAILABLE_VERSION];
+    const session = await openTaskSession();
+    const onA = handleOn(session, A);
+    const onPool = handleOn(session, POOL_HOST_ID);
+    const tile = mount(onPool, artifactRef("spec", "spec-1", POOL_HOST_ID));
+    fireEvent.click(
+      await screen.findByTestId("artifact-version-history-entry"),
+    );
+    const row = `artifact-version-observation-${VERSION.observationId}`;
+    const count = () =>
+      screen.queryByText(/older versions? (is|are) unavailable/)?.textContent ??
+      null;
+    await screen.findByTestId(row);
+    expect(count()).toBeNull();
+
+    tile.repointTo(onA);
+    await waitFor(() => {
+      expect(count()).toBe(
+        "1 older version is unavailable from this computer.",
+      );
+    });
+
+    tile.repointTo(onPool);
+    await waitFor(() => {
+      expect(count()).toBeNull();
+    });
+    expect(screen.getByTestId("artifact-version-history-panel")).toBeTruthy();
+    expect(screen.getByTestId(row)).toBeTruthy();
   });
 
   it("keeps the version asked about shown when the computer the task moved to lists a newer one", async () => {

@@ -52,7 +52,7 @@ export interface UseHostInfiniteQueryOptions<
     data: InfiniteData<ResponseOfMethod<Registry, Method>, string | null>,
   ) => TSelected;
   /** Runs before each page goes out; a throw refuses it with nothing sent. */
-  readonly preflight: () => void;
+  readonly preflight: (cursor: string | null, queryKey: QueryKey) => void;
   /** The method's declared response allowance; `null` keeps the ordinary one. */
   readonly responseTimeoutMs: number | null;
   readonly enabled: boolean;
@@ -116,7 +116,11 @@ export function useHostInfiniteQuery<
       };
       if (computerNeeded) throw computerNeededError(method);
       if (client === null) throw hostClientUnavailableError(method);
-      runHostQueryPreflight(args.preflight, signal, cancelCurrentFetch);
+      runHostQueryPreflight(
+        () => args.preflight(pageParam, queryKey),
+        signal,
+        cancelCurrentFetch,
+      );
       runHostQueryPreflight(checkStanding, signal, cancelCurrentFetch);
       try {
         const page = await client.requestWithOptions(
