@@ -8361,12 +8361,7 @@ function useChatTileSessionViewModel(
       action.restore !== null &&
       !action.messageConfirmedByHost,
   );
-  // A paused queue routes new messages past the opening handoff. Its saved
-  // follow-ups still precede reconnecting sends until they enter pendingActions.
-  const waitingForEarlier =
-    earlierPending ||
-    earlierSaved ||
-    (reconnectingQueue && (opening?.rows.followUps.length ?? 0) > 0);
+  const waitingForEarlier = earlierPending || earlierSaved;
   const captureConnection =
     canHoldHere && (waitingForEarlier || waitingForChatConnection(state));
   const showOrder =
