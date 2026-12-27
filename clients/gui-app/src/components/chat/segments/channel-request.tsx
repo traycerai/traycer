@@ -337,22 +337,6 @@ function ChannelActions(props: {
       >
         {props.addLabel}
       </Button>
-      {always === null ? null : (
-        <OfferedButton
-          offer={always === "loading" ? "gone" : "ready"}
-          variant="outline"
-          size="two-line"
-          className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
-          disabled={locked || add === null}
-          onClick={() => {
-            if (always === "loading") return;
-            always.save();
-            add?.();
-          }}
-        >
-          {setupApprovalLabel("discord")}
-        </OfferedButton>
-      )}
       <Button
         type="button"
         variant="ghost"
@@ -363,6 +347,24 @@ function ChannelActions(props: {
       >
         {props.dismissLabel}
       </Button>
+      {/* A later standing read must never put a grant where Not now was,
+          including when the buttons would fit side by side. */}
+      {always === null ? null : (
+        <OfferedButton
+          offer={always === "loading" ? "gone" : "ready"}
+          variant="outline"
+          size="two-line"
+          className={`${REQUEST_TARGET} w-full whitespace-normal`}
+          disabled={locked || add === null}
+          onClick={() => {
+            if (always === "loading") return;
+            always.save();
+            add?.();
+          }}
+        >
+          {setupApprovalLabel("discord")}
+        </OfferedButton>
+      )}
     </>
   );
 }

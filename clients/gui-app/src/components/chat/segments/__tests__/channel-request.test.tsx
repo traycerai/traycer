@@ -1186,7 +1186,7 @@ describe("a request to add the bot to a Discord server", () => {
         .getAllByRole("button")
         .map(({ textContent }) => textContent)
         .slice(-3),
-    ).toEqual(["Allow", DISCORD_STANDING_LABEL, "Not now"]);
+    ).toEqual(["Allow", "Not now", DISCORD_STANDING_LABEL]);
 
     fireEvent.click(button(DISCORD_STANDING_LABEL));
 

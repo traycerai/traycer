@@ -1,3 +1,4 @@
+import { REQUEST_TARGET } from "./request-look";
 import { use, useId, useState, type ReactNode } from "react";
 import { MessageSquareText } from "lucide-react";
 import { create, useStore } from "zustand";
@@ -408,7 +409,7 @@ function FeedbackDraftActions(props: {
   // A held draft keeps its controls in view, disabled, with no spinner.
   const disabled = live.isPending || live.held !== null;
   return (
-    <div className="flex flex-col gap-2">
+    <div className="@container flex min-w-0 flex-col gap-2">
       <div className="flex items-start gap-2">
         <Checkbox
           id={checkboxId}
@@ -429,9 +430,10 @@ function FeedbackDraftActions(props: {
           </span>
         </div>
       </div>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button
           size="sm"
+          className={REQUEST_TARGET}
           disabled={disabled}
           onClick={() => live.decide("send", includeDiagnostics)}
         >
@@ -446,6 +448,7 @@ function FeedbackDraftActions(props: {
         </Button>
         <Button
           size="sm"
+          className={REQUEST_TARGET}
           variant="outline"
           disabled={disabled}
           onClick={() => live.decide("skip", false)}
