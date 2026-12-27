@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import { Button } from "@/components/ui/button";
 import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { BotServicePicker } from "./bot-service-picker";
 import type { BotService } from "./bot-service";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import type { ConnectorUse } from "./connector-list-model";
 import {
-  ConnectorMenuButton,
   ConnectorRowHead,
   ConnectorRowPanel,
   ConnectorStatus,
@@ -15,6 +15,7 @@ import {
 import { useRowPanel } from "./use-row-panel";
 
 interface BotServicePicking {
+  readonly environmentId: string | null;
   /** Whether the bots it can be added to are open. */
   readonly picking: boolean;
   readonly onPicking: (picking: boolean) => void;
@@ -39,8 +40,7 @@ export function BotServiceTile(
     >
       <BotServicePicker
         service={service}
-        heading="task"
-        align="start"
+        environmentId={props.environmentId}
         open={open}
         onOpenChange={props.onPicking}
         disabled={held || !canEdit}
@@ -85,24 +85,26 @@ export function BotServiceRow(
           <>
             <ConnectorBotsButton
               usedBy={usedBy}
-              whenNone={null}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
             {props.canEdit ? (
               <BotServicePicker
                 service={service}
-                heading="service"
-                align="end"
+                environmentId={props.environmentId}
                 open={props.picking}
                 onOpenChange={props.onPicking}
                 disabled={held}
               >
-                <ConnectorMenuButton
-                  name={service.name}
-                  pending={false}
-                  inert={held}
-                />
+                <Button
+                  data-connector-add=""
+                  type="button"
+                  variant="outline"
+                  aria-disabled={held || undefined}
+                  className="aria-disabled:opacity-50"
+                >
+                  {COPY.addBot}
+                </Button>
               </BotServicePicker>
             ) : null}
           </>

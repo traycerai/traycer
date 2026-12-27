@@ -1,5 +1,7 @@
 import {
+  createContext,
   Fragment,
+  use,
   useId,
   useMemo,
   useRef,
@@ -14,6 +16,8 @@ import {
   CircleAlert,
   Clock,
   MoreHorizontal,
+  Pause,
+  Play,
   type LucideIcon,
 } from "lucide-react";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
@@ -21,7 +25,10 @@ import {
   ConnectorMarkBox,
   ConnectorMarkImage,
 } from "@/components/settings/environment/connector-mark";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import {
+  AgentSpinningDots,
+  MutedAgentSpinner,
+} from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -31,6 +38,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { mergeRefs } from "@/lib/merge-refs";
@@ -41,6 +49,8 @@ import { leaveFocusInPanel } from "./leave-focus-in-panel";
 
 /** The line under a service's name: the bot's name there, or how it stands. */
 export interface ServiceRowStatus {
+  /** A name save can run while the service is paused. */
+  readonly renaming?: boolean;
   readonly text: string;
   /** A control beside the status, such as Telegram's copyable username. */
   readonly suffix?: ReactNode;
@@ -75,6 +85,81 @@ const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
   failed: "text-destructive",
 };
 
+interface ServiceWrites {
+  readonly action: ServiceRowAction | null;
+  readonly inlineResume: boolean;
+  readonly paused: boolean;
+  readonly busy: boolean;
+}
+
+const RowWrites = createContext<ServiceWrites | null>(null);
+
+function rowWrites(
+  name: string,
+  pause: ServicePause | null,
+  status: ServiceRowStatus,
+): ServiceWrites {
+  const renaming = status.renaming === true;
+  const busy = renaming || pause?.pending === true;
+  const resume =
+    pause?.paused === true &&
+    (renaming || status.tone === "plain" || status.tone === "done");
+  const action =
+    resume || !pause?.toggle
+      ? null
+      : {
+          icon: pause.paused ? Play : Pause,
+          label: pause.paused ? `Resume in ${name}` : `Pause in ${name}`,
+          external: false,
+          destructive: false,
+          disabled: busy,
+          onSelect: pause.toggle,
+        };
+  return { action, inlineResume: resume, paused: pause?.paused === true, busy };
+}
+
+function pausedStatus(connection: string | null | undefined): ServiceRowStatus {
+  return {
+    text: connection ? `Paused · ${connection}` : "Paused",
+    tone: "plain",
+  };
+}
+
+function PauseControls(props: {
+  readonly pause: ServicePause | null;
+  readonly writes: ServiceWrites;
+}): ReactNode {
+  const { pause, writes } = props;
+  if (!pause) return null;
+  if (!writes.inlineResume || !pause.toggle)
+    return pause.pending ? <MutedAgentSpinner /> : null;
+  return (
+    <ServiceRowButton
+      quiet={false}
+      disabled={writes.busy}
+      onClick={pause.toggle}
+    >
+      Resume
+      {pause.pending ? <MutedAgentSpinner /> : null}
+    </ServiceRowButton>
+  );
+}
+
+function PauseFailure({
+  pause,
+}: {
+  readonly pause: ServicePause | null;
+}): ReactNode {
+  if (!pause?.failed) return null;
+  return (
+    <p role="alert" className="text-ui-xs text-destructive">
+      {pause.paused
+        ? "Couldn't resume it. Try again."
+        : "Couldn't pause it. Try again."}
+    </p>
+  );
+}
+
 /**
  * One service in a bot's Channels: its mark, its name over one status line,
  * then the controls in `children`. The name's button covers the row and the
@@ -86,13 +171,22 @@ export function ServiceRow(props: {
   readonly status: ServiceRowStatus;
   /** Null while there is nothing to open. */
   readonly menu: ChannelRowMenu | null;
+  /** Some rows show the status even when their settings cannot be opened. */
+  readonly pause?: ServicePause | null;
+  /** Identifies this row even when the service is paused. */
+  readonly connection?: string | null;
   readonly children: ReactNode;
   /** Under the line: a form, or buttons that a phone has no room for beside it. */
   readonly below?: ReactNode;
 }): ReactNode {
-  const { menu, provider, status } = props;
-  const statusId = useId();
+  const { menu, provider } = props;
+  const pause = props.pause ?? menu?.pause ?? null;
   const name = connectorProviderLabel(provider);
+  const writes = rowWrites(name, pause, props.status);
+  const status = writes.inlineResume
+    ? pausedStatus(props.connection)
+    : props.status;
+  const statusId = useId();
   const line = useStatusLine(status);
   const [said, setSaid] = useState(false);
   // A label asked for on a whole line, or one that fits again, would come up
@@ -150,9 +244,11 @@ export function ServiceRow(props: {
       />
       {/* Only the controls are above the row's button, not the gaps between. */}
       <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3 [&_:is(a,button)]:relative">
-        {props.children}
+        <PauseControls pause={pause} writes={writes} />
+        <RowWrites value={writes}>{props.children}</RowWrites>
       </div>
       <div className="relative col-span-2 col-start-2 mt-1.5 min-w-0 empty:hidden">
+        <PauseFailure pause={pause} />
         {props.below}
       </div>
     </div>
@@ -277,6 +373,7 @@ export function ServiceRowButton({
 }
 
 export interface ServiceRowAction {
+  readonly changesName?: boolean;
   readonly icon: LucideIcon | null;
   readonly label: string;
   /** Opens another app or the browser. */
@@ -320,12 +417,28 @@ function ServiceSheetTitle(props: {
   );
 }
 
+/** Keep Resume first on a problem row. Group Pause with Change name elsewhere. */
+function menuActions(
+  items: readonly ServiceRowAction[],
+  writes: ServiceWrites | null,
+): readonly ServiceRowAction[] {
+  if (!writes) return items;
+  const actions = items.map((item) =>
+    item.changesName && writes.busy ? { ...item, disabled: true } : item,
+  );
+  if (!writes.action) return actions;
+  const index = actions.findIndex((item) => item.changesName);
+  actions.splice(writes.paused ? 0 : index + 1, 0, writes.action);
+  return actions;
+}
+
 /** A row's "⋯": a menu in a window, a bottom sheet on a phone. */
 export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
+  const actions = menuActions(props.actions, use(RowWrites));
   return useBotEditorSheet() ? (
-    <ActionsSheet {...props} />
+    <ActionsSheet {...props} actions={actions} />
   ) : (
-    <ActionsMenu {...props} />
+    <ActionsMenu {...props} actions={actions} />
   );
 }
 

@@ -3,6 +3,7 @@ import {
   toHostRpcError,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -11,11 +12,16 @@ import type {
   CreateCommentThreadResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { extractUserMentionIds } from "@traycer/protocol/notifications/comment-notification-utils";
+import { toast } from "sonner";
 import {
   beginPoolCommentWrite,
   invalidateCommentThreads,
   mayWriteComments,
 } from "@/hooks/comments/use-comment-thread-mutations";
+import {
+  commentTargetStands,
+  type CommentWriteTarget,
+} from "@/hooks/comments/use-comment-target-stands";
 import { commentThreadsQueryKey } from "@/hooks/comments/use-epic-comment-threads";
 import { selectLaneCommentThreads } from "@/hooks/comments/use-lane-comment-threads";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -29,9 +35,14 @@ import {
   getEpicSessionHandleHostClient,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { holdRegisteredArtifactPin } from "@/lib/registries/registered-artifact-pin";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
+import {
+  useAnchoredDraftStore,
+  type AnchoredCommentDraft,
+} from "@/stores/comments/anchored-draft-store";
 import {
   joinBoardOrder,
   noteMissedRevision,
@@ -39,6 +50,16 @@ import {
   savedTid,
   type BoardFile,
 } from "./board-file-order";
+import {
+  captureCommentOrigin,
+  commentOriginStands,
+  type CommentWriteOrigin,
+} from "./comment-write-origin";
+import { editPendingComment } from "./edit-pending-comment";
+import {
+  commentDraftOwner,
+  subscribeToCommentEditors,
+} from "./comment-editor-registry";
 import type {
   ElementStamp,
   ElementStamper,
@@ -93,10 +114,8 @@ interface PlacedAnchor {
   readonly stamp: ElementStamp | null;
 }
 
-interface Delivery {
-  readonly epicId: string;
+interface Delivery extends CommentWriteTarget {
   readonly threadId: string;
-  readonly artifactId: string;
   readonly elementId: string | null;
   readonly board: BoardFile | null;
   /** Dropped once the file has the id, or may never get it. */
@@ -105,6 +124,8 @@ interface Delivery {
   /** Waits for what came before it on its board. */
   queued: boolean;
   leaveBoard: (changed: boolean) => void;
+  /** The task session of the press, rebound only by an explicit Retry. */
+  origin: CommentWriteOrigin;
   /** Serves the sends after the task's last tab is closed. */
   lastClient: HostClient<HostRpcRegistry>;
   readonly pressedAt: number;
@@ -116,6 +137,7 @@ interface Delivery {
   connected: boolean;
   /** A send may have landed. Only {@link PROOF_OF_NO_SAVE} says it did not. */
   mayBeSaved: boolean;
+  returnDraft: boolean;
   /** Saved a while ago, and the server is not asked yet if it was deleted. */
   deletionCheckOwed: boolean;
   resends: number;
@@ -162,6 +184,7 @@ function isConnected(delivery: Delivery): boolean {
   const peer = readPeer(delivery.epicId, delivery.lastClient);
   return (
     peer !== null &&
+    commentTargetStands(peer.handle, delivery) &&
     (peer.handle === null ||
       peer.handle.store.getState().hostTransportStatus === "open")
   );
@@ -282,9 +305,14 @@ export async function savePendingComment(
   stamper: ElementStamper | null,
 ): Promise<{ readonly threadId: string } | "page-changed" | null> {
   const pressedAt = performance.now();
+  const origin = captureCommentOrigin(
+    getOpenEpicRegistry().peek(epicId),
+    epicId,
+  );
   const author = useAuthStore.getState().contextMetadata;
   const peer = readPeer(epicId, null);
   if (
+    !commentOriginStands(origin) ||
     peer === null ||
     author === null ||
     draft.submission !== undefined ||
@@ -294,8 +322,8 @@ export async function savePendingComment(
   const placed = await placeAnchor(draft, stamper);
   if (placed === null || placed === "page-changed") return placed;
   const { anchor, board, stamp } = placed;
-  // Nothing of an account outlives its sign-out.
-  if (useAuthStore.getState().contextMetadata?.userId !== author.userId) {
+  // Nothing of an account outlives its sign-out, and no comment its session.
+  if (!commentOriginStands(origin)) {
     stamp?.disown();
     return "page-changed";
   }
@@ -343,6 +371,7 @@ export async function savePendingComment(
   const delivery: Delivery = {
     epicId,
     threadId: ids.threadId,
+    artifactType,
     artifactId,
     elementId,
     board,
@@ -350,6 +379,7 @@ export async function savePendingComment(
     insertion: null,
     queued: false,
     leaveBoard: () => {},
+    origin,
     lastClient: peer.client,
     pressedAt,
     pinDrawnAt: null,
@@ -358,6 +388,7 @@ export async function savePendingComment(
     waiting: false,
     connected: true,
     mayBeSaved: false,
+    returnDraft: false,
     deletionCheckOwed: false,
     resends: 0,
     resendTimer: undefined,
@@ -378,6 +409,19 @@ export async function savePendingComment(
 export function retryPendingComment(threadId: string): void {
   const delivery = deliveries.get(threadId);
   if (delivery === undefined) return;
+  const status = readStatus(delivery);
+  if (status?.state !== "failed" || status.reason !== "unconfirmed") return;
+  const { epicId } = delivery;
+  const handle = getOpenEpicRegistry().peek(epicId);
+  const origin =
+    handle === null ? delivery.origin : captureCommentOrigin(handle, epicId);
+  if (
+    origin.userId !== delivery.origin.userId ||
+    !commentOriginStands(origin) ||
+    !commentTargetStands(handle, delivery)
+  )
+    return;
+  delivery.origin = origin;
   setStatus(delivery, { state: "saving" });
   start(delivery);
 }
@@ -512,13 +556,17 @@ function isUnsettled(delivery: Delivery): boolean {
 /**
  * Follows the comment while it is pending, so it is finished with no surface
  * mounted: a pushed list that has it once it is saved settles it, a regained
- * connection or a newer server sends it, and removing it from the store ends
- * everything.
+ * connection, a newer server or a fresh answer for its artifact sends it, and
+ * removing it from the store ends everything.
  */
 function watch(delivery: Delivery): () => void {
-  const { epicId, threadId } = delivery;
+  const { epicId, artifactId, threadId } = delivery;
   const onConnectionChange = (): void => {
     if (!delivery.waiting) return;
+    if (!commentOriginStands(delivery.origin)) {
+      send(delivery);
+      return;
+    }
     const wasConnected = delivery.connected;
     delivery.connected = isConnected(delivery);
     if (delivery.connected && !wasConnected) send(delivery);
@@ -528,6 +576,17 @@ function watch(delivery: Delivery): () => void {
       if (readPendingComment(epicId, threadId) === null) stop(delivery);
     }),
     subscribeNegotiatedManifests(onConnectionChange),
+    subscribeToCommentEditors(() => returnUnsentDraft(delivery)),
+    getEpicSessionController().subscribe(() => {
+      if (
+        !commentOriginStands(delivery.origin) &&
+        !delivery.sending &&
+        isUnsettled(delivery)
+      ) {
+        withdraw(delivery);
+      }
+    }),
+    holdRegisteredArtifactPin(epicId, artifactId, onConnectionChange),
     subscribeToRegisteredEpics(getOpenEpicRegistry(), [epicId], () => {
       if (readStatus(delivery)?.state === "saved" && isInPushedList(delivery))
         settle(epicId, threadId);
@@ -585,6 +644,10 @@ function send(delivery: Delivery): void {
   const entry = readPendingComment(delivery.epicId, delivery.threadId);
   if (entry === null || delivery.sending || !isUnsettled(delivery)) return;
   window.clearTimeout(delivery.resendTimer);
+  if (!commentOriginStands(delivery.origin)) {
+    withdraw(delivery);
+    return;
+  }
   const peer = readPeer(delivery.epicId, delivery.lastClient);
   if (peer === null) waitForConnection(delivery);
   else void sendTo(delivery, peer, requestOf(delivery, entry));
@@ -619,7 +682,7 @@ async function sendTo(
   };
   let response: CreateCommentThreadResponse;
   try {
-    response = await createThread(peer, request);
+    response = await createThread(peer, delivery.origin, request);
   } catch (error) {
     if (endSend()) onFailure(delivery, error, peer.hostId);
     return;
@@ -629,6 +692,7 @@ async function sendTo(
 
 async function createThread(
   peer: CommentPeer,
+  origin: CommentWriteOrigin,
   request: PendingCommentRequest,
 ): Promise<CreateCommentThreadResponse> {
   const finishPoolWrite = beginPoolCommentWrite(
@@ -647,6 +711,12 @@ async function createThread(
         responseTimeoutMs: null,
         requiredHostMethodVersion: CREATE_WITH_IDS,
         signal: undefined,
+        dispatchSignal: guardHostDispatch(
+          new AbortController().signal,
+          () =>
+            commentOriginStands(origin) &&
+            commentTargetStands(peer.handle, request),
+        ),
       },
     );
   } finally {
@@ -736,6 +806,8 @@ async function removeIfDeleted(
 ): Promise<void> {
   if (!delivery.deletionCheckOwed || readStatus(delivery)?.state !== "saved")
     return;
+  // Asking is a send, and nothing is sent once the session has ended.
+  if (!commentOriginStands(delivery.origin)) return;
   const peer = readPeer(delivery.epicId, delivery.lastClient);
   if (peer === null) {
     checkUnlistedLater(delivery, request);
@@ -743,7 +815,7 @@ async function removeIfDeleted(
   }
   delivery.deletionCheckOwed = false;
   try {
-    await createThread(peer, request);
+    await createThread(peer, delivery.origin, request);
   } catch (error) {
     const failure = toHostRpcError(error, CREATE_WITH_IDS.method);
     if (wasDeleted(failure)) settle(delivery.epicId, delivery.threadId);
@@ -781,6 +853,10 @@ function onFailure(delivery: Delivery, error: unknown, hostId: string): void {
   }
   if (!isUnsettled(delivery)) return;
   if (outcome === "not-sent") {
+    if (!commentOriginStands(delivery.origin)) {
+      withdraw(delivery);
+      return;
+    }
     if (readStatus(delivery)?.state === "checking") showChecking(delivery);
     waitForConnection(delivery);
     return;
@@ -793,6 +869,38 @@ function onFailure(delivery: Delivery, error: unknown, hostId: string): void {
   }
   showChecking(delivery);
   scheduleResend(delivery);
+}
+
+/**
+ * Ends a comment whose session is over before it left. One that no send can
+ * have saved goes back to its box with its text, unless a newer draft is open
+ * or no surface shows the artifact: then it stays, failed, to be edited.
+ */
+function withdraw(delivery: Delivery): void {
+  const { epicId, threadId, origin } = delivery;
+  // Nothing of an account is shown once it has signed out.
+  if (useAuthStore.getState().contextMetadata?.userId !== origin.userId) {
+    usePendingCommentStore.getState().remove(epicId, threadId);
+    return;
+  }
+  delivery.returnDraft = !delivery.mayBeSaved;
+  fail(delivery, "unsent");
+  toast.error("Couldn't post comment.");
+  returnUnsentDraft(delivery);
+}
+
+function returnUnsentDraft(delivery: Delivery): void {
+  const { epicId, artifactId, threadId } = delivery;
+  if (!delivery.returnDraft) return;
+  const entry = readPendingComment(epicId, threadId);
+  if (
+    entry === null ||
+    commentDraftOwner(epicId, artifactId, entry.draft, "origin") === null
+  )
+    return;
+  delivery.returnDraft = false;
+  if (useAnchoredDraftStore.getState().byEpicId[epicId] === undefined)
+    editPendingComment(epicId, threadId, "origin");
 }
 
 function waitForConnection(delivery: Delivery): void {

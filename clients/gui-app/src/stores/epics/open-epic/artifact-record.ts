@@ -18,6 +18,9 @@ export type ArtifactRecord =
   | { readonly state: "unknown" }
   | { readonly state: "pending" };
 
+/** A present answer for a creation, or null while the index has said nothing. */
+export type ArtifactIdentityAnswer = EpicIndexArtifact | "refuted" | null;
+
 export const PENDING_ARTIFACT_RECORD: ArtifactRecord = { state: "pending" };
 const DELETED_RECORD: ArtifactRecord = { state: "deleted" };
 const UNKNOWN_RECORD: ArtifactRecord = { state: "unknown" };
@@ -42,6 +45,11 @@ export interface ArtifactRecordPort {
    * none does or the handle reads its projection.
    */
   readonly listedArtifact: (artifactId: string) => EpicIndexArtifact | null;
+  /** The present pin, else a present level, compared with the pressed creation. */
+  readonly identityAnswer: (
+    artifactId: string,
+    identity: LaneArtifactIdentity | null,
+  ) => ArtifactIdentityAnswer;
   /**
    * Whether a current range of a held level lists the artifact `identity`
    * names, not another under its id, under this parent; `false` where the
@@ -54,6 +62,11 @@ export interface ArtifactRecordPort {
   ) => boolean;
   /** The authority the handle's index lane answers for, `null` before it states one. */
   readonly authorityEpoch: () => string | null;
+  /**
+   * Whether the lane holds the task's index as confirmed now; `false` before
+   * it opens, or where the handle reads its projection.
+   */
+  readonly indexConfirmed: () => boolean;
   /**
    * Whether the artifact's pin answer arrived under the index confirmation
    * that holds now (`ArtifactIndexSession.pinAnswerConfirmed`); `false` with

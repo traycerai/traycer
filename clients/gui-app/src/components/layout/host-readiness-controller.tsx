@@ -101,6 +101,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { defaultStageShape } from "@/lib/sandboxes/sandbox-stage-model";
 import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 
@@ -899,8 +900,9 @@ export function DefaultHostReadyGate(props: {
     bypassed: pathname.startsWith(GATE_BYPASS_PATH_PREFIX),
   };
   const sandboxBootstrap = useHostlessSandboxBootstrap(readiness);
+  const inWhatsNew = useWhatsNewStore((state) => state.drawn);
   if (sandboxBootstrap || !gateBlocksApp(predicateInput)) {
-    const cover = gateCoverReadiness(predicateInput);
+    const cover = inWhatsNew ? null : gateCoverReadiness(predicateInput);
     // Settings, or a sandbox the person can start, keeps the app open with no
     // computer to hold a call.
     const openWithoutHost = gateBlocksApp({

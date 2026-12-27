@@ -283,7 +283,7 @@ describe("useSwitcherRename", () => {
     );
 
     act(() => {
-      result.current("artifact", id, "  Trimmed title  ");
+      result.current("artifact", id, "  Trimmed title  ", null);
     });
 
     // The hook's own trim, same as `beginRenameMutation`'s.
@@ -320,7 +320,7 @@ describe("useSwitcherRename", () => {
     );
 
     act(() => {
-      result.current("artifact", id, "Failed rename");
+      result.current("artifact", id, "Failed rename", null);
     });
     expect(handle.store.getState().artifacts.byId[id].title).toBe(
       "Failed rename",
@@ -350,7 +350,7 @@ describe("useSwitcherRename", () => {
     );
 
     act(() => {
-      result.current("artifact", id, "Unmount-race rename");
+      result.current("artifact", id, "Unmount-race rename", null);
     });
     expect(handle.store.getState().artifacts.byId[id].title).toBe(
       "Unmount-race rename",
@@ -377,8 +377,8 @@ describe("useSwitcherRename", () => {
     const { result } = renderHook(() => useSwitcherRename(EPIC_ID, HOST_ID));
 
     act(() => {
-      result.current("artifact", id, "First");
-      result.current("artifact", id, "Second");
+      result.current("artifact", id, "First", null);
+      result.current("artifact", id, "Second", null);
     });
     expect(handle.store.getState().artifacts.byId[id].title).toBe("First");
     expect(mocks.artifactCalls).toEqual([{ artifactId: id, title: "First" }]);
@@ -413,7 +413,7 @@ describe("useSwitcherRename", () => {
     // mutation fires only after that round trip resolves. A synchronous `act`
     // here asserts on a chain still in flight and reads an empty call list.
     await act(async () => {
-      result.current("chat", chatId, "New chat name");
+      result.current("chat", chatId, "New chat name", null);
       await flushMicrotasks();
     });
 
@@ -445,7 +445,7 @@ describe("useSwitcherRename", () => {
     );
 
     act(() => {
-      result.current("terminal", "session-1", "New terminal name");
+      result.current("terminal", "session-1", "New terminal name", null);
     });
 
     expect(mocks.terminalCalls).toEqual([
@@ -497,7 +497,7 @@ describe("useSwitcherRename", () => {
     );
 
     await act(async () => {
-      result.current("chat", chatId, "Renamed on the other host");
+      result.current("chat", chatId, "Renamed on the other host", null);
       await flushMicrotasks();
     });
 

@@ -52,16 +52,19 @@ export function useEpicMigrationLessonSettings(): {
 
 /**
  * Saves the tick, and then reads again what is saved, for the computer and the
- * person it was pressed on. The save is pending until that read is in.
+ * person it was pressed on. The save is pending until that read is in. Their
+ * saves go out one after the other, in the order they were pressed.
  */
 export function useSaveMigrationLessonTick() {
   const client = useOptionalHostClient();
   const queryClient = useQueryClient();
+  const hostId = useRequesterHostId(client);
+  const viewerUserId = useCloudChatViewerId();
   const { queryKey } = useHostQueryEntry<HostRpcRegistry, typeof METHOD>({
     client,
     method: METHOD,
     params: READ,
-    cacheKeyIdentity: [useCloudChatViewerId()],
+    cacheKeyIdentity: [viewerUserId],
   });
   return useHostMutation<HostRpcRegistry, typeof METHOD, unknown, "on" | "off">(
     {
@@ -73,6 +76,7 @@ export function useSaveMigrationLessonTick() {
       }),
       options: {
         mutationKey: epicMutationKeys.saveMigrationLessonTick(),
+        scope: { id: JSON.stringify([METHOD, hostId, viewerUserId]) },
         onSuccess: async (answer) => {
           if (answer.outcome !== "answered") return;
           // Not `answer` itself: a newer read can have come in since the press.

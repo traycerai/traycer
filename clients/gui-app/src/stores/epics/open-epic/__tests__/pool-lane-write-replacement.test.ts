@@ -14,7 +14,10 @@ import {
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { adoptPoolReplacementWrites } from "@/lib/registries/pool-replacement-write-disposition";
-import { PoolReplacementAbandonedWriteError } from "@/lib/local-epic-write-outcome";
+import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+} from "@/lib/local-epic-write-outcome";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { DeleteAdoptionWitness } from "../runtime/epic-write-adoption-baseline";
 import type {
@@ -342,6 +345,55 @@ describe("a lane write behind a write the replaced session sent, handed to the d
   }
 
   it.each([
+    ["may have run as unknown", true, ExpiredEpicWriteOutcomeError],
+    ["never ran as abandoned", false, PoolReplacementAbandonedWriteError],
+  ])(
+    "settles a sent write that waits to go again and %s",
+    async (_label, mayHaveRun, expected) => {
+      const source = await openOn(FIRST_EPOCH);
+      const successor = await openOn(SECOND_EPOCH);
+      source.handle.store.getState().retainWriteCommandSend(
+        "sent-write",
+        Promise.resolve({
+          ok: false,
+          failure: {
+            kind: "queued",
+            reason: "no connection",
+            boundedRetry: true,
+            retryAfterMs: null,
+          },
+          mayHaveRun,
+        }),
+      );
+
+      const settlements = adoptPoolReplacementWrites({
+        outgoing: source.handle,
+        successor: successor.handle,
+        ownsSuccessor: () => true,
+        writes: [
+          {
+            command: {
+              commandId: "sent-write",
+              intent: renameA,
+              issuedAtMs: 1,
+              attempts: 1,
+              expectedEntityVersion: null,
+            },
+            dispatch: "sent-or-possibly-sent",
+            baseline: null,
+            ended: null,
+            confirmed: [],
+          },
+        ],
+      });
+
+      await expect(settlements.get("sent-write")).rejects.toBeInstanceOf(
+        expected,
+      );
+    },
+  );
+
+  it.each([
     [
       "a deletion of its own artifact whose cascade was never confirmed",
       { kind: "delete-artifact", artifactId: "a" },
@@ -648,13 +700,14 @@ describe("a second replacement while the successor is still waiting", () => {
     expect(
       second.handle.store.getState().poolReplacementWriteEvidence,
     ).toMatchObject([{ command: { commandId: carried }, baseline: null }]);
+    const abandoned = expect(settled).rejects.toBeInstanceOf(
+      PoolReplacementAbandonedWriteError,
+    );
     swap(second, third, "already mounted");
     second.records.answerPins();
     await third.worker.settle();
 
-    await expect(settled).rejects.toBeInstanceOf(
-      PoolReplacementAbandonedWriteError,
-    );
+    await abandoned;
     expect(second.requests).toEqual([]);
     expect(third.requests).toEqual([]);
     expect(phasesPosted(second)).toEqual(["prepare"]);
@@ -673,8 +726,8 @@ describe("what the successor's pins show between prepare and the send", () => {
     readonly label: string;
     readonly intent: EpicWriteCommandIntent;
     readonly apply: (seam: LaneSeam) => void;
-    /** Where the write ends when the worker hears main's evidence of the change. */
-    readonly heard: "superseded" | "abandoned";
+    /** Where a write already activated ends. */
+    readonly ends: "superseded" | "abandoned";
   }
 
   const CHANGES: readonly Change[] = [
@@ -685,33 +738,33 @@ describe("what the successor's pins show between prepare and the send", () => {
         seam.records.lane.upsert([
           entryOf("a", { title: "base", createdAt: 2 }),
         ]),
-      heard: "superseded",
+      ends: "abandoned",
     },
     {
       label: "a peer set a value outside the anchors",
       intent: renameOf("a", "New"),
       apply: (seam) =>
         seam.records.lane.upsert([entryOf("a", { title: "peer" })]),
-      heard: "superseded",
+      ends: "superseded",
     },
     {
       label: "the artifact was deleted",
       intent: renameOf("a", "New"),
       apply: (seam) => seam.records.lane.remove([markerOf("a")]),
-      heard: "superseded",
+      ends: "abandoned",
     },
     {
       label: "a link of the path moved",
       intent: MOVE_A_UNDER_P,
       apply: (seam) =>
         seam.records.lane.upsert([entryOf("p", { parentId: "q" })]),
-      heard: "abandoned",
+      ends: "abandoned",
     },
     {
       label: "a link of the path was deleted",
       intent: MOVE_A_UNDER_P,
       apply: (seam) => seam.records.lane.remove([markerOf("p")]),
-      heard: "abandoned",
+      ends: "abandoned",
     },
   ];
 
@@ -769,29 +822,17 @@ describe("what the successor's pins show between prepare and the send", () => {
     ["after activation", "after activation"],
   ] as const)("%s", (_label, timing) => {
     it.each(CHANGES)(
-      "ends the write as the worker hears main's evidence of it, with no request, when $label",
-      async (change) => {
-        const { successor, carried } = await carriedOnto(timing, change.intent);
-
-        land(timing, successor, change);
-
-        await vi.waitFor(() => {
-          expect(successor.commandOf(carried).state).toBe(change.heard);
-        });
-        expect(await sentOf(successor, carried)).toEqual([]);
-      },
-    );
-
-    it.each(CHANGES)(
-      "abandons the write as main's check refuses it, with no request, when $label and the worker has not heard it",
+      "ends the write with no request, though the worker has not heard of it, when $label",
       async (change) => {
         const { successor, carried } = await carriedOnto(timing, change.intent);
         successor.holdEvidence();
 
         land(timing, successor, change);
 
+        // Before its activation, main's proof abandons it.
+        const ended = timing === "after activation" ? change.ends : "abandoned";
         await vi.waitFor(() => {
-          expect(successor.commandOf(carried).state).toBe("abandoned");
+          expect(successor.commandOf(carried).state).toBe(ended);
         });
         expect(await sentOf(successor, carried)).toEqual([]);
         expect(
@@ -839,14 +880,18 @@ describe("the session the write is bound to, between prepare and the send", () =
     const { successor, carried } = await waitingOnPins(renameOf("a", "New"));
 
     const { worker } = successor;
-    const records = worker.latest(RECORDS);
-    records.emitStatus("reconnecting", null);
+    const paged = worker.latest(RECORDS);
+    paged.emitStatus("reconnecting", null);
     worker.status.emitStatus("reconnecting", null);
     worker.recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
     await worker.settle();
-    openSession(records, 1, 7);
     openSession(worker.status, 1, 3);
     worker.status.emitFrame(statusSnapshot(SECOND_EPOCH, null), null);
+    await worker.settle();
+    const records = worker.latest(RECORDS);
+    expect(records).not.toBe(paged);
+    expect(paged.closeCount()).toBeGreaterThan(0);
+    openSession(records, 1, 7);
     records.emitFrame(
       { ...stateSnapshot(SECOND_EPOCH, "Title"), ...LEGACY_ROWS },
       null,

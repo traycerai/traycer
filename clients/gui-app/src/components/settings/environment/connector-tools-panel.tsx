@@ -1,11 +1,8 @@
-import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import { ToolsUnavailableState } from "../panels/mcp-tools-unavailable";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
 import { useRef, type ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
 import { X } from "lucide-react";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -14,25 +11,24 @@ import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { EnvironmentMcpServer } from "@/hooks/environment/team/use-mcp-servers";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
-import type { McpListData } from "@/hooks/providers/native-response-map";
-import { useProvidersMcpList } from "@/hooks/providers/use-providers-mcp-list-query";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorLine } from "./connector-list-row";
+import { connectionReason, type ToolListQuery } from "./connector-reach";
+import { McpToolReads } from "./connector-tool-reads";
 import { providersUsing, type McpToolToggles } from "./mcp-servers-model";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { useConnectorToolSaves } from "./use-connector-tool-saves";
 import { focusConnectorMenu } from "./use-connector-focus";
 
-type ToolListQuery = UseQueryResult<McpListData, HostRpcError>;
-
 /** Where a connector's menu puts focus once it opened this panel. */
 function ToolsPanelFrame(props: {
   /** "4 of 4", or null where there is nothing to count. */
   readonly count: string | null;
+  readonly saving: boolean;
   readonly actions: ReactNode;
   readonly onClose: () => void;
   readonly children: ReactNode;
@@ -46,7 +42,7 @@ function ToolsPanelFrame(props: {
       className="flex min-w-0 flex-col gap-2.5 outline-none"
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <h3 className="text-ui-sm font-semibold">
+        <h3 className="flex items-center gap-1 text-ui-sm font-semibold">
           {COPY.tools}
           {props.count === null ? null : (
             <span className="font-normal text-muted-foreground">
@@ -54,6 +50,7 @@ function ToolsPanelFrame(props: {
               {props.count}
             </span>
           )}
+          {props.saving ? <MutedAgentSpinner /> : null}
         </h3>
         <div className="ml-auto flex items-center gap-1.5">
           {props.actions}
@@ -77,34 +74,6 @@ function ToolsPanelFrame(props: {
 }
 
 const ENABLE_TOOLS = "Enable this server to discover tools.";
-const SIGN_IN = "Sign in to discover tools for this server.";
-
-// A server can echo a private header in its diagnostic. Only a numeric HTTP
-// status and fixed labels may cross from that text into the connector panel.
-function connectionReason(server: ProviderMcpServer): string {
-  const detail = server.statusDetail ?? "";
-  if (server.status === "needs_auth") return SIGN_IN;
-  if (server.status === "config_only") return "Not checked yet";
-  if (server.status === "unknown")
-    return /needs approval/i.test(detail)
-      ? "Needs approval"
-      : COPY.notConnected;
-  const http =
-    /\b(?:HTTP(?: status)?|The server returned)\s+([45]\d{2})\b/i.exec(detail);
-  if (http) return `HTTP ${Number(http[1])}`;
-  if (/\b(?:unauthorized|forbidden|authentication failed)\b/i.test(detail))
-    return SIGN_IN;
-  if (/\b(?:ETIMEDOUT|timed out|timeout)\b/i.test(detail)) return "Timed out";
-  if (/\b(?:stopped|not running)\b/i.test(detail)) return "Stopped";
-  if (
-    (server.statusSource === "probe" && server.status === "disconnected") ||
-    /\b(?:ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|unreachable|fetch failed)\b/i.test(
-      detail,
-    )
-  )
-    return "Couldn’t reach this address";
-  return COPY.notConnected;
-}
 
 function NoTools(): ReactNode {
   return <ConnectorLine tone="plain">No tools listed yet</ConnectorLine>;
@@ -129,7 +98,12 @@ export function ConnectorToolsPanel(
   const disabled =
     server.item === null || (providers.length > 0 && using.length === 0);
   const unlisted = (
-    <ToolsPanelFrame count={null} actions={null} onClose={props.onClose}>
+    <ToolsPanelFrame
+      saving={false}
+      count={null}
+      actions={null}
+      onClose={props.onClose}
+    >
       <ConnectorLine tone="plain">
         {disabled ? ENABLE_TOOLS : COPY.notConnected}
       </ConnectorLine>
@@ -138,34 +112,10 @@ export function ConnectorToolsPanel(
   if (disabled) return unlisted;
   return (
     <TeamViewingHostBinding unavailable={unlisted}>
-      <McpToolReads providers={using} lists={[]}>
+      <McpToolReads providers={using} lists={[]} polls>
         {(lists) => <ListedTools {...props} using={using} lists={lists} />}
       </McpToolReads>
     </TeamViewingHostBinding>
-  );
-}
-
-/** Each provider retains its own cached read and discovery polling. */
-function McpToolReads(props: {
-  readonly providers: readonly ProviderId[];
-  readonly lists: readonly ToolListQuery[];
-  readonly children: (lists: readonly ToolListQuery[]) => ReactNode;
-}): ReactNode {
-  const providerId = props.providers.at(0);
-  const list = useProvidersMcpList({
-    providerId: providerId ?? "claude-code",
-    scope: "global",
-    workspaceRoot: null,
-    enabled: providerId !== undefined && providerId !== "antigravity",
-  });
-  if (providerId === undefined) return props.children(props.lists);
-  return (
-    <McpToolReads
-      providers={props.providers.slice(1)}
-      lists={[...props.lists, list]}
-    >
-      {props.children}
-    </McpToolReads>
   );
 }
 
@@ -193,7 +143,7 @@ function ListedTools(
 ): ReactNode {
   const { lists, using } = props;
   const hostId = useAddressableHostId();
-  const { shown, change, canEdit } = useConnectorToolSaves(props);
+  const { shown, change, canEdit, saving } = useConnectorToolSaves(props);
   const groups = groupServerTools(shown, using, lists);
   const unread = lists.filter((list) => list.isError);
   // `isLoading`, not `isPending`: a read disabled on purpose (Antigravity's)
@@ -205,6 +155,7 @@ function ListedTools(
   const editable = canEdit && groups.length > 0;
   return (
     <ToolsPanelFrame
+      saving={saving}
       count={groups.length === 0 ? null : `${enabled} of ${groups.length}`}
       onClose={props.onClose}
       actions={

@@ -29,7 +29,7 @@ interface Options {
   readonly bubbleReply: RecordFactory;
   readonly assistantMessage: RecordFactory;
   readonly show: (value: boolean) => void;
-  readonly remount: () => void;
+  readonly remount: (instanceId: string | null | undefined) => void;
 }
 
 // A host with older bot rules serves the ordinary transcript even when
@@ -806,7 +806,8 @@ export function createResetHost(options: Options) {
     reset,
     finish,
     show: options.show,
-    remount: options.remount,
+    remount: () => options.remount(undefined),
+    mount: options.remount,
     state: () => ({
       epoch,
       through,

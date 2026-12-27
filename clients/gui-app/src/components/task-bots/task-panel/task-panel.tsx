@@ -814,8 +814,8 @@ function TaskPanelMoreMenuBody(props: {
                   chosenDialog.current = "usage";
                 }}
               />
-              {pinnableRow("workerOffice")}
               {pinnableRow("botsDepth")}
+              {pinnableRow("workerOffice")}
               {pinnableRow("cleanUpWorktrees")}
             </>
           ) : null}

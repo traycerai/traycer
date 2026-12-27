@@ -1,3 +1,4 @@
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { useTranscriptOnScreen } from "../use-transcript-on-screen";
 import { createPublishedChatSessionHandle } from "@/lib/chats/published-chat-session";
 import {
@@ -283,6 +284,75 @@ describe("useFirstScreenLoaded", () => {
       expect(
         harness.handle.store.getState().transcriptWindow.skeletonComplete,
       ).toBe(false);
+    },
+  );
+
+  function firstFocusedPage(harness: Harness, visible: () => boolean) {
+    return renderHook(
+      () =>
+        useTranscriptOnScreen(harness.handle, "focused", null, {
+          opening: AT_THE_NEWEST,
+          newestFirst: false,
+          waitForFirstPage: true,
+        }).loaded,
+      {
+        wrapper: ({ children }) => (
+          <TabBodySelectedContext value={visible()}>
+            {children}
+          </TabBodySelectedContext>
+        ),
+      },
+    );
+  }
+
+  it("leaves paging to the list when the second stream answers with a full index", () => {
+    const harness = createHarness("detailed", true);
+    harnesses.push(harness);
+    const stream = streamAt(harness.session, 0);
+    answer(stream, silentTail(false));
+    const { result } = firstFocusedPage(harness, () => true);
+    expect(result.current).toBe(false);
+    act(() => answer(streamAt(harness.beside, 0), silentTail(false)));
+    expect(result.current).toBe(true);
+  });
+
+  it.each([false, true])(
+    "reads past silent work only when the first Focused page is visible (starts visible %s)",
+    (visible) => {
+      const harness = createHarness("detailed", true);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      answer(stream, silentTail(false));
+      let shown = visible;
+      const { result, rerender } = firstFocusedPage(harness, () => shown);
+      if (!shown) {
+        expect(stream.ranges).toHaveLength(0);
+        shown = true;
+        rerender();
+      }
+      expect(result.current).toBe(false);
+      expect(stream.ranges).toHaveLength(1);
+      act(() =>
+        answerLastAsk(
+          stream,
+          chatOf(180, () => false),
+        ),
+      );
+      expect(result.current).toBe(true);
+    },
+  );
+
+  it.each([true, false])(
+    "accepts a complete first Focused page from a full window without asking for more (visible %s)",
+    (shown) => {
+      const { harness, stream } = opened(
+        "detailed",
+        chatOf(60, () => false),
+        40,
+      );
+      const { result } = firstFocusedPage(harness, () => shown);
+      expect(result.current).toBe(true);
+      expect(stream.ranges).toHaveLength(0);
     },
   );
 

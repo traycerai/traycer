@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { buildHostScopeOptions } from "@/components/settings/host-scope/host-scope-model";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
@@ -187,6 +190,126 @@ it("keeps the scope OS for Save and next unless the directory knows the platform
   );
   expect(byId.get("a")).toBe("macos");
   expect(byId.get("b")).toBe("windows");
+});
+
+it("keeps the local 1.x host setting up on the Hosts list", () => {
+  const { envHosts } = buildHostsPageRows({
+    isTeamEnvironment: false,
+    envRecords: [reachableHost],
+    fallbackMembers: [],
+    stillLocalRows: [],
+    scopeHosts: [
+      hostScopeOptionFixture({
+        hostId: reachableHost.hostId,
+        isLocalMachine: true,
+        settingUp: true,
+        version: "1.5.4",
+        connectable: false,
+      }),
+    ],
+    listedSandboxes: [],
+    summaryByHostId: null,
+  });
+  expect(envHosts[0]?.statusWord).toBe("Setting up");
+});
+
+it.each(["unknown", "connectable"] as const)(
+  "requires positive liveness for batch updates when a 1.x computer reports %s",
+  (connectivity) => {
+    const item: HostListItem = {
+      hostId: reachableHost.hostId,
+      displayName: "Old Mac",
+      kind: "personal",
+      platform: "darwin-arm64",
+      publicKey: "pk",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatePolicy: "manual",
+      status: {
+        connectivity,
+        clientCloud: "ok",
+        viewerReachability: "unknown",
+        appVersion: "1.5.4",
+        updateState: "available",
+        lastSeenAt: null,
+      },
+    };
+    const scopeHosts = buildHostScopeOptions({
+      registry: [item],
+      directory: [
+        hostListItemToDirectoryEntry(item, "wss://relay.example.test/attach"),
+      ],
+      leases: [],
+      authorityAttached: true,
+      localHostId: null,
+      activeHostId: null,
+      localService: undefined,
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: false,
+      localHostTerminalRunNote: null,
+      sandboxes: null,
+      sandboxListFailed: false,
+      nowMs: 0,
+    });
+    const { envHosts } = buildHostsPageRows({
+      isTeamEnvironment: false,
+      envRecords: [
+        {
+          ...reachableHost,
+          reachable: false,
+          appVersion: "1.5.4",
+          desiredVersion: null,
+          latestAvailableVersion: "2.0.1",
+        },
+      ],
+      fallbackMembers: [],
+      stillLocalRows: [],
+      scopeHosts,
+      listedSandboxes: [],
+      summaryByHostId: null,
+    });
+    const listedOnline = connectivity === "connectable";
+    expect(envHosts[0]).toMatchObject({
+      statusWord: "Update required",
+      isOnline: listedOnline,
+      canUpdate: listedOnline,
+      isQueuedForUpdate: false,
+    });
+  },
+);
+
+it("keeps Update required instead of a green dot or a failed read on a 1.x computer", () => {
+  const { stillLocalHosts } = buildHostsPageRows({
+    isTeamEnvironment: false,
+    envRecords: [],
+    fallbackMembers: [],
+    stillLocalRows: [
+      { hostId: "remote", name: "Linux", statusUnavailable: true },
+    ],
+    scopeHosts: [
+      hostScopeOptionFixture({
+        hostId: "remote",
+        isLocalMachine: false,
+        connectable: false,
+        health: {
+          state: "update-required",
+          label: "Update required",
+          tone: "warn",
+          detail: null,
+        },
+      }),
+    ],
+    listedSandboxes: [],
+    summaryByHostId: null,
+  });
+  expect(stillLocalHosts).toMatchObject([
+    {
+      hostId: "remote",
+      dotTone: "idle",
+      statusWord: "Update required",
+      canUpdate: false,
+    },
+  ]);
 });
 
 it("shows a failed status read instead of a green dot on a listed-online computer", () => {

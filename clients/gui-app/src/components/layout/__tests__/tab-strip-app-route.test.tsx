@@ -17,6 +17,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { routeTree } from "@/routeTree.gen";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
@@ -319,6 +320,7 @@ function resetStores(): void {
   );
   // Past the one-time tour, so RootComponent's onboarding render gate is inert.
   useOnboardingStore.setState({ completedAt: 1_700_000_000_000 });
+  useWhatsNewStore.setState({ phase: "closed" });
 }
 
 function renderAppAt(initialPath: string) {

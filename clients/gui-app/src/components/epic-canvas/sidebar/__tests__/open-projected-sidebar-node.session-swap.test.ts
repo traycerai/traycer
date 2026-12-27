@@ -16,15 +16,15 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import {
   defaultTestEpicSessionEnvironment,
-  fakeArtifactIndexLaneSource,
   installTestEpicSessionEnvironment,
-  installTestLaneEpicSessions,
   openTestEpicTab,
-  serveTestLaneEpicTask,
-  setTestArtifactIndexLane,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
-import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { servePagedTask } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  installPagedIndexLane,
+  type PagedIndexLane,
+} from "@/lib/host/test-support/index-lane-session-rig";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   mountTestSelectionAuthority,
@@ -36,6 +36,7 @@ import { openProjectedSidebarNodeInTabWhenAvailable } from "../open-projected-si
 const EPIC_ID = "epic-open-swap";
 
 let computers: SelectionAuthorityFixture | null = null;
+let pagedLane: PagedIndexLane | null = null;
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -61,19 +62,20 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   __resetEpicParkingForTests();
   computers = null;
+  pagedLane?.restore();
+  pagedLane = null;
 });
 
 describe("openProjectedSidebarNodeInTabWhenAvailable across a session move", () => {
   it("moves its pin to the new index session and opens on that session's live answer", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
-    setTestArtifactIndexLane(fakeArtifactIndexLaneSource(lane));
-    const streams: LaneSessionDriver[] = [];
-    installTestLaneEpicSessions(streams);
+    const paged = installPagedIndexLane(lane, "byHand");
+    pagedLane = paged;
     openTestEpicTab("t1", EPIC_ID, "Title");
     __syncEpicParkingOpenTabsForTests();
     getEpicSessionController().attachSurface(EPIC_ID, "t1");
-    await waitFor(() => expect(streams).toHaveLength(1));
-    act(() => serveTestLaneEpicTask(streams[0]));
+    await waitFor(() => expect(paged.tasks).toHaveLength(1));
+    act(() => servePagedTask(paged.tasks[0], lane.authorityEpoch));
     await waitFor(() => expect(lane.sessions).toHaveLength(1));
     const epicHandle = getOpenEpicRegistry().peek(EPIC_ID);
     if (epicHandle === null) throw new Error("the task is not open");
@@ -95,8 +97,8 @@ describe("openProjectedSidebarNodeInTabWhenAvailable across a session move", () 
     act(() => {
       computers?.goCold("host-a");
     });
-    await waitFor(() => expect(streams).toHaveLength(2));
-    act(() => serveTestLaneEpicTask(streams[1]));
+    await waitFor(() => expect(paged.tasks).toHaveLength(2));
+    act(() => servePagedTask(paged.tasks[1], lane.authorityEpoch));
     await waitFor(() => expect(lane.sessions).toHaveLength(2));
     await waitFor(() =>
       expect(lane.sessions[1].sentOfKind("pin")).toHaveLength(1),

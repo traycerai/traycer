@@ -215,8 +215,9 @@ function weekText(counts: ConnectorScopeCounts | undefined): string | null {
   return levels.high ? `${total}, ${levels.high.toLocaleString()} high` : total;
 }
 
-/** What a trigger on every service would have brought: tells how much to expect. */
+/** What the newly added trigger would have brought. */
 export function PagerDutyWeek(props: {
+  readonly serviceId: string | null;
   readonly bot: ConnectorUsageBot;
   readonly installKey: string;
 }): ReactNode {
@@ -227,6 +228,7 @@ export function PagerDutyWeek(props: {
       provider: "pagerduty",
       installKey: props.installKey,
       scopeKeys: [ALL_SCOPE],
+      ...(props.serviceId === null ? {} : { serviceIds: [props.serviceId] }),
       want: "levels",
     },
     true,

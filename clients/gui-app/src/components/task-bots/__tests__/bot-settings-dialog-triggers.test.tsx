@@ -1010,10 +1010,17 @@ describe("adding a PagerDuty trigger at once", () => {
     await user.click(
       await screen.findByRole("button", { name: "Add by hand" }),
     );
-    await user.click(screen.getByRole("button", { name: /^Add PagerDuty/ }));
+    await user.click(screen.getByRole("button", { name: /^PagerDuty/ }));
+    await user.click(screen.getByRole("option", { name: "checkout-api" }));
     await waitFor(() =>
       expect(opsOf(server, "bindings.create")).toHaveLength(1),
     );
+    expect(opsOf(server, "bindings.create")[0]?.binding).toMatchObject({
+      scopeKey: "all",
+      triggers: [
+        { kind: "incident.triggered", parameters: { serviceIds: ["PCHECK"] } },
+      ],
+    });
     return { server, answer: gate.resolve };
   }
 
@@ -1038,8 +1045,12 @@ describe("adding a PagerDuty trigger at once", () => {
 
     expect(screen.getByTestId("bot-trigger-adding")).toBeDefined();
     expect(
-      screen.getByRole("button", { name: /^Add PagerDuty/ }),
-    ).toHaveProperty("disabled", true);
+      screen
+        .getAllByRole("option")
+        .every((option) => option.getAttribute("aria-disabled") === "true"),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("option", { name: "checkout-api" }));
+    expect(opsOf(server, "bindings.create")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Back" })).toHaveProperty(
       "disabled",
       true,
@@ -1068,6 +1079,7 @@ describe("adding a PagerDuty trigger at once", () => {
     answer();
 
     await expectAdded(server);
+    expect(opsOf(server, "bindings.create")).toHaveLength(1);
   });
 });
 

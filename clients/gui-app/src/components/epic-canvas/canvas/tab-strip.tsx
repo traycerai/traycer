@@ -39,7 +39,7 @@ import {
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
-  Layers,
+  BotMessageSquare,
   LayoutDashboard,
   Trash2,
   ArrowLeftRight,
@@ -94,6 +94,7 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { useThreadTabTitle } from "./use-thread-tab-title";
+import { useTabRenameEditor } from "./use-rename-canvas-tab";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropLine } from "@/components/ui/drop-line";
@@ -953,13 +954,19 @@ function useTabRenameAvailability(tab: EpicCanvasTileRef) {
   const handle = useMaybeOpenEpicHandle();
   const artifactId =
     isOpenableEpicNodeKind(tab.type) && tab.type !== "chat" ? tab.id : null;
+  const { editor, startBlocked, isBlocked, send } =
+    useTabRenameEditor(artifactId);
   const titleBusy = useWriteFieldBusy(handle, "rename", artifactId);
   // A chat tab's rename is sent to the tab's host: while that computer cannot
   // take it, the title opens no editor, as the row's Rename is disabled.
   const hostCannotTake = useHostCannotTakeWrite(tabHostId(tab));
   return {
-    renameBlocked: titleBusy || (tab.type === "chat" && hostCannotTake),
-    isBusyNow: () => readWriteFieldBusy(handle, "rename", artifactId),
+    editor,
+    send,
+    renameBlocked:
+      startBlocked || titleBusy || (tab.type === "chat" && hostCannotTake),
+    isBlocked: () =>
+      isBlocked() || readWriteFieldBusy(handle, "rename", artifactId),
   };
 }
 
@@ -1020,7 +1027,8 @@ function useTabRenameControl(args: {
       ? terminalControl.displayTitle
       : liveTitle);
   const canRename = canRenameCanvasTab(tab, canRenameTabs, terminalControl);
-  const { renameBlocked, isBusyNow } = useTabRenameAvailability(tab);
+  const { editor, renameBlocked, isBlocked, send } =
+    useTabRenameAvailability(tab);
   const renameTerminal = useTerminalRenameFor(terminalHostClient);
   const { mutate: renameTerminalMutate } = renameTerminal;
   const handleRename = (next: string) => {
@@ -1035,13 +1043,14 @@ function useTabRenameControl(args: {
       renameTerminalMutate({ sessionId: tab.id, title: trimmed });
       return;
     }
-    onRename(tab, next);
+    onRename(tab, next, send(next));
   };
   const rename = useInlineRename({
     value: displayTitle,
     canEdit: canRename && !renameBlocked,
-    isBlocked: isBusyNow,
+    isBlocked,
     onCommit: handleRename,
+    editor,
   });
   return {
     displayTitle,
@@ -1950,7 +1959,9 @@ function renderFixedTabIcon(
     case "comm-graph":
       return <CommGraphTileIcon className="size-3.5" />;
     case "bots-depth":
-      return <Layers className="size-3.5 shrink-0 text-muted-foreground" />;
+      return (
+        <BotMessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
+      );
     case "published-chat":
       return <Lock className="size-3.5 shrink-0 text-muted-foreground" />;
     case "dashboard":

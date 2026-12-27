@@ -19,9 +19,11 @@ import type { ChatMessageEditing } from "@/components/chat/chat-message";
 import type { HeldReplyQuote } from "@/components/courier/courier-reply-quote";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import {
+  connectionChatAccessVerdict,
   effectiveChatAccessVerdict,
   isWindowedTranscript,
   type ChatSessionState,
+  type ChatSessionStoreHandle,
   type PendingChatAction,
 } from "@/stores/chats/chat-session-store";
 import { ownerControlAnswer } from "@/stores/chats/subscriber-may-act";
@@ -803,6 +805,35 @@ export function sessionLetsAct(
 }
 
 /**
+ * Before the task lists a bot, only its live host can confirm its owner.
+ * A teammate may also have permission to write, even with the owner role.
+ */
+export function liveBotProposalOwner(
+  handle: Pick<ChatSessionStoreHandle, "chatId" | "servingHostId" | "userId">,
+  state: ChatSessionState,
+): string | null {
+  const { chat, access } = state;
+  if (
+    !state.snapshotLoaded ||
+    state.connectionStatus !== "open" ||
+    state.chatRole.kind !== "bot" ||
+    connectionChatAccessVerdict(state).kind !== "allowed" ||
+    access?.role !== "owner" ||
+    !access.canAct
+  ) {
+    return null;
+  }
+
+  return chat?.archivedAt === null &&
+    chat.id === handle.chatId &&
+    chat.hostId === handle.servingHostId &&
+    chat.userId === access.ownerUserId &&
+    access.ownerUserId === handle.userId
+    ? access.ownerUserId
+    : null;
+}
+
+/**
  * What the person may do with the cards a bot puts in a chat. `canWrite`: the
  * chat takes messages. `canEdit`: its cards are this person's to answer.
  * `canDismissConnect`: "Not now" on a Connect card is theirs too.
@@ -818,6 +849,7 @@ export function chatProposalRights(input: {
     "ownedByViewer" | "pendingMove" | "archivedAt"
   > | null;
   readonly hostLetsAct: boolean;
+  readonly confirmedOwner: boolean;
   readonly canEditTask: boolean;
   readonly readOnlyNotice: string | null;
 }): {
@@ -830,7 +862,7 @@ export function chatProposalRights(input: {
     const canWrite = input.hostLetsAct && input.readOnlyNotice === null;
     return {
       canWrite,
-      canEdit: false,
+      canEdit: canWrite && canEditTask && input.confirmedOwner,
       canDismissConnect: canWrite && canEditTask,
     };
   }

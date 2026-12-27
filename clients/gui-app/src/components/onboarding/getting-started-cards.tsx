@@ -76,7 +76,9 @@ export function GettingStartedCards(props: {
 }
 
 /** Opens the example of what changed in old tasks. It is no step. */
-export function MigrationLessonCard(props: { readonly onOpen: () => void }) {
+export function MigrationLessonCard(props: {
+  readonly onOpen: (card: HTMLElement) => void;
+}) {
   return (
     <GettingStartedCardButton
       entry={{
@@ -87,7 +89,9 @@ export function MigrationLessonCard(props: { readonly onOpen: () => void }) {
         },
         presentation: { done: false, status: null, action: "Show me" },
       }}
-      onOpen={props.onOpen}
+      onOpen={(event) => {
+        props.onOpen(event.currentTarget);
+      }}
     />
   );
 }
@@ -204,6 +208,7 @@ function GettingStartedCardButton(props: {
     readonly metaKey: boolean;
     readonly shiftKey: boolean;
     readonly button: number;
+    readonly currentTarget: HTMLElement;
   }) => void;
 }) {
   const { card, presentation } = props.entry;

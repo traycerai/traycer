@@ -102,6 +102,7 @@ createRoot(root).render(
             <MigrationLessonExample
               open
               savedTick="on"
+              returnFocusTo={null}
               onClose={() => undefined}
             />
           </TooltipProvider>
