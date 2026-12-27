@@ -379,37 +379,55 @@ it("enumerates nested documents after a fresh list replaces resumed rows", async
   );
 });
 
-it("ends a waiting nested export when the computer refuses the fresh list", async () => {
-  const task = await serveResumedList();
-  const retainedStream = task.lanes.stateCallbacks();
-  const pending = beginExport(task, ROW, true);
-  await act(() => task.handle.flush());
-  const replacement = task.lanes.stateCallbacks();
-  expect(replacement).not.toBe(retainedStream);
-  await act(async () => {
-    replacement.onConnectionStatus(
-      "closed",
-      {
-        kind: "fatalError",
-        signInVerdict: null,
-        details: {
-          code: STATE_STREAM_VERSION_UNAVAILABLE,
-          reason: "The line is not available",
-          retryable: false,
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-        },
-      },
-      null,
-      null,
-    );
-    await task.handle.flush();
-  });
+const LIST_REFUSAL = {
+  kind: "fatalError",
+  signInVerdict: null,
+  details: {
+    code: STATE_STREAM_VERSION_UNAVAILABLE,
+    reason: "The line is not available",
+    retryable: false,
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  },
+} as const;
 
-  expect(await pending.release()).toBe("The export was interrupted.");
-  expect(exporting.create).not.toHaveBeenCalled();
-  expect(exporting.save).not.toHaveBeenCalled();
-});
+it.each(["before the request", "during the read", "on reconnect"] as const)(
+  "saves nothing when membership fails %s",
+  async (order) => {
+    const task = await serveResumedList();
+    const retainedStream = task.lanes.stateCallbacks();
+    const start = Promise.withResolvers<void>();
+    const called = Promise.withResolvers<void>();
+    if (order === "before the request") {
+      const refresh = task.handle.store.getState().refreshArtifactMembership;
+      task.handle.store.setState({
+        refreshArtifactMembership: async () => {
+          called.resolve();
+          await start.promise;
+          return refresh();
+        },
+      });
+    }
+    const pending = beginExport(task, ROW, true);
+    if (order === "before the request") await called.promise;
+    await act(() => task.handle.flush());
+    const latest = task.lanes.stateCallbacks();
+    expect(latest === retainedStream).toBe(order === "before the request");
+    await act(async () => {
+      if (order === "on reconnect") {
+        latest.onConnectionStatus("reconnecting", null, null, null);
+      } else {
+        latest.onConnectionStatus("closed", LIST_REFUSAL, null, null);
+      }
+      await task.handle.flush();
+      start.resolve();
+    });
+
+    expect(await pending.release()).toBe("The export was interrupted.");
+    expect(exporting.create).not.toHaveBeenCalled();
+    expect(exporting.save).not.toHaveBeenCalled();
+  },
+);
 
 it("writes nothing when the task changes authority while the browser picker is open", async () => {
   const task = await serveList();

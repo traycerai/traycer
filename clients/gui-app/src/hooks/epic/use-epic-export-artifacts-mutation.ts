@@ -74,43 +74,6 @@ function leftOutSentence(titles: readonly string[]): string {
     : `${listed} are not in the export because they were never downloaded to this computer.`;
 }
 
-async function waitForArtifactMembership(
-  store: OpenEpicStoreHandle["store"],
-  signal: AbortSignal,
-): Promise<void> {
-  const initial = store.getState();
-  if (projectionHasCurrentArtifactMembership(initial)) return;
-  signal.throwIfAborted();
-  const ready = Promise.withResolvers<void>();
-  const interrupt = () =>
-    ready.reject(new Error("The export was interrupted."));
-  signal.addEventListener("abort", interrupt);
-  let requestedCycle = initial.artifactRecordMode?.cycle;
-  const stop = store.subscribe((state) => {
-    if (
-      state.artifactMembershipRefreshFailure !==
-      initial.artifactMembershipRefreshFailure
-    ) {
-      interrupt();
-    } else if (projectionHasCurrentArtifactMembership(state)) {
-      ready.resolve();
-    } else if (
-      state.artifactRecordMode?.pair === "state1" &&
-      state.artifactRecordMode.cycle !== requestedCycle
-    ) {
-      requestedCycle = state.artifactRecordMode.cycle;
-      state.refreshArtifactMembership();
-    }
-  });
-  try {
-    initial.refreshArtifactMembership();
-    await ready.promise;
-  } finally {
-    stop();
-    signal.removeEventListener("abort", interrupt);
-  }
-}
-
 async function underWholeListAuthority(
   { store }: OpenEpicStoreHandle,
   includeNested: boolean,
@@ -144,8 +107,14 @@ async function underWholeListAuthority(
   const stop = store.subscribe(observe);
   try {
     observe(initial);
-    if (includeNested)
-      await waitForArtifactMembership(store, controller.signal);
+    controller.signal.throwIfAborted();
+    if (
+      includeNested &&
+      initial.artifactMembershipNeedsSnapshot &&
+      !(await initial.refreshArtifactMembership())
+    ) {
+      throw new Error("The export was interrupted.");
+    }
     return await run({
       signal: controller.signal,
       check: () => controller.signal.throwIfAborted(),
