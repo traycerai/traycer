@@ -17,6 +17,7 @@ import {
   sparseOrdinalRange,
 } from "@/stores/chats/transcript-list-rows";
 import {
+  indexedActivity,
   isOrdinalSeated,
   isTailHydrated,
   MAX_HISTORY_READ_ROWS,
@@ -449,9 +450,10 @@ function foldedScreenOf(
   if (
     lastGap >= 0 &&
     (transcript.outsideView === "worker" ||
+      last - ordinals[0] + 1 > ordinals.length ||
       (transcript.outsideView === "focused" &&
-        opening.savedPlace?.mode === "free-scrolling") ||
-      last - ordinals[0] + 1 > ordinals.length)
+        opening.savedPlace?.mode === "free-scrolling" &&
+        ordinals.some((at) => indexedActivity(transcript.skeleton[at]))))
   ) {
     return { ...unknown, heldOrdinals: ordinals, epoch: transcript.epoch };
   }

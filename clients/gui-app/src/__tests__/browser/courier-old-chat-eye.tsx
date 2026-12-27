@@ -77,6 +77,7 @@ import type {
 } from "@traycer/protocol/host/epic/chat-records";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
@@ -539,6 +540,7 @@ let transcript: Chat["messages"] = EMPTY
     ];
 
 const activity = PARAMS.get("activity");
+const savedPage = activity === "saved-plain" || activity === "saved-fold";
 const reads: number[][] = [];
 let finishIndex: (() => void) | null = null;
 let sendGap: (() => void) | null = null;
@@ -561,7 +563,21 @@ if (activity === "inline" && !capped) {
   );
 }
 const distance = Number(PARAMS.get("distance"));
-if (capped) {
+if (savedPage) {
+  const slots = (start: number) =>
+    Array.from({ length: 100 }, (_, i) =>
+      userMessage("slot-" + String(start + i), "ok", NEW_AT + start + i),
+    );
+  transcript = [
+    ...slots(0),
+    ...(activity === "saved-fold"
+      ? Array.from({ length: 899 }, (_, i) =>
+          outsideRow(priya("middle-" + String(i), NEW_AT + 100 + i)),
+        )
+      : [userMessage("middle", "ok", NEW_AT + 100)]),
+    ...slots(1000),
+  ];
+} else if (capped) {
   useSettingsStore.getState().setUiFontSize(10);
   transcript = [];
   for (let i = 0; i < 300; i++)
@@ -632,7 +648,7 @@ const sent: string[] = [];
 function pagedChat(callbacks: ChatStreamCallbacks): PagedChat {
   const asked = callbacks.readFocusedIndex?.() ?? null;
   const skeleton = rowSkeletonOf(CHAT_ID, transcript);
-  if (asked === null)
+  if (asked === null || savedPage)
     return { messages: transcript, skeleton, epoch: 1, focused: false };
   const { classes } = focusedRowClasses(
     projectTranscriptRows({
@@ -947,6 +963,9 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
         callbacks.onRange(rangeOf(ADDRESS, pagedChat(callbacks), request));
       if (activity) {
         reads.push([request.fromOrdinal, request.toOrdinal]);
+        // Answer only the first screen. Further reads must not mask a gap.
+        if (savedPage && reads.length > (activity === "saved-fold" ? 2 : 1))
+          return;
         const gap = distance ? distance + 1 : transcript.length - 599;
         if (request.fromOrdinal <= gap && request.toOrdinal >= gap) {
           sendGap = reply;
@@ -1034,12 +1053,15 @@ listChat(HISTORY, 1);
 
 if (LEFT_AT !== null)
   saveChatTabState({
-    identity: {
-      tileInstanceId: TILE_INSTANCE_ID,
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      hostId: HOST_ID,
-    },
+    identity: chatViewPersistenceIdentity(
+      {
+        tileInstanceId: TILE_INSTANCE_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      },
+      savedPage,
+    ),
     mode: "free-scrolling",
     anchorMessageId: LEFT_AT,
     anchorRowKey: LEFT_AT,

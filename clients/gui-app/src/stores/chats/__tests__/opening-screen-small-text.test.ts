@@ -209,3 +209,128 @@ it("waits for the full index on a cold open with only 64 final arrivals known", 
   };
   expect(plan(complete, "focused", 2160, 10)).toEqual(expected(50, 50));
 });
+
+function messagesBelowFold(count: number) {
+  const base = servedScreen(100, 0);
+  const entries = [
+    ...base.carriedSkeleton,
+    ...Array.from({ length: count }, (_, i): RowSkeletonEntry => ({
+      ...skeletonEntry("below-" + String(i)),
+      byteLength: 300,
+      role: "user",
+      focusedClass: "drawn",
+    })),
+  ];
+  const rowCount = entries.length;
+  const tail = entries.slice(-20).map((entry) => {
+    if (!entry) throw new Error("Missing tail row");
+    return entry.rowId;
+  });
+  return {
+    ...base,
+    rowCount,
+    skeleton: entries,
+    skeletonComplete: true,
+    skeletonStreamCoveredThrough: rowCount,
+    spans: [{ ...base.spans[1], fromOrdinal: rowCount - 20, rowIds: tail }],
+  };
+}
+
+describe.each(["focused", "full", "worker"] as const)(
+  "a fold below the estimate in %s",
+  (view) => {
+    const index = view === "worker" ? "detailed" : "focused";
+    it.each([844, 1440, 2160])(
+      "checks every fold offset at %i pixels",
+      (height) => {
+        for (let below = 0; below <= 40; below++) {
+          const full = messagesBelowFold(below);
+          const window: TranscriptWindow = {
+            ...full,
+            focused: view === "focused" ? full.focused : null,
+            outsideView: view === "worker" ? "worker" : "focused",
+          };
+          const from = window.rowCount - 64;
+          const cold = {
+            ...window,
+            skeleton: [],
+            skeletonComplete: false,
+            skeletonStreamCoveredThrough: 0,
+            openingSuffixFrom: from,
+            carriedSkeleton: window.skeleton.map((entry, i) =>
+              i < from ? undefined : entry,
+            ),
+          };
+          for (const size of [10, 12, 15, 20]) {
+            const least = index === "focused" ? 3.5 * size + 2 : 5.75 * size;
+            const visible = Math.ceil(height / least);
+            const current = plan(window, index, height, size);
+            const partial = plan(cold, index, height, size);
+            if (below < visible) {
+              const first = 400 - (visible - below);
+              expect(
+                current?.ordinals,
+                "rows below fold " + String(below) + " at size " + String(size),
+              ).toContain(first);
+              expect(partial?.unresolved).toBe(true);
+            } else {
+              const estimate = { worker: 80, full: 132, focused: 44 }[view];
+              if (below < Math.min(20, Math.ceil(height / estimate))) {
+                // The ordinary walk already reaches this line.
+                expect(current?.folded).toBe(true);
+                continue;
+              }
+              const plain = { ...window, skeleton: window.skeleton.slice() };
+              plain.skeleton.fill(skeletonEntry("ordinary"), 400, 1299);
+              expect(current).toEqual(plan(plain, index, height, size));
+              expect(partial).toEqual(current);
+            }
+          }
+        }
+      },
+    );
+  },
+);
+
+it("fills the visible rows above a saved position near the end", () => {
+  const window = { ...messagesBelowFold(7), focused: null };
+  const screen = openingScreenPlan({
+    window,
+    index: "focused",
+    screenHeightPx: 844,
+    exchangePeers: window.exchangePeers,
+    opening: {
+      oldHistory: null,
+      savedPlace: {
+        mode: "free-scrolling",
+        anchorMessageId: "below-0",
+        anchorRowKey: "below-0",
+        anchorIndex: 1299,
+        offset: 0,
+      },
+    },
+  });
+  expect(screen?.ordinals).toContain(391);
+});
+
+it("counts the saved header itself even at its last source row", () => {
+  const window = { ...messagesBelowFold(40), focused: null };
+  const screen = openingScreenPlan({
+    window,
+    index: "focused",
+    screenHeightPx: 844,
+    exchangePeers: window.exchangePeers,
+    opening: {
+      oldHistory: null,
+      savedPlace: {
+        mode: "free-scrolling",
+        anchorMessageId: "1298",
+        anchorRowKey: "1298",
+        activityAnchor: { rowId: "1298", part: "1298", cards: false },
+        anchorIndex: 1298,
+        offset: 0,
+      },
+    },
+  });
+  expect(screen?.ordinals).toContain(1313);
+});

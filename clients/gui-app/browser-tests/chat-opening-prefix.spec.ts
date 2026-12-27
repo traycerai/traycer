@@ -104,3 +104,54 @@ test("small text reaches beyond the last 64 served bodies", async ({
   expect(frames.some(({ gap }) => gap)).toBe(false);
   expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
 });
+
+for (const mode of ["saved-plain", "saved-fold"]) {
+  test(`restores a short message from the full index in ${mode}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(
+      fixture("courier-old-chat-eye") +
+        "?shell&held&history=new&ahead=64&leftAt=slot-95&activity=" +
+        mode,
+    );
+    await page.waitForFunction(() => window.__eyeProbe?.ready);
+    await page.evaluate(() => window.__eyeProbe?.answer());
+    const saved = page.locator('[data-row-key="slot-95"]');
+    await expect(saved).toBeInViewport();
+    if (mode === "saved-fold")
+      await expect(page.getByTestId("outside-fold")).toContainText("899");
+    const samples = await page.evaluate(async () => {
+      const positions: number[] = [];
+      const gaps: number[] = [];
+      for (let frame = 0; frame < 12; frame++) {
+        await new Promise(requestAnimationFrame);
+        const row = document.querySelector('[data-row-key="slot-95"]');
+        const list = row?.closest('[data-testid="chat-messages-scroll"]');
+        if (!row || !list) throw new Error("Lost saved row");
+        const savedTop = row.getBoundingClientRect().top;
+        positions.push(savedTop);
+        const box = list.getBoundingClientRect();
+        for (const gap of list.querySelectorAll(
+          '[data-testid="chat-transcript-placeholder-row"]',
+        )) {
+          const { top, bottom } = gap.getBoundingClientRect();
+          if (
+            top < box.bottom &&
+            bottom > Math.max(box.top, savedTop) &&
+            gap.checkVisibility({
+              checkOpacity: true,
+              checkVisibilityCSS: true,
+            })
+          )
+            gaps.push(frame);
+        }
+      }
+      return { positions, gaps, reads: window.__eyeProbe?.reads };
+    });
+    expect(samples.gaps, JSON.stringify(samples.reads)).toEqual([]);
+    expect(
+      Math.max(...samples.positions) - Math.min(...samples.positions),
+    ).toBeLessThanOrEqual(1);
+  });
+}
