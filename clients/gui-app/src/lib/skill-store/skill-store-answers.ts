@@ -879,12 +879,9 @@ export const skillLogSchema = z.object({
   readAt: z.number(),
   seenUpTo: z.number().nullable(),
   /** Read one by one: what this build does not know yet leaves the others. */
-  entries: z.array(z.unknown()).transform((entries) =>
-    entries.flatMap((entry) => {
-      const read = skillLogEntrySchema.safeParse(entry);
-      return read.success ? [read.data] : [];
-    }),
-  ),
+  entries: z
+    .array(skillLogEntrySchema.nullable().catch(null))
+    .transform((entries) => entries.filter((entry) => entry !== null)),
 });
 export type SkillLog = z.infer<typeof skillLogSchema>;
 

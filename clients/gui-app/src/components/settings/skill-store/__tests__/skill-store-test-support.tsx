@@ -142,10 +142,7 @@ export type WaitingChange = {
 };
 
 export type SkillMode =
-  | "self_evolving"
-  | "supervised"
-  | "frozen"
-  | "auto_update";
+  "self_evolving" | "supervised" | "frozen" | "auto_update";
 
 /** The modes an environment can start its new skills on. */
 export type NewSkillsMode = "self_evolving" | "supervised";
@@ -444,7 +441,9 @@ export function byBotChat(
 }
 
 /** One press as `log` sends it, newest line's time first. */
-export type LogEntry = z.input<typeof skillLogSchema>["entries"][number];
+export type LogEntry = NonNullable<
+  z.input<typeof skillLogSchema>["entries"][number]
+>;
 export type LogLine = LogEntry["lines"][number];
 
 /** One press of the log. Its id goes by its time and its lines' skills, so the same press read again keeps it. */
