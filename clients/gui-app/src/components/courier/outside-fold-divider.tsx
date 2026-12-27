@@ -43,8 +43,12 @@ import {
   useOpenPlaceActivityTab,
 } from "./outside-activity-tab";
 
+function isFailure(count: string): boolean {
+  return count === "Not sent" || count.endsWith(" not sent");
+}
+
 function phoneCountOrder(count: string): string {
-  if (count.endsWith("not sent")) return "@max-md/activity:order-first";
+  if (isFailure(count)) return "@max-md/activity:order-first";
   if (count.endsWith("in progress")) return "@max-md/activity:order-1";
   if (count.endsWith("answered") || count.endsWith("resolved"))
     return "@max-md/activity:order-2";
@@ -82,8 +86,7 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
           </span>
           <span className="contents @max-md/activity:order-last @max-md/activity:flex @max-md/activity:h-5 @max-md/activity:w-full @max-md/activity:flex-wrap @max-md/activity:gap-x-3 @max-md/activity:overflow-hidden @max-md/activity:leading-5">
             {line.counts.map((count) => {
-              const status =
-                count.endsWith("not sent") || count.endsWith("in progress");
+              const status = isFailure(count) || count.endsWith("in progress");
               return (
                 <span
                   key={count}
@@ -91,7 +94,7 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
                     "relative inline-flex items-center gap-1 whitespace-nowrap",
                     phoneCountOrder(count),
                     status &&
-                      (count.endsWith("not sent")
+                      (isFailure(count)
                         ? "text-destructive"
                         : "text-info-foreground"),
                   )}
@@ -426,7 +429,7 @@ function PlaceCard({
                 <span
                   className={cn(
                     "whitespace-nowrap",
-                    count.endsWith("not sent") && "text-destructive",
+                    isFailure(count) && "text-destructive",
                     count.endsWith("in progress") && "text-info-foreground",
                   )}
                 >

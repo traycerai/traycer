@@ -77,7 +77,10 @@ import { CourierChatScopeContext } from "./courier-chat-scope";
 import { useCourierChatScopeValue } from "./use-courier-chat-scope";
 import { CourierSkinContext } from "./courier-skin-context";
 import { useDrawnOldHistory } from "./use-courier-chat";
-import { useVisibleActivityLine } from "./outside-activity-tab";
+import {
+  activityTabLine,
+  useVisibleActivityLine,
+} from "./outside-activity-tab";
 import { ActivityGone, OutsideActivityView } from "./outside-activity-view";
 import { useChatExchangePeers } from "./use-courier-exchange-peers";
 
@@ -174,7 +177,7 @@ function ActivitySession(
   },
 ): ReactNode {
   const { node, epicId, hostId, viewTabId, binding } = props;
-  const { chatId, courier, lineId, ownerUserId } = node;
+  const { chatId, courier, ownerUserId } = node;
   const { handle, address, servingHostId } = binding;
   const { transcripts: views } = handle;
   const index = courier ? "focused" : "detailed";
@@ -225,7 +228,7 @@ function ActivitySession(
     (s) => s.updateOutsideActivityFilterInTab,
   );
   const scope = useCourierChatScopeValue(epicId, chatId, hostId, false);
-  const published = useVisibleActivityLine(store, courier, lineId);
+  const published = useVisibleActivityLine(store, courier, node);
   if (gone) return <ActivityGone />;
   if (!loaded) return <ActivityLoading />;
 
@@ -273,7 +276,7 @@ function RestoredActivity({
   viewTabId,
   store,
 }: TileProps & { readonly store: StoreApi<ChatSessionState> }): ReactNode {
-  const { chatId, courier, lineId } = node;
+  const { chatId, courier } = node;
   const profile = useAuthStore((s) => s.profile);
   const identify = usePersonIdentityResolver();
   const display = useMemo(
@@ -379,7 +382,11 @@ function RestoredActivity({
   const skeleton = window?.skeleton;
   const openStore = useActivityGroupStoreFromContext();
   const worker = useChatTitleKind(chatId) === "agent";
-  const { lines, rows: folded } = useFoldedOutsideRows({
+  const {
+    lines,
+    targets,
+    rows: folded,
+  } = useFoldedOutsideRows({
     view: outsideActivityView(worker, projectBotRows),
     rows,
     turnEvents: outsideEvents,
@@ -390,7 +397,7 @@ function RestoredActivity({
       window !== null && window.rowCount > 0 && !window.skeletonComplete,
     openStore,
   });
-  const line = lines.get(lineId);
+  const line = activityTabLine({ lines, targets }, node);
   const mixed = useMemo(
     () => activityTabMixedOrdinals(line, folded, skeleton),
     [line, folded, skeleton],

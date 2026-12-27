@@ -3946,7 +3946,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }),
     [activityTargets, activityLines, activityPieces],
   );
-  usePublishActivityLines(instanceId, activityLines);
+  usePublishActivityLines(instanceId, activityLines, activityTargets);
   const foldsActivity = activityView !== undefined;
   const dependentOmittedRowIds = joinedRowIds;
   const screenOwner =

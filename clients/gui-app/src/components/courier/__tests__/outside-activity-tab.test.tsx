@@ -1,4 +1,28 @@
+import {
+  buildRowSkeleton,
+  transcriptPreviewProjection,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import {
+  drawRun,
+  DAY_ONE,
+  asListed,
+  turn,
+  outsideRow,
+  priya,
+  post,
+  reply,
+} from "./courier-outside-folds-support";
+import { event } from "./courier-webhook-folds-support";
+import {
+  foldOutsideActivity,
+  type FoldedOutsideRows,
+} from "../courier-outside-folds";
+import { outsideTurnEvents } from "../outside-events";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  parseTileRef,
+  serializeTileRef,
+} from "@/stores/epics/canvas/tile-schema";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -287,20 +311,24 @@ describe("useOpenActivityTab", () => {
     };
     const publisher = renderHook(
       ({ lines }: { readonly lines: ReadonlyMap<string, ActivityLine> }) =>
-        usePublishActivityLines(CHAT_TILE.instanceId, lines),
+        usePublishActivityLines(CHAT_TILE.instanceId, lines, new Map()),
       {
         initialProps: { lines: new Map([[original.id, original]]) },
         wrapper: activityPublisherWrapper(shared.handle.store, true),
       },
     );
     const matchingView = renderHook(() =>
-      useVisibleActivityLine(shared.handle.store, true, original.id),
+      useVisibleActivityLine(shared.handle.store, true, {
+        lineId: original.id,
+      }),
     );
     const otherView = renderHook(() =>
-      useVisibleActivityLine(shared.handle.store, false, original.id),
+      useVisibleActivityLine(shared.handle.store, false, {
+        lineId: original.id,
+      }),
     );
     const otherStore = renderHook(() =>
-      useVisibleActivityLine(other.handle.store, true, original.id),
+      useVisibleActivityLine(other.handle.store, true, { lineId: original.id }),
     );
 
     expect(matchingView.result.current).toBe(original);
@@ -320,5 +348,138 @@ describe("useOpenActivityTab", () => {
 
     publisher.unmount();
     expect(matchingView.result.current).toBeUndefined();
+  });
+});
+
+function pageActivity(mixed: boolean) {
+  const t = DAY_ONE;
+  const messages = [
+    outsideRow(priya("prev", t)),
+    ...(mixed
+      ? [
+          turn("mixed", t + 1, [
+            {
+              ...reply("posted-copy", t + 1, "prev"),
+              reading: "skippable",
+              externalReply: { sendId: "posted-copy", status: "posted" },
+            },
+          ]),
+        ]
+      : []),
+    ...["ask1", "ask2", "ask3", "ask4"].map((id, i) =>
+      outsideRow(priya(id, t + 4 + i)),
+    ),
+    turn("send", t + 10, [
+      post("post", t + 10, "ask4", {
+        status: "failed",
+        cause: "no_answer",
+        dismissed: false,
+      }),
+    ]),
+  ];
+  const events = [
+    ...(mixed
+      ? [
+          event("turn.started", "mixed", "prev", t + 1),
+          event("turn.completed", "mixed", null, t + 2),
+        ]
+      : []),
+    event("turn.started", "send", "ask4", t + 10),
+    event("turn.completed", "send", null, t + 11),
+  ];
+  const index = buildRowSkeleton(
+    { messages, events, chatId: "chat", activeTurnId: null },
+    transcriptPreviewProjection,
+    null,
+  );
+  const skeleton = mixed
+    ? index
+    : index.map(({ outside: _outside, ...entry }) => entry);
+  const { listed, rendered } = drawRun(
+    messages,
+    { events, activeTurn: null },
+    [],
+    asListed,
+  );
+  const project = (gap: boolean, opened: ReadonlySet<string>) =>
+    foldOutsideActivity({
+      rows: listed.map((row, ordinal) => {
+        if (gap && ordinal === (mixed ? 1 : 0)) {
+          const entry = skeleton[ordinal];
+          return {
+            kind: "placeholder",
+            entry,
+            ordinal,
+            key: entry.rowId,
+            provenance: "index",
+          };
+        }
+        return row.kind === "hydrated" ? { ...row, ordinal } : row;
+      }),
+      skeleton,
+      focused: true,
+      turnEvents: outsideTurnEvents(rendered),
+      opened,
+    });
+  const before = project(true, new Set());
+  const line = [...before.lines.values()].at(-1);
+  if (!line || line.complete) throw new Error("Expected a line after a gap");
+  return { line, project };
+}
+
+describe.each([false, true])("earlier page with mixed index = %s", (mixed) => {
+  it("keeps a failed answer visible without totals on an incomplete line", () => {
+    const { line } = pageActivity(mixed);
+    expect([line.name, ...line.counts]).toEqual(["#eng", "Not sent"]);
+  });
+
+  it("keeps Show all on the same messages when an earlier row joins the line", () => {
+    const { line, project } = pageActivity(mixed);
+    const before = project(true, new Set([line.id]));
+    expect(
+      before.rows.some(
+        (row) =>
+          row.kind === "hydrated" &&
+          row.activity?.content.kind === "preview" &&
+          row.activity.content.more,
+      ),
+    ).toBe(true);
+    const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, TAB_NAME);
+    useEpicCanvasStore.getState().openTileInTab(tabId, CHAT_TILE);
+    const open = renderHook(() => useOpenActivityTab(), {
+      wrapper: wrapper(tabId),
+    });
+    act(() => open.result.current(line, "all"));
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const tile = Object.values(canvas?.tilesByInstanceId ?? {}).find(
+      (tile) => tile?.type === "outside-activity",
+    );
+    if (!tile) throw new Error("Expected the activity tab");
+    const shared = createLegacyChatSessionHarness({
+      epicId: EPIC_ID,
+      chatId: CHAT_TILE.id,
+      hostId: CHAT_TILE.hostId,
+      snapshotHostId: CHAT_TILE.hostId,
+      userId: "viewer-a",
+    });
+    chatHandles.push(shared.handle);
+    const publisher = renderHook(
+      (view: FoldedOutsideRows) =>
+        usePublishActivityLines(CHAT_TILE.instanceId, view.lines, view.targets),
+      {
+        initialProps: before,
+        wrapper: activityPublisherWrapper(shared.handle.store, true),
+      },
+    );
+    const saved = parseTileRef(serializeTileRef(tile));
+    if (saved?.type !== "outside-activity")
+      throw new Error("Expected a restored activity tab");
+    const reader = renderHook(() =>
+      useVisibleActivityLine(shared.handle.store, true, saved),
+    );
+    expect(reader.result.current?.count).toBe(4);
+    const after = project(false, new Set());
+    publisher.rerender(after);
+    expect(reader.result.current?.count).toBe(5);
   });
 });
