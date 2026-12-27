@@ -517,6 +517,7 @@ import { noteShownTranscript } from "@/stores/chats/drawn-screen";
 import { canResumeTranscript } from "@/stores/chats/use-first-screen-loaded";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import {
+  isFromTaskHost,
   sessionWithOpening,
   type ChatOpeningTranscript,
 } from "@/stores/chats/opening-transcript";
@@ -3481,8 +3482,13 @@ function useComposerNavigationHighlight(): {
  */
 export function ChatTileSessionView(props: ChatTileSessionViewProps) {
   const tileChatKind = useChatTitleKind(props.node.id);
+  const fromTask = isFromTaskHost(
+    useMaybeOpenEpicHandle()?.hostId ?? null,
+    props.handle.servingHostId,
+  );
   const opencodeLine = useStore(props.handle.store, (s) => {
-    const chat = s.chat ?? s.openingTranscript?.chat ?? null;
+    const chat =
+      s.chat ?? (fromTask ? s.openingTranscript?.chat : null) ?? null;
     return chat === null ? null : chatOpencodeLine(chat);
   });
   const opencodeLineHeld = useStore(

@@ -17,7 +17,7 @@ export function useShowChatsAhead(
 ): void {
   const task = useMaybeOpenEpicHandle();
   const rows = text?.frame.taskChats ?? null;
-  const ahead = useRowsOfOpenTask(rows, true);
+  const ahead = useRowsOfOpenTask(rows, true, handle.servingHostId);
   const { store } = handle;
   useLayoutEffect(() => {
     if (task === null || ahead === null) return;

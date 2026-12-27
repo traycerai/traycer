@@ -105,20 +105,17 @@ const readers = new WeakMap<ChatRowsAhead, OpenChatRows>();
  * The task with `rows` among its chats, for what is drawn until its own list of
  * them is in. `areAll`: as that list will leave it if these are all it has to
  * say, which a computer sends only where it knows of all of them. `null` where
- * one of them is not `viewerUserId`'s on `hostId`: then they are no answer for
- * this task here.
+ * one of them belongs to another person. The stream must come from the
+ * task's host, but the rows themselves can be from any of the viewer's hosts.
  */
 export function chatsAheadOf(
   rows: ChatRowsAhead,
   areAll: boolean,
   viewerUserId: string | null,
-  hostId: string,
 ): OpenChatRows | null {
   if (
     viewerUserId === null ||
-    rows.some(
-      (row) => row.ownerUserId !== viewerUserId || row.originHostId !== hostId,
-    )
+    rows.some((row) => row.ownerUserId !== viewerUserId)
   ) {
     return null;
   }

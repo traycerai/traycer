@@ -1,4 +1,5 @@
 import { activityReplyReads } from "./activity-reply-reads";
+import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import {
   activityPictures,
   releaseActivityPicture,
@@ -304,6 +305,7 @@ import {
   type TranscriptWindowStore,
 } from "@/stores/chats/chat-transcript-views";
 import {
+  isFromTaskHost,
   openingTranscriptOf,
   openingWithRows,
   sessionAfterWord,
@@ -17644,11 +17646,16 @@ function buildChatSessionStore(
         wanted: () =>
           !disposed &&
           expectedPoolOwner === null &&
+          isFromTaskHost(getEpicSessionHostId(options.epicId), servingHostId) &&
           !(storeReady && get().snapshotLoaded),
         onFrame: (frame) => {
           if (
             disposed ||
             get().snapshotLoaded ||
+            !isFromTaskHost(
+              getEpicSessionHostId(options.epicId),
+              servingHostId,
+            ) ||
             !matchesChat(options, frame.epicId, frame.chatId)
           ) {
             return;

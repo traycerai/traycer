@@ -130,9 +130,14 @@ export function rowAhead(
  * of one computer's, ahead of its own list of them. The streams of two of its
  * chats bring them, and the second one goes on saying that they stand.
  */
-export function warmEpicAhead(
+export function warmEpicAhead(epicId: string, rows: ChatRowsAhead) {
+  return warmEpicBeforeList(epicId, rows, rows);
+}
+
+export function warmEpicBeforeList(
   epicId: string,
   rows: ChatRowsAhead,
+  listed: ChatRowsAhead,
 ): {
   /** The computer's word on `rows` by the first stream. */
   readonly say: (word: OpeningTaskChats["word"]) => void;
@@ -141,10 +146,10 @@ export function warmEpicAhead(
 } {
   warmEpic(epicId, []);
   const handle = handles.find((opened) => opened.epicId === epicId);
-  const [{ ownerUserId, originHostId }] = rows;
+  const [{ ownerUserId }] = rows;
   if (handle === undefined) throw new Error(`${epicId} is not warm`);
   const [first] = [rows, [...rows]].map((brought) => {
-    const ahead = chatsAheadOf(brought, true, ownerUserId, originHostId);
+    const ahead = chatsAheadOf(brought, true, ownerUserId);
     if (ahead === null) throw new Error("the rows are of one person");
     const stream = createStore<OpeningTaskChats["word"]>(() => "open");
     act(() => {
@@ -163,7 +168,7 @@ export function warmEpicAhead(
     },
     listed: () => {
       act(() => {
-        listChatRecords(handle, rows);
+        listChatRecords(handle, listed);
       });
     },
   };

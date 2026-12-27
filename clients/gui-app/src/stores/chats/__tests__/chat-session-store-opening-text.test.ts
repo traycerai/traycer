@@ -33,6 +33,7 @@ import {
   userMessage,
 } from "./held-records-host-fixture";
 import { emitOpeningState, emitOpeningText } from "./opening-text-frames";
+import * as epicSessions from "@/lib/registries/epic-session-registry";
 import {
   indexOf,
   rangeOf,
@@ -90,7 +91,13 @@ const OWN_ROW = {
 };
 const TASK_CHATS = [
   OWN_ROW,
-  { ...OWN_ROW, chatId: "another", title: "Another bot" },
+  {
+    ...OWN_ROW,
+    chatId: "another",
+    title: "Another bot",
+    origin: "foreign" as const,
+    originHostId: "away",
+  },
 ];
 
 let harness: Harness;
@@ -153,12 +160,16 @@ beforeEach(() => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
+  vi.spyOn(epicSessions, "getEpicSessionHostId").mockReturnValue(
+    "host-viewport",
+  );
   harness = createHarness("detailed", true);
   stream = streamAt(harness.session, 0);
   connect(stream);
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   harness.handle.dispose();
   useInterviewDraftStore.setState({ draftsByAddress: {} });
   vi.useRealTimers();
@@ -172,6 +183,21 @@ function paint(): void {
 }
 
 describe("a chat's text ahead of its first snapshot", () => {
+  it("asks for and accepts early text only while this computer serves the task", () => {
+    const taskHost = vi.mocked(epicSessions.getEpicSessionHostId);
+
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(true);
+    taskHost.mockReturnValue("another-computer");
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(false);
+
+    emitOpeningText(stream.callbacks, firstSnapshot({}), TASK_CHATS);
+
+    expect(openingText()).toBeNull();
+    expect(session().openingTaskChats).toBeNull();
+    taskHost.mockReturnValue(null);
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(false);
+  });
+
   it("leaves a half-typed answer to an open question as it is, also after the yes", () => {
     halfAnswer("question-1");
     const asked = firstSnapshot({

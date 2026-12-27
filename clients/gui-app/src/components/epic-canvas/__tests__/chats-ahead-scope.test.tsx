@@ -49,7 +49,14 @@ function surfaces(...names: readonly string[]) {
 beforeEach(() => {
   warmEpic(EPIC, []);
   word = createStore(() => "open");
-  const ahead = chatsAheadOf([rowAhead("bot", {})], true, "viewer", "host-a");
+  const ahead = chatsAheadOf(
+    [
+      rowAhead("bot", {}),
+      rowAhead("away", { origin: "foreign", originHostId: "host-b" }),
+    ],
+    true,
+    "viewer",
+  );
   if (ahead === null) throw new Error("the rows are of one person");
   getOpenEpicRegistry()
     .peek(EPIC)

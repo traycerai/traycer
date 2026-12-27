@@ -9,8 +9,10 @@ import {
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import {
+  isFromTaskHost,
   sessionWithOpening,
   type ChatOpeningTranscript,
 } from "@/stores/chats/opening-transcript";
@@ -67,6 +69,8 @@ export function useOpeningText(
       ({ chatId }) => chatId === handle.chatId,
     ),
   );
+  const taskHost = useMaybeOpenEpicHandle()?.hostId ?? null;
+  if (!isFromTaskHost(taskHost, handle.servingHostId)) return null;
   const isDrawn = text !== null && text.frame === drawn?.frame;
   const draws =
     isDrawn ||

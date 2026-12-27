@@ -303,7 +303,7 @@ function sendAhead(rows: ChatRowsAhead): {
   readonly say: (word: OpeningTaskChats["word"]) => void;
 } {
   const stream = createStore<OpeningTaskChats["word"]>(() => "open");
-  const ahead = chatsAheadOf(rows, true, OWNER_ID, HOST_ID);
+  const ahead = chatsAheadOf(rows, true, OWNER_ID);
   if (ahead === null) throw new Error("the rows are the person's own");
   act(() => {
     handle.store.getState().showChatsAhead(ahead, {

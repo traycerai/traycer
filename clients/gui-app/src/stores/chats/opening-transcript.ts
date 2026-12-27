@@ -10,6 +10,15 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
+/** A chat stream on another host must wait for its own access check.
+ * During a handoff the established session still serves the task. */
+export function isFromTaskHost(
+  taskHostId: string | null,
+  servingHostId: string | undefined,
+): boolean {
+  return taskHostId !== null && servingHostId === taskHostId;
+}
+
 type OpeningRows = Pick<
   ChatSessionState,
   "messages" | "events" | "transcriptRowContext" | "transcriptWindow"
@@ -60,12 +69,11 @@ export interface OpeningTaskChats {
    */
   readonly rows: ChatOpeningTranscriptFrame["taskChats"];
   /**
-   * The host's last word on them. `open`: it shows them, and knows of nobody
-   * else and no other computer with a part in the task. `frozen`: that may no
-   * longer hold, so what is drawn stays and nothing is added. `questioned`: so
-   * it stays while the host, refused the task, asks why. `ended`: it shows them
-   * no more. An opened chat's own row remains, by which its tile draws it as
-   * what it is until the task has listed it.
+   * While `open`, only the viewer is known to have a part in the task.
+   * When `frozen`, what is drawn stays and nothing is added. The same holds
+   * while `questioned`, until the host learns why access was refused.
+   * Once `ended`, only an opened chat's own row remains so its tile can
+   * draw it until the task has listed it.
    */
   readonly word: "open" | "frozen" | "questioned" | "ended";
 }

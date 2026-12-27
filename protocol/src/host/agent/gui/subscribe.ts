@@ -24,6 +24,7 @@ import {
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+  CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -9671,9 +9672,9 @@ function validOpeningSuffix(snapshot: {
  *
  * `taskChats` is every chat of the task as `epic.listChatRecords` lists them,
  * so that the list beside the chat can be drawn with it. The host sends the
- * frame only where it knows of nobody else and no other computer with a part in
- * the task. `publicId` is `null` in each of them: the host may have to ask for
- * those. The list's own answer replaces them.
+ * frame only for a task known to belong to the viewer alone. Below 1.77 every
+ * chat must be on this host. From 1.77 the list may include the viewer's
+ * other computers. Each `publicId` stays `null` until the list answers.
  *
  * The row index follows in `skeletonChunk` frames of the same epoch, and
  * `loadRange` is answered in it, until an `openingTranscriptState` says not.
@@ -12154,6 +12155,19 @@ export const chatSubscribeV176 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV175.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV176,
   clientFrameSchema: chatSubscribeV175.clientFrameSchema,
+});
+
+/** The owner's other computers can appear in the opening list. The
+ * frame is unchanged. An earlier window still needs every chat on this host. */
+export const chatSubscribeV177 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR,
+  },
+  openRequestSchema: chatSubscribeV176.openRequestSchema,
+  serverFrameSchema: chatSubscribeV176.serverFrameSchema,
+  clientFrameSchema: chatSubscribeV176.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasLive = [

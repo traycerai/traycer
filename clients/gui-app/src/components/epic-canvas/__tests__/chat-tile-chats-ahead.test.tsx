@@ -3,10 +3,13 @@
  * that sends them beside the chat's text while it asks the cloud.
  */
 import "./chat-tile-queue-edit-stubs";
-import { act, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { act, screen, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useOpeningText } from "../renderers/use-opening-text";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import * as epicSessions from "@/lib/registries/epic-session-registry";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { emitOpeningState } from "@/stores/chats/__tests__/opening-text-frames";
 import type { ChatRowsAhead } from "@/stores/epics/open-epic/chats-ahead";
@@ -29,6 +32,7 @@ import {
   listRows,
   loadingState,
   NEWEST,
+  openPagedTile,
   openUnlistedTile,
   resetPagedTileTest,
   rowId,
@@ -77,7 +81,7 @@ const asThread = (anchorMessageId: string | undefined): ChatRowsAhead => [
 ];
 
 function task(): OpenEpicStoreHandle {
-  const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+  const handle = epicSessions.__getOpenEpicRegistryForTests().get(EPIC_ID);
   if (handle === null) throw new Error("expected the open task");
   return handle;
 }
@@ -172,6 +176,74 @@ describe("before the task says which chats it has", () => {
     emitPaged(stream, CHAT_ROWS, TAIL_FROM, []);
     await answerAll(stream, CHAT_ROWS);
     expect(rowsOnScreen()).toContain(rowId(NEWEST));
+  });
+
+  it("waits for the snapshot when the opened bot runs on a different computer from the task", async () => {
+    const stream = await openPagedTile();
+    epicSessions.handleHostIds.set(task(), "task-host");
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(false);
+    await sendText(stream, asBot());
+    expect(loadingState()).not.toBeNull();
+    expect(chatsShown()).toEqual([]);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    emitPaged(stream, CHAT_ROWS, TAIL_FROM, []);
+    await answerAll(stream, CHAT_ROWS);
+    expect(rowsOnScreen()).toContain(rowId(NEWEST));
+  });
+
+  it.each(["before drawing", "once drawn", "while hidden"])(
+    "leaves the opening text behind when the task moves %s",
+    async (when) => {
+      await openOnText(asBot);
+      const handle = getChatSessionRegistry().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        laneHostId(),
+      );
+      if (!handle) throw new Error("Expected a chat session");
+      const text = handle.store.getState().openingTranscript;
+      expect(text).not.toBeNull();
+      let current = task();
+      const { result, rerender } = renderHook(
+        () =>
+          useOpeningText({
+            handle,
+            hostId: laneHostId(),
+            tileInstanceId: "tile",
+            wanted: "focused",
+            opening: { savedPlace: null, oldHistory: null },
+            carried: false,
+            drawn: when === "before drawing" ? null : text,
+            visible: when !== "while hidden",
+          }),
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <epicSessions.EpicSessionContext value={current}>
+              {children}
+            </epicSessions.EpicSessionContext>
+          ),
+        },
+      );
+      expect(result.current).toBe(text);
+      current = { ...current, hostId: "new-task-host" };
+      rerender();
+      expect(result.current).toBeNull();
+    },
+  );
+
+  it("shows remote bots with the text and box and takes them all away together", async () => {
+    const stream = await openOnText(() => [
+      ...asBot(),
+      row("away", "Remote", { origin: "foreign", originHostId: "other-host" }),
+    ]);
+    expect(chatsShown()).toEqual([CHAT_ARTIFACT.id, "away"]);
+    expect(rowsOnScreen()).toContain(rowId(NEWEST));
+    expect(screen.queryByTestId("composer-editor")).not.toBeNull();
+    sayState(stream, "ended");
+    await settleLegendList();
+    expect(chatsShown()).toEqual([]);
+    expect(listRows()).toBe(0);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
   });
 
   it("shows the task its chats with the text, until the host ends both", async () => {

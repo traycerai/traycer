@@ -115,3 +115,6 @@ export const CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR = 75;
 
 /** Outside activity on both indexes and the reading mark on accepted replies. */
 export const CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR = 76;
+
+/** The opening list may include the same person's chats on other hosts. */
+export const CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR = 77;

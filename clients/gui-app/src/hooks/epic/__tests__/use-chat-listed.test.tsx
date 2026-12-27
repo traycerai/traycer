@@ -55,7 +55,10 @@ function row(chatId: string, pendingMove: boolean) {
 const ROWS = [row(CHAT.chatId, false), row("converting", true)];
 
 /** Opens the chat's own stream, which has brought `ROWS`; the answer closes it. */
-function openStream(word: OpeningTaskChats["word"]): () => void {
+function openStream(
+  word: OpeningTaskChats["word"],
+  servingHostId: string,
+): () => void {
   const registry = __getChatSessionRegistryForTests();
   const { handle } = createLegacyChatSessionHarness({
     ...CHAT,
@@ -63,15 +66,18 @@ function openStream(word: OpeningTaskChats["word"]): () => void {
     userId: VIEWER,
   });
   handle.store.setState({ openingTaskChats: { rows: ROWS, word } });
-  registry.acquire({ ...CHAT, scopeKey: "tile" }, () => handle);
+  registry.acquire({ ...CHAT, scopeKey: "tile" }, () => ({
+    ...handle,
+    servingHostId,
+  }));
   return () => {
     registry.forceReleaseWhere(EPIC, () => true);
   };
 }
 
 /** Shows the viewer's chat ahead of the task's list; the answer ends that by a word. */
-function nameChat(): (last: "ended" | "lost") => void {
-  const ahead = chatsAheadOf(ROWS, true, VIEWER, CHAT.hostId);
+function nameChat(rows: typeof ROWS): (last: "ended" | "lost") => void {
+  const ahead = chatsAheadOf(rows, true, VIEWER);
   if (ahead === null) throw new Error("the row is the viewer's own");
   const ends = new Set<() => void>();
   let word: "open" | "ended" | "lost" = "open";
@@ -121,6 +127,21 @@ afterEach(() => {
 });
 
 describe("whether a chat is there to be opened before the task lists it", () => {
+  it("lets a pressed bot elsewhere open its own stream before the task lists it", () => {
+    const { result } = ask({ ...CHAT, hostId: "away" });
+    expect(result.current).toBe(false);
+    nameChat([
+      { ...row(CHAT.chatId, false), origin: "foreign", originHostId: "away" },
+    ]);
+    expect(result.current).toBe(true);
+  });
+
+  it("does not take a task list from a stream served elsewhere", () => {
+    const close = openStream("open", "away");
+    expect(ask(CHAT).result.current).toBe(false);
+    act(close);
+  });
+
   it("no, before anything named it", () => {
     expect(ask(CHAT).result.current).toBe(false);
   });
@@ -132,7 +153,7 @@ describe("whether a chat is there to be opened before the task lists it", () => 
     "yes once chats ahead of the list named it, also when %s",
     (_, last, left) => {
       const { result } = ask(CHAT);
-      const end = nameChat();
+      const end = nameChat(ROWS);
       expect(result.current).toBe(true);
 
       end(last);
@@ -148,7 +169,7 @@ describe("whether a chat is there to be opened before the task lists it", () => 
   ] as const)(
     "of a chat that its own stream named, which is %s: %s",
     (word, there) => {
-      const close = openStream(word);
+      const close = openStream(word, CHAT.hostId);
       expect(ask(CHAT).result.current).toBe(there);
       act(close);
     },
@@ -156,7 +177,7 @@ describe("whether a chat is there to be opened before the task lists it", () => 
 
   it("no for one that its computer still converts", () => {
     const { result } = ask({ ...CHAT, chatId: "converting" });
-    nameChat();
+    nameChat(ROWS);
     expect(result.current).toBe(false);
   });
 
@@ -166,7 +187,7 @@ describe("whether a chat is there to be opened before the task lists it", () => 
     ["another person's", { ownerUserId: "viewer-b" }],
   ])("no for %s, though the first one was named", (_, change) => {
     const { result, rerender } = ask(CHAT);
-    nameChat();
+    nameChat(ROWS);
     rerender({ ...CHAT, ...change });
     expect(result.current).toBe(false);
   });
@@ -180,7 +201,7 @@ describe("whether a chat is there to be opened before the task lists it", () => 
     "forgets it when the tile has asked about another %s meanwhile",
     (_, change) => {
       const { result, rerender } = ask(CHAT);
-      nameChat()("ended");
+      nameChat(ROWS)("ended");
       rerender({ ...CHAT, ...change });
       expect(result.current).toBe(false);
 
@@ -191,7 +212,7 @@ describe("whether a chat is there to be opened before the task lists it", () => 
 
   it("keeps it when the tile learns whose chat it is, until it no longer says so", () => {
     const { result, rerender } = ask({ ...CHAT, ownerUserId: undefined });
-    nameChat()("ended");
+    nameChat(ROWS)("ended");
     expect(result.current).toBe(true);
     rerender(CHAT);
     expect(result.current).toBe(true);
@@ -202,7 +223,7 @@ describe("whether a chat is there to be opened before the task lists it", () => 
 
   it("forgets it when somebody else has signed in meanwhile", () => {
     const { result } = ask(CHAT);
-    nameChat()("ended");
+    nameChat(ROWS)("ended");
     signIn("viewer-b");
     expect(result.current).toBe(false);
 

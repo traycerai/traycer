@@ -4,6 +4,7 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import type { OpenChatRows } from "@/providers/open-chat-rows-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { isFromTaskHost } from "@/stores/chats/opening-transcript";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   chatsAheadOf,
@@ -22,25 +23,26 @@ export function useChatsAhead(): OpenChatRows | null {
 
 /**
  * `rows` as the open task's own (`areAll`: as all it has), where they are its
- * viewer's and its computer's.
+ * viewer's and the stream came from this task's host.
  */
 export function useRowsOfOpenTask(
   rows: ChatRowsAhead | null,
   areAll: boolean,
+  servingHostId: string | undefined,
 ): OpenChatRows | null {
   const hostId = useMaybeOpenEpicHandle()?.hostId ?? null;
   const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
   return useMemo(
     () =>
-      rows === null || hostId === null
+      rows === null || !isFromTaskHost(hostId, servingHostId)
         ? null
-        : chatsAheadOf(rows, areAll, viewerUserId, hostId),
-    [areAll, hostId, rows, viewerUserId],
+        : chatsAheadOf(rows, areAll, viewerUserId),
+    [areAll, hostId, rows, viewerUserId, servingHostId],
   );
 }
 
 /** The chats that `chat`'s stream, which opens with the task, brings ahead of its tile. */
-function useRowsOfSession(chat: OpenChatAddress): ChatRowsAhead | null {
+function useRowsOfSession(chat: OpenChatAddress): OpenChatRows | null {
   const session = useExistingChatSessionHandle(
     chat.epicId,
     chat.chatId,
@@ -51,10 +53,11 @@ function useRowsOfSession(chat: OpenChatAddress): ChatRowsAhead | null {
       session === null ? () => undefined : session.store.subscribe(listener),
     [session],
   );
-  return useSyncExternalStore(subscribe, () => {
+  const rows = useSyncExternalStore(subscribe, () => {
     const brought = session?.store.getState().openingTaskChats ?? null;
     return brought === null || brought.word === "ended" ? null : brought.rows;
   });
+  return useRowsOfOpenTask(rows, true, session?.servingHostId);
 }
 
 interface OpenChatAddress {
@@ -99,7 +102,7 @@ export function useChatListed(
 ): boolean {
   const { epicId, chatId, hostId, ownerUserId } = chat;
   const shown = useChatsAhead();
-  const brought = useRowsOfOpenTask(useRowsOfSession(chat), true);
+  const brought = useRowsOfSession(chat);
   const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
   const named = useMaybeEpicStore((state) => {
     for (const ahead of [shown, brought]) {

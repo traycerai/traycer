@@ -5667,7 +5667,7 @@ describe("<ChatTile />", () => {
       "owner-1",
     ).handle;
     const rows = [chatRowAhead(chatStarterRecord(null), { pendingMove: true })];
-    const ahead = chatsAheadOf(rows, true, "owner-1", HOST_ID);
+    const ahead = chatsAheadOf(rows, true, "owner-1");
     if (ahead === null) throw new Error("the row is the viewer's own");
     epicSession.store.getState().showChatsAhead(ahead, {
       word: () => "open",
