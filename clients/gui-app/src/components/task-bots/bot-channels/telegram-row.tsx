@@ -430,26 +430,46 @@ function EditorControls(
           setButton={setMoreButton}
         />
       </div>
-      <ConfirmDestructiveDialog
-        open={
-          question === "asked" ||
-          (question === "confirmed" && telegram.removing)
-        }
-        onOpenChange={(open) => setQuestion(open ? "asked" : "closed")}
-        title={`Remove Telegram from ${props.botName}?`}
-        description={removalText(connected)}
-        cascadeSummary={null}
-        actionLabel="Remove"
-        isPending={telegram.removing}
-        dismissableWhilePending
-        blockedReason={null}
-        returnFocusTo={moreButton}
-        onConfirm={() => {
-          setQuestion("confirmed");
-          telegram.remove();
-        }}
+      <TelegramRemoveQuestion
+        botName={props.botName}
+        connected={connected}
+        telegram={telegram}
+        opener={moreButton}
+        question={question}
+        setQuestion={setQuestion}
       />
     </>
+  );
+}
+
+export function TelegramRemoveQuestion(props: {
+  readonly botName: string;
+  readonly connected: Connected;
+  readonly telegram: BotTelegram;
+  readonly opener: HTMLElement | null;
+  readonly question: "closed" | "asked" | "confirmed";
+  readonly setQuestion: (next: "closed" | "asked" | "confirmed") => void;
+}): ReactNode {
+  const { connected, telegram, question, setQuestion } = props;
+  return (
+    <ConfirmDestructiveDialog
+      open={
+        question === "asked" || (question === "confirmed" && telegram.removing)
+      }
+      onOpenChange={(open) => setQuestion(open ? "asked" : "closed")}
+      title={`Remove Telegram from ${props.botName}?`}
+      description={removalText(connected)}
+      cascadeSummary={null}
+      actionLabel="Remove"
+      isPending={telegram.removing}
+      dismissableWhilePending
+      blockedReason={null}
+      returnFocusTo={props.opener}
+      onConfirm={() => {
+        setQuestion("confirmed");
+        telegram.remove();
+      }}
+    />
   );
 }
 

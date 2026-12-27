@@ -95,7 +95,7 @@ describe("a connector right after its Disconnect", () => {
     },
     {
       name: "Notion",
-      disconnect: "Disconnect",
+      disconnect: "Disconnect for Acme",
       mount: () => mountBrowserSignIn("notion", Promise.resolve()),
     },
   ])(
