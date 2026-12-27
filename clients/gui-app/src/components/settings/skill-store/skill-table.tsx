@@ -5,6 +5,7 @@ import type {
 } from "@/lib/skill-store/skill-store-answers";
 import { useSkillBulkChange } from "@/hooks/skill-store/use-skill-bulk-change";
 import { needsApproval } from "@/lib/skill-store/skill-store-words";
+import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { RowsNearScreen } from "./rows-near-screen";
 import type { ListRow } from "./skill-list-model";
@@ -42,7 +43,11 @@ import { withFold } from "./table-values";
 import { useSkillTicks } from "./use-skill-ticks";
 
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[1rem_minmax(0,1.9fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(8.5rem,0.7fr)_4.25rem]",
+  grid: cn(
+    // At medium width the names keep their room, and descriptions end earlier.
+    "@xl/skills:gap-x-3 @xl/skills:grid-cols-[1rem_minmax(0,1.2fr)_minmax(0,1.1fr)_minmax(0,1.1fr)_8.25rem_4.25rem]",
+    "@3xl/skills:gap-x-4 @3xl/skills:grid-cols-[1rem_minmax(0,1.9fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(8.5rem,0.7fr)_4.25rem]",
+  ),
   count: 6,
 };
 
@@ -125,6 +130,7 @@ export function SkillTable(props: {
       words={SORT_WORDS[column]}
       runsDown={false}
       sort={sort}
+      align="start"
       className={className}
       onSort={(pressed) =>
         onView((set) => ({

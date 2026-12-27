@@ -27,6 +27,7 @@ import {
   type TableColumns,
 } from "./skill-table-parts";
 import { TableRowsBody, TableRowsTools } from "./table-rows";
+import { underHeadings } from "./under-headings";
 import { useTableRows } from "./use-table-rows";
 
 /**
@@ -128,6 +129,7 @@ function HistoryTable(props: {
     groupings: historyGroupings(props.now),
     opensGroupedBy: BY_DAY,
   });
+  const columns = table.groupBy === null ? COLUMNS : underHeadings(COLUMNS);
   if (table.all === 0)
     return (
       <p className="text-ui-sm text-muted-foreground">
@@ -144,9 +146,9 @@ function HistoryTable(props: {
       />
       <TableBox label="History" rowCount={table.rowCount}>
         <div className="@max-xl/skills:sr-only">
-          <TableHeads columns={COLUMNS}>
+          <TableHeads columns={columns}>
             {HEADS.map((head) => (
-              <span key={head} role="columnheader">
+              <span key={head} role="columnheader" className="last:text-end">
                 {head}
               </span>
             ))}
@@ -156,12 +158,12 @@ function HistoryTable(props: {
         <div className="@max-xl/skills:-mt-px">
           <TableRowsBody
             table={table}
-            columns={COLUMNS}
+            columns={columns}
             noneMatch="Nothing matches."
             renderRow={(entry, rowIndex) => (
               <HistoryRow
                 key={entry.key}
-                columns={COLUMNS}
+                columns={columns}
                 entry={entry}
                 search={table.search}
                 rowIndex={rowIndex}

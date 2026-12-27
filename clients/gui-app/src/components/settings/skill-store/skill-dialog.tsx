@@ -418,7 +418,7 @@ export function SkillDialogFrame(props: {
             focusPanelRatherThanAppliesTo(event);
         }}
       >
-        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 py-3 ps-4 pe-3">
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 py-3 ps-5 pe-3">
           <div className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 sm:basis-0">
             <DialogTitle className="max-w-full min-w-0 truncate">
               {props.name}
@@ -585,7 +585,7 @@ function SkillDialogStrip(props: {
   readonly action: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 py-1.5 ps-4 pe-3">
+    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 py-1.5 ps-5 pe-3">
       <p className="min-w-0 flex-1 wrap-anywhere">{props.children}</p>
       {props.action}
     </div>
@@ -601,8 +601,12 @@ function SkillDialogTabs(props: {
     props.opensOnHistory && props.history !== null ? "history" : "skill";
   return (
     <Tabs defaultValue={opensOn} className="min-h-0 flex-1 gap-0">
-      <div className="shrink-0 px-4 pt-2">
-        <TabsList variant="line" className="w-full justify-start">
+      <div className="shrink-0 pt-2">
+        <TabsList
+          variant="line"
+          inset="dialog"
+          className="w-full justify-start"
+        >
           <TabsTrigger value="skill" className="flex-none">
             Skill
           </TabsTrigger>

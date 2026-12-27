@@ -164,7 +164,7 @@ export function SkillSelectionActions(props: {
         <Button
           ref={fromDelete.opener}
           type="button"
-          variant="outline"
+          variant="destructive"
           size="sm"
           aria-disabled={busy || undefined}
           {...unavailableAria(noBin)}

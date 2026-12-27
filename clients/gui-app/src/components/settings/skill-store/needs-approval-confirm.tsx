@@ -160,7 +160,7 @@ export function BulkSettleConfirmDialog(props: {
         aria-describedby={undefined}
         className="flex max-h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,34rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,34rem,var(--safe-area-width))]"
       >
-        <div className="flex min-w-0 shrink-0 items-start gap-2.5 py-3 ps-4 pe-3">
+        <div className="flex min-w-0 shrink-0 items-start gap-2.5 py-3 ps-5 pe-3">
           <DialogTitle className="min-w-0 flex-1">{spec.title}</DialogTitle>
           <DialogClose asChild>
             <Button
@@ -174,7 +174,7 @@ export function BulkSettleConfirmDialog(props: {
             </Button>
           </DialogClose>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 pb-4">
           {spec.competing.map((row) => (
             <Told
               key={row.skill.skillId}
@@ -208,7 +208,7 @@ export function BulkSettleConfirmDialog(props: {
         <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2">
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             disabled={props.pending}
             onClick={props.onClose}
           >

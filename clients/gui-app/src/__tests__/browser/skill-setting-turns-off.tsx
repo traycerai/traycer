@@ -63,6 +63,7 @@ export function Fixture(): ReactElement {
         memberReadOnly={false}
         pending={false}
         ariaLabel="Skill setting"
+        paused={null}
         onChange={setValue}
       />
       {reviewed ? <p>The review opened.</p> : null}

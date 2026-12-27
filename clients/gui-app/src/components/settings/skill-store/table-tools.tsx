@@ -27,7 +27,7 @@ export function TableSearch(props: {
 }): ReactNode {
   const { field, label, value, onChange } = props;
   return (
-    <InputGroup className="h-8 w-full sm:max-w-60">
+    <InputGroup className="h-7 w-full sm:max-w-60">
       <InputGroupAddon align="inline-start">
         <Search className="size-3.5" aria-hidden />
       </InputGroupAddon>
