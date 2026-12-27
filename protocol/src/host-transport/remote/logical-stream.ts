@@ -1,3 +1,4 @@
+import { HOST_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
 import type { StreamWebSocketLike } from "../stream-websocket";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -350,8 +351,13 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     if (this.isDisposed()) {
       return false;
     }
-    handler(envelope, binaryPayload);
-    return true;
+    try {
+      handler(envelope, binaryPayload);
+      return true;
+    } catch (error) {
+      this.handlerFailed(error);
+      return false;
+    }
   }
 
   /**
@@ -488,7 +494,35 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     this.statusReason = reason;
     const handler = this.statusHandler;
     if (handler !== null) {
-      handler(next, reason, retryCause, continuity);
+      try {
+        handler(next, reason, retryCause, continuity);
+      } catch (error) {
+        this.handlerFailed(error);
+      }
     }
+  }
+
+  private handlerFailed(error: unknown): void {
+    // Host-to-host tunnels retain their transport's failure handling.
+    if (this.method === HOST_TUNNEL_OPEN_METHOD) throw error;
+    // A handler can include private frame contents in its error message.
+    let frames = "";
+    try {
+      if (error instanceof Error) {
+        frames = (error.stack ?? "")
+          .replace(error.message, "")
+          .split("\n")
+          .filter((line) => /^\s+at |@.+:\d+:\d+$/.test(line))
+          .join("\n");
+      }
+    } catch {
+      // Even a thrown object's stack accessor can throw.
+    }
+    console.error(
+      `[remote-session] stream handler threw method=${this.method} streamId=${this.streamId}\n${frames}`,
+    );
+    // The handler may have applied only part of the frame. A caller close
+    // retires this id without replaying the same failure on every reconnect.
+    this.close();
   }
 }

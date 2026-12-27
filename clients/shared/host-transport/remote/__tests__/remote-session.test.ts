@@ -15785,15 +15785,7 @@ describe("RemoteSession refused attach grant", () => {
   );
 });
 
-/**
- * The remote carrier reports `open` only with the host's first frame, while
- * the SUBSCRIBE went out earlier. These hosts receive the SUBSCRIBE and answer
- * nothing, then the connection drops: the host has the start request, and a
- * replay of it would start the work twice. Each case then opens a second
- * subscription of the same method after the reconnect, so every subscribe the
- * reconnect sent has reached the relay before the list is read.
- */
-describe("RemoteSession: a start request sent and never answered", () => {
+describe("RemoteSession subscription lifetime", () => {
   function startSession(): {
     readonly relay: FakeRelayHost;
     readonly session: RemoteSession<
@@ -15890,6 +15882,82 @@ describe("RemoteSession: a start request sent and never answered", () => {
     await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
   }
 
+  it.each(["open", "frame"])(
+    "isolates a throwing browser %s handler from a sibling on the same connection",
+    async (failure) => {
+      const { relay, session, streamClient } = startSession();
+      const log = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      onTestFinished(() => {
+        session.close();
+        log.mockRestore();
+      });
+      // An older preload exposes browserView without the new registration method.
+      const browserView: Record<string, () => null> = {};
+      const closed = vi.fn();
+      new BrowserSessionsStreamClient({
+        wsStreamClient: streamClient,
+        scope: { kind: "independent" },
+        registerLoginRemoval: () =>
+          failure === "open"
+            ? browserView["registerDirectLoginRemoval"]()
+            : null,
+        callbacks: {
+          onConnectionStatus: (status, reason) => {
+            if (status === "closed") closed(reason);
+          },
+          onServerFrame: () => {
+            if (failure === "frame") throw new Error("private frame text");
+          },
+        },
+      });
+      const received = vi.fn();
+      new BrowserSessionsStreamClient({
+        wsStreamClient: streamClient,
+        scope: { kind: "epic", epicId: "task" },
+        callbacks: {
+          onConnectionStatus: () => undefined,
+          onServerFrame: received,
+        },
+      });
+      await vi.waitFor(
+        () => expect(relay.subscribeStreamIds).toHaveLength(2),
+        WAIT,
+      );
+      const [broken, healthy] = relay.subscribeStreamIds;
+      const frame = { kind: "snapshot", hasBinaryPayload: false, sessions: [] };
+      await relay.sendStreamFrame(broken, frame, null, QosClass.INTERACTIVE);
+      await relay.sendStreamFrame(healthy, frame, null, QosClass.INTERACTIVE);
+      await vi.waitFor(() => expect(received).toHaveBeenCalledOnce(), WAIT);
+      expect(closed).toHaveBeenCalledWith({ kind: "caller" });
+      expect(relay.openBearers).toHaveLength(1);
+      expect(log).toHaveBeenCalledOnce();
+      const report = log.mock.calls.flat().join(" ");
+      expect(report).toContain("browser.sessions");
+      expect(report).toContain(`streamId=${broken}`);
+      expect(report).toContain("browser-sessions-stream-client");
+      expect(report).not.toContain("private frame text");
+      await dropAndReconnect(relay, session);
+      await vi.waitFor(
+        () => expect(relay.subscribeParams).toHaveLength(3),
+        WAIT,
+      );
+      expect(relay.subscribeParams.at(-1)).toEqual({
+        scope: { kind: "epic", epicId: "task" },
+      });
+    },
+    TEST_BUDGET_MS,
+  );
+
+  /**
+   * The remote carrier reports `open` only with the host's first frame, while
+   * the SUBSCRIBE went out earlier. These hosts receive the SUBSCRIBE and answer
+   * nothing, then the connection drops: the host has the start request, and a
+   * replay of it would start the work twice. Each case then opens a second
+   * subscription of the same method after the reconnect, so every subscribe the
+   * reconnect sent has reached the relay before the list is read.
+   */
   it(
     "re-opens a batch delete as observe, never re-sending its start",
     async () => {
