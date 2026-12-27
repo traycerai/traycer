@@ -1,6 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it } from "vitest";
 import { folderRepository, writableRepository } from "./skill-repository-world";
 import {
@@ -305,6 +306,25 @@ describe("SO3: the folder new skills go to", () => {
       await closed();
     },
   );
+
+  it("closes and says nothing where the folder arrived and only its answer was lost", async () => {
+    const shell = shellRaisingIn(null);
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+    const dialog = await openFolder(user);
+    await typeFolder(user, dialog, "ops");
+    shell.losing.add("settings");
+
+    await user.click(apply(dialog));
+
+    await closed();
+    act(() => {
+      toast.info("after the change");
+    });
+    await findNotice("after the change");
+    expect(noticeIsShown("Couldn't change how new skills start.")).toBe(false);
+    expect(field(await openFolder(user)).value).toBe("ops");
+  });
 
   it("says that it could not be saved where Traycer gives no answer, and keeps the window", async () => {
     const shell = shellRaisingIn(null);

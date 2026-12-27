@@ -244,44 +244,59 @@ describe("SO6: how the skills a followed repository adds later start", () => {
     },
   );
 
-  it("sends a pick as one press, sends off alone, and changes no skill that is here", async () => {
+  const sent = (to: object) => ({
+    setting: "later_repository_skills",
+    sourceId: "repo-writable",
+    to,
+  });
+
+  async function shows(shell: SkillStoreShell, words: string): Promise<void> {
+    await waitFor(() => {
+      expect(picker(newFrom(HANDLE)).textContent).toBe(words);
+      expect(shell.calls.at(-1)?.route).not.toBe("settings");
+    });
+  }
+
+  it("sends only the mode while they are on, off alone, and the mode then on as one press from off", async () => {
     const shell = shellWith([writableRepository()]);
     shell.skills = [listedSkill({ skillId: "notes" })];
     await openSources(shell, "admin");
     const user = userEvent.setup();
-    const sent = (to: object) => ({
-      setting: "later_repository_skills",
-      sourceId: "repo-writable",
-      to,
-    });
-    const shows = async (words: string) => {
-      await waitFor(() => {
-        expect(picker(newFrom(HANDLE)).textContent).toBe(words);
-        expect(shell.calls.at(-1)?.route).not.toBe("settings");
-      });
-    };
 
     await pick(user, newFrom(HANDLE), PROPOSING);
-    await shows(PROPOSING);
+    await shows(shell, PROPOSING);
     await pick(user, newFrom(HANDLE), OFF_UNTIL);
-    await shows("off until you turn them on");
+    await shows(shell, "off until you turn them on");
     await pick(user, newFrom(HANDLE), "Auto-update");
-    await shows("Auto-update");
+    await shows(shell, "Auto-update");
 
     expect(settingsSent(shell)).toEqual([
       sent({ set: "agents_propose", agentsPropose: true }),
-      sent({ set: "on", on: true }),
       sent({ set: "on", on: false }),
       sent({ set: "agents_propose", agentsPropose: false }),
       sent({ set: "on", on: true }),
     ]);
-    const [first, second, third, fourth, fifth] = pressesSent(shell);
-    expect(second).toBe(first);
-    expect(fifth).toBe(fourth);
-    expect(new Set([first, third, fourth]).size).toBe(3);
+    const [first, second, third, fourth] = pressesSent(shell);
+    expect(fourth).toBe(third);
+    expect(new Set([first, second, third]).size).toBe(3);
     expect(changesAsked(shell).filter((route) => route !== "settings")).toEqual(
       [],
     );
+  });
+
+  it("leaves them off where another admin turned them off since the page read them", async () => {
+    const shell = shellWith([writableRepository()]);
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+    // Another admin, which this page has not read yet.
+    shell.repositories = [{ ...writableRepository(), follow: { laterOn: false } }];
+
+    await pick(user, newFrom(HANDLE), PROPOSING);
+
+    await shows(shell, "off until you turn them on");
+    expect(settingsSent(shell)).toEqual([
+      sent({ set: "agents_propose", agentsPropose: true }),
+    ]);
   });
 });
 

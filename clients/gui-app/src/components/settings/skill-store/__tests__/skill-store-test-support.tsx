@@ -679,6 +679,8 @@ export class SkillStoreShell {
    * does; the bytes; or null, where the server could not read them.
    */
   entryFile: "unsent" | "sent" | "unread" = "unsent";
+  /** Routes whose change arrives and whose answer is lost on the way back. */
+  losing = new Set<SkillsRoute>();
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
   /** The entries `log` answers for History, and for the bell, as the server sends them. */
@@ -797,6 +799,7 @@ export class SkillStoreShell {
         : undefined);
     if (failing !== undefined) return failing;
     const answer = this.answerTo(route, fields);
+    if (this.losing.has(route)) return { kind: "no_response" };
     return {
       kind: "answered",
       status: answer.status,

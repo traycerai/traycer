@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it } from "vitest";
 import { writableRepository } from "./skill-repository-world";
 import {
@@ -39,9 +40,13 @@ import {
   sourcesTable,
 } from "./skill-settings-test-support";
 import {
+  ACME_PLACE,
   SkillStoreShell,
+  botRow,
+  environmentRow,
   findNotice,
   mountSkillsPage,
+  noticeIsShown,
   openPageTab,
   PICKER_NAME,
   unmountSkillsPage,
@@ -54,6 +59,20 @@ const REPOSITORIES_UNREAD = "Couldn't read Acme's repositories.";
 
 const HANDLE = "acme/skills";
 
+/** Picks "only some" in the open "Who gets it", with these tasks and bots. */
+async function pickOnly(
+  user: UserEvent,
+  boxes: readonly string[],
+): Promise<void> {
+  const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
+  await user.click(
+    within(panel).getByRole("radio", { name: "Only some tasks and bots" }),
+  );
+  for (const box of boxes)
+    await user.click(await within(panel).findByRole("checkbox", { name: box }));
+  await user.click(within(panel).getByRole("button", { name: "Apply" }));
+}
+
 /** The button that says who gets the skills that `acme/skills` adds later. */
 function reach(): HTMLElement {
   return within(sourceRow(HANDLE)).getByRole("button", {
@@ -65,9 +84,14 @@ function more(): HTMLElement {
   return screen.getByRole("button", { name: moreFor(HANDLE) });
 }
 
-/** A team following `acme/skills`, with every setting a control can show. */
+/** A team following `acme/skills`, with every setting a control can show, and a bot to pick. */
 function teamShell(): SkillStoreShell {
-  return shellWith([writableRepository()]);
+  const shell = shellWith([writableRepository()]);
+  shell.places = [
+    environmentRow(ACME_PLACE),
+    botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+  ];
+  return shell;
 }
 
 describe("SO1: whether agents add and edit skills", () => {
@@ -271,6 +295,20 @@ describe("a change on Sources while it is slow, and when it fails", () => {
       picked: "off until you turn them on",
       failure: "Couldn't change how new skills start.",
     },
+    {
+      control: "who gets a repository's later skills",
+      at: reach,
+      region: () => sourceRow(HANDLE),
+      press: async (user) => {
+        await user.click(reach());
+        await pickOnly(user, ["Release bot"]);
+      },
+      shows: () =>
+        reach().textContent.includes("Release bot") ? "the bot" : "everyone",
+      before: "everyone",
+      picked: "the bot",
+      failure: "Couldn't change who gets new skills.",
+    },
   ];
 
   it.each(SETTINGS)(
@@ -300,6 +338,31 @@ describe("a change on Sources while it is slow, and when it fails", () => {
         expect(shows()).toBe(before);
         expect(isSpinning(region())).toBe(false);
       });
+    },
+  );
+
+  it.each(SETTINGS)(
+    "keeps the pick on $control and says nothing where the change arrived and only its answer was lost",
+    async ({ region, press, shows, picked, failure }) => {
+      const shell = teamShell();
+      const { harness } = await openSources(shell, "admin");
+      const user = userEvent.setup();
+      shell.losing.add("settings");
+
+      await press(user);
+
+      await waitFor(() => {
+        expect(shell.callsTo("settings")).not.toEqual([]);
+        expect(harness.queryClient.isMutating()).toBe(0);
+      });
+      expect(shows()).toBe(picked);
+      expect(isSpinning(region())).toBe(false);
+      // A notice of this case's own, drawn after any the change raised.
+      act(() => {
+        toast.info("after the change");
+      });
+      await findNotice("after the change");
+      expect(noticeIsShown(failure)).toBe(false);
     },
   );
 
