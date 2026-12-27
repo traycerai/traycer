@@ -72,14 +72,17 @@ async function next(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Next request" }).click();
   await expect(page.locator(CURRENT)).toHaveCount(1);
   await expect(page.locator(LIST)).toHaveCount(0);
-  const inChat = await page.locator(CURRENT).evaluate((current) => {
-    const pane = current.closest("[data-chat-pane]");
-    if (pane === null) return false;
-    const card = current.getBoundingClientRect();
-    const chat = pane.getBoundingClientRect();
-    return card.top >= chat.top && card.bottom <= chat.bottom;
-  });
-  expect(inChat).toBe(true);
+  await expect
+    .poll(() =>
+      page.locator(CURRENT).evaluate((current) => {
+        const pane = current.closest("[data-chat-pane]");
+        if (pane === null) return false;
+        const card = current.getBoundingClientRect();
+        const chat = pane.getBoundingClientRect();
+        return card.top >= chat.top && card.bottom <= chat.bottom;
+      }),
+    )
+    .toBe(true);
 }
 
 async function wheelConversation(page: Page, deltaY: number): Promise<void> {
