@@ -4069,6 +4069,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       restoredTabState.mode !== "free-scrolling" &&
       !opensOnFold,
   );
+  // Folding the unknown prefix locks the list's anchor for a frame.
+  // Measure the rows just above the viewport before that lock, or the
+  // anchor and end follow can both apply the same height change.
+  const limitOpeningDraw =
+    openingTail && (transcriptWindow?.openingSuffixFrom ?? 0) === 0;
   const [rowSlice, setRowSlice] = useState<TranscriptRowSlice>(() => {
     const cap = heightCapOverride ?? elementHeightCap();
     const budget = transcriptRowSliceBudget(
@@ -10619,7 +10624,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           nextStepActions={nextStepActions}
           listRef={chatTimelineRef}
           onScroll={handleScroll}
-          openingTail={openingTail}
+          openingTail={limitOpeningDraw}
           initialScrollAtEnd={initialScrollAtEnd}
           initialParkAtEnd={initialParkAtEnd}
           initialScrollIndex={initialScrollIndexAnchor}

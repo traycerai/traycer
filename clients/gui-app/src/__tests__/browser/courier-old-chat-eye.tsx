@@ -508,10 +508,14 @@ const activity = PARAMS.get("activity");
 const reads: number[][] = [];
 let finishIndex: (() => void) | null = null;
 let sendGap: (() => void) | null = null;
+const prefix = PARAMS.has("prefix") ? 12 : 0;
 if (activity === "inline") {
   // An older mixed turn, well above the served screen, still needs a
   // body when the reader scrolls to it.
   transcript.unshift(
+    ...Array.from({ length: prefix }, (_, i) =>
+      outsideRow(priya("earlier-" + String(i), 0)),
+    ),
     outsideTurn("old-mixed", 1, [
       posted("post", 2, null),
       reply("send", 3, null),
@@ -647,8 +651,8 @@ function sendSnapshot(
         openingRows:
           activity === "inline"
             ? [
-                [1, 42],
-                [54, 54],
+                [prefix + 1, prefix + 42],
+                [prefix + 54, prefix + 54],
               ].map(([fromOrdinal, toOrdinal]) => {
                 const { rowIds, messages, events } = rangeOf(ADDRESS, chat, {
                   fromOrdinal,
@@ -664,8 +668,8 @@ function sendSnapshot(
         indexSuffix: {
           base: null,
           indexRevision: 1,
-          fromOrdinal: 0,
-          entries: [...chat.skeleton],
+          fromOrdinal: prefix,
+          entries: chat.skeleton.slice(prefix),
         },
       },
     });
