@@ -116,7 +116,7 @@ function cursorAfter(
  * left it, only while `visible`.
  *
  * It reads through one relay for its life: `relayHostId` is that relay, or
- * null while it cannot be asked. Another relay can serve another feed, with
+ * null while none is known. Another relay can serve another feed, with
  * places of its own, so a view that changes relay mounts this anew.
  *
  * It serves the conversation's ordinary course only: pages, live rows and

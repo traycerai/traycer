@@ -13,6 +13,7 @@ import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
@@ -68,11 +69,14 @@ const feedConfiguration = vi.hoisted(
   (): {
     hostIds: ReadonlyArray<string>;
     directoryHosts: ReadonlyArray<string> | undefined;
+    /** Rows of `directoryHosts` that are listed but cannot be dialled. */
+    offlineHostIds: ReadonlyArray<string>;
     tabHostId: string | null;
     openerThrows: boolean;
   } => ({
     hostIds: ["host-a"],
     directoryHosts: ["host-a"],
+    offlineHostIds: [],
     tabHostId: "host-a",
     openerThrows: false,
   }),
@@ -183,7 +187,17 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
     data:
       feedConfiguration.directoryHosts === undefined
         ? undefined
-        : feedConfiguration.directoryHosts.map((hostId) => ({ hostId })),
+        : feedConfiguration.directoryHosts.map((hostId) => ({
+            ...mockLocalHostEntry,
+            hostId,
+            label: hostId,
+            version: null,
+            transportDialability: feedConfiguration.offlineHostIds.includes(
+              hostId,
+            )
+              ? "not-dialable"
+              : "dialable",
+          })),
   }),
 }));
 vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
@@ -315,6 +329,22 @@ function firstPage(id: number, messageText: string): PairReadPageFixture {
     next: null,
     resumeCursor: pairCursor(id),
   };
+}
+/** `host-a`'s first page on screen, with `host-b` the task's only origin host. */
+async function showHostAPage() {
+  pairReadFixture.pages = [
+    firstPage(100, "Row from host-a"),
+    firstPage(80, "Row from host-b"),
+  ];
+  configureFeed(["host-b"], ["host-a", "host-b"], "host-a", false);
+  const shown = setup(true, true);
+  await waitFor(() => expectBubble("Row from host-a"));
+  return shown;
+}
+function expectStillReadThroughHostA(row: HTMLElement): void {
+  expect(screen.getByText("Row from host-a")).toBe(row);
+  expect(pairReadFixture.askedHostIds).toEqual(["host-a"]);
+  expect(openerCalls.calls.map((call) => call.hostId)).toEqual(["host-a"]);
 }
 function askedBefore(): ReadonlyArray<PairReadPositionFixture | null> {
   return pairReadFixture.requests.map((request) => request.before);
@@ -478,6 +508,7 @@ beforeEach(() => {
   chatMessagesFixture.onListStartVisibleChange = null;
   useAgentConversationFocus.getState().focus(NODE.id, null);
   configureFeed(["host-a"], ["host-a"], "host-a", false);
+  feedConfiguration.offlineHostIds = [];
   useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []);
   __resetCommGraphCloudRegistryForTests();
   __setCommGraphCloudSubscriptionOpenerForTests((request) => {
@@ -736,21 +767,97 @@ describe("agent conversation history states", () => {
     ]);
   });
 
-  it("keeps the messages and asks for no page while the directory is unknown", async () => {
-    pairReadFixture.pages = [firstPage(100, "Row from host-a")];
+  it("keeps its relay while the directory is unknown and only origin hosts are guessed", async () => {
+    const { handle, view } = await showHostAPage();
+    const row = screen.getByText("Row from host-a");
+
+    configureFeed(["host-b"], undefined, "host-a", false);
+    view.rerender(tile(handle));
+    await act(async () => {});
+    expectStillReadThroughHostA(row);
+
+    configureFeed(["host-b"], ["host-a", "host-b"], "host-a", false);
+    view.rerender(tile(handle));
+    await act(async () => {});
+    expectStillReadThroughHostA(row);
+  });
+
+  it("finishes an older read through its relay while the directory is unknown", async () => {
+    const older = deferred<PairReadPageFixture>();
+    pairReadFixture.pages = [emptyPage(pairPosition(100)), older.promise];
+    configureFeed(["host-b"], ["host-a", "host-b"], "host-a", false);
+    const { handle, view } = setup(true, true);
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+
+    configureFeed(["host-b"], undefined, "host-a", false);
+    view.rerender(tile(handle));
+    expect(pairReadFixture.signals[1]?.aborted).toBe(false);
+    await act(async () => {
+      older.resolve(lastPage("Older row from host-a"));
+      await older.promise;
+    });
+
+    await waitFor(() => expectBubble("Older row from host-a"));
+    expect(pairReadFixture.askedHostIds).toEqual(["host-a", "host-a"]);
+  });
+
+  it("reads through the host listed when the directory returns without its relay", async () => {
+    const { handle, view } = await showHostAPage();
+
+    configureFeed(["host-b"], undefined, "host-a", false);
+    view.rerender(tile(handle));
+    await act(async () => {});
+    configureFeed(["host-b"], ["host-b"], "host-a", false);
+    view.rerender(tile(handle));
+
+    await waitFor(() => expectBubble("Row from host-b"));
+    expect(screen.queryByText("Row from host-a")).toBeNull();
+    expect(pairReadFixture.askedHostIds).toEqual(["host-a", "host-b"]);
+  });
+
+  it("keeps its relay when the directory lists no host to dial", async () => {
+    const { handle, view } = await showHostAPage();
+    const row = screen.getByText("Row from host-a");
+
+    feedConfiguration.offlineHostIds = ["host-a", "host-b"];
+    view.rerender(tile(handle));
+    await act(async () => {});
+
+    expectStillReadThroughHostA(row);
+  });
+
+  it("keeps a guessed first relay once the directory lists it", async () => {
+    pairReadFixture.pages = [
+      firstPage(80, "Row from host-b"),
+      firstPage(100, "Row from host-a"),
+    ];
+    configureFeed(["host-b"], undefined, "host-a", false);
+    const { handle, view } = setup(true, true);
+    await waitFor(() => expectBubble("Row from host-b"));
+
+    configureFeed(["host-b"], ["host-a", "host-b"], "host-a", false);
+    view.rerender(tile(handle));
+    await act(async () => {});
+
+    expectBubble("Row from host-b");
+    expect(pairReadFixture.askedHostIds).toEqual(["host-b"]);
+  });
+
+  it("reads again through the cloud when its computer relay is offline", async () => {
+    pairReadFixture.pages = [
+      firstPage(100, "Row from host-a"),
+      firstPage(80, "Row from the cloud"),
+    ];
     const { handle, view } = setup(true, true);
     await waitFor(() => expectBubble("Row from host-a"));
 
-    configureFeed([], undefined, "host-a", false);
+    configureFeed(["host-a"], ["host-a"], POOL_HOST_ID, false);
+    feedConfiguration.offlineHostIds = ["host-a"];
     view.rerender(tile(handle));
-    await act(async () => {});
-    expectBubble("Row from host-a");
 
-    configureFeed(["host-a"], ["host-a"], "host-a", false);
-    view.rerender(tile(handle));
-    await act(async () => {});
-    expectBubble("Row from host-a");
-    expect(askedBefore()).toEqual([null]);
+    await waitFor(() => expectBubble("Row from the cloud"));
+    expect(screen.queryByText("Row from host-a")).toBeNull();
+    expect(pairReadFixture.askedHostIds).toEqual(["host-a", POOL_HOST_ID]);
   });
 
   it("orders a same-time tie with an arm's message by event id", async () => {

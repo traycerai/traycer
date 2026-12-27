@@ -6,6 +6,10 @@ import {
   type ReactNode,
 } from "react";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import { Bot } from "lucide-react";
 import {
   ChatMessages,
@@ -28,6 +32,7 @@ import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-gr
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { getCommGraphCloudSubscriptionOpenerOverride } from "@/lib/comm-graph/comm-graph-opener-override";
+import { dialableHostEndpointFor } from "@/lib/host/transport-key";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   authorizesCloudCapability,
@@ -151,15 +156,12 @@ function PairConversationGate(props: {
   const { node, sides, sidesKey, active, visible, onFallback } = props;
   const { hostIds } = useCommGraphAgents(false);
   const tabHostId = useEpicSessionHostId();
-  const { relayHostIds, directory } = useCommGraphRelayHostIds(
-    hostIds,
-    tabHostId,
-  );
+  const { relayHostIds, directory, hasReadySessionFor } =
+    useCommGraphRelayHostIds(hostIds, tabHostId);
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const relayHostId = relayHostIds.at(0) ?? null;
-  const noRelay = directory !== undefined && relayHostId === null;
+  const noRelay = directory !== undefined && relayHostIds.length === 0;
   const pairPossible = cloudAuthorized && !noRelay;
   // Before the paged read first runs, a missing verdict or relay only waits
   // (a tab opened during sign-in, or before the task's hosts are known, still
@@ -167,6 +169,12 @@ function PairConversationGate(props: {
   // after that, losing either is a fallback like any other: the tab stays on
   // the whole-feed view for its life rather than remount the paged body later.
   const [pairRelayHostId, setPairRelayHostId] = useState<string | null>(null);
+  const relayHostId = nextPairRelayHostId(
+    pairRelayHostId,
+    relayHostIds,
+    directory,
+    hasReadySessionFor,
+  );
   if (
     cloudAuthorized &&
     relayHostId !== null &&
@@ -202,6 +210,34 @@ function PairConversationGate(props: {
       onFallback={onFallback}
     />
   );
+}
+
+/**
+ * The relay the pair is read through, given the one it is read through now.
+ * That one stays until the directory lists another in its place. While the
+ * directory is unknown, or lists none to dial, `relayHostIds` holds the task's
+ * own hosts as a guess: enough to start a read, never to replace its relay.
+ */
+function nextPairRelayHostId(
+  current: string | null,
+  relayHostIds: ReadonlyArray<string>,
+  directory: readonly HostDirectoryEntry[] | undefined,
+  hasReadySessionFor: (hostId: string) => boolean,
+): string | null {
+  if (current === null) return relayHostIds.at(0) ?? null;
+  if (directory === undefined) return current;
+  const listed = relayHostIds.filter(
+    (hostId) =>
+      // The cloud is never a directory row, and is a relay only of a task it
+      // serves.
+      hostId === POOL_HOST_ID ||
+      directory.some(
+        (entry) =>
+          entry.hostId === hostId &&
+          dialableHostEndpointFor(entry, hasReadySessionFor(hostId)) !== null,
+      ),
+  );
+  return listed.includes(current) ? current : (listed.at(0) ?? current);
 }
 
 /**
