@@ -128,9 +128,19 @@ function SkillFilePane<T extends { readonly path: string }>(props: {
           onChoose={props.onChoose}
         />
       </ul>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4 sm:col-span-7">
-        {chosen === undefined ? null : props.renderFile(chosen)}
-      </div>
+      {chosen === undefined ? null : (
+        <div
+          role="region"
+          aria-label={chosen.path}
+          // A window's Tab goes from its last control back to its first, past a
+          // text that is only scrolled, and the keyboard could not read it.
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+          tabIndex={0}
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset sm:col-span-7"
+        >
+          {props.renderFile(chosen)}
+        </div>
+      )}
     </div>
   );
 }

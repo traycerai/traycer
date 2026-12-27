@@ -464,7 +464,7 @@ export function deletionQuestion(
   if (!skill.reviewer && skill.mode !== "self_evolving")
     return {
       title,
-      description: `Asks an admin${ofTeam}.${on ? " Agents use it until one approves." : ""}`,
+      description: `Asks an admin of ${team ?? environment.name}.${on ? " Agents use it until one approves." : ""}`,
       actionLabel: ASK_TO_DELETE,
     };
   if (!skill.reviewer && places.some((place) => place.kind === "all_users"))

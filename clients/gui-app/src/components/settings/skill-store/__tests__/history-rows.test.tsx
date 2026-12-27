@@ -517,6 +517,29 @@ describe("History's rows", () => {
     ).toEqual(lines.map(([, name, words]) => [name, words]));
   });
 
+  it("says once what a press did to several skills, also where it did more to one", async () => {
+    const toAutoUpdate: Happened = {
+      kind: "mode",
+      from: { mode: "frozen" },
+      to: { mode: "auto_update", agentsPropose: false },
+    };
+    const table = await openHistoryOf([
+      logEntry({
+        at: clock().at(1),
+        by: ada,
+        lines: [
+          skillLine("a", toAutoUpdate),
+          skillLine("b", toAutoUpdate),
+          updated("b"),
+        ],
+      }),
+    ]);
+
+    expect(toldIn(table)).toEqual([
+      ["2 skills", "Mode: Auto-update · Updated from GitHub", "Ada"],
+    ]);
+  });
+
   it("names the admin who decided, also when their agent carried it, and says whose change it was unless it was the admin's own", async () => {
     // Ada's agent carries every decision.
     const carried = { ...byAgent({ name: "Reviewer" }), person: "Ada" };

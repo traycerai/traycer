@@ -307,14 +307,14 @@ function repositoryWords(
   ].join(", ");
 }
 
-/** What happened to all of `items`, or each thing that did. */
+/** What happened to all of `items`, or each thing that did, once. */
 function allSaid(items: readonly HistoryItem[]): readonly string[] {
   if (items.length > 1 && items.every(({ decided }) => decided !== null)) {
     const decisions = new Set(items.map(({ decided }) => decided));
     if (decisions.size > 1) return [DECIDED.label];
     return [decisions.has("approved") ? "Approved" : "Declined"];
   }
-  return [...new Set(items.map(({ said }) => said))];
+  return [...new Set(items.flatMap(({ said }) => said.split(" · ")))];
 }
 
 export function skillCount(count: number): string {

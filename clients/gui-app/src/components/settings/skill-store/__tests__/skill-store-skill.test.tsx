@@ -255,6 +255,27 @@ describe("one skill", () => {
     ).toBeNull();
   });
 
+  it("has a chosen file's text as a stop for Tab after the files, under the file's name", async () => {
+    mountSkillsPage(
+      shellWithFiles({ "SKILL.md": SKILL_MD, "extra.txt": "side notes\n" }),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+    await user.click(await findListRow("notes"));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("button", { name: "extra.txt" }),
+    );
+    const text = await within(dialog).findByText("side notes");
+
+    await user.tab();
+
+    const stop = within(dialog).getByRole("region", { name: "extra.txt" });
+    expect(document.activeElement).toBe(stop);
+    expect(stop.contains(text)).toBe(true);
+  });
+
   it("keeps the chosen file when a newer version in use is read", async () => {
     const shell = shellWithFiles({
       "SKILL.md": SKILL_MD,

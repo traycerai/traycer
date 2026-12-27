@@ -130,30 +130,39 @@ for (const { what, query, window, shown } of CASES) {
   });
 }
 
-test("a change longer than the window is scrolled from the keyboard, its text a stop for Tab under its file's name", async ({
-  page,
-}) => {
-  await page.setViewportSize(WIDE);
-  await page.goto(fixture("skill-history-box"));
-  const box = page.getByRole("dialog", { name: "release-notes" });
-  for (const held of ["versions", "SKILL.md", "references/long.md"])
-    await release(page, held);
-  const file = box.getByRole("button", { name: /long\.md$/ });
-  await file.click();
-  const text = box.getByRole("region", { name: "references/long.md" });
-  await expect(text.getByText("Line 1 of before.")).toBeVisible();
+for (const { what, query, last } of [
+  { what: "a change", query: "", last: "Line 200 of after." },
+  {
+    what: "a file shown whole",
+    query: "?view=deleted",
+    last: "Line 200 of before.",
+  },
+]) {
+  test(`${what} longer than the window is scrolled from the keyboard, its text a stop for Tab under its file's name`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(WIDE);
+    await page.goto(`${fixture("skill-history-box")}${query}`);
+    const box = page.getByRole("dialog", { name: "release-notes" });
+    for (const held of ["versions", "SKILL.md", "references/long.md"])
+      await release(page, held);
+    const file = box.getByRole("button", { name: /long\.md$/ });
+    await file.click();
+    const text = box.getByRole("region", { name: "references/long.md" });
+    await expect(text.getByText("Line 1 of before.")).toBeVisible();
 
-  // On from the file that was chosen, past what stands between.
-  for (let press = 0; press < 12; press += 1) {
-    if (await text.evaluate((element) => element === document.activeElement))
-      break;
-    await page.keyboard.press("Tab");
-  }
-  await expect(text).toBeFocused();
-  const scrolled = () => text.evaluate((element) => element.scrollTop);
-  expect(await scrolled()).toBe(0);
-  await page.keyboard.press("PageDown");
-  await expect.poll(scrolled).toBeGreaterThan(0);
-  await page.keyboard.press("End");
-  await expect(text.getByText("Line 200 of after.")).toBeInViewport();
-});
+    // On from the file that was chosen, past what stands between.
+    for (let press = 0; press < 12; press += 1) {
+      if (await text.evaluate((element) => element === document.activeElement))
+        break;
+      await page.keyboard.press("Tab");
+    }
+    await expect(text).toBeFocused();
+    const scrolled = () => text.evaluate((element) => element.scrollTop);
+    expect(await scrolled()).toBe(0);
+    await page.keyboard.press("PageDown");
+    await expect.poll(scrolled).toBeGreaterThan(0);
+    await page.keyboard.press("End");
+    await expect(text.getByText(last)).toBeInViewport();
+  });
+}

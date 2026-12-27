@@ -48,7 +48,8 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 
 afterEach(unmountSkillsPage);
 
-const WAITING_DELETION = "Asks an admin. Agents use it until one approves.";
+const WAITING_DELETION =
+  "Asks an admin of Acme. Agents use it until one approves.";
 const STOPS_HERE =
   "Agents stop using it in Acme. An admin decides for the rest.";
 const ORDINARY_DELETION =
