@@ -313,6 +313,36 @@ function approvalContext(
   return { facts, judge, defaultAction: browser ? "Allow" : "Approve" };
 }
 
+/**
+ * The call as its card shows it. `derivedSummary` is the action a rule draft
+ * narrows to; what the card SHOWS is a display choice (`approvalCardText` drops
+ * the cut summary when the headline is the whole command), so the two are kept
+ * apart.
+ */
+function shownCall(approval: ChatApprovalState, input: ToolInputDetail | null) {
+  const { toolName, description } = approval;
+  const traycer = codexTraycerCommand(toolName, description, approval.input);
+  if (traycer !== null) {
+    return {
+      toolName: traycer.toolName,
+      derivedSummary: deriveToolInputSummary(traycer.toolName, {
+        command: traycer.command,
+      }),
+      text: {
+        inputSummary: traycer.command,
+        headline: null,
+        inputDetail: traycer.detail,
+      },
+    };
+  }
+  const derivedSummary = deriveToolInputSummary(toolName, approval.input);
+  return {
+    toolName,
+    derivedSummary,
+    text: approvalCardText(toolName, derivedSummary, description, input),
+  };
+}
+
 function ApprovalRow(props: ApprovalRowProps) {
   const { approval, canAct, onDecision } = props;
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -321,19 +351,8 @@ function ApprovalRow(props: ApprovalRowProps) {
     props.highlightGeneration,
     rowRef,
   );
-  // The derived summary is the action a rule draft narrows to; what the card
-  // SHOWS is a display choice made below it (`approvalCardText` drops the cut
-  // summary when the headline is the whole command), so the two are kept apart.
-  const traycer = codexTraycerCommand(
-    approval.toolName,
-    approval.description,
-    approval.input,
-  );
-  const derivedSummary =
-    traycer === null
-      ? deriveToolInputSummary(approval.toolName, approval.input)
-      : deriveToolInputSummary(traycer.toolName, { command: traycer.command });
   const input = deriveToolInputDetail(approval.toolName, approval.input);
+  const call = shownCall(approval, input);
   const post = askedPost(approval.toolName, approval.description);
   const connector = connectorApproval(approval);
   const reviewing = approval.reviewing;
@@ -344,7 +363,7 @@ function ApprovalRow(props: ApprovalRowProps) {
   const browser = browserApproval(approval);
   const { facts, judge, defaultAction } = approvalContext(
     props,
-    derivedSummary,
+    call.derivedSummary,
     browser,
   );
   const ordinary =
@@ -354,28 +373,8 @@ function ApprovalRow(props: ApprovalRowProps) {
       <BrowserApprovalBody browser={browser} detail={input} />
     );
   function regularCall() {
-    if (traycer !== null) {
-      return (
-        <ApprovalCallDetails
-          toolName={traycer.toolName}
-          text={{
-            inputSummary: traycer.command,
-            headline: null,
-            inputDetail: traycer.detail,
-          }}
-        />
-      );
-    }
     return post === null ? (
-      <ApprovalCallDetails
-        toolName={approval.toolName}
-        text={approvalCardText(
-          approval.toolName,
-          derivedSummary,
-          approval.description,
-          input,
-        )}
-      />
+      <ApprovalCallDetails toolName={call.toolName} text={call.text} />
     ) : (
       <>
         <p className="m-0 min-w-0 break-words text-foreground/85">
