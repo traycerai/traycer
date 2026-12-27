@@ -150,7 +150,7 @@ function OpenQuestionCard(props: {
 }): ReactNode {
   const { requestId, input, session } = props;
   const { live, draft } = session;
-  const [pressed, setPressed] = useState<"send" | "skip" | null>(null);
+  const [pressed, setPressed] = useState<CardActions["pending"]>(null);
   const mayAnswer =
     live !== null &&
     session.supported &&
@@ -165,8 +165,11 @@ function OpenQuestionCard(props: {
     fieldId: field.fieldId,
     value: answerOf(field, draftOf(field)),
   }));
-  const send = (answerList: typeof answers | null): void => {
-    setPressed(answerList === null ? "skip" : "send");
+  const send = (
+    answerList: typeof answers | null,
+    action: CardActions["pending"],
+  ): void => {
+    setPressed(action);
     if (session.requestAnswer(requestId, answerList) === null) return;
     updateRequestDraft(requestId, (current) => ({ ...current, sent: true }));
   };
@@ -195,14 +198,17 @@ function OpenQuestionCard(props: {
         ),
         pending: session.busy ? pressed : null,
         onChoose: (optionId) =>
-          send([
-            {
-              fieldId: input.fields[0].fieldId,
-              value: { optionIds: [optionId], text: null },
-            },
-          ]),
-        onSend: () => send(answers),
-        onSkip: () => send(null),
+          send(
+            [
+              {
+                fieldId: input.fields[0].fieldId,
+                value: { optionIds: [optionId], text: null },
+              },
+            ],
+            { optionId },
+          ),
+        onSend: () => send(answers, "send"),
+        onSkip: () => send(null, "skip"),
       }}
       footerOverride={
         restricted ? (
@@ -582,10 +588,14 @@ function InterruptNow(props: {
 interface CardActions {
   readonly canSend: boolean;
   /** The press whose answer is in flight; its button shows the spinner. */
-  readonly pending: "send" | "skip" | null;
+  readonly pending: "send" | "skip" | { readonly optionId: string } | null;
   readonly onChoose: ((optionId: string) => void) | null;
   readonly onSend: () => void;
   readonly onSkip: () => void;
+}
+
+function pendingOption(action: CardActions["pending"]): string | undefined {
+  return typeof action === "object" ? action?.optionId : undefined;
 }
 
 function hasShortPair(field: RequestField): boolean {
@@ -641,6 +651,7 @@ function QuestionCardBody(props: {
   const onEnter = enterAction(props.disabled, isLast, actions, next);
   const sentence = settled && settled.outcomeLine;
   const draft = props.draftOf(field);
+  const sendingChoice = pendingOption(actions.pending);
   const choose = !paged && hasShortPair(field) ? actions.onChoose : null;
   return (
     <RequestShell
@@ -662,7 +673,8 @@ function QuestionCardBody(props: {
       }
       footer={
         props.footerOverride ??
-        (choose !== null && !draft.otherSelected ? null : (
+        (choose !== null &&
+        (!draft.otherSelected || sendingChoice !== undefined) ? null : (
           <CardActionsRow
             direct={choose !== null}
             fields={input.fields}
@@ -691,6 +703,7 @@ function QuestionCardBody(props: {
         showLabel={!titleIsLabel}
         draft={draft}
         onChoose={choose}
+        sendingChoice={sendingChoice}
         disabled={props.disabled}
         mentionRoots={props.mentionRoots}
         onEnter={onEnter}
@@ -851,6 +864,7 @@ function skipLabel(frozen: FrozenAnswer, paged: boolean): string {
 /** One field's control, with the agent's recommendation tagged beside it. */
 function FieldControl(props: {
   readonly onChoose: CardActions["onChoose"];
+  readonly sendingChoice: string | undefined;
   readonly findUnits: { readonly label: string; readonly body: string };
   readonly field: RequestField;
   readonly showLabel: boolean;
@@ -927,30 +941,31 @@ function FieldControl(props: {
   }
   const { onChoose } = props;
   const multi = field.type === "multiChoice";
-  const other = field.allowsCustomAnswer ? (
-    <OtherAnswer
-      direct={onChoose !== null}
-      draft={draft}
-      disabled={props.disabled}
-      startLive={otherPicked}
-      recommendedTag={
-        recommended === null || recommended.text === null ? null : (
-          <RecommendedTag />
-        )
-      }
-      mentionRoots={props.mentionRoots}
-      onEnter={props.onEnter}
-      onSelect={() => {
-        setOtherPicked(true);
-        onChange(
-          multi
-            ? { ...draft, otherSelected: true }
-            : { ...draft, optionIds: [], otherSelected: true },
-        );
-      }}
-      onEdit={editText}
-    />
-  ) : null;
+  const other =
+    field.allowsCustomAnswer && props.sendingChoice === undefined ? (
+      <OtherAnswer
+        direct={onChoose !== null}
+        draft={draft}
+        disabled={props.disabled}
+        startLive={otherPicked}
+        recommendedTag={
+          recommended === null || recommended.text === null ? null : (
+            <RecommendedTag />
+          )
+        }
+        mentionRoots={props.mentionRoots}
+        onEnter={props.onEnter}
+        onSelect={() => {
+          setOtherPicked(true);
+          onChange(
+            multi
+              ? { ...draft, otherSelected: true }
+              : { ...draft, optionIds: [], otherSelected: true },
+          );
+        }}
+        onEdit={editText}
+      />
+    ) : null;
   if (onChoose !== null) {
     const described = field.options.some(
       (option) => option.description !== null,
@@ -978,6 +993,7 @@ function FieldControl(props: {
                   )}
                   disabled={props.disabled}
                   aria-label={option.label}
+                  aria-busy={props.sendingChoice === option.id || undefined}
                   aria-description={
                     [option.description, picked ? "Recommended" : null]
                       .filter(Boolean)
@@ -986,6 +1002,13 @@ function FieldControl(props: {
                   onClick={() => onChoose(option.id)}
                 >
                   <span className="wrap-anywhere">{option.label}</span>
+                  {props.sendingChoice === option.id ? (
+                    <AgentSpinningDots
+                      className={undefined}
+                      testId={undefined}
+                      variant={undefined}
+                    />
+                  ) : null}
                 </Button>
                 {option.description === null ? null : (
                   <span className="text-ui-xs wrap-anywhere text-muted-foreground">

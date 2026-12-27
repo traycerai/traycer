@@ -226,6 +226,63 @@ describe("RequestQuestionCard open", () => {
     ]);
   });
 
+  it("keeps an Other draft through a pending direct choice and a refused send", () => {
+    const custom = questionInput("Currency", [
+      choiceField("currency", {
+        label: "Currency",
+        allowsCustomAnswer: true,
+        options: [
+          plainOption("eur", "Euros"),
+          plainOption("usd", "US dollars"),
+        ],
+        pick: null,
+      }),
+    ]);
+    const { requestId } = renderCard("other-then-choice", custom, "open");
+
+    fireEvent.click(press("Other…"));
+    act(() => {
+      theLiveEditor().editor.commands.setContent(
+        paragraphOf({ type: "text", text: "Euros" }),
+      );
+    });
+    fireEvent.click(press("US dollars"));
+
+    const usd = press("US dollars");
+    expect(usd.getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByRole("textbox", { name: "Other answer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+    const [answer] = session.sent.filter(
+      (frame) => frame.kind === "requestAnswer",
+    );
+    expect(answer).toMatchObject({
+      kind: "requestAnswer",
+      requestId,
+      answers: [
+        { fieldId: "currency", value: { optionIds: ["usd"], text: null } },
+      ],
+    });
+
+    act(() => {
+      session.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        clientActionId: answer.clientActionId,
+        action: "requestAnswer",
+        status: "rejected",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    });
+
+    const otherAnswer = screen.getByRole("textbox", { name: "Other answer" });
+    expect(otherAnswer.textContent).toContain("Euros");
+    expect(press("US dollars").getAttribute("aria-busy")).toBeNull();
+  });
+
   it("tags the recommended option without choosing it, and keeps the label while its answer is sent", () => {
     const request = inputRequest("open-pick", CURRENCY, {});
     seatRequests(session, OWNER_ACCESS, [request]);
