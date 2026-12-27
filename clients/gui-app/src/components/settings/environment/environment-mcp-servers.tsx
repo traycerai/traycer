@@ -1,7 +1,6 @@
 import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useConnectorServiceRereads } from "@/hooks/environment/use-connector-service-rereads";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
-import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   useGithubConnect,
   type GithubChoice,
@@ -192,7 +191,7 @@ import {
 } from "./teams-connection-model";
 import { TeamsVisitStanding } from "./teams-connection-row";
 import { useDropLinkOnClose, useFirstBotPicker } from "./use-first-bot-picker";
-import { DISCONNECT_FAILED } from "./use-server-writes";
+import { DISCONNECT_FAILED, useServerWriteSlot } from "./use-server-writes";
 import {
   useTeamsListing,
   type TeamsListing,
@@ -1105,11 +1104,13 @@ function EnvironmentMcpServers({
   const [fallback, setFallback] = useState<NewTokenConnector | null>(null);
   const [editingToken, setEditingToken] =
     useState<ExistingTokenConnector | null>(null);
-  const disconnectSlot = useWriteSlot<"disconnect">();
+  const disconnectSlot = useServerWriteSlot("disconnect");
   const [jiraAsked, setJiraAsked] = useState<JiraBotAsked | null>(null);
   const [search, setSearch] = useState("");
   useEffect(() => subscribeConnectorReveal(() => setSearch("")), []);
-  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const [issue, setIssue] = useState<
+    (ConfigurationWriteIssue & { readonly toolsServerId?: string }) | null
+  >(null);
   const [connectRefusal, setConnectRefusal] =
     useState<SavedConnectRefusal | null>(null);
   // A spent read may take down the rows before the mutation callback runs.
@@ -1501,7 +1502,7 @@ function EnvironmentMcpServers({
         return;
       }
       const send = (): void => {
-        const release = disconnectSlot.take("disconnect");
+        const release = disconnectSlot.take(toolsId ?? null);
         if (release === null) return;
         startPress();
         void direct
@@ -1551,7 +1552,7 @@ function EnvironmentMcpServers({
       reach,
       opener,
       send: () => {
-        const release = disconnectSlot.take("disconnect");
+        const release = disconnectSlot.take(toolsServerId);
         if (release === null) return;
         setIssue(null);
         startPress();
@@ -1688,7 +1689,7 @@ function EnvironmentMcpServers({
         reach: null,
         opener,
         send: () => {
-          const release = disconnectSlot.take("disconnect");
+          const release = disconnectSlot.take(server.serverId);
           if (release === null) return;
           setIssue(null);
           startPress();
@@ -1864,6 +1865,14 @@ function EnvironmentMcpServers({
   }
   const settings = {
     ...rowPage,
+    pageCurrent,
+    onToolIssue: (serverId: string, next: ConfigurationWriteIssue) => {
+      // Saves on different connectors can settle in the same render.
+      setIssue((current) => {
+        if (next !== null) return { ...next, toolsServerId: serverId };
+        return current?.toolsServerId === serverId ? null : current;
+      });
+    },
     environmentId,
     rows: combined,
     slack,
@@ -1884,7 +1893,7 @@ function EnvironmentMcpServers({
       { cancel }: ConnectorApprovalWait,
     ): void => {
       if (environmentId === null) return;
-      const release = disconnectSlot.take("disconnect");
+      const release = disconnectSlot.take(null);
       if (release === null) return;
       startPress();
       void cancelApproval

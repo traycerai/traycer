@@ -1387,9 +1387,11 @@ A row being connected (`connector-attempt.tsx`) says so under the name, beside
 again and Copy link give a new link for the same attempt. The row follows the
 browser by itself when the app gets the focus. A cancel that didn't go through
 says so and can only be cancelled again.
-**Tools** opens the switches in the row (`connector-tools-panel.tsx`), staged
-until **Save changes**. There is no shared Mixed switch. Reading never changes a
-toggle. Each provider keeps its existing cache and discovery polling.
+**Tools** opens the switches in the row (`connector-tools-panel.tsx`). Tool
+switches, **Enable all** and **Disable all** save at once. Presses during a save
+go together on the revision it returns, even after Settings closes. There is no
+shared Mixed switch. Reading never changes a toggle. Each provider keeps its
+existing cache and discovery polling.
 GitHub's row (`github-list-row.tsx`) has a line for each account
 (`github-account-line.tsx`), with **Change repositories**, **Agents** and
 **Disconnect** in its own ⋯. **Add account** lists the accounts the person's

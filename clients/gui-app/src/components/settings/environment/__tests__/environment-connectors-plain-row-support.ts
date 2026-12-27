@@ -456,6 +456,8 @@ export function mountHeldServiceRow(options: {
   readonly status: "connected" | "awaiting_approval";
   readonly teamsAddUrl: string | null;
   readonly role: "editor" | "viewer";
+  /** Starts as a disconnected service tile, before an external install lands. */
+  readonly initiallyHeld?: boolean;
 }): {
   readonly harness: TeamPageHarness;
   readonly connect: () => void;
@@ -463,7 +465,7 @@ export function mountHeldServiceRow(options: {
 } {
   const { provider, teamsAddUrl } = options;
   let status = options.status;
-  let held = true;
+  let held = options.initiallyHeld ?? true;
   const heldRow = (): EnvironmentConnectorSummary => ({
     catalogueId: provider,
     tools: null,
@@ -506,6 +508,7 @@ export function mountHeldServiceRow(options: {
     harness,
     leave: view.unmount,
     connect: () => {
+      held = true;
       status = "connected";
     },
   };
