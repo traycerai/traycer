@@ -79,13 +79,20 @@ const EVERY_PLACE: Readonly<
 
 function everyPlace(
   provider: ConnectorProviderId | null,
-  parameters: TriggerDraft["parameters"],
+  trigger: TriggerDraft | undefined,
   names: string | null | undefined,
 ): string {
-  if (provider === "traycer") return traycerPlace(parameters, names);
+  if (provider === "traycer") return traycerPlace(trigger, names);
   return provider === null || provider === "webhook"
     ? unnamedPlace("", ALL_SCOPE)
     : EVERY_PLACE[provider];
+}
+
+function proposedTrigger({
+  eventKind,
+  filters,
+}: TriggerProposalStamp | DeferredTriggerProposalStamp): TriggerDraft {
+  return { kind: eventKind, parameters: filters };
 }
 
 function placeText(
@@ -94,7 +101,7 @@ function placeText(
 ): string {
   const label = "state" in proposal ? undefined : proposal.scopeLabel;
   if (proposal.scopeKey === ALL_SCOPE)
-    return everyPlace(provider, proposal.filters, label);
+    return everyPlace(provider, proposedTrigger(proposal), label);
   const id = placeId(proposal.scopeKey);
   if (provider === "pagerduty" && id !== null)
     return placeLabel("service", id, label);
@@ -106,6 +113,8 @@ export interface TriggerCardText {
   readonly scope: string;
   /** Each event is followed by its own filters. */
   readonly chips: readonly string[];
+  /** What the bot does with each event, `null` where the trigger doesn't say. */
+  readonly instruction: string | null;
   /** Live event labels are searchable when Find can read the same saved rule. */
   readonly findEvent: boolean;
 }
@@ -116,7 +125,7 @@ export function editedTriggerText(
   descriptors: ConnectorTriggerDescriptors | undefined,
 ): TriggerCardText | null {
   if (view.action !== "manage" || !view.edited) return null;
-  const { provider, scopeKey, scopeName, triggers } = view.binding;
+  const { provider, scopeKey, scopeName, triggers, instruction } = view.binding;
   const definitions = descriptors?.providers.find(
     (service) => service.provider === provider,
   )?.bindingSchema.triggers;
@@ -130,9 +139,10 @@ export function editedTriggerText(
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
     scope:
       scopeKey === ALL_SCOPE
-        ? everyPlace(provider, triggers.at(0)?.parameters ?? {}, scopeName)
+        ? everyPlace(provider, triggers.at(0), scopeName)
         : place,
     findEvent: true,
+    instruction: instruction ?? null,
     chips: triggers.flatMap((trigger) => {
       const event = definitions?.find(({ kind }) => kind === trigger.kind);
       // Linear saves ids and types alongside the chosen names. A card
@@ -165,12 +175,10 @@ export function triggerProposalText(
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
     scope: placeText(proposal, provider),
     findEvent: "state" in proposal || proposal.dismissed,
+    instruction: "state" in proposal ? null : (proposal.instruction ?? null),
     chips: [
       eventLabel,
-      ...proposedFilterWords(provider, {
-        kind: proposal.eventKind,
-        parameters: proposal.filters,
-      }),
+      ...proposedFilterWords(provider, proposedTrigger(proposal)),
     ],
   };
 }
@@ -179,7 +187,7 @@ export function triggerFindText(
   trigger: TriggerProposalStamp | DeferredTriggerProposalStamp,
   edited: TriggerCardText | null,
 ): string {
-  const { chips, name, scope, findEvent } = triggerProposalText(
+  const { chips, name, scope, findEvent, instruction } = triggerProposalText(
     trigger,
     proposedEventLabel(trigger, undefined),
     edited,
@@ -193,6 +201,7 @@ export function triggerFindText(
     name,
     place.join(resumesTrigger(trigger) ? " · " : "\n"),
     ...rest,
+    ...(instruction === null ? [] : [instruction]),
   ].join("\n");
 }
 
