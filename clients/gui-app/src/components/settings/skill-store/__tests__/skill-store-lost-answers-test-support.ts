@@ -3,7 +3,7 @@ import type { SkillsRoute } from "@traycer-clients/shared/host-client/skills-req
 import { toast } from "sonner";
 import { expect } from "vitest";
 import { NO_ANSWER, UNREACHABLE } from "./skill-settings-test-support";
-import type { SkillStoreShell } from "./skill-store-test-support";
+import { versionOf, type SkillStoreShell } from "./skill-store-test-support";
 
 /**
  * From here on the calls to `route` are lost before they arrive, so that
@@ -25,6 +25,29 @@ export function loseAnswersOnly(
 ): void {
   shell.failing.clear();
   shell.losing.add(route);
+}
+
+/**
+ * Puts `version` in the store with `text` as its `SKILL.md`, by the fingerprint
+ * the store would give it, which the page compares with its own.
+ */
+export async function storeVersion(
+  shell: SkillStoreShell,
+  version: string,
+  name: string,
+  text: string,
+): Promise<void> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  const sha256 = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  shell.versions.set(version, {
+    ...versionOf(version, { "SKILL.md": text }, { name }),
+    files: [{ path: "SKILL.md", sha256 }],
+  });
 }
 
 /** Says `line` and why, wherever the page puts a failure. */
