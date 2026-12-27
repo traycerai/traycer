@@ -113,7 +113,7 @@ describe("what Needs approval holds", () => {
     return waitingRows(environment, answered(skills, TRAYCER_SKILLS).skills);
   }
 
-  /** Each row as "skill:[v1,v2]", longest-waiting first. */
+  /** Each row as "skill:[v1,v2]", the newest first. */
   function rowsSummary(
     environment: SkillsPickEnvironment,
     skills: readonly ListedSkill[],
@@ -130,12 +130,12 @@ describe("what Needs approval holds", () => {
         withWaiting(
           skillOn(TEAM_OWNER, "review-steps", [RELEASE_BOT]),
           "w-steps",
-          50,
+          20,
         ),
         withWaiting(
           skillOn(TEAM_OWNER, "triage", [HOTFIX_BOT]),
           "w-triage",
-          45,
+          30,
         ),
         withWaiting(
           skillOn(TEAM_OWNER, "style-guide", [WHOLE_ENVIRONMENT]),
@@ -143,10 +143,10 @@ describe("what Needs approval holds", () => {
           40,
         ),
         skillOn(TEAM_OWNER, "nothing-waits", [WHOLE_ENVIRONMENT]),
-        newSkillWaiting("new-for-hotfix-bot", [HOTFIX_BOT], 30),
+        newSkillWaiting("new-for-hotfix-bot", [HOTFIX_BOT], 45),
         // A removed skill a member restored: nothing in use, shared before.
         {
-          ...newSkillWaiting("restored", [RELEASE_TASK], 20),
+          ...newSkillWaiting("restored", [RELEASE_TASK], 50),
           shared: "restored-v1",
         },
       ]),
@@ -159,7 +159,7 @@ describe("what Needs approval holds", () => {
     ]);
   });
 
-  it("collapses multiple waiting versions on one skill into one row ordered newest first and orders rows longest-waiting first then by skill id", () => {
+  it("collapses multiple waiting versions on one skill into one row ordered newest first and orders rows of the same moment by skill id", () => {
     const sameMoment = minutesAgo(30);
     const waitingAt = (
       skill: ListedSkill,
@@ -217,10 +217,10 @@ describe("what Needs approval holds", () => {
     ).toEqual(["v-bot-tie", "v-source-tie", "v-older"]);
   });
 
-  it("carries a new skill's waiting description, collapses multiline descriptions, and tracks oldestAt vs latestAt", () => {
+  it("carries a new skill's waiting description, collapses multiline descriptions, and is as old as the newest change", () => {
     const olderAt = minutesAgo(180);
     const newerAt = minutesAgo(25);
-    const [rowNew, rowCompeting] = rowsOf(TEAM_ENVIRONMENT, [
+    const [rowCompeting, rowNew] = rowsOf(TEAM_ENVIRONMENT, [
       {
         ...listedSkill({ skillId: "brand-new", owner: TEAM_OWNER }),
         shared: null,
@@ -268,7 +268,6 @@ describe("what Needs approval holds", () => {
       },
     ]);
     expect(rowCompeting.descriptionLine).toBe("The team's text.");
-    expect(rowCompeting.oldestAt).toBe(olderAt + 1000);
     expect(rowCompeting.latestAt).toBe(newerAt);
     expect(rowCompeting.changes.map((c) => c.version)).toEqual([
       "w-bot",

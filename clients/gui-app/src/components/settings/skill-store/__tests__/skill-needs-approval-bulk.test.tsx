@@ -434,8 +434,8 @@ describe("Needs approval bulk Accept and Decline", () => {
       ],
     });
     const shell = shellWithSettlement([
-      newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
-      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+      newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(15)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(30)),
       uncustomizedImport,
     ]);
     mountSkillsPage(shell, "team", "admin");
@@ -515,10 +515,10 @@ describe("Needs approval bulk Accept and Decline", () => {
 
   it("asks one confirmation for a customized update alongside straightforward rows, honors Cancel, and settles all on confirm", async () => {
     const shell = shellWithSettlement([
-      newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
-      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+      newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(15)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(30)),
       customizedRepositoryUpdate({
-        at: minutesAgo(30),
+        at: minutesAgo(60),
         owner: { kind: "team", name: "Acme" },
       }),
     ]);
@@ -626,8 +626,8 @@ describe("Needs approval bulk Accept and Decline", () => {
 
   it("asks one confirmation for 2 changes alongside straightforward rows and accepts the unambiguous ones while skipping the competing row", async () => {
     const shell = shellWithSettlement([
-      newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
-      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+      newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(10)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(20)),
       competingImportedSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
@@ -670,9 +670,9 @@ describe("Needs approval bulk Accept and Decline", () => {
 
   it("shows one combined confirmation covering both Customized and 2 changes warnings, never two sequential dialogs", async () => {
     const shell = shellWithSettlement([
-      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(90)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(10)),
       customizedRepositoryUpdate({
-        at: minutesAgo(60),
+        at: minutesAgo(20),
         owner: { kind: "team", name: "Acme" },
       }),
       competingImportedSkill({ reviewer: true }),
@@ -736,7 +736,7 @@ describe("Needs approval bulk Accept and Decline", () => {
   it("offers only Cancel and Review with an agent (no blind Accept) when multiple 2 changes rows are ticked alone", async () => {
     const shell = shellWithSettlement([
       competingImportedSkill({ reviewer: true }),
-      competingOrdinarySkill("notes", "notes-w1", "notes-w2", minutesAgo(70)),
+      competingOrdinarySkill("notes", "notes-w1", "notes-w2", minutesAgo(10)),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -771,9 +771,9 @@ describe("Needs approval bulk Accept and Decline", () => {
 
   it("declines ordinary and customized source updates immediately without confirmation", async () => {
     const shell = shellWithSettlement([
-      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(30)),
       customizedRepositoryUpdate({
-        at: minutesAgo(30),
+        at: minutesAgo(60),
         owner: { kind: "team", name: "Acme" },
       }),
     ]);
@@ -821,7 +821,7 @@ describe("Needs approval bulk Accept and Decline", () => {
 
   it("confirms bulk Decline when a 2 changes row is included, offering Decline both alone or Decline all N with other rows", async () => {
     const shell = shellWithSettlement([
-      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(90)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(10)),
       competingImportedSkill({ reviewer: true }),
     ]);
     mountSkillsPage(shell, "team", "admin");
@@ -1029,7 +1029,7 @@ describe("2 changes competing review dialog", () => {
   it("renders a matching tabpanel for the active tab, locks tabs while settling, and advances cleanly without a stale notice", async () => {
     const shell = shellWithSettlement([
       competingImportedSkill({ reviewer: true }),
-      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(10)),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
     ]);
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
