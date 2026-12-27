@@ -2,10 +2,10 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
   type RefObject,
 } from "react";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
   useHostScopeFor,
@@ -142,66 +142,27 @@ function Reading(): ReactNode {
   );
 }
 
-/** The skills on the computer of `scope`, once it has said which providers are on. */
+/** The skills on the computer of `scope`. */
 function ComputerSkills(props: {
   readonly scope: HostScope;
   readonly kept: KeptRowsView;
 }): ReactNode {
   const { scope } = props;
-  const catalog = useProvidersListForClient(scope.client, {
-    enabled: true,
-    subscribed: true,
-  });
-  if (catalog.data !== undefined)
-    return (
-      <FoundSkills
-        scope={scope}
-        providers={catalog.data.providers}
-        kept={props.kept}
-      />
-    );
-  if (catalog.isFetched)
-    return (
-      <InstalledReadFailed
-        scope={scope}
-        error={catalog.error}
-        providers={null}
-        isReading={catalog.isFetching}
-        onRetry={() => void catalog.refetch({ cancelRefetch: false })}
-      />
-    );
-  return <Reading />;
-}
-
-function FoundSkills(props: {
-  readonly scope: HostScope;
-  readonly providers: readonly ProviderCliState[];
-  readonly kept: KeptRowsView;
-}): ReactNode {
-  const { scope, providers } = props;
-  const listsAccounts = useAntigravityAccountTabsAllowed(scope.hostId);
-  const asks = skillsAsks(providers, listsAccounts);
-  const reads = useGlobalSkillsQueries(scope.client, asks);
-  // Rows go in by name, so they wait for the last provider: they would move
-  // under the pointer as each one answers. One read again leaves them there.
-  if (reads.some((read) => !read.isFetched)) return <Reading />;
-  const found = reads.flatMap(({ data }, index) =>
-    data === undefined || data === null
-      ? []
-      : [{ providerId: asks[index].providerId, skills: data.skills }],
-  );
-  // One without an answer is no error while it is read again.
-  const failed = reads.flatMap((read, index) =>
-    read.isError || read.data === undefined
-      ? [{ read, providerId: asks[index].providerId }]
-      : [],
-  );
-  const failedProviders = failed.map(({ providerId }) => providerId);
+  const { isFirst, found, unanswered, failedProviders, isLeftOut } =
+    useComputerSkills(scope);
+  const failed = !isFirst && unanswered.length > 0;
+  // What failed stays said until all of it is read, also where a Retry brings
+  // the providers and their skills are then read for the first time.
+  const [saysFailed, setSaysFailed] = useState(failed);
+  if (!isFirst && saysFailed !== failed) setSaysFailed(failed);
+  if (isFirst && !saysFailed) return <Reading />;
   const skills = installedSkills(found);
-  if (skills.length === 0 && failed.length === 0)
+  if (skills.length === 0 && unanswered.length === 0)
     return (
       <p className="text-ui-sm text-muted-foreground">
-        Your providers have no skills here.
+        {isLeftOut
+          ? "No installed skills to show."
+          : "Your providers have no skills here."}
       </p>
     );
   return (
@@ -210,14 +171,14 @@ function FoundSkills(props: {
         skills={skills}
         kept={props.kept}
         over={
-          failed.length === 0 ? null : (
+          unanswered.length === 0 ? null : (
             <InstalledReadFailed
               scope={scope}
-              error={failed[0].read.error}
+              error={unanswered[0].error}
               providers={found.length === 0 ? null : failedProviders}
-              isReading={failed.some(({ read }) => read.isFetching)}
+              isReading={unanswered.some(({ isFetching }) => isFetching)}
               onRetry={() => {
-                for (const { read } of failed)
+                for (const read of unanswered)
                   void read.refetch({ cancelRefetch: false });
               }}
             />
@@ -231,4 +192,44 @@ function FoundSkills(props: {
       )}
     </>
   );
+}
+
+/** Asks the computer of `scope` which providers are on, and each of them for its skills. */
+function useComputerSkills(scope: HostScope) {
+  const catalog = useProvidersListForClient(scope.client, {
+    enabled: true,
+    subscribed: true,
+  });
+  const listsAccounts = useAntigravityAccountTabsAllowed(scope.hostId);
+  const asks = skillsAsks(catalog.data?.providers ?? [], listsAccounts);
+  const reads = useGlobalSkillsQueries(scope.client, asks);
+  if (catalog.data === undefined)
+    return {
+      isFirst: !catalog.isFetched,
+      found: [],
+      unanswered: [catalog],
+      failedProviders: [],
+      isLeftOut: false,
+    };
+  // Rows go in by name, so they wait for the last provider: they would move
+  // under the pointer as each one answers. One read again leaves them there.
+  const isFirst = reads.some((read) => !read.isFetched);
+  // One without an answer is no error while it is read again.
+  const isUnanswered = (read: (typeof reads)[number]) =>
+    read.isError || read.data === undefined;
+  return {
+    isFirst,
+    found: isFirst
+      ? []
+      : reads.flatMap(({ data }, index) =>
+          data === undefined || data === null
+            ? []
+            : [{ providerId: asks[index].providerId, skills: data.skills }],
+        ),
+    unanswered: reads.filter(isUnanswered),
+    failedProviders: reads.flatMap((read, index) =>
+      isUnanswered(read) ? [asks[index].providerId] : [],
+    ),
+    isLeftOut: reads.some(({ data }) => data === null),
+  };
 }

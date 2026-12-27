@@ -12,6 +12,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import {
   legacyProfile,
   providerState,
@@ -352,6 +353,18 @@ describe("the Installed tab", () => {
     expect(await others()).toEqual(["Cursor"]);
   });
 
+  it("does not say that the providers have no skills where one of them was not read", async () => {
+    computer("laptop", "Laptop", {
+      providers: [on("antigravity", [])],
+      foldersOf: () => ({ antigravity: "unsupported_scope" }),
+    });
+    show();
+    expect(
+      await screen.findByText("No installed skills to show."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Your providers have no skills/)).toBeNull();
+  });
+
   it("leaves Antigravity out on a computer too old to list one account's skills", async () => {
     negotiateMethodsOn("old-laptop", {
       "providers.list": { major: 7, minor: 0 },
@@ -561,6 +574,35 @@ describe("the Installed tab", () => {
     expect(
       await screen.findByText(/Couldn't read the skills on /),
     ).toBeTruthy();
+    expect(document.activeElement).toBe(retry);
+  });
+
+  it("keeps the keyboard on Retry as it brings the providers and their skills can't be read then", async () => {
+    let providers: ProviderCliState[] | Error = new Error("unreadable");
+    const codex = Promise.withResolvers<Folders>();
+    const messenger = computer("laptop", "Laptop", {
+      providers: () => {
+        if (providers instanceof Error) throw providers;
+        return providers;
+      },
+      foldersOf: () => codex.promise,
+    });
+    const user = show();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const isReading = () =>
+      retry.closest("[aria-busy]")?.getAttribute("aria-busy");
+
+    providers = [on("codex", [])];
+    await user.click(retry);
+    // The providers are there, and Codex is read for the first time.
+    await waitFor(() =>
+      expect(JSON.stringify(messenger.calls)).toContain('"codex"'),
+    );
+    expect(isReading()).toBe("true");
+    expect(document.activeElement).toBe(retry);
+
+    codex.resolve({ codex: new Error("unreadable") });
+    await waitFor(() => expect(isReading()).toBe("false"));
     expect(document.activeElement).toBe(retry);
   });
 

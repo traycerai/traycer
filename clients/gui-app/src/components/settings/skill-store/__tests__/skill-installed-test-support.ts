@@ -89,7 +89,10 @@ export function computer(
   hostId: string,
   name: string,
   input: {
-    readonly providers: readonly ProviderCliState[];
+    /** Or what gives them, each time the computer is asked. */
+    readonly providers:
+      | readonly ProviderCliState[]
+      | (() => readonly ProviderCliState[]);
     readonly foldersOf: (
       account: ProviderNativeAccountSelector | null,
       providerId: ProviderId,
@@ -102,7 +105,15 @@ export function computer(
     requestId: () => "req-installed",
     handlers: {
       "providers.list": async ({ native }) => {
-        if (native === null) return { providers: [...input.providers], native };
+        if (native === null) {
+          const { providers } = input;
+          return {
+            providers: [
+              ...(typeof providers === "function" ? providers() : providers),
+            ],
+            native,
+          };
+        }
         if (native.kind !== "skills") throw new Error("asked for no skills");
         const folders = await input.foldersOf(
           native.account ?? null,
