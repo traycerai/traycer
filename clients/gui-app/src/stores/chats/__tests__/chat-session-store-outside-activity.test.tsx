@@ -44,6 +44,7 @@ afterEach(() => {
   cleanup();
   for (const handle of handles.splice(0)) handle.dispose();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function coldChat(
@@ -142,7 +143,7 @@ function coldChat(
     },
     prime: (
       fromOrdinal: number,
-      served: "inline" | "mismatch" | "partial" | undefined,
+      served: "inline" | "full" | "mismatch" | "partial" | undefined,
     ) => {
       const openingRows =
         served &&
@@ -156,7 +157,7 @@ function coldChat(
         }));
       const tail = snapshotOf(chat, 60);
       callbacks.onWindowedSnapshot(
-        inIndex(index, {
+        inIndex(served === "full" ? "detailed" : index, {
           ...full,
           snapshot: {
             ...full.snapshot,
@@ -526,7 +527,32 @@ it.each(["closed", "reconnecting", "unavailable"] as const)(
   },
 );
 
-it("keeps a screen of isolated gaps live even at the simultaneous request limit", () => {
+it("seats served rows on a Focused opening backed by a full index", () => {
+  const chat = coldChat("focused", "bot", current, [29, 51]);
+  chat.prime(0, "full");
+  expect(chat.state().transcriptWindow.focused).toBeNull();
+  expect(chat.draw(AT_THE_NEWEST).current).toBe(true);
+  expect(chat.asked()).toEqual([]);
+});
+
+it("reveals the served tail when the first screen read expires", () => {
+  const chat = coldChat("focused", "bot", current, [51]);
+  chat.prime(0, undefined);
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(ready.current).toBe(false);
+  act(() => {
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+  });
+  expect(ready.current).toBe(true);
+  expect(chat.asked()).toEqual([
+    [51, 51],
+    [51, 51],
+  ]);
+  act(() => chat.answer(1));
+  expect(chat.state().messages.some((m) => m.messageId === "u-51")).toBe(true);
+});
+
+it("asks for every isolated gap in a folded opening together", () => {
   const chat = coldChat(
     "focused",
     "bot",
@@ -535,13 +561,10 @@ it("keeps a screen of isolated gaps live even at the simultaneous request limit"
   );
   chat.prime(0, undefined);
   const ready = chat.draw(AT_THE_NEWEST);
-  expect(chat.asked()).toHaveLength(8);
-  act(() => {
-    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
-  });
-  for (let at = 8; at < 17; at++) act(() => chat.answer(at));
+  expect(chat.asked()).toHaveLength(9);
+  for (let at = 8; at >= 0; at--) act(() => chat.answer(at));
   expect(ready.current).toBe(true);
-  expect(chat.asked()).toHaveLength(17);
+  expect(chat.asked()).toHaveLength(9);
   for (const [from, to] of chat.asked()) expect(from).toBe(to);
 });
 
@@ -659,3 +682,51 @@ it("does not carry an opening read across a new digest in the live primer", () =
   act(() => chat.answer(2));
   expect(ready.current).toBe(true);
 });
+
+it("fills a tall Focused view above a collapsed tail, leaving older rows alone", () => {
+  vi.stubGlobal("innerHeight", 1440);
+  const chat = coldChat("focused", "bot", current, []);
+  chat.ordinaryPrefix(50);
+  chat.prime(0, undefined);
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(chat.asked()).toEqual([[17, 49]]);
+  act(chat.serve);
+  expect(ready.current).toBe(true);
+});
+
+it("releases a folded opening when only the last requested body answers", () => {
+  const chat = coldChat("focused", "bot", current, [29, 51]);
+  chat.prime(0, undefined);
+  const ready = chat.draw(AT_THE_NEWEST);
+  act(() => chat.answer(1));
+  expect(ready.current).toBe(false);
+  act(() => {
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+  });
+  expect(ready.current).toBe(true);
+});
+
+it.each([true, false])(
+  "retires a pre-snapshot folded wait when all answered is %s",
+  (all) => {
+    const chat = coldChat("focused", "bot", current, [29, 51]);
+    chat.openingTail();
+    chat.draw(AT_THE_NEWEST);
+    act(() => chat.chunk(0, 80));
+    act(() => chat.answer(1));
+    if (all) act(() => chat.answer(0));
+    act(() => {
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+    });
+    const opening = chat.state().openingTranscript;
+    if (!opening) throw new Error("Expected the opening transcript");
+    expect(Boolean(opening.transcriptWindow.openingReadExpired)).toBe(!all);
+    expect(
+      holdsFirstScreen(
+        { snapshotLoaded: true, transcriptWindow: opening.transcriptWindow },
+        "focused",
+        AT_THE_NEWEST,
+      ),
+    ).toBe(true);
+  },
+);

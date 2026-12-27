@@ -86,6 +86,14 @@ for (const viewport of [
       await expect(page.getByTestId("outside-fold").last()).toContainText(
         "598",
       );
+      if (mode === "inline") {
+        const list = page.getByTestId("chat-messages-scroll");
+        await list.hover();
+        await page.mouse.wheel(0, -10000);
+        await expect
+          .poll(() => page.evaluate(() => window.__eyeProbe?.reads))
+          .toEqual([[0, 0]]);
+      }
     });
   }
 }

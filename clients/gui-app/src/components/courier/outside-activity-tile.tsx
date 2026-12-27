@@ -69,6 +69,7 @@ import type { OutsideActivityTileRef } from "@/stores/epics/canvas/types";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { useActivityGroupStoreFromContext } from "@/stores/chats/activity-group-open-store-context";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
+import { activityTabMixedOrdinals } from "./outside-activity";
 import { useFoldedOutsideRows } from "./use-folded-outside-rows";
 import { useFocusedLiveMessage } from "./use-focused-live-message";
 import { ChatSessionHandleContext } from "./chat-history-fact";
@@ -375,30 +376,10 @@ function RestoredActivity({
     workerChanges,
     omittedRowMemory,
   ]);
-  // Keep mixed rows held even after hydration. Evicting one could move a line boundary.
   const skeleton = window?.skeleton;
-  const mixed = useMemo(
-    () =>
-      skeleton?.flatMap((entry, ordinal) =>
-        entry?.outside?.kind === "mixed" ? [ordinal] : [],
-      ) ?? [],
-    [skeleton],
-  );
-  useEffect(() => (mixed.length ? hold(mixed) : undefined), [hold, mixed]);
-  const waitingForMixed = useMemo(
-    () =>
-      mixed.length > 0 &&
-      rows.some(
-        (row) =>
-          row.kind === "placeholder" &&
-          !row.unavailable &&
-          row.entry?.outside?.kind === "mixed",
-      ),
-    [rows, mixed],
-  );
   const openStore = useActivityGroupStoreFromContext();
   const worker = useChatTitleKind(chatId) === "agent";
-  const { lines } = useFoldedOutsideRows({
+  const { lines, rows: folded } = useFoldedOutsideRows({
     view: outsideActivityView(worker, projectBotRows),
     rows,
     turnEvents: outsideEvents,
@@ -409,6 +390,20 @@ function RestoredActivity({
     openStore,
   });
   const line = lines.get(lineId);
+  const mixed = useMemo(
+    () => activityTabMixedOrdinals(line, folded, skeleton),
+    [line, folded, skeleton],
+  );
+  useEffect(() => (mixed.length ? hold(mixed) : undefined), [hold, mixed]);
+  const waitingForMixed =
+    !line &&
+    mixed.length > 0 &&
+    rows.some(
+      (row) =>
+        row.kind === "placeholder" &&
+        !row.unavailable &&
+        row.entry?.outside?.kind === "mixed",
+    );
   const setFilter = useEpicCanvasStore(
     (s) => s.updateOutsideActivityFilterInTab,
   );

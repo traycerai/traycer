@@ -307,6 +307,8 @@ export interface TranscriptWindow {
   readonly screenStream?: object | undefined;
   /** Only this suffix of the carried order came with the current snapshot. */
   readonly openingSuffixFrom?: number | undefined;
+  /** The opening read timed out. Let the list show and retry the missing rows. */
+  readonly openingReadExpired?: true | undefined;
   /**
    * The rule the host built this window's index by when it is the Focused
    * index: only the rows Focused lists, with reduced bodies. `null` for the
@@ -4003,7 +4005,6 @@ function openingRunIds(
   before: number,
 ) {
   if (
-    !window.focused ||
     window.openingSuffixFrom === undefined ||
     tail.fromOrdinal < window.openingSuffixFrom ||
     !tail.rowIds
@@ -5666,6 +5667,7 @@ function orderBeforeRestream(
   const rebuilding = input.indexRevision === null;
   return {
     screenStream: rebuilding ? {} : window.screenStream,
+    openingReadExpired: rebuilding ? undefined : window.openingReadExpired,
     carriedSkeleton:
       rebuilding && window.skeletonComplete
         ? window.skeleton

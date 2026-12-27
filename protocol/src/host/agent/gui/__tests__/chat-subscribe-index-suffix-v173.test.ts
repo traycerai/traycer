@@ -215,6 +215,30 @@ it("serves named first-screen runs only to 1.76 and bounds their total", () => {
     chatSubscribeWindowedServerFrameSchema,
   ]) {
     expect(schema.parse(served)).toHaveProperty("snapshot.openingRows", [run]);
+    const full = Array.from({ length: 64 }, (_, fromOrdinal) => ({
+      ...run,
+      fromOrdinal,
+      rowIds: [String(fromOrdinal)],
+    }));
+    expect(
+      schema.parse({
+        ...frame,
+        snapshot: {
+          ...snapshot,
+          rowCount: 65,
+          tail: { ...frame.snapshot.tail, fromOrdinal: 64 },
+          indexSuffix: {
+            ...priming,
+            fromOrdinal: 0,
+            entries: Array.from({ length: 65 }, (_, i) => ({
+              ...entry,
+              rowId: String(i),
+            })),
+          },
+          openingRows: full,
+        },
+      }),
+    ).toHaveProperty("snapshot.openingRows", full);
     for (const openingRows of [
       [run, run],
       [{ ...run, rowIds: [] }],
@@ -223,7 +247,7 @@ it("serves named first-screen runs only to 1.76 and bounds their total", () => {
         {
           ...run,
           fromOrdinal: 1,
-          rowIds: Array.from({ length: 20 }, () => entry.rowId),
+          rowIds: Array.from({ length: 64 }, () => entry.rowId),
         },
       ],
     ]) {

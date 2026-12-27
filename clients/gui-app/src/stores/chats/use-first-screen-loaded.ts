@@ -402,17 +402,16 @@ function firstScreenOf(
   if (plan === null) return unknown;
   if (plan.unresolved) return { ...unknown, foldedTail: true };
   const { ordinals } = plan;
-  if (
-    plan.folded &&
-    chatLoaded &&
-    ordinals.some((ordinal) => lacksBody(transcript, ordinal))
-  ) {
-    return {
-      ...unknown,
-      foldedTail: true,
-      heldOrdinals: ordinals,
-      epoch: transcript.epoch,
-    };
+  if (plan.folded && chatLoaded) {
+    if (transcript.openingReadExpired) return NOTHING_TO_LOAD;
+    if (ordinals.some((ordinal) => lacksBody(transcript, ordinal))) {
+      return {
+        ...unknown,
+        foldedTail: true,
+        heldOrdinals: ordinals,
+        epoch: transcript.epoch,
+      };
+    }
   }
   const last = ordinals.at(-1);
   if (last === undefined) return { ...unknown, loaded: chatLoaded };

@@ -170,6 +170,7 @@ import {
 } from "@/stores/chats/image-witness-store";
 import {
   MAX_OUTSTANDING_HYDRATION_REQUESTS,
+  MAX_FOLDED_SCREEN_READS,
   createRecoveryLedger,
   type PassiveRangeRead,
   type RecoveryRangeEntry,
@@ -10576,6 +10577,15 @@ function buildChatSessionStore(
       if (mark !== undefined) mark.wait = null;
     };
 
+    const releaseExpiredOpening = (request: HydrationRequest): void => {
+      const opening = openingAhead();
+      const window = opening?.transcriptWindow ?? get().transcriptWindow;
+      if (window.epoch !== request.epoch || window.openingReadExpired) return;
+      const transcriptWindow = { ...window, openingReadExpired: true as const };
+      if (opening) set({ openingTranscript: { ...opening, transcriptWindow } });
+      else set({ transcriptWindow });
+    };
+
     const awaitHydration = (request: HydrationRequest): void => {
       const displaced = inFlightHydrationRequest;
       if (displaced !== null && displaced !== request) {
@@ -10590,6 +10600,7 @@ function buildChatSessionStore(
         () => {
           if (disposed || inFlightHydrationRequest !== request) return;
           endHydrationWait(request);
+          if (request.foldedOpening) releaseExpiredOpening(request);
           requestPlannedHydration();
         },
         Math.max(0, request.deadline - performance.now()),
@@ -11389,6 +11400,7 @@ function buildChatSessionStore(
       const { requestId, epoch, range: next } = request;
       const declaration = declareHeldRecords(client, requestId, next);
       const { capEvicted } = recovery.openRange({
+        foldedOpening: request.foldedOpening,
         requestId,
         epoch,
         range: next,
@@ -11857,8 +11869,7 @@ function buildChatSessionStore(
         )
           continue;
         // Evicting a request would coalesce disjoint runs across hidden rows.
-        if (hydrationRequestMarks.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS)
-          break;
+        if (hydrationRequestMarks.size >= MAX_FOLDED_SCREEN_READS) break;
         const request: HydrationRequest = {
           requestId: uuidv4(),
           epoch: transcript.epoch,
@@ -11868,7 +11879,7 @@ function buildChatSessionStore(
           speculative: false,
         };
         if (ahead) openingReads.set(request.requestId, request);
-        else awaitHydration(request);
+        awaitHydration(request);
         sendHydrationRequest(client, request, null, false);
       }
       return gaps.length > 0;
@@ -14001,6 +14012,13 @@ function buildChatSessionStore(
       )
         return false;
       openingReads.delete(range.requestId);
+      if (inFlightHydrationRequest?.requestId === range.requestId) {
+        clearInFlightHydration();
+        const remaining = [...openingReads.values()].find(
+          (read) => read.foldedOpening,
+        );
+        if (remaining) awaitHydration(remaining);
+      }
       recovery.closeRange(range.requestId);
       takeHydrationRequestMark(range.requestId);
       return takeOpeningRows((window) =>

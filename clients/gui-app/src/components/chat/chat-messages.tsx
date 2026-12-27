@@ -115,7 +115,6 @@ import {
   type ChatTranscriptRowHeightMemory,
 } from "@/components/chat/chat-transcript-row-height-memory";
 import {
-  hasNoOutsideFacts,
   historyPageStart,
   MAX_HISTORY_READ_ROWS,
   planTranscriptHydration,
@@ -3825,7 +3824,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   usePublishActivityLines(instanceId, activityLines);
   const foldsActivity = activityView !== undefined;
-  const outsideIndex = foldsActivity ? transcriptWindow?.skeleton : undefined;
   const dependentOmittedRowIds = joinedRowIds;
   const screenOwner =
     transcriptWindow?.screenScope ?? onVisibleOrdinalRangeChange;
@@ -4337,20 +4335,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     props.readerSession === undefined
       ? sharedReaderSession
       : props.readerSession;
-  useEffect(() => {
-    if (!outsideIndex || hasNoOutsideFacts(outsideIndex)) return;
-    const required = outsideIndex.flatMap((entry, i) =>
-      entry?.outside?.kind === "mixed" ? [i] : [],
-    );
-    if (!required.length) return;
-    if (readerSession)
-      return readerSession.store.getState().holdTranscriptOrdinals(required);
-    if (!holdTranscriptOrdinal) return;
-    const release = required.map((i) => holdTranscriptOrdinal(i));
-    return () => {
-      for (const drop of release) drop();
-    };
-  }, [outsideIndex, readerSession, holdTranscriptOrdinal]);
   const restoreAuthorityRef = useRef({
     store: readerSession?.store,
     baselineEpoch,

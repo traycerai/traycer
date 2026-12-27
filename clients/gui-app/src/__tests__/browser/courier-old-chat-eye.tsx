@@ -1,6 +1,9 @@
 import {
   outsideRow,
+  posted,
   priya,
+  reply,
+  turn as outsideTurn,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
@@ -501,6 +504,19 @@ const activity = PARAMS.get("activity");
 const reads: number[][] = [];
 let finishIndex: (() => void) | null = null;
 let sendGap: (() => void) | null = null;
+if (activity === "inline") {
+  // An older mixed turn, well above the served screen, still needs a
+  // body when the reader scrolls to it.
+  transcript.unshift(
+    outsideTurn("old-mixed", 1, [
+      posted("post", 2, null),
+      reply("send", 3, null),
+    ]),
+    ...Array.from({ length: 24 }, (_, i) =>
+      userMessage("older-" + String(i), "Earlier question " + String(i), 4 + i),
+    ),
+  );
+}
 if (activity) {
   for (let i = 0; i < 11; i++)
     transcript.push(outsideRow(priya("prior-" + String(i), NEW_AT + 1000 + i)));
@@ -601,8 +617,8 @@ function sendSnapshot(
         openingRows:
           activity === "inline"
             ? [
-                [0, 17],
-                [29, 29],
+                [1, 42],
+                [54, 54],
               ].map(([fromOrdinal, toOrdinal]) => {
                 const { rowIds, messages, events } = rangeOf(ADDRESS, chat, {
                   fromOrdinal,

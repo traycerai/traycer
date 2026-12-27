@@ -22,6 +22,7 @@ import {
   savedPlaceStandIns,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { MAX_FOLDED_SCREEN_READS } from "./recovery-ledger";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import {
   isOrdinalSeated,
@@ -241,7 +242,9 @@ export function openingScreenPlan(input: OpeningScreenInput) {
   const ordinals: number[] = [];
   let height = 0;
   const hasRoom = (): boolean =>
-    height < screenHeightPx && ordinals.length < EAGER_TAIL_ROW_COUNT;
+    height < screenHeightPx &&
+    ordinals.length <
+      (tail.folded ? MAX_FOLDED_SCREEN_READS : EAGER_TAIL_ROW_COUNT);
   const place = (ordinal: number): void => {
     const entry = tail.entry(ordinal);
     if (

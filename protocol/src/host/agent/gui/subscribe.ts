@@ -9616,6 +9616,8 @@ function indexSuffixFor<
     ),
   };
 }
+const MAX_OPENING_ROWS = 64;
+
 /** A Focused 1.76 primer can serve the ordinary rows above a folded
  * tail. Each run names its rows in the same index, before the tail. */
 function orderedOpeningRows(
@@ -9628,7 +9630,7 @@ function orderedOpeningRows(
     count += rowIds.length;
     end = fromOrdinal + rowIds.length;
   }
-  return count <= 20;
+  return count <= MAX_OPENING_ROWS;
 }
 
 const indexSuffixFieldsV173 = indexSuffixFor(rowSkeletonEntrySchemaV172);
@@ -9788,7 +9790,7 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
       z
         .array(chatTranscriptWindowSchema)
         .min(1)
-        .max(20)
+        .max(MAX_OPENING_ROWS)
         .refine(orderedOpeningRows)
         .optional(),
     ),
@@ -9870,7 +9872,7 @@ export const openChatWindowedSnapshotSchema = lazySchema(() =>
       z
         .array(openChatTranscriptWindowSchema)
         .min(1)
-        .max(20)
+        .max(MAX_OPENING_ROWS)
         .refine(orderedOpeningRows)
         .optional(),
     ),
@@ -11090,7 +11092,7 @@ const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
           z
             .array(openChatTranscriptWindowSchema)
             .min(1)
-            .max(20)
+            .max(MAX_OPENING_ROWS)
             .refine(orderedOpeningRows)
             .optional(),
         ),

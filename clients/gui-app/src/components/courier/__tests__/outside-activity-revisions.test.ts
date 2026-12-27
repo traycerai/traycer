@@ -16,6 +16,7 @@ import {
   foldOutsideActivity,
   type FoldedOutsideRows,
 } from "@/components/courier/courier-outside-folds";
+import { activityTabMixedOrdinals } from "@/components/courier/outside-activity";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import type { OutsideTurnEvents } from "@/components/courier/outside-events";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
@@ -150,4 +151,21 @@ describe("incremental outside activity revisions", () => {
     expect(original.rows.map((row) => row.key)).toEqual(originalRows);
     expect(counts(original)).toEqual(originalCounts);
   });
+});
+
+it("keeps a restored tab's mixed boundaries without fetching earlier turns", () => {
+  const input = inputFor([
+    ownerRow("unrelated", DAY_ONE),
+    ownerRow("before", DAY_ONE + 1),
+    outsideRow(priya("event", DAY_ONE + 2)),
+    ownerRow("after", DAY_ONE + 3),
+  ]);
+  const folded = foldOutsideActivity(input);
+  const [line] = folded.lines.values();
+  const skeleton = input.skeleton.map((entry, at) =>
+    at === 2 || !entry
+      ? entry
+      : { ...entry, outside: { kind: "mixed" as const, outsideOnly: false } },
+  );
+  expect(activityTabMixedOrdinals(line, folded.rows, skeleton)).toEqual([1, 3]);
 });

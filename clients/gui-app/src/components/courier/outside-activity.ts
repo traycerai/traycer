@@ -3,6 +3,7 @@ import { connectorProviderLabel } from "@traycer/protocol/environment/connector-
 import type {
   OutsideArrival,
   OutsidePost,
+  RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type {
   BotSend,
@@ -440,6 +441,44 @@ export interface ActivityItem {
       }
     | { kind: "thread"; group: Conversation };
   readonly demand: readonly number[];
+}
+
+/** Until a restored line is located, a mixed row can be its only source.
+ * Once located, keep just the line's own mixed parts and its two boundaries. */
+export function activityTabMixedOrdinals(
+  line: ActivityLine | undefined,
+  rows: readonly TranscriptListRow[],
+  skeleton: readonly (RowSkeletonEntry | undefined)[] | undefined,
+): number[] {
+  if (!skeleton) return [];
+  if (!line)
+    return skeleton.flatMap((entry, at) =>
+      entry?.outside?.kind === "mixed" ? [at] : [],
+    );
+  const needed = new Set<number>();
+  const include = (row: TranscriptListRow | undefined) => {
+    const at = row?.ordinal;
+    if (
+      at !== null &&
+      at !== undefined &&
+      skeleton[at]?.outside?.kind === "mixed"
+    )
+      needed.add(at);
+  };
+  for (const group of line.conversations)
+    for (const part of group.parts) include(part.row);
+  const head = rows.findIndex((row) => row.key === line.id);
+  if (head >= 0) {
+    include(rows[head - 1]);
+    let after = head + 1;
+    while (after < rows.length) {
+      const row = rows[after];
+      if (row.kind !== "hydrated" || row.activity?.line !== line) break;
+      after++;
+    }
+    include(rows[after]);
+  }
+  return [...needed];
 }
 
 export function conversationDemand(
