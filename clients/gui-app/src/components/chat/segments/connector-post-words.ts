@@ -49,6 +49,24 @@ export function postPlaceNumber(post: ConnectorPostStamp): string | null {
     : threadNumber(post.provider, post.thread);
 }
 
+export function activityFailureText(
+  post: ConnectorPostStamp,
+  botName: string,
+): string {
+  const service = connectorProviderLabel(post.provider);
+  switch (post.cause) {
+    case "no_answer":
+      return `Not sent · ${service} didn’t respond`;
+    case null:
+      return post.reason ? `Not sent · ${post.reason}` : "Not sent";
+    case "refused":
+      return `Not sent · ${post.reason ?? `${service} refused it`}`;
+    case "not_in_place":
+    case "place_archived":
+      return `Not sent · ${postFailureText(post, botName)}`;
+  }
+}
+
 /** Why a post did not go out, as its line says it. */
 export function postFailureText(
   post: ConnectorPostStamp,

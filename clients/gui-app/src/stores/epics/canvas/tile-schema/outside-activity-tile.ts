@@ -15,7 +15,12 @@ function isId(value: unknown): value is string {
 }
 
 function isFilter(value: unknown): value is OutsideActivityTileRef["filter"] {
-  return value === "all" || value === "answered" || value === "unanswered";
+  return (
+    value === "all" ||
+    value === "answered" ||
+    value === "unanswered" ||
+    value === "failed"
+  );
 }
 
 function isDay(value: unknown): value is number {

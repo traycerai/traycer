@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
+import { ActivityTabContentContext } from "@/components/courier/outside-activity-context";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -22,6 +23,7 @@ import {
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import {
+  activityFailureText,
   canRetryPost,
   postFailureText,
   postPlaceName,
@@ -196,6 +198,7 @@ function FailedMark(props: {
 }): ReactNode {
   const { blockId, post } = props;
   const bot = useOutsideBot();
+  const inTab = use(ActivityTabContentContext);
   const session = useChatTileSession();
   const canEdit = useCanEditProposals();
   return (
@@ -209,7 +212,9 @@ function FailedMark(props: {
       <span className="flex min-w-0 items-start gap-2">
         <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
         <span className="min-w-0 wrap-anywhere">
-          {postFailureText(post, outsideBotName(bot))}
+          {inTab
+            ? activityFailureText(post, outsideBotName(bot))
+            : postFailureText(post, outsideBotName(bot))}
         </span>
       </span>
       {session === null || !canEdit ? null : (
