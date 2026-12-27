@@ -1,7 +1,7 @@
 import { runningActiveTurn } from "@/stores/chats/__tests__/held-records-host-fixture";
 import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
-import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
+import { createActivityProjection, foldOutsideActivity } from "@/components/courier/courier-outside-folds";
 import { readHeldActivity } from "../held-activity";
 import { createActivityGroupOpenStore } from "@/stores/chats/activity-group-open-store-core";
 import { conversationId } from "@/components/courier/outside-fold-open";
@@ -542,4 +542,87 @@ it("reads a mixed gap without drawing a new row until its approval arrives", () 
   expect(held?.demand?.runs).toEqual([{ fromOrdinal: 1, toOrdinal: 2 }]);
   expect(visible(held?.rows ?? [])).toEqual(visible(saved.rows));
   expect(frame([...saved.rows, approval]).rows.at(-1)).toBe(approval);
+});
+
+it.each([true, false])("keeps one saved line above an approval through ten arrivals (named gaps %s)", named => {
+  const start = outsideRow(priya("start", 1));
+  const approval = turn("permission", 60, [permission(60)]);
+  const prior = draw([start, approval], [], asListed);
+  const burst = Array.from({ length: 10 }, (_, i) => outsideRow(priya("new-" + i, i * 2 + 3)));
+  const all = draw([start, ...burst, approval], [], asListed);
+  // A just-accepted arrival can stand at the tail until the index seats it
+  // with the other arrivals, ahead of the approval.
+  const tail = draw([start, approval, burst[0]], [], rows => [rows[0], rows[2], rows[1]]);
+  expect([...tail.lines.values()].map(line => line.count)).toEqual([1, 1]);
+
+  const window = windowOf({
+    rowCount: 10, spans: [], skeletonComplete: named, invalidated: !named,
+    skeleton: !named ? [] : burst.map((_, i) => ({
+      ...skeletonEntry("assistant:work-" + i),
+      outside: {kind: "mixed", outsideOnly: true},
+    })),
+  });
+  const pending = transcriptListRows({window,rendered:[],splitLongTurns:true,oldHistory:null});
+  for (const saved of [prior, tail]) {
+    const project = createActivityProjection();
+    const { frame } = replacing(saved.rows);
+    const input = {skeleton: window.skeleton, turnEvents: outsideTurnEvents(all.rendered), opened: new Set<string>()};
+    project({...input, rows:saved.listed});
+    for (let ready = 0; ready < burst.length; ready++) {
+      const rows = all.listed.flatMap((row, at) =>
+        at > ready && at <= burst.length ? [pending[at - 1], row] : [row]);
+      const next = project({...input, rows});
+      expect(next.lines.size).toBe(1);
+      expect(visible(frame(next.rows).rows)).toEqual(visible(prior.rows));
+      const head = next.rows[0];
+      expect(head.kind === "hydrated" && head.activity?.demand)
+        .toEqual(named ? pending.slice(ready).map(row => row.ordinal) : []);
+    }
+  }
+  expect([...all.lines.values()][0].count).toBe(11);
+});
+
+it("keeps real boundaries when the held line is followed by an incomplete line", () => {
+  const start = outsideRow(priya("start", 1));
+  const saved = draw([start], [], asListed);
+  const { frame } = replacing(saved.rows);
+  const later = outsideRow(priya("later", 4));
+  for (const source of [
+    [start, turn("permission", 2, [permission(2)]), later],
+    [start, outsideRow(priya("tomorrow", 86_400_001))],
+  ]) {
+    const live = draw(source, [], asListed);
+    const rows = foldOutsideActivity({
+      rows: live.listed, skeleton: [], awaitingIndex: true,
+      turnEvents: outsideTurnEvents(live.rendered), opened: new Set(),
+    }).rows;
+    expect(live.lines.size).toBe(2);
+    expect(visible(frame(rows).rows)).toEqual(visible(live.rows));
+  }
+});
+
+it("splits once when a mixed body reveals an approval and keeps that boundary if it goes cold", () => {
+  const start = outsideRow(priya("start", 1));
+  const later = outsideRow(priya("later", 4));
+  const prior = draw([start, later], [], asListed);
+  const delivered = draw([start, turn("work", 2, [permission(2)]), later], [], asListed);
+  const window = windowOf({
+    rowCount: 1,
+    spans: [],
+    skeleton: [{ ...skeletonEntry("assistant:work"), outside: { kind: "mixed", outsideOnly: true } }],
+    skeletonComplete: true, invalidated: false,
+  });
+  const [gap] = transcriptListRows({window,rendered:[],oldHistory:null,splitLongTurns:true});
+  const project = createActivityProjection();
+  const present = (rows: readonly TranscriptListRow[]) =>
+    project({ rows, skeleton: window.skeleton, turnEvents: outsideTurnEvents(delivered.rendered), opened: new Set() });
+  const missing = [prior.listed[0], gap, prior.listed[1]];
+  expect(present(prior.listed).lines.size).toBe(1);
+  expect(present(missing).lines.size).toBe(1);
+  expect(visible(present(delivered.listed).rows)).toEqual(visible(delivered.rows));
+  expect(delivered.lines.size).toBe(2);
+  const cold = present(missing);
+  expect(cold.lines.size).toBe(2);
+  const held = replacing(delivered.rows).frame(cold.rows);
+  expect(held.rows[1]).toMatchObject({kind:"hydrated",model:{segments:[{kind:"approval"}]}});
 });

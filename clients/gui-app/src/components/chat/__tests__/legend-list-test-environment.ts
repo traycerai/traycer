@@ -2,7 +2,15 @@ import { act } from "@testing-library/react";
 import { onTestFinished, vi } from "vitest";
 
 const VIEWPORT_HEIGHT_PX = 700;
-const VIEWPORT_WIDTH_PX = 800;
+let viewportWidthPx = 800;
+
+export function setLegendListViewportWidth(width: number): void {
+  viewportWidthPx = width;
+  onTestFinished(() => {
+    viewportWidthPx = 800;
+  });
+}
+
 export const ITEM_HEIGHT_PX = 90;
 const SPACER_HEIGHT_PX = 40;
 const LARGE_CONTENT_ROW_COUNT = 400;
@@ -252,7 +260,7 @@ export function installLegendListViewportMetrics(): void {
   const getBoundingClientRectSpy = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockImplementation(function (this: HTMLElement) {
-      return rectOf(0, topFor(this), VIEWPORT_WIDTH_PX, heightFor(this));
+      return rectOf(0, topFor(this), viewportWidthPx, heightFor(this));
     });
 
   const clientHeightSpy = vi
@@ -263,7 +271,7 @@ export function installLegendListViewportMetrics(): void {
   const clientWidthSpy = vi
     .spyOn(HTMLElement.prototype, "clientWidth", "get")
     .mockImplementation(function () {
-      return VIEWPORT_WIDTH_PX;
+      return viewportWidthPx;
     });
   const offsetHeightSpy = vi
     .spyOn(HTMLElement.prototype, "offsetHeight", "get")
@@ -273,7 +281,7 @@ export function installLegendListViewportMetrics(): void {
   const offsetWidthSpy = vi
     .spyOn(HTMLElement.prototype, "offsetWidth", "get")
     .mockImplementation(function () {
-      return VIEWPORT_WIDTH_PX;
+      return viewportWidthPx;
     });
   const scrollHeightSpy = vi
     .spyOn(HTMLElement.prototype, "scrollHeight", "get")
@@ -290,7 +298,7 @@ export function installLegendListViewportMetrics(): void {
   const scrollWidthSpy = vi
     .spyOn(HTMLElement.prototype, "scrollWidth", "get")
     .mockImplementation(function () {
-      return VIEWPORT_WIDTH_PX;
+      return viewportWidthPx;
     });
 
   // jsdom's scrollTop setter is a no-op; LegendList's initialScrollAtEnd

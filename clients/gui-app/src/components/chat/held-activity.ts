@@ -50,9 +50,28 @@ function matchLine(row: TranscriptListRow, {heads, sources}: SavedRows) {
   return undefined;
 }
 
-// The live list owns every position, including split turns and local sends.
-// A saved line replaces only its own fragments. Without a match we cannot
-// place it safely, so give the list back to the live view.
+// A previously separate tail can be seated inside an existing line. Check
+// source membership only if the fast match left a saved line unaccounted for.
+function coversRemaining(
+  rows: readonly TranscriptListRow[],
+  saved: SavedRows,
+  missing: Set<string>,
+) {
+  for (const row of rows) {
+    if (row.kind !== "hydrated" || row.activity?.content.kind !== "head") continue;
+    for (const group of row.activity.line.conversations) {
+      for (const part of group.parts) {
+        const head = saved.sources.get(part.row.key);
+        if (head) missing.delete(head.key);
+      }
+    }
+    if (!missing.size) return true;
+  }
+  return false;
+}
+
+// The live list owns every position. Gaps still request their bodies, but
+// cannot split a saved line. A loaded approval or a day change can.
 export function drawActivity(
   screen: DrawnScreen,
   rows: readonly TranscriptListRow[],
@@ -60,21 +79,19 @@ export function drawActivity(
   if (!rows.some(row => row.kind === "hydrated")) return screen.rows;
   const saved = savedRows(screen);
   const result: TranscriptListRow[] = [];
-  const seen = new Set<string>();
+  const missing = new Set(saved.heads.keys());
   for (const row of rows) {
     const head = matchLine(row, saved);
-    if (head) {
-      if (!seen.has(head.key)) result.push(head);
-      seen.add(head.key);
-    } else if (row.kind === "placeholder" && !row.unavailable) {
-      // Mixed rows still contribute to hydration demand. Until their bodies
-      // arrive they may be entirely folded, so reserve no new bubble.
+    if (head && !missing.delete(head.key)) continue;
+    if (head) result.push(head);
+    else if (row.kind === "placeholder" && !row.unavailable) {
       const previous = saved.bodies.get(row.key);
       if (previous) result.push(previous);
       else if (row.entry?.outside?.kind !== "mixed") result.push(row);
     } else result.push(row);
   }
-  return seen.size === saved.heads.size ? result : [];
+  if (missing.size && !coversRemaining(rows, saved, missing)) return [];
+  return result;
 }
 
 export function readHeldActivity(

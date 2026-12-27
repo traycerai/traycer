@@ -10,7 +10,7 @@ import {
   onTestFinished,
 } from "vitest";
 import * as chatSessionRegistry from "@/lib/registries/chat-session-registry";
-import { openRequestSession } from "@/stores/chats/__tests__/request-test-support";
+import { openRequestSession, stampOf } from "@/stores/chats/__tests__/request-test-support";
 import { HYDRATION_REQUEST_TIMEOUT_MS } from "@/stores/chats/chat-session-store";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import {
@@ -50,6 +50,7 @@ import {
 import {
   advanceLegendListTime,
   setLegendListMessageRowHeightOverrides,
+  setLegendListViewportWidth,
 } from "./legend-list-test-environment";
 
 vi.mock("@/stores/epics/canvas/tile-instance-liveness", () => ({
@@ -74,6 +75,7 @@ vi.mock("@/components/chat/chat-message", () => ({
 const firstRender = vi.hoisted(() => ({
   seen: false,
   currentRowCount: 0,
+  counts: new Array<number>(),
   parkAtEnd: null as boolean | null,
   firstRowKind: null as string | null,
 }));
@@ -87,6 +89,10 @@ vi.mock("@/components/chat/chat-timeline", async (importOriginal) => {
       props: ComponentProps<typeof actual.ChatTimeline>,
     ): ReactElement {
       firstRender.currentRowCount = props.rows.length;
+      firstRender.counts = props.rows.flatMap(row =>
+        row.kind === "hydrated" && row.activity?.content.kind === "head"
+          ? [row.activity.line.count] : []);
+
       if (!firstRender.seen) {
         firstRender.seen = true;
         firstRender.parkAtEnd = props.initialParkAtEnd ?? false;
@@ -98,6 +104,8 @@ vi.mock("@/components/chat/chat-timeline", async (importOriginal) => {
 });
 
 beforeEach(() => {
+  firstRender.currentRowCount = 0;
+  firstRender.counts = [];
   firstRender.seen = false;
   firstRender.parkAtEnd = null;
   firstRender.firstRowKind = null;
@@ -1014,3 +1022,90 @@ it.each([1, 10])("keeps the timeline slice and fold position through %i arrivals
     expect(Math.abs(top() - y)).toBeLessThanOrEqual(2);
   }
 });
+
+// The distinct changes to the run in the Support capture. Repeated frames
+// for the same index and reads outside the run do not change these inputs.
+const supportFrames = [
+  // epoch, new arrivals, missing slices, index complete
+  [93, 1, 1, false], [93, 1, 0, true],
+  [94, 2, 0, false], [96, 3, 2, true],
+  [97, 4, 2, false], [99, 5, 2, false], [101, 6, 2, true],
+  [103, 7, 2, false], [105, 8, 2, true], [107, 9, 2, false],
+  [109, 10, 2, false], [110, 10, 10, false], [110, 10, 10, true],
+  [110, 10, 0, true],
+] satisfies [number, number, number, boolean][];
+
+function supportScreen() {
+  const screenScope = {};
+  const seed = activityArrival(200);
+  const external = seed.externalMessage;
+  if (!external?.event) throw new Error("Expected an arrival");
+  const initial = {
+    ...seed,
+    externalMessage: { ...external, event: { ...external.event,
+      batch: {count: 541, firstAt: seed.createdAt, lastAt: seed.createdAt},
+    }},
+  };
+  const prefix = Array.from({length: 40}, (_, i) => userRow(i, "Earlier", i));
+  const approval: ChatMessage = {
+    ...bubbleRow(250, "Permission", 500, false),
+    segments: [{kind: "approval", id: "permission", toolName: "bash", description: null,
+      inputSummary: null, inputDetail: null, decision: null, request: stampOf("permission", null, null)}],
+  };
+  const frame = (epoch:number, count:number, missing:number, complete:boolean) => {
+    const arrivals = Array.from({length: count}, (_, i) => activityArrival(201 + 2 * i));
+    const start = [...prefix, initial];
+    const messages = [...start, ...arrivals, approval];
+    const skeleton = completeIndex(start).skeleton.slice();
+    const spans = [span(0, start.map(row => row.id))];
+    arrivals.forEach((arrival, i) => {
+      spans.push(span(skeleton.length, [arrival.id]));
+      skeleton.push(skeletonEntry(arrival.id));
+      if (i >= count - missing) skeleton.push({
+        ...skeletonEntry("assistant:work-" + i),
+        outside: {kind: "mixed", outsideOnly: true},
+      });
+    });
+    spans.push(span(skeleton.length, [approval.id]));
+    skeleton.push(skeletonEntry(approval.id));
+    const transcriptWindow = {
+      ...windowOf({spans, rowCount:skeleton.length, skeleton: complete ? skeleton : [],
+        invalidated: !complete, skeletonComplete: complete}),
+      screenScope, epoch,
+    };
+    return {messages, transcriptWindow};
+  };
+  return {frame, approval};
+}
+
+it.each([390,1440].flatMap(width =>
+  [null,SLICING_HEIGHT_CAP].flatMap(heightCap =>
+    [1,10].map(count => ({width,heightCap,count})))))(
+  "keeps one line and a steady approval through $count arrivals at $width px with cap $heightCap",
+  async ({width,heightCap,count}) => {
+    setLegendListViewportWidth(width);
+    const {frame, approval} = supportScreen();
+    const base = frame(92,0,0,true);
+    const view = mount({...scene(null,base.messages), ...base, heightCap});
+    await letTheRestoreRun();
+    const top = () => {
+      const row = rowOf(approval.id);
+      if (!row) throw new Error("Approval left the screen");
+      return row.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
+    };
+    expect(scroller().clientWidth).toBe(width);
+    expect(firstRender.counts).toEqual([541]);
+    const y = top();
+    let seen = 541;
+    for (const step of supportFrames) {
+      if (step[1] > count) break;
+      view.update(frame(...step));
+      await settle();
+      expect(firstRender.counts, String(step)).toHaveLength(1);
+      expect(firstRender.counts[0], String(step)).toBeGreaterThanOrEqual(seen);
+      seen = firstRender.counts[0];
+      expect(Math.abs(top() - y), String(step)).toBeLessThanOrEqual(2);
+    }
+    expect(seen).toBe(541 + count);
+  },
+);

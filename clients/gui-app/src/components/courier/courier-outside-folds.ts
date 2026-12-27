@@ -73,6 +73,7 @@ export interface FoldedOutsideRows {
   readonly lines: ReadonlyMap<string, ActivityLine>;
 }
 interface Interval {
+  readonly pending: number[];
   id: string;
   day: number;
   parts: OutsidePart[];
@@ -189,6 +190,7 @@ type Decision = (
 };
 
 interface Walk {
+  readonly drawn: boolean;
   readonly index: Delivery;
   readonly pieces: Map<string, readonly Loaded[]>;
   readonly order: (TranscriptListRow | Interval)[];
@@ -218,6 +220,7 @@ function addPart(walk: Walk, part: OutsidePart): void {
   const day = courierLocalDay(part.at);
   if (!walk.current || day !== walk.day) {
     walk.current = {
+      pending: [],
       id: activityId(day, lineAnchor(walk, part)),
       day,
       parts: [],
@@ -234,7 +237,17 @@ function addPart(walk: Walk, part: OutsidePart): void {
 function applyAction(walk: Walk, action: Action): void {
   if (!("kind" in action)) return addPart(walk, action);
   if (action.kind !== "quiet") {
-    if (action.kind === "gap" && walk.current) walk.current.complete = false;
+    if (action.kind === "gap" && walk.current) {
+      walk.current.complete = false;
+      // Once drawn, a line ends only at a known boundary. Keep the read
+      // on its header until the body tells us whether it needs a row.
+      const { row } = action;
+      if (walk.drawn && row.kind === "placeholder" && !row.unavailable &&
+          (!row.entry || row.entry.outside?.kind === "mixed")) {
+        if (row.entry) walk.current.pending.push(row.ordinal);
+        return;
+      }
+    }
     walk.current = null;
     walk.after = action.row;
     walk.uncertain = action.kind === "gap";
@@ -600,6 +613,7 @@ function materialize(
   opened: ReadonlySet<string>,
   output: Output,
   parts: readonly OutsidePart[],
+  pending: readonly number[],
 ): void {
   const { rows } = output;
   const open = opened.has(line.id);
@@ -625,7 +639,7 @@ function materialize(
       line,
       open,
       content: { kind: "head", sends },
-      demand: [],
+      demand: pending,
     }),
   );
   if (!open) return;
@@ -643,6 +657,7 @@ export function heldLineRows(
     opened,
     output,
     line.conversations.flatMap((group) => group.parts),
+    [],
   );
   return output.rows;
 }
@@ -718,8 +733,9 @@ function postedTargets(decisions: readonly Decision[]): ReadonlySet<string> {
   return answers;
 }
 
-function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
+function groupRows(input: Inputs, decisions: readonly Decision[], drawn: boolean): Walk {
   const walk: Walk = {
+    drawn,
     pieces: new Map(),
     index: deliveries(),
     order: [],
@@ -805,6 +821,7 @@ function reuseInterval(
   if (
     !previous ||
     previous.interval.complete !== item.complete ||
+    !shallow(previous.interval.pending, item.pending) ||
     previous.interval.parts.length !== item.parts.length
   )
     return false;
@@ -945,9 +962,18 @@ function visibleRows(
   return { ...result, rows };
 }
 
+function revisedDecision(old: Decision | undefined, next: Decision): Decision {
+  // An already visible boundary remains one while the same body reloads.
+  if (!old || next.kind !== "gap") return next;
+  const boundary = old.kind === "end" || (old.kind === "activity" &&
+    old.actions.some(action => "kind" in action && action.kind === "end"));
+  return boundary ? {kind: "end", row: next.row} : next;
+}
+
 function patchable(old: Decision, next: Decision): boolean {
   return (
     old.kind !== "activity" &&
+    old.kind !== "gap" &&
     old.kind === next.kind &&
     !old.personReplies &&
     !next.personReplies &&
@@ -991,7 +1017,7 @@ function revise(next: Revision, prior: Projection): TranscriptListRow[] | null {
       if (moved) decisions[i] = old;
       continue;
     }
-    const decision = classifyRow(row, input, indexed);
+    const decision = revisedDecision(old, classifyRow(row, input, indexed));
     decisions[i] = decision;
     if (!old || !patchable(old, decision)) changes = null;
     else changes?.push(row);
@@ -1032,7 +1058,7 @@ function assemble(next: Revision, prior: Projection | null): Projection {
       result: { ...output, rows: input.rows, pieces: new Map(), lines },
     };
   }
-  const walk = groupRows(input, decisions);
+  const walk = groupRows(input, decisions, prior !== null);
   for (const item of walk.order) {
     if ("kind" in item) {
       positions.set(item.key, output.rows.length);
@@ -1051,7 +1077,7 @@ function assemble(next: Revision, prior: Projection | null): Projection {
     let drawn = previous?.output;
     if (!drawn || !reusable || !shallow(opened, previous.opened)) {
       drawn = newOutput();
-      materialize(line, input.opened, drawn, item.parts);
+      materialize(line, input.opened, drawn, item.parts, item.pending);
     }
     intervals.set(item.id, { interval: item, line, output: drawn, opened });
     lines.set(item.id, line);

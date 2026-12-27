@@ -278,6 +278,11 @@ function stillDrawn(
   return previous === screen.rows.length;
 }
 
+function needsBody(row: TranscriptListRow): boolean {
+  if (row.kind === "placeholder") return !row.unavailable;
+  return row.kind === "hydrated" && row.activity?.content.kind === "head" && row.activity.demand.length > 0;
+}
+
 function alreadyDrawn(
   screen: DrawnScreen,
   rows: readonly TranscriptListRow[],
@@ -332,9 +337,7 @@ export function heldPresentation({
   if (canHandBack(screen, reader, rows)) return null;
   const from = replacementStart(rows, reader, count);
   const to = Math.min(rows.length, from + count);
-  const missing = rows
-    .slice(from, to)
-    .some((row) => row.kind === "placeholder" && !row.unavailable);
+  const missing = rows.slice(from, to).some(needsBody);
   if (complete && !missing) return null;
   // During a restream the suffix may still contain inherited positions.
   // Only a position confirmed by this stream is eligible for a read.
