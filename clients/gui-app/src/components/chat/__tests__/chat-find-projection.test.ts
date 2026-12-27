@@ -36,6 +36,7 @@ import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/int
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { posted } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { proposalFindUnitId } from "@/components/chat/segments/proposal-card-text";
 import type {
@@ -53,6 +54,7 @@ import { makeMessage, SETUP_MODEL } from "./chat-message-fixtures";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { markCourierExchange } from "@/components/courier/courier-bot-exchanges";
+import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
 import {
   joinCourierLinesAcrossRows,
@@ -60,6 +62,7 @@ import {
 } from "@/components/courier/courier-transcript-projection";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import {
   persistedCompaction,
   REFUSED_COMPACTION_ERROR,
@@ -2969,7 +2972,7 @@ describe("chat find projection of what came from a place outside", () => {
     ).flatMap((row) => row.units.map((unit) => unit.text));
   }
 
-  it("reads a note's writer and not its words", () => {
+  it("indexes a deleted note with its writer and sentence in one unit", () => {
     expect(
       unitTexts({
         ...makeMessage(1, "user"),
@@ -2980,7 +2983,22 @@ describe("chat find projection of what came from a place outside", () => {
           note: { kind: "deleted" },
         },
       }),
-    ).toEqual(["Priya Shah"]);
+    ).toEqual(["Priya Shah deleted a message"]);
+  });
+
+  it("indexes a told note's content without inventing a writer", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(1, "user"),
+        content: "The on-call team restarted the worker.",
+        externalMessage: {
+          sender: { displayName: "Priya Shah", provider: "slack" },
+          replyable: false,
+          late: false,
+          note: { kind: "told" },
+        },
+      }),
+    ).toEqual(["The on-call team restarted the worker."]);
   });
 
   it("reads a GitHub message's writer and conversation as its line draws them", () => {
@@ -3010,6 +3028,68 @@ describe("chat find projection of what came from a place outside", () => {
         },
       }),
     ).toContain("Priya Shah · acme/web #42");
+  });
+
+  it("keeps the order and row keys of a turn split into text, a failed post and a sent post", () => {
+    const stamp = posted("sent", 200, null).connectorPost;
+    if (!stamp) throw new Error("Expected a post");
+    const message: ChatMessageModel = {
+      ...makeMessage(2, "assistant"),
+      segments: [
+        { id: "start", kind: "text", markdown: "First", isStreaming: false },
+        { id: "next", kind: "text", markdown: "Then", isStreaming: false },
+        {
+          ...sendTool("failed", ""),
+          agentMessageSend: null,
+          connectorPost: {
+            ...stamp,
+            sendId: "failed",
+            status: "failed",
+            cause: "refused",
+            reason: "Upload refused",
+            text: "Deploy logs",
+            files: ["deploy.log", "trace.txt"],
+          },
+        },
+        {
+          id: "sent",
+          kind: "text",
+          markdown: "Done",
+          isStreaming: false,
+          connectorPost: { ...stamp, text: "Done" },
+        },
+      ],
+    };
+    const { pieces, targets } = foldOutsideActivity({
+      rows: transcriptListRows({
+        window: null,
+        rendered: [message],
+        splitLongTurns: true,
+        oldHistory: null,
+      }),
+      turnEvents: new Map(),
+      skeleton: [],
+      opened: new Set(),
+    });
+    const [row] = buildChatFindRows(
+      [message],
+      TILE_INSTANCE_ID,
+      new Set(),
+      { ...PLAIN_FIND_RENDERING, pieces },
+    );
+    const failed = targets.get("failed")?.key;
+    const sent = targets.get("sent")?.key;
+    expect(
+      row.units.map(({ unitId, text, rowKey }) => [unitId, text, rowKey]),
+    ).toEqual([
+      ["segment:start", "First", message.id],
+      ["segment:next", "Then", `${message.id}#next`],
+      ["segment:failed", "Deploy logs", failed],
+      ["segment:failed:files", "deploy.log, trace.txt", failed],
+      ["segment:failed:delivery", "Upload refused", failed],
+      ["segment:sent", "Done", sent],
+      ["segment:sent:delivery", "Sent to #eng", sent],
+    ]);
   });
 
   it("finds the full Jira post on a stamped permission card", () => {

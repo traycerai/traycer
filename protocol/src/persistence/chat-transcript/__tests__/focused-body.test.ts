@@ -1955,7 +1955,7 @@ describe("focusedTurnBody details", () => {
     }
   });
 
-  it("carries the cost of an interrupted, a stopped and an eventless turn", () => {
+  it("keeps stopped turns in full and carries the cost of an eventless one", () => {
     const cases: readonly (readonly [string, readonly OpenChatEvent[]])[] = [
       [
         "t-int",
@@ -1973,6 +1973,10 @@ describe("focusedTurnBody details", () => {
         turnId,
         { usage: usageOf(2.5) },
       );
+      if (events.length > 0) {
+        expect(declinedOf([turn], events, turnId, false)).toBe("whole-row");
+        continue;
+      }
       const copies = copiesOf(buildTurnBody([turn], events, turnId, false));
       expect(copies.length).toBeGreaterThan(0);
       for (const copy of copies) expect(copy.usage?.costUsd).toBe(2.5);

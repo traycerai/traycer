@@ -55,6 +55,7 @@ const SCREEN_KIND_OF_TILE: Readonly<Record<TileKindId, VisibleScreenKind>> = {
   dashboard: "other",
   "deleted-artifacts": "other",
   "agent-conversation": "other",
+  "outside-activity": "other",
   "chat-draft": "other",
 };
 

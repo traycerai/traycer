@@ -1,3 +1,4 @@
+import { drawActivity } from "./held-activity";
 import { rowBeforeRowBetweenTurns } from "@/components/chat/worker-skill-changes";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
@@ -18,6 +19,7 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 
 export interface HeldPresentation {
   readonly token: object;
+  readonly hasActivity: boolean;
   readonly rows: readonly TranscriptListRow[];
   readonly demand: OrdinalRange | null;
   readonly atEnd: boolean;
@@ -135,6 +137,17 @@ function draw(
   window: TranscriptWindow,
   rows: readonly TranscriptListRow[],
 ): readonly TranscriptListRow[] {
+  if (screen.hasActivity)
+    return drawActivity(screen, rows);
+  return drawMessages(screen, rendered, window, rows);
+}
+
+function drawMessages(
+  screen: DrawnScreen,
+  rendered: readonly ChatMessage[],
+  window: TranscriptWindow,
+  rows: readonly TranscriptListRow[],
+): readonly TranscriptListRow[] {
   const current = new Map(rendered.map((row) => [row.id, row]));
   const named =
     window.skeletonComplete && !window.invalidated
@@ -241,6 +254,7 @@ function stillDrawn(
   rows: readonly TranscriptListRow[],
   invalidated: boolean,
 ): boolean {
+  if (screen.hasActivity) return false;
   let previous = 0;
   for (const row of rows) {
     // A steer can split the running reply after the last saved bubble.
@@ -261,6 +275,29 @@ function stillDrawn(
     if (previous === screen.rows.length && !screen.atEnd) return true;
   }
   return previous === screen.rows.length;
+}
+
+function alreadyDrawn(
+  screen: DrawnScreen,
+  rows: readonly TranscriptListRow[],
+  window: TranscriptWindow,
+  complete: boolean,
+) {
+  if (complete && sameStream(screen, window)) return true;
+  if (!stillDrawn(screen, rows, window.invalidated)) return false;
+  return !complete || screen.seats.every(
+    seat => window.skeleton[seat.ordinal]?.rowId === seat.id,
+  );
+}
+
+function canHandBack(
+  screen: DrawnScreen,
+  reader: DrawnScreen,
+  rows: readonly TranscriptListRow[],
+) {
+  return screen !== reader &&
+    screen.hasActivity &&
+    rows.some(row => row.key === reader.anchor && row.kind === "hydrated");
 }
 
 /** The held picture never supplies a reader, action or hydration ordinal. */
@@ -285,20 +322,13 @@ export function heldPresentation({
   const screen = screenFor(owner, identity);
   if (!screen || screen.foldEnd !== closedFoldEnd(rows)) return null;
   const complete = window.skeletonComplete && !window.invalidated;
-  if (complete && sameStream(screen, window)) return null;
-  if (
-    stillDrawn(screen, rows, window.invalidated) &&
-    (!complete ||
-      screen.seats.every(
-        (seat) => window.skeleton[seat.ordinal]?.rowId === seat.id,
-      ))
-  )
-    return null;
+  if (alreadyDrawn(screen, rows, window, complete)) return null;
   const count = replacementRowCount(screen, height);
   const reader =
     movedReader?.token === screen.token
       ? { ...screen, anchor: movedReader.key, atEnd: false }
       : screen;
+  if (canHandBack(screen, reader, rows)) return null;
   const from = replacementStart(rows, reader, count);
   const to = Math.min(rows.length, from + count);
   const missing = rows
@@ -313,6 +343,7 @@ export function heldPresentation({
   if (!picture.length) return null;
   return {
     token: screen.token,
+    hasActivity: screen.hasActivity,
     rows: picture,
     demand,
     atEnd: screen.atEnd,

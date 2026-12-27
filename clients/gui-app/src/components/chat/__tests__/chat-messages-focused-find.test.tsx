@@ -1,5 +1,10 @@
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ENG,
+  posted,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
 import type { ChatFindAdapter } from "@/components/chat/chat-find";
 import {
   questionInput,
@@ -7,6 +12,7 @@ import {
   stampOf,
 } from "@/stores/chats/__tests__/request-test-support";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { activityArrival } from "./chat-activity-navigation-fixtures";
 import {
   FOLDED,
   TRANSCRIPT,
@@ -18,6 +24,7 @@ import {
   proseRow,
   rowOf,
   scene,
+  sceneIdentity,
   sendTool,
   settle,
   subagentWithSend,
@@ -33,7 +40,9 @@ beforeEach(installOldHistoryEnvironment);
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   cleanUpOldHistoryEnvironment();
+  evictActivityGroupOpenStores([sceneIdentity(null).tileInstanceId]);
 });
 
 let requestId = 0;
@@ -256,6 +265,123 @@ describe("find in a bot's focused view", () => {
       expect(unit?.querySelector("[data-state='closed']") ?? null).toBeNull();
       expect(unit?.closest("[data-open='false'], [data-find-skip]")).toBeNull();
     });
+  });
+
+  it("opens only the second post across an approval behind old history", async () => {
+    function post(id: string, thread: string) {
+      const stamp = posted(id, 200, null).connectorPost;
+      if (!stamp) throw new Error("Expected a post");
+      return {
+        ...sendTool(id, ""),
+        toolName: "traycer_post",
+        agentMessageSend: null,
+        connectorPost: { ...stamp, thread },
+      };
+    }
+    const old: ChatMessage = {
+      ...bubbleRow(1, "", 200, false),
+      segments: [
+        post("apricot", "thread-a"),
+        {
+          id: "approval",
+          kind: "approval",
+          toolName: "bash",
+          description: "Run the tests",
+          inputSummary: "bun test",
+          inputDetail: null,
+          decision: null,
+        },
+        post("nectarine", "thread-b"),
+      ],
+    };
+    const { adapter } = mountWithFind(
+      scene(
+        FOLDED,
+        TRANSCRIPT.map((row) => (row.id === old.id ? old : row)),
+      ),
+    );
+    await settle();
+    expect(rowOf(old.id)).toBeNull();
+
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    await search(adapter(), "nectarine");
+
+    expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
+    const unit = activeUnit(adapter());
+    expect(unit?.textContent).toContain("nectarine");
+    expect(scroll.mock.instances).toContain(unit);
+    expect(
+      screen.getAllByTestId("outside-fold").map((line) =>
+        line.querySelector("button")?.getAttribute("aria-expanded"),
+      ),
+    ).toEqual(["false", "true"]);
+  });
+
+  it("opens a conversation omitted from a single channel’s three previews", async () => {
+    const arrivals = Array.from({ length: 4 }, (_, index) =>
+      activityArrival(index + 1),
+    );
+    const [target, neighbor] = arrivals;
+    const { adapter } = mountWithFind(scene(null, arrivals));
+    await settle();
+    expect(rowOf(target.id)).toBeNull();
+
+    await search(adapter(), "Incident 1");
+
+    expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
+    const unit = activeUnit(adapter());
+    expect(unit?.textContent).toContain("Incident 1");
+    expect(rowOf(target.id)?.contains(unit)).toBe(true);
+    expect(rowOf(neighbor.id)).toBeNull();
+    const card = within(screen.getByTestId("outside-activity-cards"));
+    expect(card.getAllByRole("button", { name: /Incident [2-4]/ })).toHaveLength(
+      3,
+    );
+    expect(card.queryByRole("button", { name: /Incident 1/ })).toBeNull();
+  });
+
+  it("counts a card’s first words only at the original message and scrolls below the cards", async () => {
+    const arrivals = Array.from({ length: 5 }, (_, index): ChatMessage => {
+      const channel = String(index);
+      return {
+        ...userRow(index, `Release ${channel} is ready`, 100 + index),
+        externalMessage: {
+          sender: { displayName: "Priya Shah", provider: "slack" },
+          replyable: true,
+          late: false,
+          place: { ...ENG, id: `C${channel}`, name: `#team-${channel}` },
+        },
+      };
+    });
+    const { adapter } = mountWithFind(scene(null, arrivals));
+    await settle();
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+
+    await search(adapter(), "Release 0");
+
+    const cards = screen.getByTestId("outside-activity-cards");
+    expect(
+      within(cards).getAllByRole("button", { name: /Release [1-4]/ }),
+    ).toHaveLength(4);
+    const older = activeUnit(adapter());
+    expect(older?.textContent).toContain("Release 0");
+    expect(scroll.mock.instances).toContain(older);
+    const cardRow = cards.closest("[data-row-key]");
+    if (!cardRow) throw new Error("Missing activity card row");
+    expect(rowOf(arrivals[0].id)?.getBoundingClientRect().top).toBe(
+      cardRow.getBoundingClientRect().bottom,
+    );
+
+    await search(adapter(), "Release 4");
+
+    expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
+    const unit = activeUnit(adapter());
+    expect(rowOf(arrivals[4].id)?.contains(unit)).toBe(true);
+    expect(screen.getByTestId("outside-activity-cards").textContent).toContain(
+      "Release 4",
+    );
+    expect(unit?.closest("[data-find-skip]")).toBeNull();
+    expect(scroll.mock.instances).toContain(unit);
   });
 
   it("leaves the fold closed once the reader closes it again", async () => {

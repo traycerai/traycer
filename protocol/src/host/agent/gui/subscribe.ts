@@ -1,4 +1,7 @@
-import { rowSkeletonEntrySchemaV172 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
+  rowSkeletonEntrySchemaV172,
+  rowSkeletonEntrySchemaV176,
+} from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
@@ -16,6 +19,7 @@ import {
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -211,6 +215,7 @@ import {
   openRuntimeEventSchemaPreTriggerProposal,
   openRuntimeEventSchemaPreDeferredTriggerProposal,
   openRuntimeEventSchemaPreOutsideConversations,
+  openRuntimeEventSchemaV174,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -247,6 +252,7 @@ import {
   chatIndexChangeSchema,
   chatIndexChangeSchemaV153,
   chatIndexChangeSchemaV172,
+  chatIndexChangeSchemaV176,
   chatLoadRangeRequestSchema,
   chatLoadRangeRequestSchemaPreHeldRecords,
   chatRangeResponseSchema,
@@ -262,6 +268,7 @@ import {
   chatSkeletonChunkSchema,
   chatSkeletonChunkSchemaV153,
   chatSkeletonChunkSchemaV172,
+  chatSkeletonChunkSchemaV176,
   chatTranscriptDerivedSchema,
   chatTranscriptDerivedSchemaPreCostEstimated,
   chatTranscriptDerivedSchemaPreSetupPlacement,
@@ -277,6 +284,7 @@ import {
   openChatRangeResponseSchemaPreTriggerProposal,
   openChatRangeResponseSchemaPreDeferredTriggerProposal,
   openChatRangeResponseSchemaPreOutsideConversations,
+  openChatRangeResponseSchemaV174,
   openChatRangeResponseSchemaPreCodexGoal,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
@@ -305,6 +313,7 @@ import {
   openChatTranscriptWindowSchemaPreTriggerProposal,
   openChatTranscriptWindowSchemaPreDeferredTriggerProposal,
   openChatTranscriptWindowSchemaPreOutsideConversations,
+  openChatTranscriptWindowSchemaV174,
   openChatTranscriptWindowSchemaPreCodexGoal,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
@@ -7160,6 +7169,18 @@ const chatSubscribeIndexChangedServerFrameSchemaV172 = lazySchema(() =>
   }),
 );
 
+const chatSubscribeSkeletonChunkServerFrameSchemaV176 = lazySchema(() =>
+  chatSubscribeSkeletonChunkServerFrameSchemaV119.extend({
+    chunk: chatSkeletonChunkSchemaV176,
+  }),
+);
+const chatSubscribeIndexChangedServerFrameSchemaV176 = lazySchema(() =>
+  chatSubscribeIndexChangedServerFrameSchema.extend({
+    changes: z.array(chatIndexChangeSchemaV176),
+    derived: chatTranscriptDerivedSchema.optional(),
+  }),
+);
+
 const chatSubscribeRangeServerFrameSchemaPreMessageDelivery = lazySchema(() =>
   z.object({
     kind: z.literal("range"),
@@ -9558,34 +9579,42 @@ const focusedIndexFieldsV172 = {
  * indexRevision names the streamed index even though the enclosing
  * snapshot's revision is null to announce that stream.
  */
-const indexSuffixFields = {
-  indexSuffix: lazySchema(() =>
-    z
-      .object({
-        base: z
-          .object({
-            epoch: z.number().int().nonnegative(),
-            indexRevision: z.number().int().nonnegative(),
-          })
-          .nullable(),
-        indexRevision: z.number().int().nonnegative(),
-        fromOrdinal: z.number().int().nonnegative(),
-        entries: z.array(rowSkeletonEntrySchemaV172).max(256),
-        // Earlier Focused rows may settle during the same publication.
-        // Deliver those changes atomically, even if no later frame arrives.
-        updated: z
-          .array(
-            z.object({
-              ordinal: z.number().int().nonnegative(),
-              entry: rowSkeletonEntrySchemaV172,
-            }),
-          )
-          .max(256)
-          .optional(),
-      })
-      .optional(),
-  ),
-};
+function indexSuffixFor<
+  Entry extends
+    | typeof rowSkeletonEntrySchemaV172
+    | typeof rowSkeletonEntrySchemaV176,
+>(entry: Entry) {
+  return {
+    indexSuffix: lazySchema(() =>
+      z
+        .object({
+          base: z
+            .object({
+              epoch: z.number().int().nonnegative(),
+              indexRevision: z.number().int().nonnegative(),
+            })
+            .nullable(),
+          indexRevision: z.number().int().nonnegative(),
+          fromOrdinal: z.number().int().nonnegative(),
+          entries: z.array(entry).max(256),
+          // Earlier Focused rows may settle during the same publication.
+          // Deliver those changes atomically, even if no later frame arrives.
+          updated: z
+            .array(
+              z.object({
+                ordinal: z.number().int().nonnegative(),
+                entry,
+              }),
+            )
+            .max(256)
+            .optional(),
+        })
+        .optional(),
+    ),
+  };
+}
+const indexSuffixFieldsV173 = indexSuffixFor(rowSkeletonEntrySchemaV172);
+const indexSuffixFields = indexSuffixFor(rowSkeletonEntrySchemaV176);
 
 /**
  * `chat.subscribe@1.75`: the chat before its first snapshot, sent at most once
@@ -10157,11 +10186,13 @@ function composeOpenChatWindowedServerFrameSchema<
   SkeletonChunk extends
     | typeof chatSubscribeSkeletonChunkServerFrameSchemaV119
     | typeof chatSubscribeSkeletonChunkServerFrameSchemaV153
-    | typeof chatSubscribeSkeletonChunkServerFrameSchemaV172,
+    | typeof chatSubscribeSkeletonChunkServerFrameSchemaV172
+    | typeof chatSubscribeSkeletonChunkServerFrameSchemaV176,
   IndexChanged extends
     | typeof chatSubscribeIndexChangedServerFrameSchema
     | typeof chatSubscribeIndexChangedServerFrameSchemaV153
-    | typeof chatSubscribeIndexChangedServerFrameSchemaV172,
+    | typeof chatSubscribeIndexChangedServerFrameSchemaV172
+    | typeof chatSubscribeIndexChangedServerFrameSchemaV176,
   PortForwardsChanged extends
     | typeof chatSubscribePortForwardsChangedServerFrameSchema
     | typeof chatSubscribePortForwardsChangedServerFrameSchemaV166,
@@ -10927,7 +10958,7 @@ const openChatSubscribeWindowedServerFrameSchemaV173 = lazySchema(() =>
         ...deliverySenderFieldsV169,
         ...environmentSecretsFieldsV170,
         ...focusedIndexFieldsV172,
-        ...indexSuffixFields,
+        ...indexSuffixFieldsV173,
       }),
       turnState:
         chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
@@ -10958,7 +10989,7 @@ const openChatSubscribeWindowedServerFrameSchemaV174 = lazySchema(() =>
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
         queue: openChatQueueStateSchema,
-        tail: openChatTranscriptWindowSchema,
+        tail: openChatTranscriptWindowSchemaV174,
         ...pendingRequestsFields,
         ...accessPublicationFieldsRequiredV163,
         ...historyFieldsV164,
@@ -10968,14 +10999,14 @@ const openChatSubscribeWindowedServerFrameSchemaV174 = lazySchema(() =>
         ...deliverySenderFieldsV169,
         ...environmentSecretsFieldsV170,
         ...focusedIndexFieldsV172,
-        ...indexSuffixFields,
+        ...indexSuffixFieldsV173,
       }),
       turnState:
         chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
           activeTurnFieldsV165,
         ),
-      range: openChatRangeResponseSchema,
-      runtimeEvent: openRuntimeEventSchema,
+      range: openChatRangeResponseSchemaV174,
+      runtimeEvent: openRuntimeEventSchemaV174,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
@@ -10997,6 +11028,51 @@ const openChatSubscribeWindowedServerFrameSchemaV174 = lazySchema(() =>
 const openChatSubscribeWindowedServerFrameSchemaV175 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...openChatSubscribeWindowedServerFrameSchemaV174.options,
+    openChatSubscribeOpeningTranscriptServerFrameSchema.extend({
+      tail: openChatTranscriptWindowSchemaV174,
+    }),
+    chatSubscribeOpeningTranscriptStateServerFrameSchema,
+  ]),
+);
+
+const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+        ...accountWaitFieldsV146,
+        queue: openChatQueueStateSchema,
+        tail: openChatTranscriptWindowSchema,
+        ...pendingRequestsFields,
+        ...accessPublicationFieldsRequiredV163,
+        ...historyFieldsV164,
+        ...activeTurnFieldsV165,
+        ...portForwardsFieldsV166,
+        ...codexGoalFieldsV167,
+        ...deliverySenderFieldsV169,
+        ...environmentSecretsFieldsV170,
+        ...focusedIndexFieldsV172,
+        ...indexSuffixFields,
+      }),
+      turnState:
+        chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
+          activeTurnFieldsV165,
+        ),
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV176,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV176,
+      portForwardsChanged:
+        chatSubscribePortForwardsChangedServerFrameSchemaV166,
+      messageDeliveryChanged: messageDeliveryChangedServerFrameSchemaV169,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+    chatSubscribeAccessPublicationChangedServerFrameSchema,
+    chatSubscribeHistoryChangedServerFrameSchema,
+    chatSubscribeCodexGoalChangedServerFrameSchema,
+    waitingTriggerStatusServerFrameSchema,
     openChatSubscribeOpeningTranscriptServerFrameSchema,
     chatSubscribeOpeningTranscriptStateServerFrameSchema,
   ]),
@@ -11015,8 +11091,8 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV171,
-      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV172,
-      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV172,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV176,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV176,
       portForwardsChanged:
         chatSubscribePortForwardsChangedServerFrameSchemaV166,
       messageDeliveryChanged: messageDeliveryChangedServerFrameSchemaV169,
@@ -11999,6 +12075,17 @@ export const chatSubscribeV175 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeV174.clientFrameSchema,
 });
 
+export const chatSubscribeV176 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+  },
+  openRequestSchema: chatSubscribeV175.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV176,
+  clientFrameSchema: chatSubscribeV175.clientFrameSchema,
+});
+
 const chatSubscribeCommonServerFrameSchemasLive = [
   ...buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchema,
@@ -12025,9 +12112,9 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeWindowedSnapshotServerFrameSchema.extend({
       snapshot: chatWindowedSnapshotSchema,
     }),
-    chatSubscribeSkeletonChunkServerFrameSchemaV172,
+    chatSubscribeSkeletonChunkServerFrameSchemaV176,
     chatSubscribeAccumulatedChangesServerFrameSchema,
-    chatSubscribeIndexChangedServerFrameSchemaV172,
+    chatSubscribeIndexChangedServerFrameSchemaV176,
     chatSubscribeRangeServerFrameSchema.extend({
       range: chatRangeResponseSchema,
     }),

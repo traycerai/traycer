@@ -11,6 +11,7 @@ interface Seat {
 }
 export interface DrawnScreen {
   readonly token: object;
+  readonly hasActivity: boolean;
   readonly identity: ChatTabPersistenceIdentity;
   readonly seats: readonly Seat[];
   readonly atEnd: boolean;
@@ -147,6 +148,34 @@ export function screenFor(
   return screen && sameChat(screen.identity, identity) ? screen : undefined;
 }
 
+/** Each tile may finish a replacement and capture a new picture independently. */
+export function activityPictures(scope: object | undefined): ReadonlySet<object> | null {
+  const active = scope && screens.get(scope);
+  if (!active) return null;
+  let tokens: Set<object> | null = null;
+  for (const screen of active.values()) {
+    if (screen.hasActivity) (tokens ??= new Set()).add(screen.token);
+  }
+  return tokens;
+}
+
+export function releaseActivityPicture(scope: object | undefined, token: object): boolean {
+  const active = scope && screens.get(scope);
+  if (!active) return false;
+  for (const [key, screen] of active) {
+    if (screen.token === token) return active.delete(key);
+  }
+  return false;
+}
+
+// Keep the tile's ownership and shown history across a failed replacement.
+export function releaseFailedActivity(scope: object | undefined): boolean {
+  const tokens = activityPictures(scope);
+  if (!tokens) return false;
+  for (const token of tokens) releaseActivityPicture(scope,token);
+  return true;
+}
+
 export function displayedIds(
   window: TranscriptWindow,
 ): ReadonlySet<string> | null {
@@ -238,6 +267,7 @@ export function rememberDrawnScreen(input: Capture): void {
   const map = screens.get(owner) ?? new Map<string, DrawnScreen>();
   map.set(key, {
     token: {},
+    hasActivity: picture.some(row => row.activity),
     identity,
     stream: input.stream,
     rows: picture,
