@@ -3,8 +3,8 @@
  *
  * The position goes to another row only where it is known which one that is:
  * a move onwards waits while a message that may belong in between is still to
- * come. The newest row of a whole history is live. Back and a seek to an older
- * row are held, never live.
+ * come. A step visits the newest row before live. A seek to the right edge
+ * goes live once the snapshot is whole.
  *
  * Rows are named by their place beside the position: `-3 -2 -1` are earlier,
  * `0` is the position's own, `+1 +2 +3` are later. Each block has a line for
@@ -18,14 +18,21 @@ import {
   commGraphCursorForEvent,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
+import {
+  commGraphMoveToFraction,
+  commGraphPlaybackPace,
+  commGraphTransportTrack,
+} from "@/lib/comm-graph/comm-graph-transport";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import {
   useCommGraphTransport,
-  type CommGraphHeldRows,
   type CommGraphTransport,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import {
   readCommGraphTimelineEpicState,
+  useCommGraphCursor,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
 
@@ -134,9 +141,9 @@ const TABLE: ReadonlyArray<Entry> = [
     row: "here",
     histories: ["complete", "whole"],
     lands: [
-      ["live", "live", "+1"],
-      ["live", "live", "+1"],
-      ["live", "live", "+1"],
+      ["live", "+1", "+1"],
+      ["live", "+1", "+1"],
+      ["live", "+1", "+1"],
     ],
   },
   {
@@ -154,9 +161,9 @@ const TABLE: ReadonlyArray<Entry> = [
     row: "missing",
     histories: ["complete"],
     lands: [
-      ["live", "live", "+1"],
-      ["live", "live", "+1"],
-      ["live", "live", "+1"],
+      ["live", "+1", "+1"],
+      ["live", "+1", "+1"],
+      ["live", "+1", "+1"],
     ],
   },
   {
@@ -182,51 +189,81 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "back",
     row: "missing",
+    histories: ["complete"],
+    lands: [
+      ["0", "0", "0"],
+      ["-1", "-1", "-1"],
+      ["-1", "-1", "-1"],
+    ],
+  },
+  {
+    action: "back",
+    row: "missing",
+    histories: ["whole", "unread"],
+    lands: [
+      ["0", "0", "0"],
+      ["0", "0", "0"],
+      ["0", "0", "0"],
+    ],
+  },
+  {
+    action: "seekOldest",
+    row: "here",
     histories: HISTORIES,
     lands: [
       ["0", "0", "0"],
       ["-1", "-1", "-1"],
-      ["-2", "-2", "-2"],
+      ["-3", "-3", "-3"],
     ],
   },
   {
     action: "seekOldest",
-    row: "here",
+    row: "missing",
     histories: HISTORIES,
     lands: [
-      ["live", "0", "0"],
+      ["no row to seek to", "+1", "+1"],
       ["-1", "-1", "-1"],
       ["-3", "-3", "-3"],
     ],
   },
   {
-    action: "seekOldest",
-    row: "missing",
-    histories: HISTORIES,
+    action: "seekNewest",
+    row: "here",
+    histories: ["complete", "whole"],
     lands: [
-      ["no row to seek to", "live", "+1"],
-      ["live", "-1", "-1"],
-      ["-3", "-3", "-3"],
+      ["live", "live", "live"],
+      ["live", "live", "live"],
+      ["live", "live", "live"],
+    ],
+  },
+  {
+    action: "seekNewest",
+    row: "missing",
+    histories: ["complete", "whole"],
+    lands: [
+      ["no row to seek to", "live", "live"],
+      ["live", "live", "live"],
+      ["live", "live", "live"],
     ],
   },
   {
     action: "seekNewest",
     row: "here",
-    histories: HISTORIES,
+    histories: ["unread"],
     lands: [
-      ["live", "live", "live"],
-      ["live", "live", "live"],
-      ["live", "live", "live"],
+      ["0", "+1", "+3"],
+      ["0", "+1", "+3"],
+      ["0", "+1", "+3"],
     ],
   },
   {
     action: "seekNewest",
     row: "missing",
-    histories: HISTORIES,
+    histories: ["unread"],
     lands: [
-      ["no row to seek to", "live", "live"],
-      ["live", "live", "live"],
-      ["live", "live", "live"],
+      ["no row to seek to", "+1", "+3"],
+      ["-1", "+1", "+3"],
+      ["-1", "+1", "+3"],
     ],
   },
   {
@@ -290,8 +327,8 @@ const LIVE_TABLE: ReadonlyArray<{
   readonly lands: Line;
 }> = [
   { action: "forward", lands: ["live", "live", "live"] },
-  { action: "back", lands: ["live", "live", "-2"] },
-  { action: "seekOldest", lands: ["no row to seek to", "live", "-3"] },
+  { action: "back", lands: ["live", "-1", "-1"] },
+  { action: "seekOldest", lands: ["no row to seek to", "-1", "-3"] },
   { action: "seekNewest", lands: ["no row to seek to", "live", "live"] },
   { action: "followLive", lands: ["live", "live", "live"] },
 ];
@@ -302,7 +339,10 @@ const LIVE_CELLS = LIVE_TABLE.flatMap((entry) =>
       action: entry.action,
       rows,
       history,
-      lands: entry.lands[column],
+      lands:
+        history === "unread" && entry.action === "seekNewest" && rows !== "none"
+          ? "-1"
+          : entry.lands[column],
     })),
   ),
 );
@@ -335,20 +375,25 @@ function cursorOn(place: Place): CommGraphTimeCursor {
 }
 
 function mount(places: ReadonlyArray<Place>, history: History) {
-  const held: CommGraphHeldRows = {
+  const held = heldFeedOf({
     events: places.map(row),
-    ...KNOWN[history],
-  };
+    wholeSnapshot: KNOWN[history],
+  });
   return {
-    events: held.events,
-    ...renderHook(() => useCommGraphTransport(EPIC, held)),
+    held,
+    ...renderHook(() => {
+      const position = useCommGraphCursor(EPIC);
+      const feed = { ...held, position };
+      useCommGraphPlayback(EPIC, feed);
+      return useCommGraphTransport(EPIC, feed);
+    }),
   };
 }
 
 function move(
   action: Action,
   transport: CommGraphTransport,
-  events: ReadonlyArray<CommGraphEvent>,
+  held: CommGraphHeldFeed,
 ): void {
   switch (action) {
     case "tick": {
@@ -363,11 +408,17 @@ function move(
       transport.stepBackward();
       return;
     case "seekOldest":
-      transport.seekToEvent(events[0]);
+    case "seekNewest": {
+      const track = commGraphTransportTrack(held.events);
+      if (track === null) return;
+      const move = commGraphMoveToFraction(
+        held,
+        track,
+        action === "seekOldest" ? 0 : 1,
+      );
+      if (move !== null) transport.moveTo(move.to);
       return;
-    case "seekNewest":
-      transport.seekToEvent(events[events.length - 1]);
-      return;
+    }
     case "followLive":
       transport.followLive();
       return;
@@ -435,7 +486,7 @@ describe("a move from a held position, with play on", () => {
     (cell) => {
       if (cell.lands === "no row to seek to") return;
       const own: ReadonlyArray<Place> = cell.row === "here" ? ["0"] : [];
-      const { events, result } = mount(
+      const { held, result } = mount(
         [...EARLIER[cell.earlier], ...own, ...LATER[cell.later]],
         cell.history,
       );
@@ -444,7 +495,7 @@ describe("a move from a held position, with play on", () => {
         result.current.togglePlay();
       });
 
-      act(() => move(cell.action, result.current, events));
+      act(() => move(cell.action, result.current, held));
 
       // Play ends at the Live button, and where playing itself reaches live.
       const ends =
@@ -464,9 +515,9 @@ describe("a move from live", () => {
     "$action, $rows rows, $history",
     (cell) => {
       if (cell.lands === "no row to seek to") return;
-      const { events, result } = mount(LIVE_ROWS[cell.rows], cell.history);
+      const { held, result } = mount(LIVE_ROWS[cell.rows], cell.history);
 
-      act(() => move(cell.action, result.current, events));
+      act(() => move(cell.action, result.current, held));
 
       expect(state()).toEqual({
         cursor: cursorAfter(cell.lands),

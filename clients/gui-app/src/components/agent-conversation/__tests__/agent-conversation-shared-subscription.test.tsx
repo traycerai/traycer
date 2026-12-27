@@ -77,18 +77,21 @@ vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmChats: () => [],
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
-  useCommGraphAgents: () => ({
+  useCommGraphAgents: () => ({ chats: [], hostIds: ["host-a"] }),
+  useCommGraphKnownAgents: () => ({
     nodes: [],
-    hostIds: ["host-a"],
-    agentIds: new Set(),
-    workerIds: new Set(),
+    placeableNodes: [],
+    namedOnlyIds: new Set(),
+    foreignEndOf: () => null,
   }),
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-timeline", () => ({
-  useCommGraphTimelineProjection: () => ({
+  useCommGraphPictureRows: () => ({
     asOfEvents: [],
     drawnEvents: [],
     placedEvents: [],
+  }),
+  useCommGraphTimelineProjection: () => ({
     placedAgents: [],
     playing: false,
     pulse: null,
@@ -98,14 +101,13 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-timeline", () => ({
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-jump", () => ({
   useCommGraphJump: () => ({
-    canOpenAgentForEvent: () => false,
     canJump: false,
     jump: vi.fn(),
     canJumpToSender: false,
     jumpToSender: vi.fn(),
     canJumpToCreated: false,
     jumpToCreated: vi.fn(),
-    openAgent: vi.fn(),
+    openerOf: () => null,
   }),
 }));
 vi.mock("@/components/epic-canvas/comm-graph/comm-graph-canvas", () => ({

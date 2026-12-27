@@ -1,4 +1,7 @@
+import { use, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import { CommGraphCoveredContext } from "@/components/epic-canvas/comm-graph/comm-graph-covered-context";
+import { passFocusOnIfHidden } from "@/components/epic-canvas/comm-graph/comm-graph-focus";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -21,24 +24,36 @@ export interface OfficeViewPickerProps {
 
 export function OfficeViewPicker(props: OfficeViewPickerProps) {
   const { choice, onChoose } = props;
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const [isOpen, setIsOpen] = useState(false);
+  const isCovered = use(CommGraphCoveredContext);
+  if (isCovered && isOpen) setIsOpen(false);
   return (
-    <DropdownMenu>
+    <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
       <DropdownMenuTrigger asChild>
         <Button
+          ref={triggerRef}
           type="button"
           size="xs"
           variant="ghost"
           aria-label="Office view"
           data-testid="comm-graph-office-view-picker"
+          className="min-w-0 shrink"
         >
-          {OFFICE_VIEWS[choice].label}
+          <span className="truncate">{OFFICE_VIEWS[choice].label}</span>
           <ChevronDown data-icon="inline-end" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       {/* The shadcn base pins `w` to the trigger, so an explicit fluid `w`
           overrides it while `max-w-*` caps it: 90vw on a narrow screen, the
           tokenized ceiling on a wide one - fluid, no fixed rem layout width. */}
-      <DropdownMenuContent align="end" className="w-[90vw] max-w-sm">
+      <DropdownMenuContent
+        align="end"
+        className="w-[90vw] max-w-sm"
+        onCloseAutoFocus={(event) =>
+          passFocusOnIfHidden(event, triggerRef.current)
+        }
+      >
         <DropdownMenuRadioGroup
           value={choice}
           onValueChange={(value) => {

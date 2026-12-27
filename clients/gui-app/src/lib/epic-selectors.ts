@@ -22,6 +22,7 @@
  */
 import {
   useLayoutEffect,
+  useCallback,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -151,6 +152,9 @@ import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin
 import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 import { drawableIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
+import { makeBotAndThreadReader } from "@/lib/bots-in-tasks/bot-and-thread-reader";
+import { retainRows } from "@/lib/retain-rows";
+import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
 
@@ -1566,19 +1570,6 @@ export function epicNodeRecency(
   return recency;
 }
 
-// Dense ordered arrays keep their published reference when a changed input
-// yields the same rows.
-function retainRows<T>(
-  previous: readonly T[],
-  next: readonly T[],
-): readonly T[] {
-  if (previous.length !== next.length) return next;
-  for (let i = 0; i < next.length; i++) {
-    if (!Object.is(previous[i], next[i])) return next;
-  }
-  return previous;
-}
-
 function makeChatReader() {
   let previous: OpenEpicState["chats"] | undefined;
   let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
@@ -1605,6 +1596,103 @@ function makeChatReader() {
  */
 export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
   const [select] = useState(makeChatReader);
+  return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
+}
+
+/** Whether the epic lists any chat, whatever it is. */
+export function useEpicHasChats(): boolean {
+  return useMaybeEpicStore(({ chats }) => chats.allIds.length > 0, false);
+}
+
+/**
+ * {@link useEpicChatRecords} without the stated workers. The graph keeps
+ * a place for older chats whose records do not state a kind.
+ */
+export function useEpicBotAndThreadRecords(): ReadonlyArray<ChatProjection> {
+  const [select] = useState(() => makeBotAndThreadReader("keep"));
+  return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
+}
+
+/** The computers of every held chat, including workers the graph does not draw. */
+export function useEpicChatHostIds(): ReadonlyArray<string> {
+  const [select] = useState(makeChatHostReader);
+  return useMaybeEpicStore(select, EMPTY_CHAT_HOST_IDS);
+}
+
+const EMPTY_CHAT_HOST_IDS: ReadonlyArray<string> = [];
+
+function makeChatHostReader() {
+  let previous: ChatsSlice | undefined;
+  let hosts = EMPTY_CHAT_HOST_IDS;
+  const counts = new Map<string, number>();
+  const count = (hostId: string | null, difference: number): void => {
+    if (hostId === null) return;
+    const next = (counts.get(hostId) ?? 0) + difference;
+    if (next === 0) counts.delete(hostId);
+    else counts.set(hostId, next);
+  };
+  return ({ chats }: OpenEpicState): ReadonlyArray<string> => {
+    if (chats === previous) return hosts;
+    const before = previous;
+    previous = chats;
+    const changed =
+      before?.allIds === chats.allIds
+        ? changedRows(before.byId, chats.byId)
+        : null;
+    if (changed === null || before === undefined) {
+      counts.clear();
+      for (const id of chats.allIds) count(chats.byId[id].hostId, 1);
+    } else {
+      for (const id of changed) {
+        const oldHost = before.byId[id].hostId;
+        const newHost = chats.byId[id].hostId;
+        if (oldHost === newHost) continue;
+        count(oldHost, -1);
+        count(newHost, 1);
+      }
+    }
+    hosts = retainRows(hosts, Array.from(counts.keys()).sort());
+    return hosts;
+  };
+}
+
+/** Looks its chats up only when the ids asked for or one of their rows change. */
+function makeNamedChatReader() {
+  let previous: ChatsSlice | undefined;
+  let previousIds: ReadonlySet<string> | undefined;
+  let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
+  return (
+    chatIds: ReadonlySet<string>,
+    chats: ChatsSlice,
+  ): readonly ChatProjection[] => {
+    const changed =
+      previous !== undefined && chatIds === previousIds
+        ? changedRows(previous.byId, chats.byId)
+        : null;
+    previous = chats;
+    previousIds = chatIds;
+    if (changed !== null && !changed.some((id) => chatIds.has(id))) {
+      return records;
+    }
+    records = retainRows(
+      records,
+      Array.from(chatIds)
+        .filter((id) => Object.hasOwn(chats.byId, id))
+        .map((id) => chats.byId[id]),
+    );
+    return records;
+  };
+}
+
+/** The records this session holds of `chatIds`. It asks no host for one. */
+export function useHeldChatRecords(
+  chatIds: ReadonlySet<string>,
+): ReadonlyArray<ChatProjection> {
+  const [read] = useState(makeNamedChatReader);
+  const select = useCallback(
+    ({ chats }: OpenEpicState) => read(chatIds, chats),
+    [chatIds, read],
+  );
   return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
 }
 

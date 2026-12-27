@@ -57,18 +57,23 @@ export interface EnvironmentArmScope {
 // Pending support keeps the total unknown without holding the first view.
 export type ChatDiscovery = "directory" | "pending" | "failed" | "ready";
 
+/**
+ * Whether it is not known which environments have a graph arm, yet or any more.
+ * `failed`: nor is anybody asking, since the list of them could not be read.
+ */
+export type GraphArmsPending = boolean | "failed";
+
 let publishedArmState: {
   readonly scope: EnvironmentArmScope | null;
   readonly discovery: ChatDiscovery;
-  /** Which environments have a graph arm is not known yet, or no longer. */
-  readonly graphPending: boolean;
+  readonly graphPending: GraphArmsPending;
 } = { scope: null, discovery: "ready", graphPending: false };
 const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
   scope: EnvironmentArmScope | null,
   discovery: ChatDiscovery,
-  graphPending: boolean,
+  graphPending: GraphArmsPending,
 ): void {
   if (
     publishedArmState.scope === scope &&
@@ -464,11 +469,12 @@ const graphLanes = createEnvironmentArmLanes<GraphState, GraphFrame>();
 export function useEnvironmentArmGraphEvents(
   epicId: string,
 ): EnvironmentArmGraph {
-  const pending = useSyncExternalStore(
+  const { graphPending } = useSyncExternalStore(
     subscribeEnvironmentArmScope,
     readEnvironmentArmState,
     readEnvironmentArmState,
-  ).graphPending;
+  );
+  const pending = graphPending !== false;
   const published = useEnvironmentArmScope(
     "environment.communicationGraph.subscribe",
   );
@@ -595,8 +601,9 @@ export function useEnvironmentArmGraphEvents(
       ),
       historyRead: states.every((state) => state.history !== "pending"),
       pending,
+      failed: graphPending === "failed",
       arrivals: states.flatMap((state) => state.lastArrival ?? []),
     }),
-    [pending, states],
+    [graphPending, pending, states],
   );
 }
