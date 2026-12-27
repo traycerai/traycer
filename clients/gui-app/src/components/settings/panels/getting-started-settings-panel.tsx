@@ -17,6 +17,7 @@ export function GettingStartedSettingsPanel() {
   // The computer and the person the open example was opened for. With another
   // one, or without the card, it closes and does not come back by itself.
   const [exampleFor, setExampleFor] = useState<string | null>(null);
+  const [card, setCard] = useState<HTMLElement | null>(null);
   if (exampleFor !== null && (exampleFor !== entryHash || savedTick === null))
     setExampleFor(null);
   return (
@@ -39,7 +40,8 @@ export function GettingStartedSettingsPanel() {
         <GettingStartedCards entries={allDone ? [] : entries}>
           {savedTick === null ? null : (
             <MigrationLessonCard
-              onOpen={() => {
+              onOpen={(pressed) => {
+                setCard(pressed);
                 setExampleFor(entryHash);
               }}
             />
@@ -51,6 +53,7 @@ export function GettingStartedSettingsPanel() {
           key={entryHash}
           open={exampleFor !== null}
           savedTick={savedTick}
+          returnFocusTo={card}
           onClose={() => {
             setExampleFor(null);
           }}

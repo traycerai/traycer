@@ -63,22 +63,36 @@ export function useSaveMigrationLessonTick() {
     params: READ,
     cacheKeyIdentity: [useCloudChatViewerId()],
   });
-  return useHostMutation<HostRpcRegistry, typeof METHOD, unknown, "on" | "off">(
-    {
-      client,
-      method: METHOD,
-      mapVariables: (hideForOtherTasks) => ({
-        action: "set",
-        hideForOtherTasks,
-      }),
-      options: {
-        mutationKey: epicMutationKeys.saveMigrationLessonTick(),
-        onSuccess: async (answer) => {
-          if (answer.outcome !== "answered") return;
-          // Not `answer` itself: a newer read can have come in since the press.
-          await queryClient.invalidateQueries({ queryKey });
-        },
+  const save = useHostMutation<
+    HostRpcRegistry,
+    typeof METHOD,
+    unknown,
+    "on" | "off"
+  >({
+    client,
+    method: METHOD,
+    mapVariables: (hideForOtherTasks) => ({
+      action: "set",
+      hideForOtherTasks,
+    }),
+    options: {
+      mutationKey: epicMutationKeys.saveMigrationLessonTick(),
+      onSettled: async (answer) => {
+        // Not `answer` itself: a newer read can have come in since the press.
+        // After a save that failed, the read is only marked as old: read at
+        // once it can fail too, and that takes the window and its message
+        // away.
+        await queryClient.invalidateQueries({
+          queryKey,
+          refetchType: answer?.outcome === "answered" ? "active" : "none",
+        });
       },
     },
-  );
+  });
+  return {
+    save,
+    /** A save has failed since the tick was read, and may be stored all the same. */
+    isSavedTickInDoubt: () =>
+      queryClient.getQueryState(queryKey)?.isInvalidated === true,
+  };
 }

@@ -30,6 +30,8 @@ export function MigrationLessonExample(props: {
   readonly open: boolean;
   /** What is saved now. */
   readonly savedTick: MigrationLessonTick;
+  /** What opened it: a press in WebKit does not focus a button by itself. */
+  readonly returnFocusTo: HTMLElement | null;
   readonly onClose: () => void;
 }): ReactNode {
   return (
@@ -42,6 +44,7 @@ export function MigrationLessonExample(props: {
       <DialogContent
         layout="banded"
         showCloseButton={false}
+        returnFocusTo={props.returnFocusTo}
         className="flex h-184 flex-col sm:max-w-[min(66rem,calc(100%-2rem),var(--safe-area-width))]"
       >
         <DialogHeader>
@@ -78,12 +81,12 @@ function BottomLine(props: {
   // `null` until the person changes the box. Till then it shows what is saved.
   const [changedTo, setChangedTo] = useState<boolean | null>(null);
   const hide = changedTo ?? savedTick !== "off";
-  const save = useSaveMigrationLessonTick();
+  const { save, isSavedTickInDoubt } = useSaveMigrationLessonTick();
   const openLink = useOpenLink();
   const boxId = useId();
   const done = (): void => {
     const tick = hide ? "on" : "off";
-    if (tick === savedTick) {
+    if (tick === savedTick && !isSavedTickInDoubt()) {
       onClose();
       return;
     }
