@@ -465,7 +465,7 @@
       > [data-connector-count]:first-child
       + [data-connector-menu]
   ) {
-  @container (width >= 210px) {
+  @container (210px <= width < 560px) {
     > :first-child {
       flex: 0 1 auto;
     }
@@ -473,8 +473,6 @@
       flex: 1 0 min-content;
       --add-slot: minmax(0, var(--add-width));
     }
-  }
-  @container (210px <= width < 560px) {
     column-gap: 0.25rem;
   }
 }
