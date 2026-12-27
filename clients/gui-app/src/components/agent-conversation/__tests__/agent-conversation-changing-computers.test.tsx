@@ -269,6 +269,8 @@ describe("a conversation read through changing computers", () => {
     view.rerender(tabTile(handle, false));
     await advanceLegendListTime(60_000);
 
+    expect(openerCalls.closes[0]).toHaveBeenCalled();
+    expect(openerCalls.calls).toHaveLength(1);
     expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
   });
 

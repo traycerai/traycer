@@ -53,6 +53,7 @@ import {
   isRemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useHostDiscoveryFailed } from "@/hooks/host/use-host-discovery-concluded";
 import { useListedHosts } from "@/hooks/host/use-listed-hosts";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 import {
@@ -106,8 +107,10 @@ export interface CommGraphRelays {
   /** In the order they are asked, each with the feed it reads. */
   readonly relays: CommGraphRelayReconciliation;
   /**
-   * The list of computers has not been read yet, so nobody can say whose
-   * messages any of them would bring. Only the pool is asked before that.
+   * The first list of computers is still on its way. Only the pool is asked
+   * until it is in, as nobody can say whose messages any other computer would
+   * bring. Once a read of the list has failed that still holds, but there is
+   * nothing to wait for any more, and this is `false`.
    */
   readonly awaitsList: boolean;
   /**
@@ -130,6 +133,7 @@ export function useCommGraphRelays(
   tabHostId: string | null,
 ): CommGraphRelays {
   const directory = useListedHosts();
+  const listFailed = useHostDiscoveryFailed();
   const feeds = useMemo(() => commGraphFeedsOf(directory), [directory]);
   // Any signed-in host may relay the cloud feed. Origin hosts can all be
   // offline (or absent for legacy agents), but the cloud view remains
@@ -230,7 +234,7 @@ export function useCommGraphRelays(
   );
   return {
     relays,
-    awaitsList: directory === null,
+    awaitsList: directory === null && !listFailed,
     // The cloud needs no row to be there.
     noneDialable: dialableHostIds.length === 0 && tabHostId !== POOL_HOST_ID,
   };

@@ -21,7 +21,10 @@ import {
 import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { HostDirectoryTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
-import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  advanceLegendListTime,
+  settleLegendList,
+} from "@/components/chat/__tests__/legend-list-test-environment";
 import { deferred, type Deferred } from "./pair-read-fixtures";
 
 const MACHINE = "this-machine";
@@ -39,6 +42,36 @@ async function answerWithoutRows(): Promise<void> {
     await list.promise;
   });
   await settleLegendList();
+}
+
+/** The list cannot be read. The next answer is another. */
+async function failToAnswer(): Promise<void> {
+  const failed = list;
+  list = deferred<RemoteHostFetchOutcome>();
+  await act(async () => {
+    failed.resolve({ kind: "failed" });
+    await failed.promise;
+  });
+  await settleLegendList();
+}
+
+function renderTab(): void {
+  render(
+    <HostDirectoryTestProvider directory={directory}>
+      {tile(openTask(true))}
+    </HostDirectoryTestProvider>,
+  );
+}
+
+function renderGraph() {
+  const hostIds = [MACHINE];
+  return renderHook(() => useCommGraphComposition(EPIC_ID, hostIds, MACHINE), {
+    wrapper: ({ children }) => (
+      <HostDirectoryTestProvider directory={directory}>
+        {children}
+      </HostDirectoryTestProvider>
+    ),
+  });
 }
 
 /**
@@ -83,11 +116,7 @@ afterEach(() => {
 describe("a signed-in person whose only computer is this one, not enrolled", () => {
   it("reads a conversation through it as their own once the list is in without its row", async () => {
     pairReadFixture.pages = [onlyPage("Page row")];
-    render(
-      <HostDirectoryTestProvider directory={directory}>
-        {tile(openTask(true))}
-      </HostDirectoryTestProvider>,
-    );
+    renderTab();
     await settleLegendList();
     expectNotice("Loading this task's messages…");
     expect(pairReadFixture.askedHosts).toEqual([]);
@@ -107,17 +136,7 @@ describe("a signed-in person whose only computer is this one, not enrolled", () 
   });
 
   it("reads the graph through it as their own once the list is in without its row", async () => {
-    const hostIds = [MACHINE];
-    const { result, unmount } = renderHook(
-      () => useCommGraphComposition(EPIC_ID, hostIds, MACHINE),
-      {
-        wrapper: ({ children }) => (
-          <HostDirectoryTestProvider directory={directory}>
-            {children}
-          </HostDirectoryTestProvider>
-        ),
-      },
-    );
+    const { result, unmount } = renderGraph();
     await settleLegendList();
     expect(result.current.history).toBe("loading");
     expect(openerCalls.calls).toHaveLength(0);
@@ -135,6 +154,47 @@ describe("a signed-in person whose only computer is this one, not enrolled", () 
     const { history, snapshot } = result.current;
     expect(history).toBe("complete");
     expect(snapshot.events).toHaveLength(1);
+    unmount();
+  });
+});
+
+describe("a list of computers that cannot be read", () => {
+  /** The directory reads it again by itself a second after it failed. */
+  const readAgain = () => advanceLegendListTime(1_000);
+
+  it("has a conversation say so and ask nobody, and be read once the list is in", async () => {
+    pairReadFixture.pages = [onlyPage("Page row")];
+    renderTab();
+    await settleLegendList();
+    expectNotice("Loading this task's messages…");
+
+    await failToAnswer();
+    expectUnavailable();
+    await readAgain();
+    expectUnavailable();
+    expect(pairReadFixture.askedHosts).toEqual([]);
+    expect(openerCalls.calls).toHaveLength(0);
+
+    await answerWithoutRows();
+    await reads(1);
+    expect(pairReadFixture.askedHosts).toEqual([MACHINE]);
+    expect(screen.getByText("Page row")).toBeTruthy();
+    expectNotice("");
+  });
+
+  it("leaves the graph's history unavailable with nobody asked, and loading once the list is in", async () => {
+    const { result, unmount } = renderGraph();
+    await settleLegendList();
+    expect(result.current.history).toBe("loading");
+
+    await failToAnswer();
+    expect(result.current.history).toBe("unavailable");
+    await readAgain();
+    expect(openerCalls.calls).toHaveLength(0);
+
+    await answerWithoutRows();
+    expect((await openedFeed(0)).hostId).toBe(MACHINE);
+    expect(result.current.history).toBe("loading");
     unmount();
   });
 });
@@ -158,11 +218,7 @@ describe("another account that signs in on this machine", () => {
     list = deferred<RemoteHostFetchOutcome>();
     void directory.refresh();
     pairReadFixture.pages = [onlyPage("Page row")];
-    render(
-      <HostDirectoryTestProvider directory={directory}>
-        {tile(openTask(true))}
-      </HostDirectoryTestProvider>,
-    );
+    renderTab();
     await settleLegendList();
     expectNotice("Loading this task's messages…");
     expect(pairReadFixture.askedHosts).toEqual([]);
