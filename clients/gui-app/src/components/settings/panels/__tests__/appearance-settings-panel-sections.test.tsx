@@ -47,7 +47,7 @@ function renderPage(): void {
 }
 
 function topTab(name: string): HTMLElement {
-  return within(sectionList("Customization")).getByRole("tab", { name });
+  return within(sectionList("Appearance")).getByRole("tab", { name });
 }
 
 function sectionList(name: string): HTMLElement {
@@ -190,9 +190,9 @@ const SECTION_ROWS = [
   },
   {
     tab: "Start page & tools",
-    section: "Worker office",
-    description: "The view a task's worker office opens in.",
-    rows: ["Worker office default view"],
+    section: "Office",
+    description: "The view a task's office opens in.",
+    rows: ["Office default view"],
   },
 ];
 
@@ -213,7 +213,7 @@ const TABS = [
     line: "Presets and each part of the window",
     sections: [
       ["Layout presets", "How much shows at once"],
-      ["Task tabs", "Where tabs\u00a0sit, Home tab"],
+      ["Task tabs", "Where tabs\u00a0sit"],
       ["Sidebar", "Side, panels, their order"],
       ["Conversation", "Width, minimap, message details"],
       ["Agent", "When a bot’s message stands out"],
@@ -223,17 +223,17 @@ const TABS = [
   },
   {
     tab: "Start page & tools",
-    line: "Terminal, diff viewer, worker office",
+    line: "Terminal, diff viewer, office",
     sections: [
       ["Start page", "Wallpaper, greeting, tasks"],
       ["Terminal", "Font, cursor"],
       ["Diff viewer", "Split or unified, line marks"],
-      ["Worker office", "Default view"],
+      ["Office", "Default view"],
     ],
   },
 ] as const;
 
-describe("Customization sections", () => {
+describe("Appearance sections", () => {
   beforeEach(() => {
     resetSettingsPage();
     letLandingsEnd();

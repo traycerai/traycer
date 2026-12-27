@@ -151,6 +151,7 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { SESSION_SILENCE_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/remote/config";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { NoPeerPresentation } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { servingPeerHostIdOf } from "@/lib/host/serving-decision";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
@@ -198,6 +199,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  indexCanAnswerLanding,
+  type ArtifactIndexState,
+} from "@/stores/epics/artifact-index/artifact-index-store";
 import {
   indexLaneOn,
   openArtifactIndexSession,
@@ -334,6 +339,8 @@ export interface EpicSessionTabSnapshot {
    * (`artifact-index-seam.ts`).
    */
   readonly artifactIndexSession: ArtifactIndexSession | null;
+  /** The selected lane is waiting for its first standing in this epoch. */
+  readonly artifactIndexAcquiring: boolean;
   /** The last confirmed index lane, also available to draw through a hold. */
   readonly artifactIndexDisplaySession: ArtifactIndexSession | null;
   readonly presentation: EpicSessionPresentationState;
@@ -704,6 +711,7 @@ interface AttachedArtifactIndex {
   readonly handle: OpenEpicStoreHandle;
   /** An index session with standing under the held handle's current selection. */
   session: ArtifactIndexSession | null;
+  readonly isAcquiring: () => boolean;
   displaySession: ArtifactIndexSession | null;
   /** Releases the handle and connection subscriptions and any index lane. */
   stopDeciding: () => void;
@@ -759,11 +767,14 @@ function artifactIndexTabSnapshot(
   handle: OpenEpicStoreHandle | null,
 ): Pick<
   EpicSessionTabSnapshot,
-  "artifactIndexSession" | "artifactIndexDisplaySession"
+  | "artifactIndexSession"
+  | "artifactIndexAcquiring"
+  | "artifactIndexDisplaySession"
 > {
   const index = attached?.handle === handle ? attached : null;
   return {
     artifactIndexSession: index?.session ?? null,
+    artifactIndexAcquiring: index?.isAcquiring() ?? false,
     artifactIndexDisplaySession: index?.displaySession ?? null,
   };
 }
@@ -779,6 +790,7 @@ function sameTabSnapshot(
     a.sessionHostId === b.sessionHostId &&
     a.sessionHostClient === b.sessionHostClient &&
     a.artifactIndexSession === b.artifactIndexSession &&
+    a.artifactIndexAcquiring === b.artifactIndexAcquiring &&
     a.artifactIndexDisplaySession === b.artifactIndexDisplaySession &&
     a.presentation === b.presentation
   );
@@ -790,6 +802,7 @@ const NO_SESSION_SNAPSHOT: EpicSessionTabSnapshot = {
   sessionHostId: null,
   sessionHostClient: null,
   artifactIndexSession: null,
+  artifactIndexAcquiring: false,
   artifactIndexDisplaySession: null,
   presentation: NO_SESSION_PRESENTATION,
 };
@@ -1003,17 +1016,24 @@ function createEpicSessionController(): EpicSessionController {
     if (source === null) return;
     const client = handleStreamClients.get(held);
     if (client === undefined) return;
-    const next: AttachedArtifactIndex = {
-      handle: held,
-      session: null,
-      displaySession: null,
-      stopDeciding: () => undefined,
-    };
-    entry.artifactIndex = next;
     let lane: ArtifactIndexSession | null = null;
     let mode: OpenEpicState["artifactRecordMode"] = null;
     let serving = false;
     let stood = false;
+    const acquiring = (state: ArtifactIndexState): boolean =>
+      serving &&
+      mode?.pair === "state2Index1" &&
+      !stood &&
+      indexCanAnswerLanding(state) &&
+      state.authorityEpoch === null;
+    const next: AttachedArtifactIndex = {
+      handle: held,
+      session: null,
+      displaySession: null,
+      isAcquiring: () => lane !== null && acquiring(lane.store.getState()),
+      stopDeciding: () => undefined,
+    };
+    entry.artifactIndex = next;
     let stopStanding: (() => void) | null = null;
     const releaseLane = (): void => {
       stopStanding?.();
@@ -1048,8 +1068,10 @@ function createEpicSessionController(): EpicSessionController {
         source.streamClientFor(client),
         handleArtifactIndexAccounts.get(held) ?? null,
       );
-      stopStanding = lane.store.subscribe(() => {
-        if (entry.artifactIndex === next && syncStanding()) notify();
+      stopStanding = lane.store.subscribe((state, previous) => {
+        if (entry.artifactIndex !== next) return;
+        const acquisitionChanged = acquiring(state) !== acquiring(previous);
+        if (syncStanding() || acquisitionChanged) notify();
       });
     };
     const decide = (): boolean | null => {
@@ -2382,55 +2404,58 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
-   * A selection gap must be visible, but the authority's `null` carries TWO
-   * meanings and only one is a gap: until this window's kernel has ATTACHED,
-   * nobody has answered yet. Hold `establishing` while detached - bounded by
-   * the same deadline, since an unbounded skeleton is the defect - and fail
-   * once the authority IS attached and still names no host.
+   * On a cloud build, the authority attaches before it has picked a server.
+   * It can publish neither a peer nor a verdict during discovery, then
+   * `connecting` while the first connection opens. Keep one deadline across
+   * those phases and fail immediately on an explicit offline verdict.
    *
-   * An entry that shows a session never fails for a gap the authority itself
-   * presents (`noPeerPresentation`, Traycer cloud builds): the window's own
-   * card says it, "connecting" and then "offline", with Retry, and closes when
-   * a server answers. The session stays behind `establishing`, so the canvas
-   * is never inert and the focused editor keeps its keys. With no Traycer
-   * cloud the authority presents nothing, and the gap fails as before.
+   * With an existing session the window owns recovery while the authority
+   * reports connecting or offline. A second failure card would make the
+   * canvas inert and take the keys away from the focused editor.
    */
+  function selectionGap(
+    entry: ControllerEntry,
+    inputs: ReconcileInputs,
+  ): "waiting" | "window" | "failed" {
+    if (!inputs.authorityAttached) return "waiting";
+    const verdict = inputs.noPeerPresentation;
+    if (entry.session !== null) return verdict === null ? "failed" : "window";
+    if (verdict === "offline") return "failed";
+    if (verdict === "connecting" || readProcessHostRpcTierPlan().pool !== null)
+      return "waiting";
+    return "failed";
+  }
+
   function syncGapPresentation(
     entry: ControllerEntry,
     inputs: ReconcileInputs,
   ): void {
-    const { authorityAttached, ownershipClaimed, targetHostId } = inputs;
     // Only for an entry that would otherwise be acquiring: a suspended hidden
     // tab has nobody to show a gap to, and N restored tabs must not arm N
     // deadlines at boot.
     const wantsSession = inputs.mounted || !entry.suspended;
-    const windowPresentsGap =
-      authorityAttached &&
-      inputs.noPeerPresentation !== null &&
-      entry.session !== null;
-    const key =
-      wantsSession && ownershipClaimed && targetHostId === null
-        ? `${authorityAttached ? 1 : 0}:${windowPresentsGap ? 1 : 0}:${entry.retryGeneration}`
-        : null;
+    if (
+      !wantsSession ||
+      !inputs.ownershipClaimed ||
+      inputs.targetHostId !== null
+    ) {
+      cancelGapDeadline(entry);
+      return;
+    }
+    const gap = selectionGap(entry, inputs);
+    const key = `${gap}:${entry.retryGeneration}`;
     if (key === entry.gapKey) return;
     cancelGapDeadline(entry);
     entry.gapKey = key;
-    if (key === null) return;
-    const presentGap = (): void => {
+    if (gap === "failed") {
       present(entry, "failed", null);
-    };
-    if (windowPresentsGap) {
-      present(entry, "establishing", null);
-      return;
-    }
-    if (authorityAttached) {
-      presentGap();
       return;
     }
     present(entry, "establishing", null);
+    if (gap === "window") return;
     entry.gapDeadline = window.setTimeout(() => {
       entry.gapDeadline = null;
-      presentGap();
+      present(entry, "failed", null);
     }, ESTABLISHING_DEADLINE_MS);
   }
 

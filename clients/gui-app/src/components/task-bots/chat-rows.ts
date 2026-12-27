@@ -1,6 +1,9 @@
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   sameChatIdentity,
   taskChatIdentity,
@@ -28,6 +31,17 @@ export function chatRow(
 ): ChatProjection | null {
   if (!Object.hasOwn(chats, chatId)) return null;
   return chats[chatId];
+}
+
+/** A local fork can share a published bot's chat id but has another owner. */
+export function useCanOpenBotSettings(bot: ConnectorBotKey | null): boolean {
+  return useMaybeEpicStore(
+    ({ epicId, chats }) =>
+      bot !== null &&
+      epicId === bot.taskId &&
+      chatRow(chats.byId, bot.botChatId)?.userId === bot.botOwnerKey,
+    false,
+  );
 }
 
 /** The bot a thread belongs to, or null for a chat that is not a thread. */
@@ -225,10 +239,14 @@ export function revealableTaskChat(
  * Whether the open task's panel has a row a reveal can land on for a tile's
  * chat ({@link revealableTaskChat}). A published copy may be another
  * person's chat under the same id, so no local row proves it. Outside a
- * task's session there is no panel, so no row.
+ * task's session there is no panel, so no row, and the assistant task's panel
+ * lists no chats.
  */
 export function useTaskPanelHasRow(row: PanelRowRef): boolean {
   const sessionHostId = useEpicSessionHostId();
+  const assistantTask = useIsAssistantTask(
+    useMaybeOpenEpicHandle()?.epicId ?? null,
+  );
   const hostId = useMaybeEpicStore(
     (state) => chatRow(state.chats.byId, row.id)?.hostId ?? null,
     null,
@@ -238,6 +256,7 @@ export function useTaskPanelHasRow(row: PanelRowRef): boolean {
   const setAside = useChatRowPowers(row.id, hostId) === "set-aside";
   return useMaybeEpicStore(
     (state) =>
+      !assistantTask &&
       !row.published &&
       revealableTaskChat(state, row, sessionHostId, () => setAside),
     false,

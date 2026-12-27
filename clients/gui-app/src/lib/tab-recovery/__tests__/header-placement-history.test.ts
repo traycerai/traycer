@@ -109,37 +109,7 @@ describe("closed header placement history", () => {
     ).toEqual({ split });
   });
 
-  it("has no journal shape for the pinned Home tab", () => {
-    // The WRITE half of the Home rule: nothing may record one. Home is a
-    // per-window pinned singleton with no close affordance, and the close path
-    // only builds a recovery entry for `draft` and `epic`. `ClosedHeaderTab`
-    // carrying no `home` variant is what makes that unrepresentable rather than
-    // merely unused - so adding one, or giving Home a close affordance that
-    // reaches the recorder, fails here first instead of silently resurrecting a
-    // second Home on reopen. The READ half is `drops a persisted split` below.
-    const journalledKinds = ["epic", "draft"] as const satisfies ReadonlyArray<
-      ClosedHeaderTab["kind"]
-    >;
-    // Compile error the moment `ClosedHeaderTab` gains a variant this list does
-    // not name - which is the real guard; the runtime check below only reports
-    // it in the suite a reader is looking at.
-    const unjournalled: Exclude<
-      ClosedHeaderTab["kind"],
-      (typeof journalledKinds)[number]
-    > extends never
-      ? true
-      : false = true;
-
-    expect(unjournalled).toBe(true);
-    expect(journalledKinds).not.toContain("home");
-  });
-
-  it("drops a persisted split with a home ref on either side", () => {
-    // The READ half. A journal is untrusted input - hand-edited, truncated, or
-    // written by a build where Home WAS recoverable - so the parser drops a
-    // split naming a `home` ref rather than relying on nothing having produced
-    // one. Without this, `restoreSplit` would install a second Home as a split
-    // side, which the per-window singleton has no way to reconcile.
+  it("drops a persisted split with an unknown ref on either side", () => {
     const split = (side: unknown) => ({
       split: {
         kind: "split",
@@ -154,15 +124,15 @@ describe("closed header placement history", () => {
 
     expect(
       closedHeaderPlacementSchema.parse(
-        split({ kind: "tab", ref: { kind: "home", id: "home" } }),
+        split({ kind: "tab", ref: { kind: "unknown", id: "unknown" } }),
       ),
     ).toEqual({});
     expect(
       closedHeaderPlacementSchema.parse(
         split({
           kind: "unavailable",
-          previousRef: { kind: "home", id: "home" },
-          label: "Home",
+          previousRef: { kind: "unknown", id: "unknown" },
+          label: "Unknown",
         }),
       ),
     ).toEqual({});

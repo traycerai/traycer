@@ -2,6 +2,7 @@ import type {
   ProviderMcpNotice,
   ProviderMcpServer,
 } from "@traycer/protocol/host/provider-native-schemas";
+import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { describe, expect, it } from "vitest";
 import {
   mapNativeMutateToMcpMutate,
@@ -68,12 +69,16 @@ describe("MCP list/mutate mappers keep host notices", () => {
     });
   });
 
-  it("yields no notices when the host answered another kind or null", () => {
-    expect(
-      mapProvidersListToMcpServers({
-        response: { providers: [], native: null },
-      }),
-    ).toEqual({ servers: [], notices: [], coverage: null, refreshError: null });
+  it("marks an absent native MCP list from an older host", () => {
+    const response = providersListResponseSchema.parse({ providers: [] });
+
+    expect(mapProvidersListToMcpServers({ response })).toEqual({
+      servers: [],
+      notices: [],
+      coverage: null,
+      refreshError: null,
+      missingNativeList: true,
+    });
   });
 
   it("retains mutation notices and defaults them for an old host", () => {

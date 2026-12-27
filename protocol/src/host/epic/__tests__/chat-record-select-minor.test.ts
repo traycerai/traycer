@@ -1,40 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { rowsAnswerForIds } from "@traycer/protocol/host/epic/chat-records";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import { row, stamp } from "./chat-record-row-fixture";
 
 const line = hostRpcRegistry["epic.listChatRecords"][1];
 const previousVersion = line.versions[16];
 const selectVersion = line.versions[17];
 const requestSchema = selectVersion.contract.requestSchema;
 const responseSchema = selectVersion.contract.responseSchema;
-
-const stamp = { epoch: "epoch-1", revision: 3, touchRevision: 0 } as const;
-
-const row = {
-  chatId: "chat-1",
-  ownerUserId: "user-1",
-  originHostId: "host-1",
-  title: "A chat",
-  isTitleEditedByUser: false,
-  parentChatId: null,
-  createdAt: 1,
-  updatedAt: 2,
-  archived: false,
-  archivedAt: null,
-  runSettingsSummary: "claude",
-  revision: 7,
-  visibility: "private",
-  origin: "own",
-  head: null,
-  starterUserId: "user-1",
-  pendingMove: false,
-  initialPermissionMode: null,
-  publicId: null,
-  ownerEpoch: 0,
-  docResident: false,
-  evicted: false,
-  parentKind: "none",
-} as const;
 
 function idsNamed(prefix: string, count: number): string[] {
   return Array.from({ length: count }, (_, index) => `${prefix}-${index}`);

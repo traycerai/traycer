@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -9,8 +10,12 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import {
+  closeSentDraft,
+  initialChatHandoffKey,
+  openSentDraft,
   registerInitialChatHandoff,
   selectInitialChatHandoff,
+  selectSentDraftQueue,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -218,6 +223,110 @@ describe("queueOpeningFollowUp", () => {
     const ids = queued.flatMap((item) => [item.messageId, item.clientActionId]);
     expect(ids.every((id) => id.length > 0)).toBe(true);
     expect(new Set(ids).size).toBe(4);
+  });
+
+  it("keeps two new-bot previews distinct and their follow-ups through reload and tab close", async () => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "One", email: "one@example.com" },
+        { userId: "user-1", username: "One" },
+        [],
+      );
+    const draftId = "draft-sent-1";
+    const sentScope = { ...SCOPE, sentDraftId: draftId };
+    openSentDraft({
+      ...CHAT,
+      userId: "user-1",
+      draftId,
+      chatId: CHAT.chatId,
+      content: doc("Fix the build"),
+      browserAnnotations: [],
+      settings: SETTINGS,
+      worktreeIntent: null,
+      messageId: "message-first",
+      clientActionId: "action-first",
+      createdAt: 1,
+    });
+    const rowKey = initialChatHandoffKey(sentScope);
+    const changedSettings = { ...SETTINGS, model: "gpt-5.2-codex" };
+    expect(
+      await queueOpeningFollowUp(
+        CHAT,
+        submit(doc("Follow up with the changed model"), {
+          settings: changedSettings,
+        }),
+        false,
+      ),
+    ).toBe(true);
+
+    const beforeReload = selectSentDraftQueue(
+      useInitialChatHandoffStore.getState(),
+      SCOPE,
+      CHAT.chatId,
+    );
+    expect(beforeReload).toMatchObject({
+      key: rowKey,
+      sentDraftId: draftId,
+      status: "sending",
+      followUps: [
+        {
+          text: "Follow up with the changed model",
+          settings: changedSettings,
+        },
+      ],
+    });
+
+    const secondDraftId = "draft-sent-2";
+    const secondChat = { ...CHAT, chatId: "chat-2" };
+    const secondScope = { ...SCOPE, sentDraftId: secondDraftId };
+    openSentDraft({
+      ...secondChat,
+      userId: "user-1",
+      draftId: secondDraftId,
+      chatId: secondChat.chatId,
+      content: doc("Also fix the build"),
+      browserAnnotations: [],
+      settings: SETTINGS,
+      worktreeIntent: null,
+      messageId: "message-first-2",
+      clientActionId: "action-first-2",
+      createdAt: 2,
+    });
+    const secondKey = initialChatHandoffKey(secondScope);
+    const secondQueued = await queueOpeningFollowUp(
+      secondChat,
+      submit(doc("Follow up on the second bot"), undefined),
+      false,
+    );
+    expect(secondQueued).toBe(true);
+    expect(
+      selectSentDraftQueue(
+        useInitialChatHandoffStore.getState(),
+        SCOPE,
+        secondChat.chatId,
+      ),
+    ).toMatchObject({
+      key: secondKey,
+      sentDraftId: secondDraftId,
+      followUps: [{ text: "Follow up on the second bot" }],
+    });
+
+    await useInitialChatHandoffStore.persist.rehydrate();
+    closeSentDraft(draftId);
+    closeSentDraft(secondDraftId);
+    expect(
+      selectSentDraftQueue(
+        useInitialChatHandoffStore.getState(),
+        SCOPE,
+        CHAT.chatId,
+      ),
+    ).toMatchObject({
+      key: rowKey,
+      sentDraftId: draftId,
+      status: "sending",
+      followUps: beforeReload?.followUps,
+    });
   });
 
   it("queues what was typed: an indented line, a blank one, and the next, each in the row the opening draws", () => {

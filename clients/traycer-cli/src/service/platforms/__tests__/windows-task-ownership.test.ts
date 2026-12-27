@@ -1,3 +1,4 @@
+import { fixturePid } from "./fixture-pid";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   chmodSync,
@@ -263,13 +264,15 @@ function stageEvidenceForImmediateStart(): void {
   });
 }
 
+const SLOT_PID = fixturePid(401);
+
 // One slot process the sweep must kill, and a table the kill removes it from.
 function slotTableJson(pids: readonly number[]): string {
   return JSON.stringify(
     pids.map((pid) => ({
       ProcessId: pid,
-      ParentProcessId: 1,
-      ClaimedParentProcessId: 1,
+      ParentProcessId: fixturePid(1),
+      ClaimedParentProcessId: fixturePid(1),
       Created: 0,
       Slot: true,
     })),
@@ -410,7 +413,7 @@ afterEach(() => {
 describe("a task that is not the caller's: stop, restart's stop half and quit never /End it, and the caller's own sweep still runs", () => {
   it("control: the caller's own task is /End-ed, once, after exactly one ownership read", async () => {
     registered = { kind: "xml", xml: taskXml(CALLER_SID, "true") };
-    const { runner, calls } = recordingRunner([401]);
+    const { runner, calls } = recordingRunner([SLOT_PID]);
     await createWindowsController(runner, noTimingDeps).stop(label, {
       stagedUpdate: false,
       force: true,
@@ -446,7 +449,7 @@ describe("a task that is not the caller's: stop, restart's stop half and quit ne
   for (const c of NOT_OWNED_CASES) {
     it(`stop over a task that is ${c.name}: 0 /End, the sweep kills the caller's own slot, no error`, async () => {
       registered = c.query;
-      const { runner, calls } = recordingRunner([401]);
+      const { runner, calls } = recordingRunner([SLOT_PID]);
       await createWindowsController(runner, noTimingDeps).stop(label, {
         stagedUpdate: false,
         force: true,
@@ -460,7 +463,7 @@ describe("a task that is not the caller's: stop, restart's stop half and quit ne
 
     it(`stopForRestart over a task that is ${c.name} preserves the ownership gate`, async () => {
       registered = c.query;
-      const { runner, calls } = recordingRunner([401]);
+      const { runner, calls } = recordingRunner([SLOT_PID]);
       const stopping = createWindowsController(
         runner,
         noTimingDeps,
@@ -531,7 +534,7 @@ describe("a task that is not the caller's: start refuses another account's and s
     it(`restart over a task that is ${c.name}: refuses before its stop half - 0 /End, 0 /Run, 0 process calls of any kind`, async () => {
       registered = c.query;
       stageEvidenceForImmediateStart();
-      const { runner, calls } = recordingRunner([401]);
+      const { runner, calls } = recordingRunner([SLOT_PID]);
       await expect(
         createWindowsController(runner, noTimingDeps).restart(label),
       ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED });
@@ -918,7 +921,7 @@ describe("a task that is not the caller's: uninstall leaves it in place and fini
   it("control: the caller's own task is ended and deleted, and the emptied folder swept", async () => {
     registered = { kind: "xml", xml: taskXml(CALLER_SID, "true") };
     await writeLauncher();
-    const { runner, calls } = recordingRunner([401]);
+    const { runner, calls } = recordingRunner([SLOT_PID]);
     await createWindowsController(runner, noTimingDeps).uninstall(
       uninstallOptions,
     );
@@ -952,7 +955,7 @@ describe("a task that is not the caller's: uninstall leaves it in place and fini
     it(`uninstall over a task that is ${c.name}: 0 /End, 0 /Delete, 0 folder delete - and the sweep ran, the launcher and pid.json are gone`, async () => {
       registered = c.query;
       await writeLauncher();
-      const { runner, calls } = recordingRunner([401]);
+      const { runner, calls } = recordingRunner([SLOT_PID]);
       await createWindowsController(runner, noTimingDeps).uninstall(
         uninstallOptions,
       );
@@ -971,7 +974,7 @@ describe("status reads another user's task as no registration of this account's"
   it("other-owner: not-installed, and the pid.json of a live host is not read as this task's", async () => {
     registered = { kind: "xml", xml: taskXml(OTHER_SID, "true") };
     mocks.readHostPidMetadata.mockResolvedValue({
-      pid: 4242,
+      pid: fixturePid(4242),
       version: "1.2.3",
       websocketUrl: "ws://127.0.0.1:1",
     });
@@ -997,14 +1000,14 @@ describe("status reads another user's task as no registration of this account's"
   it("unconfirmed keeps the pre-existing answer: a live host is running", async () => {
     registered = { kind: "failed", reason: "access denied" };
     mocks.readHostPidMetadata.mockResolvedValue({
-      pid: 4242,
+      pid: fixturePid(4242),
       version: "1.2.3",
       websocketUrl: "ws://127.0.0.1:1",
     });
     const status = await createWindowsController(null, noTimingDeps).status(
       label,
     );
-    expect(status).toMatchObject({ state: "running", pid: 4242 });
+    expect(status).toMatchObject({ state: "running", pid: fixturePid(4242) });
   });
 
   it("the caller's own task is stopped, not not-installed", async () => {

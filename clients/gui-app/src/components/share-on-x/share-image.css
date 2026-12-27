@@ -4,13 +4,6 @@
    is Traycer's social palette rather than the app theme - the same in every
    appearance and at every zoom. */
 
-/* The pixel face ships with the app, and only these pictures set it. */
-@font-face {
-  font-family: "Geist Pixel Square";
-  src: url("../../assets/fonts/GeistPixel-Square.woff2") format("woff2");
-  font-display: block;
-}
-
 .share-image {
   --share-aqua: #9eebf2;
   --share-ink: #e0ebe8;

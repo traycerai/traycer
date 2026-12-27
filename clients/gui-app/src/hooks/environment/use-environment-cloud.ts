@@ -12,9 +12,11 @@ import {
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type {
-  EnvironmentCloud,
-  EnvironmentCloudSource,
+import {
+  EnvironmentCloudError,
+  NEEDS_CONNECTION_MESSAGE,
+  type EnvironmentCloud,
+  type EnvironmentCloudSource,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -136,6 +138,18 @@ export function useEnvironmentCloud(): EnvironmentCloudSource | null {
     () => (auth === null ? null : () => auth.environmentCloud()),
     [auth],
   );
+}
+
+/** The cloud on the sign-in current now, for one operation. */
+export function openCloud(
+  source: EnvironmentCloudSource | null,
+): EnvironmentCloud {
+  if (source === null)
+    throw new EnvironmentCloudError(
+      "no_response",
+      NEEDS_CONNECTION_MESSAGE.settings,
+    );
+  return source();
 }
 
 export function invalidateEnvironmentReads(
@@ -635,6 +649,11 @@ interface UseEnvironmentCloudMutationArgs<
     | ((variables: RequestOfMethod<HostRpcRegistry, Method>) => Captured)
     | undefined;
   readonly silentCodes?: readonly HostRpcError["code"][];
+  /** A caller may hold its own progress until the computers answer. */
+  readonly handOver?:
+    | EnvironmentHandOver
+    | AwaitedEnvironmentHandOver
+    | undefined;
   /** Taken once by the write it armed: sent on that operation instead of one begun now. */
   readonly takeOrigin?: (() => EnvironmentCloud | null) | undefined;
 }
@@ -666,7 +685,7 @@ export function useEnvironmentCloudMutation<
       onPressedSignIn(pressed, method, args.errorMessage, (cloud) =>
         beginEnvironmentCloudOperation(
           cloud === null ? null : () => cloud,
-          handOver,
+          args.handOver ?? handOver,
         )(method, request),
       ),
     onMutate: (variables) => ({

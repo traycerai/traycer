@@ -217,7 +217,8 @@ export function patchCredential(
 
 /**
  * The credential part of a second Add. The first one saved `added`, whose
- * browser sign-in did not finish, and the form may have changed since.
+ * browser sign-in did not finish or whose command did not start, and the form
+ * may have changed since.
  */
 export function patchAddedCredential(
   form: CustomConnectorForm,
@@ -225,12 +226,15 @@ export function patchAddedCredential(
 ): CustomConnectorPatchCredential {
   const saved: SavedCustomConnector = {
     ...customConnectorDefinition(added),
-    signIn: {
-      signIn: "browser",
-      keyHeader: null,
-      secret: null,
-      headerNames: Object.keys(typedHeaders(added.headers)),
-    },
+    signIn:
+      added.target?.kind === "web"
+        ? {
+            signIn: "browser",
+            keyHeader: null,
+            secret: null,
+            headerNames: Object.keys(typedHeaders(added.headers)),
+          }
+        : null,
     connected: false,
   };
   return patchCredential({ ...form, mode: { kind: "edit", saved } });
@@ -249,6 +253,7 @@ export function trialBody(
   const { target } = form;
   if (
     target?.kind !== "web" ||
+    target.check.kind === "local" ||
     target.check.kind === "failed" ||
     form.headers.some((row) => row.kept) ||
     (form.mode.kind === "edit" &&
@@ -275,11 +280,24 @@ export function trialBody(
   };
 }
 
+/** How a saved command did on a computer that was asked to start it. */
+export type CommandStart =
+  | { readonly kind: "started"; readonly tools: number }
+  | { readonly kind: "needs-key" }
+  | { readonly kind: "needs-sign-in" }
+  /** Still starting, or no computer could say. */
+  | { readonly kind: "not-checked" };
+
 /** How the added connector stands, as the form's last screen says it. */
 export type CustomConnectorOutcome =
   | { readonly kind: "saved" }
-  /** A command: nothing to reach, so nothing was tried. */
+  /** A command that no computer was asked to start. */
   | { readonly kind: "added" }
+  | {
+      readonly kind: "command";
+      readonly start: CommandStart;
+      readonly edited: boolean;
+    }
   | { readonly kind: "connected"; readonly tools: number | null }
   | { readonly kind: "key-refused" }
   /** Only headers were sent, and the server refused them. */

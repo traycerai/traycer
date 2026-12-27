@@ -19,7 +19,11 @@ import {
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import { aggregateCommGraphEdges } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphPairId,
+  commGraphPairRows,
+  type CommGraphPairRows,
+} from "@/lib/comm-graph/comm-graph-model";
 import {
   commGraphCursorForEvent,
   commGraphEventsAsOfCursor,
@@ -96,6 +100,17 @@ const NO_EXTRA_JUMPS: PanelCapabilities = {
   createdJump: false,
 };
 
+/** The rows `a` and `b` sent each other, as the panel is handed them. */
+function pairOfAB(events: ReadonlyArray<CommGraphEvent>): CommGraphPairRows {
+  const pair = commGraphPairRows(
+    events,
+    new Set(["a", "b"]),
+    commGraphPairId("a", "b"),
+  );
+  if (pair === null) throw new Error("expected a pair");
+  return pair;
+}
+
 function renderPanelWithHandles(
   events: ReadonlyArray<CommGraphEvent>,
   canJump: boolean,
@@ -124,11 +139,11 @@ function renderPanelWithCapabilities(
   const onJumpToSender = vi.fn<(event: CommGraphEvent) => void>();
   const onJumpToCreated = vi.fn<(event: CommGraphEvent) => void>();
   const onOpenAgentId = vi.fn<(agentId: string) => void>();
-  const [edge] = aggregateCommGraphEdges(events, new Set(["a", "b"]));
+  const pair = pairOfAB(events);
   render(
     <TooltipProvider>
       <CommGraphThreadPanel
-        edge={edge}
+        pair={pair}
         endNames={AGENT_NAMES}
         epicId="epic-1"
         agentNames={AGENT_NAMES}
@@ -160,14 +175,14 @@ function renderPanelWithCapabilities(
 
 function renderPanel(events: ReadonlyArray<CommGraphEvent>): () => void {
   const onClose = vi.fn();
-  const [edge] = aggregateCommGraphEdges(events, new Set(["a", "b"]));
+  const pair = pairOfAB(events);
   render(
     // The app mounts one of these at its root (`traycer-app.tsx`), so the panel
     // never renders without it in production - this supplies the real context
     // to a panel rendered in isolation, it does not stub anything out.
     <TooltipProvider>
       <CommGraphThreadPanel
-        edge={edge}
+        pair={pair}
         endNames={AGENT_NAMES}
         epicId="epic-1"
         agentNames={AGENT_NAMES}
@@ -240,11 +255,11 @@ describe("CommGraphThreadPanel", () => {
       event({ id: 1, timestamp: 100, messageText: "snapshot" }),
       event({ id: 2, timestamp: 200, messageText: "backlog" }),
     ];
-    const [edge] = aggregateCommGraphEdges(events, new Set(["a", "b"]));
-    const panel = (currentEdge: typeof edge, caughtUp: boolean) => (
+    const pair = pairOfAB(events);
+    const panel = (current: CommGraphPairRows, caughtUp: boolean) => (
       <TooltipProvider>
         <CommGraphThreadPanel
-          edge={currentEdge}
+          pair={current}
           endNames={AGENT_NAMES}
           epicId="epic-1"
           agentNames={AGENT_NAMES}
@@ -261,35 +276,35 @@ describe("CommGraphThreadPanel", () => {
         />
       </TooltipProvider>
     );
-    const { rerender } = render(panel(edge, false));
+    const { rerender } = render(panel(pair, false));
 
     const eventList = screen.getByTestId("comm-graph-thread-panel-events");
     expect(eventList.scrollTop).toBe(0);
 
-    rerender(panel(edge, true));
+    rerender(panel(pair, true));
 
     expect(eventList.scrollTop).toBe(720);
     eventList.scrollTop = 240;
-    const [edgeWithLiveEvent] = aggregateCommGraphEdges(
-      [...events, event({ id: 3, timestamp: 300, messageText: "live" })],
-      new Set(["a", "b"]),
-    );
+    const withLive = pairOfAB([
+      ...events,
+      event({ id: 3, timestamp: 300, messageText: "live" }),
+    ]);
 
-    rerender(panel(edgeWithLiveEvent, true));
+    rerender(panel(withLive, true));
 
     expect(eventList.scrollTop).toBe(240);
-    rerender(panel({ ...edgeWithLiveEvent, events: [] }, false));
+    rerender(panel({ ...withLive, events: [] }, false));
     expect(screen.queryByTestId("comm-graph-thread-panel-events")).toBeNull();
 
-    rerender(panel(edgeWithLiveEvent, true));
+    rerender(panel(withLive, true));
 
     expect(screen.getByTestId("comm-graph-thread-panel-events").scrollTop).toBe(
       720,
     );
 
-    rerender(panel({ ...edgeWithLiveEvent, events: [] }, false));
-    rerender(panel({ ...edgeWithLiveEvent, events: [] }, true));
-    rerender(panel(edgeWithLiveEvent, true));
+    rerender(panel({ ...withLive, events: [] }, false));
+    rerender(panel({ ...withLive, events: [] }, true));
+    rerender(panel(withLive, true));
 
     expect(screen.getByTestId("comm-graph-thread-panel-events").scrollTop).toBe(
       0,
@@ -817,14 +832,11 @@ interface LongPanelProps {
 function LongPanel(props: LongPanelProps) {
   const { events, initialHistoryCaughtUp } = props;
   // As on the canvas, the pair's rows are a new list only when the feed's are.
-  const [edge] = useMemo(
-    () => aggregateCommGraphEdges(events, new Set(["a", "b"])),
-    [events],
-  );
+  const pair = useMemo(() => pairOfAB(events), [events]);
   return (
     <TooltipProvider>
       <CommGraphThreadPanel
-        edge={edge}
+        pair={pair}
         endNames={AGENT_NAMES}
         epicId="epic-1"
         agentNames={AGENT_NAMES}
@@ -1112,6 +1124,29 @@ describe("CommGraphThreadPanel long threads", () => {
     expectDrawn(51, 150);
   });
 
+  it("ends on the newest drawn row left when the ones after it leave", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
+    rerender(longPanel(numberedEvents(1, 500), true));
+    expectDrawn(151, 350);
+
+    rerender(
+      longPanel([...numberedEvents(1, 300), ...numberedEvents(361, 500)], true),
+    );
+
+    expectDrawn(151, 300);
+  });
+
+  it("draws on after the last row left before them when those just before the drawn ones leave too", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 500), true));
+    expectDrawn(401, 500);
+
+    rerender(
+      longPanel([...numberedEvents(1, 350), ...numberedEvents(501, 600)], true),
+    );
+
+    expectDrawn(501, 600);
+  });
+
   it("goes on from the oldest row held once every drawn row is pruned", () => {
     const { rerender } = render(longPanel(numberedEvents(1, 250), true));
     readAt(180);
@@ -1209,10 +1244,14 @@ describe("CommGraphThreadPanel long threads", () => {
   });
 
   it("never moves the reader for a jump that brings the panel no other newest row", () => {
-    // A row far ahead, so that a jump short of it cuts the list anew and
-    // still ends it on the same row.
+    // Two rows of another pair and one far ahead, so that a jump between the
+    // two cuts the list anew and still ends it on the same row.
+    const elsewhere = (id: number) =>
+      event({ id, timestamp: id, senderAgentId: "c", receiverAgentId: "d" });
     const feed = (to: number) => [
       ...numberedEvents(1, to),
+      elsewhere(800),
+      elsewhere(900),
       ...numberedEvents(1000, 1000),
     ];
     useCommGraphTimelineStore.getState().jumpToCursor("epic-1", cursorOn(800));

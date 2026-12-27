@@ -1,4 +1,5 @@
 import { use, useCallback, useSyncExternalStore } from "react";
+import { AsksAccessContext } from "@/components/chat/asks-access-context";
 import { courierPeerNameIn } from "@/components/courier/courier-peer-name";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
@@ -51,29 +52,41 @@ function callPlacedFrom(state: VoiceSessionState, target: CallTarget): boolean {
 }
 
 /**
- * Whether `target` can be called now: this deployment offers voice, the chat
- * is a bot's or a thread's, its own connection is open and takes messages
- * marked spoken, and the person can write in it.
+ * Only a writable conversation on a spoken-message connection can take a call.
+ * While the chat's host still asks for access it is offered as well: a press
+ * waits for the answer (`HeldPresses`).
  */
-export function useCallOffered(target: CallTarget): boolean {
+export function useCallAvailability(
+  target: CallTarget,
+): "ready" | "pending" | "hidden" {
   const { epicId, chatId, hostId } = target;
-  const voiceOffered = useVoiceSessionStore(
-    (state) => state.availability === "live" && state.driver !== null,
-  );
   const conversation = useIsCourierChat(chatId);
+  const asksAccess = use(AsksAccessContext);
   const session = useExistingChatSessionHandle(epicId, chatId, hostId);
   const subscribe = useCallback(
     (listener: () => void) =>
       session === null ? () => undefined : session.store.subscribe(listener),
     [session],
   );
-  const takesWords = useSyncExternalStore(subscribe, () => {
+  return useSyncExternalStore(subscribe, () => {
     const state = session?.store.getState();
-    return (
-      state?.takesSpokenMessages() === true && state.access?.canAct === true
-    );
+    if (state === undefined) return "pending";
+    const canAct = state.access?.canAct;
+    const spoken = state.takesSpokenMessages();
+    if (conversation && spoken && (asksAccess || canAct === true))
+      return "ready";
+    if (
+      canAct === false ||
+      state.chatRole.kind === "agent" ||
+      state.accessVerdict.kind === "refused" ||
+      state.fatalClose !== null ||
+      (state.connectionStatus === "open" && !spoken)
+    )
+      return "hidden";
+    return !state.snapshotLoaded || state.chatRole.kind === "pending"
+      ? "pending"
+      : "hidden";
   });
-  return voiceOffered && conversation && takesWords;
 }
 
 /** The bot a call in this chat is with: a thread's bot, not its title. */

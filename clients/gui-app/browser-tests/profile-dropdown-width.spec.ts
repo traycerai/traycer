@@ -27,14 +27,21 @@ test("a long profile list opens on five rows and part of the sixth, and a short 
   await page.getByRole("button", { name: /Codex profile/ }).click();
   const search = page.getByRole("searchbox", { name: "Search profiles" });
   await expect(search).toBeFocused();
+  // The opening zoom can move the rows between separate box reads.
+  const menu = page.getByRole("menu");
+  await menu.evaluate(async (element) => {
+    await Promise.all(
+      element.getAnimations().map((animation) => animation.finished),
+    );
+  });
   const account = (n: number) =>
     page.getByRole("menuitem", {
       name: new RegExp(`^Account ${String(n)}(,|$)`),
     });
   // The element that scrolls the rows holds each row's controls group.
-  const list = page
-    .getByRole("menu")
-    .locator("div:has(> [role='group'][aria-label$=' profile controls'])");
+  const list = menu.locator(
+    "div:has(> [role='group'][aria-label$=' profile controls'])",
+  );
   // On screen first, then cut: only the cap leaves the sixth row half shown.
   await expect(account(6)).toBeInViewport({ ratio: 0.4 });
   await expect(account(6)).not.toBeInViewport({ ratio: 0.6 });

@@ -188,8 +188,11 @@ export function epicRuntimeCorePortSourceOf(
     applyChatRecordDeltas: (deltas) => runtime.applyChatRecordDeltas(deltas),
     applyConfirmedChatMutation: (mutation) =>
       runtime.applyConfirmedChatMutation(mutation),
+    applyUnlistedChatRows: (change) => runtime.applyUnlistedChatRows(change),
     markChatRecordListAuthoritative: () =>
       runtime.markChatRecordListAuthoritative(),
+    noteChatRecordListCycle: (statusCycle) =>
+      runtime.noteChatRecordListCycle(statusCycle),
     markChatRecordListNotAuthoritative: () =>
       runtime.markChatRecordListNotAuthoritative(),
     beginPendingChatCreation: (pending) =>
@@ -285,17 +288,22 @@ export function installEpicRuntimeCore(
         // decides lives one layer up. A claim about what happens NEXT cannot be
         // verified from inside the module that makes it.
         currentHostId: () => facts.hostId,
-        async send(commandId, intent, attempt) {
+        async send(commandId, intent, attempt, fieldValues) {
           const outcome = await host.main.call("main/write-command", {
             commandId,
             intent,
             attempt,
+            fieldValues,
           });
           // Re-thrown as the classifier's own union, never as a reconstructed
           // `Error`: an `Error` does not survive structured clone, so main
           // classifies and this side's `classifyFailure` unwraps.
           if (!outcome.ok) {
-            throw new RelayedWriteCommandFailureError(outcome.failure);
+            throw new RelayedWriteCommandFailureError(
+              outcome.failure,
+              outcome.mayHaveRun === true,
+              outcome.attemptDidNotRun === true,
+            );
           }
           const { ok: _ok, ...receipt } = outcome;
           return receipt;

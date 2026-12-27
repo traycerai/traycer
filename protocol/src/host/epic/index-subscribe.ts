@@ -83,10 +83,16 @@
  * ## Pins
  *
  * A PIN is one artifact id the client shows outside any level: an open tile, a
- * tab, a chat card or chip. Each pin is answered with exactly one of `live`
- * (the row with its ancestor chain), `deleted` (the marker) or `unknownId`,
- * and answered again whenever any part of that answer changes, an ancestor's
- * title or `relativePath` included.
+ * tab, a chat card or chip. A still-covered pin sent under confirmed standing
+ * gets one of `live` (the row with its ancestor chain), `deleted` (the marker),
+ * `unknownId`, or `held`. The answer carries the ask's authority epoch and a
+ * generation at or above the ask's. A new ask, including one made after
+ * standing returns, gets an answer even when it matches the last one sent.
+ *
+ * The server answers again whenever any part of the answer changes, including
+ * an ancestor's title or `relativePath`. A `held` answer gives way to a
+ * definite answer as soon as the server can give one. A reader that already
+ * drew a row keeps it when the server sends `held`.
  *
  * A pin has a GRADE. `row` is what a tab title, a chat card, a chip or the
  * comments panel needs. `content` adds the content references an open tile,
@@ -113,14 +119,16 @@
  *
  * ## Absence proves nothing
  *
- * A row missing from a range, a row that a newer level revision no longer
- * lists (a move does the same), a level the client does not
- * cover, or a source the server is still loading never establishes that an
- * artifact is deleted. Only an authoritative marker does: a pin's `deleted`
- * answer. The server answers `unknownId` only from a whole index it holds as
- * confirmed; until it can, it holds the answer and its `standing` says
- * `indexConfirmed: false`, and "not answered yet" is a state the client waits
- * in.
+ * A row missing from a range or a newer level revision, an uncovered level,
+ * or a source still loading never establishes deletion. Only a published
+ * marker supports a pin's `deleted` answer, and only a confirmed whole index
+ * supports `unknownId`. A bare `held` says the server examined the pin but
+ * cannot give a definite answer yet. It carries no row, chain or marker and
+ * gives no evidence about the artifact's identity, existence or deletion.
+ *
+ * A lease's first `standing` follows the computer's first attempt to read
+ * its own copy, unless the computer already knows that copy cannot confirm
+ * the index. The client may end its initial wait at an unconfirmed standing.
  *
  * ## Delivery order
  *
@@ -806,7 +814,7 @@ export const epicIndexPinGradeSchema = lazySchema(() =>
 export type EpicIndexPinGrade = z.infer<typeof epicIndexPinGradeSchema>;
 
 /**
- * Exactly one of three answers for a pinned id. `content` is present on a
+ * Exactly one of four answers for a pinned id. `content` is present on a
  * `live` answer exactly when the pin is held at the `content` grade.
  */
 export const epicIndexPinAnswerSchema = lazySchema(() =>
@@ -823,6 +831,7 @@ export const epicIndexPinAnswerSchema = lazySchema(() =>
       marker: epicIndexDeletedArtifactSchema,
     }),
     z.object({ state: z.literal("unknownId") }),
+    z.strictObject({ state: z.literal("held") }),
   ]),
 );
 export type EpicIndexPinAnswer = z.infer<typeof epicIndexPinAnswerSchema>;
@@ -838,7 +847,7 @@ function refineAnswerFitsItsPin(
           readonly content?: unknown;
         }
       | { readonly state: "deleted"; readonly marker: { readonly id: string } }
-      | { readonly state: "unknownId" };
+      | { readonly state: "unknownId" | "held" };
   },
   ctx: z.RefinementCtx,
 ): void {

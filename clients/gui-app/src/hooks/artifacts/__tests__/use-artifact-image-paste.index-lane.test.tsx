@@ -17,11 +17,13 @@ import {
   TASK_EPIC_ID,
   disposeIndexLaneTask,
   indexLaneWith,
+  onTheLane,
   resetIndexLaneTask,
 } from "@/hooks/epic/__tests__/index-lane-task";
 import type { ArtifactBodyHold } from "@/lib/epic-replica-reads";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { holdRegisteredArtifactPin } from "@/lib/registries/registered-artifact-pin";
 import { artifactImageFinishResponseFixtures } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   recordNegotiatedHostManifest,
@@ -31,6 +33,7 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 const ARTIFACT_ID = "artifact-1";
 
@@ -226,6 +229,97 @@ afterEach(() => {
 });
 
 describe("useArtifactImagePaste through the index lane", () => {
+  it("does not refuse a pending image preparation on a stale deletion after the hold", async () => {
+    holdBody.mockResolvedValue({
+      fragment: new Y.XmlFragment(),
+      release: vi.fn(),
+    });
+    commit.mockResolvedValue(
+      artifactImageFinishResponseFixtures.commit.committed,
+    );
+    const prepareTook = Promise.withResolvers<void>();
+    const prepared = Promise.withResolvers<ArtifactImagePreparation>();
+    prepareBytes.mockImplementationOnce(() => {
+      prepareTook.resolve();
+      return prepared.promise;
+    });
+    const lane = indexLaneWith([entryOf(ARTIFACT_ID, {})]);
+    const controller = getEpicSessionController();
+    const editor = makeEditor();
+    const { result } = renderHook(
+      () =>
+        useArtifactImagePaste(editor, TASK_EPIC_ID, ARTIFACT_ID, {
+          canInsert: () => {
+            const index = controller.readArtifactIndexSession(TASK_EPIC_ID);
+            return (
+              index !== null &&
+              readArtifactPin(index, ARTIFACT_ID, "row").state === "live"
+            );
+          },
+          subscribe: (listener) =>
+            holdRegisteredArtifactPin(TASK_EPIC_ID, ARTIFACT_ID, listener),
+        }),
+      { wrapper: Wrapper },
+    );
+    const releaseTile = await pinAnswered();
+    const index = controller.readArtifactIndexSession(TASK_EPIC_ID);
+    if (index === null) throw new Error("no active index");
+
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile()]);
+    });
+    await act(() => prepareTook.promise);
+    onTheLane(() => lane.remove([markerOf(ARTIFACT_ID)]));
+    await waitFor(() => {
+      expect(readArtifactPin(index, ARTIFACT_ID, "row").state).toBe("deleted");
+      expect(index.pinAnswerConfirmed(ARTIFACT_ID)).toBe(true);
+    });
+    onTheLane(() => lane.setIndexConfirmed(false));
+    await waitFor(() =>
+      expect(controller.readArtifactIndexSession(TASK_EPIC_ID)).toBeNull(),
+    );
+    const subscription = lane.session;
+    const deliver = subscription.deliver.bind(subscription);
+    const delayedPins: Parameters<typeof deliver>[0][] = [];
+    vi.spyOn(subscription, "deliver").mockImplementation((frame) => {
+      if (frame.kind === "pins") delayedPins.push(frame);
+      else deliver(frame);
+    });
+    onTheLane(() => lane.upsert([entryOf(ARTIFACT_ID, {})]));
+    onTheLane(() => lane.setIndexConfirmed(true));
+    await waitFor(() =>
+      expect(controller.readArtifactIndexSession(TASK_EPIC_ID)).toBe(index),
+    );
+    expect(readArtifactPin(index, ARTIFACT_ID, "row").state).toBe("deleted");
+    expect(index.pinAnswerConfirmed(ARTIFACT_ID)).toBe(false);
+
+    try {
+      await act(async () => {
+        prepared.resolve({
+          ok: true,
+          operationId: "op-1",
+          attachmentHash: "hash-1",
+          mediaType: "image/png",
+          src: "images/hash-1.png",
+        });
+        await prepared.promise;
+      });
+      expect(reportableErrorToast).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+
+      expect(delayedPins.length).toBeGreaterThan(0);
+      act(() => {
+        for (const frame of delayedPins.splice(0)) deliver(frame);
+      });
+      await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+      expect(prepareBytes).toHaveBeenCalledTimes(2);
+      expect(reportableErrorToast).not.toHaveBeenCalled();
+    } finally {
+      releaseTile();
+      editor.destroy();
+    }
+  });
+
   it("refuses a paste into an artifact whose pin was answered deleted", async () => {
     const lane = indexLaneWith([]);
     lane.remove([markerOf(ARTIFACT_ID)]);

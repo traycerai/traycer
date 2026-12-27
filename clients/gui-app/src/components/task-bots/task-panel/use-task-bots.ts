@@ -27,6 +27,7 @@ import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
 import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
 import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { censusOf, type TaskChatCensus } from "@/lib/bots-in-tasks";
 import {
   EMPTY_EPIC_AGENT_ACTIVITY,
@@ -46,6 +47,7 @@ import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
   type EpicCanvasState,
+  type EpicCanvasTileRef,
   type MobileSecondaryTile,
 } from "@/stores/epics/canvas/types";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
@@ -385,12 +387,16 @@ export function useOpenTaskHoldings(): {
   return { uncheckedChatIds };
 }
 
-/** Starts each thread among `bots` this device has not met yet as read. */
+/**
+ * Starts each thread among `bots` this device has not met yet as read, once
+ * the task's own list is in.
+ */
 export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
   const meetThreads = useThreadReadStore((state) => state.meetThreads);
+  const ahead = useChatsDrawnAhead();
   useEffect(() => {
-    meetThreads(threadsOf(bots).map((thread) => thread.chat));
-  }, [bots, meetThreads]);
+    if (!ahead) meetThreads(threadsOf(bots).map((thread) => thread.chat));
+  }, [ahead, bots, meetThreads]);
 }
 
 /**
@@ -816,6 +822,11 @@ export function useChatInActivePane(
 
 /** The chat whose tab from the task's bots pane is on screen, if any. */
 export function useFrontBotChatId(tabId: string): string | null {
+  const front = useFrontBotTile(tabId);
+  return front?.type === "chat" ? front.id : null;
+}
+
+export function useFrontBotTile(tabId: string): EpicCanvasTileRef | null {
   const screen = usePanelCanvasScreen();
   return useEpicCanvasStore((state) => {
     const canvas = state.canvasByTabId[tabId];
@@ -827,6 +838,6 @@ export function useFrontBotChatId(tabId: string): string | null {
       state.mobileSecondaryTileByTabId[tabId],
       screen,
     ).find((tile) => tile.paneId === pane.id);
-    return front?.ref.type === "chat" ? front.ref.id : null;
+    return front?.ref ?? null;
   });
 }

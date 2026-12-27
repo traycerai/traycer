@@ -1,3 +1,4 @@
+import { equalBytes } from "@/lib/equal-bytes";
 import { z } from "zod";
 import { promisifyRequest } from "idb-keyval";
 import { appLogger } from "@/lib/logger";
@@ -277,7 +278,13 @@ function notePlace(
 }
 
 function samePlacement(left: EditPlacement, right: EditPlacement): boolean {
-  return left.docGuid === right.docGuid && left.as === right.as;
+  return (
+    left.docGuid === right.docGuid &&
+    (left.as === right.as ||
+      (left.as instanceof Uint8Array &&
+        right.as instanceof Uint8Array &&
+        equalBytes(left.as, right.as)))
+  );
 }
 
 function groupRange(key: JournalKey): IDBKeyRange {
@@ -362,6 +369,24 @@ function createHeldBodyJournal(): HeldBodyJournal {
    */
   let generation = 0;
   let chain: Promise<void> = Promise.resolve();
+  // Only the transaction that actually contained the bytes can vouch for them.
+  const committed = new WeakSet<EditPlacement>();
+  // One short wait per drain, even when hundreds of edits move together.
+  // A stalled device must not stop a working connection.
+  const deadlines = new WeakMap<Promise<void>, Promise<void>>();
+  function waitForNotes(): Promise<void> {
+    const existing = deadlines.get(chain);
+    if (existing) return existing;
+    const wait = new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 250);
+      void chain.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    deadlines.set(chain, wait);
+    return wait;
+  }
   const batches = new Map<string, Batch>();
   const open = new Map<string, Batch>();
   const dirty = new Set<Batch>();
@@ -582,6 +607,9 @@ function createHeldBodyJournal(): HeldBodyJournal {
         batch,
         key: batch.data.edits.some((e) => e.pending) ? batch.key : null,
         count: batch.data.edits.length,
+        places: batch.data.edits.flatMap((edit) =>
+          edit.pending ? edit.placed : [],
+        ),
       }));
     const done = promisifyRequest(transaction);
     try {
@@ -601,7 +629,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
       purges.delete(task);
       purge.done.resolve();
     }
-    for (const { batch, key, count } of saved) {
+    for (const { batch, key, count, places } of saved) {
+      for (const place of places) committed.add(place);
       batch.storedCount = key === null ? 0 : count;
       batch.writeFailed = false;
       if (key === null && !dirty.has(batch)) {
@@ -816,6 +845,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
         basis = { update: frame, previous: basis, restored };
       // Binding an edit can announce the whole batch for a placing of this run.
       const placedEarlier = edit.placed;
+      for (const place of placedEarlier) committed.add(place);
       if (edit.pending)
         edits.push({
           batch,
@@ -898,7 +928,49 @@ function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     placements(cut) {
+      const ref = entries.get(cut);
+      const owner = ref && claims.get(ref.batch.key[3]);
       return {
+        ...(ref === undefined
+          ? {}
+          : {
+              check(placement: EditPlacement) {
+                const { batch, index } = ref;
+                const edit = batch.data.edits[index];
+                const noted = edit.placed.find((place) =>
+                  samePlacement(place, placement),
+                );
+                if (!draining && dirty.has(batch)) scheduleDrain();
+                const durable = () =>
+                  noted !== undefined && committed.has(noted);
+                const written =
+                  durable() || overdue.has(batch)
+                    ? Promise.resolve()
+                    : waitForNotes().then(() => {
+                        if (
+                          !durable() &&
+                          lacking.has(batch) &&
+                          !batch.writeFailed
+                        )
+                          overdue.add(batch);
+                      });
+                return {
+                  written,
+                  current: () =>
+                    entries.get(cut) === ref &&
+                    owner !== undefined &&
+                    !owner.closing &&
+                    claims.get(batch.key[3]) === owner &&
+                    batch.generation === generation &&
+                    batch.clearRevision === currentClearRevision() &&
+                    batch.liveCuts.has(cut) &&
+                    edit.pending &&
+                    noted !== undefined &&
+                    edit.placed.includes(noted) &&
+                    (durable() || batch.writeFailed || overdue.has(batch)),
+                };
+              },
+            }),
         earlier: entries.get(cut)?.placedEarlier ?? [],
         areLost() {
           const batch = entries.get(cut)?.batch;
@@ -909,7 +981,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
           if (kept === undefined) return;
           const edit = kept.batch.data.edits[kept.index];
           if (!edit.pending) return;
-          if (notePlace(kept.batch.data, edit, placement)) mark(kept.batch);
+          if (notePlace(kept.batch.data, edit, placement)) {
+            lacking.add(kept.batch);
+            mark(kept.batch);
+          }
         },
       };
     },

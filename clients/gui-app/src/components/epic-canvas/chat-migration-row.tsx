@@ -4,6 +4,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   chatMigrationRowCopy,
+  chatMigrationRowForReadiness,
   chatMigrationRowState,
   chatMigrationRowStateWhileRunning,
   chatMigrationRowStateWithResult,
@@ -32,13 +33,13 @@ import { cn } from "@/lib/utils";
  * no chat migration state. Try again only where that host serves it.
  */
 export function ChatMigrationRow(): ReactNode {
-  const { lastFinished, running } = useChatMigrationState();
+  const { result, lastFinished, running } = useChatMigrationState();
   const retry = useChatMigrationRetry();
   const laneHostId = useEpicSessionHostId();
   const laneHostRunsOlder = useHostRunsOlderTraycer(laneHostId ?? "");
   const runShown = useChatMigrationRun(null) !== null;
   const justUpdated = useChatMigrationResultShown();
-  const state = chatMigrationRowStateWhileRunning(
+  const row = chatMigrationRowStateWhileRunning(
     chatMigrationRowStateWithResult(
       chatMigrationRowState(
         lastFinished,
@@ -48,6 +49,7 @@ export function ChatMigrationRow(): ReactNode {
     ),
     runShown ? { progress: running?.progress ?? null } : null,
   );
+  const state = chatMigrationRowForReadiness(row, result);
   if (state === null) return null;
   return <ChatMigrationRowView state={state} retry={retry} />;
 }

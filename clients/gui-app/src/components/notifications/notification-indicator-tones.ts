@@ -80,7 +80,7 @@ export const NOTIFICATION_STATUS_TONES: Readonly<
   },
   approval: {
     testId: "approval",
-    title: "Task waiting for your approval",
+    title: "Task waiting for you",
     className: "text-warning-foreground",
     Icon: MessageSquareWarning,
   },

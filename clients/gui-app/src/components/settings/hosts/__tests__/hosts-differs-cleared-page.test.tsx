@@ -83,6 +83,7 @@ function renderClearedList(
       onExpandSuspended={() => undefined}
       onShowMoreOffline={() => undefined}
       onShowLocalOffline={() => undefined}
+      onFoldGroup={() => undefined}
       onOpenRemoveOffline={() => undefined}
     />,
   );

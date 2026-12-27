@@ -358,8 +358,12 @@ function buttonsIn(row: Element): Element[] {
   return Array.from(row.querySelectorAll("button:not([aria-expanded])"));
 }
 
-/** The action a button names. A switched-off server's "Turn on" carries its name. */
+/**
+ * The action a button names. A switched-off server's "Turn on" carries its
+ * name, and Slack's and GitLab's Disconnect their environment.
+ */
 function actionOf(label: string): string {
+  if (label.startsWith("Disconnect for ")) return "Disconnect";
   return label.startsWith("Turn on ") ? "Turn on" : label;
 }
 
@@ -405,11 +409,18 @@ function serviceOf(row: HTMLElement): string {
 }
 
 const CONNECT_LABELS = ["Connect", "Add", "Add token"];
+/** Linear's names the team, which is Acme in these rows. */
+const LINEAR_DISCONNECT = "Disconnect for Acme";
+
+function offersDisconnect(buttons: readonly string[]): boolean {
+  return buttons.includes("Disconnect") || buttons.includes(LINEAR_DISCONNECT);
+}
 /** The buttons that connect or end something. */
 const ACTION_LABELS = [
   ...CONNECT_LABELS,
   "Reconnect",
   "Disconnect",
+  LINEAR_DISCONNECT,
   "Cancel request",
   "Turn on",
   "Add to a team",
@@ -434,7 +445,7 @@ function standingKind(item: HTMLElement): Standing {
 
 function rulesBrokenBy(standing: Standing, buttons: readonly string[]): Rule[] {
   const connected = standing === "row";
-  const disconnect = buttons.includes("Disconnect");
+  const disconnect = offersDisconnect(buttons);
   const actions = buttons.filter((label) => ACTION_LABELS.includes(label));
   const broken: Rule[] = [];
   if (disconnect && !connected)
@@ -452,17 +463,18 @@ interface Reading {
   readonly services: ReadonlySet<string>;
   /** A line for each group of buttons that breaks a rule. */
   readonly broken: readonly string[];
-  /** How many of GitHub's account lines were judged. */
-  readonly accountLines: number;
   /** How many groups offered Disconnect, which is read out of a "⋯". */
   readonly disconnects: number;
 }
 
 /** The page's rows; `stateOf` names the state behind a service's row. */
-export function readRows(stateOf: (service: string) => string): Reading {
+export function readRows(
+  stateOf: (service: string) => string,
+  accounts: readonly GithubConnectorAccount[],
+): Reading {
   const services = new Set<string>();
   const broken: string[] = [];
-  let accountLines = 0;
+  const logins: string[] = [];
   let disconnects = 0;
   // Plain DOM reads: a role query over this many rows is many times slower.
   const items = document.querySelectorAll<HTMLElement>(
@@ -471,14 +483,24 @@ export function readRows(stateOf: (service: string) => string): Reading {
   for (const row of items) {
     // An account's line is an item of its row's own list, not a row.
     if (row.parentElement?.closest("li")) continue;
+    // Each bot is in Telegram by itself: the environment connects nothing.
+    if (row.dataset.connector === "telegram") continue;
+    // Webhook belongs to a bot: the environment has nothing of it to connect.
+    if (row.dataset.connector === "webhook") continue;
     const service = serviceOf(row);
     services.add(service);
     const standing = standingKind(row);
     const units = unitsOf(row, service);
-    // Every group but the first, which is the row's top, is an account's line.
-    accountLines += units.length - 1;
+    if (service === GITHUB_NAME) {
+      // A single healthy account shares the service header and its actions.
+      const names = row.querySelectorAll(
+        '[data-connector-status="GitHub"] + span[id], [data-connector^="github/"] [data-connector-name]',
+      );
+      for (const name of names)
+        logins.push(name.textContent.replace(/^ · /u, ""));
+    }
     for (const buttons of units) {
-      if (buttons.includes("Disconnect")) disconnects += 1;
+      if (offersDisconnect(buttons)) disconnects += 1;
       const rules = rulesBrokenBy(standing, buttons);
       if (rules.length === 0) continue;
       broken.push(
@@ -486,7 +508,10 @@ export function readRows(stateOf: (service: string) => string): Reading {
       );
     }
   }
-  return { services, broken, accountLines, disconnects };
+  expect(logins.sort(), stateOf(GITHUB_NAME)).toEqual(
+    accounts.map((account) => account.accountLogin).sort(),
+  );
+  return { services, broken, disconnects };
 }
 
 export function mountSweep(
@@ -551,7 +576,7 @@ export async function expectRulesWithReadFailed(
 ): Promise<void> {
   await settled(harness);
   const state = `services read failed; ${server.name}`;
-  const reading = readRows(() => state);
+  const reading = readRows(() => state, []);
   // Without the read only the listed servers have rows.
   expect(reading.services.size, state).toBe(
     server.signIn === null ? 0 : CATALOGUE.length,

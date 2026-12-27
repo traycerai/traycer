@@ -7,19 +7,21 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { queryOptions, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   TriggerProposalContext,
   ProposalEditContext,
+  ProposalDismissConnectContext,
+  ProposalWriteContext,
   type ConnectRequest,
   type ProposalConfirmation,
+  type ThreadBot,
 } from "./trigger-proposal-context";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { sendBotConnectorRead } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
-import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import { botTriggerDescriptorsQueryOptions } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { connectorSettingsIntent } from "@/lib/settings-navigation";
 import type { WaitingTriggers } from "@/stores/chats/waiting-triggers";
 import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
@@ -42,8 +44,12 @@ interface Confirmation {
 /** Keep Settings and its return target above the virtualized message rows. */
 export function TriggerProposalProvider(props: {
   readonly bot: ConnectorBotKey | null;
+  readonly threadBot?: ThreadBot | null;
   readonly hostId: string;
   readonly canEdit: boolean;
+  /** The chat takes messages: it is not archived, moving or shut. */
+  readonly canWrite: boolean;
+  readonly canDismissConnect: boolean;
   readonly waitingTriggers?: WaitingTriggers | undefined;
   readonly surfaceId?: string;
   readonly children: ReactNode;
@@ -152,8 +158,11 @@ export function TriggerProposalProvider(props: {
       ? null
       : {
           bot,
+          threadBot: props.threadBot,
           hostId,
+          tabId: surfaceId,
           canEdit,
+          publishedCopy: false,
           connect,
           confirmation,
           waitingTriggers,
@@ -161,7 +170,11 @@ export function TriggerProposalProvider(props: {
         };
   return (
     <TriggerProposalContext value={session}>
-      <ProposalEditContext value={canEdit}>{children}</ProposalEditContext>
+      <ProposalWriteContext value={props.canWrite}>
+        <ProposalDismissConnectContext value={props.canDismissConnect}>
+          <ProposalEditContext value={canEdit}>{children}</ProposalEditContext>
+        </ProposalDismissConnectContext>
+      </ProposalWriteContext>
       {current !== null ? (
         <Suspense fallback={null}>
           <ConnectVisit
@@ -224,21 +237,12 @@ function ConnectVisit({
     if (liveSignIn(viewer.client, viewer.signIn) === null) return null;
     await invalidateBotConnectorSettings(client);
     if (phase.current !== "refreshing") return null;
-    const answer = await client.fetchQuery(
-      queryOptions({
-        queryKey: botConnectorQueryKeys.descriptors(viewer, bot),
-        meta: signInReadMeta(viewer.userId, null),
-        queryFn: async () =>
-          (
-            await sendBotConnectorRead(viewer, {
-              op: "descriptors.list",
-              bot,
-            })
-          ).descriptors,
-        staleTime: 0,
-        retry: false,
-      }),
-    );
+    const answer = await client.fetchQuery({
+      ...botTriggerDescriptorsQueryOptions(viewer, bot, true),
+      staleTime: 0,
+      retry: false,
+    });
+    if (serviceUnread(answer, provider)) return null;
     const row = answer.providers.find((entry) => entry.provider === provider);
     if (liveSignIn(viewer.client, viewer.signIn) === null) return null;
     const offered = row?.installs.some(

@@ -11,6 +11,13 @@ import {
 import { restoreFocusedSurfaceFocus } from "@/lib/focus/surface-focus-restore";
 import { sameBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 
+/** A click on an already focused control can leave its previous ring in
+ * place. Record how it was activated before focus moves into the dialog. */
+export interface OverlayActivation {
+  readonly opener: HTMLElement;
+  readonly focusVisible: boolean;
+}
+
 type Focusable = HTMLElement | SVGElement;
 
 /**
@@ -29,6 +36,8 @@ export function focusReturnTarget(opener: HTMLElement): HTMLElement | null {
 /** Where focus goes back to when an overlay closes, nearest first. */
 interface ReturnTargets {
   readonly targets: Focusable[];
+  /** Whether the caller named the control that opened the overlay. */
+  readonly named: boolean;
   readonly completions: Array<() => void>;
   /** The primary-focus request the overlay's own focus cancelled, if any. */
   interrupted: PrimaryFocusTarget | null;
@@ -70,7 +79,8 @@ interface OverlayFocusReturn<T extends Element> {
  * first: a handler that prevents the default has placed focus itself, or kept
  * it out on purpose, and is left alone. Otherwise Radix focuses the
  * trigger once the handler returns, and only when that leaves focus on the
- * body, with no primary-focus request waiting to place it, does the first
+ * body, or, where the caller named the opener, on the frame of the open dialog
+ * around it, with no primary-focus request waiting to place it, does the first
  * recorded place that can still take it get it: the element, or the tile or
  * pane it was in when the element has gone or is hidden, or else the focused
  * surface's active pane. It shows a focus ring only if the element showed one
@@ -110,8 +120,12 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
   contentRef: RefCallback<T>,
   onCloseAutoFocus: ((event: Event) => void) | undefined,
   onFocusReturnComplete: (() => void) | undefined,
-  opener: Element | null,
+  activation: Element | OverlayActivation | null,
 ): OverlayFocusReturn<T> {
+  const { opener, focusVisible } =
+    activation === null || activation instanceof Element
+      ? { opener: activation, focusVisible: undefined }
+      : activation;
   const mountedContentRef = useRef<T | null>(null);
   const returnTargetsRef = useRef<ReturnTargets | null>(null);
   const ref = useCallback(
@@ -127,9 +141,13 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
         const hold = node.contains(active) ? null : holdOverlayAnchor(active);
         record = {
           targets: node.contains(active) ? [] : focusReturnTargets(active),
+          named: opener !== null && active === opener,
           completions: hold === null ? [] : [hold],
           interrupted: pendingPrimaryFocusTarget(),
-          showedFocusRing: active?.matches(":focus-visible") ?? false,
+          showedFocusRing:
+            active === opener && focusVisible !== undefined
+              ? focusVisible
+              : (active?.matches(":focus-visible") ?? false),
         };
         returnTargetsRef.current = record;
       }
@@ -145,7 +163,7 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
         else contentRef(null);
       };
     },
-    [contentRef, opener],
+    [contentRef, opener, focusVisible],
   );
   const handleCloseAutoFocus = useCallback(
     (event: Event) => {
@@ -176,7 +194,11 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
           // focus moved here first would cancel it.
           if (!hasPrimaryFocusIntent(() => true)) {
             const active = document.activeElement;
-            if (active !== null && active !== document.body) {
+            if (
+              active !== null &&
+              active !== document.body &&
+              !isFrameAroundOpener(active, record)
+            ) {
               forwarded = handOver(active, record);
             } else {
               placeFocus(record.targets, record.showedFocusRing);
@@ -255,6 +277,21 @@ function placeFocus(
     }
   }
   restoreFocusedSurfaceFocus();
+}
+
+/**
+ * Whether focus is on the frame of the open overlay around the named opener.
+ * Nobody moved it there: Radix focuses an open dialog's frame when a node goes
+ * from it (a spinner on the opener) while focus is on the body, as it is
+ * between a close and its focus step. An unnamed opener is only where focus
+ * happened to be: the dialog may have moved on, and focusing a tab selects it.
+ */
+function isFrameAroundOpener(active: Element, closing: ReturnTargets): boolean {
+  return (
+    closing.named &&
+    overlayReturnTargets.has(active) &&
+    closing.targets.some((target) => target === active)
+  );
 }
 
 function completeFocusReturn(record: ReturnTargets): void {

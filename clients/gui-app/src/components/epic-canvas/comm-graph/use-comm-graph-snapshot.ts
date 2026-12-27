@@ -54,16 +54,36 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
-import { reconcileCommGraphCloudAuthorityCursor } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  readCommGraphTimelineEpicState,
+  reconcileCommGraphCloudAuthorityCursor,
+  returnCommGraphToLive,
+  useCommGraphCursor,
+} from "@/stores/epics/comm-graph-timeline-store";
+import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
 import { withEnvironmentArmGraphEvents } from "@/lib/comm-graph/compose-comm-graph-events";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
+
+/** With the two facts of {@link useCommGraphComposition}. */
+export interface CommGraphTaskSnapshot extends CommGraphSnapshot {
+  readonly isWhole: boolean;
+  readonly isComplete: boolean;
+}
 
 export function useCommGraphSnapshot(
   epicId: string,
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
-): CommGraphSnapshot {
-  return useCommGraphComposition(epicId, hostIds, tabHostId).snapshot;
+): CommGraphTaskSnapshot {
+  const { isComplete, isWhole, snapshot } = useCommGraphComposition(
+    epicId,
+    hostIds,
+    tabHostId,
+  );
+  return useMemo(
+    () => ({ ...snapshot, isComplete, isWhole }),
+    [isComplete, isWhole, snapshot],
+  );
 }
 
 /**
@@ -210,6 +230,13 @@ export function useCommGraphComposition(
   readonly snapshot: CommGraphSnapshot;
   readonly history: CommGraphHistoryState;
   /**
+   * The snapshot's events run to the end of the history, as it was last read:
+   * also while nobody can bring what has come since.
+   */
+  readonly isWhole: boolean;
+  /** No event is on its way that is not here yet. */
+  readonly isComplete: boolean;
+  /**
    * By feed (`commGraphFeedOf`), the ingest version up to which every row is in
    * the snapshot or has been deleted. A feed that is not in it says nothing of
    * its rows.
@@ -321,18 +348,11 @@ export function useCommGraphComposition(
     () => cloudManager.getSettled(),
     () => NOTHING_SETTLED,
   );
-  useEffect(() => {
-    // Old persisted local cursors may still exist after upgrading. Reconcile
-    // them only after the cloud relay has accounted for its initial history;
-    // never reinterpret a local row id as a cloud cursor.
-    if (!cloudAuthorized || !cloudSnapshot.initialHistoryCaughtUp) return;
-    reconcileCommGraphCloudAuthorityCursor(epicId, cloudSnapshot.events);
-  }, [
-    cloudAuthorized,
-    cloudSnapshot.events,
-    cloudSnapshot.initialHistoryCaughtUp,
-    epicId,
-  ]);
+  const historyRead = useSyncExternalStore(
+    (listener) => cloudManager.subscribe(listener),
+    () => cloudManager.isHistoryRead(),
+    () => false,
+  );
 
   // The task's team environments' events, which only the pool serves to a
   // member (`COMM_GRAPH_COMPOSED_VIEW`).
@@ -341,10 +361,40 @@ export function useCommGraphComposition(
     () => withEnvironmentArmGraphEvents(cloudSnapshot, arm.events),
     [arm.events, cloudSnapshot],
   );
+  const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
+  const isComplete = caughtUp && !arm.pending;
+  const isWhole = historyRead && arm.historySettled && !arm.pending;
+  useEffect(() => {
+    // Old persisted local cursors may still exist after upgrading. Reconcile
+    // them only after the cloud relay has accounted for its initial history;
+    // never reinterpret a local row id as a cloud cursor. Its row can also be
+    // an environment's, whose history may still be loading.
+    if (!cloudAuthorized || !snapshot.initialHistoryCaughtUp) return;
+    reconcileCommGraphCloudAuthorityCursor(epicId, snapshot.events, isComplete);
+  }, [
+    cloudAuthorized,
+    epicId,
+    isComplete,
+    snapshot.events,
+    snapshot.initialHistoryCaughtUp,
+  ]);
+  const cursor = useCommGraphCursor(epicId);
+  // Its row is gone and so is every one before it. Until the whole history is
+  // in, one may still come.
+  const lost =
+    isComplete &&
+    cursor !== null &&
+    commGraphCursorIndex(snapshot.events, cursor) < 0;
+  useEffect(() => {
+    if (!lost) return;
+    // The cloud's history may just have given it the place of its cloud row.
+    if (readCommGraphTimelineEpicState(epicId).cursor !== cursor) return;
+    returnCommGraphToLive(epicId);
+  }, [cursor, epicId, lost]);
   // A directory still loading has not yet said which hosts can relay.
   const noRelay = directory !== undefined && relayHostIds.length === 0;
   const history = commGraphHistoryState(
-    snapshot.initialHistoryCaughtUp && arm.historySettled,
+    caughtUp,
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
   const settled = useMemo(
@@ -352,8 +402,8 @@ export function useCommGraphComposition(
     [cloudSettled, directory],
   );
   return useMemo(
-    () => ({ snapshot, history, settled }),
-    [history, settled, snapshot],
+    () => ({ snapshot, history, isComplete, isWhole, settled }),
+    [history, isComplete, isWhole, settled, snapshot],
   );
 }
 

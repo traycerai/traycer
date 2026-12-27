@@ -8,7 +8,6 @@ import {
 } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { dropCommGraphRowOpenKeys } from "@/stores/epics/comm-graph-row-open-store";
-import { reconcilePrunedCommGraphTimelineRows } from "@/stores/epics/comm-graph-timeline-store";
 
 const DETACHED_CLOUD_MANAGER_LIMIT = 3;
 export type CommGraphCloudSubscriptionClaim = object;
@@ -65,10 +64,7 @@ export function getCommGraphCloudSubscriptionManager(
         }
         return opener(request);
       },
-      (rowKeys) => {
-        dropCommGraphRowOpenKeys(epicId, rowKeys);
-        reconcilePrunedCommGraphTimelineRows(epicId, rowKeys);
-      },
+      (rowKeys) => dropCommGraphRowOpenKeys(epicId, rowKeys),
       commGraphDataCommitWindowMs(),
     ),
     openersByClaim: new Map(),

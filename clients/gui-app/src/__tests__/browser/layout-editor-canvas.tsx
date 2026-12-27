@@ -284,8 +284,6 @@ function SessionTabSpecimen(): ReactNode {
  * rather than counting them as covered.
  */
 const NO_CANVAS_NODE: Readonly<Partial<Record<RegionId, string>>> = {
-  homeTab:
-    "at the top placement this fixture's header is a specimen with no tab strip; the real Home is measured in the side-strip variants, where the real SideTabStrip draws it",
   tracyTab:
     "Tracy's row needs a signed-in person, whom only the account variants have",
   usageLimits:
@@ -337,7 +335,7 @@ interface CanvasVariant {
    */
   readonly header: "specimen" | "app" | "loading";
   /**
-   * `1` mounts the REAL Customization page, on its Layout tab, where the editor would be
+   * `1` mounts the REAL Appearance page, on its Layout tab, where the editor would be
    * beside the live app column with its status bar, so a driver can
    * operate every setting there and read its effect on the product.
    */
@@ -368,7 +366,7 @@ interface LayoutCanvasProbe {
   readonly unfoldDockPills: () => void;
   readonly setMicShown: (shown: boolean) => void;
   readonly setVoiceInputEnabled: (enabled: boolean) => void;
-  /** A Settings search result for `anchor` on Customization (H2). */
+  /** A Settings search result for `anchor` on Appearance (H2). */
   readonly revealSetting: (anchor: string) => void;
   /** The editor door's deep link to a region's row, as the width gate sends it (H2). */
   readonly landOnRegion: (regionId: RegionId) => void;
@@ -613,16 +611,8 @@ const VARIANT_SNAPSHOT: LayoutSnapshot = {
   },
 };
 
-/**
- * Back to the variant's layout. Beside a side strip Home is shown, so the
- * strip's top block carries every control it can; the shipped default hides
- * it, and at the top the fixture's header specimen has no Home to show.
- */
 function resetLayout(): void {
   useLayoutStore.getState().replaceAll(VARIANT_SNAPSHOT);
-  if (VARIANT.tabs !== "top") {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-  }
   // The three readings the strip's resource tile has to fit.
   if (VARIANT.readings !== "none") {
     useLayoutStore.getState().setRegionValues("resourceMonitor", {

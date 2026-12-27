@@ -1,5 +1,8 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ConfirmedChatMutation,
+  UnlistedChatRows,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
@@ -167,8 +170,15 @@ export interface EpicRecordsReplica {
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyUnlistedChatRows(change: UnlistedChatRows): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
+  /**
+   * Which {@link EpicControlProjection.statusCycle} the list answer whose rows
+   * were just applied was asked under. One the table held a row back from is
+   * noted as `null`.
+   */
+  noteChatRecordListCycle(statusCycle: number): void;
   /**
    * Withdraw the record list's authority for a NEW viewer.
    *
@@ -262,6 +272,8 @@ export function createEpicRecordsReplica(
    * replaces them whole. Never proof of what the host holds now.
    */
   let shownSlices: EpicLaneStateSlices = EMPTY_LANE_STATE_SLICES;
+  /** Whether the table took every row of the last list answer. */
+  let lastListWasTakenWhole = true;
 
   let standIns: RecordStandIns = EMPTY_RECORD_STAND_INS;
   function publish(patch: Partial<EpicRecordsProjection>): void {
@@ -1152,11 +1164,14 @@ export function createEpicRecordsReplica(
 
     applyChatRecords(records, issuedAtSeq): void {
       if (isDisposed()) return;
+      const incompleteBefore = chatTable.snapshotIncompleteSeq();
       publishRecordApply(
         chatTable,
         () => chatTable.applyRecords(records, issuedAtSeq),
         chatRecordPatch,
       );
+      lastListWasTakenWhole =
+        chatTable.snapshotIncompleteSeq() === incompleteBefore;
     },
 
     applyChatRecordTouches(patches): void {
@@ -1176,6 +1191,15 @@ export function createEpicRecordsReplica(
       publishRecordApply(
         chatTable,
         () => chatTable.applyConfirmedMutation(mutation),
+        chatRecordPatch,
+      );
+    },
+
+    applyUnlistedChatRows(change): void {
+      if (isDisposed()) return;
+      publishRecordApply(
+        chatTable,
+        () => chatTable.applyUnlistedRows(change),
         chatRecordPatch,
       );
     },
@@ -1202,6 +1226,13 @@ export function createEpicRecordsReplica(
     markChatRecordListAuthoritative(): void {
       if (isDisposed() || sink.read().chatRecordListAuthoritative) return;
       publish({ chatRecordListAuthoritative: true });
+    },
+
+    noteChatRecordListCycle(statusCycle): void {
+      if (isDisposed()) return;
+      const cycle = lastListWasTakenWhole ? statusCycle : null;
+      if (sink.read().chatRecordListCycle === cycle) return;
+      publish({ chatRecordListCycle: cycle });
     },
 
     beginPendingChatCreation(pending): void {

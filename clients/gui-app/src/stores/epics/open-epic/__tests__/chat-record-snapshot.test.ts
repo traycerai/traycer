@@ -60,6 +60,8 @@ function snapshotOf(
     refsIssuedAtSeq: null,
     publicIdStated: true,
     askedForViewer: VIEWER,
+    kept: [],
+    ended: [],
     ...overrides,
   };
 }
@@ -216,6 +218,133 @@ describe("applyChatRecordSnapshot", () => {
     expect(held(together)).toEqual(held(apart));
     expect(Object.keys(held(together).refs.byKey)).toEqual([]);
     expect(held(together).evicted).toEqual(["chat-b"]);
+  });
+
+  describe("a collaborator's chat whose access was taken away", () => {
+    type RemovalReason = "revoked" | "deleted" | "moved";
+
+    const shared = row("chat-shared", {
+      docResident: true,
+      ownerUserId: "owner-1",
+      evicted: true,
+      initialPermissionMode: "full_access",
+      head: {
+        headSha256: "c".repeat(64),
+        throughRecordSeq: 3,
+        publishedAt: 100,
+      },
+    });
+
+    function remove(
+      { store }: OpenedStoreForTest,
+      reason: RemovalReason,
+    ): void {
+      const removal = {
+        kind: "remove" as const,
+        epicId: "epic-snapshot",
+        chatId: shared.chatId,
+        ownerUserId: shared.ownerUserId,
+        originHostId: shared.originHostId,
+        ownerEpoch: 0,
+        reason,
+      };
+      // Both halves of a frame, in the order the stream mount applies them.
+      store.getState().applyChatRecordDeltas([removal]);
+      store.getState().applyChatRecordRefDeltas([removal], VIEWER);
+    }
+
+    function list({ store }: OpenedStoreForTest, refsIssuedAtSeq: number) {
+      const state = store.getState();
+      state.applyChatRecordSnapshot(
+        snapshotOf([shared], {
+          issuedAtSeq: state.peekChatIngestSeq(),
+          refsIssuedAtSeq,
+        }),
+      );
+    }
+
+    const refsSeq = ({ store }: OpenedStoreForTest) =>
+      store.getState().chatRecordRefs.seq;
+
+    /** Whether each main-thread table has the chat, which must agree. */
+    function shown({ store }: OpenedStoreForTest) {
+      const state = store.getState();
+      return {
+        heads: Object.keys(state.chatRecordHeads).length,
+        starters: Object.keys(state.chatRecordStarters).length,
+        modes: Object.keys(state.chatRecordInitialPermissionModes).length,
+        evicted: state.evictedChatIds.size,
+        refs: Object.keys(state.chatRecordRefs.byKey).length,
+        refused: state.refusesChatRow({
+          ...shared,
+          publicId: null,
+          parentKind: "none",
+        }),
+      };
+    }
+
+    const SHOWN = {
+      heads: 1,
+      starters: 1,
+      modes: 1,
+      evicted: 1,
+      refs: 1,
+      refused: false,
+    };
+    const GONE = {
+      heads: 0,
+      starters: 0,
+      modes: 0,
+      evicted: 0,
+      refs: 0,
+      refused: true,
+    };
+
+    it("is whole again on a list asked after the removal", () => {
+      const opened = openStore();
+      list(opened, refsSeq(opened));
+      expect(shown(opened)).toEqual(SHOWN);
+
+      remove(opened, "revoked");
+      expect(shown(opened)).toEqual(GONE);
+
+      list(opened, refsSeq(opened));
+      expect(shown(opened)).toEqual(SHOWN);
+      expect(opened.store.getState().chatRetractions).toEqual({});
+    });
+
+    it("stays gone on a list asked before the removal, or before it came again", () => {
+      const opened = openStore();
+      list(opened, refsSeq(opened));
+      const before = refsSeq(opened);
+      remove(opened, "revoked");
+      list(opened, before);
+      expect(shown(opened)).toEqual(GONE);
+
+      const between = refsSeq(opened);
+      remove(opened, "revoked");
+      list(opened, between);
+      expect(shown(opened)).toEqual(GONE);
+    });
+
+    it.each([["deleted"], ["moved"], ["deleted", "revoked"]] as const)(
+      "stays refused after %s %s",
+      (...reasons) => {
+        const opened = openStore();
+        list(opened, refsSeq(opened));
+        for (const reason of reasons) remove(opened, reason);
+
+        list(opened, refsSeq(opened));
+
+        expect(shown(opened)).toMatchObject({
+          heads: 0,
+          starters: 0,
+          modes: 0,
+          evicted: 0,
+          refused: true,
+        });
+      },
+    );
   });
 
   it("notifies a store subscriber twice for a full snapshot and once when evictions and refs are unchanged", async () => {

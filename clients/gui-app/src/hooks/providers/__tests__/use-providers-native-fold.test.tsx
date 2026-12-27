@@ -21,7 +21,6 @@ import {
   isProviderNativeRpcError,
   mapProvidersListToMcpServers,
   mapNativeMutateToMcpMutate,
-  mapMcpAuthResponse,
   type McpListData,
 } from "@/hooks/providers/native-response-map";
 import { useProvidersMcpList } from "@/hooks/providers/use-providers-mcp-list-query";
@@ -177,24 +176,6 @@ describe("native response mappers", () => {
       }),
     ).toThrow(expect.objectContaining({ nativeCode: "duplicate_name" }));
   });
-
-  it("maps providers.mcpAuth authorizationUrl", () => {
-    expect(
-      mapMcpAuthResponse({
-        response: {
-          result: {
-            kind: "authorizationUrl",
-            authorizationUrl: "https://auth.example",
-          },
-        },
-      }),
-    ).toEqual({
-      result: {
-        kind: "authorizationUrl",
-        authorizationUrl: "https://auth.example",
-      },
-    });
-  });
 });
 
 describe("useProvidersMcpList fold", () => {
@@ -226,7 +207,6 @@ describe("useProvidersMcpList fold", () => {
           scope: "global",
           workspaceRoot: null,
           enabled: true,
-          pollWhilePending: false,
         }),
       { wrapper: fixture.Wrapper },
     );
@@ -276,7 +256,6 @@ describe("useProvidersMcpList fold", () => {
           scope: "global",
           workspaceRoot: null,
           enabled: false,
-          pollWhilePending: false,
         }),
       { wrapper: fixture.Wrapper },
     );
@@ -314,7 +293,6 @@ describe("useProvidersMcpMutate fold", () => {
           scope: "global",
           workspaceRoot: null,
           enabled: true,
-          pollWhilePending: false,
         }),
       { wrapper: fixture.Wrapper },
     );
@@ -364,7 +342,6 @@ describe("useProvidersMcpMutate fold", () => {
           scope: "global",
           workspaceRoot: null,
           enabled: true,
-          pollWhilePending: false,
         }),
       { wrapper: fixture.Wrapper },
     );

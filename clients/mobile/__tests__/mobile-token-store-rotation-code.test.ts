@@ -317,6 +317,9 @@ function host(): MobileRunnerHost {
     deliveredNotifications: null,
     voiceAudio: null,
     hostPageView: null,
+    webhookLinks: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
   });
 }
 

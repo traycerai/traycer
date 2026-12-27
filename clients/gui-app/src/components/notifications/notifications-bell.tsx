@@ -21,6 +21,7 @@ import type { NotificationBellState } from "@/stores/notifications/merged-notifi
 import { useNotificationsNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
+import { needsYouWords } from "@/components/layout/tabs/side-strip/ping-words";
 import { formatUnreadCount } from "@/lib/notifications/unread-count";
 
 /**
@@ -73,8 +74,8 @@ export function NotificationsBell() {
   const badgeInitial = motionEnabled ? BADGE_HIDDEN : false;
   const badgeExit = motionEnabled ? BADGE_HIDDEN : undefined;
 
-  // Amber is the sidebar's Needs you task count, so that number means one
-  // thing wherever it is drawn. Without it, the red count is what the bell's
+  // Amber is the bots and threads waiting on the person: the rows of the
+  // center's Needs you group. Without it, the red count is what the bell's
   // state counts as needing attention (`useBellState`).
   const needsYouCount = useNotificationsNeedsYouCount();
   const mark = bellMarkOf(bellState, needsYouCount);
@@ -89,6 +90,9 @@ export function NotificationsBell() {
     // yet, so naming the transport was a diagnosis this state cannot support.
     if (state.kind === "unknown") {
       return "Notifications status unavailable, so this may be out of date";
+    }
+    if (mark === "needsYou") {
+      return needsYouWords(needsYouCount);
     }
     return chord === null
       ? "Notifications"

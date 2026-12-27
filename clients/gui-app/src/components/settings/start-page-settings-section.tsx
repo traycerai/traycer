@@ -99,7 +99,7 @@ function usePendingCuratedId(): string | null {
 }
 
 /**
- * Customization's Start page section. Plain rows like every other one on
+ * Appearance's Start page section. Plain rows like every other one on
  * the page; each one writes straight through to the settings store (autosave).
  * There is no standalone preview card: the start page itself is the preview,
  * and the curated tiles render under the current effect so they preview it too.

@@ -1,4 +1,16 @@
 import {
+  connectorUnnamedBotSavedReaderSchema,
+  type ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  DISCORD_ACCOUNT_USER_PATH,
+  DISCORD_ADMIN_LINK_USER_PATH,
+  discordAccountReaderSchema,
+  discordAdminLinkSchema,
+  type DiscordAccount,
+  type DiscordAdminLinkCreate,
+} from "@traycer/protocol/environment/connector-discord-pages";
+import {
   connectorInstallListResponseReaderSchema,
   connectorInstallProvidersResponseReaderSchema,
   connectorInstallStartBodySchema,
@@ -7,24 +19,30 @@ import {
   connectorServiceDisconnectResponseReaderSchema,
   CONNECTOR_RETURN_CAPABILITY,
   environmentConnectorsResponseReaderSchema,
-  GITHUB_CONNECT_CAPABILITY,
   githubConnectorAccountSchema,
-  githubPersonLinkDeleteResponseReaderSchema,
-  githubPersonLinkResponseReaderSchema,
   githubConnectorDisconnectBodySchema,
   githubConnectorDisconnectResponseReaderSchema,
+  linearAdminLinkEndResponseReaderSchema,
+  linearAdminLinkResponseReaderSchema,
+  sentryRequestRenewResponseReaderSchema,
   slackConnectorInstallStartResponseReaderSchema,
+  type ConnectorApproval,
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
   type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorsResponse,
   type GithubConnectorAccount,
-  type GithubPersonLink,
 } from "@traycer/protocol/environment/connector-installs";
+import { telegramPersonLinkAnswerReaderSchema } from "@traycer/protocol/environment/connector-telegram";
+import {
+  slackServiceResponseReaderSchema,
+  type SlackServiceResponse,
+} from "@traycer/protocol/environment/slack-service";
 import {
   EnvironmentCloudError,
   environmentPath,
   errorBodyCode,
+  errorBodyReason,
   isSuccess,
   parseSettings,
   readSettings,
@@ -35,9 +53,11 @@ import {
   type EnvironmentCloud,
   type EnvironmentErrorKind,
 } from "./environment-cloud";
+import { GITHUB_CAPABILITIES } from "./configuration-github-accounts";
 
 const CONNECT_FAILED = "Couldn't connect. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
+const CANCEL_FAILED = "Couldn't cancel. Try again.";
 
 const DIRECT_AUTHORIZATION_ORIGINS = {
   slack: "https://slack.com",
@@ -90,6 +110,14 @@ export class ConnectorStartRefusal extends EnvironmentCloudError {
   }
 }
 
+/** PagerDuty itself said no. Trying again changes nothing until `reason` does. */
+export class PagerDutyWebhookRefusal extends EnvironmentCloudError {
+  constructor(readonly reason: string) {
+    super("refused", SETTINGS_REFUSED_MESSAGE);
+    this.name = "PagerDutyWebhookRefusal";
+  }
+}
+
 /** The unified connector status is scoped to the viewer's environment. */
 export async function listConfigurationConnectors(
   cloud: EnvironmentCloud,
@@ -98,7 +126,7 @@ export async function listConfigurationConnectors(
   const answer = await readSettings(
     cloud,
     `${environmentPath(environmentId)}/connector-services`,
-    [GITHUB_CONNECT_CAPABILITY, CONNECTOR_RETURN_CAPABILITY],
+    [...GITHUB_CAPABILITIES, CONNECTOR_RETURN_CAPABILITY],
     null,
   );
   if (
@@ -124,6 +152,21 @@ export async function listConfigurationConnectors(
     throw new EnvironmentCloudError("invalid", "Could not read connectors.");
   }
   return response;
+}
+
+/** What Slack's row adds to the list. Null from a server that has no such read. */
+export async function readConfigurationSlackService(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<SlackServiceResponse | null> {
+  const answer = await readSettings(
+    cloud,
+    `${environmentPath(environmentId)}/connector-services/slack`,
+    [],
+    null,
+  );
+  if (answer.status === 404) return null;
+  return parseSettings(answer, slackServiceResponseReaderSchema);
 }
 
 /** Start an enabled direct install and validate its authorization destination. */
@@ -160,6 +203,74 @@ export async function startConfigurationConnectorInstall(
   return parsed;
 }
 
+/** A new link for the Sentry admin. The one before it stops working. */
+export async function renewSentryAdminRequest(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<ConnectorApproval> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-installs/sentry/request/renew`,
+    {},
+  );
+  requireOriginSignIn(cloud);
+  return parseSettings(answer, sentryRequestRenewResponseReaderSchema).approval;
+}
+
+/**
+ * Ends the open request to a Sentry admin, and only that: a connection stays
+ * as it is. No open request is a success. An older server answers 404, which
+ * is a cancel that failed; the caller must not disconnect in its place.
+ */
+export async function cancelSentryAdminRequest(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<void> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-installs/sentry/request/cancel`,
+    {},
+  );
+  if (!cloud.onOriginSignIn())
+    throw new EnvironmentCloudError("no_response", CANCEL_FAILED);
+  if (isSuccess(answer)) return;
+  const refusal = settingsRefusal(answer);
+  throw refusal.kind === "invalid"
+    ? new EnvironmentCloudError("invalid", CANCEL_FAILED)
+    : refusal;
+}
+
+/** Has PagerDuty send its events again, for the connection the row showed. */
+export async function switchOnPagerDutyWebhook(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  {
+    installKey,
+    ownershipGeneration,
+  }: Pick<
+    NonNullable<ConnectorServiceActionSnapshot["install"]>,
+    "installKey" | "ownershipGeneration"
+  >,
+): Promise<void> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-services/pagerduty/webhook/switch-on`,
+    { installKey, ownershipGeneration },
+  );
+  requireOriginSignIn(cloud);
+  if (isSuccess(answer)) return;
+  const code = errorBodyCode(answer.body);
+  if (code === "connector_install_changed")
+    throw new ConnectorRevisionConflictError(SETTINGS_REFUSED_MESSAGE);
+  const reason = errorBodyReason(answer.body);
+  throw code === "connector_provider_refused" && reason !== null
+    ? new PagerDutyWebhookRefusal(reason)
+    : settingsRefusal(answer);
+}
+
 function requireOriginSignIn(cloud: EnvironmentCloud): void {
   if (!cloud.onOriginSignIn()) {
     throw new EnvironmentCloudError(
@@ -193,32 +304,57 @@ function checkStartAnswer(
   }
 }
 
-const GITHUB_PERSON_LINK_PATH = "/api/v3/user/github/link";
-
-/** The person's own GitHub link, in no environment. Null when there is none. */
-export async function readGithubPersonLink(
+/**
+ * What a person sends to a Discord server's admin, for a bot that waits there.
+ * It has a link in it that works for days, so it belongs in no log.
+ */
+export async function readDiscordAdminMessage(
   cloud: EnvironmentCloud,
-  signal: AbortSignal,
-): Promise<GithubPersonLink | null> {
-  const answer = await readSettings(cloud, GITHUB_PERSON_LINK_PATH, [], signal);
-  // An older server has no such read.
-  if (answer.status === 404) return null;
-  return parseSettings(answer, githubPersonLinkResponseReaderSchema).link;
+  waiting: DiscordAdminLinkCreate,
+): Promise<string> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    DISCORD_ADMIN_LINK_USER_PATH,
+    waiting,
+  );
+  return parseSettings(answer, discordAdminLinkSchema.strip()).message;
 }
 
-/** Ends the link `version` names; a link changed since is a revision conflict. */
-export async function unlinkGithubPerson(
+function discordAccountPath(environmentId: string): string {
+  const query = new URLSearchParams({ environmentId });
+  return `${DISCORD_ACCOUNT_USER_PATH}?${query.toString()}`;
+}
+
+/** The person's own Discord account in one environment. */
+export async function readDiscordAccount(
   cloud: EnvironmentCloud,
-  version: string,
-): Promise<void> {
-  const answer = await sendRemoval(
+  environmentId: string,
+  signal: AbortSignal,
+): Promise<DiscordAccount> {
+  const answer = await readSettings(
+    cloud,
+    discordAccountPath(environmentId),
+    [],
+    signal,
+  );
+  // An older server links no Discord accounts.
+  if (answer.status === 404) return { linked: false, name: null };
+  return parseSettings(answer, discordAccountReaderSchema);
+}
+
+/** Unlinks the person's own Discord account. None linked is a success. */
+export async function unlinkDiscordAccount(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<DiscordAccount> {
+  const answer = await sendSettings(
     cloud,
     "DELETE",
-    GITHUB_PERSON_LINK_PATH,
-    { version },
-    "unlink",
+    discordAccountPath(environmentId),
+    null,
   );
-  parseSettings(answer, githubPersonLinkDeleteResponseReaderSchema);
+  return parseSettings(answer, discordAccountReaderSchema);
 }
 
 /**
@@ -241,16 +377,64 @@ export async function disconnectConfigurationConnectorService(
   }
   const answer = await sendRemoval(
     cloud,
-    "POST",
     `${environmentPath(environmentId)}/connector-services/${encodeURIComponent(catalogueId)}/disconnect`,
     body.data,
-    "disconnect",
   );
   const { sentryUninstallUrl } = parseSettings(
     answer,
     connectorServiceDisconnectResponseReaderSchema,
   );
   return sentryUninstallUrl ?? null;
+}
+
+function linearPath(environmentId: string, part: string): string {
+  return `${environmentPath(environmentId)}/connectors/linear/${part}`;
+}
+
+/** A link for an admin of the Linear workspace. Links made before it stay good. */
+export async function createLinearAdminLink(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  actionSnapshot: ConnectorServiceActionSnapshot,
+): Promise<string> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    linearPath(environmentId, "admin-link"),
+    { actionSnapshot },
+  );
+  return parseSettings(answer, linearAdminLinkResponseReaderSchema).url;
+}
+
+/** Ends the wait for a Linear admin, and every link that was made for it. */
+export async function endLinearAdminWait(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  actionSnapshot: ConnectorServiceActionSnapshot,
+): Promise<void> {
+  const answer = await sendSettings(
+    cloud,
+    "DELETE",
+    linearPath(environmentId, "admin-link"),
+    { actionSnapshot },
+  );
+  parseSettings(answer, linearAdminLinkEndResponseReaderSchema);
+}
+
+/** Chooses the bot that gets a message in Linear that names none. */
+export async function saveLinearUnnamedBot(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  actionSnapshot: ConnectorServiceActionSnapshot,
+  { taskId, botOwnerKey, botChatId }: ConnectorBotKey,
+): Promise<void> {
+  const answer = await sendSettings(
+    cloud,
+    "PUT",
+    linearPath(environmentId, "unnamed-bot"),
+    { bot: { taskId, botOwnerKey, botChatId }, actionSnapshot },
+  );
+  parseSettings(answer, connectorUnnamedBotSavedReaderSchema);
 }
 
 export async function disconnectConfigurationGithubAccount(
@@ -273,39 +457,50 @@ export async function disconnectConfigurationGithubAccount(
   }
   const answer = await sendRemoval(
     cloud,
-    "POST",
     `${environmentPath(environmentId)}/connector-installs/github/links/${link.data}/disconnect`,
     body.data,
-    "disconnect",
   );
   parseSettings(answer, githubConnectorDisconnectResponseReaderSchema);
 }
 
 async function sendRemoval(
   cloud: EnvironmentCloud,
-  method: "POST" | "DELETE",
   path: string,
   body: object,
-  action: "disconnect" | "unlink",
 ): Promise<EnvironmentAnswer> {
-  const answer = await sendSettings(cloud, method, path, body);
+  const answer = await sendSettings(cloud, "POST", path, body);
   if (!cloud.onOriginSignIn()) {
     throw new EnvironmentCloudError(
       "no_response",
-      action === "unlink"
-        ? SETTINGS_REFUSED_MESSAGE
-        : "Could not disconnect this connector.",
+      "Could not disconnect this connector.",
     );
   }
   if (
     answer.status === 409 &&
     errorBodyCode(answer.body) === "revision_conflict"
   ) {
-    throw new ConnectorRevisionConflictError(
-      action === "unlink" ? SETTINGS_REFUSED_MESSAGE : DISCONNECT_FAILED,
-    );
+    throw new ConnectorRevisionConflictError(DISCONNECT_FAILED);
   }
   return answer;
+}
+
+/**
+ * The link into a bot's Telegram chat for the signed-in person, whose Start
+ * there tells the bot who they are.
+ */
+export async function startTelegramPersonLink(
+  cloud: EnvironmentCloud,
+  installKey: string,
+): Promise<string> {
+  return parseSettings(
+    await sendSettings(
+      cloud,
+      "POST",
+      "/api/connector-installs/telegram/person-link/start",
+      { installKey },
+    ),
+    telegramPersonLinkAnswerReaderSchema,
+  ).url;
 }
 
 /** Direct installs are scoped to the environment and do not change the MCP list. */

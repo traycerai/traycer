@@ -1,4 +1,5 @@
-import { ArrowRight, Check } from "lucide-react";
+import type { ReactNode } from "react";
+import { ArrowRight, Check, ListTree, type LucideIcon } from "lucide-react";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
@@ -28,18 +29,14 @@ import {
   type GettingStartedCardId,
   type GettingStartedEntry,
 } from "@/components/onboarding/getting-started-checklist";
+import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
+import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
 import "@/components/settings/panels/getting-started-settings.css";
 
-/**
- * The card grid. `settings` is the Getting started page itself; `home` is the
- * Home tab's copy of it, which is denser because it sits above the task
- * sections, and carries no search anchors - both surfaces can be mounted at
- * once (Settings over Home), and the anchor reveal must land on the Settings
- * card.
- */
 export function GettingStartedCards(props: {
   readonly entries: readonly GettingStartedEntry[];
-  readonly surface: CardSurface;
+  /** A card that is not a step, after the steps. */
+  readonly children?: ReactNode;
 }) {
   const navigate = useNavigate();
   const openLink = useOpenLink();
@@ -55,17 +52,11 @@ export function GettingStartedCards(props: {
   const signInUrl = useRunnerHostOrNull()?.signInUrl;
   const downloadUrl = `${resolvePlatformBaseUrl(signInUrl === undefined || signInUrl.length === 0 ? "https://traycer.ai/sign-in" : signInUrl)}/download`;
   return (
-    <div
-      className={cn(
-        "grid gap-3",
-        cardGridColumns(props.surface, props.entries.length),
-      )}
-    >
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-3">
       {props.entries.map((entry) => (
         <GettingStartedCardButton
           key={entry.card.id}
           entry={entry}
-          surface={props.surface}
           onOpen={(event) => {
             openGettingStartedCard(entry.card.id, {
               navigate,
@@ -79,7 +70,29 @@ export function GettingStartedCards(props: {
           }}
         />
       ))}
+      {props.children}
     </div>
+  );
+}
+
+/** Opens the example of what changed in old tasks. It is no step. */
+export function MigrationLessonCard(props: {
+  readonly onOpen: (card: HTMLElement) => void;
+}) {
+  return (
+    <GettingStartedCardButton
+      entry={{
+        card: {
+          id: "lesson",
+          icon: ListTree,
+          row: GETTING_STARTED.definitions.lesson,
+        },
+        presentation: { done: false, status: null, action: "Show me" },
+      }}
+      onOpen={(event) => {
+        props.onOpen(event.currentTarget);
+      }}
+    />
   );
 }
 
@@ -117,8 +130,6 @@ function openGettingStartedCard(
       navigateToSettingsSection("secrets");
       return;
     case "move":
-      // The move dialog is mounted app-wide (`EnvironmentSheetsHost`), so the card
-      // works the same from Settings and from Home.
       if (ctx.moveTarget !== null) {
         openMoveCardTarget(ctx.moveTarget.hostId, ctx.thisComputersMove);
       }
@@ -177,82 +188,47 @@ function openMoveCardTarget(
   });
 }
 
-type CardSurface = "settings" | "home";
-
-/**
- * Settings lets the row find its own count. Home steps between whole rows
- * instead - four across, two by two, one - because Home can be a slim tile in
- * a wide window, and an auto-fit row there leaves a single card orphaned under
- * three. It reads its own width, not the viewport's, so the section around it
- * must be a `@container`.
- */
-function cardGridColumns(surface: CardSurface, count: number): string {
-  if (surface === "settings")
-    return "grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))]";
-  if (count === 4) return "grid-cols-1 @xs:grid-cols-2 @2xl:grid-cols-4";
-  if (count === 5) return "grid-cols-1 @xs:grid-cols-2 @2xl:grid-cols-5";
-  return "grid-cols-1 @lg:grid-cols-3";
-}
-
-/** How much air a card has, the other thing the two surfaces draw differently. */
-const CARD_SPACING: Record<
-  CardSurface,
-  {
-    readonly card: string;
-    readonly header: string;
-    readonly footer: string;
-  }
-> = {
-  settings: {
-    card: "p-5",
-    header: "mb-6",
-    footer: "pt-7",
-  },
-  home: {
-    card: "p-4",
-    header: "mb-3",
-    footer: "pt-4",
-  },
-};
-
 function GettingStartedCardButton(props: {
-  readonly entry: GettingStartedEntry;
-  readonly surface: CardSurface;
+  readonly entry: {
+    readonly card: {
+      readonly id: string;
+      readonly icon: LucideIcon;
+      readonly row: SettingsRowDefinition;
+    };
+    readonly presentation: {
+      readonly done: boolean;
+      /** `null` on a card that is no step: it is never done or open. */
+      readonly status: string | null;
+      readonly action: string;
+    };
+  };
   readonly onOpen: (event: {
     readonly altKey: boolean;
     readonly ctrlKey: boolean;
     readonly metaKey: boolean;
     readonly shiftKey: boolean;
     readonly button: number;
+    readonly currentTarget: HTMLElement;
   }) => void;
 }) {
   const { card, presentation } = props.entry;
-  const spacing = CARD_SPACING[props.surface];
-  const anchored = props.surface === "settings";
   const { done, status, action } = presentation;
   const label = card.row.label;
   const description = card.row.description ?? "";
   return (
     <button
       type="button"
-      data-settings-anchor={
-        anchored ? (card.row.anchor ?? undefined) : undefined
-      }
+      data-settings-anchor={card.row.anchor ?? undefined}
       data-testid={`getting-started-card-${card.id}`}
       onClick={props.onOpen}
-      aria-label={[label, status].join(", ")}
+      aria-label={status === null ? label : `${label}, ${status}`}
       className={cn(
         "settings-setup-card group flex min-w-0 flex-col items-start overflow-hidden rounded-xl border border-border/60 bg-card/40 text-left transition-[background-color,border-color] duration-150 hover:border-border hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-        spacing.card,
+        "p-5",
         done && "border-primary/20",
       )}
     >
-      <div
-        className={cn(
-          "flex w-full items-center justify-between gap-2",
-          spacing.header,
-        )}
-      >
+      <div className="mb-6 flex w-full items-center justify-between gap-2">
         <card.icon
           className="size-5 text-muted-foreground"
           aria-hidden="true"
@@ -276,12 +252,7 @@ function GettingStartedCardButton(props: {
       <p className="mt-1 text-ui-sm leading-relaxed text-muted-foreground">
         {description}
       </p>
-      <span
-        className={cn(
-          "mt-auto flex w-full items-center justify-between gap-2 text-ui-xs text-muted-foreground",
-          spacing.footer,
-        )}
-      >
+      <span className="mt-auto flex w-full items-center justify-between gap-2 pt-7 text-ui-xs text-muted-foreground">
         {action}
         <ArrowRight className="size-3.5" aria-hidden="true" />
       </span>

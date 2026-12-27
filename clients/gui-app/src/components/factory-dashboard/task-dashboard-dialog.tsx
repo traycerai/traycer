@@ -10,7 +10,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { USAGE_DIALOG_SHEET_CLASSES } from "@/components/usage-analytics/usage-dialog-frame";
+import { PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabListsSandboxes } from "@/hooks/factory-dashboard/use-tab-lists-sandboxes";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -173,7 +173,7 @@ function DashboardVisit(props: TaskDashboardDialogProps): ReactNode {
         className={cn(
           "flex h-[min(88dvh,46rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
           "[--dashboard-surface:var(--popover)] [--rc-surface:var(--popover)]",
-          USAGE_DIALOG_SHEET_CLASSES,
+          PHONE_SHEET_CLASSES,
           "max-[28rem]:h-[94dvh]",
         )}
         data-phone-sheet=""

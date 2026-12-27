@@ -1,3 +1,4 @@
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import type { ProposalConfirmation } from "./trigger-proposal-context";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import {
@@ -10,16 +11,22 @@ import type {
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { BotBindingsList } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import { eventKindWords, rowProvider } from "./trigger-row-words";
 
-type Account = ConnectorTriggerDescriptor["installs"][number];
+export type ProposedAccount = ConnectorTriggerDescriptor["installs"][number];
 export type ProposalView =
   | { readonly action: "none"; readonly status: string }
-  | { readonly action: "manage"; readonly status: string }
+  | {
+      readonly action: "manage";
+      readonly status: string;
+      readonly edited: boolean;
+      readonly binding: BotBindingsList["bindings"][number];
+    }
   | { readonly action: "connect"; readonly status: string | null }
   | {
       readonly action: "allow";
       readonly status: null;
-      readonly accounts: readonly Account[];
+      readonly accounts: readonly ProposedAccount[];
       readonly requireChoice: boolean;
     };
 
@@ -32,6 +39,8 @@ interface ProposalRead {
   readonly duplicateId: string | null;
 }
 
+/** The bot set another trigger in this one's place. */
+export const REPLACED = "Replaced";
 export const NEW_PROPOSAL_NEEDED = "Ask the bot to propose this trigger again.";
 export const SCOPE_UNAVAILABLE =
   "No longer available. Ask the bot to propose this trigger again.";
@@ -51,8 +60,14 @@ export function proposedEventLabel(
     .find((row) => row.provider === provider)
     ?.bindingSchema.triggers.find((trigger) => trigger.kind === eventKind);
   if (event !== undefined) return event.label;
-  const words = eventKind.replace(/[._]/g, " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  return eventKindWords(eventKind);
+}
+
+/** Whether a person paused this trigger, and the bot asks to turn it on again. */
+export function resumesTrigger(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): boolean {
+  return "heldBecause" in proposal && proposal.heldBecause === "paused";
 }
 
 const unavailable: ProposalView = { action: "none", status: "Unavailable" };
@@ -62,33 +77,80 @@ export function triggerProposalView(input: ProposalRead): ProposalView {
   const decision = list?.proposalDecision;
   if (list === undefined || decision === undefined) return unavailable;
   switch (decision.state) {
-    case "bound": {
-      // A duplicate can have a manual origin or a different proposalRef.
-      const matches = list.bindings.filter(
-        (row) => row.id === decision.bindingId,
-      );
-      const binding = matches[0];
-      if (matches.length !== 1 || binding.createdAt !== decision.createdAt)
-        return unavailable;
-      if (binding.paused) return { action: "manage", status: "Paused" };
-      const duplicate =
-        binding.id === input.duplicateId ||
-        binding.origin === "manual" ||
-        (binding.originRef !== null &&
-          binding.originRef !== undefined &&
-          binding.originRef !== input.blockId);
-      return {
-        action: "manage",
-        status: duplicate ? "Already added" : "Trigger added",
-      };
-    }
+    case "bound":
+      return triggerView(input, list, decision);
     case "removed":
-      return { action: "none", status: "Removed" };
+      if (decision.edited !== undefined)
+        return triggerView(input, list, decision.edited);
+      return {
+        action: "none",
+        status: decision.replaced === true ? REPLACED : "Removed",
+      };
     case "disconnected":
       return { action: "none", status: "Disconnected" };
     case "unseen":
       return unseenView(input);
   }
+}
+
+function triggerView(
+  input: ProposalRead,
+  list: BotBindingsList,
+  { bindingId, createdAt }: { bindingId: string; createdAt: string },
+): ProposalView {
+  const matches = list.bindings.filter((row) => row.id === bindingId);
+  const binding = matches[0];
+  if (matches.length !== 1 || binding.createdAt !== createdAt)
+    return unavailable;
+  const { proposal, descriptors, blockId } = input;
+  const changed = list.proposalDecision?.state === "removed";
+  // Adding an event keeps the receipt bound as long as the original event
+  // still matches. A duplicate can point at somebody else's existing rule.
+  const edited =
+    rowProvider(proposal.catalogueId) === null &&
+    (changed || (binding.originRef === blockId && binding.triggers.length > 1));
+  if (
+    edited &&
+    changed &&
+    // GitHub and Jira can still route an installed rule through an
+    // account other than the one offered for new triggers.
+    binding.provider !== "github" &&
+    binding.provider !== "jira" &&
+    !serviceUnread(descriptors, binding.provider)
+  ) {
+    const service = descriptors?.providers.find(
+      ({ provider }) => provider === binding.provider,
+    );
+    if (
+      service &&
+      !service.installs.some(
+        ({ installKey }) => installKey === binding.installKey,
+      )
+    )
+      return { action: "none", status: "Disconnected" };
+  }
+  return {
+    action: "manage",
+    status: boundStatus(input, binding),
+    binding,
+    edited,
+  };
+}
+
+function boundStatus(
+  { proposal, blockId, duplicateId }: ProposalRead,
+  binding: BotBindingsList["bindings"][number],
+): string {
+  if (binding.paused) return "Paused";
+  if (resumesTrigger(proposal)) return "Trigger resumed";
+  // A duplicate can have a manual origin or a different proposalRef.
+  const duplicate =
+    binding.id === duplicateId ||
+    binding.origin === "manual" ||
+    (binding.originRef !== null &&
+      binding.originRef !== undefined &&
+      binding.originRef !== blockId);
+  return duplicate ? "Already added" : "Trigger added";
 }
 
 function unseenView({
@@ -99,7 +161,9 @@ function unseenView({
   if (descriptors === undefined) return unavailable;
   const provider = connectorCatalogueProvider(proposal.catalogueId);
   const live = descriptors.providers.find(
-    (entry) => entry.provider === provider,
+    (entry) =>
+      entry.provider === provider &&
+      !serviceUnread(descriptors, entry.provider),
   );
   if (
     !live ||

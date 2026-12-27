@@ -90,16 +90,20 @@ function caretInRows(
   rows: readonly string[],
   corner: FakeRect,
   offset: number,
-): FakeRect {
+) {
   let row = 0;
   let rowStart = 0;
   while (row < rows.length - 1 && rowStart + rows[row].length <= offset) {
     rowStart += rows[row].length;
     row += 1;
   }
+  const left = corner.left + 8 * (offset - rowStart);
+  const top = corner.top + ROW_HEIGHT * row;
   return {
-    left: corner.left + 8 * (offset - rowStart),
-    top: corner.top + ROW_HEIGHT * row,
+    left,
+    top,
+    right: left + 8,
+    bottom: top + ROW_HEIGHT,
     width: 8,
     height: ROW_HEIGHT,
   };
@@ -193,8 +197,15 @@ class FakeNode {
     return false;
   }
 
-  getBoundingClientRect(): FakeRect & { readonly bottom: number } {
-    return { ...this.rect, bottom: this.rect.top + this.rect.height };
+  getBoundingClientRect(): FakeRect & {
+    readonly right: number;
+    readonly bottom: number;
+  } {
+    return {
+      ...this.rect,
+      right: this.rect.left + this.rect.width,
+      bottom: this.rect.top + this.rect.height,
+    };
   }
 
   getClientRects(): readonly FakeRect[] {
@@ -1059,12 +1070,21 @@ class TouchGesturesVmHarness {
               element.clientLeft +
               parseFloat(element.style.paddingLeft);
             const across = x - textLeft + scrollLeft;
-            const offset = offsetInRows(
-              rows,
-              element.rightToLeft ? element.clientWidth - across : across,
-              y - rect.top + scrollTop,
-            );
-            return { offsetNode, offset };
+            const offset =
+              offsetNode.nodeType === 3 && y < rect.top
+                ? 0
+                : offsetInRows(
+                    rows,
+                    element.rightToLeft ? element.clientWidth - across : across,
+                    y - rect.top + scrollTop,
+                  );
+            return offsetNode.nodeType === 3
+              ? {
+                  offsetNode,
+                  offset,
+                  getClientRect: () => caretInRows(rows, rect, offset),
+                }
+              : { offsetNode, offset };
           }
           const hit = self.hitResolver(x, y);
           if (hit === self.input) {
@@ -4858,6 +4878,58 @@ describe("DesktopTouchGestures", () => {
       release();
     },
   );
+
+  it("keeps a rightward end extension when the caret lookup lands above its row", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 55 },
+    ]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    const rows = ["alpha beta gamma"];
+    harness.paragraphText.nodeValue = rows[0];
+    harness.drawnText = {
+      offsetNode: harness.paragraphText,
+      element: harness.paragraph,
+      rows,
+    };
+    const root = {
+      nodeType: 9,
+      host: null,
+      elementFromPoint: () => harness.paragraph,
+    };
+    harness.paragraphText.getRootNode = () => root;
+    harness.setRangeSelection(6, 10);
+
+    const move = (phase: "start" | "move" | "end", x: number, y: number) =>
+      harness.webContents.debugger.sendCommand(
+        "Runtime.evaluate",
+        {
+          expression: `globalThis.traycerTouchGesture.moveHandle("end", "${phase}", ${x}, ${y})`,
+        },
+        undefined,
+      );
+
+    await move("start", 100, 50);
+    await move("move", 132, 50);
+    expect(harness.selectionEnds()).toMatchObject({
+      anchorOffset: 6,
+      focusOffset: 14,
+    });
+
+    await move("move", 140, 39.5);
+    expect(harness.selectionEnds()).toMatchObject({
+      anchorOffset: 6,
+      focusOffset: 15,
+    });
+    await move("end", 140, 39.5);
+    expect(harness.selectionEnds()).toMatchObject({
+      anchorOffset: 6,
+      focusOffset: 15,
+    });
+    release();
+  });
 
   it("brings the menu back only with the new finger's lift when a slow page still ends the old one's mark", async () => {
     vi.useFakeTimers();

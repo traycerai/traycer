@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -19,6 +20,17 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import {
+  awaitComposerAccess,
+  heldComposerDraft,
+  holdComposerDraft,
+  holdComposerSelection,
+  openHeldComposerDraft,
+  storeHeldComposerDraft,
+  useHeldComposerFact,
+  useHeldComposerReplacements,
+  type HeldComposerDraft,
+} from "@/stores/composer/held-composer-draft";
 import {
   draftOwnerLifetimeCurrent,
   readDraftOwnerLifetimeSnapshot,
@@ -45,6 +57,10 @@ import {
 } from "@/lib/composer/composer-mention-request";
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
+import {
+  readDisplayedComposerDraftId,
+  recordDisplayedComposerDraftId,
+} from "./composer-displayed-draft";
 
 interface UseChatComposerDraftArgs {
   /** The chat in its task: the draft's key, so it never meets another task's. */
@@ -57,7 +73,11 @@ interface UseChatComposerDraftArgs {
    */
   readonly followsStoredDraft: boolean;
   readonly awaitingRestoredChat?: boolean;
-  readonly hasPendingEdit?: (() => boolean) | undefined;
+  /**
+   * The chat's host still asks whether the reader may open it: the box's text
+   * is held on this device, and is the chat's draft once that host says yes.
+   */
+  readonly awaitsAccess?: boolean;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   /** Bumped by the owner when `ComposerPromptEditor` fires `onEditorReady`. */
   readonly editorReadyTick: number;
@@ -82,7 +102,7 @@ interface UseChatComposerDraftArgs {
 }
 
 export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
-  const { awaitingRestoredChat, followsStoredDraft, hasPendingEdit, hostId } =
+  const { awaitingRestoredChat, awaitsAccess, followsStoredDraft, hostId } =
     args;
   // The row this box reads: none while it does not follow the stored draft.
   const storedAddress = followsStoredDraft ? args.address : undefined;
@@ -92,7 +112,11 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const [initialDraft] = useState(() =>
     readComposerDraftSnapshot(storedAddress),
   );
-  const initialSelection = initialDraft.selection;
+  const [initialHeld] = useState(() =>
+    storedAddress === undefined ? null : openHeldComposerDraft(storedAddress),
+  );
+  const initialText = initialHeld ?? initialDraft;
+  const initialSelection = initialText.selection;
   // Invariant, for every editor that follows the applied clear: key on the
   // count of clears this window applied, never on the clear revision. The
   // revision also moves when the preferences first open, which is not a
@@ -102,7 +126,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // A clear heard since mount removed the draft this composer started from.
   const initialContent =
     heardClear === mountedClear
-      ? initialDraft.content
+      ? initialText.content
       : EMPTY_COMPOSER_DRAFT.content;
 
   const draftResetEpoch = useComposerDraftStore((state) =>
@@ -133,18 +157,48 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     readDraftOwnerLifetimeSnapshot,
   );
 
+  // The chat's draft as the box last showed it, which an edit starts from.
+  const shownContentRef = useRef(initialDraft.content);
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
-      if (
-        awaitingRestoredChat === true ||
-        !draftOwnerLifetimeCurrent(ownerLifetime)
-      )
+      if (!draftOwnerLifetimeCurrent(ownerLifetime)) return;
+      if (awaitsAccess === true) {
+        holdComposerDraft(
+          args.address,
+          { content, selection },
+          shownContentRef.current,
+        );
         return;
+      }
+      if (awaitingRestoredChat === true) return;
+      const priorId =
+        selectComposerDraft(
+          useComposerDraftStore.getState().drafts,
+          args.address,
+        )?.draftId ?? null;
       useComposerDraftStore
         .getState()
         .setSnapshot(args.address, content, selection);
+      if (priorId === null) {
+        const incarnation =
+          readyEditor(args.editorRef)?.getEditorIncarnation() ?? null;
+        if (readDisplayedComposerDraftId(incarnation) === null) {
+          const mintedId =
+            selectComposerDraft(
+              useComposerDraftStore.getState().drafts,
+              args.address,
+            )?.draftId ?? null;
+          recordDisplayedComposerDraftId(incarnation, mintedId);
+        }
+      }
     },
-    [args.address, awaitingRestoredChat, ownerLifetime],
+    [
+      args.address,
+      args.editorRef,
+      awaitingRestoredChat,
+      awaitsAccess,
+      ownerLifetime,
+    ],
   );
 
   // A caret moved by a document change is saved with that change, which
@@ -152,18 +206,19 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // the row once more, with the old document under the new caret.
   const handleSelectionChange = useCallback(
     (selection: { from: number; to: number }, documentChanged: boolean) => {
-      if (
-        documentChanged ||
-        awaitingRestoredChat === true ||
-        !draftOwnerLifetimeCurrent(ownerLifetime)
-      )
+      if (documentChanged || !draftOwnerLifetimeCurrent(ownerLifetime)) return;
+      if (awaitsAccess === true) {
+        holdComposerSelection(args.address, selection);
         return;
+      }
+      if (awaitingRestoredChat === true) return;
       setSelectionInStore(args.address, selection, args.hostId);
     },
     [
       args.address,
       args.hostId,
       awaitingRestoredChat,
+      awaitsAccess,
       ownerLifetime,
       setSelectionInStore,
     ],
@@ -191,7 +246,7 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // A replacement made since the clear is the draft's first content, and the
   // reset epochs start again with that draft.
   const appliedClearRef = useRef(mountedClear);
-  const appliedResetEpochRef = useRef(draftResetEpoch);
+  const appliedResetEpochRef = useRef<number | null>(draftResetEpoch);
   // The account whose draft the box last showed. Another account's row
   // replaces the box whatever its reset epoch: two accounts' rows for one
   // chat can carry the same epoch.
@@ -201,10 +256,19 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // or not there is a row to apply then. Nothing typed after that run is the
   // draft being shown.
   const showsStoredDraftRef = useRef(followsStoredDraft);
+  // What a new editor shows until a draft is put into it.
+  const startDraftIdRef = useRef(initialDraft.draftId);
+  const heldReplacements = useHeldComposerReplacements(storedAddress);
+  const appliedHeldRef = useRef(initialHeld?.replacements ?? 0);
   const { editorRef, address } = args;
   const applyPendingDraft = useCallback(() => {
-    const editor = followsStoredDraft ? readyEditor(editorRef) : null;
-    if (editor === null) return;
+    if (!followsStoredDraft) return true;
+    const editor = readyEditor(editorRef);
+    if (editor === null) return false;
+    const incarnation = editor.getEditorIncarnation();
+    if (readDisplayedComposerDraftId(incarnation) === undefined) {
+      recordDisplayedComposerDraftId(incarnation, startDraftIdRef.current);
+    }
     const shown = showsStoredDraftRef.current;
     showsStoredDraftRef.current = true;
     const draft = selectComposerDraft(
@@ -215,28 +279,41 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     const cleared = clears !== appliedClearRef.current;
     const owner = readDraftOwnerLifetimeSnapshot();
     const ownerChanged = !sameDraftOwner(owner, appliedOwnerRef.current);
+    // Text held for the chat is the box's own: the draft is under it until the
+    // chat opens, whatever becomes of that draft meanwhile.
+    const held = shown
+      ? heldComposerDraft(address)
+      : openHeldComposerDraft(address);
+    if (held !== null) {
+      const applied = appliedHeldRef.current;
+      appliedHeldRef.current = held.replacements;
+      appliedOwnerRef.current = owner;
+      showHeld(editor, held, applied, shown && !ownerChanged);
+      return true;
+    }
     const resetEpoch = draft?.resetEpoch ?? -1;
-    // An edit not yet in its account's row holds the box until it lands,
-    // after an account change as before one.
-    const locallyEdited = hasPendingEdit?.() === true;
-    if (
-      !cleared &&
-      (locallyEdited ||
-        (!ownerChanged && resetEpoch === appliedResetEpochRef.current))
-    )
-      return;
+    const startsAnew = cleared || ownerChanged;
+    if (!startsAnew && resetEpoch === appliedResetEpochRef.current) return true;
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
     appliedOwnerRef.current = owner;
-    showDraft(editor, draft, cleared || ownerChanged, shown);
-  }, [editorRef, address, followsStoredDraft, hasPendingEdit]);
+    recordDisplayedComposerDraftId(
+      incarnation,
+      startsAnew ? null : (draft?.draftId ?? null),
+    );
+    shownContentRef.current = (draft ?? EMPTY_COMPOSER_DRAFT).content;
+    showDraft(editor, draft, startsAnew, shown);
+    return true;
+  }, [editorRef, address, followsStoredDraft]);
   useEffect(() => {
     applyPendingDraft();
   }, [
     applyPendingDraft,
     args.editorReadyTick,
+    awaitsAccess,
     draftResetEpoch,
     heardClear,
+    heldReplacements,
     ownerLifetime,
   ]);
   useTakeComposerMention({
@@ -246,13 +323,46 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     takesMention: args.takesMention === true,
   });
 
+  useLayoutEffect(
+    () => (awaitsAccess === true ? awaitComposerAccess(address) : undefined),
+    [address, awaitsAccess],
+  );
+  // Before the person's next edit, which goes into the draft itself. The draft
+  // is bound first, or its edit would have no computer to go to.
+  useLayoutEffect(() => {
+    if (awaitingRestoredChat === true || awaitsAccess === true) return;
+    if (!followsStoredDraft) return;
+    const held = openHeldComposerDraft(address);
+    if (held === null) return;
+    bindComposerDraftHost(address, hostId);
+    const stored = storeHeldComposerDraft(address, hostId);
+    if (!stored || held.replacements !== appliedHeldRef.current) {
+      appliedResetEpochRef.current = null;
+      return;
+    }
+    // The text in the box is the draft now, maybe under an id of its own.
+    const { draftId } = readComposerDraftSnapshot(address);
+    startDraftIdRef.current = draftId;
+    recordDisplayedComposerDraftId(
+      readyEditor(editorRef)?.getEditorIncarnation() ?? null,
+      draftId,
+    );
+  }, [
+    address,
+    awaitingRestoredChat,
+    awaitsAccess,
+    editorRef,
+    followsStoredDraft,
+    hostId,
+    ownerLifetime,
+  ]);
   useEffect(() => {
-    if (awaitingRestoredChat === true) return;
+    if (awaitingRestoredChat === true || awaitsAccess === true) return;
     bindComposerDraftHost(address, hostId);
     return () => {
       unbindComposerDraftHost(address, hostId);
     };
-  }, [address, awaitingRestoredChat, hostId]);
+  }, [address, awaitingRestoredChat, awaitsAccess, hostId]);
 
   // Kept out of the bind effect above for two reasons: a title arriving late
   // would tear down and re-register the host binding, and the setter is a
@@ -317,12 +427,16 @@ const hasImageAtoms = factPerDocument(containsImageAtoms);
 const hasFiles = factPerDocument(containsFileAttachments);
 const hasPendingFile = factPerDocument(containsPendingFileAttachment);
 
-/** `fact` of the document saved at `address`, the empty document when none. */
+/**
+ * `fact` of the text held for the chat at `address`, else of the document saved
+ * there, the empty document when none.
+ */
 function useDraftContentFact(
   address: ChatDraftAddress | undefined,
   fact: (content: JsonContent) => boolean,
 ): boolean {
-  return useComposerDraftStore((state) =>
+  const held = useHeldComposerFact(address, fact);
+  const saved = useComposerDraftStore((state) =>
     fact(
       (address === undefined
         ? undefined
@@ -330,6 +444,7 @@ function useDraftContentFact(
         EMPTY_COMPOSER_DRAFT.content,
     ),
   );
+  return held ?? saved;
 }
 
 function readyEditor(
@@ -370,6 +485,21 @@ function showDraft(
   } else if (shouldSyncDraft(editor, draft)) {
     editor.syncContent(draft.content, draft.selection);
   }
+}
+
+/**
+ * Puts text held for the chat in the editor, unless it is the box's own:
+ * `applied` is the change to it from outside that the box has shown.
+ */
+function showHeld(
+  editor: ComposerPromptEditorHandle,
+  held: HeldComposerDraft,
+  applied: number,
+  shown: boolean,
+): void {
+  if (!shown) editor.resetContent(held.content, held.selection);
+  else if (held.replacements !== applied)
+    editor.syncContent(held.content, held.selection);
 }
 
 /**

@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { HostTrayCommandListener } from "@/components/layout/bridges/host-tray-command-listener";
 import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unresponsive-prompt";
+import { ConnectorLinkBridge } from "@/components/layout/bridges/connector-link-bridge";
 import { HostLifecycleAnalyticsBridge } from "@/components/layout/bridges/host-lifecycle-analytics-bridge";
 import { HostQuitDecisionBridge } from "@/components/layout/bridges/host-quit-decision-bridge";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
@@ -30,11 +31,13 @@ import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
 import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
 import { useDeliveredNotificationsFeedTrigger } from "@/hooks/notifications/use-delivered-notifications-feed-trigger";
 import { SystemTabModalHost } from "@/components/layout/dialogs/system-tab-modal-host";
+import { BotOverSettings } from "@/components/settings/environment/bot-over-settings";
 import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
 import { A2aReviewQueueDialogHost } from "@/components/a2a-review/a2a-review-queue-dialog";
 import { ChatSearchDialogHost } from "@/components/chat-search/chat-search-dialog-host";
 import { NotificationsMobileSheet } from "@/components/notifications/notifications-mobile-sheet";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
+import { ConnectorAppLinkHost } from "@/components/connector-app-link-host";
 import { LocalStoreRepairDialogHost } from "@/components/local-store/local-store-repair-dialog-host";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { TracyTabCloser } from "@/components/layout/bridges/tracy-tab-closer";
@@ -55,11 +58,36 @@ import {
   useShellLocalPlaneAdmission,
   type ShellAdmissionRefusal,
 } from "@/hooks/auth/use-shell-local-plane-admission";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingDue } from "@/stores/onboarding/onboarding-store";
+import { leaveWhatsNew } from "@/stores/onboarding/whats-new-progress-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+import {
+  useWhatsNewEndsWithApp,
+  useWhatsNewLaunch,
+  type WhatsNewLaunch,
+} from "@/hooks/whats-new/use-whats-new-launch";
+import {
+  useWhatsNewByHand,
+  useWhatsNewTold,
+} from "@/hooks/whats-new/use-whats-new-by-hand";
+import { WhatsNewTour } from "@/components/whats-new/whats-new-tour";
+import { WhatsNewWait } from "@/components/whats-new/whats-new-wait";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { VisibleScreenPublisher } from "@/components/layout/bridges/visible-screen-publisher";
 import { standaloneScreenOf } from "@/lib/visible-screen";
 import { releaseTaskPageWarmUp } from "@/lib/warm-route-chunks";
+
+/** Keep one quit listener through startup, sign-in and host changes. A
+ * restored tab may have unsaved typing before any host has answered. */
+export function RootHostGate({ children }: { readonly children: ReactNode }) {
+  return (
+    <>
+      <QuitInterceptBridge />
+      <HostReadyGate>{children}</HostReadyGate>
+    </>
+  );
+}
 
 export function RootComponent() {
   const authStatus = useAuthStore((state) => state.status);
@@ -89,8 +117,15 @@ export function RootComponent() {
   // reason and refuses it on a shell with no local host (see
   // `admitsLocalPlaneOnShell`).
   const admission = useShellLocalPlaneAdmission();
-  const isStandalone =
-    !admission.admitted || showOnboarding || isOnboardingRoute;
+  const inSetup = showOnboarding || isOnboardingRoute;
+  // After the setup and before the app is first drawn. Settings opens in
+  // front of it: whoever launches there came for that.
+  const whatsNew = useWhatsNewLaunch({
+    admitted: admission.admitted,
+    busy: inSetup || isHostIndependentRoute,
+  });
+  const isStandalone = !admission.admitted || inSetup || whatsNew !== "none";
+  useWhatsNewEndsWithApp(!isStandalone);
   // The iOS status-bar tap scrolls whatever is in front back to its top. Here
   // rather than in AppShell so sign-in and the tour, which render without it,
   // answer too, and outside HostReadyGate like the bridges below. Self-gated
@@ -134,7 +169,7 @@ export function RootComponent() {
       <SkillReviewReader />
       <VisibleScreenPublisher
         standalone={standaloneScreenOf(
-          showOnboarding || isOnboardingRoute,
+          inSetup || whatsNew === "tour",
           admission.admitted,
         )}
       />
@@ -170,6 +205,10 @@ export function RootComponent() {
           requires opening an epic that fails to load. Signed-in only, like its
           neighbour; an unadmitted shell has no create to refuse. */}
       {admission.admitted ? <LocalStoreRepairDialogHost /> : null}
+      {/* Signed-in and past onboarding only: a link that comes earlier stays
+          in the shell until the app can read the ticket or open Settings.
+          Beside the gate, because neither place it opens needs a computer. */}
+      {authStatus === "signed-in" && !inSetup ? <ConnectorAppLinkHost /> : null}
       <ChatSessionWakeRetryController />
       {/* Outside the gate: a call can end while the gate covers the page. */}
       {admission.admitted ? <CallOutcomeNotice /> : null}
@@ -181,9 +220,10 @@ export function RootComponent() {
           top-level host are always mounted, and host-dependent bridges opt
           into their declared default-host scope rather than each creating its
           own route gate. */}
-      <HostReadyGate>
+      <RootHostGate>
         <OrganizationProvider>
           <FirstTaskImportBridge />
+          <ConnectorLinkBridge />
           <HostScopeReady scope="default-host">
             <PreventSleepController />
             <SoundtrackSignalsBridge />
@@ -203,6 +243,7 @@ export function RootComponent() {
           <DiffWorkerPoolProvider>
             <RootSurface
               showOnboarding={showOnboarding}
+              whatsNew={whatsNew}
               isStandalone={isStandalone}
               admissionRefusal={admission.refusal}
             />
@@ -210,6 +251,7 @@ export function RootComponent() {
               <>
                 <TracyTabCloser />
                 <SystemTabModalHost />
+                <BotOverSettings />
                 <ChatSearchDialogHost />
                 <SweepReviewDialogHost />
                 <A2aReviewQueueDialogHost />
@@ -222,11 +264,12 @@ export function RootComponent() {
                 {/* Mobile-only full-screen notifications surface (renders null on
                   desktop, where the header bell + popover are used instead). */}
                 <NotificationsMobileSheet />
+                <WhatsNewOverApp />
               </>
             )}
           </DiffWorkerPoolProvider>
         </OrganizationProvider>
-      </HostReadyGate>
+      </RootHostGate>
     </>
   );
 }
@@ -249,6 +292,7 @@ function DeliveredNotificationsFeedTrigger(): null {
 
 export function RootSurface(props: {
   readonly showOnboarding: boolean;
+  readonly whatsNew: WhatsNewLaunch;
   readonly isStandalone: boolean;
   /**
    * Set when the SHELL turned away a session the status would have admitted -
@@ -269,14 +313,8 @@ export function RootSurface(props: {
   // Here and not in the root, which is also drawn while `HostReadyGate` still
   // holds the tabs back.
   useEffect(releaseTaskPageWarmUp, []);
-  // One quit bridge for every shell, mounted above the split: sign-in and the
-  // tour render without `AppShell`, and keeping a single bridge mounted across
-  // shell transitions preserves its lifecycle readiness and snapshot state
-  // while answering from the live registry (empty when signed out, and
-  // reporting whatever a mixed window still holds). Inside `HostReadyGate`.
   return (
     <>
-      <QuitInterceptBridge />
       {props.isStandalone ? (
         // Sign-in and the onboarding tour render without AppShell, so they lose
         // the Windows/Linux title bar the app header provides. Give them the
@@ -285,6 +323,7 @@ export function RootSurface(props: {
         <StandaloneShell>
           <StandaloneBody
             showOnboarding={props.showOnboarding}
+            whatsNew={props.whatsNew}
             admissionRefusal={props.admissionRefusal}
           />
         </StandaloneShell>
@@ -311,20 +350,76 @@ export function RootSurface(props: {
 }
 
 /**
- * Which of the three standalone bodies this is, in precedence order: the tour
- * (a `signed-in` user, so no refusal can coexist with it), a shell refusal,
- * and otherwise the route's own body - which for a signed-out user is
- * `RootLandingPage` and its `AuthLandingPage`.
+ * Which of the standalone bodies this is, in precedence order: the setup (a
+ * `signed-in` user, so no refusal can coexist with it), a shell refusal, the
+ * What's new tour or the moment before it, and otherwise the route's own body
+ * - which for a signed-out user is `RootLandingPage` and its
+ * `AuthLandingPage`.
  */
 function StandaloneBody(props: {
   readonly showOnboarding: boolean;
+  readonly whatsNew: WhatsNewLaunch;
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
   if (props.showOnboarding) return <OnboardingPage />;
   if (props.admissionRefusal !== null) {
     return <AuthLandingPage refusal={props.admissionRefusal} />;
   }
+  if (props.whatsNew === "tour") return <WhatsNewTour />;
+  if (props.whatsNew === "wait") return <WhatsNewWait />;
   return <Outlet />;
+}
+
+/** The tour opened by hand, for whoever opened it. */
+function WhatsNewOverApp() {
+  const phase = useWhatsNewStore((state) => state.phase);
+  const userId = useWhatsNewStore((state) => state.userId);
+  const accountId = useAuthStore(accountUserId);
+  const awaited = useWhatsNewTold();
+  if (phase !== "over-app" || userId !== accountId) return null;
+  return (
+    <WhatsNewDialog>
+      <TourByHand awaited={awaited} />
+    </WhatsNewDialog>
+  );
+}
+
+function TourByHand(props: { readonly awaited: boolean }) {
+  return useWhatsNewByHand(props.awaited) ? (
+    <WhatsNewTour />
+  ) : (
+    <div className="h-full bg-background" aria-busy />
+  );
+}
+
+/**
+ * What the tour is put in inside the app. A dialog and not a route, so the
+ * tabs stay mounted under it and whatever was open is there afterwards.
+ */
+export function WhatsNewDialog(props: { readonly children: ReactNode }) {
+  return (
+    <Dialog
+      open
+      onOpenChange={() => {
+        leaveWhatsNew(accountUserId(useAuthStore.getState()));
+        useWhatsNewStore.getState().close();
+      }}
+    >
+      {/* `contents`: the shell takes the viewport itself, and a dialog box
+          around it would be what `fixed` resolves against. */}
+      <DialogContent
+        className="contents"
+        showCloseButton={false}
+        aria-describedby={undefined}
+        onOpenAutoFocus={(event) => event.preventDefault()}
+      >
+        <DialogTitle className="sr-only">What's new in Traycer 2.0</DialogTitle>
+        <div className="relative z-50">
+          <StandaloneShell>{props.children}</StandaloneShell>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 // Owns the viewport for standalone surfaces, which size themselves with

@@ -4,6 +4,7 @@ import {
 } from "../document-preview/file-comment-context";
 import { FileArtifactViewer } from "./file-artifact-viewer";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
+import { ArtifactShareAction } from "@/components/epic-canvas/artifact-share/artifact-share-action";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -103,15 +104,33 @@ export function ObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
 }) {
+  const { node, epicId } = props;
   const indexed = useArtifactIndexDisplaySession() !== null;
-  if (indexed && props.node.type === "html")
-    return <IndexedHtmlTile node={props.node} epicId={props.epicId} />;
-  if (indexed && props.node.type === "file")
-    return <IndexedFileTile node={props.node} epicId={props.epicId} />;
-  if (indexed && props.node.type === "canvas")
-    return <IndexedCanvasTile node={props.node} epicId={props.epicId} />;
+  const phone = useIsMobileViewport();
+  if (node.type === "canvas" && indexed)
+    return <IndexedCanvasTile node={node} epicId={epicId} />;
+  if (node.type !== "file" && node.type !== "html")
+    return (
+      <ProjectedObjectArtifactTile
+        node={node}
+        epicId={epicId}
+        shareButton={null}
+      />
+    );
+  const IndexedTile = node.type === "file" ? IndexedFileTile : IndexedHtmlTile;
+  const Tile = indexed ? IndexedTile : ProjectedObjectArtifactTile;
+  // Outside the viewer, which starts over with each version of a file.
   return (
-    <ProjectedObjectArtifactTile node={props.node} epicId={props.epicId} />
+    <ArtifactShareAction
+      epicId={epicId}
+      artifactId={node.id}
+      // An HTML artifact's controls sit in the phone's own bar.
+      appearance={phone && node.type === "html" ? "icon" : "text"}
+    >
+      {(shareButton) => (
+        <Tile node={node} epicId={epicId} shareButton={shareButton} />
+      )}
+    </ArtifactShareAction>
   );
 }
 
@@ -146,6 +165,7 @@ function useCanvasPlatform(): {
 function ProjectedObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
@@ -218,7 +238,12 @@ function ProjectedObjectArtifactTile(props: {
           object={fileVersion.object}
           readSpan={readSpan}
           guard={null}
-          toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
+          toolbarControls={
+            <>
+              <FileArtifactVersionPicker version={fileVersion} />
+              {props.shareButton}
+            </>
+          }
         />
       </FileCommentContext>
     );
@@ -251,6 +276,7 @@ function ProjectedObjectArtifactTile(props: {
         title={artifact.title}
         version={version}
         pagePlacement={null}
+        shareButton={props.shareButton}
       />
     );
   return <ArtifactMetadata artifact={artifact} />;
@@ -271,6 +297,7 @@ function HtmlTileBody(props: {
   readonly version: HtmlArtifactVersionState;
   /** Where the page is held to be; see `HtmlArtifactLinks`. */
   readonly pagePlacement: PagePlacement | null;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId, source, title, version, pagePlacement } = props;
   const hostId = useTabHostId();
@@ -286,6 +313,7 @@ function HtmlTileBody(props: {
       {phone && version.selectedVersion === null ? null : (
         <HtmlArtifactVersionPicker version={version} />
       )}
+      {props.shareButton}
     </>
   );
   const versionItem = <HtmlArtifactVersionMenuItem version={version} />;
@@ -387,6 +415,7 @@ function useCapturedVersion(
 function IndexedHtmlTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId } = props;
   useEpicArtifactBodyLease(node.id);
@@ -465,6 +494,7 @@ function IndexedHtmlTile(props: {
       title={row.artifact.title}
       version={version}
       pagePlacement={pagePlacement}
+      shareButton={props.shareButton}
     />
   );
 }
@@ -477,6 +507,7 @@ function IndexedHtmlTile(props: {
 function IndexedFileTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId } = props;
   const tabHostId = useTabHostId();
@@ -535,7 +566,12 @@ function IndexedFileTile(props: {
         object={viewed.object}
         readSpan={viewed.readSpan}
         guard={viewed.guard}
-        toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
+        toolbarControls={
+          <>
+            <FileArtifactVersionPicker version={fileVersion} />
+            {props.shareButton}
+          </>
+        }
       />
     </FileCommentContext>
   );

@@ -3,11 +3,6 @@ import {
   type SandboxSetupBuildCalls,
   type SandboxSetupBuildReturn,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import type {
-  TeamChatAutoArchiveReadResult,
-  TeamChatAutoArchiveSetRequest,
-  TeamChatAutoArchiveWriteResult,
-} from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { TeamComputersResult } from "@traycer-clients/shared/host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
@@ -42,6 +37,8 @@ import type {
   MintHostCredentialRequest,
   RetainedStepUpVerifyFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   SandboxAutomationFetchResult,
@@ -70,6 +67,8 @@ import type {
   SandboxVersionPolicyFetchResult,
   UpdateHostVersionPolicyFetchResult,
   UpdateHostVersionPolicyInput,
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionIndicator,
@@ -169,6 +168,10 @@ export interface AuthBridgeSurface {
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult>;
   mintHostCredential(
     bearerToken: string,
     request: MintHostCredentialRequest,
@@ -255,6 +258,11 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult>;
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult>;
   endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
@@ -331,17 +339,6 @@ export interface AuthBridgeSurface {
   ): Promise<EnvironmentProvidersFetchResult>;
   beginAuthAttempt(): void;
   onAuthCallback(handler: Listener<void>): Disposable;
-
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult>;
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult>;
 }
 
 export function buildAuthBridge(): AuthBridgeSurface {
@@ -377,6 +374,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         RunnerHostInvoke.revokeAllSessions,
         bearerToken,
       ) as Promise<RevokeAllSessionsFetchResult>,
+
+    claimWhatsNew: (bearerToken, release) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.claimWhatsNew,
+        bearerToken,
+        release,
+      ) as Promise<WhatsNewClaimFetchResult>,
 
     mintHostCredential: (bearerToken, request) =>
       invokeRunnerHost(
@@ -571,6 +575,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         request,
       ) as Promise<VoiceSessionMintFetchResult>,
 
+    answerVoiceCard: (bearerToken, voiceSessionId, request) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.answerVoiceCard,
+        bearerToken,
+        voiceSessionId,
+        request,
+      ) as Promise<VoiceAnswerFetchResult>,
+
     endVoiceSession: (bearerToken, voiceSessionId) =>
       invokeRunnerHost(
         RunnerHostInvoke.endVoiceSession,
@@ -718,19 +730,6 @@ export function buildAuthBridge(): AuthBridgeSurface {
     beginAuthAttempt: () => undefined,
 
     onAuthCallback: (handler) => subscribeAuthCallback(handler),
-    getTeamChatAutoArchive: (bearerToken, teamId) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.getTeamChatAutoArchive,
-        bearerToken,
-        teamId,
-      ) as Promise<TeamChatAutoArchiveReadResult>,
-    setTeamChatAutoArchive: (bearerToken, teamId, request) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.setTeamChatAutoArchive,
-        bearerToken,
-        teamId,
-        request,
-      ) as Promise<TeamChatAutoArchiveWriteResult>,
   };
 }
 

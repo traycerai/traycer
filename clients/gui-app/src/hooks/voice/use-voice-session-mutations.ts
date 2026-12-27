@@ -1,5 +1,7 @@
 import { useMutation, type UseMutationResult } from "@tanstack/react-query";
 import type {
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionIndicator,
@@ -54,6 +56,31 @@ export function useVoiceCallAvailabilityMutation(): UseMutationResult<
   return useMutation({
     mutationKey: voiceMutationKeys.callAvailability(),
     mutationFn: ({ authority }) => auth.getVoiceAvailabilityForCall(authority),
+    retry: false,
+  });
+}
+
+/**
+ * `POST /api/voice/sessions/:id/answer`: which answer the person's words
+ * give to the card read to them on this call, under the account the call was
+ * started under. Every refusal comes back as the result's `kind`: the call
+ * says it did not get that and the card stays, so nothing is toasted. Not
+ * retried: the person is waiting, and can say it again.
+ */
+export function useVoiceCardAnswerMutation(): UseMutationResult<
+  VoiceAnswerFetchResult | VoiceCallPrincipalChanged,
+  Error,
+  {
+    readonly voiceSessionId: string;
+    readonly request: VoiceAnswerRequest;
+    readonly authority: VoiceCallAuthority;
+  }
+> {
+  const auth = useAuthService();
+  return useMutation({
+    mutationKey: voiceMutationKeys.answer(),
+    mutationFn: ({ voiceSessionId, request, authority }) =>
+      auth.answerVoiceCard(voiceSessionId, request, authority),
     retry: false,
   });
 }

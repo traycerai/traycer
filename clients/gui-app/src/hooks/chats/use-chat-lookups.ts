@@ -48,6 +48,15 @@ export function useChatLookupSender(): void {
   }, [handle, canExecute, requestContextUserId, version]);
 }
 
+/** Holds one chat of the mounted session while this is mounted; `null` for none. */
+export function useHoldChat(chatId: string | null): void {
+  const handle = useMaybeOpenEpicHandle();
+  useEffect(() => {
+    if (handle === null || chatId === null) return;
+    return ensureChatsHeld(handle, [chatId], handle.hostId);
+  }, [handle, chatId]);
+}
+
 function useChatLookups<T extends string | null>(
   session: ChatLookupSession | null,
   read: () => T,

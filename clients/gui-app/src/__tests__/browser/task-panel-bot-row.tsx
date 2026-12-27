@@ -1,5 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
@@ -11,6 +13,7 @@ import type {
 } from "@/components/task-bots/task-panel/task-bots-model";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
+import { fixtureWebhooks } from "./settings-webhooks";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   BotConnectorSettingsClientContext,
@@ -21,10 +24,16 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
   slackAppRefusalSchema,
   type SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
+import type {
+  ConnectorPlaceRow,
+  ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
 import type {
   BotChannel,
   ConnectedBotChannel,
@@ -33,7 +42,6 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   ConnectorChatMention,
-  ConnectorGitlabConnected,
   ConnectorMentionChoice,
   ConnectorMentionNameResponse,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -45,11 +53,27 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
+import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type {
+  EnvironmentTransportAnswer,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  buildServerMovePlanResponse,
+  makeCloudSnapshot,
+  makeEffectiveSnapshot,
+} from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
+import { setPausedServices } from "@/stores/task-bots/paused-services-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { JIRA_APP_KEY, jiraAppOf } from "./jira-app-world";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -59,6 +83,7 @@ import {
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
 import { TaskHoverCard } from "@/components/layout/tabs/side-strip/task-hover-card";
 import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
@@ -73,7 +98,20 @@ import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-tas
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { BotDiscordWorld } from "./bot-discord-world";
+import { ConnectorPageRunner } from "./connector-page-runner";
+import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-host";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  SharedTaskCollaboratorsContext,
+  type SharedTaskCollaborators,
+} from "@/hooks/epic/task-shared-reads-context";
+import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
 import { createPageQueryClient } from "./page-query-client";
+import { pagerDutyTriggerAnswers } from "./pagerduty-trigger-world";
+import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
+import { gitlabConnectRunner } from "./bot-gitlab-connect";
+import { BotGitlabWorld, gitlabSceneSchema } from "./bot-gitlab-world";
 
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
@@ -107,9 +145,24 @@ export interface BotRowProbe {
   readonly clickedControls: () => ReadonlyArray<string>;
   /** Bot connector operations sent through the fixture client. */
   readonly connectorOperations: () => ReadonlyArray<string>;
+  /** Each `counts.list` request sent for `?settings-triggers`, oldest first. */
+  readonly countRequests: () => ReadonlyArray<{
+    readonly want: string;
+    readonly scopeKeys: ReadonlyArray<string>;
+  }>;
+  /** What `?settings-triggers=projects-held` answers for the projects. */
+  readonly answerProjects: (outcome: "listed" | "failed" | null) => void;
+  /** Answers the channel writes `settings-slow-writes` holds. */
+  readonly releaseWrites: () => void;
+  /** Answers a cached channel query's held refresh. */
+  readonly releaseChannelRefresh: () => void;
+  /** The bot's current channels query fetch count in the fixture cache. */
+  readonly channelRefreshFetching: () => number;
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
+  /** Ends the open trip to Discord's page with Traycer in that server. */
+  readonly approveDiscord: (server: string) => void;
   /** The `?surface` bot's name, as its host settles a new one. */
   readonly retitleSurfaceBot: (title: string) => void;
 }
@@ -124,6 +177,7 @@ const EPIC_ID = "bot-row-epic";
 const HOST_ID = "bot-row-host";
 const VIEW_TAB_ID = "bot-row-tab";
 const IDLE_BOT_ID = "bot-row-idle";
+const SETTINGS_WORKER_ID = "bot-row-idle-worker";
 const WORKING_BOT_ID = "bot-row-working";
 const FAILED_BOT_ID = "bot-row-failed";
 const UNCHECKED_BOT_ID = "bot-row-unchecked";
@@ -132,10 +186,20 @@ const UNCHECKED_THREAD_ID = "bot-row-thread-unchecked";
 const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
 const PARAMS = new URLSearchParams(window.location.search);
 const SETTINGS_MENTIONS = PARAMS.get("settings-mentions");
+const SETTINGS_LOCAL = PARAMS.has("settings-local");
+const SETTINGS_LOCAL_TEAM = PARAMS.has("settings-local-team");
+/** `&settings-gitlab=<scene>` answers the settings from a {@link BotGitlabWorld}. */
+const SETTINGS_GITLAB = PARAMS.get("settings-gitlab");
+/** Settings that draw bots' looks ask for bots that have one. */
+const BOTS_HAVE_LOOKS = SETTINGS_MENTIONS !== null || SETTINGS_GITLAB !== null;
+/** `&settings-title=<name>` names the bot whose settings open. */
+const IDLE_TITLE = PARAMS.get("settings-title") ?? "Release helper";
 const OWNER_ID = "bot-row-owner";
+const OWNS_BOTS = PARAMS.get("settings-webhooks") !== "viewer";
 const NOW = Date.now();
 /** The signed-in person: a thread row is under Mine only for the person who started it. */
 const VIEWER_ID = "bot-row-viewer";
+const LOCAL_VIEWER_ID = "user-fixture-1";
 useAuthStore.setState({
   profile: {
     userId: VIEWER_ID,
@@ -161,12 +225,11 @@ function threadRow(
     parentKind: threadOf === null ? "none" : "chat",
     threadOf,
     chatKind: null,
-    appearance:
-      SETTINGS_MENTIONS === null ? undefined : { mark: null, color: null },
+    appearance: BOTS_HAVE_LOOKS ? { mark: null, color: null } : undefined,
     createdAt: NOW - 60_000,
     updatedAt: NOW - 60_000,
     archivedAt: null,
-    ownedByViewer: true,
+    ownedByViewer: OWNS_BOTS,
     hostId: HOST_ID,
     userId: null,
     starterUserId: threadOf === null ? null : VIEWER_ID,
@@ -185,7 +248,7 @@ const REST: TaskBotState = {
 
 const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
-    chat: botRow(IDLE_BOT_ID, "Release helper"),
+    chat: botRow(IDLE_BOT_ID, IDLE_TITLE),
     state: REST,
     threads: [],
     failedHostIds: [],
@@ -577,7 +640,161 @@ const INDICATORS = {
 };
 
 const queryClient = createPageQueryClient();
-const runnerHost = createFixtureRunnerHost();
+// Nothing is connected in the `off` scene, so its Connect is the real one.
+const CONNECT_RUNNER =
+  SETTINGS_GITLAB === "off" ? gitlabConnectRunner(HOST_ID) : null;
+/** `&settings-discord=<scene>` puts bots into Discord servers. See `BotDiscordWorld`. */
+const SETTINGS_DISCORD = PARAMS.get("settings-discord");
+const discord =
+  SETTINGS_DISCORD === null
+    ? null
+    : new BotDiscordWorld(
+        SETTINGS_DISCORD,
+        {
+          taskId: EPIC_ID,
+          botOwnerKey: OWNER_ID,
+          botChatId: IDLE_BOT_ID,
+        },
+        IDLE_TITLE,
+      );
+const localHostSnapshot: LocalHostSnapshot = {
+  hostId: HOST_ID,
+  websocketUrl: "ws://127.0.0.1:9/local",
+  version: "2.0.0",
+  pid: 1,
+  systemHostName: "macbook-pro",
+  displayName: "MacBook Pro",
+  availability: "available",
+};
+const LOCAL_TEAM: EnvironmentDescriptorV11 = {
+  environmentId: "settings-local-team",
+  ownerKind: "organization",
+  ownerId: "team-a",
+  roomId: "settings-local-team-room",
+  label: "team-a",
+  effectiveRole: "editor",
+  kind: "team",
+  hostCount: 1,
+  providerHandle: "handle-a",
+};
+const LOCAL_PERSONAL: EnvironmentDescriptorV11 = {
+  environmentId: "settings-local-personal",
+  ownerKind: "user",
+  ownerId: LOCAL_VIEWER_ID,
+  roomId: "settings-local-personal-room",
+  label: "Personal",
+  effectiveRole: "owner",
+  kind: "personal",
+  hostCount: 1,
+  providerHandle: null,
+};
+const LOCAL_SOURCE_SNAPSHOT = makeEffectiveSnapshot({
+  hostId: HOST_ID,
+  hostOs: "macos",
+  bindingKind: "local",
+  environmentId: null,
+  teamId: null,
+  declarative: {},
+  detectedPathVersions: {},
+});
+const LOCAL_PERSONAL_SNAPSHOT = makeCloudSnapshot({
+  environmentId: LOCAL_PERSONAL.environmentId,
+  label: LOCAL_PERSONAL.label,
+});
+function localMovePlan(): EnvironmentTransportAnswer {
+  return jsonEnvironmentAnswer(
+    buildServerMovePlanResponse({
+      planIndex: 1,
+      hostId: HOST_ID,
+      hostName: localHostSnapshot.displayName,
+      sourceHostOs: "macos",
+      direction: "local_to_personal",
+      sourceEnvironmentId: null,
+      sourceEnvironmentLabel: null,
+      sourceTeamId: null,
+      sourceSnapshot: LOCAL_SOURCE_SNAPSHOT,
+      destSnapshot: LOCAL_PERSONAL_SNAPSHOT,
+      storedSourceTeamSnapshot: null,
+      isThisHost: true,
+      sourceOnline: true,
+    }).response,
+  );
+}
+function localEnvironmentAnswer(
+  request: EnvironmentTransportRequest,
+): EnvironmentTransportAnswer | null {
+  const url = new URL(request.url);
+  const { pathname } = url;
+  if (
+    request.method === "POST" &&
+    pathname === `/api/v3/hosts/${HOST_ID}/move-plan`
+  ) {
+    return localMovePlan();
+  }
+  if (request.method !== "GET") return null;
+  if (pathname === "/api/v3/environments/me/settings-summary") {
+    return jsonEnvironmentAnswer({
+      version: 1,
+      summaries: [
+        LOCAL_PERSONAL,
+        ...(SETTINGS_LOCAL_TEAM ? [LOCAL_TEAM] : []),
+      ].map((environment) => ({
+        environmentId: environment.environmentId,
+        hostCount: environment.hostCount,
+        effectiveRole: environment.effectiveRole,
+        memberCount: null,
+      })),
+    });
+  }
+  const hostList = /\/api\/v3\/environments\/[^/]+\/hosts$/u.test(pathname);
+  if (hostList) {
+    return jsonEnvironmentAnswer(
+      url.searchParams.get("view") === "count" ? { count: 1 } : { hosts: [] },
+    );
+  }
+  if (/\/api\/v3\/environments\/[^/]+\/members$/u.test(pathname)) {
+    return jsonEnvironmentAnswer({ viewer: { effectiveRole: "editor" } });
+  }
+  if (/\/api\/v3\/environments\/[^/]+\/review$/u.test(pathname)) {
+    return jsonEnvironmentAnswer({ review: null });
+  }
+  return null;
+}
+const localRunnerHost = SETTINGS_LOCAL
+  ? new ConnectorPageRunner({
+      localHost: localHostSnapshot,
+      environments: SETTINGS_LOCAL_TEAM
+        ? [LOCAL_PERSONAL, LOCAL_TEAM]
+        : [LOCAL_PERSONAL],
+      onRequest: localEnvironmentAnswer,
+      answerBots: (request) => Promise.resolve(connectorAnswer(request)),
+    })
+  : null;
+const runnerHost =
+  CONNECT_RUNNER?.runner ??
+  discord?.runner ??
+  localRunnerHost ??
+  (PARAMS.has("settings-triggers")
+    ? signInTriggerRunner(HOST_ID)
+    : createFixtureRunnerHost());
+if (localRunnerHost !== null) {
+  localRunnerHost.readHostOwnership = () =>
+    Promise.resolve<HostOwnershipResult>({
+      kind: "ok",
+      host: {
+        hostId: HOST_ID,
+        owner: { kind: "user", id: LOCAL_VIEWER_ID },
+        kind: "personal",
+        sharingGeneration: null,
+        environmentId: null,
+      },
+    });
+  useSettingsEnvironmentPickStore.getState().setPick({
+    kind: "local",
+    hostId: HOST_ID,
+    hostName: localHostSnapshot.displayName,
+  });
+}
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
   extra: {
@@ -586,6 +803,13 @@ const messengerFactory = createFixtureMessengerFactory({
       complete: true,
       copyDelta: null,
     }),
+    "environment.status": () =>
+      environmentStatusFixture({
+        principal: SETTINGS_LOCAL ? null : { kind: "personal" },
+      }),
+    ...(SETTINGS_LOCAL
+      ? { "host.effectiveSettings.read": () => LOCAL_SOURCE_SNAPSHOT }
+      : {}),
     "host.status": () => ({
       ready: true,
       hostVersion: "2.0.0",
@@ -645,8 +869,8 @@ function labelledBot(id: string): ChatProjection {
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
-    appearance:
-      SETTINGS_MENTIONS === null ? undefined : { mark: null, color: null },
+    ownedByViewer: OWNS_BOTS,
+    appearance: BOTS_HAVE_LOOKS ? { mark: null, color: null } : undefined,
   });
 }
 
@@ -732,7 +956,6 @@ function seedSurfaceBot(): void {
           {
             working: new Set([...turn, ...background]),
             turn: new Set(turn),
-            doing: new Map<string, string>(),
           },
         ],
       ]),
@@ -840,6 +1063,10 @@ if (SURFACE !== null) {
 }
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
+/** `?paused`: Slack holds back the idle bot's messages. */
+if (PARAMS.has("paused"))
+  setPausedServices(EPIC_ID, new Map([[IDLE_BOT_ID, "Slack"]]));
+
 /**
  * `?settings-dialog` also mounts the bot settings dialog the menu's Edit bot
  * opens, on a host that supports the writes it makes.
@@ -854,11 +1081,28 @@ const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
  * `&settings-slack-app-name=<name>` is what a connected app is called.
  */
 const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
+/**
+ * `&settings-jira-app=<state>` is the bot in Jira under its own name.
+ * `&settings-jira-triggers=<count>` gives it triggers there.
+ */
+const SETTINGS_JIRA_APP = PARAMS.get("settings-jira-app");
+const JIRA_TRIGGER_COUNT = Number(PARAMS.get("settings-jira-triggers") ?? "0");
+/**
+ * `&settings-jira-panel=<full|yes|personal>` is what the panel under the Jira
+ * row holds, for a bot that is in Jira by its own name.
+ */
+const SETTINGS_JIRA_PANEL = PARAMS.get("settings-jira-panel");
+/**
+ * `&settings-listening=<set|long|none|refused>` answers what the bot hears in
+ * Slack: a channel with a worker and a thread, the same with long names,
+ * nothing set, or the first to an owner who may not change it. Without it the
+ * server has no such list.
+ */
+const SETTINGS_LISTENING = PARAMS.get("settings-listening");
 const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
 const SETTINGS_NAME_UPDATE_TAKEN = PARAMS.has("settings-name-update-taken");
 const SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
 const LINEAR_INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
-const GITLAB_INSTALL_KEY = "33333333-3333-4333-8333-333333333333";
 const CONNECTOR_STAMP = "2026-12-12T08:30:00.000Z";
 const MENTION_NAME: ConnectorMentionNameResponse = {
   mentionName: "Release helper 2",
@@ -900,41 +1144,24 @@ const LINEAR_MENTION: ConnectorMentionChoice = {
     },
   ],
 };
-const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  provider: "gitlab",
+const JIRA_INSTALL_KEY = "55555555-5555-4555-8555-555555555555";
+const JIRA_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "jira",
   bindingSchema: {
-    triggers: [],
+    ...LINEAR_DESCRIPTOR.bindingSchema,
     scopeKinds: ["project"],
-    mentionScope: {
-      key: "all",
-      label: "All connected projects",
-      narrowKind: "project",
-    },
+    mentionScope: { key: "all", label: "All projects", narrowKind: "project" },
   },
-  installs: [{ installKey: GITLAB_INSTALL_KEY, accountDisplayName: "Acme" }],
+  installs: [{ installKey: JIRA_INSTALL_KEY, accountDisplayName: "acme" }],
 };
-const GITLAB_MENTION: ConnectorMentionChoice = {
-  provider: "gitlab",
-  state: "everywhere",
-  scopes: [],
-  names: [
-    {
-      installKey: GITLAB_INSTALL_KEY,
-      scopeKey: "project:1",
-      mentionName: "Release helper 2",
-      workspaceKey: "b".repeat(64),
-      workspaceLabel: "Workspace One",
-      followsDisplayName: false,
-    },
-    {
-      installKey: GITLAB_INSTALL_KEY,
-      scopeKey: "project:2",
-      mentionName: "Release helper 2",
-      workspaceKey: "c".repeat(64),
-      workspaceLabel: "Workspace Two",
-      followsDisplayName: false,
-    },
-  ],
+/** The bot is reached through the environment's Jira connection. */
+const JIRA_MENTION: ConnectorMentionChoice = {
+  ...LINEAR_MENTION,
+  provider: "jira",
+  names: LINEAR_MENTION.names?.map((name) => ({
+    ...name,
+    installKey: JIRA_INSTALL_KEY,
+  })),
 };
 const SLACK_BINDING_COUNT = SETTINGS_CHANNELS === "eight" ? 8 : 1;
 const SLACK_OPTION_COUNT = SETTINGS_CHANNELS === "eight" ? 8 : 4;
@@ -979,6 +1206,178 @@ function slackAppOf(name: string | null): SlackAppState {
     }
   );
 }
+function placeRow(over: Partial<ConnectorPlaceRow>): ConnectorPlaceRow {
+  return {
+    place: "C1",
+    thread: null,
+    name: "#general",
+    kind: "public",
+    inPlace: null,
+    level: "mentions",
+    receiverChatId: null,
+    posts: null,
+    setBy: null,
+    updatedAt: null,
+    ...over,
+  };
+}
+function placesOf(view: "set" | "all"): ConnectorPlacesResponse {
+  const long = SETTINGS_LISTENING === "long";
+  const alerts = placeRow({
+    place: "C2",
+    name: long
+      ? "#production-sentry-alerts-for-the-payments-and-billing-services"
+      : "#sentry-alerts",
+    level: "everything",
+    receiverChatId: "bot-row-idle-worker",
+    posts: { count: long ? 1_214 : 214, more: false },
+    setBy: {
+      how: "set",
+      name: long ? "Maximiliana Featherstonehaugh-Cholmondeley" : "Mia Chen",
+    },
+    updatedAt: CONNECTOR_STAMP,
+  });
+  const deploy = placeRow({
+    place: "C3",
+    thread: "1.1",
+    name: long
+      ? "Deploy failed on main after the third retry and nobody knows why"
+      : "Deploy failed on main",
+    inPlace: long ? "#engineering-platform-and-infrastructure" : "#eng",
+    level: "replies",
+    receiverChatId: "bot-row-idle-thread",
+    setBy: { how: "asked", name: "Dana Reed" },
+    updatedAt: CONNECTOR_STAMP,
+  });
+  const none = SETTINGS_LISTENING === "none";
+  const set = {
+    places: none ? [] : [alerts],
+    threads: none ? [] : [deploy],
+    counts: none ? { places: 0, threads: 0 } : { places: 5, threads: 12 },
+    levels: {
+      place: ["mentions", "replies", "everything"],
+      thread: ["mentions", "replies"],
+    },
+    canEdit: SETTINGS_LISTENING !== "refused",
+    nextCursor: null,
+  } satisfies ConnectorPlacesResponse;
+  if (view === "set") return set;
+  return {
+    ...set,
+    places: [
+      alerts,
+      ...["#general", "#eng", "#incidents", "#releases"].map((name, index) =>
+        placeRow({ place: `C${String(index + 4)}`, name }),
+      ),
+    ],
+    threads: [
+      deploy,
+      ...Array.from({ length: 11 }, (_, index) =>
+        placeRow({
+          place: "C5",
+          thread: `2.${String(index)}`,
+          name: `Which release has fix ${String(index + 1)}?`,
+          inPlace: "#eng",
+          level: "replies",
+        }),
+      ),
+    ],
+  };
+}
+/** An issue with a thread of the bot's own, unless nothing has come in. */
+function jiraPlaces(): ConnectorPlacesResponse {
+  const issue = placeRow({
+    place: "10000",
+    thread: "KAN-12",
+    name: "KAN-12 Export fails for files over 2 GB",
+    kind: "issue",
+    inPlace: "KAN",
+    level: "everything",
+    receiverChatId: "bot-row-idle-thread",
+    updatedAt: CONNECTOR_STAMP,
+  });
+  return {
+    places: [],
+    threads: SETTINGS_JIRA_PANEL === "personal" ? [] : [issue],
+    counts: { places: 0, threads: 1 },
+    levels: { place: ["mentions"], thread: ["mentions"] },
+    nextCursor: null,
+  };
+}
+function connectorPlacesAnswer(
+  view: "set" | "all",
+  provider: string,
+): BotConnectorSettingsResult {
+  if (provider === "jira" && SETTINGS_JIRA_PANEL !== null)
+    return { kind: "ok", answer: { op: "places.list", page: jiraPlaces() } };
+  const page = SETTINGS_LISTENING === null ? null : placesOf(view);
+  return { kind: "ok", answer: { op: "places.list", page } };
+}
+/**
+ * Who can message in Slack. `settings-listening=refused`: to someone the server
+ * keeps it from.
+ */
+function connectorPeopleAnswer(
+  op: "service-audience.get" | "people.list",
+): BotConnectorSettingsResult {
+  if (SETTINGS_LISTENING === "refused") return { kind: "not_found" };
+  const long = SETTINGS_LISTENING === "long";
+  if (SETTINGS_JIRA_PANEL === "yes" || SETTINGS_JIRA_PANEL === "personal") {
+    if (op === "service-audience.get")
+      return {
+        kind: "ok",
+        answer: {
+          op,
+          audience: { audience: "approved", updatedAt: null },
+        },
+      };
+    return {
+      kind: "ok",
+      answer: {
+        op,
+        people:
+          SETTINGS_JIRA_PANEL === "yes"
+            ? [
+                {
+                  person: "J1",
+                  displayName: "Dan Kim",
+                  username: null,
+                  answer: "yes",
+                  answeredAt: CONNECTOR_STAMP,
+                  version: "v1",
+                },
+              ]
+            : [],
+      },
+    };
+  }
+  if (op === "service-audience.get")
+    return {
+      kind: "ok",
+      answer: {
+        op,
+        audience: { audience: long ? "approved" : "anyone", updatedAt: null },
+      },
+    };
+  return {
+    kind: "ok",
+    answer: {
+      op,
+      people: long
+        ? [
+            {
+              person: "U1",
+              displayName: "Maximiliana Featherstonehaugh-Cholmondeley",
+              username: "maximiliana.featherstonehaugh",
+              answer: "yes",
+              answeredAt: CONNECTOR_STAMP,
+              version: "v1",
+            },
+          ]
+        : [],
+    },
+  };
+}
 const SLACK_CONNECTED: SlackConnectedChannel = {
   provider: "slack",
   state: "connected",
@@ -1006,35 +1405,21 @@ const EVERY_CHANNEL: BotChannel[] = [
     enabled: false,
   },
 ];
-const EVERY_CHAT_MENTION: ConnectorChatMention[] = (
-  ["discord", "teams"] as const
-).map((provider) => ({
-  provider,
-  installKey: `${provider}-1`,
-  state: "everywhere",
-  names: [
-    {
-      installKey: `${provider}-1`,
-      scopeKey: null,
-      mentionName: "Release helper",
-      workspaceKey: (provider === "discord" ? "d" : "e").repeat(64),
-      workspaceLabel: "Traycer",
-      followsDisplayName: true,
-    },
-  ],
-}));
-const EVERY_GITLAB_PROJECT: ConnectorGitlabConnected[] = [
+const EVERY_CHAT_MENTION: ConnectorChatMention[] = [
   {
-    installKey: GITLAB_INSTALL_KEY,
-    scopeKey: "project:2",
-    label: "acme/website",
-    state: "setting-up",
-  },
-  {
-    installKey: GITLAB_INSTALL_KEY,
-    scopeKey: "project:3",
-    label: "acme/legacy",
-    state: "plan",
+    provider: "teams",
+    installKey: "teams-1",
+    state: "everywhere",
+    names: [
+      {
+        installKey: "teams-1",
+        scopeKey: null,
+        mentionName: "Release helper",
+        workspaceKey: "e".repeat(64),
+        workspaceLabel: "Traycer",
+        followsDisplayName: true,
+      },
+    ],
   },
 ];
 const EVERY_DESCRIPTOR: ConnectorTriggerDescriptor[] = [
@@ -1051,8 +1436,31 @@ const EVERY_DESCRIPTOR: ConnectorTriggerDescriptor[] = [
     },
   },
   { ...LINEAR_DESCRIPTOR, installs: [] },
-  GITLAB_DESCRIPTOR,
   { ...LINEAR_DESCRIPTOR, provider: "jira" },
+];
+/** The services Triggers offers beside a webhook. */
+const EVENT_DESCRIPTORS = (["github", "linear"] as const).map(
+  (provider): ConnectorTriggerDescriptor => ({
+    ...LINEAR_DESCRIPTOR,
+    provider,
+    bindingSchema: {
+      ...LINEAR_DESCRIPTOR.bindingSchema,
+      triggers: [
+        {
+          kind: "issue_opened",
+          label: "An issue is opened",
+          sender: "system",
+          requiresExistingConversation: false,
+          addressesBot: false,
+          parameters: [],
+        },
+      ],
+    },
+  }),
+);
+const GITHUB_REPOSITORIES = [
+  { key: "repo:1", label: "a-long-organization-name/web" },
+  { key: "repo:2", label: "a-long-organization-name/api" },
 ];
 const EVERY_MENTION: ConnectorMentionChoice[] = [
   {
@@ -1064,7 +1472,6 @@ const EVERY_MENTION: ConnectorMentionChoice[] = [
       { installKey: LINEAR_INSTALL_KEY, scopeKey: "channel:C2" },
     ],
   },
-  GITLAB_MENTION,
   { ...LINEAR_MENTION, provider: "jira", state: "removed", names: [] },
 ];
 const TEAMS_DISABLED: ConnectedBotChannel = {
@@ -1090,7 +1497,92 @@ const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
     origin: "manual",
   }),
 ).slice(0, SLACK_BINDING_COUNT);
+const JIRA_BINDINGS: ConnectorBindingDetails[] = [
+  "issue.created",
+  "issue.assigned",
+  "issue.transitioned",
+]
+  .slice(0, JIRA_TRIGGER_COUNT)
+  .map((kind, index) => ({
+    ...SLACK_BINDINGS[0],
+    id: `22222222-2222-4222-8222-${String(index + 1).padStart(12, "0")}`,
+    provider: "jira",
+    installKey: JIRA_APP_KEY,
+    scopeKey: "project:10001",
+    triggers: [{ kind, parameters: {} }],
+  }));
+const JIRA_PROJECT_OPTIONS = [
+  { key: "project:10000", label: "KAN Web app" },
+  { key: "project:10001", label: "SUP Support" },
+];
 const connectorOperations: string[] = [];
+/** Who made the bot's triggers, for the window's rows. */
+const SAM: EpicCollaboratorView = {
+  key: `user:${OWNER_ID}`,
+  userId: OWNER_ID,
+  displayName: "Sam Rivera",
+  email: "",
+  handle: "",
+  avatarUrl: null,
+  role: "editor",
+  accessSource: "direct-user",
+  teamId: null,
+  teamName: null,
+};
+const PEOPLE: SharedTaskCollaborators = {
+  epicId: EPIC_ID,
+  collaborators: {
+    directUsers: [SAM],
+    teams: [],
+    ownerTeam: null,
+    flatRows: [SAM],
+  },
+};
+
+/** `&settings-triggers=<scene>` gives the bot Sentry or PagerDuty triggers, see their worlds. */
+const SETTINGS_TRIGGERS = PARAMS.get("settings-triggers");
+const BOT_CONNECTOR_KEY = {
+  taskId: EPIC_ID,
+  botOwnerKey: OWNER_ID,
+  botChatId: IDLE_BOT_ID,
+};
+const TRIGGER_WORLD =
+  SETTINGS_TRIGGERS === null
+    ? null
+    : triggerFormWorld({
+        scene: SETTINGS_TRIGGERS,
+        long: PARAMS.has("settings-triggers-long"),
+        botKey: BOT_CONNECTOR_KEY,
+        viewerId: VIEWER_ID,
+        authorId: OWNER_ID,
+        workerId: SETTINGS_WORKER_ID,
+      });
+const PAGERDUTY_ANSWER =
+  SETTINGS_TRIGGERS?.startsWith("pagerduty") === true
+    ? pagerDutyTriggerAnswers({
+        scene: SETTINGS_TRIGGERS,
+        botKey: BOT_CONNECTOR_KEY,
+        viewerId: VIEWER_ID,
+        workerId: SETTINGS_WORKER_ID,
+      })
+    : null;
+/** The Slack rules as the server holds them: the dialog sends each change. */
+let slackBindings: ConnectorBindingDetails[] =
+  SETTINGS_CHANNELS === null ? [] : SLACK_BINDINGS;
+/** `&settings-slow-writes` holds each channel write until the probe lets it go. */
+const SETTINGS_SLOW_WRITES = PARAMS.has("settings-slow-writes");
+const heldWrites: Array<() => void> = [];
+const SETTINGS_CACHED_CHANNELS = PARAMS.has("settings-cached-channels");
+const SETTINGS_HELD_CHANNELS = PARAMS.has("settings-held-channels");
+const heldChannelRefreshes: Array<() => void> = [];
+const GITLAB_WORLD =
+  SETTINGS_GITLAB === null
+    ? null
+    : new BotGitlabWorld(gitlabSceneSchema.parse(SETTINGS_GITLAB), {
+        taskId: EPIC_ID,
+        botOwnerKey: OWNER_ID,
+        botChatId: IDLE_BOT_ID,
+      });
 
 type MentionFixtureRequest = Extract<
   BotConnectorSettingsRequest,
@@ -1110,17 +1602,20 @@ function connectorMentionAnswer(
   switch (request.op) {
     case "mentions.list": {
       let mentions: ConnectorMentionChoice[] = [];
-      if (SETTINGS_MENTIONS === "gitlab") mentions = [GITLAB_MENTION];
-      else if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
+      if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
+      else if (SETTINGS_MENTIONS === "jira") mentions = [JIRA_MENTION];
+      else if (SETTINGS_MENTIONS === "github")
+        mentions = [{ ...LINEAR_MENTION, provider: "github" }];
       if (EVERY_SERVICE) mentions = EVERY_MENTION;
       return {
         kind: "ok",
         answer: {
           op: request.op,
           mentions,
-          gitlabProjects: null,
           chatMentions: EVERY_SERVICE ? EVERY_CHAT_MENTION : null,
-          gitlabConnected: EVERY_SERVICE ? EVERY_GITLAB_PROJECT : null,
+          waitingNames: [],
+          githubRemoved: false,
+          canEdit: true,
         },
       };
     }
@@ -1129,28 +1624,11 @@ function connectorMentionAnswer(
         kind: "ok",
         answer: { op: request.op, mention: LINEAR_MENTION },
       };
-    case "mention-name.get": {
-      let name = MENTION_NAME;
-      if (request.query.provider === "gitlab") {
-        name = {
-          ...MENTION_NAME,
-          workspaceLabel: "Workspace One",
-          workspaceKey: "b".repeat(64),
-          mentionName: "Release helper 2",
-          followsDisplayName: false,
-        };
-        if (request.query.scopeKey === "project:2") {
-          name = {
-            ...MENTION_NAME,
-            workspaceLabel: "Workspace Two",
-            workspaceKey: "c".repeat(64),
-            mentionName: "Release helper 2",
-            followsDisplayName: false,
-          };
-        }
-      }
-      return { kind: "ok", answer: { op: request.op, name } };
-    }
+    case "mention-name.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, name: MENTION_NAME },
+      };
     case "mention-name.check":
       if (SETTINGS_NAME_TAKEN) return { kind: "mention_taken" };
       return { kind: "ok", answer: { op: request.op, available: true } };
@@ -1169,6 +1647,38 @@ function connectorMentionAnswer(
 function connectorDescriptorAnswer(
   request: Extract<BotConnectorSettingsRequest, { op: "descriptors.list" }>,
 ): BotConnectorSettingsResult {
+  if (SETTINGS_MENTIONS === "github") {
+    const github = EVERY_DESCRIPTOR[0];
+    const event = EVENT_DESCRIPTORS[0].bindingSchema.triggers[0];
+    const descriptor: ConnectorTriggerDescriptor = {
+      ...github,
+      bindingSchema: {
+        ...github.bindingSchema,
+        scopeKinds: ["repo"],
+        triggers: [
+          ...github.bindingSchema.triggers,
+          { ...event, label: "New issues" },
+        ],
+      },
+    };
+    return {
+      kind: "ok",
+      answer: { op: request.op, descriptors: { providers: [descriptor] } },
+    };
+  }
+  if (SETTINGS_LOCAL)
+    return {
+      kind: "ok",
+      answer: { op: request.op, descriptors: { providers: [] } },
+    };
+  if (PARAMS.has("settings-webhooks"))
+    return {
+      kind: "ok",
+      answer: {
+        op: request.op,
+        descriptors: { providers: EVENT_DESCRIPTORS },
+      },
+    };
   if (EVERY_SERVICE)
     return {
       kind: "ok",
@@ -1178,18 +1688,16 @@ function connectorDescriptorAnswer(
       },
     };
   if (SETTINGS_MENTIONS === null) return { kind: "not_found" };
-  if (SETTINGS_MENTIONS === "gitlab") {
-    return {
-      kind: "ok",
-      answer: {
-        op: request.op,
-        descriptors: { providers: [GITLAB_DESCRIPTOR] },
-      },
-    };
-  }
   return {
     kind: "ok",
-    answer: { op: request.op, descriptors: { providers: [LINEAR_DESCRIPTOR] } },
+    answer: {
+      op: request.op,
+      descriptors: {
+        providers: [
+          SETTINGS_MENTIONS === "jira" ? JIRA_DESCRIPTOR : LINEAR_DESCRIPTOR,
+        ],
+      },
+    },
   };
 }
 
@@ -1198,6 +1706,124 @@ function connectorChannels(): BotChannel[] {
   return SETTINGS_CHANNELS === null
     ? [{ provider: "slack", state: "not_connected" }]
     : [SLACK_CONNECTED, TEAMS_DISABLED];
+}
+
+function connectorAppAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult | null {
+  switch (request.op) {
+    // A server without the picture routes.
+    case "picture.get":
+      return { kind: "not_found" };
+    case "chat-services.list":
+      return { kind: "ok", answer: { op: request.op, services: null } };
+    case "slack-app.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
+      };
+    case "telegram.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          telegram: { canEdit: true, state: { kind: "none" }, notices: [] },
+        },
+      };
+    case "teams-app.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          teamsApp: { state: "unavailable" },
+          environmentId: null,
+          botAddress: null,
+        },
+      };
+    case "jira-app.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          jiraApp: jiraAppOf(SETTINGS_JIRA_APP, "Relay Check"),
+        },
+      };
+    default:
+      return null;
+  }
+}
+
+function connectorListeningAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult | null {
+  switch (request.op) {
+    case "places.list":
+      return connectorPlacesAnswer(request.query.view, request.query.provider);
+    case "service-audience.get":
+    case "people.list":
+      return connectorPeopleAnswer(request.op);
+    default:
+      return null;
+  }
+}
+
+function connectorBindings(): ConnectorBindingDetails[] {
+  if (SETTINGS_MENTIONS === "github")
+    return GITHUB_REPOSITORIES.map(({ key, label }) => ({
+      ...SLACK_BINDINGS[0],
+      id: key,
+      provider: "github",
+      installKey: LINEAR_INSTALL_KEY,
+      scopeKey: key,
+      scopeName: label,
+      triggers: [{ kind: "issue_opened", parameters: {} }],
+    }));
+  return SETTINGS_CHANNELS === null ? [] : [...slackBindings, ...JIRA_BINDINGS];
+}
+
+function connectorBindingAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  const answer =
+    connectorAppAnswer(request) ?? connectorListeningAnswer(request);
+  if (answer !== null) return answer;
+  switch (request.op) {
+    case "bindings.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          bindings: connectorBindings(),
+          supportsPause: true,
+        },
+      };
+    case "bindings.create":
+    case "bindings.update": {
+      const stored: ConnectorBindingDetails = {
+        ...request.binding,
+        paused: false,
+        origin: "manual",
+      };
+      slackBindings = [
+        ...slackBindings.filter((binding) => binding.id !== stored.id),
+        stored,
+      ];
+      return { kind: "ok", answer: { op: request.op, binding: stored } };
+    }
+    case "options.list": {
+      const { provider } = request.query;
+      let options = SLACK_CHANNEL_OPTIONS;
+      if (provider === "jira") options = JIRA_PROJECT_OPTIONS;
+      if (provider === "github" && SETTINGS_MENTIONS === "github")
+        options = GITHUB_REPOSITORIES;
+      return {
+        kind: "ok",
+        answer: { op: request.op, page: { options, nextCursor: null } },
+      };
+    }
+    default:
+      return { kind: "unavailable" };
+  }
 }
 
 /**
@@ -1214,43 +1840,13 @@ function connectorAnswer(
         kind: "ok",
         answer: {
           op: request.op,
-          channels: connectorChannels(),
+          channels: SETTINGS_LOCAL
+            ? [
+                { provider: "slack", state: "not_connected" },
+                { provider: "telegram", state: "not_connected" },
+              ]
+            : connectorChannels(),
         },
-      };
-    case "bindings.list":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          bindings: SETTINGS_CHANNELS === null ? [] : SLACK_BINDINGS,
-          supportsPause: true,
-        },
-      };
-    case "options.list":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          page: { options: SLACK_CHANNEL_OPTIONS, nextCursor: null },
-        },
-      };
-    case "audience.get":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          audience: { audience: "bot_access", updatedAt: CONNECTOR_STAMP },
-        },
-      };
-    // A server without the picture routes.
-    case "picture.get":
-      return { kind: "not_found" };
-    case "webhook.get":
-      return { kind: "ok", answer: { op: request.op, webhook: null } };
-    case "slack-app.get":
-      return {
-        kind: "ok",
-        answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
       };
     case "descriptors.list":
       return connectorDescriptorAnswer(request);
@@ -1260,10 +1856,15 @@ function connectorAnswer(
     case "mention-name.check":
     case "mention-name.update":
       return connectorMentionAnswer(request);
+    // A server that puts no bots into Discord servers.
+    case "discord.servers":
+      return { kind: "ok", answer: { op: request.op, discord: null } };
     default:
-      return { kind: "unavailable" };
+      return connectorBindingAnswer(request);
   }
 }
+
+const answerWebhooks = fixtureWebhooks(PARAMS, "bot-row-idle-worker");
 
 /** The connector client of the signed-in person, answering from {@link connectorAnswer}. */
 class FixtureConnectorClient implements BotConnectorSettingsClient {
@@ -1283,7 +1884,28 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     connectorOperations.push(request.op);
-    const answer = connectorAnswer(request);
+    const answered =
+      PAGERDUTY_ANSWER?.(request) ??
+      TRIGGER_WORLD?.answer(request) ??
+      answerWebhooks(request);
+    if (answered !== null) return answered;
+    const answer =
+      GITLAB_WORLD?.respond(request) ??
+      discord?.answer(request) ??
+      connectorAnswer(request);
+    if (
+      (SETTINGS_CACHED_CHANNELS || SETTINGS_HELD_CHANNELS) &&
+      request.op === "channels.list"
+    ) {
+      return new Promise<BotConnectorSettingsResult>((resolve) => {
+        heldChannelRefreshes.push(() => resolve(answer));
+      });
+    }
+    if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
+      return new Promise((resolve) => {
+        heldWrites.push(() => resolve(answer));
+      });
+    }
     if (request.op !== "mention-name.check") return Promise.resolve(answer);
     // A real check takes longer than a frame, and a frame is when Chrome
     // drops the focus of the input that turned off for it.
@@ -1294,18 +1916,36 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
 }
 
 const CONNECTOR_CLIENT = new FixtureConnectorClient();
+const CHANNELS_QUERY_KEY = botConnectorQueryKeys.channels(
+  {
+    client: CONNECTOR_CLIENT,
+    signIn: { identity: VIEWER_ID, session: 1 },
+  },
+  BOT_CONNECTOR_KEY,
+);
+
+function channelRefreshFetching(): number {
+  return queryClient.isFetching({ queryKey: CHANNELS_QUERY_KEY });
+}
+
+if (SETTINGS_CACHED_CHANNELS) {
+  queryClient.setQueryData<BotChannelsRead>(CHANNELS_QUERY_KEY, {
+    channels: connectorChannels(),
+    mayChange: true,
+  });
+}
 
 // Signed in, so the dialog reads the bot's connector settings and draws its
 // Channels section.
-if (WITH_SETTINGS_DIALOG) {
+if (WITH_SETTINGS_DIALOG && SETTINGS_TRIGGERS === null && !SETTINGS_LOCAL) {
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
   });
 }
+await CONNECT_RUNNER?.signIn();
 
 const SETTINGS_THREAD_ID = "bot-row-idle-thread";
-const SETTINGS_WORKER_ID = "bot-row-idle-worker";
 const SETTINGS_BOT_DESCRIPTION =
   "Reviews pull requests for the payments service and reports what needs a fix before merge.";
 
@@ -1325,6 +1965,12 @@ if (WITH_SETTINGS_DIALOG) {
     createdAt: NOW,
     updatedAt: NOW,
   });
+  const workerTitle = (() => {
+    if (SETTINGS_LISTENING === "long")
+      return "Payments and billing alerts, first look";
+    if (SETTINGS_GITLAB !== null) return "Pipeline watch";
+    return null;
+  })();
   SESSION.store.setState((state) => ({
     chats: {
       allIds: [...state.chats.allIds, SETTINGS_THREAD_ID, SETTINGS_WORKER_ID],
@@ -1332,6 +1978,7 @@ if (WITH_SETTINGS_DIALOG) {
         ...state.chats.byId,
         [IDLE_BOT_ID]: {
           ...state.chats.byId[IDLE_BOT_ID],
+          title: IDLE_TITLE,
           description: SETTINGS_BOT_DESCRIPTION,
         },
         [SETTINGS_THREAD_ID]: chatProjection(SETTINGS_THREAD_ID, {
@@ -1345,6 +1992,7 @@ if (WITH_SETTINGS_DIALOG) {
           hostId: HOST_ID,
           userId: OWNER_ID,
           parentId: SETTINGS_THREAD_ID,
+          title: workerTitle ?? "Notes worker",
         }),
       },
     },
@@ -1357,18 +2005,55 @@ if (WITH_SETTINGS_DIALOG) {
   }));
 }
 
+// From this line on a chat can propose triggers, so the window offers to ask.
+if (SETTINGS_TRIGGERS !== null)
+  recordNegotiatedStreamMethodVersions(
+    HOST_ID,
+    new Map([
+      [
+        "chat.subscribe",
+        { major: 1, minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR },
+      ],
+    ]),
+  );
+
 /** The menu's New thread shows from `epic.createChat` 1.6 on, Archive from `epic.setChatArchived`. */
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   "epic.setChatArchived": { major: 1, minor: 1 },
+  ...(SETTINGS_TRIGGERS === null
+    ? {}
+    : { "environment.status": { major: 1, minor: 4 } }),
   ...(WITH_SETTINGS_DIALOG
     ? {
+        "environment.status": { major: 1, minor: 4 },
         "epic.setChatAppearance": { major: 1, minor: 0 },
         "epic.setChatDescription": { major: 1, minor: 0 },
         "epic.renameChat": { major: 1, minor: 1 },
       }
     : {}),
+  ...(SETTINGS_LOCAL
+    ? {
+        "host.effectiveSettings.read": { major: 1, minor: 0 },
+        "environment.move.execute": { major: 1, minor: 0 },
+      }
+    : {}),
+  ...(CONNECT_RUNNER === null
+    ? {}
+    : { "environment.status": { major: 1, minor: 4 } }),
 });
+/** `settings-ask`: a host whose chat shows trigger cards, so Triggers offers Ask in chat. */
+if (PARAMS.has("settings-ask")) {
+  recordNegotiatedStreamMethodVersions(
+    HOST_ID,
+    new Map([
+      [
+        "chat.subscribe",
+        { major: 1, minor: CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR },
+      ],
+    ]),
+  );
+}
 const TASK_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 if (SURFACE === "menu") {
   // The bot's chat open as a tile, which the phone's open-tabs menu lists.
@@ -1414,6 +2099,16 @@ function buildProbe(): BotRowProbe {
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
     clickedControls: () => [...clickedControls],
     connectorOperations: () => [...connectorOperations],
+    countRequests: () => TRIGGER_WORLD?.countRequests() ?? [],
+    answerProjects: (outcome) => TRIGGER_WORLD?.answerProjects(outcome),
+    releaseWrites: () => {
+      for (const release of heldWrites.splice(0)) release();
+    },
+    releaseChannelRefresh: () => {
+      for (const release of heldChannelRefreshes.splice(0)) release();
+    },
+    channelRefreshFetching,
+    approveDiscord: (server) => discord?.approve(server),
     renameSurfaceBot: (title) => {
       SESSION.store.setState((state) => {
         if (!Object.hasOwn(state.chats.byId, SURFACE_BOT_ID)) return state;
@@ -1533,10 +2228,18 @@ export function BotRowFixture(): ReactNode {
               </NotificationIndicatorsProvider>
             </div>
           </TaskPanelDrawerContext>
+          {CONNECT_RUNNER === null && discord === null ? null : (
+            <UnifiedConnectorConnectMount />
+          )}
+          {SETTINGS_LOCAL ? <EnvironmentSheetsHost /> : null}
           {WITH_SETTINGS_DIALOG ? (
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <BotConnectorSettingsClientContext value={CONNECTOR_CLIENT}>
-                <BotSettingsDialogMount epicId={EPIC_ID} />
+                <SharedTaskCollaboratorsContext
+                  value={SETTINGS_TRIGGERS === null ? null : PEOPLE}
+                >
+                  <BotSettingsDialogMount epicId={EPIC_ID} />
+                </SharedTaskCollaboratorsContext>
               </BotConnectorSettingsClientContext>
             </EpicViewTabContext>
           ) : null}
@@ -1546,4 +2249,7 @@ export function BotRowFixture(): ReactNode {
   );
 }
 
+// The way to Discord's page starts from the runner's own sign-in.
+await discord?.runner.signInFixture();
+await localRunnerHost?.signInFixture();
 mountFixturePage(() => <BotRowFixture />);

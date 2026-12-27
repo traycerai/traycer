@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
-import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
-import { makeMergedNotificationRow } from "@/lib/home-focus/__tests__/fixtures";
+import { categoryForNotificationSource } from "@/lib/notifications/notification-category";
+import type {
+  MergedNotificationRow,
+  MergedNotificationSource,
+} from "@/stores/notifications/merged-notifications";
 
 const rowsState = vi.hoisted<{ current: ReadonlyArray<unknown> }>(() => ({
   current: [],
@@ -266,3 +269,28 @@ describe("useConsumeBrowserAttention", () => {
     expect(markAsRead).not.toHaveBeenCalled();
   });
 });
+function makeMergedNotificationRow(
+  overrides: Partial<MergedNotificationRow> &
+    Pick<MergedNotificationRow, "feedId">,
+): MergedNotificationRow {
+  const source: MergedNotificationSource = overrides.source ?? "host";
+  return {
+    source,
+    sourceId: overrides.feedId,
+    createdAt: 0,
+    readAt: null,
+    title: "Notification",
+    body: "Body",
+    payload: null,
+    agentSurface: null,
+    hostKind: null,
+    appLocalKind: null,
+    severity: "info",
+    outcome: null,
+    resolvedAt: null,
+    sourceRef: null,
+    originHostId: null,
+    category: categoryForNotificationSource(source),
+    ...overrides,
+  };
+}

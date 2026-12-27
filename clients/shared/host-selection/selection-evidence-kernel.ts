@@ -53,6 +53,7 @@ import {
   normalizeSelectionServing,
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostLeaseSnapshot,
+  type HostSignIn,
   type LiveSessionAnnouncement,
   type NoPeerPresentation,
   type SelectionAttachResult,
@@ -380,14 +381,25 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     transportKind: SelectionTransportKind,
     hostInstanceId: string | null | undefined,
   ): void {
-    // A session opening is the window awake, whether or not the wake signal
-    // arrived: a missed one must not leave every later failure inert.
-    this.noteResumed();
-    const announcement = {
+    this.acceptSession({
       hostId,
+      sessionId,
       transportKind,
       ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
-    };
+    });
+  }
+
+  acceptSession(session: LiveSessionAnnouncement): void {
+    // An inventory must include the initial sign-in in the same report as
+    // the connection. Otherwise a signed-out host can serve for one turn.
+    const { sessionId, ...announcement } = session;
+    const { hostId, hostSignIn } = announcement;
+    this.noteResumed();
+    // The old connection still counts until settleHost releases its loss.
+    // Delay only positive evidence past that release, or the old negative
+    // will invalidate the new ACK. A loss must travel with the new session.
+    const afterSettle = hostSignIn?.signedIn && this.settlingHosts.has(hostId);
+    if (afterSettle) delete announcement.hostSignIn;
     this.sessions.set(sessionId, {
       announcement,
       sleepsBeforeOpen: this.sleeps,
@@ -406,7 +418,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       at: this.options.now(),
     });
     // After the new session, so the host never reads as without one.
+    if (this.started) delete announcement.hostSignIn;
     this.settleHost(hostId);
+    if (afterSettle) this.reportHostSignIn(hostId, sessionId, hostSignIn);
   }
 
   /**
@@ -480,8 +494,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    beforeRelayOpen: boolean,
   ): void {
-    this.reportRefusal(hostId, attemptId, transportKind, null);
+    this.reportRefusal(hostId, attemptId, transportKind, null, beforeRelayOpen);
   }
 
   /**
@@ -494,7 +509,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     parkId: string,
     transportKind: SelectionTransportKind,
   ): void {
-    this.reportRefusal(hostId, attemptId, transportKind, parkId);
+    this.reportRefusal(hostId, attemptId, transportKind, parkId, false);
   }
 
   /**
@@ -538,6 +553,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     attemptId: string,
     transportKind: SelectionTransportKind,
     absentParkId: string | null,
+    beforeRelayOpen: boolean,
   ): void {
     const report = (): void => {
       void this.options.client.reportEvidence({
@@ -545,6 +561,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
         hostId,
         attemptId,
         outcome: "confirmed-refusal",
+        ...(beforeRelayOpen ? { beforeRelayOpen } : {}),
         absentParkId,
         transportKind,
         at: this.options.now(),
@@ -693,6 +710,23 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     }
   }
 
+  reportHostSignIn(
+    hostId: string,
+    sessionId: string,
+    hostSignIn: HostSignIn,
+  ): void {
+    const session = this.sessions.get(sessionId);
+    if (session?.announcement.hostId !== hostId) return;
+    if (!this.started) session.announcement.hostSignIn = hostSignIn;
+    void this.options.client.reportEvidence({
+      kind: "host-sign-in",
+      hostId,
+      sessionId,
+      hostSignIn,
+      at: this.options.now(),
+    });
+  }
+
   reportNobodySignedIn(hostId: string): void {
     void this.options.client.reportEvidence({
       kind: "nobody-signed-in",
@@ -724,6 +758,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     const announcements: LiveSessionAnnouncement[] = [];
     for (const [sessionId, session] of this.sessions) {
       announcements.push({ ...session.announcement, sessionId });
+      // Only evidence that arrived before start belongs in the first attach.
+      // Later attaches can represent a different account, even A → B → A.
+      delete session.announcement.hostSignIn;
     }
     return announcements;
   }

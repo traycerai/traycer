@@ -25,11 +25,46 @@ export interface ComputerDrafts {
   readonly rows: Map<string, DraftDocument>;
   readonly upserts: DraftWrite[];
   readonly deletes: string[];
+  /** Set on a computer that takes a save only over the revision it names. */
+  readonly storeId: string | null;
+  /** What the answer to a save waits for once the draft is stored. */
+  answers: Promise<void>;
+  onStored?: () => void;
+  /** How long a window waits with a save. */
+  readonly timing: { readonly debounceMs: number; readonly maxWaitMs: number };
 }
 
 export function computerDrafts(hostId: string, userId: string): ComputerDrafts {
-  return { hostId, userId, rows: new Map(), upserts: [], deletes: [] };
+  return {
+    hostId,
+    userId,
+    rows: new Map(),
+    upserts: [],
+    deletes: [],
+    storeId: null,
+    answers: Promise.resolve(),
+    timing: { debounceMs: 0, maxWaitMs: 0 },
+  };
 }
+
+/** A computer that checks each save. A window learns so from its manifest, and
+ * saves only when it is told to. */
+export function checkedComputerDrafts(
+  hostId: string,
+  userId: string,
+): ComputerDrafts {
+  return {
+    ...computerDrafts(hostId, userId),
+    storeId: crypto.randomUUID(),
+    timing: { debounceMs: 60_000, maxWaitMs: 120_000 },
+  };
+}
+
+export const CHECKED_DRAFT_MANIFEST = {
+  "drafts.list": { major: 2, minor: 2 },
+  "drafts.upsert": { major: 2, minor: 1 },
+  "drafts.deleteChecked": { major: 1, minor: 0 },
+} as const;
 
 function emptyText(document: DraftDocument): number {
   return document.kind === "new-chat" &&
@@ -121,7 +156,8 @@ export function mirrorComputer(
     () => ({
       drafts: [...rows.values()].sort((a, b) => emptyText(a) - emptyText(b)),
       tombstones: [],
-      snapshotSeq: 0,
+      snapshotSeq: computer.storeId === null ? 0 : computer.upserts.length + 1,
+      ...(computer.storeId !== null && { storeId: computer.storeId }),
     }),
   );
   messenger.setHandlerAtVersion(
@@ -132,6 +168,23 @@ export function mirrorComputer(
       const revision = (rows.get(write.draftId)?.revision ?? 0) + 1;
       const draft = stored(computer, write, revision);
       rows.set(draft.draftId, draft);
+      computer.onStored?.();
+      return { draft };
+    },
+  );
+  messenger.setHandlerAtVersion(
+    "drafts.upsert",
+    CHECKED_DRAFT_MANIFEST["drafts.upsert"],
+    async ({ draft: write, expectedRevision }) => {
+      const current = rows.get(write.draftId);
+      const revision = current?.revision ?? 0;
+      if (current !== undefined && revision !== expectedRevision)
+        return { outcome: "conflict" as const, draft: current };
+      computer.upserts.push(write);
+      const draft = stored(computer, write, revision + 1);
+      rows.set(draft.draftId, draft);
+      computer.onStored?.();
+      await computer.answers;
       return { draft };
     },
   );
@@ -157,11 +210,12 @@ export function mirrorComputer(
     }),
   );
   const listed = Promise.withResolvers<void>();
+  const stream = drivenDraftStreamClient(() => listed.resolve());
   const session = mirror.acquireDraftMirrorSession({
     hostId,
-    streamClient: drivenDraftStreamClient(() => listed.resolve()).client,
+    streamClient: stream.client,
     client: host.createRequester(entry),
-    timing: { debounceMs: 0, maxWaitMs: 0 },
+    timing: computer.timing,
   });
   const close = (): void => {
     mirror.releaseDraftMirrorSession(hostId);
@@ -174,5 +228,10 @@ export function mirrorComputer(
     close();
   };
   onTestFinished(release);
-  return { session, listed: listed.promise, release };
+  return {
+    session,
+    listed: listed.promise,
+    release,
+    emitFrame: stream.emitFrame,
+  };
 }

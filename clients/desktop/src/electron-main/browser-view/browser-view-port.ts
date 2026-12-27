@@ -1,6 +1,7 @@
 import type {
   BrowserWindowConstructorOptions,
   KeyboardInputEvent,
+  NativeImage,
   MouseInputEvent,
   WebContents,
   WebFrameMain,
@@ -279,6 +280,7 @@ export interface BrowserViewCaptureOptions {
 }
 
 export interface BrowserViewCapturedImage {
+  resize?: NativeImage["resize"];
   getSize(): { readonly width: number; readonly height: number };
   toJPEG(quality: number): Uint8Array;
   toDataURL(): string;

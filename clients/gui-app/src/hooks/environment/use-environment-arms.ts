@@ -48,22 +48,30 @@ export interface EnvironmentArmScope {
   readonly supported: ReadonlySet<EnvironmentArmMethod>;
 }
 
+// Only a supported directory request can still supply a first team chat.
+// Pending support keeps the total unknown without holding the first view.
+export type ChatDiscovery = "directory" | "pending" | "failed" | "ready";
+
 let publishedArmState: {
   readonly scope: EnvironmentArmScope | null;
-  readonly chatsPending: boolean;
-} = { scope: null, chatsPending: false };
+  readonly discovery: ChatDiscovery;
+  /** Which environments have a graph arm is not known yet, or no longer. */
+  readonly graphPending: boolean;
+} = { scope: null, discovery: "ready", graphPending: false };
 const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
   scope: EnvironmentArmScope | null,
-  chatsPending: boolean,
+  discovery: ChatDiscovery,
+  graphPending: boolean,
 ): void {
   if (
     publishedArmState.scope === scope &&
-    publishedArmState.chatsPending === chatsPending
+    publishedArmState.discovery === discovery &&
+    publishedArmState.graphPending === graphPending
   )
     return;
-  publishedArmState = { scope, chatsPending };
+  publishedArmState = { scope, discovery, graphPending };
   for (const listener of [...scopeListeners]) listener();
 }
 
@@ -196,6 +204,7 @@ export function reopenEnvironmentArms(teamId: string, taskId: string): void {
 
 type ChatsFrame = readonly CloudChatSummary[];
 interface ChatsState {
+  readonly interrupted?: boolean;
   /** The arm has answered: a snapshot arrived, or the arm ended. */
   readonly settled: boolean;
   readonly chats: readonly CloudChatSummary[];
@@ -221,8 +230,10 @@ export function useEnvironmentArmChats(
   return useEnvironmentArmChatState(taskId).chats;
 }
 
-export function useEnvironmentArmChatState(taskId: string): ChatsState {
-  const { scope: publishedScope, chatsPending } = useSyncExternalStore(
+export function useEnvironmentArmChatState(
+  taskId: string,
+): ChatsState & { readonly discoveryFailed: boolean } {
+  const { scope: publishedScope, discovery } = useSyncExternalStore(
     subscribeEnvironmentArmScope,
     readEnvironmentArmState,
     readEnvironmentArmState,
@@ -247,6 +258,7 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
               poolHostId: scope.poolHostId,
               client: scope.client,
               initial: NO_CHATS,
+              interrupted: { ...NO_CHATS, interrupted: true },
               ended: ENDED_CHATS,
               reopenedFromEnd: ENDED_CHATS,
               open: (client) =>
@@ -276,12 +288,18 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
   const states = useEnvironmentArmStates(chatLanes, specs, NO_CHATS);
   return useMemo(
     () => ({
+      discoveryFailed: taskId.length > 0 && discovery === "failed",
       settled:
         taskId.length === 0 ||
-        (!chatsPending && states.every((state) => state.settled)),
+        (discovery !== "pending" &&
+          discovery !== "directory" &&
+          states.every((state) => state.settled)),
       chats: states.flatMap((state) => state.chats),
+      interrupted:
+        (discovery === "pending" && states.length === 0) ||
+        states.some((state) => state.interrupted),
     }),
-    [chatsPending, states, taskId],
+    [discovery, states, taskId],
   );
 }
 
@@ -401,6 +419,11 @@ const graphLanes = createEnvironmentArmLanes<GraphState, GraphFrame>();
 export function useEnvironmentArmGraphEvents(
   epicId: string,
 ): EnvironmentArmGraph {
+  const pending = useSyncExternalStore(
+    subscribeEnvironmentArmScope,
+    readEnvironmentArmState,
+    readEnvironmentArmState,
+  ).graphPending;
   const scope = useEnvironmentArmScope(
     "environment.communicationGraph.subscribe",
   );
@@ -486,7 +509,8 @@ export function useEnvironmentArmGraphEvents(
     () => ({
       events: states.flatMap((state) => state.events),
       historySettled: states.every((state) => state.history !== "pending"),
+      pending,
     }),
-    [states],
+    [pending, states],
   );
 }

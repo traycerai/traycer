@@ -112,6 +112,7 @@ export function SkillTablePage(): ReactNode {
         view={OPENING_VIEW}
         onView={noop}
         onOpen={noop}
+        onReview={noop}
       />
     </div>
   );

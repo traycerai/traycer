@@ -1,3 +1,4 @@
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import { useNavigate } from "@tanstack/react-router";
 import type { SandboxSetupOs } from "@/components/sandbox-setup/sandbox-setup-account";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -27,9 +28,12 @@ type OfferOrigin = Omit<SandboxSetupDraftOrigin, "environmentId">;
 export function useOpenSandboxSetupDraft(
   environmentId: string | null,
   beforeOpen: (() => void) | null,
+  shown: boolean,
 ) {
   const navigate = useNavigate();
-  const environments = useEnvironmentListQuery(environmentId !== null);
+  const environments = useEnvironmentListQuery(
+    shown ? "while-open" : environmentId !== null,
+  );
   const catalogue = useSandboxCatalogue(environmentId !== null).data;
   const defaults = useSandboxDefaults(
     environmentId === null ? [] : [environmentId],
@@ -85,7 +89,8 @@ export function useOpenSandboxSetupDraft(
       wakeString: wakeString(provider.suspendFidelity),
     };
 
-    return (message, origin, attachment) => {
+    return function open(message, origin, attachment) {
+      if (deferDraftUntilBound(() => open(message, origin, attachment))) return;
       const draftId = allocateLandingDraftId();
       const installed = useLandingDraftStore.getState().installLandingDraft({
         id: draftId,

@@ -11,6 +11,9 @@ import type { EpicFocusSearch } from "@/routes/epic-route-search";
  */
 export const EpicSurfaceActiveContext = createContext(false);
 
+/** The focused tab is the destination, but its route has not committed yet. */
+export const EpicSurfaceArrivingContext = createContext(false);
+
 /**
  * What the page address asks of this task surface, `null` while it names
  * another page. A reader draws at every step the address takes to or from it.

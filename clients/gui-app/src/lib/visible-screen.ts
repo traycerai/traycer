@@ -5,19 +5,16 @@ import type { TabRef } from "@/stores/tabs/types";
 /** The screens that are not a task's tile. */
 type TopLevelScreenKind = Extract<
   VisibleScreenKind,
-  "home" | "new_task" | "task_history" | "settings" | "sample_workspace"
+  "new_task" | "task_history" | "settings" | "sample_workspace"
 >;
 
 /**
  * The screen a focused tab shows, or `task` for a task, whose screen is the
- * tile in front ({@link SCREEN_KIND_OF_TILE}). No focus is Home, which is never
- * a strip tab of its own.
+ * tile in front ({@link SCREEN_KIND_OF_TILE}).
  */
 function screenKindOfTab(focused: TabRef | null): TopLevelScreenKind | "task" {
-  if (focused === null) return "home";
+  if (focused === null) return "new_task";
   switch (focused.kind) {
-    case "home":
-      return "home";
     case "draft":
       return "new_task";
     case "epic":
@@ -53,6 +50,7 @@ const SCREEN_KIND_OF_TILE: Readonly<Record<TileKindId, VisibleScreenKind>> = {
   "pr-detail": "pull_request",
   simulator: "simulator",
   "comm-graph": "graph",
+  "bots-depth": "graph",
   blank: "task",
   dashboard: "other",
   "deleted-artifacts": "other",

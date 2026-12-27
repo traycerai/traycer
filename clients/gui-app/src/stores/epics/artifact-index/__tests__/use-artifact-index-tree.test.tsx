@@ -1,102 +1,31 @@
-/**
- * `useArtifactIndexTree` over a real session and the fake lane: what it holds
- * and covers as a reader scrolls, expands and leaves.
- */
-import { act, cleanup, renderHook } from "@testing-library/react";
+import {
+  openOn,
+  mount,
+  setWindow,
+  type Opened,
+  type Props,
+} from "./use-artifact-index-tree-test-support";
+import { act, renderHook } from "@testing-library/react";
 import { Profiler, type ReactNode } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   EPIC_INDEX_MAX_RANGES_PER_LEVEL,
   type EpicIndexLevelKey,
 } from "@traycer/protocol/host/epic/index-subscribe";
-import {
-  FakeEpicIndexLane,
-  type FakeIndexEntry,
-} from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { type FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   ROOT_LEVEL,
   SORT_BY_NAME,
   entryOf,
-  indexStreamClientFactory,
   levelKey,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { indexLevelOf, canonicalIndexLevelKey } from "../artifact-index-store";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "../artifact-index-session";
+
 import { TASK_ROOT } from "../artifact-index-tree";
-import {
-  useArtifactIndexTree,
-  type ArtifactIndexTree,
-} from "../use-artifact-index-tree";
+import { useArtifactIndexTree } from "../use-artifact-index-tree";
 import { NO_INDEX_WRITES } from "../index-write-overlay";
 
-interface Opened {
-  readonly lane: FakeEpicIndexLane;
-  readonly session: ArtifactIndexSession;
-  /** Runs the flushes the session scheduled, inside `act`. */
-  settle(): void;
-}
-
-const openedSessions: ArtifactIndexSession[] = [];
-
-function openOn(entries: readonly FakeIndexEntry[]): Opened {
-  const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
-  lane.upsert(entries);
-  const tasks: (() => void)[] = [];
-  const session = createArtifactIndexSession({
-    epicId: "epic-tree-hook",
-    streamClientFactory: indexStreamClientFactory(lane),
-    schedule: (task) => tasks.push(task),
-    // A clock that never moves: no reader is read ahead of, so the pages a
-    // level is read in are exactly its window's.
-    now: () => 0,
-  });
-  openedSessions.push(session);
-  return {
-    lane,
-    session,
-    settle: () => {
-      act(() => {
-        for (
-          let task = tasks.shift();
-          task !== undefined;
-          task = tasks.shift()
-        ) {
-          task();
-        }
-      });
-    },
-  };
-}
-
-interface Props {
-  readonly opened: Opened | null;
-  readonly expanded: ReadonlySet<string>;
-}
-
 const NONE: ReadonlySet<string> = new Set();
-
-function mount(opened: Opened, expanded: ReadonlySet<string>) {
-  const view = { sort: SORT_BY_NAME, writes: NO_INDEX_WRITES };
-  const hook = renderHook(
-    (props: Props) =>
-      useArtifactIndexTree(
-        props.opened?.session ?? null,
-        {
-          ...view,
-          expanded: props.expanded,
-          writes: NO_INDEX_WRITES,
-        },
-        TASK_ROOT,
-      ),
-    { initialProps: { opened, expanded } },
-  );
-  opened.settle();
-  return hook;
-}
 
 function under(artifactId: string): EpicIndexLevelKey {
   return levelKey({ kind: "artifact", artifactId }, SORT_BY_NAME);
@@ -138,18 +67,6 @@ function unwatched(opened: Opened): string[] {
     .flatMap((frame) => frame.levelIds);
 }
 
-function setWindow(
-  opened: Opened,
-  tree: ArtifactIndexTree,
-  start: number,
-  end: number,
-): void {
-  act(() => {
-    tree.setWindow({ start, end });
-  });
-  opened.settle();
-}
-
 /** `a00010` and `a00150` hold children: three and 250. */
 function scrollEntries(): FakeIndexEntry[] {
   return [
@@ -160,11 +77,6 @@ function scrollEntries(): FakeIndexEntry[] {
     ),
   ];
 }
-
-afterEach(() => {
-  cleanup();
-  for (const session of openedSessions.splice(0)) session.dispose();
-});
 
 describe("useArtifactIndexTree: the rows", () => {
   it("counts the root, splices an expanded level in once its row is loaded, and finds a row by level and offset", () => {
@@ -303,6 +215,48 @@ describe("useArtifactIndexTree: the levels it holds", () => {
   });
 });
 
+describe("useArtifactIndexTree: while the index is withheld", () => {
+  it("draws an expanded level's kept rows and follows the window with no watch, then covers both once it ends", () => {
+    const opened = openOn(scrollEntries());
+    const session = opened.session;
+    const expanded: ReadonlySet<string> = new Set(["a00010"]);
+    const hook = renderHook(
+      (props: { readonly expanded: ReadonlySet<string> }) =>
+        useArtifactIndexTree(
+          session,
+          { sort: SORT_BY_NAME, writes: NO_INDEX_WRITES, ...props },
+          TASK_ROOT,
+        ),
+      { initialProps: { expanded } },
+    );
+    opened.settle();
+    setWindow(opened, hook.result.current, 0, 20);
+    hook.rerender({ expanded: NONE });
+    opened.settle();
+    const watches = opened.lane.session.sentOfKind("watch").length;
+
+    act(() => opened.lane.setIndexConfirmed(false));
+    hook.rerender({ expanded });
+    opened.settle();
+    setWindow(opened, hook.result.current, 5, 190);
+
+    expect(hook.result.current.rowAt(11)).toMatchObject({ expansionKey: "x" });
+    expect(opened.lane.session.sentOfKind("watch")).toHaveLength(watches);
+
+    act(() => opened.lane.setIndexConfirmed(true));
+    opened.settle();
+
+    expect(opened.lane.session.sentOfKind("watch")).toHaveLength(watches + 1);
+    expect(lastRanges(opened, under("a00010"))).toEqual([
+      { start: 0, count: 100 },
+    ]);
+    expect(lastRanges(opened, ROOT_LEVEL)).toEqual([
+      { start: 0, count: 100 },
+      { start: 100, count: 100 },
+    ]);
+  });
+});
+
 describe("useArtifactIndexTree: a 24,000-row root", () => {
   it("holds at most four ranges of the level, wherever the reader is", () => {
     const opened = openOn(rootEntries(24_000));
@@ -377,64 +331,6 @@ describe("useArtifactIndexTree: the row an expanded level hangs from", () => {
       expansionKey: "a00299",
     });
     expect(unwatched(opened)).toEqual([]);
-  });
-});
-
-describe("useArtifactIndexTree: one expanded row on every page", () => {
-  const PAGES = 140;
-
-  /** 14,000 root rows; the one at offset 50 of every page holds a child. */
-  function expandedEveryPage(): FakeIndexEntry[] {
-    return [
-      ...rootEntries(PAGES * 100),
-      ...Array.from({ length: PAGES }, (_, page) =>
-        entryOf(`k${String(page).padStart(3, "0")}`, {
-          parentId: `a${String(page * 100 + 50).padStart(5, "0")}`,
-        }),
-      ),
-    ];
-  }
-
-  it("keeps the 140 anchor rows and their levels through a one-row scroll of every page, holding no whole pages around them", () => {
-    const opened = openOn(expandedEveryPage());
-    const parents = Array.from(
-      { length: PAGES },
-      (_, page) => `a${String(page * 100 + 50).padStart(5, "0")}`,
-    );
-    const hook = mount(opened, new Set(parents));
-
-    for (let page = 0; page < PAGES; page += 1) {
-      // Twice: the row is loaded by the first, and its child opens by the second.
-      for (let again = 0; again < 2; again += 1) {
-        const at = hook.result.current.indexOf(ROOT_LEVEL, page * 100 + 50);
-        setWindow(opened, hook.result.current, at ?? 0, (at ?? 0) + 1);
-      }
-    }
-
-    const tree = hook.result.current;
-    expect(tree.count).toBe(PAGES * 100 + PAGES);
-    for (const [page, id] of parents.entries()) {
-      expect(
-        tree.rowAt(tree.indexOf(ROOT_LEVEL, page * 100 + 50) ?? -1),
-      ).toMatchObject({
-        expansionKey: id,
-        expanded: true,
-      });
-    }
-    const held = Object.values(opened.session.store.getState().levels).reduce(
-      (rows, level) =>
-        rows +
-        level.ranges.reduce((total, range) => total + range.rows.length, 0),
-      0,
-    );
-    // The cache bound, the pages being read (a page of the root, one row of
-    // each child level) and the anchors: not the 14,000 rows of the root.
-    expect(held).toBeLessThanOrEqual(12_800 + 400 + PAGES);
-    const root = indexLevelOf(
-      opened.session.store.getState(),
-      canonicalIndexLevelKey(ROOT_LEVEL),
-    );
-    expect(root?.ranges.length).toBeGreaterThanOrEqual(PAGES);
   });
 });
 

@@ -25,6 +25,7 @@ import {
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
 import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
+import { hostRpcRegistry } from "../../../host/registry";
 import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
   defineStreamRpcContract,
@@ -45,6 +46,8 @@ import {
   NOISE_PROLOGUE,
   QosClass,
   SESSION_CAPABILITY_RESUME,
+  SESSION_CAPABILITY_BODY_COMPRESSION,
+  SESSION_CAPABILITY_CREDENTIAL_UPDATE,
   SESSION_CAPABILITY_TUNNEL_STREAMS,
   SESSION_CONTROL_STREAM_ID,
   sessionOpenPayloadSchema,
@@ -87,6 +90,7 @@ import {
   RESUME_MASK_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
   RECONNECT_MAX_BACKOFF_MS,
+  RECONNECT_STABLE_RESET_MS,
 } from "../config";
 import type { RemoteDialInterest } from "../../dial-priority";
 import type { AttachGrantProvider, AttachGrantProvision } from "../grant";
@@ -145,6 +149,7 @@ const rpcRegistry: VersionedRpcRegistry = defineFloorAwareVersionedRpcRegistry(
         downgradePathsFromLatest: {},
       },
     },
+    "host.fileTransfer.read": hostRpcRegistry["host.fileTransfer.read"],
   },
 );
 
@@ -356,6 +361,7 @@ class FakeRelay {
   readonly legs: Leg[] = [];
   readonly sessions: HostSession[] = [];
   readonly dialTimes: number[] = [];
+  readonly resumeTimes: number[] = [];
   readonly clientFrames: ClientFrameRecord[] = [];
   readonly resumes: ResumePayload[] = [];
   readonly openPayloads: SessionOpenPayload[] = [];
@@ -376,6 +382,8 @@ class FakeRelay {
   holdUnary = false;
   /** The text a session FATAL carries. */
   fatalReason = "the host said so";
+  advertiseCredentialUpdate = false;
+  advertiseBodyCompression = false;
   autoTick = true;
   /** Tunnel streams wait for their end's `accept()` instead of being accepted on SUBSCRIBE. */
   holdTunnelAccept = false;
@@ -648,6 +656,7 @@ class FakeRelay {
         throw new Error("the client sent a malformed RESUME");
       }
       this.resumes.push(resume);
+      this.resumeTimes.push(Date.now());
       await this.answerResume(session, resume);
       return;
     }
@@ -683,6 +692,12 @@ class FakeRelay {
           capabilities: [
             SESSION_CAPABILITY_RESUME,
             SESSION_CAPABILITY_TUNNEL_STREAMS,
+            ...(this.advertiseCredentialUpdate
+              ? [SESSION_CAPABILITY_CREDENTIAL_UPDATE]
+              : []),
+            ...(this.advertiseBodyCompression
+              ? [SESSION_CAPABILITY_BODY_COMPRESSION]
+              : []),
           ],
         },
         binary: null,
@@ -852,12 +867,13 @@ function buildEvidence(relay: FakeRelay): EvidenceSpies {
 
 function hostAuth(
   revalidate: FixtureConfig["revalidate"],
-  readBearer: () => string,
+  readBearer: () => string | null,
 ): RemoteSessionAuth {
   return {
     missingOpenAuthCause: "missing-host-credential",
     readOpenAuth: (attachGrant) => {
       const bearer = readBearer();
+      if (bearer === null) return null;
       return {
         bearer,
         authz: { v: 1, grant: attachGrant.grant },
@@ -896,7 +912,7 @@ interface Fixture {
   readonly readinessLost: Mock<() => void>;
   readonly recovered: Mock<() => void>;
   readonly stopRecoveryObservation: () => void;
-  readonly setOpenBearer: (bearer: string) => void;
+  readonly setOpenBearer: (bearer: string | null) => void;
 }
 
 const opened: Session[] = [];
@@ -943,6 +959,8 @@ async function advanceUntil(
 interface FixtureConfig {
   readonly dialDemand?: RemoteDialInterest;
   readonly issueKeys: boolean;
+  readonly advertiseCredentialUpdate?: boolean;
+  readonly advertiseBodyCompression?: boolean;
   /** The credential revalidation an UNAUTHORIZED session fatal runs, or none. */
   readonly revalidate: (() => Promise<RemoteSessionAuthRecoveryOutcome>) | null;
   readonly identityAdmitted: () => boolean;
@@ -951,6 +969,8 @@ interface FixtureConfig {
 async function readyFixture(config: FixtureConfig): Promise<Fixture> {
   const relay = new FakeRelay();
   relay.issueKeys = config.issueKeys;
+  relay.advertiseCredentialUpdate = config.advertiseCredentialUpdate ?? false;
+  relay.advertiseBodyCompression = config.advertiseBodyCompression ?? false;
   const spies = buildEvidence(relay);
   const grants = vi.fn<AttachGrantProvider>(() =>
     Promise.resolve({
@@ -959,7 +979,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
     }),
   );
   let nextRequestId = 0;
-  let openBearer = "relink-bearer";
+  let openBearer: string | null = "relink-bearer";
   const session: Session = new RemoteSession({
     hostId: HOST_ID,
     showsNobodySignedIn: false,
@@ -1397,6 +1417,34 @@ describe("RemoteSession relink on an own-leg loss", () => {
     vi.restoreAllMocks();
   });
 
+  it("rejects a batched read before sending a frame to a peer without the method", async () => {
+    const { relay, session } = await readyFixture(LIVE);
+    const { manifest } = relay.openPayloads[0];
+    const method = "host.fileTransfer.read";
+    expect(manifest.optionalRpc[method]).toEqual({ major: 1, minor: 0 });
+    expect(manifest.rpc[method]).toBeUndefined();
+    const leg = relay.currentLeg();
+    const sent = leg.binarySends;
+    await expect(
+      session.sendUnary(
+        method,
+        {
+          epicId: "epic",
+          sourcePath: "/source",
+          reads: [{ relativePath: "file", offset: 0, length: 1 }],
+        },
+        null,
+        null,
+        null,
+        undefined,
+        false,
+        null,
+      ),
+    ).rejects.toMatchObject({ code: "E_HOST_UNSUPPORTED", method });
+    await settleNoise();
+    expect(leg.binarySends).toBe(sent);
+  });
+
   describe("entry paths keep the session and claim it back", () => {
     interface EntryPath {
       readonly name: string;
@@ -1577,6 +1625,244 @@ describe("RemoteSession relink on an own-leg loss", () => {
   });
 
   describe("the claim is answered with the same session id", () => {
+    // Six refused claims reach the capped rung. With jitter pinned halfway,
+    // the ordinary delay is 22.5 seconds and the shortened one is 750 ms.
+    const capped = { refusedClaims: 6, fixture: null };
+
+    interface CompressedRefusalConfig {
+      readonly finalBearer: string | null;
+      readonly refusedClaims: number;
+      readonly fixture: Fixture | null;
+    }
+
+    async function queueCompressedCredentialRefusal(
+      config: CompressedRefusalConfig,
+    ): Promise<{ readonly fixture: Fixture; readonly held: HostSession }> {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const fixture =
+        config.fixture ??
+        (await readyFixture({
+          ...LIVE,
+          advertiseCredentialUpdate: true,
+          advertiseBodyCompression: true,
+        }));
+      const { relay, session, grants } = fixture;
+      const held = relay.host();
+      relay.plan = [
+        ...Array.from(
+          { length: config.refusedClaims },
+          () => "refuse" as const,
+        ),
+        "ack",
+      ];
+      let renewals = 0;
+      grants.mockImplementation(() => {
+        if (renewals <= config.refusedClaims) {
+          renewals += 1;
+          fixture.setOpenBearer(`${"example".repeat(720)}${renewals}`);
+          // Mint and store announcement both queue while the claim holds
+          // the scheduler. A later rotation cannot rewrite the compressed seq.
+          session.notifyBearerRotated();
+          session.notifyBearerRotated();
+          if (renewals === config.refusedClaims + 1) {
+            fixture.setOpenBearer(config.finalBearer);
+          }
+        }
+        return Promise.resolve(OK_GRANT);
+      });
+      const nextResumeCount = relay.resumes.length + 1;
+      relay.dropLeg(1006, "test outage");
+      await advanceUntil(
+        () => relay.resumes.length === nextResumeCount,
+        120_000,
+      );
+      await held.queue;
+      await settleNoise();
+      return { fixture, held };
+    }
+
+    it("rebuilds promptly when a compressed credential update changed during a claim", async () => {
+      const { fixture, held } = await queueCompressedCredentialRefusal({
+        finalBearer: "current-replacement-token",
+        ...capped,
+      });
+      const { relay, session, statuses, grants } = fixture;
+      const resumedAt = relay.resumeTimes[0] ?? -1;
+      await advanceUntil(
+        () => relay.openPayloads.length === 2 && session.isReady(),
+        30_000,
+      );
+      await until(() => fixture.ticks.length === 2);
+
+      const updatesOnWire = relay.clientFrames.filter(
+        ({ type }) => type === MuxFrameType.CREDENTIAL_UPDATE,
+      );
+      expect(statuses).toContainEqual(CONTINUED);
+      expect(updatesOnWire).toHaveLength(0);
+      expect(relay.legs).toHaveLength(9);
+      expect(relay.openPayloads[1]?.bearer).toBe("current-replacement-token");
+      expect(relay.legs[7]?.claim).toBe(claimOf(held));
+      expect(relay.legs[8]?.claim).toBeNull();
+      expect((relay.dialTimes[8] ?? -1) - resumedAt).toBe(750);
+      expect(relay.subscribedStreams).toHaveLength(2);
+      expect(grants).toHaveBeenCalledTimes(9);
+    });
+
+    it("waits while the credential is missing, then collapses a renewal burst to one fresh attach", async () => {
+      const { fixture } = await queueCompressedCredentialRefusal({
+        finalBearer: null,
+        ...capped,
+      });
+      const { relay, session, grants } = fixture;
+      const legsWhileMissing = relay.legs.length;
+      const grantsWhileMissing = grants.mock.calls.length;
+      session.notifyBearerRotated();
+      await step(2_000);
+      expect(relay.legs).toHaveLength(legsWhileMissing);
+      expect(grants).toHaveBeenCalledTimes(grantsWhileMissing);
+
+      fixture.setOpenBearer("renewed-current-token");
+      const announcedAt = Date.now();
+      session.notifyBearerRotated();
+      session.notifyBearerRotated();
+      fixture.setOpenBearer("current-at-dial");
+      session.notifyBearerRotated();
+      await advanceUntil(
+        () => relay.openPayloads.length === 2 && session.isReady(),
+        5_000,
+      );
+
+      expect(relay.legs).toHaveLength(legsWhileMissing + 1);
+      expect(relay.legs.at(-1)?.claim).toBeNull();
+      expect((relay.dialTimes[legsWhileMissing] ?? -1) - announcedAt).toBe(750);
+      expect(relay.openPayloads[1]?.bearer).toBe("current-at-dial");
+      expect(
+        relay.clientFrames.filter(
+          ({ type }) => type === MuxFrameType.CREDENTIAL_UPDATE,
+        ),
+      ).toHaveLength(0);
+    });
+
+    it("does not revive a closed session during the early retry delay", async () => {
+      const { fixture } = await queueCompressedCredentialRefusal({
+        ...capped,
+        finalBearer: "available",
+      });
+      const { session, relay, grants } = fixture;
+      const legs = relay.legs.length;
+      const attempts = grants.mock.calls.length;
+      session.close();
+      session.notifyBearerRotated();
+      await step(RECONNECT_MAX_BACKOFF_MS + 1);
+      expect(relay.legs).toHaveLength(legs);
+      expect(grants).toHaveBeenCalledTimes(attempts);
+    });
+
+    it("keeps missing credentials from sending OPEN on the ordinary fallback", async () => {
+      const { fixture } = await queueCompressedCredentialRefusal({
+        finalBearer: null,
+        ...capped,
+      });
+      const { relay, session } = fixture;
+      const legsBeforeFallback = relay.legs.length;
+      const grantsBeforeFallback = fixture.grants.mock.calls.length;
+      await step(12_000);
+      expect(fixture.grants).toHaveBeenCalledTimes(grantsBeforeFallback);
+      await step(18_000);
+      session.notifyBearerRotated();
+
+      expect(relay.legs).toHaveLength(legsBeforeFallback + 1);
+      expect(relay.openPayloads).toHaveLength(1);
+      expect(fixture.grants).toHaveBeenCalledTimes(grantsBeforeFallback + 1);
+      expect(session.isClosed()).toBe(false);
+    });
+
+    it("withdrawal during the collapsed delay prevents OPEN and close ignores a stale renewal", async () => {
+      const { fixture } = await queueCompressedCredentialRefusal({
+        finalBearer: null,
+        ...capped,
+      });
+      const { relay, session, grants } = fixture;
+      const before = grants.mock.calls.length;
+      fixture.setOpenBearer("temporary-replacement-token");
+      session.notifyBearerRotated();
+      fixture.setOpenBearer(null);
+      session.notifyBearerRotated();
+      await step(1_000);
+
+      expect(relay.openPayloads).toHaveLength(1);
+      expect(grants).toHaveBeenCalledTimes(before + 1);
+      const dialsAfterWithdrawal = relay.legs.length;
+      const grantsAfterWithdrawal = grants.mock.calls.length;
+      session.close();
+      fixture.setOpenBearer("stale-after-close");
+      session.notifyBearerRotated();
+      await step(RECONNECT_MAX_BACKOFF_MS + 1);
+
+      expect(relay.legs).toHaveLength(dialsAfterWithdrawal);
+      expect(grants).toHaveBeenCalledTimes(grantsAfterWithdrawal);
+      expect(relay.openPayloads).toHaveLength(1);
+    });
+
+    it("spends the quick retry once, then restores it only after a stable-ready interval", async () => {
+      const { fixture } = await queueCompressedCredentialRefusal({
+        finalBearer: "current-replacement-token",
+        ...capped,
+      });
+      const { relay, session, grants } = fixture;
+      await advanceUntil(
+        () => relay.openPayloads.length === 2 && session.isReady(),
+        5_000,
+      );
+
+      const secondOutageAt = Date.now();
+      const resumesBeforeSecond = relay.resumes.length;
+      const legsBeforeSecond = relay.legs.length;
+      const grantsBeforeSecondDrop = grants.mock.calls.length;
+      await queueCompressedCredentialRefusal({
+        finalBearer: "second-current-token",
+        refusedClaims: 0,
+        fixture,
+      });
+      expect(relay.resumeTimes[resumesBeforeSecond]).toBeGreaterThanOrEqual(
+        secondOutageAt + 20_000,
+      );
+      expect(relay.legs.length).toBe(legsBeforeSecond + 1);
+      await step(12_000);
+      const grantsAfterSecondResume = grants.mock.calls.length;
+      expect(grantsAfterSecondResume).toBe(grantsBeforeSecondDrop + 1);
+
+      await advanceUntil(
+        () => relay.openPayloads.length === 3 && session.isReady(),
+        18_000,
+      );
+      expect(
+        (relay.dialTimes[legsBeforeSecond + 1] ?? -1) -
+          (relay.resumeTimes[resumesBeforeSecond] ?? -1),
+      ).toBe(22_500);
+      await step(RECONNECT_STABLE_RESET_MS + 1);
+
+      const thirdOutageAt = Date.now();
+      const legsBeforeStableRetry = relay.legs.length;
+      const resumesBeforeStableRetry = relay.resumes.length;
+      await queueCompressedCredentialRefusal({
+        finalBearer: "after-stable-token",
+        refusedClaims: 6,
+        fixture,
+      });
+      expect(relay.dialTimes[legsBeforeStableRetry]).toBe(thirdOutageAt);
+      await advanceUntil(
+        () => relay.openPayloads.length === 4 && session.isReady(),
+        10_000,
+      );
+
+      expect(relay.legs.length).toBe(legsBeforeStableRetry + 8);
+      expect(
+        (relay.dialTimes[legsBeforeStableRetry + 7] ?? -1) -
+          (relay.resumeTimes[resumesBeforeStableRetry] ?? -1),
+      ).toBe(750);
+    });
+
     class DialDemand implements RemoteDialInterest {
       private readonly listeners = new Set<() => void>();
       private chat: boolean;

@@ -1171,7 +1171,7 @@ beforeEach(() => {
   useProvidersFocusStore.getState().clearFocusHarnessId();
   useProvidersFocusStore.getState().clearFocusTab();
   // Both are written by the popover's Settings jumps - the reveal request the
-  // rail gear arms for Customization's Usage and resources group, and the viewed host the
+  // rail gear arms for Appearance's Usage and resources group, and the viewed host the
   // per-provider links carry across. Neither is reset by the render, so a
   // leftover from the previous case would let an assertion pass on it.
   useSettingsSearchStore.setState({ pendingReveal: null });
@@ -4174,7 +4174,7 @@ describe("<RateLimitPopover /> rail settings", () => {
     setSystemTabModalApi(null);
   });
 
-  it("opens Customization on Usage and resources and closes the popover from the rail gear", () => {
+  it("opens Appearance on Usage and resources and closes the popover from the rail gear", () => {
     const openSettings = vi.fn<(opts: OpenSettingsModalOpts) => void>();
     publishOpener(openSettings);
 

@@ -75,7 +75,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 
-const taskSelection = vi.hoisted(() => ({ enabled: false }));
+const taskSelection = vi.hoisted(() => ({ enabled: true }));
 vi.mock(
   "@traycer-clients/shared/host-transport/served-stream-majors",
   async (importOriginal) => ({
@@ -145,6 +145,8 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
   },
 }));
 vi.mock("@/lib/epic-selectors", () => ({
+  // Drawn while the index is withheld, before the task reselects.
+  useArtifactById: () => null,
   useEpicArtifactBodyLease: () => undefined,
   useEpicCommentRoomAvailability: () => ({ kind: "checking" as const }),
 }));
@@ -520,7 +522,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
   afterEach(() => {
     cleanup();
     disposeIndexLaneRig();
-    taskSelection.enabled = false;
+    taskSelection.enabled = true;
     mocks.sessionClient = null;
   });
 
@@ -1002,6 +1004,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
 
     act(() => {
       rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
     });
     held.open();
 
@@ -1102,6 +1105,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
 
     act(() => {
       rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
     });
 
     expect(
@@ -1376,6 +1380,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
 
     act(() => {
       rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
     });
 
     await waitFor(() =>
@@ -1860,7 +1865,10 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     it.each([
       [
         "the authority epoch changes with the same head",
-        () => rig.lane.changeAuthorityEpoch("epoch-2"),
+        () => {
+          rig.lane.changeAuthorityEpoch("epoch-2");
+          rig.serveCurrentEpoch();
+        },
       ],
       ["the artifact is removed", () => rig.lane.remove([markerOf("page")])],
       [
@@ -1902,6 +1910,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
 
       act(() => {
         rig.lane.changeAuthorityEpoch("epoch-2");
+        rig.serveCurrentEpoch();
       });
 
       expect(reply.isCurrent?.()).toBe(false);

@@ -1,10 +1,14 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, screen } from "@testing-library/react";
-import { act, type ReactNode } from "react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { useState, type ReactNode } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
@@ -20,7 +24,11 @@ import {
   RETURN_TO_TARGET_STABILITY_MS,
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remote/pool-session-presence";
-import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/index";
+import { hasOpenRemoteSession } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import {
+  hasReadyRemoteSession,
+  retireAllRemoteSessions,
+} from "@traycer-clients/shared/host-transport/remote/index";
 import { FakeRelayHost } from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
 import { REMOTE_SESSION_LINGER_MS } from "@traycer/protocol/host-transport/remote/config";
 import {
@@ -34,10 +42,24 @@ import {
 } from "./host-runtime-relay-fixture";
 import { relayFactoryHarness } from "./relay-factory-harness";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { PoolSessionMount } from "@/providers/pool-session-mount";
+import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
+import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
+import { rememberHosts } from "@/lib/host/remembered-hosts";
+import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import { rememberedHostsKey } from "@/lib/persist";
+import { isMobileApp, setMobileApp } from "@/lib/mobile-app";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  disposeAllChatSessions,
+  useChatSessionHandleForContainer,
+} from "@/lib/registries/chat-session-registry";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { installAuthValidationFetch } from "../../../__tests__/test-browser-apis";
+
+vi.unmock("@/lib/host/use-durable-stream-transport");
 
 vi.mock(
   "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory",
@@ -80,15 +102,16 @@ const SERVING_ID = "remote-serving";
 let relay: FakeRelayHost;
 let authority: TestAuthority;
 let clock: FakeAuthorityClock;
-let listed: "connectable" | "offline";
+let listed: "connectable" | "offline" | "unknown";
 let grantFetches: () => number;
 let binding: HostRuntimeBinding<HostRpcRegistry> | null;
 let restoreFetch: (() => void) | null;
 let poolSessionSeq: number;
 let listedRows: RemoteHostDirectoryEntry[];
+let sandbox: RemoteHostDirectoryEntry["sandbox"];
 
 function rowFor(): RemoteHostDirectoryEntry {
-  const base = remoteEntry(REMOTE_ID, null);
+  const base = remoteEntry(REMOTE_ID, sandbox);
   const connectable = listed === "connectable";
   return {
     ...base,
@@ -172,6 +195,7 @@ beforeEach(() => {
   binding = null;
   poolSessionSeq = 0;
   listedRows = [];
+  sandbox = null;
   const restoreValidation = installAuthValidationFetch();
   const validationFetch = globalThis.fetch;
   grantFetches = installAttachGrantFetch(
@@ -194,6 +218,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  for (let i = 1; i <= poolSessionSeq; i += 1) {
+    poolSessionPresence.sessionLost(POOL_HOST_ID, `pool-session-${i}`);
+  }
   retireAllRemoteSessions();
   relayFactoryHarness.delegate = null;
   restoreFetch?.();
@@ -442,4 +469,245 @@ describe("return watch of a computer whose lease died offline while its row read
     expect(screen.getByTestId("x-status").textContent).toBe("reachable");
     window.unmount();
   });
+});
+
+describe("the active task on a phone", () => {
+  const wasMobile = isMobileApp();
+
+  beforeEach(() => {
+    setMobileApp(true);
+  });
+
+  afterEach(() => {
+    disposeAllChatSessions();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    setMobileApp(wasMobile);
+  });
+
+  it("dials only the online computer from a remembered fleet while the registry is pending", async () => {
+    const hosts = Array.from({ length: 97 }, (_, index): HostListItem => {
+      const row =
+        index === 0 ? rowFor() : remoteEntry(`retired-${index}`, null);
+      return {
+        hostId: row.hostId,
+        displayName: row.label,
+        kind: "personal",
+        platform: "Linux",
+        createdAt: "2026-08-01T00:00:00.000Z",
+        updatePolicy: "manual",
+        publicKey: row.publicKey,
+        pqPublicKey: row.pqPublicKey,
+        owner: { kind: "user", id: USER_ID },
+        status: {
+          ...row.remoteStatus,
+          connectivity: index === 0 ? "connectable" : "offline",
+        },
+      };
+    });
+    rememberHosts(USER_ID, hosts);
+    openChatTab();
+    authority.fleet.publish(
+      authority.identity.current().generation,
+      null,
+      hosts.map(({ hostId }) => fleetHost(hostId, "remote")),
+    );
+    const registry = Promise.withResolvers<Response>();
+    const originalFetch = globalThis.fetch;
+    const grants: string[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+        );
+        if (url.pathname === "/api/v3/hosts") return registry.promise;
+        const grant = /^\/api\/v3\/hosts\/([^/]+)\/attach-grant$/.exec(
+          url.pathname,
+        );
+        if (grant) grants.push(grant[1]);
+        return originalFetch(input, init);
+      });
+    try {
+      const view = await mountRuntimeWindow({
+        runnerHost: await signedInRunnerHost(),
+        authority,
+        rows: null,
+        awaitedHostId: REMOTE_ID,
+        children: <EpicSessionControllerBridge />,
+        onBinding: (current) => {
+          binding = current;
+        },
+      });
+      poolServes();
+      await vi.waitFor(() =>
+        expect(hasReadyRemoteSession(REMOTE_ID)).toBe(true),
+      );
+      expect(binding?.directory.awaitsFirstListing()).toBe(true);
+      expect(grants).toEqual([REMOTE_ID]);
+      expect(
+        binding?.directory
+          .snapshot()
+          .filter((row) => dialableHostEndpoint(row) !== null)
+          .map((row) => row.hostId),
+      ).toEqual([REMOTE_ID]);
+      view.unmount();
+    } finally {
+      registry.resolve(Response.json({ hosts: [] }));
+      fetchSpy.mockRestore();
+      window.localStorage.removeItem(rememberedHostsKey(USER_ID));
+    }
+  });
+
+  function openChatTab() {
+    // The directory has its row before the authority picks a serving peer
+    // or starts a return watch of its own.
+    authority.fleet.publish(authority.identity.current().generation, null, []);
+    const canvas = useEpicCanvasStore.getState();
+    const tab = canvas.openEpicTab("task", "Task");
+    canvas.openTileInTab(tab, {
+      id: "chat",
+      instanceId: "chat-tile",
+      type: "chat",
+      name: "Chat",
+      hostId: REMOTE_ID,
+    });
+    return tab;
+  }
+
+  it("attaches only on activation, before the task opens, and the chat adopts that connection", async () => {
+    const tab = openChatTab();
+    useEpicCanvasStore.getState().openEpicTab("other", "Other");
+    function Task() {
+      const [loaded, setLoaded] = useState(false);
+      useChatSessionHandleForContainer("task", "chat", REMOTE_ID, loaded);
+      return (
+        <button type="button" onClick={() => setLoaded(true)}>
+          Show chat
+        </button>
+      );
+    }
+    const window = await mountWindow(
+      await signedInRunnerHost(),
+      <>
+        <EpicSessionControllerBridge />
+        <Task />
+      </>,
+    );
+    expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(true);
+    expect(useSelectionAuthorityStore.getState().servingPeer).toBeNull();
+    expect(grantFetches()).toBe(0);
+    act(() => useEpicCanvasStore.getState().setActiveTab(tab));
+    await vi.waitFor(() => expect(hasReadyRemoteSession(REMOTE_ID)).toBe(true));
+    expect(relay.subscribeParams).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Show chat" }));
+    await vi.waitFor(() =>
+      expect(relay.subscribeParams).toContainEqual(
+        expect.objectContaining({ chatId: "chat" }),
+      ),
+    );
+    expect(relay.attachGrants).toHaveLength(1);
+    window.unmount();
+  });
+
+  it("leaves a suspended sandbox alone even when its last listing said connectable", async () => {
+    sandbox = { ...sandboxFacts(null), state: "suspended" };
+    openChatTab();
+    const window = await mountWindow(
+      await signedInRunnerHost(),
+      <EpicSessionControllerBridge />,
+    );
+    await advance(ESTABLISHING_DEADLINE_MS);
+    expect(grantFetches()).toBe(0);
+    window.unmount();
+  });
+
+  it("lets the warm session expire when no tile adopts it", async () => {
+    openChatTab();
+    const window = await mountWindow(
+      await signedInRunnerHost(),
+      <EpicSessionControllerBridge />,
+    );
+    await vi.waitFor(() => expect(hasReadyRemoteSession(REMOTE_ID)).toBe(true));
+    await advance(REMOTE_SESSION_LINGER_MS + 1);
+    expect(hasOpenRemoteSession(REMOTE_ID, USER_ID)).toBe(false);
+    window.unmount();
+  });
+
+  it.each(["never served", "served briefly"])(
+    "paces closed pool sessions while a task waits for a peer (%s)",
+    async (history) => {
+      listed = "offline";
+      useEpicCanvasStore.getState().openEpicTab("task", "Task");
+      const window = await mountWindow(
+        await signedInRunnerHost(),
+        <PoolSessionMount />,
+      );
+      expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(true);
+      for (const delay of [0, 1_000, 2_000, 4_000, 8_000]) {
+        if (history === "served briefly") {
+          const id = poolServes();
+          await advance(0);
+          expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+            kind: "pool",
+          });
+          act(() => poolSessionPresence.sessionLost(POOL_HOST_ID, id));
+        }
+        act(() => retireAllRemoteSessions());
+        expect(useSelectionAuthorityStore.getState().servingPeer).toBeNull();
+        if (delay > 0) await advance(delay - 1);
+        expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(false);
+        await advance(delay === 0 ? 0 : 1);
+        expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(true);
+      }
+      window.unmount();
+    },
+  );
+
+  it.each(["fresh row", "network return"])(
+    "retries a failed grant immediately on %s",
+    async (signal) => {
+      listed = "unknown";
+      openChatTab();
+      const runner = await signedInRunnerHost();
+      const originalFetch = globalThis.fetch;
+      let failed = false;
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation((input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (!failed && url.endsWith(`/hosts/${REMOTE_ID}/attach-grant`)) {
+            failed = true;
+            return Promise.resolve(
+              new Response("unavailable", { status: 503 }),
+            );
+          }
+          return originalFetch(input, init);
+        });
+      try {
+        const window = await mountWindow(
+          runner,
+          <EpicSessionControllerBridge />,
+        );
+        await vi.waitFor(() => expect(failed).toBe(true));
+        await advance(0);
+        expect(grantFetches()).toBe(0);
+        if (signal === "fresh row") {
+          listed = "connectable";
+          await act(async () => {
+            await binding?.directory.refresh();
+          });
+        } else {
+          act(() => runner.emitNetworkPathChanged());
+        }
+        await advance(0);
+        expect(grantFetches()).toBe(1);
+        await vi.waitFor(() =>
+          expect(hasReadyRemoteSession(REMOTE_ID)).toBe(true),
+        );
+        window.unmount();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
 });

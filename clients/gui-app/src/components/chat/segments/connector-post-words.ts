@@ -1,0 +1,117 @@
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
+import {
+  capitalized,
+  threadNumber,
+} from "@/components/chat/external-sender-label";
+import {
+  conversationName,
+  conversationNumber,
+  placeName,
+} from "@/components/task-bots/bot-channels/listening/listening-names";
+
+/**
+ * Where a post went, as its line names it: the thread's short name ("KAN-9"),
+ * else the place, else the service, for a place it gave no name and for a
+ * private chat in Telegram.
+ */
+export function postPlaceName({
+  place,
+  provider,
+  thread,
+  threadReference,
+}: ConnectorPostStamp): string {
+  const name =
+    provider === "telegram" && place.kind === "direct"
+      ? ""
+      : conversationName(place.name, provider === "github" ? thread : null);
+  return (
+    threadReference ??
+    place.threadKey ??
+    (name || connectorProviderLabel(provider))
+  );
+}
+
+/** Nobody adds a bot to a team in Linear. A place with no name can have its id there. */
+function notInLinear(
+  { id, name, kind }: ConnectorPostStamp["place"],
+  botName: string,
+): string {
+  const unnamed = kind === "issue" ? "this issue" : "this team";
+  const place = name === "" || name === id ? unnamed : name;
+  return `${capitalized(botName)} can’t post in ${place}.`;
+}
+
+/** What a place is called in a service without channels. The computer calls one it can't find public or a team. */
+const PLACE_NOUNS: ReadonlyMap<string, string> = new Map([
+  ["github", "repository"],
+  ["gitlab", "project"],
+  ["jira", "project"],
+  ["telegram", "chat"],
+]);
+
+function notInPlace(
+  { provider, place }: ConnectorPostStamp,
+  botName: string,
+  service: string,
+): string {
+  if (provider === "linear") return notInLinear(place, botName);
+  const { name, kind } = place;
+  if (name !== "" || kind === "private" || kind === "direct")
+    return `Not in ${placeName(name, kind)}. Add ${botName} there in ${service}.`;
+
+  // Without a name, the id itself may be wrong.
+  const own = kind === "issue" ? undefined : PLACE_NOUNS.get(provider);
+  const noun = own ?? placeName(name, kind).replace(/^an? /u, "");
+  const missing = `Couldn’t find that ${noun} in ${service}.`;
+  return own === undefined && (kind === "public" || kind === "team")
+    ? `${missing} If it’s private, add ${botName} there.`
+    : missing;
+}
+
+/** The merge request or issue beside that name, where the service has one. */
+export function postPlaceNumber(post: ConnectorPostStamp): string | null {
+  return post.place.name.length === 0
+    ? null
+    : threadNumber(post.provider, post.thread);
+}
+
+/** Why a post did not go out, as its line says it. */
+export function postFailureText(
+  post: ConnectorPostStamp,
+  botName: string,
+): string {
+  const service = connectorProviderLabel(post.provider);
+  const { name, kind } = post.place;
+  switch (post.cause) {
+    case "not_in_place":
+      return notInPlace(post, botName, service);
+    case "place_archived":
+      return `${name || capitalized(placeName(name, kind))} is archived`;
+    case "refused": {
+      const reason = post.reason ?? `${service} refused it`;
+      return post.provider !== "github" ||
+        conversationNumber(post.thread) === null
+        ? reason
+        : `Not sent to ${postPlaceName(post)}. ${reason}`;
+    }
+    case "no_answer":
+    case null:
+      // Only these two messages confirm that the computer never sent the post.
+      if (
+        post.cause === "no_answer" &&
+        post.provider === "github" &&
+        (post.reason === "The comment wasn’t sent" ||
+          post.reason === "It wasn’t sent to GitHub")
+      )
+        return post.reason;
+      return post.threadReference === undefined
+        ? `${service} didn’t answer`
+        : `Couldn’t send to ${post.threadReference}`;
+  }
+}
+
+/** Whether sending the same post again can help. */
+export function canRetryPost(post: ConnectorPostStamp): boolean {
+  return post.cause === "no_answer" || post.cause === "not_in_place";
+}

@@ -1,4 +1,3 @@
-import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import type { ChatMessageScrollRequest } from "@/components/chat/chat-messages";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
@@ -67,6 +66,7 @@ export function chatTimelineGetItemType(item: TranscriptListRow): string {
     return `placeholder:${item.entry === null ? "unknown" : item.entry.role}`;
   }
   if (item.kind === "fold") return "old-history-fold";
+  if (item.outsideFold?.head?.open === false) return "outside-fold";
   const model = item.model;
   if (model.role === "user") {
     return model.agentSenderInfo === null ? "user:human" : "user:a2a";
@@ -114,26 +114,6 @@ export function chatTimelineRowKeyForBlock(
     cuts,
     assistantTurnPartIndexOfSegment(message.segments, blockId),
   );
-}
-
-/**
- * Where the list draws a block a navigation names: the skills line that took
- * its change in, which can stand in an earlier message's row, and the named
- * place for every other block.
- */
-export function drawnChatBlock(
-  messages: ReadonlyArray<ChatMessageModel>,
-  named: { readonly messageId: string; readonly blockId: string | null },
-): { readonly messageId: string; readonly blockId: string | null } {
-  for (const { id, segments } of messages) {
-    const line = segments.find((segment) =>
-      courierSkillChangesOf(segment)?.some(
-        ({ blockId }) => blockId === named.blockId,
-      ),
-    );
-    if (line !== undefined) return { messageId: id, blockId: line.id };
-  }
-  return named;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useEffect, useState, type ReactNode } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { EnvironmentConfigurationGuideGetResponseV11 } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -81,7 +82,7 @@ export function TeamGuide(): ReactNode {
   const [picking, setPicking] = useState(false);
   // Traycer cloud answers for the guide; in a build without it, the picked host.
   const client = useConfigurationReadClient();
-  const hostId = client.getActiveHostId();
+  const hostId = useRequesterHostId(client);
   const fromCloud = hostId === POOL_HOST_ID;
   const supported = useHostMethodSupport(
     hostId,
@@ -180,7 +181,7 @@ function GuideOnHost({
   const read = useBoundedRead(query);
   const canEdit = useCanEditConfiguration();
   const writable = useHostSupportsMethod(
-    target.client.getActiveHostId(),
+    useRequesterHostId(target.client),
     "environment.configuration.guide.set",
   );
   const data = environmentReadData(query);
@@ -310,7 +311,7 @@ function TeamGuideEditor(props: {
   const teamName = useConfigurationName();
   const { set, reset } = useConfigurationGuideMutations(target);
   const canReset = useHostSupportsMethod(
-    target.client.getActiveHostId(),
+    useRequesterHostId(target.client),
     "environment.configuration.guide.reset",
   );
   const draft = props.draft?.value === version.text ? null : props.draft;

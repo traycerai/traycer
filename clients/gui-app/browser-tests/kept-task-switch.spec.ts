@@ -57,6 +57,7 @@ const NO_FADES = "*, *::before, *::after { transition: none !important; }";
 interface Task {
   /** The number the task's tab answers to. */
   readonly digit: 1 | 2;
+  readonly chatId: string;
   readonly record: Locator;
   readonly box: Locator;
   readonly scroller: Locator;
@@ -121,7 +122,12 @@ async function openTask(digit: 1 | 2, name: string): Promise<Task> {
   await expect(shown).toContainText(`${name} paragraph 60`);
   const testId = await shown.getAttribute("data-testid");
   const record = page.locator(`[data-testid="${String(testId)}"]`);
+  const chatId = await page.evaluate(
+    () => window.__newTaskRealScreen?.created()?.chatId,
+  );
+  if (!chatId) throw new Error("task has no chat");
   return {
+    chatId,
     digit,
     record,
     box: record.locator(BOX),
@@ -342,6 +348,39 @@ test.afterEach(() => {
   expect(tileCrashes, "a tile crashed").toEqual([]);
 });
 
+test("the bot row is there in every picture of the arriving chat", async () => {
+  for (const task of [second, first]) {
+    const seen = await task.record.evaluateHandle((chat) => {
+      const frames: (string | null)[] = [];
+      function sample() {
+        if (chat.getAttribute("aria-hidden") === "false") {
+          const row = document.querySelector(
+            '[data-surface-kind="epic"][data-visible="true"] [data-testid="task-panel-bot-row"]',
+          );
+          const box = row?.getBoundingClientRect();
+          const hit =
+            box &&
+            document.elementFromPoint(
+              box.x + box.width / 2,
+              box.y + box.height / 2,
+            );
+          frames.push(
+            hit && row?.contains(hit) ? row.getAttribute("data-chat-id") : null,
+          );
+        }
+        if (frames.length < 5) requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+      return frames;
+    });
+    await show(task);
+    await page.waitForFunction((frames) => frames.length === 5, seen);
+    const frames = await seen.jsonValue();
+    await seen.dispose();
+    expect.soft(frames).toEqual(Array.from({ length: 5 }, () => task.chatId));
+  }
+});
+
 test("keys pressed right behind a switch land in the arriving task's message box, and each task keeps its own draft", async () => {
   await page.keyboard.type("kept");
   await switchAndTypeAtOnce(second, "abc");
@@ -351,7 +390,7 @@ test("keys pressed right behind a switch land in the arriving task's message box
   // The box these keys reach is the one the record holds beside its chat, as
   // it does for a restored draft.
   await expect(
-    second.record.locator("[data-restored-chat-dock-pane]").locator(BOX),
+    second.record.locator("[data-chat-lower-surfaces-overlay]").locator(BOX),
   ).toBeFocused();
 
   await switchAndTypeAtOnce(first, "xyz");
@@ -784,7 +823,7 @@ async function restyledInChats(): Promise<readonly [number, number]> {
 }
 
 test.describe("return to the task restored at startup", () => {
-  const dock = "[data-restored-chat-dock-pane]";
+  const dock = "[data-chat-lower-surfaces-overlay]";
   test.beforeAll(async () => {
     await show(first);
     const original = await first.box.elementHandle();

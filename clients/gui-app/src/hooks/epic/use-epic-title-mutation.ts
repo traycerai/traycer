@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import { reconcileAuthoritativeEpicTitleInCloudTaskCaches } from "@/lib/cloud-epic-tasks-query/cache";
 import { settleUnknownEpicTitleWrite } from "@/lib/epic-title-write-settlement";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
@@ -57,7 +58,7 @@ export function useEpicUpdateTitle() {
             delta.title,
           );
         }
-        toast.success("Task renamed");
+        overMenu(() => toast.success("Task renamed"));
       },
       onError: (error, _variables, ctx) => {
         const unknown = settleUnknownEpicTitleWrite(
@@ -66,9 +67,11 @@ export function useEpicUpdateTitle() {
           ctx?.hostId ?? null,
           ctx?.userId ?? null,
         );
-        if (unknown && !(error instanceof SettingsSaveSignInEndedError))
-          toastIndeterminateHostWrite();
-        else toastFromHostError(error, "Couldn't rename task.");
+        overMenu(() => {
+          if (unknown && !(error instanceof SettingsSaveSignInEndedError))
+            toastIndeterminateHostWrite();
+          else toastFromHostError(error, "Couldn't rename task.");
+        });
       },
     },
   });

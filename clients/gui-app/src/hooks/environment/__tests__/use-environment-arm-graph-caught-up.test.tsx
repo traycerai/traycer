@@ -54,19 +54,24 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
         environmentIdByTeamId: new Map([[FIRST_TEAM, FIRST_ENVIRONMENT]]),
         supported: new Set(["environment.communicationGraph.subscribe"]),
       },
+      "ready",
       false,
     );
   });
 
   afterEach(() => {
-    publishEnvironmentArmScope(null, false);
+    publishEnvironmentArmScope(null, "ready", false);
     resetHostConnectionRegistryForTest();
   });
 
   it("is settled only once every environment's arm has reached its head, however many pages it took", () => {
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
     expect(pool.armSessions).toHaveLength(2);
-    expect(view.result.current).toEqual({ events: [], historySettled: false });
+    expect(view.result.current).toEqual({
+      events: [],
+      historySettled: false,
+      pending: false,
+    });
 
     // The second arm reaches its head at once; the first, delayed, has sent
     // nothing yet.
@@ -252,11 +257,27 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     expect(view.result.current.historySettled).toBe(true);
   });
 
+  it("is pending exactly while the published scope says which arms there are is unknown", () => {
+    publishEnvironmentArmScope(null, "ready", false);
+    const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
+    expect(view.result.current.pending).toBe(false);
+
+    act(() => publishEnvironmentArmScope(null, "ready", true));
+    expect(view.result.current.pending).toBe(true);
+
+    act(() => publishEnvironmentArmScope(null, "ready", false));
+    expect(view.result.current.pending).toBe(false);
+  });
+
   it("is settled with no arm to read", () => {
-    publishEnvironmentArmScope(null, false);
+    publishEnvironmentArmScope(null, "ready", false);
 
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
 
-    expect(view.result.current).toEqual({ events: [], historySettled: true });
+    expect(view.result.current).toEqual({
+      events: [],
+      historySettled: true,
+      pending: false,
+    });
   });
 });

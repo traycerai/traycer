@@ -1,9 +1,5 @@
 import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
-import {
-  SelectedRestoredChatDraftContext,
-  type BoundRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
 import { DndContext } from "@dnd-kit/core";
@@ -63,7 +59,11 @@ import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import {
+  useLandingDraftStore,
+  type LandingDraftTab,
+} from "@/stores/home/landing-draft-store";
 import { taskReservationsSnapshot } from "@/stores/home/pending-task";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
@@ -422,6 +422,16 @@ const heldCreate = ackHeld
 let requestCounter = 0;
 const handlers: MockHandlerMap<HostRpcRegistry> = {
   ...sendableCodexHandlers,
+  // The accepted chat checks for inherited folders after its own empty
+  // binding arrives. This task has none and the host is reachable.
+  ...(noFolder
+    ? {
+        "worktree.listBindingsForEpic": () => ({
+          rows: [],
+          folderlessCwd: null,
+        }),
+      }
+    : {}),
   ...(pendingMode
     ? {
         "drafts.putBlob": async () => {
@@ -548,13 +558,16 @@ export function OwnershipAnswer(props: {
   return prepared ? <>{props.children}</> : null;
 }
 
-// Remount the tab host with the selected task as the window's startup draft.
+// Remount the tab host with the selected task as the window's startup chat.
 // The live sessions and the tab store survive, as they do on a warm return.
-const useRestore = create<{ readonly draft: BoundRestoredChatDraft | null }>(
-  () => ({ draft: null }),
-);
+const useRestore = create<{ readonly id: string | null }>(() => ({ id: null }));
 
 interface NewDraftShortcutApi {
+  readonly syncDraft: () => void;
+  readonly backToFirst: () => void;
+  readonly beginMove: () => void;
+  readonly returnDraft: () => void;
+  readonly writerAttached: () => boolean;
   readonly restoreFocusedTask: () => void;
   readonly activeSurface: () => string | null;
   /** What the active draft is marked as: `task`, `factory`, or `null` unmarked. */
@@ -582,20 +595,62 @@ declare global {
   }
 }
 
+let moving: LandingDraftTab | undefined;
+
 window.__newDraftShortcut = {
+  backToFirst: () => router.history.push(`/draft/${firstDraftId}`),
+  syncDraft: () => {
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    const row = drafts.find((draft) => draft.id === activeDraftId);
+    if (row === undefined) throw new Error("Expected an active draft");
+    // An echo from another device replaces the row but leaves the local
+    // selection and the live writer in charge of the editor.
+    const content = structuredClone(row.content);
+    draftRuntimeRegistry.applyHostDocument(row.id, content, null, false);
+    useLandingDraftStore.setState({
+      drafts: drafts.map((draft) =>
+        draft === row ? { ...draft, content } : draft,
+      ),
+    });
+  },
+  beginMove: () => {
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    moving = drafts.find((draft) => draft.id === activeDraftId);
+    if (
+      moving?.intro === undefined ||
+      !draftRuntimeRegistry.getOrHydrate(moving.id)?.holdForMove()
+    )
+      throw new Error("Expected a movable New task draft");
+  },
+  // Main returns the original row. If the restore notice came first, the
+  // renderer retires the source and restores that row in the same turn.
+  returnDraft: () => {
+    const row = moving;
+    if (row === undefined) throw new Error("No draft in transit");
+    const runtime = draftRuntimeRegistry.getOrHydrate(row.id);
+    if (
+      runtime === null ||
+      !draftRuntimeRegistry.transferSource(runtime, runtime.store.getState())
+    )
+      throw new Error("Expected the writer that started the move");
+    useLandingDraftStore.setState(({ drafts }) => ({
+      drafts: drafts.filter((draft) => draft.id !== row.id),
+      activeDraftId: null,
+    }));
+    draftRuntimeRegistry.finishTransfer(runtime);
+    useLandingDraftStore.setState(({ drafts }) => ({
+      drafts: [...drafts, { ...row, ownershipEpoch: "returned" }],
+      activeDraftId: row.id,
+    }));
+    runtime.releaseMove();
+  },
+  writerAttached: () =>
+    moving !== undefined &&
+    draftRuntimeRegistry.getOrHydrate(moving.id)?.attached() === true,
   restoreFocusedTask: () => {
     const tile = focusedChatTile();
     if (tile === null) throw new Error("A focused chat is required");
-    useRestore.setState({
-      draft: {
-        tile,
-        hostId: localHost.hostId,
-        canRetain: () => true,
-        mayConfirm: () => true,
-        mayEdit: () =>
-          focusedChatTile()?.tileInstanceId === tile.tileInstanceId,
-      },
-    });
+    useRestore.setState({ id: tile.tileInstanceId });
   },
   activeSurface: () => {
     const surface = document.querySelector(
@@ -695,6 +750,19 @@ if (new URLSearchParams(window.location.search).get("dock") === "chips") {
   useLayoutStore.getState().applyPreset("compact");
 }
 const firstDraftId = seedStartPage();
+// Start with saved content so the editor's first undo step is the user's edit.
+if (new URLSearchParams(location.search).has("saved")) {
+  useLandingDraftStore.getState().setDraftContent(
+    firstDraftId,
+    {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "seed" }] },
+      ],
+    },
+    null,
+  );
+}
 if (pendingMode || ackHeld) {
   useLandingDraftStore.getState().setDraftIntro(firstDraftId, {
     kind: "task",
@@ -761,7 +829,7 @@ function ReadLayoutOnSwitch() {
 
 /** The app column's content viewport, inside the shell's focus coordinator. */
 export function AppSurface(): ReactElement {
-  const restored = useRestore((state) => state.draft);
+  const restored = useRestore((state) => state.id);
   return (
     <PrimaryFocusCoordinatorProvider>
       <div className="flex h-safe-dvh flex-col">
@@ -771,10 +839,8 @@ export function AppSurface(): ReactElement {
               <SideTabStrip edge="left" ownsTitleBar={false} />
             ) : null}
             <TopLevelSurfaceActivationProvider>
-              <SelectedRestoredChatDraftContext value={restored}>
-                <TopLevelTabHost key={restored?.tile.tileInstanceId} />
-                {restored !== null && <ReadLayoutOnSwitch />}
-              </SelectedRestoredChatDraftContext>
+              <TopLevelTabHost key={restored} />
+              {restored !== null && <ReadLayoutOnSwitch />}
             </TopLevelSurfaceActivationProvider>
           </DndContext>
           <LandingTerminalHost />
@@ -840,4 +906,5 @@ function buildRouter() {
 
 const root = document.querySelector("#root");
 if (root === null) throw new Error("new draft shortcut fixture root missing");
-createRoot(root).render(<RouterProvider router={buildRouter()} />);
+const router = buildRouter();
+createRoot(root).render(<RouterProvider router={router} />);
