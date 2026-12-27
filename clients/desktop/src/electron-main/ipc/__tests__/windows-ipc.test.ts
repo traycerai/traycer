@@ -2286,6 +2286,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-live-document-"));
     const windows = await registerDraftWindows(directory, true, true);
     const landing = installLandingStore(directory, windows);
+    windows.registry.add("window-b", 202, buildWindow());
     const document = movingDocument();
     const scope = {
       accountId: ACCOUNT,
