@@ -882,7 +882,7 @@ describe("clear-site IPC jar targeting", () => {
 
     expect(fixture.confirmations).toEqual(["Remove all website sessions?"]);
     expect(fixture.confirmationMessages).toEqual([
-      "Remove your saved website sessions here and on your personal computers and sandboxes?",
+      "Remove your saved website sessions in this app and on your personal computers and sandboxes? Team computers aren't included.",
     ]);
     expect(fixture.jarClears).toEqual([]);
     expect(fixture.forgetAllResets).toBe(0);

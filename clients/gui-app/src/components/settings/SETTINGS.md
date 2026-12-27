@@ -2550,8 +2550,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       domain is hidden only while the latest response still names it (retired
       from state during render), so signing back into a cleared site shows it
       again instead of hiding it for the session. **Remove all** calls the
-      bridge's `forgetLogins()` directly and therefore speaks for every host
-      with a live browser stream; main owns both native destructive confirms.
+      bridge's `forgetLogins()` to clear saved sessions in the app and on the
+      user's personal computers and sandboxes. Browser pages on team computers
+      keep their sign-ins. Main owns both native confirmation dialogs.
 - `Sounds` (`panels/app-notifications-settings-panel.tsx`,
   `/settings/app-notifications`): **Soundtrack**
   (`panels/soundtrack-settings-section.tsx`) and nothing else, so the page is

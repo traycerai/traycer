@@ -2481,7 +2481,7 @@ function toBrowserViewWindow(
 const FORGET_ALL_LOGINS_CONFIRMATION: MainConfirmation = {
   title: "Remove all website sessions?",
   message:
-    "Remove your saved website sessions here and on your personal computers and sandboxes?",
+    "Remove your saved website sessions in this app and on your personal computers and sandboxes? Team computers aren't included.",
   detail:
     "Open Traycer browser tabs reload signed out, and agent sessions using them may be interrupted.",
   confirmLabel: "Remove all",
