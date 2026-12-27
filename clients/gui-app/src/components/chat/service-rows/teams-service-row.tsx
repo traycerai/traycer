@@ -175,6 +175,7 @@ function asLine(row: TeamsRow, parts: TeamsRowParts): TeamsRowParts {
   const waits = status.tone === "asked" || status.tone === "done";
   return {
     ...parts,
+    below: null,
     status: {
       ...status,
       text: LINE_TEXT.get(line) ?? line,

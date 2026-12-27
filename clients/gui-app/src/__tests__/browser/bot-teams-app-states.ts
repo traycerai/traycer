@@ -341,6 +341,15 @@ export const TEAMS_PAGE_STATES: Readonly<Record<string, TeamsPageState>> = {
   teammate: shows({ state: "not_connected", askName: "Priya Shah" }, {}),
   pick: { ...shows(NONE, {}), panel: "add" },
   adding: shows({ state: "creating", installKey: INSTALL_KEY }, {}),
+  "first-add": shows(
+    {
+      ...CONNECTED,
+      reached: false,
+      teams: [team("Engineering", "adding", true)],
+      openUrl: null,
+    },
+    {},
+  ),
   submitted: shows(
     {
       state: "submitted",
@@ -390,7 +399,7 @@ export const TEAMS_PAGE_STATES: Readonly<Record<string, TeamsPageState>> = {
     ...shows(MENTIONS_ONLY_ONE, {}),
     listening: DEFAULT_LISTENING,
   },
-  soon: shows({ ...CONNECTED, reached: false }, {}),
+  soon: shows({ ...CONNECTED, change: "sent" }, {}),
   "long-line": shows(
     { ...CONNECTED, name: "Customer support triage helper" },
     {

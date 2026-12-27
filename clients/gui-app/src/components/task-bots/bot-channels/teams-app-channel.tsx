@@ -101,13 +101,19 @@ function TeamsRowFrame(props: {
   readonly buttons: ReactNode;
   /** The "⋯", or the way out. */
   readonly end: ReactNode;
+  readonly note?: ReactNode;
   readonly below: ReactNode;
 }): ReactNode {
   const { buttons, end, below } = props;
   const phone = useBotEditorSheet();
   return (
     <>
-      <ServiceRow provider="teams" status={props.status} menu={props.menu}>
+      <ServiceRow
+        provider="teams"
+        status={props.status}
+        menu={props.menu}
+        below={props.note}
+      >
         <div className="flex items-center gap-1.5 empty:hidden">
           {phone ? null : buttons}
           <div className="-ml-1 flex items-center empty:hidden">{end}</div>
@@ -170,7 +176,12 @@ function TeamsStanding(
   const menuApp = canEdit ? inTeams : null;
   const inTeamsUrl = inTeams?.openUrl ?? null;
   const openUrl = opensInRow(row, menuApp, phone) ? inTeamsUrl : null;
-  const { status, buttons, end } = standingParts({
+  const {
+    status,
+    buttons,
+    end,
+    below: note,
+  } = standingParts({
     teams,
     row,
     openUrl,
@@ -204,6 +215,7 @@ function TeamsStanding(
               />
             )
           }
+          note={note}
           below={teams.nameEditor.refusal}
         />
       </div>

@@ -331,6 +331,53 @@ afterEach(() => {
 });
 
 describe("adding a bot with full access", () => {
+  it("explains the wait only while Teams is adding a new bot to its first team", async () => {
+    const note =
+      "Teams needs about 15 minutes before a new bot can answer. Traycer adds it then and tells you when it's ready.";
+    const server = teamsServer(TEAMS_PAGE_STATES.adding.app, {});
+    const view = open(server);
+    await screen.findByText("Adding @Reviewer");
+    expect(screen.queryByText(note)).toBeNull();
+
+    const app = TEAMS_PAGE_STATES["first-add"].app;
+    if (app.state !== "connected") throw new Error("not connected");
+    server.state.teamsApp = app;
+    await readAgain(view);
+    await screen.findByText(note);
+    expect(screen.getByText("Adding @Reviewer")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toBeNull();
+
+    server.state.teamsApp = { ...app, reached: true };
+    await readAgain(view);
+    await waitFor(() => expect(screen.queryByText(note)).toBeNull());
+  });
+
+  it("lets the owner retry where the bot can't answer yet", async () => {
+    const server = teamsServer(
+      {
+        ...CONNECTED,
+        teams: [{ ...ENGINEERING, state: "failed", hearsAll: false }],
+      },
+      {},
+    );
+    const user = setupConnectorUser();
+    open(server);
+
+    await screen.findByText("@Reviewer can't answer in Engineering yet");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(opsOf(server, "teams-app.teams")).toEqual([
+      {
+        op: "teams-app.teams",
+        write: {
+          ...BOT,
+          installKey: INSTALL_KEY,
+          add: [ENGINEERING.teamId],
+          remove: [],
+        },
+      },
+    ]);
+  });
+
   it("opens the list on a press, and Add sends the ticked teams after the bot's picture", async () => {
     const server = teamsServer(NONE_FULL, {
       onTeamsWrite: () => ({ state: "creating", installKey: INSTALL_KEY }),

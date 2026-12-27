@@ -219,7 +219,12 @@ export function standingParts(args: {
               disabled || (end.step.kind === "cancel-connection" && teams.busy),
             run: () => teams.run(end.step),
           },
-    below: null,
+    below:
+      row.note === null ? null : (
+        <p className="order-last basis-full text-ui-xs wrap-anywhere text-muted-foreground">
+          {row.note}
+        </p>
+      ),
   };
 }
 

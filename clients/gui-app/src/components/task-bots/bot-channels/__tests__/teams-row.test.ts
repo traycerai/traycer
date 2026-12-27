@@ -293,7 +293,7 @@ const ROWS: ReadonlyArray<readonly [string, Drawn]> = [
   [
     "not-in",
     {
-      line: "@Reviewer · not in Support",
+      line: "@Reviewer can't answer in Support yet",
       tone: "attention",
       button: [
         "Try again",
@@ -588,6 +588,12 @@ describe("a bot's Teams row", () => {
     const [engineering, marketing, sales] = TEAMS_PAGE_CHOICES.choices;
 
     it.each<readonly [string, OwnTeamsAppState, readonly string[], string]>([
+      [
+        "an added team before the bot's first message",
+        { ...on, reached: false },
+        ["Engineering › Alerts"],
+        "@Reviewer · everything in Engineering › Alerts",
+      ],
       [
         "one channel at everything",
         on,

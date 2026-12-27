@@ -36,6 +36,8 @@ export interface TeamsRow {
   readonly line: string;
   /** Said after the bot's name in `line`, and cut where there is no room. */
   readonly detail: string | null;
+  /** Shown in full under the status where there is room for more than a line. */
+  readonly note: string | null;
   /** What Copy request copies. */
   readonly request: string | null;
   readonly action: {
@@ -88,6 +90,7 @@ export interface TeamsRowInput {
 /** Every part of a row that says nothing and offers nothing. */
 const BARE: Omit<TeamsRow, "tone" | "line"> = {
   detail: null,
+  note: null,
   request: null,
   action: null,
   end: null,
@@ -232,14 +235,17 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
     return noTeamRow(app, bot, inTeams);
   }
   if (teams.every((team) => team.state === "adding"))
-    return addingRow(app.name, installKey);
+    return {
+      ...addingRow(app.name, installKey),
+      note: app.reached ? null : COPY.firstAddWait,
+    };
   if (app.change === "asked")
     return {
       ...inTeams,
       line: COPY.changeAsked(app.name),
       request: app.request === null ? null : requestText(app.request, bot),
     };
-  if (app.change === "sent" || !app.reached)
+  if (app.change === "sent")
     return { ...inTeams, detail: ` · ${COPY.canTakeHours}` };
   if (input.wantedName !== null && app.name !== (input.wantedName ?? bot.name))
     return { ...inTeams, line: COPY.stillShows(app.name) };
