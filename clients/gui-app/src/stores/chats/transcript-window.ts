@@ -4052,6 +4052,19 @@ function primeIndexTail(
     : { ...boundedBase, openingSuffixFrom: undefined };
 }
 
+/** The prefix and this snapshot's priming suffix are the only places
+ * whose current classes are known before a restream finishes. */
+export function openingEntry(window: TranscriptWindow, ordinal: number) {
+  if (window.skeletonComplete || ordinal < window.skeletonStreamCoveredThrough)
+    return window.skeleton[ordinal];
+  if (
+    window.openingSuffixFrom !== undefined &&
+    ordinal >= window.openingSuffixFrom
+  )
+    return window.carriedSkeleton[ordinal];
+  return undefined;
+}
+
 /** A fence follows its row across a move. A deleted row has no fence. */
 function suffixBodyFences(
   window: TranscriptWindow,
@@ -6225,7 +6238,10 @@ export function takesNoPlace(
   ordinal: number,
 ): boolean {
   if (window.focused === null) return false;
-  const entry = window.skeleton[ordinal];
+  const entry =
+    window.openingSuffixFrom === undefined
+      ? window.skeleton[ordinal]
+      : openingEntry(window, ordinal);
   return (
     entry !== undefined &&
     focusedIndexLeavesOut(entry, window.exchangePeers) &&

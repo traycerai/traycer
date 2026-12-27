@@ -609,6 +609,24 @@ function sendSnapshot(
     });
   } else callbacks.onWindowedSnapshot(answer);
   const index = indexOf(ADDRESS, chat);
+  if (activity === "resumed") {
+    callbacks.onSkeletonChunk(index);
+    const claim = callbacks.readSkeletonResume();
+    if (!claim?.blockDigests.length)
+      throw new Error("Expected a retained index");
+    const retainedRows = claim.blockSize * claim.blockDigests.length;
+    callbacks.onWindowedSnapshot(answer);
+    callbacks.onSkeletonChunk({
+      ...index,
+      retainedRows,
+      chunk: {
+        ...index.chunk,
+        fromOrdinal: retainedRows,
+        entries: index.chunk.entries.slice(retainedRows),
+      },
+    });
+    return;
+  }
   if (activity === "split" || activity === "suffix") {
     const { chunk } = index;
     const cut = 8;

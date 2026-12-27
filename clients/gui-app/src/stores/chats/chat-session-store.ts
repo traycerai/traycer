@@ -10555,6 +10555,22 @@ function buildChatSessionStore(
       const entry = recovery.range(request.requestId);
       if (hydrationWaitWasSuperseded(request)) reconsiderPassiveRead(entry);
       else resumeLaterPassiveRetries(entry);
+      // These reads share one deadline timer. Release the entire expired
+      // batch before retrying so the ledger cannot fill with lost replies.
+      if (request.foldedOpening) {
+        for (const [id, { wait }] of hydrationRequestMarks) {
+          if (!wait?.foldedOpening || wait.deadline > request.deadline)
+            continue;
+          const expired = recovery.closeRange(id);
+          retireRangeRead(id, "evicted", expired?.declaration ?? null);
+          hydrationRequestMarks.delete(id);
+        }
+        retireObservedTurnWrites();
+        settleRangeRecordCache(
+          rangeRecordCache.settle(get().transcriptWindow.records),
+        );
+        return;
+      }
       const mark = hydrationRequestMarks.get(request.requestId);
       if (mark !== undefined) mark.wait = null;
     };

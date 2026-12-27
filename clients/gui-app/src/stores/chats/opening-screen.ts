@@ -25,6 +25,7 @@ import {
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import {
   isOrdinalSeated,
+  openingEntry,
   spanMessages,
   spanEvents,
   type HydratedSpan,
@@ -181,17 +182,14 @@ function openingTail(window: TranscriptWindow, atEnd: boolean) {
     window.outsideView !== undefined &&
     isOrdinalSeated(window, window.rowCount - 1);
   const partial = served && !window.skeletonComplete;
-  const suffixFrom = window.openingSuffixFrom ?? window.rowCount;
   let unknown = false;
   return {
     folded: false,
     entry(ordinal: number) {
-      if (partial && ordinal >= window.skeletonStreamCoveredThrough) {
-        if (ordinal >= suffixFrom)
-          return window.carriedSkeleton[ordinal] ?? null;
-        unknown = true;
-      }
-      return window.skeleton[ordinal] ?? null;
+      if (!partial) return window.skeleton[ordinal] ?? null;
+      const entry = openingEntry(window, ordinal);
+      if (!entry) unknown = true;
+      return entry ?? null;
     },
     plan(ordinals: number[], moreAbove: boolean) {
       const unresolved =

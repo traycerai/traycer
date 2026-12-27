@@ -167,6 +167,19 @@ it("only 1.76 priming can describe a long folded screen", () => {
 });
 
 describe("projectChatServerFrameForVersion", () => {
+  it.each([chatSubscribeV173, chatSubscribeV174, chatSubscribeV175])(
+    "omits an oversized primer for the previous wire format %#",
+    (method) => {
+      const entries = Array.from({ length: 598 }, () => entry);
+      const projected = projectChatServerFrameForVersion(
+        snapshotFrame({ ...priming, entries }, null),
+        method.schemaVersion,
+      );
+      expect(method.serverFrameSchema.safeParse(projected).success).toBe(true);
+      expect(projected).not.toHaveProperty("snapshot.indexSuffix");
+    },
+  );
+
   it("sends the suffix from 1.73", () => {
     const frame = snapshotFrame(bridge, 2);
     expect(

@@ -5,7 +5,7 @@ for (const viewport of [
   { width: 390, height: 844 },
   { width: 1440, height: 960 },
 ]) {
-  for (const mode of ["split", "complete", "suffix"]) {
+  for (const mode of ["split", "complete", "suffix", "resumed"]) {
     test(`opens around a late reply at ${String(viewport.width)} with a ${mode} index`, async ({
       page,
     }) => {

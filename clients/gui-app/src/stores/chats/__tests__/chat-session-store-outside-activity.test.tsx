@@ -480,3 +480,46 @@ it.each(["closed", "reconnecting", "unavailable"] as const)(
     expect(chat.asked()).toHaveLength(1);
   },
 );
+
+it("keeps a screen of isolated gaps live even at the simultaneous request limit", () => {
+  const chat = coldChat(
+    "focused",
+    "bot",
+    current,
+    [1, 3, 5, 7, 9, 11, 13, 15, 17],
+  );
+  chat.prime(0);
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(chat.asked()).toHaveLength(8);
+  act(() => {
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+  });
+  for (let at = 8; at < 17; at++) act(() => chat.answer(at));
+  expect(ready.current).toBe(true);
+  expect(chat.asked()).toHaveLength(17);
+  for (const [from, to] of chat.asked()) expect(from).toBe(to);
+});
+
+it("ignores superseded classes before and inside the priming suffix", () => {
+  const chat = coldChat("focused", "bot", current, [51]);
+  chat.prime(50);
+  const window = chat.state().transcriptWindow;
+  const first = window.carriedSkeleton[50];
+  const skipped = window.carriedSkeleton[51];
+  if (!first || !skipped) throw new Error("Expected the priming suffix");
+  chat.store.setState({
+    transcriptWindow: {
+      ...window,
+      skeleton: Array.from({ length: 80 }, (_, at) =>
+        at === 51
+          ? { ...skipped, focusedClass: "none" as const }
+          : { ...first, rowId: "u-" + String(at) },
+      ),
+    },
+  });
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(ready.current).toBe(false);
+  expect(chat.asked()).toEqual([]);
+  act(() => chat.chunk(0, 50));
+  expect(chat.asked()).toEqual([[51, 51]]);
+});
