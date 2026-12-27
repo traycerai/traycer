@@ -102,7 +102,8 @@ describe("a connector post in Detailed view", () => {
 
       expect(disclosure.getAttribute("aria-expanded")).toBe("true");
       expect(
-        document.querySelector("[data-chat-find-unit]")?.textContent,
+        document.querySelector('[data-chat-find-unit="segment:post-1"]')
+          ?.textContent,
       ).toContain("I have posted the release notes.");
     },
   );

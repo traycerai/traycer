@@ -424,3 +424,50 @@ async function expectGitlabNumbers(
       ).toBe(true);
   }
 }
+
+for (const width of [390, 1440]) {
+  const url = `${fixture("bot-chat-outside")}?view=delivery`;
+  const answer = "Yes, archived projects are in the export.";
+
+  test(`one Slack delivery at ${String(width)}px in Focused`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(url);
+    await page.getByTestId("outside-fold").getByRole("button").click();
+    await page.getByRole("button", { name: /Omar Farouk/ }).click();
+    await expect(page.getByText(answer, { exact: true })).toBeVisible();
+    await expect(page.getByText("Sent to #support")).toHaveCount(0);
+  });
+
+  test(`one Slack delivery at ${String(width)}px in Detailed`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`${url}&detailed`);
+    const toggle = page.getByRole("button", {
+      name: /Sent to #support/,
+      expanded: false,
+    });
+    await expect(toggle).toContainText(answer);
+    await page.evaluate(() => document.fonts.ready);
+    const before = await boxOf(toggle);
+    await toggle.click();
+    const opened = page.getByRole("button", {
+      name: /Sent to #support/,
+      expanded: true,
+    });
+    await expect(page.getByText(answer, { exact: true })).toBeVisible();
+    const label = page.getByText("Sent to #support", { exact: true });
+    await expect(label).toHaveCount(1);
+    expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    await expect(
+      page.getByRole("button", { name: "Open in Slack" }),
+    ).toBeVisible();
+    expect(await boxOf(opened)).toEqual(before);
+    await opened.click();
+    await expect(toggle).toContainText(answer);
+  });
+}

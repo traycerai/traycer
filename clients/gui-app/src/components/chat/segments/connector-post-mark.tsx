@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { firstLineOf } from "./tool-row-display";
 import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
 import {
@@ -51,6 +52,7 @@ function deliveryLabel(post: ConnectorPostStamp): string {
 }
 
 export function ConnectorPostDisclosure(props: {
+  readonly blockId: string;
   readonly post: ConnectorPostStamp;
   readonly findUnitId: string;
   readonly children: ReactNode;
@@ -60,6 +62,9 @@ export function ConnectorPostDisclosure(props: {
     useCardFind(findUnitId),
     useCourierDisclosure(findUnitId),
   );
+  const openLink = useOpenLink();
+  const posted = post.status === "posted";
+  const url = posted ? post.url : null;
   const Chevron = open ? ChevronDown : ChevronRight;
   const preview =
     firstLineOf(post.text)?.slice(0, 160) ?? post.files.join(", ");
@@ -69,14 +74,19 @@ export function ConnectorPostDisclosure(props: {
         type="button"
         variant="muted"
         size="activity-row"
+        className="w-full"
         aria-expanded={open}
-        data-find-skip=""
+        data-find-include={posted ? "true" : undefined}
+        data-chat-find-unit={
+          posted ? postFindUnitId(props.blockId, "delivery") : undefined
+        }
         onClick={() => setOpen(!open)}
       >
         <ExternalProviderMark provider={post.provider} />
         <span
           className={cn(
-            "min-w-0 shrink-0 max-w-[65%] truncate",
+            "flex min-w-0 truncate",
+            !open && preview && "max-w-[65%] shrink-0",
             post.status === "failed" && !post.dismissed && "text-destructive",
           )}
         >
@@ -84,12 +94,23 @@ export function ConnectorPostDisclosure(props: {
             {deliveryLabel(post)} {postPlaceName(post)}
           </NumberedPlace>
         </span>
-        {open || !preview ? null : (
-          <span className="min-w-0 truncate">{preview}</span>
-        )}
+        <span data-find-skip="" className="min-w-0 flex-1 truncate">
+          {open ? null : preview}
+        </span>
         <Chevron aria-hidden className="size-3.5" />
       </Button>
       {open ? children : null}
+      {open && url ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="activity-row"
+          onClick={(event) => void openLink(url, "app", event)}
+        >
+          Open in {connectorProviderLabel(post.provider)}
+          <ArrowUpRight className="size-3.5" aria-hidden />
+        </Button>
+      ) : null}
     </div>
   );
 }

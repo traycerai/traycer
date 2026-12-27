@@ -2214,6 +2214,7 @@ function PostedMessage(props: {
   readonly findUnitId: string;
 }): ReactNode {
   const { post } = props;
+  const inConversation = useOutsideConversation();
   const body = (
     <div className="flex min-w-0 flex-col gap-1">
       <TextSegment
@@ -2224,11 +2225,17 @@ function PostedMessage(props: {
         imageContext={undefined}
       />
       <ConnectorPostFiles blockId={props.blockId} files={post.files} />
-      <ConnectorPostMark blockId={props.blockId} post={post} />
+      {inConversation || post.status !== "posted" ? (
+        <ConnectorPostMark blockId={props.blockId} post={post} />
+      ) : null}
     </div>
   );
-  return !useOutsideConversation() ? (
-    <ConnectorPostDisclosure post={post} findUnitId={props.findUnitId}>
+  return !inConversation ? (
+    <ConnectorPostDisclosure
+      blockId={props.blockId}
+      post={post}
+      findUnitId={props.findUnitId}
+    >
       {body}
     </ConnectorPostDisclosure>
   ) : (
