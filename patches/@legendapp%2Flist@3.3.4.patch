@@ -1,5 +1,5 @@
 diff --git a/react-native.web.d.ts b/react-native.web.d.ts
-index b6c7481603f4119495551b3e4c1c071984c144af..508df789a90e20ae626084f00818fedae42de95e 100644
+index b6c7481603..508df789a9 100644
 --- a/react-native.web.d.ts
 +++ b/react-native.web.d.ts
 @@ -25,6 +25,45 @@ interface ScrollViewMethods {
@@ -172,7 +172,7 @@ index b6c7481603f4119495551b3e4c1c071984c144af..508df789a90e20ae626084f00818feda
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react-native.web.js b/react-native.web.js
-index ea0348877ff08eb9962ff97efebf2cc19cffad11..b821a1335fa3e60bede1d13716ead33998eaec51 100644
+index ea0348877f..69b14b6fa6 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -298,13 +298,13 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..b821a1335fa3e60bede1d13716ead339
    const top = isHorizontal ? 0 : offset;
 +  const targetNativeOffset = isHorizontal ? left : top;
 +  const liveBefore = scroller.getCurrentScrollOffset ? scroller.getCurrentScrollOffset() : void 0;
-+  // Patched: a non-initial command whose target is the offset the laid-out
++  // Patched: an end-aligned command whose target is the offset the laid-out
 +  // scroller already holds moves nothing, so the browser fires neither
 +  // `scroll` nor `scrollend`. Finish it in this write, as
 +  // `finishArrivedInitialScroll` does for the initial scroll, instead of
 +  // holding `scrollingTo` open across `listenForScrollEnd` or the 100ms
 +  // fallback.
-+  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
++  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
 +  const isAnimated = !!animated && !arrivedBeforeWrite;
    scroller.scrollTo({ animated: isAnimated, x: left, y: top });
 +  // Patched: the native write can reach a listener that retires the command
@@ -3775,7 +3775,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..b821a1335fa3e60bede1d13716ead339
      };
    }, [state]);
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345be154d77f66c26ea42cea15a18e22f5dfa..955e98507019ff5f4503007f3e3f82182ccc56c5 100644
+index c96345be15..f16d7370ec 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -3901,13 +3901,13 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..955e98507019ff5f4503007f3e3f8218
    const top = isHorizontal ? 0 : offset;
 +  const targetNativeOffset = isHorizontal ? left : top;
 +  const liveBefore = scroller.getCurrentScrollOffset ? scroller.getCurrentScrollOffset() : void 0;
-+  // Patched: a non-initial command whose target is the offset the laid-out
++  // Patched: an end-aligned command whose target is the offset the laid-out
 +  // scroller already holds moves nothing, so the browser fires neither
 +  // `scroll` nor `scrollend`. Finish it in this write, as
 +  // `finishArrivedInitialScroll` does for the initial scroll, instead of
 +  // holding `scrollingTo` open across `listenForScrollEnd` or the 100ms
 +  // fallback.
-+  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
++  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
 +  const isAnimated = !!animated && !arrivedBeforeWrite;
    scroller.scrollTo({ animated: isAnimated, x: left, y: top });
 +  // Patched: the native write can reach a listener that retires the command
@@ -7378,7 +7378,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..955e98507019ff5f4503007f3e3f8218
      };
    }, [state]);
 diff --git a/react.d.ts b/react.d.ts
-index b6c7481603f4119495551b3e4c1c071984c144af..c6d2f59dc526eb3377c7aadd523aca15b75585ca 100644
+index b6c7481603..c6d2f59dc5 100644
 --- a/react.d.ts
 +++ b/react.d.ts
 @@ -25,6 +25,45 @@ interface ScrollViewMethods {
@@ -7559,7 +7559,7 @@ index b6c7481603f4119495551b3e4c1c071984c144af..c6d2f59dc526eb3377c7aadd523aca15
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react.js b/react.js
-index ea0348877ff08eb9962ff97efebf2cc19cffad11..8f91b251e6d0a86445a2380720aad410d384f750 100644
+index ea0348877f..5e1affe903 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -7785,13 +7785,13 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..8f91b251e6d0a86445a2380720aad410
    const top = isHorizontal ? 0 : offset;
 +  const targetNativeOffset = isHorizontal ? left : top;
 +  const liveBefore = scroller.getCurrentScrollOffset ? scroller.getCurrentScrollOffset() : void 0;
-+  // Patched: a non-initial command whose target is the offset the laid-out
++  // Patched: an end-aligned command whose target is the offset the laid-out
 +  // scroller already holds moves nothing, so the browser fires neither
 +  // `scroll` nor `scrollend`. Finish it in this write, as
 +  // `finishArrivedInitialScroll` does for the initial scroll, instead of
 +  // holding `scrollingTo` open across `listenForScrollEnd` or the 100ms
 +  // fallback.
-+  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
++  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
 +  const isAnimated = !!animated && !arrivedBeforeWrite;
    scroller.scrollTo({ animated: isAnimated, x: left, y: top });
 +  // Patched: the native write can reach a listener that retires the command
@@ -11499,7 +11499,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..8f91b251e6d0a86445a2380720aad410
      };
    }, [state]);
 diff --git a/react.mjs b/react.mjs
-index c96345be154d77f66c26ea42cea15a18e22f5dfa..8890c12c894c0385a9e710e18a8fde47f3f4e7d0 100644
+index c96345be15..ddf1dbc80a 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -11725,13 +11725,13 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..8890c12c894c0385a9e710e18a8fde47
    const top = isHorizontal ? 0 : offset;
 +  const targetNativeOffset = isHorizontal ? left : top;
 +  const liveBefore = scroller.getCurrentScrollOffset ? scroller.getCurrentScrollOffset() : void 0;
-+  // Patched: a non-initial command whose target is the offset the laid-out
++  // Patched: an end-aligned command whose target is the offset the laid-out
 +  // scroller already holds moves nothing, so the browser fires neither
 +  // `scroll` nor `scrollend`. Finish it in this write, as
 +  // `finishArrivedInitialScroll` does for the initial scroll, instead of
 +  // holding `scrollingTo` open across `listenForScrollEnd` or the 100ms
 +  // fallback.
-+  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
++  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
 +  const isAnimated = !!animated && !arrivedBeforeWrite;
    scroller.scrollTo({ animated: isAnimated, x: left, y: top });
 +  // Patched: the native write can reach a listener that retires the command

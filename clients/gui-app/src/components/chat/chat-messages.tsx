@@ -6965,6 +6965,30 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const scrollNode = list.getScrollableNode();
       const scrollTopBeforeFirstIssue = scrollNode.scrollTop;
       let maxScrollAtLastIssue: number | null = null;
+      const targetClampsToTail = (
+        index: number | undefined,
+      ): { clamps: boolean; maxScroll: number; mounted: boolean } => {
+        const maxScroll = Math.max(
+          0,
+          scrollNode.scrollHeight - scrollNode.clientHeight,
+        );
+        if (index === undefined || !isLaidOutScrollNode(scrollNode)) {
+          return { clamps: false, maxScroll, mounted: false };
+        }
+        const state = list.getState();
+        const position = state.positionAtIndex(index);
+        if (typeof position !== "number" || !Number.isFinite(position)) {
+          return { clamps: false, maxScroll, mounted: false };
+        }
+        const target =
+          position + listTopOffsetAdjustmentRef.current - location.viewOffset;
+        return {
+          clamps:
+            target >= maxScroll - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
+          maxScroll,
+          mounted: state.elementAtIndex(index) instanceof HTMLElement,
+        };
+      };
       const landedAtCurrentLocation = (): boolean => {
         if (!isLaidOutScrollNode(scrollNode)) return false;
         const index = currentIndex();
@@ -7019,12 +7043,21 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             maxScrollAtLastIssue - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX
         );
       };
-      let settledBeforeFirstIssue = landedAtCurrentLocation();
+      const initialTail = targetClampsToTail(initialIndex);
+      let settledAtClampedTailBeforeIssue =
+        initialTail.clamps &&
+        initialTail.mounted &&
+        scrollNode.scrollTop >=
+          initialTail.maxScroll - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX;
       const issue = (index: number, animated: boolean): Promise<void> => {
-        maxScrollAtLastIssue = Math.max(
-          0,
-          scrollNode.scrollHeight - scrollNode.clientHeight,
+        const tail = targetClampsToTail(index);
+        maxScrollAtLastIssue = tail.maxScroll;
+        followLatchRef.current?.noteOwnedFreeNavigationTargetEnd(
+          tail.clamps ? tail.maxScroll : null,
         );
+        if (settledAtClampedTailBeforeIssue) {
+          return list.scrollToEnd({ animated });
+        }
         return list.scrollToIndex({
           index,
           animated,
@@ -7086,10 +7119,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
             () => {
-              const wasSettledBeforeIssue = settledBeforeFirstIssue;
-              settledBeforeFirstIssue = false;
+              const wasSettledAtTail = settledAtClampedTailBeforeIssue;
+              settledAtClampedTailBeforeIssue = false;
               return (
-                wasSettledBeforeIssue &&
+                wasSettledAtTail &&
                 scrollNode.scrollTop === scrollTopBeforeFirstIssue &&
                 landedAtCurrentLocation()
               );
@@ -7103,7 +7136,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         isStillSettling: () => false,
         validate: () => !lastSettleTimedOut && landedAtCurrentLocation(),
         reissue: () => {
-          settledBeforeFirstIssue = false;
+          settledAtClampedTailBeforeIssue = false;
           const index = currentIndex();
           // A missing row cannot supersede the last command. Keep waiting
           // on its actual promise while the list may still run it.

@@ -13207,6 +13207,7 @@ describe("useChatTimelineFollowLatch", () => {
       );
 
       result.current.beginOwnedFreeNavigation();
+      result.current.noteOwnedFreeNavigationTargetEnd(1000);
 
       // Passive -4 px shrink clamp at the strict bottom when streaming begins.
       shim.setGeometry(node, { scrollHeight: 1496, scrollTop: 996 });
@@ -13215,6 +13216,7 @@ describe("useChatTimelineFollowLatch", () => {
       // Stream grows to 1524 (maxScroll = 1024), and the navigation's follow-up
       // reissue writes 1024 aimed at the strict end.
       shim.setGeometry(node, { scrollHeight: 1524, scrollTop: 1024 });
+      result.current.noteOwnedFreeNavigationTargetEnd(1024);
       node.dispatchEvent(
         new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
           detail: {
@@ -13258,6 +13260,7 @@ describe("useChatTimelineFollowLatch", () => {
       );
 
       result.current.beginOwnedFreeNavigation();
+      result.current.noteOwnedFreeNavigationTargetEnd(1000);
       node.dispatchEvent(
         new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
           detail: {
@@ -13278,11 +13281,11 @@ describe("useChatTimelineFollowLatch", () => {
       expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
     });
 
-    it("still departs on an upward owned free navigation report", () => {
+    it("still departs when MVCP or an approach write touches fromEnd during a non-end free navigation (900 px New chip)", () => {
       const node = shim.makeNode({
-        scrollTop: 1000,
-        scrollHeight: 1500,
-        clientHeight: 500,
+        scrollTop: 200,
+        scrollHeight: 900,
+        clientHeight: 700,
       });
       const listRef = makeFakeListRef(node);
       const onFollowIntentChange = vi.fn();
@@ -13294,19 +13297,22 @@ describe("useChatTimelineFollowLatch", () => {
       );
 
       result.current.beginOwnedFreeNavigation();
+      // MVCP or a glide approach write touches `fromEnd` before the upward
+      // glide moves `scrollTop` away from the tail without announcing an offset.
+      shim.setGeometry(node, { scrollHeight: 25_000, scrollTop: 24_300 });
       node.dispatchEvent(
         new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
           detail: {
-            from: 1000,
-            fromEnd: 1000,
-            to: 400,
-            intended: 400,
+            from: 200,
+            fromEnd: 24_300,
+            to: 24_300,
+            intended: 24_300,
             cause: "offset",
           },
         }),
       );
-      shim.setGeometry(node, { scrollTop: 400 });
-      fireNativeScroll(node);
+      shim.setGeometry(node, { scrollTop: 2_500 });
+      result.current.observeLiveGeometry();
 
       expect(onFollowIntentChange).toHaveBeenCalledWith(false);
     });

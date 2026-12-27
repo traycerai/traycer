@@ -7651,13 +7651,14 @@ recheckReaderAnchor(ctx);`,
       );
     });
 
-    it(`${file} finishes a non-initial doScrollTo at once when the laid-out scroller already stands at its target`, () => {
+    it(`${file} finishes a non-initial doScrollTo at once only for end-aligned last-item targets when the laid-out scroller already stands at its target`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const factory: unknown = runInNewContext(
         `(function () {
           ${moduleVar(source, "SCROLL_END_TARGET_EPSILON")}
           const getContentSize = () => 5000;
           const toNativeHorizontalOffset = (_state, offset) => offset;
+          ${sliceFunction(source, "isEndAlignedLastItemTarget")}
           ${sliceFunction(source, "doScrollTo")}
           return (ctx, params, hooks) => {
             globalThis.listenForScrollEnd = hooks.listenForScrollEnd;
@@ -7678,6 +7679,8 @@ recheckReaderAnchor(ctx);`,
         didContainersLayout: boolean;
         isInitialScroll: boolean;
         noScrollingTo: boolean;
+        index?: number;
+        viewPosition?: number;
       }) => {
         let currentOffset = options.liveOffset;
         const writes: Array<{ animated: boolean; x: number; y: number }> = [];
@@ -7685,13 +7688,16 @@ recheckReaderAnchor(ctx);`,
         let listened = 0;
         let finished = 0;
         const command = {
+          index: options.index ?? 9,
           isInitialScroll: options.isInitialScroll,
           targetOffset: options.targetOffset,
+          viewPosition: options.viewPosition ?? 1,
         };
         const state = {
           didContainersLayout: options.didContainersLayout,
           listMoveIsClamp: true,
           listMoveTo: undefined as number | undefined,
+          props: { data: Array.from({ length: 10 }, (_unused, i) => i) },
           refScroller: {
             current: {
               getCurrentScrollOffset: () => currentOffset,
@@ -7737,8 +7743,9 @@ recheckReaderAnchor(ctx);`,
         return { finished, listened, state, timeouts, writes };
       };
 
-      // Already at target (0 px move): both animated and instant commands
-      // finish immediately with no scrollend listener or 100ms timer.
+      // Already at target (0 px move) for an end-aligned last-item command:
+      // both animated and instant commands finish immediately with no
+      // scrollend listener or 100ms timer.
       for (const animated of [true, false]) {
         const arrived = invoke({
           animated,
@@ -7756,6 +7763,34 @@ recheckReaderAnchor(ctx);`,
         expect(arrived.state.listMoveTo).toBe(20178);
         expect(arrived.state.listMoveIsClamp).toBe(false);
       }
+
+      // Non-end 0 px commands (earlier index or non-end viewPosition) keep
+      // their normal completion timing so row-geometry / unread-line settles
+      // never finish prematurely.
+      expect(
+        invoke({
+          animated: true,
+          didContainersLayout: true,
+          index: 4,
+          isInitialScroll: false,
+          liveOffset: 20178,
+          noScrollingTo: false,
+          targetOffset: 20178,
+          viewPosition: 0,
+        }).listened,
+      ).toBe(1);
+      expect(
+        invoke({
+          animated: false,
+          didContainersLayout: true,
+          index: 9,
+          isInitialScroll: false,
+          liveOffset: 20178,
+          noScrollingTo: false,
+          targetOffset: 20178,
+          viewPosition: 0,
+        }).timeouts,
+      ).toEqual([100]);
 
       // Travel remaining (> 1 px): animated still waits for scrollend; instant
       // still arms the 100ms platformScrollCompletion timer.
