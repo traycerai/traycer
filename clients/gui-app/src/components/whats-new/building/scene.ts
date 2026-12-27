@@ -73,7 +73,7 @@ export const CALL: readonly CallLine[] = [
   {
     by: "bot",
     how: "spoken",
-    line: "It’s fixed. Nobody gets stuck there now.",
+    line: "It’s fixed. You can try again without reloading.",
     at: 2.2,
     lasts: 2.4,
   },
@@ -115,6 +115,8 @@ export interface TourScene {
   readonly lamp: boolean;
   /** Counts the times the person had the floor in view play again. */
   readonly round: number;
+  /** Whether the bot of the sandbox has been sent its message. */
+  readonly woken: boolean;
   /** The bot that rides along. */
   readonly look: ChatAppearance;
   /** The person's own bots, which wait on the roof with it. */

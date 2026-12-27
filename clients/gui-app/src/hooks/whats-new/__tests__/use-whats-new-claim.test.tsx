@@ -16,6 +16,7 @@ import {
   useWhatsNewByHand,
   useWhatsNewTold,
 } from "@/hooks/whats-new/use-whats-new-by-hand";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
@@ -37,17 +38,11 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useAuthService: () => ({ claimWhatsNew }),
 }));
 
-const RELEASED_AT = "2026-12-27T00:00:00.000Z";
-const BEFORE = Date.parse(RELEASED_AT) - 1;
+const FINISHED_AT = 1_700_000_000_000;
 
 const answer = (claim: Partial<WhatsNewClaim>): WhatsNewClaimFetchResult => ({
   kind: "ok",
-  response: {
-    show: true,
-    earlierUse: "computer",
-    releasedAt: RELEASED_AT,
-    ...claim,
-  },
+  response: { show: true, earlierUse: "computer", ...claim },
 });
 
 const seen = (): boolean =>
@@ -61,6 +56,22 @@ function withQueries() {
   return (props: { readonly children: ReactNode }) => (
     <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
   );
+}
+
+/** The record version 1.5 leaves when its setup ends, whatever the day. */
+async function rehydrateVersion1Setup(): Promise<void> {
+  window.localStorage.setItem(
+    persistKey(STORE_KEYS.onboarding),
+    JSON.stringify({
+      state: {
+        completedAt: Date.now(),
+        setupReminderDismissed: false,
+        setupProgress: { agents: -1, appearance: -1, cookies: -1 },
+      },
+      version: 2,
+    }),
+  );
+  await useOnboardingStore.persist.rehydrate();
 }
 
 /** What the window shows at each render, as the root decides it. */
@@ -84,7 +95,10 @@ beforeEach(() => {
   useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
   useWhatsNewProgressStore.setState(useWhatsNewProgressStore.getInitialState());
   useFeatureAnnouncementsStore.setState({ consumed: {}, claimants: {} });
-  useOnboardingStore.setState({ completedAt: BEFORE });
+  useOnboardingStore.setState({
+    completedAt: FINISHED_AT,
+    completedInVersion2: true,
+  });
   useAuthStore
     .getState()
     .setSignedIn(
@@ -163,14 +177,16 @@ describe("useWhatsNewClaim", () => {
   });
 
   it.each([
-    { earlierUse: "computer", completedAt: BEFORE + 10, opening: "from-v1" },
-    { earlierUse: "account", completedAt: BEFORE, opening: "from-v1" },
-    { earlierUse: "account", completedAt: BEFORE + 10, opening: "new" },
-    { earlierUse: "none", completedAt: BEFORE, opening: "new" },
+    { earlierUse: "computer", setUpBy: 2, opening: "from-v1" },
+    { earlierUse: "none", setUpBy: 1, opening: "from-v1" },
+    { earlierUse: "none", setUpBy: 2, opening: "new" },
+    // An account's age says nothing about the version it was used with.
+    { earlierUse: "account", setUpBy: 2, opening: "new" },
   ] as const)(
-    "opens on $opening for earlier use $earlierUse and setup at $completedAt",
-    async ({ earlierUse, completedAt, opening }) => {
-      useOnboardingStore.setState({ completedAt });
+    "opens on $opening for earlier use $earlierUse and a device set up by version $setUpBy",
+    async ({ earlierUse, setUpBy, opening }) => {
+      if (setUpBy === 2) useOnboardingStore.getState().complete();
+      else await rehydrateVersion1Setup();
       claimWhatsNew.mockResolvedValue(answer({ earlierUse }));
       const shown = launchWindow();
       await waitFor(() => expect(shown.at(-1)).toBe("tour"));
@@ -181,7 +197,7 @@ describe("useWhatsNewClaim", () => {
   );
 
   it("puts the setup in the tour, which counts as seen only once that is done", async () => {
-    useOnboardingStore.setState({ completedAt: null });
+    useOnboardingStore.getState().reset();
     claimWhatsNew.mockResolvedValue(answer({ earlierUse: "none" }));
     const shown = launchWindow();
     await waitFor(() => expect(shown.at(-1)).toBe("tour"));
@@ -191,7 +207,7 @@ describe("useWhatsNewClaim", () => {
 
   it("asks nothing and shows the app at once when this install has seen it", () => {
     useFeatureAnnouncementsStore.setState({
-      consumed: { "whats-new-2.0": BEFORE },
+      consumed: { "whats-new-2.0": FINISHED_AT },
     });
     expect(new Set(launchWindow())).toEqual(new Set(["none"]));
     expect(claimWhatsNew).not.toHaveBeenCalled();

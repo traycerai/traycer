@@ -22,7 +22,6 @@ import { addToConfigurationLabel } from "./mcp-skills-copy";
  * who may change the configuration.
  */
 export function AddToConfigurationButton(props: {
-  readonly entryKind: "mcp" | "skills";
   readonly providerId: ProviderId;
   /** Where the entry lives on this host: global, or the project at `workspaceRoot`. */
   readonly scope: ProviderNativeScope;
@@ -63,7 +62,6 @@ export function AddToConfigurationButton(props: {
           promote.mutate(
             {
               providerId: props.providerId,
-              entryKind: props.entryKind,
               scope: props.scope,
               workspaceRoot: props.workspaceRoot,
               name: props.name,

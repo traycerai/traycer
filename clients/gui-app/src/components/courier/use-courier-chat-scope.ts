@@ -5,7 +5,7 @@ import { ChatSessionHandleContext } from "@/components/courier/chat-history-fact
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import { classifiableChat, isSettledBot } from "@/lib/bots-in-tasks";
 import {
   createsThreads,
@@ -49,11 +49,12 @@ export function useCourierChatScopeValue(
   sessionHostId: string | null,
   messageInput: boolean,
 ): CourierChatScope | null {
-  const facts = useMaybeEpicStore(
+  const facts = useMaybeEpicStoreWhen(
     useShallow((s) =>
       chatId !== null ? botFactsOf(s, chatId, sessionHostId) : null,
     ),
     null,
+    chatId !== null,
   );
   const hostIds = useMemo(
     () => (facts === null || facts.botHostId === null ? [] : [facts.botHostId]),
@@ -61,7 +62,7 @@ export function useCourierChatScopeValue(
   );
   const versions = useHostNegotiatedMethodVersions(hostIds, "epic.createChat");
   const writableSession = useWritableSession(chatId);
-  const assistantTask = useIsAssistantTask(taskId);
+  const assistantTask = useIsAssistantTask(chatId === null ? null : taskId);
   return useMemo(() => {
     if (facts === null || chatId === null) return null;
     const version =

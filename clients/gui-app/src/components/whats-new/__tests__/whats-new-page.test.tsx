@@ -23,18 +23,24 @@ import {
   recordWhatsNewOpening,
   useWhatsNewProgressStore,
 } from "@/stores/onboarding/whats-new-progress-store";
+import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
 const navigate = vi.hoisted(() => vi.fn());
+const router = vi.hoisted(() => ({
+  state: { location: { pathname: "/" } },
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigate,
+  useRouter: () => router,
 }));
 const activateTabIntent = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
@@ -78,10 +84,12 @@ beforeEach(() => {
   vi.useFakeTimers();
   window.localStorage.clear();
   navigate.mockClear();
+  router.state.location.pathname = "/";
   startNewTask.mockClear();
   toast.mockClear();
   scenes.length = 0;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
+  useOnboardingStore.getState().reset();
   useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
   useWhatsNewProgressStore.setState(useWhatsNewProgressStore.getInitialState());
   useAuthStore
@@ -121,6 +129,7 @@ const toTheEnd = (): void => wait(3_500);
 const toTheLastScreen = (): void => {
   fireEvent.click(screen.getByRole("button", { name: /Floor 6/ }));
   press("Turn on the light");
+  press("Wake the bot");
   press("Light it all up");
   toTheEnd();
 };
@@ -138,6 +147,9 @@ describe("WhatsNewPage", () => {
       fireEvent.keyDown(window, { key: "ArrowRight" });
       said += document.body.textContent;
     }
+    // On the last floor that woke the bot.
+    expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(scenes.at(-1)).toMatchObject({ step: "lighting" });
     toTheEnd();
     expect(heading()).toBe("Now make one yours.");
@@ -239,6 +251,15 @@ describe("WhatsNewPage", () => {
     expect(scenes.at(-1)).toMatchObject({ opening: "new" });
   });
 
+  it("shows version 1 to somebody it set this device up for, before anybody has answered", () => {
+    useOnboardingStore.setState({ completedAt: 1, completedInVersion2: false });
+    useWhatsNewStore.setState({ phase: "over-app" });
+    render(<WhatsNewPage setup={null} rides />);
+    expect(scenes.at(-1)).toMatchObject({ opening: "from-v1" });
+    // The servers are still to be asked.
+    expect(useWhatsNewProgressStore.getState().progress.opening).toBeNull();
+  });
+
   it("keeps every floor in version 1 until its light is turned on, there and back", () => {
     openTour("from-v1");
     press("Show me around");
@@ -275,6 +296,45 @@ describe("WhatsNewPage", () => {
     expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: true, round: 1 });
   });
 
+  it("leaves the bot in the sandbox asleep until it is sent the message", () => {
+    openTour("new");
+    press("Show me around");
+    press("Floor 6, Sandboxes");
+    wait(60_000);
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, woken: false });
+    // Somebody who only looked at other floors has not sent it.
+    press("Floor 1, Bots");
+    press("Floor 6, Sandboxes");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, woken: false });
+    fireEvent.click(screen.getByText(/Test a wrong password/));
+    expect(scenes.at(-1)).toMatchObject({ woken: true });
+    press("Play again");
+    expect(scenes.at(-1)).toMatchObject({ woken: false });
+    // The yellow button sends it too, and only then leads on.
+    expect(screen.getByRole("status").textContent).toBe("");
+    press("Wake the bot");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+    expect(screen.getByRole("status").textContent).toBe(
+      "You asked it to test a wrong password. Passed. You can retry without reloading.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Light it all up" }),
+    ).toBeTruthy();
+    // Somebody who comes back finds it as they left it.
+    press("Floor 1, Bots");
+    press("Floor 6, Sandboxes");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+  });
+
+  it("lights the Sandboxes floor when its bot is woken in the dark", () => {
+    openTour("new");
+    press("Show me around");
+    press("Floor 6, Sandboxes");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: false });
+    press("Wake the bot");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, woken: true });
+  });
+
   it("closes the building before it leaves the tour", () => {
     openTour("new");
     press("Show me around");
@@ -304,6 +364,7 @@ describe("WhatsNewPage", () => {
     openTour("new");
     press("Show me around");
     rideTo("Close the laptop.");
+    press("Wake the bot");
     press("Light it all up");
     toTheEnd();
     press("Cat");
@@ -456,8 +517,53 @@ describe("WhatsNewPage", () => {
 
     openTour("from-v1");
     press("Make a new bot");
-    press("Start its first task");
+    press("Give it a task");
     expect(close).toHaveBeenCalledTimes(2);
+    expect(startNewTask).toHaveBeenCalledOnce();
+  });
+
+  it("leads away from a Settings page of its own", () => {
+    onTestFinished(() => {
+      useTabsStore.setState(useTabsStore.getInitialState(), true);
+    });
+    router.state.location.pathname = "/settings/getting-started";
+    openTour("from-v1");
+    press("Start working esc");
+    cleanup();
+    expect(navigate).not.toHaveBeenCalled();
+
+    const goToMyTasks = (): void => {
+      act(() => useWhatsNewStore.getState().openAgain("user-1"));
+      render(<WhatsNewPage setup={null} rides />);
+      press("See what moved");
+      press("Go to my tasks");
+      cleanup();
+    };
+    goToMyTasks();
+    expect(navigate.mock.calls).toEqual([[{ to: "/" }]]);
+
+    // As a tab, it gives way to the one that was in view before it.
+    useTabsStore.getState().openSystemTab({
+      kind: "settings",
+      name: "Settings",
+      lastPath: "/settings/getting-started",
+    });
+    goToMyTasks();
+    expect(startNewTask).toHaveBeenCalledOnce();
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
+    useTabsStore.setState({
+      stripOrder: [
+        { kind: "epic", id: tabId },
+        { kind: "settings", id: "settings" },
+      ],
+    });
+    goToMyTasks();
+    expect(activateTabIntent.mock.calls.at(-1)?.[1]).toMatchObject({
+      kind: "epic",
+      epicId: "epic-a",
+      tabId,
+    });
+    expect(navigate).toHaveBeenCalledOnce();
     expect(startNewTask).toHaveBeenCalledOnce();
   });
 
@@ -483,12 +589,13 @@ describe("WhatsNewPage", () => {
     openTour("new");
     press("Show me around");
     rideTo("Close the laptop.");
+    press("Wake the bot");
     press("Light it all up");
     toTheEnd();
     press("Cat");
     press("Red");
     press("Change glasses");
-    press("Start its first task");
+    press("Give it a task");
 
     // It opens a task even where tabs are open already.
     expect(startNewTask.mock.calls).toEqual([[{ replace: false }]]);

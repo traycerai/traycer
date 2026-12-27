@@ -116,7 +116,7 @@ const SHIKI_BY_PRESET: Record<ThemePreset, ShikiPresetThemes> = {
   neutral: DEFAULT_SHIKI,
   "traycer-green": DEFAULT_SHIKI,
   amoled: DEFAULT_SHIKI,
-  dracula: { light: "dracula-soft", dark: "dracula" },
+  dracula: { light: "github-light", dark: "dracula" },
   catppuccin: { light: "catppuccin-latte", dark: "catppuccin-mocha" },
   github: { light: "github-light", dark: "github-dark" },
   gruvbox: { light: "gruvbox-light-medium", dark: "gruvbox-dark-medium" },

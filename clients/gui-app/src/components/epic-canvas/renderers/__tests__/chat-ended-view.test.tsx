@@ -172,7 +172,8 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicNodeOwnerKind: () => "chat",
   useEpicTitle: () => "Sandbox task",
 }));
-vi.mock("@/hooks/use-epic-store", () => ({
+vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
   useEpicStore: () => ({ chats: { byId: {}, allIds: [] } }),
   useMaybeEpicStore: (_selector: unknown, fallback: unknown) => fallback,
 }));

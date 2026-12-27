@@ -1,9 +1,7 @@
 import { useRef, type ReactNode } from "react";
 import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { ArrowUpDown, ChevronRight } from "lucide-react";
-import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
 import { Button } from "@/components/ui/button";
-import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useIsTeamTask } from "@/hooks/epic/use-is-team-task";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
@@ -160,11 +158,6 @@ function SkillList(
     props.view,
   );
   const searchField = useRef<HTMLInputElement>(null);
-  const hosts = useEnvironmentOverrideHosts();
-  const summary = useHostOverridesSummaryReadQuery({
-    environmentId: environment.environmentId,
-    enabled: true,
-  });
   const filters = filterColumns(table, view, onView);
   const clear = () =>
     onView((set) => ({ ...set, search: "", ticks: NO_TICKS }));
@@ -229,7 +222,6 @@ function SkillList(
           clear();
           focusSearch();
         }}
-        rowOverrides={{ hosts, summary: summary.data }}
         onOpen={(row) => props.onOpen(row.opens)}
         onReview={props.onReview}
       />

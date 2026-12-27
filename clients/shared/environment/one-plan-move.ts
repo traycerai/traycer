@@ -10,6 +10,7 @@ import {
   moveOperationSchema,
   movePlanSummarySchema,
   moveRowSchema,
+  moveRowSettingKindSchema,
   type MoveDirection,
 } from "@traycer/protocol/environment/move-plan";
 import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
@@ -35,6 +36,17 @@ const revisionSchema = lazySchema(() =>
   z.string().regex(/^(0|[1-9]\d{0,18})$/u),
 );
 
+const rowKindSchema = lazySchema(() => z.object({ settingKind: z.string() }));
+
+/** A row of a kind this app doesn't know: a store of another version names it. */
+function isUnknownRow(row: unknown): boolean {
+  const named = rowKindSchema.safeParse(row);
+  return (
+    named.success &&
+    !moveRowSettingKindSchema.safeParse(named.data.settingKind).success
+  );
+}
+
 export const onePlanMovePlanSchema = lazySchema(() =>
   z.object({
     planId: z.uuid(),
@@ -43,7 +55,11 @@ export const onePlanMovePlanSchema = lazySchema(() =>
     targetEnvironmentId: z.string().min(1).nullable(),
     targetTeamId: z.uuid().nullable(),
     firstMoveToPersonal: z.boolean(),
-    rows: z.array(moveRowSchema),
+    rows: z.preprocess(
+      (rows) =>
+        Array.isArray(rows) ? rows.filter((row) => !isUnknownRow(row)) : rows,
+      z.array(moveRowSchema),
+    ),
     summary: movePlanSummarySchema,
     destRevision: revisionSchema.nullable(),
     overrideRevision: revisionSchema,
