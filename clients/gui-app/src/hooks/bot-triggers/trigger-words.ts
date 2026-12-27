@@ -148,22 +148,12 @@ function saidParameters(
  */
 export function proposedFilterWords(
   provider: ConnectorProviderId | null,
-  trigger: TriggerDraft & {
-    readonly definition?:
-      | ConnectorBindingSchema["triggers"][number]
-      | undefined;
-  },
+  { kind, parameters }: TriggerDraft,
 ): readonly string[] {
-  const { kind, parameters, definition } = trigger;
   const offered = Object.entries(triggerServiceForm(provider).choices).flatMap(
     ([key, { events }]) => (events.includes(kind) ? [key] : []),
   );
-  const stored =
-    definition === undefined
-      ? Object.keys(parameters)
-      : saidParameters(definition.parameters, trigger)
-          .map(({ key }) => key)
-          .filter((key) => Object.hasOwn(parameters, key));
+  const stored = Object.keys(parameters);
   // A rule may filter by something the form no longer offers. To say "Any"
   // of what it does offer would then be wrong.
   const filtersByOther =

@@ -108,9 +108,20 @@ export function editedTriggerText(
     findEvent: true,
     chips: triggers.flatMap((trigger) => {
       const event = definitions?.find(({ kind }) => kind === trigger.kind);
+      // Linear saves ids and types alongside the chosen names. A card
+      // can receive the binding before the service describes those fields.
+      const { kind, parameters } = trigger;
+      const filters =
+        provider === "linear" && Object.hasOwn(parameters, "statusNames")
+          ? Object.fromEntries(
+              Object.entries(parameters).filter(
+                ([key]) => key !== "stateIds" && key !== "stateTypes",
+              ),
+            )
+          : parameters;
       return [
-        shownLabel(event?.label ?? "", eventKindWords(trigger.kind)),
-        ...proposedFilterWords(provider, { ...trigger, definition: event }),
+        shownLabel(event?.label ?? "", eventKindWords(kind)),
+        ...proposedFilterWords(provider, { kind, parameters: filters }),
       ];
     }),
   };

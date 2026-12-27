@@ -112,7 +112,10 @@ function triggerView(
   if (
     edited &&
     changed &&
+    // GitHub and Jira can still route an installed rule through an
+    // account other than the one offered for new triggers.
     binding.provider !== "github" &&
+    binding.provider !== "jira" &&
     !serviceUnread(descriptors, binding.provider)
   ) {
     const service = descriptors?.providers.find(
