@@ -14,6 +14,11 @@ import type { ReturnView } from "@/components/settings/environment/connector-ret
 import { formatClockTime } from "@/lib/relative-time";
 import type { ServiceRowStatus } from "../service-row";
 
+type DiscordNameTaken = Extract<
+  DiscordBotRefusal,
+  { readonly kind: "name_taken" }
+>;
+
 /** One bot in one server, or on its way there. */
 export interface BotInDiscord {
   readonly id: string;
@@ -35,6 +40,8 @@ export interface BotInDiscord {
         readonly openUrl: string;
         /** When Discord stopped answering, or null while it does. */
         readonly reconnectingSince: number | null;
+        /** Its new name is one the server already has, so it kept the old one. */
+        readonly nameTaken: DiscordNameTaken | null;
       }
     | { readonly kind: "lost" }
     | { readonly kind: "removing" };
@@ -58,6 +65,7 @@ function stateIn(
           server.reconnectingSince === null
             ? null
             : Date.parse(server.reconnectingSince),
+        nameTaken: bot.refusal?.kind === "name_taken" ? bot.refusal : null,
       };
     case "lost":
     case "removing":
@@ -114,6 +122,8 @@ export interface DiscordRowState {
   readonly asksAdmin: boolean;
   /** The name to offer where the bot's own is taken. */
   readonly suggestedName: string | null;
+  /** That name is for a bot that is in the server already. */
+  readonly renames: boolean;
   /** "⋯": another server, and out of this one. */
   readonly menu: boolean;
   /** ✕ ends a wait, or clears a refusal. */
@@ -170,6 +180,7 @@ const NOTHING: Omit<DiscordRowState, "status"> = {
   attempt: null,
   asksAdmin: false,
   suggestedName: null,
+  renames: false,
   menu: false,
   leaves: false,
 };
@@ -179,14 +190,28 @@ const waiting = (text: string): ServiceRowStatus => ({ text, tone: "waiting" });
 const blocked = (text: string): ServiceRowStatus => ({ text, tone: "blocked" });
 const failed = (text: string): ServiceRowStatus => ({ text, tone: "failed" });
 
+const nameTaken = (
+  refusal: DiscordNameTaken,
+): Pick<DiscordRowState, "status" | "suggestedName"> => ({
+  status: blocked(`${refusal.serverName} already has @${refusal.name}`),
+  suggestedName: refusal.suggestion ?? refusal.name,
+});
+
+/** A live bot whose next name Discord has not answered yet. */
+const RENAMING: DiscordRowState = {
+  ...NOTHING,
+  status: waiting("Renaming in Discord…"),
+  button: OPEN,
+  menu: true,
+};
+
 function refused(refusal: DiscordBotRefusal): DiscordRowState {
   const server = refusal.serverName;
   switch (refusal.kind) {
     case "name_taken":
       return {
         ...NOTHING,
-        status: blocked(`${server} already has @${refusal.name}`),
-        suggestedName: refusal.suggestion ?? refusal.name,
+        ...nameTaken(refusal),
         leaves: true,
       };
     case "no_room":
@@ -259,10 +284,18 @@ function live(
       ),
       menu: true,
     };
-  if (newName !== null && newName !== entry.name)
+  // A refusal of an earlier name says nothing about the newest one.
+  if (
+    newName !== null &&
+    newName !== entry.name &&
+    newName !== state.nameTaken?.name
+  )
+    return RENAMING;
+  if (state.nameTaken !== null)
     return {
       ...NOTHING,
-      status: waiting("Renaming in Discord…"),
+      ...nameTaken(state.nameTaken),
+      renames: true,
       button: OPEN,
       menu: true,
     };
@@ -339,6 +372,7 @@ function tripShown(
 export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
   const { entry, attempt, newName } = facts;
   if (!facts.canEdit) return readOnly(settled(entry, newName));
+  if (facts.pending === "add" && entry.state.kind === "live") return RENAMING;
   if (facts.pending === "add")
     return settled(
       {
@@ -374,7 +408,11 @@ export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
   if (facts.failed === "add" && state.suggestedName !== null)
     return {
       ...state,
-      status: failed("Couldn't add it. Try again."),
+      status: failed(
+        state.renames
+          ? "Couldn't rename it. Try again."
+          : "Couldn't add it. Try again.",
+      ),
       suggestedName: facts.askedName ?? state.suggestedName,
     };
   if (facts.failed === "add")

@@ -19,6 +19,7 @@ const LIVE = inServer({
   installKey: "K",
   openUrl: "https://discord.com/channels/1",
   reconnectingSince: null,
+  nameTaken: null,
 });
 
 const PERSON_WAIT: BotInDiscord = {
@@ -97,6 +98,7 @@ describe("a Discord row's line", () => {
         installKey: "K",
         openUrl: "https://discord.com/channels/1",
         reconnectingSince: SINCE,
+        nameTaken: null,
       }),
     });
 
