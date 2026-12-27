@@ -1,11 +1,11 @@
 import {
-  Fragment,
   use,
   useEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { ChevronDown, ChevronUp, Reply } from "lucide-react";
@@ -22,6 +22,12 @@ import {
   fileEditPathSummary,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { ChatDockPhoneLineContext } from "@/components/chat/chat-dock-compact-context";
+import {
+  CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
+  ChatBlockNavigationAnchor,
+  NavigationHighlightStoreContext,
+  useNavigationHighlightStore,
+} from "@/components/chat/chat-navigation-highlight";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import {
   CHAT_DOCK_LIST_MAX_HEIGHT_CLASS,
@@ -29,12 +35,20 @@ import {
   useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
 import {
+  currentPlace,
+  leaveRequests,
   OpenRequestsShownContext,
   placeIndex,
-  standingChildIndex,
+  placeWords,
+  standingChild,
+  stayAfterAnswer,
   steppedIndex,
   useOpenRequestPlace,
 } from "@/components/chat/open-requests-shown";
+import {
+  focusRequestCard,
+  useLandOnRequest,
+} from "@/components/chat/use-request-place";
 import {
   listeningAsk,
   type PermissionSubject,
@@ -48,17 +62,18 @@ import {
   KIND_NOUN,
   kindsText,
   openRequestsHeadline,
+  openRequestsLabel,
   requestsSegmentId,
   type OpenRequestEntry,
 } from "@/components/chat/open-requests-text";
 import {
-  useRequestJump,
   useScopedChatSession,
   type ChildChatRequest,
   type ChildRequestChat,
 } from "@/components/chat/use-open-chat-requests";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { Button } from "@/components/ui/button";
+import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import {
   Drawer,
   DrawerContent,
@@ -71,6 +86,7 @@ import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
+import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -161,18 +177,18 @@ export function OpenRequestsAnnouncer(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
 }): ReactNode {
   const { entries } = props;
-  const at = placeIndex(entries, useOpenRequestPlace());
+  const place = currentPlace(useOpenRequestPlace());
   const store = useScopedChatSession();
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
   let words = "";
-  if (at !== -1) {
-    const { request, childName } = entries[at];
+  if (place !== null) {
+    const { request, childName } = place.entry;
     const whose = childName === null ? "" : ` for ${childName}`;
     const title = requestTitle(
       request,
       mentionRootsFromWorktreeBinding(worktreeBinding),
     );
-    words = `${at + 1} of ${entries.length}. ${KIND_NOUN[request.kind].label}${whose}: ${title}`;
+    words = `${place.at + 1} of ${place.of}. ${KIND_NOUN[request.kind].label}${whose}: ${title}`;
   } else if (entries.length > 0) {
     words = openRequestsHeadline(entries.length);
   }
@@ -191,63 +207,59 @@ export function NeedsYouDot(): ReactNode {
 }
 
 /**
- * Takes the person to an open request: any list open above the message box
- * closes, so nothing covers what they land on, and the request becomes the
- * current one. Our own is scrolled to in the transcript; a child's card opens
- * above the message box (`ChildRequestSlot`), since it has no place here.
- */
-function useLandOnRequest(): (
-  entries: ReadonlyArray<OpenRequestEntry>,
-  at: number,
-) => void {
-  const slot = use(OpenRequestsShownContext);
-  const jumpToBlock = useRequestJump();
-  return (entries, at) => {
-    if (slot === null) return;
-    const { request, child } = entries[at];
-    slot.store.setState({ place: { id: request.id, at } });
-    useChatDockOpenStore
-      .getState()
-      .closeList(chatDockKey(slot.epicId, slot.chatId));
-    if (child === null) jumpToBlock(request.blockId);
-  };
-}
-
-/**
  * Previous and next beside the "needs you" chip: each press takes the person
  * to one more open request, with no list over the conversation, passing over
  * the child's card that already stands at rest. With one request open there is
  * nothing to step between, so one button goes to it, and none where its card
  * stands already. The arrows keep focus, so the next press is the next
- * request.
+ * request; the button after them, there for the keyboard and a screen reader,
+ * goes on to the current one's card. Escape on any of them ends the stepping.
  */
 export function OpenRequestsStepper(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
 }): ReactNode {
   const { entries } = props;
   const phone = useIsMobileViewport();
+  const slot = use(OpenRequestsShownContext);
   const place = useOpenRequestPlace();
+  const current = currentPlace(place);
   const land = useLandOnRequest();
-  const several = entries.length > 1;
-  const standing =
-    place === null ? standingChildIndex(entries, place, phone) : -1;
+  // Counts one just answered: the arrows stay while its answer is shown.
+  const several = Math.max(entries.length, current?.of ?? 0) > 1;
   if (!several && !phone && entries[0].child !== null) return null;
   const step = (delta: 1 | -1): void => {
-    const at = steppedIndex(entries, place, delta);
-    land(
-      entries,
-      several && at === standing
-        ? steppedIndex(entries, { id: entries[at].request.id, at }, delta)
-        : at,
-    );
+    let at = steppedIndex(entries, place, delta);
+    const atRest = place === null ? standingChild(entries, place, phone) : null;
+    if (several && atRest !== null && entries[at].child === atRest) {
+      at = (at + delta + entries.length) % entries.length;
+    }
+    // On a phone the keyboard would cover what the step lands on.
+    const focused = document.activeElement;
+    if (
+      phone &&
+      focused instanceof HTMLElement &&
+      isEditableEventTarget(focused)
+    )
+      focused.blur();
+    land(entries, at);
+  };
+  const leaveOnEscape = (event: KeyboardEvent): void => {
+    // An open list and a canvas drag take the key first.
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (current === null) return;
+    if (useEpicDndStore.getState().activeSource !== null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    leaveRequests(slot);
   };
   const button = (label: string, delta: 1 | -1): ReactNode => (
     <Button
       type="button"
-      size={phone ? "icon-touch" : "icon-xs"}
+      size={phone ? "icon-line-touch" : "icon-xs"}
       variant="muted"
       aria-label={label}
       onClick={() => step(delta)}
+      onKeyDown={leaveOnEscape}
     >
       {delta === -1 ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
     </Button>
@@ -255,35 +267,29 @@ export function OpenRequestsStepper(props: {
   return (
     <span
       data-requests-stepper=""
-      className={cn("flex items-center", phone ? "-my-1.5" : "pe-0.5")}
+      className={cn("flex items-center", !phone && "pe-0.5")}
     >
       {button(several ? "Previous request" : "Go to request", -1)}
       {several ? button("Next request", 1) : null}
+      {current === null ? null : (
+        <span className="sr-only focus-within:not-sr-only">
+          <Button
+            type="button"
+            size="xs"
+            variant="muted"
+            onClick={(event) => {
+              const pane =
+                event.currentTarget.closest<HTMLElement>("[data-chat-pane]");
+              if (pane !== null) focusRequestCard(pane, current.entry);
+            }}
+            onKeyDown={leaveOnEscape}
+          >
+            Go to card
+          </Button>
+        </span>
+      )}
     </span>
   );
-}
-
-/** How long a landing on a card may take before focus stays where it is. */
-const LANDING_FOCUS_MS = 2_000;
-
-/**
- * Puts focus on the first control of the card `card` selects in the chat's
- * pane, once it is there: a request far up may still be on its way in.
- */
-function focusLandedCard(
-  pane: ParentNode,
-  card: string,
-  giveUpAt: number,
-): void {
-  const control = pane.querySelector<HTMLElement>(
-    `${card} :is(button, input, textarea):not(:disabled)`,
-  );
-  if (control !== null) {
-    control.focus({ preventScroll: true });
-    return;
-  }
-  if (performance.now() > giveUpAt) return;
-  requestAnimationFrame(() => focusLandedCard(pane, card, giveUpAt));
 }
 
 /**
@@ -308,7 +314,7 @@ export function OpenRequestsList(props: {
   const tab = phoneLine === null ? null : phoneLine.tab;
   const replyAction = useOpenRequestReply();
   const land = useLandOnRequest();
-  const current = placeIndex(entries, useOpenRequestPlace());
+  const current = placeIndex(entries, currentPlace(useOpenRequestPlace()));
   const store = useScopedChatSession();
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -359,7 +365,6 @@ export function OpenRequestsList(props: {
         entries={entries}
         workspaceRoots={mentionRootsFromWorktreeBinding(worktreeBinding)}
         current={current === -1 ? null : current}
-        expanded={null}
         onReply={
           replyAction === null
             ? null
@@ -372,17 +377,10 @@ export function OpenRequestsList(props: {
         onSelect={(entry, byKeyboard) => {
           const list = listRef.current;
           if (list === null) return;
-          const pane = list.closest("[data-chat-pane]");
+          const pane = list.closest<HTMLElement>("[data-chat-pane]");
           focusChip(list);
           land(entries, entries.indexOf(entry));
-          if (!byKeyboard || pane === null) return;
-          focusLandedCard(
-            pane,
-            entry.child === null
-              ? `[data-block-id="${CSS.escape(entry.request.blockId)}"][data-navigation-highlighted="true"] [data-request-card]`
-              : '[data-testid="child-request-slot"] [data-request-card]',
-            performance.now() + LANDING_FOCUS_MS,
-          );
+          if (byKeyboard && pane !== null) focusRequestCard(pane, entry);
         }}
       />
     </div>
@@ -403,19 +401,13 @@ function revealInList(list: HTMLElement, row: HTMLElement): void {
 
 /**
  * The rows of the open requests, in the list and in the phone's sheet: each
- * its kind, the child it is for and its title. A child's row whose card is
- * expanded draws that card under it.
+ * its kind, the child it is for and its title.
  */
 function OpenRequestRows(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
   readonly workspaceRoots: ReadonlyArray<string>;
-  /** The row last stepped to, or `null`. */
+  /** The current request's row, or `null`. */
   readonly current: number | null;
-  /**
-   * In the sheet, which child request's card is open under its row, if any;
-   * `null` in the list, whose rows open none.
-   */
-  readonly expanded: { readonly id: string | null } | null;
   readonly onReply: ((request: InputChatRequest) => void) | null;
   readonly onSelect: (entry: OpenRequestEntry, byKeyboard: boolean) => void;
 }): ReactNode {
@@ -428,54 +420,42 @@ function OpenRequestRows(props: {
         ? entry.request
         : null;
     return (
-      <Fragment key={entry.request.id}>
-        <div className="flex min-w-0 items-center gap-1">
-          <button
-            type="button"
-            data-request-row={entry.request.id}
-            aria-current={props.current === at ? "true" : undefined}
-            aria-expanded={
-              entry.child === null || props.expanded === null
-                ? undefined
-                : props.expanded.id === entry.request.id
-            }
-            onClick={(event) => {
-              // A click the keyboard made carries no press count.
-              props.onSelect(entry, event.detail === 0);
-            }}
-            className={cn(
-              "flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-2 py-1.5 text-start outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8 pointer-coarse:min-h-11",
-              props.current === at && "bg-foreground/8",
-            )}
-          >
-            <span className="text-ui-xs font-semibold text-muted-foreground">
-              {KIND_NOUN[entry.request.kind].label}
-              {entry.childName === null ? null : ` · ${entry.childName}`}
-            </span>
-            <span className="text-ui-sm font-medium break-words text-foreground">
-              {title}
-            </span>
-          </button>
-          {inputRequest === null || onReply === null ? null : (
-            <Button
-              type="button"
-              variant="ghost"
-              size={phone ? "icon-sm-touch" : "icon-xs"}
-              aria-label={`Reply to ${title}`}
-              onClick={() => {
-                onReply(inputRequest);
-              }}
-            >
-              <Reply className={phone ? "size-4" : "size-3.5"} aria-hidden />
-            </Button>
+      <div key={entry.request.id} className="flex min-w-0 items-center gap-1">
+        <button
+          type="button"
+          data-request-row={entry.request.id}
+          aria-current={props.current === at ? "true" : undefined}
+          onClick={(event) => {
+            // A click the keyboard made carries no press count.
+            props.onSelect(entry, event.detail === 0);
+          }}
+          className={cn(
+            "flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-2 py-1.5 text-start outline-none hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/50 active:bg-foreground/8 pointer-coarse:min-h-11",
+            props.current === at && "bg-foreground/8",
           )}
-        </div>
-        {entry.child !== null && props.expanded?.id === entry.request.id ? (
-          <div className="min-w-0 px-1 pb-1">
-            <ChildRequestCard entry={entry.child} />
-          </div>
-        ) : null}
-      </Fragment>
+        >
+          <span className="text-ui-xs font-semibold text-muted-foreground">
+            {KIND_NOUN[entry.request.kind].label}
+            {entry.childName === null ? null : ` · ${entry.childName}`}
+          </span>
+          <span className="text-ui-sm font-medium break-words text-foreground">
+            {title}
+          </span>
+        </button>
+        {inputRequest === null || onReply === null ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size={phone ? "icon-sm-touch" : "icon-xs"}
+            aria-label={`Reply to ${title}`}
+            onClick={() => {
+              onReply(inputRequest);
+            }}
+          >
+            <Reply className={phone ? "size-4" : "size-3.5"} aria-hidden />
+          </Button>
+        )}
+      </div>
     );
   });
 }
@@ -484,39 +464,38 @@ function OpenRequestRows(props: {
  * A child agent's open permission above the message box, drawn by the card its
  * own chat draws and answered there: one card at a time, the current request's
  * when it is a child's. It has a place of its own because it has none in this
- * chat's transcript.
+ * chat's transcript. A landing on it flashes as one in the transcript does,
+ * and it is marked for as long as it is the current one.
  */
 export function ChildRequestSlot(props: {
   readonly entry: ChildChatRequest;
 }): ReactNode {
   const phone = useIsMobileViewport();
-  const slot = use(OpenRequestsShownContext);
-  const cardRef = useRef<HTMLDivElement | null>(null);
-  // On a phone a tap in the conversation puts the card away, as it closes an
-  // open list.
+  const { request, chat } = props.entry;
+  const place = currentPlace(useOpenRequestPlace());
+  const landing =
+    place !== null && place.entry.request.id === request.id ? place.landing : 0;
+  const [faded, setFaded] = useState(0);
   useEffect(() => {
-    const surfaces = cardRef.current?.closest(
-      "[data-chat-lower-surfaces-overlay]",
+    const timer = window.setTimeout(
+      () => setFaded(landing),
+      CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
     );
-    const pane = surfaces?.closest<HTMLElement>("[data-chat-pane]");
-    if (!phone || slot === null || !surfaces || !pane) return undefined;
-    const onClick = (event: MouseEvent): void => {
-      if (event.target instanceof Node && surfaces.contains(event.target))
-        return;
-      slot.store.setState({ place: null });
-    };
-    pane.addEventListener("click", onClick);
     return () => {
-      pane.removeEventListener("click", onClick);
+      window.clearTimeout(timer);
     };
-  }, [phone, slot]);
+  }, [landing]);
+  const flash = useNavigationHighlightStore(
+    landing === 0 || landing === faded ? null : chat.id,
+    request.blockId,
+    landing,
+  );
   return (
     // The strip under the card covers the conversation in the gap above the
     // dock's line.
     <div
-      ref={cardRef}
       data-testid="child-request-slot"
-      className="relative after:absolute after:inset-x-0 after:top-full after:h-4.5 after:bg-canvas after:content-['']"
+      className="relative after:absolute after:inset-x-0 after:top-full after:-mt-px after:h-4.75 after:bg-canvas after:content-['']"
     >
       <div
         className={cn(
@@ -526,7 +505,15 @@ export function ChildRequestSlot(props: {
           phone ? "max-h-[min(50dvh,50cqh)]" : "max-h-[min(28dvh,30cqh)]",
         )}
       >
-        <ChildRequestCard key={props.entry.request.id} entry={props.entry} />
+        <NavigationHighlightStoreContext value={flash}>
+          <ChatBlockNavigationAnchor
+            key={request.id}
+            blockId={request.blockId}
+            className="rounded-4xl"
+          >
+            <ChildRequestCard entry={props.entry} />
+          </ChatBlockNavigationAnchor>
+        </NavigationHighlightStoreContext>
       </div>
     </div>
   );
@@ -691,11 +678,12 @@ export function OpenRequestsSheetChip(props: {
       }
     };
   }, [slot]);
-  // A child's row opens its card in the sheet: it has no transcript block.
-  const [expandedId, setExpandedId] = useState<string | null>(null);
   const focusComposerOnClose = useRef(false);
   const replyAction = useOpenRequestReply();
-  const jumpToBlock = useRequestJump();
+  const land = useLandOnRequest();
+  const place = useOpenRequestPlace();
+  const stepped = placeWords(place);
+  const current = placeIndex(entries, currentPlace(place));
   const store = useScopedChatSession();
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
   // The drawer portals to <body>; re-assert the theme there, as every sheet
@@ -704,26 +692,33 @@ export function OpenRequestsSheetChip(props: {
   const kinds = kindsText(entries);
   return (
     <Drawer direction="bottom" open={open} onOpenChange={setOpen}>
-      <ChatDockCompactChip
-        caption={null}
-        variant="pill"
-        tone="attention"
-        icon={<NeedsYouDot />}
-        text={`${entries.length}`}
-        working={false}
-        lineDeltas={null}
-        awake={false}
-        label={`${openRequestsHeadline(entries.length)}: ${kinds}`}
-        tooltipLines={{ name: "Needs you", detail: kinds }}
-        pulseToken={null}
-        expanded={open}
-        controls={null}
-        more={0}
-        testId="open-requests-chip"
-        onClick={() => {
-          setOpen(true);
-        }}
-      />
+      <TooltipsOnVisibleFocusContext value>
+        <ChatDockCompactChip
+          caption={null}
+          variant="pill"
+          tone="attention"
+          icon={<NeedsYouDot />}
+          text={
+            stepped === null
+              ? `${entries.length}`
+              : stepped.replace(" of ", "/")
+          }
+          working={false}
+          lineDeltas={null}
+          awake={false}
+          label={openRequestsLabel(entries, stepped)}
+          tooltipLines={{ name: "Needs you", detail: kinds }}
+          pulseToken={null}
+          expanded={open}
+          controls={null}
+          more={0}
+          testId="open-requests-chip"
+          onClick={() => {
+            stayAfterAnswer(slot);
+            setOpen(true);
+          }}
+        />
+      </TooltipsOnVisibleFocusContext>
       <DrawerContent
         data-testid="open-requests-sheet"
         data-theme={themePreset}
@@ -742,8 +737,7 @@ export function OpenRequestsSheetChip(props: {
           <OpenRequestRows
             entries={entries}
             workspaceRoots={mentionRootsFromWorktreeBinding(worktreeBinding)}
-            current={null}
-            expanded={{ id: expandedId }}
+            current={current === -1 ? null : current}
             onReply={
               replyAction === null
                 ? null
@@ -754,14 +748,8 @@ export function OpenRequestsSheetChip(props: {
                   }
             }
             onSelect={(entry) => {
-              if (entry.child !== null) {
-                setExpandedId(
-                  expandedId === entry.request.id ? null : entry.request.id,
-                );
-                return;
-              }
               setOpen(false);
-              jumpToBlock(entry.request.blockId);
+              land(entries, entries.indexOf(entry));
             }}
           />
         </div>

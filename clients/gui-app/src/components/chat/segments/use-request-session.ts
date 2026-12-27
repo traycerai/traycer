@@ -305,7 +305,15 @@ export interface FieldDraft {
 interface RequestDraft {
   readonly fields: Readonly<Record<string, FieldDraft>>;
   readonly sent: boolean;
+  /** A permission's reason for a Deny, and whether its field is open. */
+  readonly denial: { readonly open: boolean; readonly note: string };
 }
+
+const UNTOUCHED: RequestDraft = {
+  fields: {},
+  sent: false,
+  denial: { open: false, note: "" },
+};
 
 /**
  * Choices by request id. Outside the card because the windowed transcript
@@ -336,7 +344,7 @@ export function updateRequestDraft(
   useRequestDraftStore.setState((state) => {
     const current = Object.hasOwn(state.drafts, requestId)
       ? state.drafts[requestId]
-      : { fields: {}, sent: false };
+      : UNTOUCHED;
     const next = update(current);
     return next === current
       ? state

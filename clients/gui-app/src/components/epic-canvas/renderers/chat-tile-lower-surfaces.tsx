@@ -132,7 +132,11 @@ import {
   useCourierWorking,
 } from "@/components/courier/courier-skin-context";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
-import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
+import {
+  useCourierComposerSubmit,
+  whenTaken,
+  type ComposerSubmit,
+} from "@/components/courier/courier-reply-send";
 import { heldReplyQuoteOf } from "@/components/courier/courier-reply-quote";
 import { QueueEditReplyQuoteContext } from "@/components/courier/use-reply-quote-edit";
 import {
@@ -169,11 +173,13 @@ import { useApprovalSettingsReach } from "@/components/chat/segments/use-approva
 import {
   ChildRequestSlot,
   OpenRequestsSheetChip,
+  OpenRequestsStepper,
 } from "@/components/chat/open-requests-bar";
 import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import {
   OpenRequestsShownContext,
-  standingChildIndex,
+  leaveRequests,
+  standingChild,
   useOpenRequestPlace,
   useOpenRequestsShown,
   useOpenRequestsShownSlot,
@@ -1901,7 +1907,8 @@ function ComposerSurface(props: {
 
 /**
  * The child agent's open permission that stands above the dock's line
- * (`standingChildIndex`); none while the requests' list is open.
+ * (`standingChild`); none while the requests' list is open. One just answered
+ * stays for its moment, when it was the last one open too.
  */
 function ChildRequestSurface(props: {
   readonly shown: OpenRequestsShown | null;
@@ -1909,9 +1916,8 @@ function ChildRequestSurface(props: {
   const phone = useIsMobileViewport();
   const place = useOpenRequestPlace();
   const { shown } = props;
-  if (shown === null || shown.line.list !== null) return null;
-  const at = standingChildIndex(shown.entries, place, phone);
-  const child = at === -1 ? null : shown.entries[at].child;
+  if (shown !== null && shown.line.list !== null) return null;
+  const child = standingChild(shown?.entries ?? [], place, phone);
   if (child === null) return null;
   return (
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
@@ -1921,9 +1927,9 @@ function ChildRequestSurface(props: {
 }
 
 /**
- * The dock's line where the dock is not drawn: a bot's working line, and the
- * open requests' chip at its end, which lists them in a sheet. Nothing when
- * it has neither.
+ * The dock's line where the dock is not drawn: a bot's working line, and at
+ * its end the open requests' chip, which lists them in a sheet, with their
+ * arrows. Nothing when it has neither.
  */
 function DocklessLine(props: {
   readonly courier: CourierLine | null;
@@ -1940,7 +1946,10 @@ function DocklessLine(props: {
           </div>
         )}
         {requests === null ? null : (
-          <OpenRequestsSheetChip entries={requests.entries} />
+          <span className="inline-flex items-center">
+            <OpenRequestsSheetChip entries={requests.entries} />
+            <OpenRequestsStepper entries={requests.entries} />
+          </span>
         )}
       </div>
     </ComposerSlotShell>
@@ -2673,11 +2682,20 @@ function LiveChatComposer(props: {
     () => ({ hostId: tabHostId, chatId }),
     [chatId, tabHostId],
   );
-  const onSubmitMessage = useCourierComposerSubmit({
+  const requestsSlot = useContext(OpenRequestsShownContext);
+  const submit = useCourierComposerSubmit({
     replyKey,
     editingQueuedMessage,
     submit: model.composer.onSubmitMessage,
   });
+  // A message sent is the person going on with the chat, not its requests.
+  const onSubmitMessage = useCallback<ComposerSubmit>(
+    (input) =>
+      whenTaken(submit(input), () => {
+        if (!editingQueuedMessage) leaveRequests(requestsSlot);
+      }),
+    [editingQueuedMessage, requestsSlot, submit],
+  );
   // A queued reply's quote is held out of the message box while it is edited
   // and drawn above it; the tile's save puts it back.
   const queueEditReplyQuote = useMemo(

@@ -52,6 +52,10 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
+import {
+  OpenRequestsShownContext,
+  useOpenRequestsShownSlot,
+} from "@/components/chat/open-requests-shown";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { DetailedBotScope } from "@/components/courier/detailed-bot-scope";
 import {
@@ -4796,6 +4800,13 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     view.lower.access.isViewer,
   );
 
+  // Held here, over the transcript and the lower surfaces both: the arrows by
+  // the message box step to a request, and its card in the transcript is marked.
+  const requestsSlot = useOpenRequestsShownSlot(
+    view.currentEpicId,
+    view.node.id,
+  );
+
   // The chat's reactions reach every bubble under it from here, around the
   // whole tile, so no part of the tree below is wrapped for them.
   const tile = (
@@ -5206,7 +5217,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                       })}
                     >
                       <FirstComposerContext value={paint.reportComposer}>
-                        {tile}
+                        <OpenRequestsShownContext value={requestsSlot}>
+                          {tile}
+                        </OpenRequestsShownContext>
                       </FirstComposerContext>
                     </ChatUnreadScope>
                   </ChatModelContext>

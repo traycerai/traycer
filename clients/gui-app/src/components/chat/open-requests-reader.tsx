@@ -20,17 +20,22 @@ import {
   OpenRequestsStepper,
 } from "@/components/chat/open-requests-bar";
 import {
+  currentPlace,
   OpenRequestsShownContext,
-  placeIndex,
+  placeWords,
   useOpenRequestPlace,
+  type OpenRequestPlace,
 } from "@/components/chat/open-requests-shown";
 import {
   kindsText,
   openRequestsHeadline,
+  openRequestsLabel,
   requestsSegmentId,
   type OpenRequestEntry,
 } from "@/components/chat/open-requests-text";
 import { useOpenRequests } from "@/components/chat/use-open-requests";
+import type { ChildRequestChat } from "@/components/chat/use-open-chat-requests";
+import { useRequestPlaceUpkeep } from "@/components/chat/use-request-place";
 import {
   chatDockKey,
   useChatDockOpenStore,
@@ -72,7 +77,9 @@ export function OpenRequestsReader(): ReactNode {
   const open = useChatDockRequestsListOpen(chatKey);
   const count = entries.length;
   const place = useOpenRequestPlace();
-  const at = placeIndex(entries, place);
+  const stepped = placeWords(place);
+  const mark = useRef<HTMLSpanElement | null>(null);
+  useRequestPlaceUpkeep(entries, mark);
   // The list closes when the requests this reader showed are all settled,
   // not when another pane on the same chat has none to show.
   const showed = useRef(false);
@@ -88,29 +95,24 @@ export function OpenRequestsReader(): ReactNode {
   const line = useMemo<ChatDockRequestsLine | null>(() => {
     if (count === 0) return null;
     const kinds = kindsText(entries);
-    // One request open has no place to tell.
-    const stepped = at !== -1 && count > 1;
-    const words = stepped
-      ? `${at + 1} of ${count}`
-      : openRequestsHeadline(count);
     const section: ChatDockLineSection = {
       key: "requests",
       testId: "chat-dock-requests-chip",
       segmentId: requestsSegmentId(listId),
       icon: <NeedsYouDot />,
       name: "Needs you",
-      text: stepped ? `${at + 1}/${count}` : `${count}`,
+      text: stepped === null ? `${count}` : stepped.replace(" of ", "/"),
       caption: null,
       words: (
         <span className="text-ui-xs font-medium whitespace-nowrap text-warning-foreground tabular-nums">
-          {words}
+          {stepped ?? openRequestsHeadline(count)}
         </span>
       ),
       tone: "attention",
       working: false,
       lineDeltas: null,
       awake: false,
-      label: stepped ? `Request ${words} open: ${kinds}` : `${words}: ${kinds}`,
+      label: openRequestsLabel(entries, stepped),
       detail: kinds,
       open,
       controls: open ? listId : null,
@@ -132,7 +134,7 @@ export function OpenRequestsReader(): ReactNode {
         />
       ) : null,
     };
-  }, [at, chatKey, count, entries, listId, open]);
+  }, [stepped, chatKey, count, entries, listId, open]);
   // Layout, not passive: the segment stands in the commit that reads it.
   useLayoutEffect(() => {
     if (slot === null) return undefined;
@@ -143,27 +145,28 @@ export function OpenRequestsReader(): ReactNode {
       slot.store.setState({ shown: null });
     };
   }, [slot, entries, line]);
-  // The current request keeps its place as others settle around it, so the
-  // next step after it settles goes on from where it stood. Once it has
-  // settled, a request that opens after it ends the stepping, as does the
-  // last one settling.
-  const lastCount = useRef(count);
-  useLayoutEffect(() => {
-    const opened = count > lastCount.current;
-    lastCount.current = count;
-    if (slot === null || place === null) return;
-    if (at === -1) {
-      if (opened || count === 0) slot.store.setState({ place: null });
-    } else if (place.at !== at) {
-      slot.store.setState({ place: { id: place.id, at } });
-    }
-  }, [slot, place, at, count]);
   return (
     <>
-      <ChildRequestSessions chats={asking} />
-      <OpenRequestsAnnouncer entries={entries} />
+      <ChildRequestSessions chats={withCurrentChild(asking, place)} />
+      <span ref={mark} className="contents">
+        <OpenRequestsAnnouncer entries={entries} />
+      </span>
     </>
   );
+}
+
+/**
+ * The chats whose sessions are held: the children `asking`, and the current
+ * request's, whose answered card is still drawn after its last one settled.
+ */
+function withCurrentChild(
+  asking: ReadonlyArray<ChildRequestChat>,
+  place: OpenRequestPlace | null,
+): ReadonlyArray<ChildRequestChat> {
+  const child = currentPlace(place)?.entry.child ?? null;
+  return child === null || asking.some((chat) => chat.id === child.chat.id)
+    ? asking
+    : [...asking, child.chat];
 }
 
 /** The same requests, for the same children, in the same order. */

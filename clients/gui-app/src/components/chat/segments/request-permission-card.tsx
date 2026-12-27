@@ -78,6 +78,7 @@ import {
 } from "@/components/chat/segments/request-look";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
+  updateRequestDraft,
   useRequestSession,
   type RequestSession,
 } from "@/components/chat/segments/use-request-session";
@@ -751,10 +752,17 @@ function PermissionActions(props: {
   readonly forChild: ChildAgentLink | null;
 }): ReactNode {
   const { requestId, request, subject, session, forChild } = props;
-  const [step, setStep] = useState<"choose" | "confirmChat" | "denyNote">(
-    "choose",
-  );
-  const [note, setNote] = useState("");
+  const [confirmingChat, setConfirmingChat] = useState(false);
+  // Kept with the request, not the card: the reason survives the card giving
+  // way to a list or to another request.
+  const denial = session.draft === null ? null : session.draft.denial;
+  const note = denial === null ? "" : denial.note;
+  const setDenial = (next: Partial<NonNullable<typeof denial>>): void => {
+    updateRequestDraft(requestId, (current) => ({
+      ...current,
+      denial: { ...current.denial, ...next },
+    }));
+  };
   const [pressed, setPressed] = useState<RequestDecision | null>(null);
   const noteId = useId();
   const savesRules = useHostSavesAllowRules();
@@ -767,6 +775,14 @@ function PermissionActions(props: {
   const takeFocus = useCallback((node: HTMLElement | null) => {
     node?.focus({ preventScroll: true });
   }, []);
+  // Only from the Deny just pressed: a card drawn again with its reason still
+  // open leaves focus where it is.
+  const denyPressed = useRef(false);
+  const takeFocusFromDeny = useCallback((node: HTMLElement | null) => {
+    if (node === null || !denyPressed.current) return;
+    denyPressed.current = false;
+    node.focus({ preventScroll: true });
+  }, []);
   const returnFocus = (to: "chat" | "deny") => (node: HTMLElement | null) => {
     if (node === null || returnTo.current !== to) return;
     returnTo.current = null;
@@ -774,7 +790,8 @@ function PermissionActions(props: {
   };
   const backToChoice = (from: "chat" | "deny"): void => {
     returnTo.current = from;
-    setStep("choose");
+    if (from === "chat") setConfirmingChat(false);
+    else setDenial({ open: false });
   };
   const scopes = request.payload.allowScopes;
   const target = request.payload.approval;
@@ -822,7 +839,7 @@ function PermissionActions(props: {
     }
     decide("allowAlways", null);
   };
-  if (step === "confirmChat") {
+  if (confirmingChat) {
     let covers = "run this same call";
     if (subject.kind === "fileEdit") {
       covers =
@@ -863,7 +880,7 @@ function PermissionActions(props: {
       </div>
     );
   }
-  if (step === "denyNote") {
+  if (denial?.open === true) {
     const trimmed = note.trim();
     return (
       <form
@@ -881,10 +898,10 @@ function PermissionActions(props: {
         <Input
           variant="inset"
           id={noteId}
-          ref={takeFocus}
+          ref={takeFocusFromDeny}
           value={note}
           disabled={session.busy}
-          onChange={(event) => setNote(event.target.value)}
+          onChange={(event) => setDenial({ note: event.target.value })}
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
             // Escape leaves the note, and nothing around the card sees it.
@@ -927,9 +944,12 @@ function PermissionActions(props: {
         busy: session.busy,
         spinner,
         onAllowOnce: () => decide("allowOnce", null),
-        onChooseChat: () => setStep("confirmChat"),
+        onChooseChat: () => setConfirmingChat(true),
         onAllowAlways: allowAlways,
-        onChooseDeny: () => setStep("denyNote"),
+        onChooseDeny: () => {
+          denyPressed.current = true;
+          setDenial({ open: true });
+        },
         chatRef: returnFocus("chat"),
         denyRef: returnFocus("deny"),
         forChild,

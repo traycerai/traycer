@@ -17,6 +17,7 @@ import {
   queryMountedChatBlock,
   queryMountedChatMessageRoots,
 } from "@/components/chat/chat-find-highlighter";
+import { useIsCurrentRequest } from "@/components/chat/open-requests-shown";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { cn } from "@/lib/utils";
 
@@ -409,16 +410,23 @@ export function ChatBlockNavigationAnchor(props: {
   const highlighted = highlightGeneration > 0;
   useReplayNavigationHighlight(highlightGeneration, anchorRef);
   const courierSkin = useCourierSkin();
+  // The request the person stepped to stays marked, in the flash's own ring,
+  // once the flash has gone.
+  const currentRequest = useIsCurrentRequest(props.blockId);
   return (
     <div
       ref={anchorRef}
       data-block-id={props.blockId}
+      data-current-request={currentRequest ? "" : undefined}
       data-navigation-highlighted={highlighted ? "true" : undefined}
       className={cn(
         // A block that draws nothing (a setup card before setup reads as on)
         // takes no gap in the turn's column.
         "min-w-0 rounded-md empty:hidden",
         props.className,
+        currentRequest && "outline-[1.5px] -outline-offset-[1.5px]",
+        currentRequest &&
+          (courierSkin ? "outline-info-foreground/80" : "outline-primary/75"),
         highlighted &&
           (courierSkin
             ? COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME

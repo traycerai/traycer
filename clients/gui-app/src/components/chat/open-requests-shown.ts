@@ -3,6 +3,7 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ChatDockRequestsLine } from "@/components/chat/chat-dock-compact-context";
 import type { OpenRequestEntry } from "@/components/chat/open-requests-text";
+import type { ChildChatRequest } from "@/components/chat/use-open-chat-requests";
 
 /** The open requests as the dock's line shows them. */
 export interface OpenRequestsShown {
@@ -11,13 +12,25 @@ export interface OpenRequestsShown {
 }
 
 /**
- * The request the person stepped to, by id, so one settling never moves the
- * place to another, and where it stood among the open ones, so that when it
+ * The request the person went to. It is kept by the request, so another one
+ * settling never moves the place, and with where it stood, so that once it
  * settles itself the next step goes on from there.
  */
 export interface OpenRequestPlace {
-  readonly id: string;
+  readonly entry: OpenRequestEntry;
+  /** Where it stands, or stood as it settled, and among how many. */
   readonly at: number;
+  readonly of: number;
+  /** Counts the landings up, so going to the same request again shows. */
+  readonly landing: number;
+  /**
+   * - `open`: it is the current one, and waits on the person.
+   * - `answered`: the person answered it here. It stays the current one for
+   *   the moment before the chat goes on to the next.
+   * - `past`: it has settled and nothing is current. Only the next step reads
+   *   the place.
+   */
+  readonly phase: "open" | "answered" | "past";
 }
 
 interface ShownState {
@@ -28,9 +41,10 @@ interface ShownState {
 /**
  * Where a chat's lower surfaces receive its open requests from the reader
  * (`OpenRequestsReader`), which is mounted only where they can be answered:
- * the composer's place, and the question cards that stand in it. A store, not
- * state, so the reader's own reads (every request feed in the window) re-render
- * only it, and the surfaces only when what they show changes.
+ * the composer's place, and the question cards that stand in it. The chat's
+ * tile holds it, so the transcript can mark the current request too. A store,
+ * not state, so the reader's own reads (every request feed in the window)
+ * re-render only it, and the surfaces only when what they show changes.
  */
 export interface OpenRequestsShownSlot {
   readonly store: StoreApi<ShownState>;
@@ -41,20 +55,23 @@ export interface OpenRequestsShownSlot {
 export const OpenRequestsShownContext =
   createContext<OpenRequestsShownSlot | null>(null);
 
-const NOTHING_SHOWN = createStore<ShownState>(() => ({
-  shown: null,
-  place: null,
-}));
+const nothingShown = (): ShownState => ({ shown: null, place: null });
+const NOTHING_SHOWN = createStore<ShownState>(nothingShown);
 
-/** A slot for one chat's lower surfaces, kept for as long as they stand. */
+/**
+ * The slot of the tile this is drawn in, or, in the tile itself and in lower
+ * surfaces drawn without one, a slot of its own for as long as it stands.
+ */
 export function useOpenRequestsShownSlot(
   epicId: string,
   chatId: string,
 ): OpenRequestsShownSlot {
-  const [store] = useState(() =>
-    createStore<ShownState>(() => ({ shown: null, place: null })),
+  const above = useContext(OpenRequestsShownContext);
+  const [store] = useState(() => createStore<ShownState>(nothingShown));
+  return useMemo(
+    () => above ?? { store, epicId, chatId },
+    [above, store, epicId, chatId],
   );
-  return useMemo(() => ({ store, epicId, chatId }), [store, epicId, chatId]);
 }
 
 /** The open requests the line shows, or `null` while it shows none. */
@@ -75,30 +92,74 @@ export function useOpenRequestPlace(): OpenRequestPlace | null {
   );
 }
 
+/** Whether `blockId` draws the current request. */
+export function useIsCurrentRequest(blockId: string): boolean {
+  const slot = useContext(OpenRequestsShownContext);
+  return useStore(slot === null ? NOTHING_SHOWN : slot.store, (state) => {
+    const current = currentPlace(state.place);
+    return current !== null && current.entry.request.blockId === blockId;
+  });
+}
+
+/** The place while its request is the current one, else `null`. */
+export function currentPlace(
+  place: OpenRequestPlace | null,
+): OpenRequestPlace | null {
+  return place === null || place.phase === "past" ? null : place;
+}
+
+/**
+ * "2 of 5" while one of several requests is the current one, else `null`: one
+ * open on its own has no place to tell.
+ */
+export function placeWords(place: OpenRequestPlace | null): string | null {
+  const current = currentPlace(place);
+  return current === null || current.of === 1
+    ? null
+    : `${current.at + 1} of ${current.of}`;
+}
+
+/** Makes no request the current one: the line counts them all again. */
+export function leaveRequests(slot: OpenRequestsShownSlot | null): void {
+  if (slot !== null) slot.store.setState({ place: null });
+}
+
+/** Keeps the chat where it is after an answer: it no longer goes on by itself. */
+export function stayAfterAnswer(slot: OpenRequestsShownSlot | null): void {
+  if (slot === null) return;
+  slot.store.setState((state) =>
+    state.place?.phase === "answered"
+      ? { place: { ...state.place, phase: "past" } }
+      : state,
+  );
+}
+
 /** Where `place` stands among `entries`, or -1 while its request is not open. */
 export function placeIndex(
   entries: ReadonlyArray<OpenRequestEntry>,
   place: OpenRequestPlace | null,
 ): number {
   if (place === null) return -1;
-  return entries.findIndex((entry) => entry.request.id === place.id);
+  const { id } = place.entry.request;
+  return entries.findIndex((entry) => entry.request.id === id);
 }
 
 /**
- * The child's request whose card stands above the message box, or -1. While
- * the person steps through the requests it is the current one's, when that is
- * a child's: answering one brings up no other. At rest, and with one request
- * left, it is the first child's; a phone has no room for that and shows none.
+ * The child's request whose card stands above the message box, or `null`.
+ * While the person steps through the requests it is the current one's, when
+ * that is a child's, and stays while its answer is shown. At rest it is the
+ * first child's; a phone has no room for that and shows none.
  */
-export function standingChildIndex(
+export function standingChild(
   entries: ReadonlyArray<OpenRequestEntry>,
   place: OpenRequestPlace | null,
   phone: boolean,
-): number {
+): ChildChatRequest | null {
+  if (place?.phase === "answered") return place.entry.child;
   const at = placeIndex(entries, place);
-  if (at !== -1) return entries[at].child === null ? -1 : at;
-  if (phone || (place !== null && entries.length > 1)) return -1;
-  return entries.findIndex((entry) => entry.child !== null);
+  if (at !== -1) return entries[at].child;
+  if (phone || (place !== null && entries.length > 1)) return null;
+  return entries.find((entry) => entry.child !== null)?.child ?? null;
 }
 
 /**

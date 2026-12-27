@@ -2,6 +2,7 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-resize";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { inHiddenChatRecord } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
+import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import {
   watchAfterLayout,
@@ -1363,74 +1364,81 @@ export function ChatDockCompactStrip(props: {
         // start, and only the run of other segments scrolls beside them.
         className={cn(
           chatDockPillClass(props.join),
-          "pointer-events-auto overflow-hidden",
+          "pointer-events-auto",
+          // A phone's arrows are pressed above the pill too, and its one chip
+          // has no run to scroll.
+          phoneLine === null ? "overflow-hidden" : "overflow-visible",
         )}
       >
-        {phoneLine !== null ? (
-          // The chip rings for its section as a segment would, and not for
-          // what a chat opens with.
-          <ChatDockChipArrival suppressed={!settled}>
-            <ChatDockPhoneChip
-              sections={phoneLine.sections}
-              wordsShown={wordsShown}
-            />
-          </ChatDockChipArrival>
-        ) : (
-          <>
-            {pinned.length === 0 ? null : (
-              <span data-pill-pinned="" className="flex shrink-0">
-                {pinned.map((section) => (
-                  <ChatDockLineSegment
-                    key={section.key}
-                    section={section}
-                    wordsShown={wordsShown}
-                  />
-                ))}
-              </span>
-            )}
-            {runEmpty ? null : (
-              <div
-                data-pill-run=""
-                className="flex min-w-0 items-stretch divide-x divide-border/70 overflow-x-auto overflow-y-hidden no-scrollbar"
-              >
-                {running.map((section) => (
-                  <ChatDockLineSegment
-                    key={section.key}
-                    section={section}
-                    wordsShown={false}
-                  />
-                ))}
-                {value === null ? null : (
-                  <ChatDockChipArrival suppressed={!settled}>
-                    {/* Gated on `settled` for the same reason the ring is:
+        {/* A pick from a list hands focus back to its chip: a label opened by
+            that would cover what the person picked. */}
+        <TooltipsOnVisibleFocusContext value>
+          {phoneLine !== null ? (
+            // The chip rings for its section as a segment would, and not for
+            // what a chat opens with.
+            <ChatDockChipArrival suppressed={!settled}>
+              <ChatDockPhoneChip
+                sections={phoneLine.sections}
+                wordsShown={wordsShown}
+              />
+            </ChatDockChipArrival>
+          ) : (
+            <>
+              {pinned.length === 0 ? null : (
+                <span data-pill-pinned="" className="flex shrink-0">
+                  {pinned.map((section) => (
+                    <ChatDockLineSegment
+                      key={section.key}
+                      section={section}
+                      wordsShown={wordsShown}
+                    />
+                  ))}
+                </span>
+              )}
+              {runEmpty ? null : (
+                <div
+                  data-pill-run=""
+                  className="flex min-w-0 items-stretch divide-x divide-border/70 overflow-x-auto overflow-y-hidden no-scrollbar"
+                >
+                  {running.map((section) => (
+                    <ChatDockLineSegment
+                      key={section.key}
+                      section={section}
+                      wordsShown={false}
+                    />
+                  ))}
+                  {value === null ? null : (
+                    <ChatDockChipArrival suppressed={!settled}>
+                      {/* Gated on `settled` for the same reason the ring is:
                     without it a chat opening would animate every segment it
                     opens with, which is the same first-paint noise the pulse
                     suppression above removes. `initial` is read once, at
                     mount, so a segment already drawn never replays it. And no
                     `layout` prop anywhere here: this pill stands on the
                     composer, so a layout animation would move the input. */}
-                    {value.chips.map((chip) => (
-                      <ChatDockCompactPillItem
-                        key={chip.section}
-                        chip={chip}
-                        editing={editing}
-                        expanded={value.openSection === chip.section}
-                        controls={
-                          value.openSection === chip.section
-                            ? value.panelId
-                            : null
-                        }
-                        motionEnabled={motionEnabled}
-                        settled={settled}
-                        onToggle={value.onToggle}
-                      />
-                    ))}
-                  </ChatDockChipArrival>
-                )}
-              </div>
-            )}
-          </>
-        )}
+                      {value.chips.map((chip) => (
+                        <ChatDockCompactPillItem
+                          key={chip.section}
+                          chip={chip}
+                          editing={editing}
+                          expanded={value.openSection === chip.section}
+                          controls={
+                            value.openSection === chip.section
+                              ? value.panelId
+                              : null
+                          }
+                          motionEnabled={motionEnabled}
+                          settled={settled}
+                          onToggle={value.onToggle}
+                        />
+                      ))}
+                    </ChatDockChipArrival>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </TooltipsOnVisibleFocusContext>
       </div>
     </LayoutClusterContextMenu>
   );

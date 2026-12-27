@@ -19,7 +19,7 @@ export function openRequestsHeadline(count: number): string {
 export interface OpenRequestEntry {
   readonly request: ChatRequest;
   readonly childName: string | null;
-  /** The child's request with its chat, for the card a row expands to. */
+  /** The child's request with its chat, for its card above the message box. */
   readonly child: ChildChatRequest | null;
 }
 
@@ -37,6 +37,18 @@ export function kindsText(entries: ReadonlyArray<OpenRequestEntry>): string {
         : `${count} ${KIND_NOUN[kind].plural}`,
     )
     .join(", ");
+}
+
+/**
+ * The chip's accessible sentence: "3 need you: 3 Questions", or, while the
+ * person steps through them (`stepped`), "Request 2 of 3: 3 Questions".
+ */
+export function openRequestsLabel(
+  entries: ReadonlyArray<OpenRequestEntry>,
+  stepped: string | null,
+): string {
+  const count = stepped === null ? openRequestsHeadline(entries.length) : null;
+  return `${count ?? `Request ${stepped}`}: ${kindsText(entries)}`;
 }
 
 /** The DOM id of the chip's box, which the list returns focus to. */

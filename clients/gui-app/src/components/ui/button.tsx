@@ -263,6 +263,12 @@ const buttonVariants = cva(
         // actions a full 44px interactive target.
         "icon-sm-touch":
           "size-7 rounded-sm max-md:min-h-[44px] max-md:min-w-[44px] pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] in-data-[slot=button-group]:rounded-md",
+        // An arrow in the phone's pill on the message box: the pill's height
+        // and a finger's width. The hit area reaches a finger's height up
+        // over the conversation, as far as the surface it stands on does, and never
+        // down into the box.
+        "icon-line-touch":
+          "relative h-7 min-w-[44px] rounded-none before:absolute before:inset-x-0 before:bottom-0 before:min-h-[44px] before:content-['']",
         "icon-lg": "size-9",
         // `icon-sm`'s glyph in a box a finger can find: the phone header's
         // hamburger, where a near miss used to land on the title beside it.
