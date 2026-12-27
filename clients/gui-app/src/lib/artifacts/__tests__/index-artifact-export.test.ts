@@ -284,7 +284,7 @@ describe("readIndexedArtifactExport", () => {
     start([unavailablePlanFrame()]);
 
     await expect(read(SELECTION)).rejects.toThrow(
-      "The export plan is not available yet.",
+      "The export was interrupted.",
     );
 
     expect(client.bodies).toHaveLength(0);

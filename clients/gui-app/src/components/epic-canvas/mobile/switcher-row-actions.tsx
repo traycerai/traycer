@@ -270,8 +270,11 @@ function laneNestedOffer(
 
 /** Whether a row pin's answer is a Markdown artifact; `null` while it waits. */
 function pinnedMarkdown(pin: ArtifactPinView | null): boolean | null {
-  if (pin === null || pin.state === "pending") return null;
-  return pin.state === "live" && isMarkdownArtifactKind(pin.row.artifact.kind);
+  const answer = pin?.state === "pending" ? pin.previous : pin;
+  if (answer === null) return null;
+  return (
+    answer.state === "live" && isMarkdownArtifactKind(answer.row.artifact.kind)
+  );
 }
 
 interface SwitcherRowMenuItemsProps {
@@ -321,7 +324,7 @@ function LaneArtifactMenuItems(
   const { input, open } = props;
   const active = useArtifactIndexSession() === props.session;
   const availability = useIndexArtifactExportAvailability(props.session);
-  const { pin, confirmed } = useConfirmedArtifactRow(
+  const { pin } = useConfirmedArtifactRow(
     props.session,
     open ? input.nodeId : null,
   );
@@ -349,12 +352,11 @@ function LaneArtifactMenuItems(
           canMutate: active && input.canMutate,
           renameBusy: refused || input.renameBusy,
           exportable,
-          exportNested,
+          exportNested: exportNested ?? (exportable === true ? true : null),
         },
         {
-          single: active && availability.body && confirmed,
-          // A closing menu lets the row go and keeps its look.
-          nested: active && availability.plan && (!open || confirmed),
+          single: availability.body,
+          nested: availability.plan,
         },
         props.shareEntries,
       )}

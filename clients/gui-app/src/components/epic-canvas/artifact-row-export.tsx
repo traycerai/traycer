@@ -5,10 +5,7 @@ import {
 } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { useIndexArtifactExport } from "@/hooks/epic/use-index-artifact-export";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import {
-  useArtifactIndexDisplaySession,
-  useArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 export interface ArtifactRowExportAction {
   readonly isPending: boolean;
@@ -43,7 +40,6 @@ function IndexedArtifactRowExport({
   artifactId,
   session,
 }: ArtifactRowExportProps & { readonly session: ArtifactIndexSession }) {
-  const active = useArtifactIndexSession() === session;
   const indexed = useIndexArtifactExport(session);
   return children({
     isPending: indexed.isPending,
@@ -52,10 +48,10 @@ function IndexedArtifactRowExport({
       format,
       includeNested,
     }: EpicExportArtifactsInput) => {
-      if (!active || epicId !== session.epicId) return;
+      if (epicId !== session.epicId) return;
       if (artifacts.length !== 1 || artifacts[0].id !== artifactId) return;
       if (includeNested) indexed.startNested(artifactId, format);
-      else indexed.startSingle(artifactId, format);
+      else indexed.startSingle(artifactId, format, artifacts[0].title);
     },
   });
 }

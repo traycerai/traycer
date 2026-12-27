@@ -1,5 +1,4 @@
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { useContext } from "react";
@@ -25,8 +24,6 @@ import {
   hasNestedMarkdownArtifacts,
 } from "@/lib/artifacts/artifact-export-selection";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import type { ArtifactPinView } from "@/stores/epics/artifact-index/use-artifact-pin";
-import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import {
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
@@ -246,10 +243,6 @@ function TreeArtifactRowMenuItems(props: RowMenuItemsProps) {
   );
 }
 
-function isPinnedMarkdown(pin: ArtifactPinView | null): boolean {
-  return pin?.state === "live" && isMarkdownArtifactKind(pin.row.artifact.kind);
-}
-
 /**
  * The row's entries, with what a nested export carries asked of the computer
  * that serves a task read through the index lane.
@@ -266,12 +259,7 @@ function LaneArtifactRowMenuItems(
   const { epicId, nodeId, markdown } = items.input;
   const open = useContext(RowMenuOpenContext);
   const artifactId = open && markdown ? nodeId : null;
-  const { pin, confirmed } = useConfirmedArtifactRow(
-    session,
-    open ? nodeId : null,
-  );
   const refused = useArtifactRenameRefused(session, nodeId, renameIdentity);
-  const exportable = active && confirmed && isPinnedMarkdown(pin);
   const descendants = useEpicIndexSubtreeDescendants({
     session: active ? session : null,
     client: useEpicSessionHostClient(),
@@ -283,8 +271,6 @@ function LaneArtifactRowMenuItems(
     answered = descendants === null ? null : countsNestedMarkdown(descendants);
   }
   const nested = useRemovedWhileOpen(answered, open);
-  // A closing menu lets the row go and keeps its look.
-  const nestedReady = active && (!open || exportable);
   return (
     <RowMenuEntries
       {...items}
@@ -293,9 +279,9 @@ function LaneArtifactRowMenuItems(
         canMutate: active && items.input.canMutate,
         renameBusy: refused || items.input.renameBusy,
       }}
-      nested={nested}
-      exportAvailable={exportable ? availability.body : false}
-      nestedExportAvailable={nestedReady ? availability.plan : false}
+      nested={nested ?? markdown}
+      exportAvailable={availability.body}
+      nestedExportAvailable={availability.plan}
     />
   );
 }
