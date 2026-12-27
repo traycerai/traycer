@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { useBotStanding } from "@/hooks/bot-triggers/use-bot-standing";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useOpenLink } from "@/lib/links/open-link";
+import { OfferedButton } from "./offered-button";
 import { proposalFindUnitId } from "./proposal-card-text";
 import {
   REQUEST_END_TARGET,
@@ -206,9 +207,7 @@ function OpenChannelRequest(
   );
 }
 
-interface AlwaysAllow {
-  readonly save: () => void;
-}
+type AlwaysAllow = "loading" | { readonly save: () => void };
 
 /**
  * Lets the bot join Discord servers without asking. Null where the bot may
@@ -220,6 +219,8 @@ function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
     ({ provider, action }) =>
       provider === "discord" && action === CONNECTOR_SET_UP_ACTION,
   );
+  // Reserve the full label while reading so a late grant never lands on Not now.
+  if (bot !== null && status === "loading") return "loading";
   if (status !== "ready" || allowed) return null;
   return {
     save: () => {
@@ -337,19 +338,20 @@ function ChannelActions(props: {
         {props.addLabel}
       </Button>
       {always === null ? null : (
-        <Button
-          type="button"
+        <OfferedButton
+          offer={always === "loading" ? "gone" : "ready"}
           variant="outline"
           size="two-line"
           className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
           disabled={locked || add === null}
           onClick={() => {
+            if (always === "loading") return;
             always.save();
             add?.();
           }}
         >
           {setupApprovalLabel("discord")}
-        </Button>
+        </OfferedButton>
       )}
       <Button
         type="button"
