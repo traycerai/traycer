@@ -274,12 +274,12 @@ function wirePlace(place: TaskOrBotPlace): TaskOrBotWire {
 }
 
 /** `appliesTo` of a person's place write, which acts in the skill's own environment and so names none. */
-export function appliesToWire(
-  appliesTo: AppliesTo,
-):
+export type AppliesToWire =
   | { readonly kind: "environment" }
   | { readonly kind: "all_users" }
-  | { readonly kind: "only"; readonly places: readonly TaskOrBotWire[] } {
+  | { readonly kind: "only"; readonly places: readonly TaskOrBotWire[] };
+
+export function appliesToWire(appliesTo: AppliesTo): AppliesToWire {
   return appliesTo.kind === "only"
     ? { kind: "only", places: appliesTo.places.map(wirePlace) }
     : appliesTo;

@@ -13,6 +13,7 @@ import type {
   SkillPlace,
   SkillVersion,
 } from "@/lib/skill-store/skill-store-answers";
+import { SkillNotHereError } from "@/lib/skill-store/skill-store-call";
 import { reachWords } from "@/lib/skill-store/skill-store-words";
 import { REMOVES_SKILL, movesBetween, renamesTo } from "./skill-dialog-words";
 import { changedSkillFiles, type ChangedSkillFile } from "./skill-files";
@@ -46,7 +47,12 @@ export interface VersionChange {
 /** Two versions being read for a comparison, or what the later one changes once both are read. */
 export type ComparedChange =
   | { readonly kind: "reading" }
-  | { readonly kind: "failed"; readonly retry: () => void }
+  | {
+      readonly kind: "failed";
+      /** The store says that this environment does not have the later version. */
+      readonly notHere: boolean;
+      readonly retry: () => void;
+    }
   | { readonly kind: "read"; readonly change: VersionChange };
 
 /**
@@ -74,6 +80,7 @@ export function useComparedChange(input: {
   if (before.isError || after.isError)
     return {
       kind: "failed",
+      notHere: after.error instanceof SkillNotHereError,
       retry: () => {
         if (before.isError) void before.refetch();
         if (after.isError) void after.refetch();

@@ -115,7 +115,7 @@ interface Told extends SkillLogEntry {
 }
 
 /**
- * The log with the edits that one bot or person made of one skill on one day,
+ * The log with the edits that one agent or person made of one skill on one day,
  * with nothing else done to it between them, as one: from before the first to
  * after the last. It goes by the first one's id, which stays when another edit
  * follows.
@@ -134,7 +134,7 @@ function editsInARow(log: readonly SkillLogEntry[]): readonly Told[] {
       at !== undefined &&
       run !== undefined &&
       later !== null &&
-      isSameMakersDay(run, entry)
+      isSameAuthorsDay(run, entry)
     ) {
       const { before } = edit.happened;
       told[at] = {
@@ -169,16 +169,28 @@ function editOf({ lines }: SkillLogEntry): Edit | null {
     : null;
 }
 
-function isSameMakersDay(
+function isSameAuthorsDay(
   later: SkillLogEntry,
   earlier: SkillLogEntry,
 ): boolean {
-  const maker = knownMaker(later.by);
+  const author = authorKey(later.by);
   return (
-    maker !== null &&
-    maker === knownMaker(earlier.by) &&
+    author !== null &&
+    author === authorKey(earlier.by) &&
     new Date(later.at).toDateString() === new Date(earlier.at).toDateString()
   );
+}
+
+/**
+ * The very author, where {@link knownMaker} is whom they are shown as: a bot's
+ * workers all go by its name. Null for a person without a picture too, whom
+ * nothing tells from another of the same name.
+ */
+function authorKey(by: Author): string | null {
+  const maker = knownMaker(by);
+  if (maker === null) return null;
+  if (by.agent !== null) return by.agent.chatId;
+  return by.bot === null && by.avatarUrl === null ? null : maker;
 }
 
 /** A press on a repository, which words what became of each skill; null for any other. */
@@ -517,7 +529,11 @@ function changeOf(happened: readonly SkillHappened[]): HistoryItem["change"] {
 
 /** What it opens on; null for what changed no text and no place, as a deletion that was declined. */
 function viewOf(happened: SkillHappened): ChangeView | null {
-  if (happened.kind === "deleted")
+  // Once nobody here gets it any more, the version since is not told here.
+  if (
+    happened.kind === "deleted" ||
+    (happened.kind === "changed" && happened.places?.length === 0)
+  )
     return { before: happened.before, after: null };
   if (!("version" in happened)) return null;
   return {
@@ -638,6 +654,16 @@ export function isAlone({ items, repository }: HistoryEntry): boolean {
 /** A deletion in the entry that nobody has undone and an admin could. */
 export function canBeRestored({ items }: HistoryEntry): boolean {
   return items.some(isGone);
+}
+
+/** `entry` once History no longer lists it: what it deleted is back. */
+export function withNothingGone(entry: HistoryEntry): HistoryEntry {
+  return {
+    ...entry,
+    items: entry.items.map((item) =>
+      isGone(item) ? { ...item, undo: { state: "done" } } : item,
+    ),
+  };
 }
 
 /** The skill is still deleted, and not by its repository. */

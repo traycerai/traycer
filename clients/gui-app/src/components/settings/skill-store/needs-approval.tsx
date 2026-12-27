@@ -62,19 +62,17 @@ import {
 } from "./table-sort";
 import { TableSortHead } from "./table-sort-head";
 import { unavailableAria } from "./unavailable-aria";
+import {
+  LONGEST_WAITING,
+  type KeptWaitingView,
+  type WaitingSort,
+} from "./use-kept-tables";
 import { useTableRows, type RowColumn } from "./use-table-rows";
 import { WaitingAuthors } from "./waiting-authors";
 
 const COLUMNS: TableColumns = {
   grid: "@xl/skills:grid-cols-[1rem_minmax(0,1.9fr)_minmax(0,0.8fr)_minmax(0,1.1fr)_minmax(0,1fr)_3.5rem]",
   count: 6,
-};
-
-/** "waiting", the longest waiting first, is how the table opens and a review steps through it. */
-type WaitingSort = "waiting" | "name" | "what" | "from" | "who" | "when";
-const LONGEST_WAITING: TableSort<WaitingSort> = {
-  column: "waiting",
-  reversed: false,
 };
 
 /**
@@ -90,6 +88,7 @@ export function NeedsApproval(props: {
   readonly newSkillsIn: SkillList["newSkillsIn"];
   readonly onSources: () => void;
   readonly onOpenReview: (row: WaitingRow) => void;
+  readonly kept: KeptWaitingView;
 }): ReactNode {
   if (props.rows.length === 0)
     return (
@@ -212,16 +211,17 @@ function WaitingTable(props: {
   readonly rows: readonly WaitingRow[];
   readonly newSkillsMode: NewSkillsMode;
   readonly onOpenReview: (row: WaitingRow) => void;
+  readonly kept: KeptWaitingView;
 }): ReactNode {
-  const { environment, rows } = props;
-  const [sort, setSort] = useState(LONGEST_WAITING);
+  const { environment, rows, kept } = props;
+  const { sort } = kept;
   const columns = columnsIn(environment);
   const table = useTableRows({
     rows: sortedWaiting(environment, rows, sort),
     wordsOf,
     filterBy: columns,
     groupings: columns,
-    opensGroupedBy: null,
+    kept,
   });
   const decides = rows.some(({ skill }) => skill.reviewer);
   const settling = useSettling({
@@ -267,7 +267,7 @@ function WaitingTable(props: {
       sort={sort}
       className=""
       onSort={(pressed) =>
-        setSort((set) => sortAfterPress(set, pressed, LONGEST_WAITING))
+        kept.onSort(sortAfterPress(sort, pressed, LONGEST_WAITING))
       }
     />
   );

@@ -188,14 +188,8 @@ function rereadSkillStore(
 export function useSkillListQuery(
   environmentId: string | null,
 ): UseQueryResult<SkillListAnswer> {
-  return useSkillStoreRead(
-    (userId) => skillStoreQueryKeys.list(userId, environmentId),
-    environmentId === null
-      ? null
-      : (auth, userId) => readSkillList(auth, userId, environmentId),
-    "changing",
-    refusedList,
-  );
+  const { auth, userId } = useSkillStoreViewer();
+  return useQuery(skillListQueryOptions(auth, userId, environmentId));
 }
 
 /**
@@ -230,26 +224,27 @@ async function readSkillList(
 }
 
 /**
- * The page's list read as the bell shares it: the same entry and the same
- * answer, so a read by either is the other's. It sets no freshness of its
- * own: the page keeps its list current while it is shown, and the bell reads
- * in rounds (`useSkillReviewReader`).
+ * The list read, which the page keeps current while it is shown and the bell
+ * reads in rounds (`useSkillReviewReader`): the same entry, so a read by
+ * either is the other's.
  */
 export function skillListQueryOptions(
-  auth: SkillStoreAuth | null,
+  auth: AuthService | null,
   userId: string | null,
-  environmentId: string,
+  environmentId: string | null,
 ) {
-  // `auth` only sends as the person the key already names.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  return queryOptions({
-    queryKey: skillStoreQueryKeys.list(userId, environmentId),
-    meta: signInReadMeta(userId, refusedList),
-    queryFn: () => {
-      if (auth === null || userId === null) throw new Error();
-      return readSkillList(auth, userId, environmentId);
+  return skillStoreReadOptions<SkillListAnswer>(
+    { auth, userId },
+    {
+      keyFor: (viewer) => skillStoreQueryKeys.list(viewer, environmentId),
+      read:
+        environmentId === null
+          ? null
+          : (sender, viewer) => readSkillList(sender, viewer, environmentId),
+      freshness: "changing",
+      failedAnswer: refusedList,
     },
-  });
+  );
 }
 
 /**
@@ -285,32 +280,30 @@ async function readSkillLog(
 export function useSkillLogQuery(
   environmentId: string,
 ): UseQueryResult<SkillLogAnswer> {
-  return useSkillStoreRead(
-    (userId) => skillStoreQueryKeys.log(userId, environmentId, "history"),
-    (auth, userId) => readSkillLog(auth, userId, environmentId, "history"),
-    "changing",
-    refusedLog,
+  return useQuery(
+    skillLogQueryOptions(useSkillStoreViewer(), environmentId, "history"),
   );
 }
 
-/**
- * What nobody approved since the person last looked, for the bell. Like the
- * list's, it sets no freshness of its own.
- */
+/** What nobody approved since the person last looked, for the bell. */
 export function skillLogUnseenQueryOptions(
-  auth: SkillStoreAuth | null,
+  auth: AuthService | null,
   userId: string | null,
   environmentId: string,
 ) {
-  // `auth` only sends as the person the key already names.
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  return queryOptions({
-    queryKey: skillStoreQueryKeys.log(userId, environmentId, "unseen"),
-    meta: signInReadMeta(userId, refusedLog),
-    queryFn: () => {
-      if (auth === null || userId === null) throw new Error();
-      return readSkillLog(auth, userId, environmentId, "unseen");
-    },
+  return skillLogQueryOptions({ auth, userId }, environmentId, "unseen");
+}
+
+function skillLogQueryOptions(
+  reader: SkillStoreViewer,
+  environmentId: string,
+  view: SkillLogView,
+) {
+  return skillStoreReadOptions<SkillLogAnswer>(reader, {
+    keyFor: (userId) => skillStoreQueryKeys.log(userId, environmentId, view),
+    read: (auth, userId) => readSkillLog(auth, userId, environmentId, view),
+    freshness: "changing",
+    failedAnswer: refusedLog,
   });
 }
 

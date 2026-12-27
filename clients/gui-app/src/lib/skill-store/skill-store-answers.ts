@@ -868,7 +868,13 @@ export type SkillLogView = "history" | "unseen";
 export const skillLogSchema = z.object({
   readAt: z.number(),
   seenUpTo: z.number().nullable(),
-  entries: z.array(skillLogEntrySchema),
+  /** Read one by one: what this build does not know yet leaves the others. */
+  entries: z.array(z.unknown()).transform((entries) =>
+    entries.flatMap((entry) => {
+      const read = skillLogEntrySchema.safeParse(entry);
+      return read.success ? [read.data] : [];
+    }),
+  ),
 });
 export type SkillLog = z.infer<typeof skillLogSchema>;
 

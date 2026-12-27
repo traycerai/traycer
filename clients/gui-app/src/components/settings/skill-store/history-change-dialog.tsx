@@ -258,7 +258,7 @@ function Change(props: {
   readonly environmentId: string;
   readonly item: HistoryItem;
 }): ReactNode {
-  const { skill, change } = props.item;
+  const { skill, change, decided } = props.item;
   if (skill === null || change === null) return null;
   const { view, headings } = change;
   return view.after === null ? (
@@ -275,6 +275,7 @@ function Change(props: {
       before={view.before}
       after={view.after}
       headings={headings}
+      declined={decided === "declined"}
     />
   );
 }
@@ -291,6 +292,8 @@ function ChangeComparison(props: {
   readonly before: string | null;
   readonly after: string;
   readonly headings: DiffHeadings;
+  /** `after` never came into use. */
+  readonly declined: boolean;
 }): ReactNode {
   const compared = useComparedChange({
     environmentId: props.environmentId,
@@ -299,6 +302,22 @@ function ChangeComparison(props: {
     afterVersion: props.after,
     keepPlaces: false,
   });
+  // An approved change can take the skill away from here, which its line does
+  // not say.
+  if (
+    compared.kind === "failed" &&
+    compared.notHere &&
+    !props.declined &&
+    props.before !== null
+  )
+    return (
+      <WasHere
+        environmentId={props.environmentId}
+        skill={props.skill}
+        version={props.before}
+        heading={props.headings.before}
+      />
+    );
   return (
     <SkillVersionComparison
       environmentId={props.environmentId}

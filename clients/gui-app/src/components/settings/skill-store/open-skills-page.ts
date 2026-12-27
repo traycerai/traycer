@@ -75,8 +75,8 @@ export function openBotSkills(bot: BotPick, hostId: string | null): void {
 /**
  * Opens an environment's Skills page from anywhere with `opens` over it: the
  * skill as a click on its row opens it, a waiting change's review as the
- * bell's Review does, or the skill's History at the change a chat's card
- * stands for. The page opens it from the list it holds, else once its own read
+ * bell's Review does, or the skill's History at the change that a chat's card
+ * or the bell's line stands for. The page opens it from the list it holds, else once its own read
  * shows it.
  */
 export function openSkill(
@@ -94,7 +94,8 @@ export function openSkill(
 
 /**
  * Opens an environment's Skills page on its History tab, as the bell's
- * changed-without-approval line does. The tab's opening marks it read.
+ * changed-without-approval line about several skills does. The tab's opening
+ * marks it read.
  */
 export function openSkillActivity(environment: SkillsPickEnvironment): void {
   openSkillsPage(environment);
