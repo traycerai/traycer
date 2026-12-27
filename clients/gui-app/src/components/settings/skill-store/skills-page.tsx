@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Laptop } from "lucide-react";
+import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useDeletedSkillsQuery,
@@ -527,7 +528,8 @@ function OpenedOverTabs(props: {
             newSkillsMode={read.list.newSkillsMode}
             steps={steps}
             onStep={openManually}
-            onDecided={() => onDecided(shown)}
+            said={props.selection.said}
+            onDecided={(said) => onDecided({ review: shown, said })}
             onClose={close}
             onLeave={clear}
           />
@@ -597,7 +599,9 @@ interface PageSelection {
   /** Where the open review stands among the changes Needs approval lists. */
   readonly steps: ReviewSteps | null;
   /** The review on screen: its own Accept or Decline landed. */
-  readonly onDecided: (review: ReviewShown) => void;
+  readonly onDecided: (decision: Decision) => void;
+  /** What the decision came to that led to the review shown; null for none. */
+  readonly said: string | null;
   readonly openManually: (selection: OpenOverList) => void;
   readonly close: () => void;
   /** Closes what is open and drops an ask that has not opened yet. */
@@ -637,6 +641,12 @@ function usePageSelection(input: {
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const [askCount, setAskCount] = useState(0);
   const [afterReview, setAfterReview] = useState(false);
+  // What the last decision came to: with the next change on screen it is only
+  // said, since a notice would lie over that one's buttons.
+  const [told, setTold] = useState<{
+    readonly said: string;
+    readonly inWindow: boolean;
+  } | null>(null);
   const list = listState?.data;
   const skills = list?.skills ?? [];
   const writing = useSkillWriteOnItsWay(selectedWriteId(open, environmentId));
@@ -653,12 +663,21 @@ function usePageSelection(input: {
   const shown = text.kept ?? queue.shown;
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
-  if (queue.afterDecision !== undefined) setOpen(queue.afterDecision);
-  else if (text.kept === null && goneFromLists(open, list, shown, deletedRead))
+  if (queue.afterDecision !== null) {
+    const { opens, said } = queue.afterDecision;
+    setOpen(opens);
+    setTold({ said, inWindow: opens?.kind === "review" });
+  } else if (
+    text.kept === null &&
+    goneFromLists(open, list, shown, deletedRead)
+  )
     setOpen(writing || list === null ? null : { kind: "gone" });
   useEffect(() => {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);
+  useEffect(() => {
+    if (told !== null && !told.inWindow) toast.success(told.said);
+  }, [told]);
   // After the checks above, so that what an ask opens is what stays open.
   const { clearReview } = useBellReview({
     environmentId,
@@ -678,6 +697,7 @@ function usePageSelection(input: {
     shown,
     steps: queue.steps,
     onDecided: queue.onDecided,
+    said: told?.inWindow === true ? told.said : null,
     openManually: show,
     close: () => {
       setAfterReview(onceClosed !== null);
@@ -739,16 +759,21 @@ function useReviewQueue(input: {
    */
   readonly shown: ShownOverList | null;
   readonly steps: ReviewSteps | null;
-  /**
-   * Where a decision that has just landed takes the review; undefined when
-   * none has.
-   */
-  readonly afterDecision: OpenOverList | null | undefined;
-  readonly onDecided: (review: ReviewShown) => void;
+  /** Where a decision that has just landed takes the review, and what it came to; null when none has. */
+  readonly afterDecision: {
+    readonly opens: OpenOverList | null;
+    readonly said: string;
+  } | null;
+  readonly onDecided: (decision: Decision) => void;
 } {
   const { rows } = input;
-  const [decided, setDecided] = useState<ReviewShown | null>(null);
-  const held = useHeldReview(input.open, input.shown, input.writing, decided);
+  const [decided, setDecided] = useState<Decision | null>(null);
+  const held = useHeldReview(
+    input.open,
+    input.shown,
+    input.writing,
+    decided?.review ?? null,
+  );
   if (decided !== null) setDecided(null);
   const shown = held ?? input.shown;
   const review = shown?.kind === "review" ? shown : null;
@@ -769,9 +794,17 @@ function useReviewQueue(input: {
       : null,
     afterDecision:
       decided === null
-        ? undefined
-        : (reviewAfterDecision(decided, input.listStatus, rows, through) ??
-          input.onceClosed),
+        ? null
+        : {
+            opens:
+              reviewAfterDecision(
+                decided.review,
+                input.listStatus,
+                rows,
+                through,
+              ) ?? input.onceClosed,
+            said: decided.said,
+          },
     onDecided: setDecided,
   };
 }
@@ -797,6 +830,12 @@ function reviewAfterDecision(
 }
 
 type ReviewShown = Extract<ShownOverList, { readonly kind: "review" }>;
+
+/** The review on screen as it was decided, and what came of it. */
+interface Decision {
+  readonly review: ReviewShown;
+  readonly said: string;
+}
 
 /**
  * The review kept on screen as last shown while its own decision is on its

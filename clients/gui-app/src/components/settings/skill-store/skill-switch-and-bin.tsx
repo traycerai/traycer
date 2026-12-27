@@ -17,6 +17,7 @@ import {
   useTraycerSkillChanging,
 } from "@/hooks/skill-store/use-traycer-skill-mutation";
 import {
+  changeWaits,
   skillIsFollowed,
   skillSourceOf,
   type SkillWithCopy,
@@ -71,6 +72,7 @@ export function SkillSwitchAndBin(props: {
         {source === null ? (
           <SkillBin
             environment={environment}
+            bot={props.bot}
             skill={skill}
             onDeleted={props.onDeleted}
           />
@@ -283,6 +285,8 @@ function BinOff(props: {
 /** Deletes the skill once the question it asks is answered. Nothing while there is no version for that to build on. */
 function SkillBin(props: {
   readonly environment: SkillsPickEnvironment;
+  /** Whose list it is deleted from; null for the whole one. */
+  readonly bot: BotPlace | null;
   readonly skill: SkillWithCopy;
   readonly onDeleted: () => void;
 }): ReactNode {
@@ -300,7 +304,7 @@ function SkillBin(props: {
   const reason =
     locked ??
     (viewer ? LOCK_TOOLTIP_VIEWER : null) ??
-    (skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null);
+    (changeWaits(skill) ? UNAVAILABLE_WHILE_WAITING : null);
   // The version the person saw when they pressed, which the deletion quotes.
   const [asked, setAsked] = useState<{ readonly base: string } | null>(null);
   const bin = useRef<HTMLButtonElement>(null);
@@ -311,6 +315,7 @@ function SkillBin(props: {
   if (changeable === null) return null;
   const question = deletionQuestion(
     skill,
+    props.bot,
     ownedHere(environment, skill.owner)
       ? null
       : ownerEnvironmentName(skill.owner),
@@ -354,7 +359,7 @@ function SkillBin(props: {
         title={question.title}
         description={question.description}
         cascadeSummary={null}
-        actionLabel="Delete"
+        actionLabel={question.actionLabel}
         isPending={writing}
         blockedReason={null}
         onConfirm={() => {

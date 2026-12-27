@@ -144,10 +144,17 @@ function useSkillStoreWrite<TVariables>(
     readonly failure: (variables: TVariables) => string;
     /** Where a failure is told, with its first line; a notice when left out. */
     readonly showFailure?: ShowWriteFailure;
+    /** Where it is told that the write is done; a notice when left out. */
+    readonly showDone?: (said: string) => void;
     readonly prepare: (variables: TVariables) => SkillWrite;
   },
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
-  const { prepare, failure, showFailure = toastFromAuthError } = options;
+  const {
+    prepare,
+    failure,
+    showFailure = toastFromAuthError,
+    showDone = toast.success,
+  } = options;
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const press = useWritePress();
@@ -199,7 +206,7 @@ function useSkillStoreWrite<TVariables>(
     },
     onSuccess: (result) => {
       if (result.kind === "stale") sayChangedWhileLooking();
-      else if (result.notice !== null) toast.success(result.notice);
+      else if (result.notice !== null) showDone(result.notice);
     },
     onError: (error, variables) => {
       // The account changed before an answer. Nothing here is this write's
@@ -542,12 +549,17 @@ export interface MovedNewSkill {
 export function useSkillSettle(
   environmentId: string,
   skill: ListedSkill,
+  shows: {
+    readonly showFailure: ShowWriteFailure;
+    readonly showDone: (said: string) => void;
+  },
 ): UseMutationResult<SkillWriteResult, Error, SkillSettlement> {
   return useSkillStoreWrite(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "settle"),
     {
+      ...shows,
       failure: (settlement: SkillSettlement) =>
         settlement.choice === "accept"
           ? "Couldn't approve the change."
