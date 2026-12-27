@@ -164,7 +164,6 @@ function piece(
 type VisibleRow = {
   readonly kind: "end" | "quiet" | "gap";
   readonly row: TranscriptListRow;
-  readonly boundary?: string;
 };
 type Action = OutsidePart | VisibleRow;
 type Decision = (
@@ -182,32 +181,34 @@ interface Walk {
   readonly pieces: Map<string, readonly Loaded[]>;
   readonly order: (TranscriptListRow | Interval)[];
   current: Interval | null;
-  after: string;
+  after: TranscriptListRow | null;
   day: number;
   uncertain: boolean;
 }
 
-// A single indexed row can become several list rows. A post keeps the
-// same identity across that split and across Focused and Detailed.
-function postKey(row: ActivitySource, blockId: string): string {
-  const source = row.kind === "hydrated" ? row.model.id : row.entry?.rowId;
-  return JSON.stringify([source ?? row.key, blockId]);
+function sourceKey(row: TranscriptListRow): string {
+  if (row.kind === "hydrated") return row.model.id;
+  if (row.kind === "placeholder") return row.entry?.rowId ?? row.key;
+  return row.key;
+}
+
+// Across rows only the source identity survives splitting and hydration.
+// Inside one row two controls can each start a different interval.
+function lineAnchor(walk: Walk, part: OutsidePart): string {
+  if (walk.current) {
+    const previous = walk.current.parts[walk.current.parts.length - 1];
+    return sourceKey(previous.row);
+  }
+  if (!walk.after) return "";
+  const key = sourceKey(walk.after);
+  return key === sourceKey(part.row) ? walk.after.key : key;
 }
 
 function addPart(walk: Walk, part: OutsidePart): void {
   const day = courierLocalDay(part.at);
   if (!walk.current || day !== walk.day) {
-    if (walk.current) {
-      const previous = walk.current.parts[walk.current.parts.length - 1];
-      // At a day change the preceding source row survives hydration even
-      // when its last part is split off or hidden by the reader's view.
-      walk.after =
-        previous.row.kind === "hydrated"
-          ? previous.row.model.id
-          : (previous.row.entry?.rowId ?? previous.row.key);
-    }
     walk.current = {
-      id: activityId(day, walk.after),
+      id: activityId(day, lineAnchor(walk, part)),
       day,
       parts: [],
       complete: !walk.uncertain,
@@ -225,7 +226,7 @@ function applyAction(walk: Walk, action: Action): void {
   if (action.kind !== "quiet") {
     if (action.kind === "gap" && walk.current) walk.current.complete = false;
     walk.current = null;
-    walk.after = action.boundary ?? action.row.key;
+    walk.after = action.row;
     walk.uncertain = action.kind === "gap";
   }
   walk.order.push(action.row);
@@ -266,7 +267,10 @@ function cold(
     };
   const actions = fact.posts.map((post, index) => ({
     ...part,
-    row: index === 0 ? row : { ...row, key: postKey(row, post.blockId) },
+    row:
+      index === 0
+        ? row
+        : { ...row, key: JSON.stringify([sourceKey(row), post.blockId]) },
     at: post.at,
     post,
     answers: post.answers,
@@ -434,8 +438,7 @@ function assistant(
       kind: disposition(segment, outsideOnly),
     };
   });
-  if (fact?.kind === "end")
-    return { row, kind: "end", boundary: model.id, posted };
+  if (fact?.kind === "end") return { row, kind: "end", posted };
   if (!parts.some((p) => p.kind === "fold")) {
     const end =
       parts.some((p) => p.kind === "end") ||
@@ -663,7 +666,7 @@ function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
     index: deliveries(),
     order: [],
     current: null,
-    after: "",
+    after: null,
     day: 0,
     uncertain: false,
   };
@@ -882,7 +885,6 @@ function patchable(old: Decision, next: Decision): boolean {
   return (
     old.kind !== "activity" &&
     old.kind === next.kind &&
-    old.boundary === next.boundary &&
     !old.posted &&
     !next.posted
   );
