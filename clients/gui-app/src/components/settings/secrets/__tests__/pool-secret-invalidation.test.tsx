@@ -66,6 +66,9 @@ import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mo
 import type { HostRpcRegistry } from "@/lib/host";
 import type { OpenLink } from "@/lib/links/open-link";
 import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
+import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
 import {
   hostIdsOf,
@@ -536,6 +539,75 @@ describe("secret writes on a build with a server pool", () => {
       expect(harness.paramsOf(method)).not.toHaveLength(0);
       expect(hostIdsOf(harness, method)).toEqual([]);
     }
+  });
+
+  it("Undo in the team Secrets panel refreshes the cloud reads without a surface host", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-a" },
+    });
+    const harness = mountTeamPageOnPoolBuild(
+      poolSource("editor"),
+      handlersFor(stateWithSecret({})),
+    );
+    useSelectionAuthorityStore.getState().reset();
+    teamHostBoundary.client =
+      requireTeamHostClient().createRequesterForHostId(null);
+    expect(requireTeamHostClient().getActiveHostId()).toBeNull();
+    render(
+      <ConfigurationSourceBoundary
+        section={null}
+        target={{ kind: "team", environmentId: "env-a" }}
+      >
+        <SecretsSettingsPanel />
+      </ConfigurationSourceBoundary>,
+      { wrapper: harness.Wrapper },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Details" }));
+    const rows = await screen.findAllByTestId("secret-version");
+    await waitForInitialReads(harness);
+    expect(rows[1].dataset.versionState).toBe("replaced");
+    for (const method of SECRET_READS) {
+      const reads = harness.queryClient.getQueryCache().findAll({
+        queryKey: hostQueryKeys.methodScope(
+          ENVIRONMENT_CLOUD_QUERY_SCOPE,
+          method,
+        ),
+      });
+      expect(reads.some((query) => query.isActive())).toBe(true);
+    }
+    const revision = hostQueryKeys.methodScope(
+      ENVIRONMENT_CLOUD_QUERY_SCOPE,
+      "environment.configuration.revision",
+    );
+    const currentRevision = () =>
+      harness.queryClient
+        .getQueryCache()
+        .find({ queryKey: revision, exact: false })?.state.data;
+    await waitFor(() =>
+      expect(currentRevision()).toMatchObject({ revision: "1" }),
+    );
+    const before = readCounts(harness);
+    fireEvent.click(within(rows[1]).getByTestId("secret-version-undo"));
+    await waitFor(() => {
+      expect(rows[1].dataset.versionState).toBe("current");
+      expect(readCounts(harness)["environment.secrets.list"]).toBeGreaterThan(
+        before["environment.secrets.list"],
+      );
+      expect(
+        readCounts(harness)["environment.secrets.versions"],
+      ).toBeGreaterThan(before["environment.secrets.versions"]);
+    });
+    // The list and versions refresh on Undo. Rotation follows the next
+    // configuration revision. Ask for that revision without polling time.
+    await act(async () => {
+      await harness.queryClient.refetchQueries({ queryKey: revision });
+    });
+    expect(currentRevision()).toMatchObject({ revision: "2" });
+    await waitFor(() =>
+      expect(
+        readCounts(harness)["environment.secrets.rotation"],
+      ).toBeGreaterThan(before["environment.secrets.rotation"]),
+    );
   });
 
   it("refreshes pool list, versions, and rotation after create", async () => {
