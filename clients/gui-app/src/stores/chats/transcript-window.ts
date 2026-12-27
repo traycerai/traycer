@@ -11525,7 +11525,12 @@ export function planTranscriptHydration(
     toOrdinal: tailEnd,
   });
   if (pendingTail !== null) return pendingTail;
-  if (!visible?.runs && !isTailHydrated(window)) {
+  // A retained conversation can be far from the tail. On a folded
+  // index the tail gate already excludes every body the line can draw.
+  if (
+    (!visible?.runs || window.outsideView !== undefined) &&
+    !isTailHydrated(window)
+  ) {
     const tailGaps = transcriptHydrationGaps(window, {
       fromOrdinal:
         window.focused === null

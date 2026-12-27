@@ -255,3 +255,19 @@ it("keeps a closed tail cold through reconnect, then reads the opened conversati
   chat.serve();
   expect(chat.asked()).toEqual([[38, 38], [75, 75]]);
 });
+
+it("finishes a mixed tail even when a carried viewport only names an older conversation", () => {
+  const chat = coldChat("focused", "bot", current, [79]);
+  chat.open();
+  chat.state().reportVisibleTranscriptRange({
+    fromOrdinal: 38,
+    toOrdinal: 39,
+    runs: [{ fromOrdinal: 38, toOrdinal: 39 }],
+  });
+  chat.live();
+  chat.chunk(0, 80);
+  expect(chat.asked()).toEqual([[79, 79]]);
+  chat.serve();
+  expect(chat.state().snapshotLoaded).toBe(true);
+  expect(chat.asked()).toEqual([[79, 79], [38, 38]]);
+});
