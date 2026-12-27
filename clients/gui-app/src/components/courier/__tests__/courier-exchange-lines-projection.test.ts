@@ -1806,7 +1806,7 @@ describe("Focused bot exchange line projection", () => {
         joinCourierLinesAcrossRows(projected, () => false),
       );
       const marks = marksOf(joined);
-      expect(marks.cardRunTime.get("card-turn")).toEqual(
+      expect(marks.cardRunTime.get("card-turn")).toBe(
         unjoined.cardRunTime.get("card-turn"),
       );
       expect(marks.afterRunEnd.has("next-turn")).toBe(

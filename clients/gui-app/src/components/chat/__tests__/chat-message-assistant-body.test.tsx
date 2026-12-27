@@ -28,10 +28,7 @@ import {
   courierSegmentKey,
   type CourierThreadMarks,
 } from "@/components/courier/courier-thread-marks";
-import {
-  courierBubbleTimeLabel,
-  courierClockLabel,
-} from "@/components/courier/courier-time-label";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
   usedReplyNextSteps,
   UsedReplyNextStepsContext,
@@ -1623,9 +1620,7 @@ describe("external reply status across Detailed and Courier surfaces", () => {
       const { rerender } = render(externalReplyView(source, surface, "queued"));
       const readVisibleTime = (): string =>
         surface === "Courier"
-          ? screen.getByText(
-              courierBubbleTimeLabel(COURIER_BUBBLE_AT, Date.now()),
-            ).textContent
+          ? screen.getByText(courierClockLabel(COURIER_BUBBLE_AT)).textContent
           : screen.getByTestId("assistant-elapsed-footer").textContent;
       const initialTime = readVisibleTime();
       expect(initialTime).not.toBe("");
@@ -1691,7 +1686,7 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
   it("is a <time> naming the instant, read after the bubble's text", () => {
     render(<Bubble skin hidden={false} />);
 
-    const time = screen.getByText(courierBubbleTimeLabel(SENT_AT, Date.now()));
+    const time = screen.getByText(courierClockLabel(SENT_AT));
     expect(time.tagName).toBe("TIME");
     expect(time.getAttribute("datetime")).toBe(new Date(SENT_AT).toISOString());
     expect(
@@ -1719,7 +1714,7 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     );
     expect(frame?.style.getPropertyValue("--courier-stamp-min")).toBe("0");
     expect(frame?.style.getPropertyValue("--courier-stamp")).toBe(
-      JSON.stringify(courierBubbleTimeLabel(SENT_AT, Date.now())),
+      JSON.stringify(courierClockLabel(SENT_AT)),
     );
   });
 

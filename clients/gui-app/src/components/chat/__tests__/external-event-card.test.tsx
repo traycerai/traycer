@@ -24,10 +24,7 @@ import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
-import {
-  courierBubbleTimeLabel,
-  courierClockLabel,
-} from "@/components/courier/courier-time-label";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { formatAbsoluteDateTime, formatClockTime } from "@/lib/relative-time";
 import type { OpenLink } from "@/lib/links/open-link";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
@@ -259,7 +256,7 @@ describe("<UserMessageBody /> on an event a trigger brought", () => {
     drawStamped(message, { bubbles: true, hidden: false });
 
     const stamp = screen.getByTestId("courier-bubble-stamp");
-    expect(stamp.textContent).toBe(courierBubbleTimeLabel(SENT_AT, Date.now()));
+    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
     expect(screen.getByTestId("external-event").contains(stamp)).toBe(true);
     expect(countedPart(message).contains(stamp)).toBe(false);
     expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();

@@ -67,10 +67,7 @@ import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createStore } from "zustand/vanilla";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import {
-  courierBubbleTimeLabel,
-  courierClockLabel,
-} from "@/components/courier/courier-time-label";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
 import {
   chatProjection,
@@ -4232,9 +4229,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
 
       const stamp = screen.getByTestId("courier-bubble-stamp");
-      const time = within(stamp).getByText(
-        courierBubbleTimeLabel(SENT_AT, Date.now()),
-      );
+      const time = within(stamp).getByText(courierClockLabel(SENT_AT));
       expect(time.tagName).toBe("TIME");
       expect(time.getAttribute("datetime")).toBe(
         new Date(SENT_AT).toISOString(),
@@ -4263,7 +4258,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       expect(document.querySelectorAll("time")).toHaveLength(1);
       expect(
         within(screen.getByTestId("courier-bubble-stamp")).getByText(
-          courierBubbleTimeLabel(SENT_AT, Date.now()),
+          courierClockLabel(SENT_AT),
         ).tagName,
       ).toBe("TIME");
 

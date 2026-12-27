@@ -5,12 +5,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { threadChipWords } from "@/components/courier/courier-thread-chip-words";
 import { courierThreadFindUnitId } from "@/components/courier/courier-find-units";
-import { useCourierBubbleTimeLabel } from "@/components/courier/courier-time-label";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import {
-  formatFullTimestamp,
-  hasRenderableMessageTime,
-} from "@/lib/relative-time";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
@@ -176,26 +171,11 @@ function ThreadChipNewest(props: {
     <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
       <ThreadChipAuthor scope={props.scope} newest={newest} />
       <span className="min-w-0 flex-1 truncate">{props.words}</span>
-      {newest.at === null ? null : <ThreadChipTime at={newest.at} />}
-    </span>
-  );
-}
-
-/** The newest message's Slack-style timestamp on a thread chip. */
-function ThreadChipTime(props: { readonly at: number }): ReactNode {
-  const valid = hasRenderableMessageTime(props.at);
-  const label = useCourierBubbleTimeLabel(valid ? props.at : null);
-  if (label === null) return null;
-  return (
-    <span data-find-skip="" className="shrink-0 tabular-nums">
-      <TooltipWrapper
-        label={formatFullTimestamp(props.at)}
-        side="top"
-        sideOffset={6}
-        align="end"
-      >
-        <time dateTime={new Date(props.at).toISOString()}>{label}</time>
-      </TooltipWrapper>
+      {newest.at === null ? null : (
+        <span data-find-skip="" className="shrink-0 tabular-nums">
+          {courierClockLabel(newest.at)}
+        </span>
+      )}
     </span>
   );
 }

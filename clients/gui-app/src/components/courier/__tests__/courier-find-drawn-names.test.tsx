@@ -43,10 +43,7 @@ import {
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
 import { CourierThreadStart } from "@/components/courier/courier-thread-start";
-import {
-  courierBubbleTimeLabel,
-  courierClockLabel,
-} from "@/components/courier/courier-time-label";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { ThreadStartAnswerContext } from "@/components/courier/thread-start-tile-context";
 import {
   useCourierNames,
@@ -517,7 +514,7 @@ describe("a thread's chip", () => {
       },
       [
         "3 Messages",
-        courierBubbleTimeLabel(AT, Date.now()),
+        courierClockLabel(AT),
         "Deploy bot",
         "Started by you",
         "No replies yet",

@@ -10,10 +10,7 @@ import {
 } from "@/components/chat/segments/request-answer-links";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
-import {
-  courierBubbleTimeLabel,
-  courierClockLabel,
-} from "@/components/courier/courier-time-label";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
@@ -207,7 +204,7 @@ describe("the answer message Traycer sends the agent", () => {
       ),
     );
 
-    const time = screen.getByText(courierBubbleTimeLabel(sentAt, Date.now()));
+    const time = screen.getByText(courierClockLabel(sentAt));
     expect(time.tagName).toBe("TIME");
     expect(time.getAttribute("datetime")).toBe(new Date(sentAt).toISOString());
     const words = screen.getByText("Permission from today", { exact: false });

@@ -178,8 +178,7 @@ async function accept(page: Page): Promise<void> {
 }
 
 /** A clock label as the fixture's locale writes it: "10:11 AM" or "10:11". */
-const BUBBLE_TIME =
-  /^(Just now|\d{1,2} minutes? ago|.+ at \d{1,2}:\d{2}(\s?[AP]M)?)$/u;
+const CLOCK = /^\d{1,2}:\d{2}(\s?[AP]M)?$/u;
 
 /** The bot's turn that says one thing and ends on a command card. */
 function cardRow(page: Page): Locator {
@@ -438,7 +437,7 @@ for (const { name, shot, use } of VIEWPORTS) {
       await accept(page);
       const stamp = personBubble(page).getByTestId("courier-bubble-stamp");
       await expect(stamp.locator("time")).toHaveCount(1);
-      await expect(stamp.locator("time")).toHaveText(BUBBLE_TIME);
+      await expect(stamp.locator("time")).toHaveText(CLOCK);
       await expect(bar(page)).toHaveCount(0);
     });
 
@@ -450,10 +449,12 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(row).toHaveCount(1);
       await row.scrollIntoViewIfNeeded();
       const card = await row.evaluate((node, source) => {
-        const times = [...node.querySelectorAll("time")].filter((time) =>
-          new RegExp(source, "u").test(time.textContent),
+        const spans = [...node.querySelectorAll("span")].filter(
+          (span) =>
+            span.children.length === 0 &&
+            new RegExp(source, "u").test(span.textContent),
         );
-        const last = times.at(-1);
+        const last = spans.at(-1);
         const rowBox = node.getBoundingClientRect();
         return {
           found: last !== undefined,
@@ -462,7 +463,7 @@ for (const { name, shot, use } of VIEWPORTS) {
               ? false
               : last.getBoundingClientRect().bottom <= rowBox.bottom + 0.5,
         };
-      }, BUBBLE_TIME.source);
+      }, CLOCK.source);
       expect(card).toEqual({ found: true, bottomInRow: true });
       await page.screenshot({
         path: testInfo.outputPath(`card-run-time-${shot}.png`),
@@ -482,7 +483,7 @@ for (const { name, shot, use } of VIEWPORTS) {
             element.children.length === 0 &&
             new RegExp(source, "u").test(element.textContent),
         ).length;
-      }, BUBBLE_TIME.source);
+      }, CLOCK.source);
       expect(clocks).toBe(0);
       await expect(page.locator("time")).toHaveCount(0);
       await expect(page.getByTestId("courier-bubble-stamp")).toHaveCount(0);

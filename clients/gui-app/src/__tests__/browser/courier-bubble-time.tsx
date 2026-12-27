@@ -86,9 +86,9 @@ const TIMESTAMPS_HIDDEN = PARAMS.get("timestamps") === "hidden";
 const STATUS = PARAMS.get("status") ?? "Sending";
 const SETTING_UP = STATUS === "Setting up";
 
-/** Recent enough that the unaccepted last message reads "Just now". */
+/** Ten in the morning today, so every time reads as a clock and no date. */
+const START = new Date().setHours(10, 0, 0, 0);
 const MINUTE = 60_000;
-const START = Date.now() - 11 * MINUTE;
 
 function bubbleSend(id: string, message: string, at: number): ToolSegment {
   return {
