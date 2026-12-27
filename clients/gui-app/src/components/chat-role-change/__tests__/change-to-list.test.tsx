@@ -19,6 +19,7 @@ import {
   ROLE_CHANGE_OFFICE_HOST_ID,
   type RoleChangeRig,
 } from "./role-change-rig";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
@@ -207,6 +208,22 @@ describe("Change to…", () => {
     ).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Change to… bot" })).toBeNull();
     expect(rig.office.previewRequests).toHaveLength(0);
+  });
+
+  it("offers no button on a computer that is off and never said what it has", async () => {
+    const rig = await makeRoleChangeRig([
+      parent,
+      { ...worker, originHostId: ROLE_CHANGE_OFFICE_HOST_ID },
+    ]);
+    resetNegotiatedManifests();
+    rig.serveOnly(["epic.previewChatRoleChange", "epic.changeChatRole"]);
+    rig.office.turnOff();
+    await rig.render();
+    await openWorkers(1);
+    await waitFor(() => expect(rowsNow(/^worker$/)).toHaveLength(1));
+    expect(
+      screen.queryByRole("button", { name: "Change to… worker" }),
+    ).toBeNull();
   });
 
   it("offers no button to a viewer", async () => {

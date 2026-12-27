@@ -37,12 +37,16 @@ const worker = roleChangeChat("worker", {
   parentKind: "chat",
 });
 
-async function changeWorkerToBot(): Promise<{
-  readonly rig: RoleChangeRig;
-  readonly beforeCopy: string | null;
-}> {
+/** The rows of Before, each with how far in it starts. */
+function rowsBefore() {
+  return within(screen.getByRole("group", { name: "Before" }))
+    .getAllByRole("button")
+    .map((row) => [row.textContent, row.style.paddingLeft]);
+}
+
+async function changeWorkerToBot(): Promise<RoleChangeRig> {
   const rig = await openRoleChangeWindow([bot, worker]);
-  const beforeCopy = screen.getByRole("group", { name: "Before" }).textContent;
+  const before = rowsBefore();
   await openWorkers(1);
   await chooseFor("worker", own);
   await waitFor(() => expect(rig.host.asked).toHaveLength(1));
@@ -51,12 +55,13 @@ async function changeWorkerToBot(): Promise<{
   rig.host.setListChats([bot, asBot(worker)]);
   rig.host.respondNext(changedAnswer(["worker"], { statuses: undefined }));
   await findSentence("worker is a bot now");
-  return { rig, beforeCopy };
+  expect(rowsBefore()).toEqual(before);
+  return rig;
 }
 
 describe("the role change in the migration window", () => {
   it("opens a new lesson visit without the previous change heading", async () => {
-    const { rig } = await changeWorkerToBot();
+    const rig = await changeWorkerToBot();
     expect(querySentence("worker is a bot now")).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -87,7 +92,7 @@ describe("the role change in the migration window", () => {
   });
 
   it("clears a done heading when its bot row moves to Office PC", async () => {
-    const { rig } = await changeWorkerToBot();
+    const rig = await changeWorkerToBot();
     const officeWorker = {
       ...asBot(worker),
       originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
