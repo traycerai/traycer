@@ -82,6 +82,11 @@ export class ImageTooLargeError extends Error {
   }
 }
 
+export const IMAGE_READ_TIMEOUT_MS = 15_000;
+
+/** Cancellation and timeout must bypass the ordinary source-bytes fallback. */
+export class ImagePreparationStopped extends Error {}
+
 export type DecodedImage = DecodedBitmap;
 
 /** The formats a canvas encode can target. GIF is decodable but not encodable. */
@@ -126,6 +131,7 @@ export interface ImagePreparationSession {
     readonly bytes: ImageBytes;
     readonly fileName: string;
     readonly declaredMimeType: string;
+    readonly signal?: AbortSignal;
   }) => Promise<PreparedImage>;
 }
 
@@ -137,6 +143,42 @@ interface EncodedCandidate {
 interface BoundedDimensions {
   readonly width: number;
   readonly height: number;
+}
+
+// One clock per picture, starting at the front of its queue. A retry at
+// a smaller size must not reset the clock.
+function preparationDeadline(signal: AbortSignal | undefined) {
+  if (signal?.aborted) throw new ImagePreparationStopped();
+  const stopped = Promise.withResolvers<never>();
+  const stop = () => stopped.reject(new ImagePreparationStopped());
+  const timer = setTimeout(stop, IMAGE_READ_TIMEOUT_MS);
+  signal?.addEventListener("abort", stop, { once: true });
+  return {
+    stopped: stopped.promise,
+    clear: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+    },
+  };
+}
+
+async function decodeBeforeDeadline(
+  decoding: Promise<DecodedImage>,
+  stopped: Promise<never>,
+): Promise<DecodedImage> {
+  try {
+    return await Promise.race([decoding, stopped]);
+  } catch (error) {
+    if (error instanceof ImagePreparationStopped) {
+      // The browser cannot cancel createImageBitmap.
+      void decoding.then(
+        (late) => late.close(),
+        () => undefined,
+      );
+      throw error;
+    }
+    throw new Error("A prompt image could not be decoded.");
+  }
 }
 
 /**
@@ -188,17 +230,16 @@ export function createImagePreparationSession(args: {
         }
       }
 
-      let decoded: DecodedImage;
+      const deadline = preparationDeadline(input.signal);
+      let decoded: DecodedImage | undefined;
       try {
-        decoded = await selectedCodec.decode({
-          bytes: input.bytes,
-          mimeType: sourceMimeType,
-        });
-      } catch {
-        throw new Error("A prompt image could not be decoded.");
-      }
-
-      try {
+        decoded = await decodeBeforeDeadline(
+          selectedCodec.decode({
+            bytes: input.bytes,
+            mimeType: sourceMimeType,
+          }),
+          deadline.stopped,
+        );
         validateDecodedDimensions(decoded);
         if (preserveAnimation) {
           if (input.bytes.byteLength <= policy.animationCeiling) {
@@ -233,10 +274,18 @@ export function createImagePreparationSession(args: {
           );
         }
 
-        const supportsWebP = await probeWebPSupport();
+        const supportsWebP = await Promise.race([
+          probeWebPSupport(),
+          deadline.stopped,
+        ]);
+        const codec: ImagePreparationCodec = {
+          ...selectedCodec,
+          encode: (args) =>
+            Promise.race([selectedCodec.encode(args), deadline.stopped]),
+        };
         if (scaled) {
           const sourceFamily = await encodeInSourceFamily({
-            codec: selectedCodec,
+            codec,
             image: decoded,
             bounded,
             sourceMimeType,
@@ -253,7 +302,7 @@ export function createImagePreparationSession(args: {
         }
 
         const compressed = await compressDecodedImage({
-          codec: selectedCodec,
+          codec,
           image: decoded,
           bounded,
           supportsWebP,
@@ -262,8 +311,13 @@ export function createImagePreparationSession(args: {
         if (compressed !== null) {
           return preparedEncoded(compressed, input.fileName, "recompressed");
         }
+      } catch (error) {
+        // The session must not keep a stalled WebP probe for the next picture.
+        if (error instanceof ImagePreparationStopped) webPSupport = null;
+        throw error;
       } finally {
-        decoded.close();
+        deadline.clear();
+        decoded?.close();
       }
 
       throw new ImageTooLargeError(
@@ -528,7 +582,8 @@ async function tryEncodeCandidate(
       quality: attempt.quality,
       whiteMatte: args.mimeType === "image/jpeg",
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof ImagePreparationStopped) throw error;
     return null;
   }
 }
