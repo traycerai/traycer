@@ -533,13 +533,6 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     query,
     showArchived,
   );
-  if (pending && !messages.retry)
-    return (
-      <>
-        {search.readers}
-        <PanelLoadingRows />
-      </>
-    );
   const groups = [
     { label: "Results", results: inBots },
     { label: "Other bots and threads in this task", results: other },
@@ -626,7 +619,16 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       ),
     });
   }
-  if (waiting) {
+  // The list of chats may still be loading when a known computer has
+  // already refused. Keep discovery and the search retry independent.
+  if (pending) {
+    rows.push({
+      key: "search-discovery",
+      nodeId: null,
+      estimate: 128,
+      content: <PanelLoadingRows />,
+    });
+  } else if (waiting) {
     rows.push({
       key: "search-loading",
       nodeId: null,
