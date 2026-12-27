@@ -19,6 +19,11 @@ import {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  MINIMUM_HOST_VERSION,
+  hostVersionNeedsUpdate,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
+import { hostScopeNeedsUpdate } from "./host-scope-status";
 import { dialableHostEndpointFor } from "@/lib/host/transport-key";
 import {
   hostNameFromLabel,
@@ -26,6 +31,8 @@ import {
 } from "@/hooks/agent/use-host-reachability";
 import {
   deriveHostHealth,
+  hostRowHealth,
+  offlineHostHealth,
   type HostHealth,
 } from "@/components/settings/host-scope/host-health";
 
@@ -206,7 +213,7 @@ export function buildHostScopeOptions(
     const item = items.get(hostId) ?? null;
     const lease = leases.get(hostId) ?? null;
     const isLocalMachine = hostId === input.localHostId;
-    return {
+    const host: HostScopeOption = {
       hostId,
       name: resolveHostName(hostId, entry, item),
       isLocalMachine,
@@ -235,6 +242,7 @@ export function buildHostScopeOptions(
         input.sandboxListFailed,
       ),
     };
+    return withComputerVersion(host, input.nowMs);
   });
   const listed = new Set(hostIds);
   const unenrolled = (input.sandboxes ?? [])
@@ -243,6 +251,37 @@ export function buildHostScopeOptions(
     )
     .map((summary) => unenrolledSandboxOption(summary, input));
   return [...options, ...unenrolled].sort(compareHostOptions);
+}
+
+// A below-floor version stops the transport before any handshake. A picker
+// needs that verdict even when Settings never waits on a read. A registry
+// report alone can explain the row, but does not authorize an update.
+function withComputerVersion(
+  host: HostScopeOption,
+  nowMs: number,
+): HostScopeOption {
+  const { entry, item, health } = host;
+  if (host.sandbox !== null) return host;
+  const tooOld =
+    entry === null
+      ? !host.isLocalMachine &&
+        hostVersionNeedsUpdate(item?.status.appVersion, MINIMUM_HOST_VERSION)
+      : hostScopeNeedsUpdate(host);
+  if (!tooOld) return host;
+  const remote =
+    entry !== null && isRemoteHostDirectoryEntry(entry)
+      ? entry.remoteStatus
+      : null;
+  const offline =
+    !host.isLocalMachine &&
+    (item?.status ?? remote)?.connectivity === "offline" &&
+    (health.state === "unknown" || health.state === "update-required");
+  return {
+    ...host,
+    health: offline
+      ? offlineHostHealth(item, nowMs)
+      : hostRowHealth({ demotion: "needs-update", health, item, nowMs }),
+  };
 }
 
 /**

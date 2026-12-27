@@ -189,6 +189,40 @@ it("keeps the scope OS for Save and next unless the directory knows the platform
   expect(byId.get("b")).toBe("windows");
 });
 
+it("keeps Update required instead of a green dot or a failed read on a 1.x computer", () => {
+  const { stillLocalHosts } = buildHostsPageRows({
+    isTeamEnvironment: false,
+    envRecords: [],
+    fallbackMembers: [],
+    stillLocalRows: [
+      { hostId: "remote", name: "Linux", statusUnavailable: true },
+    ],
+    scopeHosts: [
+      hostScopeOptionFixture({
+        hostId: "remote",
+        isLocalMachine: false,
+        connectable: false,
+        health: {
+          state: "update-required",
+          label: "Update required",
+          tone: "warn",
+          detail: null,
+        },
+      }),
+    ],
+    listedSandboxes: [],
+    summaryByHostId: null,
+  });
+  expect(stillLocalHosts).toMatchObject([
+    {
+      hostId: "remote",
+      dotTone: "idle",
+      statusWord: "Update required",
+      canUpdate: false,
+    },
+  ]);
+});
+
 it("shows a failed status read instead of a green dot on a listed-online computer", () => {
   const { stillLocalHosts } = buildHostsPageRows({
     isTeamEnvironment: false,

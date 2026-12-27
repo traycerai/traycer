@@ -72,12 +72,8 @@ export function hostScopeNeedsUpdate(host: HostScopeOption | null): boolean {
 
 /**
  * Why Settings shows the computer it waits on from its account row alone,
- * with no route so nothing dials it. The computer is routed and listed by the
- * account, and this app cannot read it: it is too old for this app
- * (`needs-update`, by its version or by an `older-host` door), or its read was refused or failed for good (`refused`,
- * which a status read again may clear). `null` otherwise: an unlisted
- * computer has no account row to speak for it, and one with no route is left
- * to the wait, as every offline computer is.
+ * with no route so nothing dials it. A version below the floor prevents a
+ * route in the first place. Other refusals require an attempted read.
  */
 export function hostRowDemotion(input: {
   readonly host: HostScopeOption | null;
@@ -86,8 +82,11 @@ export function hostRowDemotion(input: {
   readonly outdated: boolean;
 }): "needs-update" | "refused" | null {
   const { host } = input;
-  if (host === null || !host.registered || !host.connectable) return null;
-  if (hostScopeNeedsUpdate(host) || input.outdated) return "needs-update";
+  if (host === null || !host.registered) return null;
+  if (!hostListedOffline(host) && hostScopeNeedsUpdate(host))
+    return "needs-update";
+  if (!host.connectable) return null;
+  if (input.outdated) return "needs-update";
   return input.readRefused ? "refused" : null;
 }
 
@@ -121,8 +120,10 @@ export function vanishedNoticeTitle(hostLabel: string): string {
 
 /** The away notice's title, also the status line of a row that read nothing. */
 export function unreachableNoticeTitle(
-  host: Pick<HostScopeOption, "name">,
+  host: Pick<HostScopeOption, "name"> &
+    Partial<Pick<HostScopeOption, "health">>,
 ): string {
+  if (host.health?.state === "update-required") return host.health.label;
   return `Can't reach ${host.name} from here`;
 }
 

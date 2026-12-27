@@ -1,3 +1,5 @@
+import { hostRowDemotion } from "../host-scope-status";
+import { hostSwitcherChoices } from "../host-switcher-choices";
 import { describe, expect, it } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
@@ -258,6 +260,42 @@ describe("buildHostScopeOptions connectable — composed against real mapped ent
     });
     return option;
   }
+
+  it.each([
+    ["connectable", "Update required", "needs-update"],
+    ["offline", "Offline", null],
+  ] as const)(
+    "explains a %s 1.x computer in Settings, the picker and its info",
+    (connectivity, label, demotion) => {
+      const item = mappedItem("Old Mac", connectivity);
+      const host = buildMapped(
+        {
+          ...item,
+          status: { ...item.status, appVersion: "1.5.5-staging.345.gecc5e7f" },
+        },
+        false,
+      );
+      expect(host.connectable).toBe(false);
+      const [choice] = hostSwitcherChoices(
+        {
+          hosts: [host],
+          composer: null,
+          action: null,
+          intent: "bind",
+          refusalByHostId: new Map(),
+          inertExceptHostId: null,
+          disabled: false,
+        },
+        null,
+      ).rows;
+      expect(choice.compactLabel).toBe(label);
+      expect(choice.info?.host.health.label).toBe(label);
+      expect(choice.detail ?? "").not.toContain("Unavailable");
+      expect(
+        hostRowDemotion({ host, readRefused: true, outdated: false }),
+      ).toBe(demotion);
+    },
+  );
 
   it("is connectable for a host the cloud reports connectable, with or without a session", () => {
     const connectable = mappedItem("Desktop", "connectable");

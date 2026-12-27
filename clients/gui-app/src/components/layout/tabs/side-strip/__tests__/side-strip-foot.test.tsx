@@ -498,6 +498,21 @@ describe("SideStripFoot", () => {
     },
   );
 
+  it("names a 1.x computer before the lease can connect", async () => {
+    seedHost("host-a", "Old Mac", "connecting");
+    directoryRef.value = {
+      findById: () => ({
+        ...mockLocalHostEntry,
+        hostId: "host-a",
+        version: "1.5.4",
+      }),
+    };
+    renderStrip();
+    const dot = await screen.findByTestId("side-strip-host-health");
+    expect(dot.getAttribute("aria-label")).toBe("Update required");
+    expect(dot.classList.contains("bg-success")).toBe(false);
+  });
+
   const PAUSED = {
     state: "paused",
     pausedSince: 1_700_000_000_000,

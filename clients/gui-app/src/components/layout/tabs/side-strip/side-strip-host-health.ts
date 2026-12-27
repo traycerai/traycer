@@ -1,9 +1,22 @@
-import type { HostLeaseStatus } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  hostDirectoryEntryNeedsUpdate,
+  MINIMUM_HOST_VERSION,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostStatusCrossHostMessaging } from "@traycer/protocol/host/status/contracts";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 
 /** A host's connection as the side strip names it. */
-export type HostHealth = "ready" | "degraded" | "pending" | "down" | "unknown";
+export type HostHealth =
+  | "ready"
+  | "degraded"
+  | "pending"
+  | "down"
+  | "unknown"
+  | "update-required"
+  | "offline";
 
 /** The word the side strip says a host's connection in. */
 export const HOST_HEALTH_WORD: Readonly<Record<HostHealth, string>> = {
@@ -11,6 +24,8 @@ export const HOST_HEALTH_WORD: Readonly<Record<HostHealth, string>> = {
   degraded: "Connected",
   pending: "Connecting",
   down: "Unavailable",
+  "update-required": "Update required",
+  offline: "Offline",
   unknown: "No host",
 };
 
@@ -38,11 +53,33 @@ export function useMessagesPausedForLong(
   return paused && (since === null || lasted);
 }
 
+function olderComputerHealth(
+  entry: HostDirectoryEntry | null,
+  lease: HostLeaseSnapshot | null,
+): HostHealth | null {
+  if (
+    entry === null ||
+    !hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
+  )
+    return null;
+  if (isRemoteHostDirectoryEntry(entry)) {
+    if (entry.sandbox !== null) return null;
+    if (entry.remoteStatus.connectivity === "offline") return "offline";
+  }
+  return lease?.dead?.reason === "offline" ? "offline" : "update-required";
+}
+
 export function hostHealthOf(
-  status: HostLeaseStatus | null,
+  lease: HostLeaseSnapshot | null,
+  entry: HostDirectoryEntry | null,
   messagesPausedForLong: boolean,
 ): HostHealth {
-  switch (status) {
+  const reason = lease?.dead?.reason;
+  if (reason === "removed") return "down";
+  const older = olderComputerHealth(entry, lease);
+  if (older !== null) return older;
+  if (reason === "incompatible") return "update-required";
+  switch (lease?.status ?? null) {
     case "ready":
       return messagesPausedForLong ? "degraded" : "ready";
     case "connecting":

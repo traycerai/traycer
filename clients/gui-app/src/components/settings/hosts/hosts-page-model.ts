@@ -553,10 +553,17 @@ function resolveComputerDisplayStatus(
   record: EnvironmentHostSummary | undefined,
   isThisMac: boolean,
 ): {
-  readonly dotTone: "online" | "offline";
+  readonly dotTone: HostListRowItem["dotTone"];
   readonly isOnline: boolean;
   readonly statusWord: string | null;
 } {
+  if (scopeHost?.health.state === "update-required") {
+    return {
+      dotTone: "idle",
+      isOnline: true,
+      statusWord: scopeHost.health.label,
+    };
+  }
   const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
   let statusWord: string | null = null;
   if (isThisMac) {
@@ -899,7 +906,7 @@ function withFailedRead(
   row: HostListRowItem,
   statusUnavailable: boolean,
 ): HostListRowItem {
-  return statusUnavailable && row.isOnline
+  return statusUnavailable && row.dotTone === "online"
     ? { ...row, dotTone: "idle", statusWord: "Can't reach", canUpdate: false }
     : row;
 }
