@@ -242,6 +242,16 @@ function recordPart(group: Conversation, part: OutsidePart, index: Delivery) {
     group.active++;
 }
 
+function countIncidentStates(
+  incidents: Iterable<Incident>,
+  knownResolution: boolean,
+): void {
+  for (const incident of incidents) {
+    if (incident.active) incident.group.active++;
+    if (knownResolution && incident.resolved) incident.group.resolved++;
+  }
+}
+
 function collect(parts: readonly OutsidePart[], index: Delivery) {
   const groups = new Map<string, Conversation>();
   const places = new Map<string, Conversation>();
@@ -267,13 +277,10 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
       if (!countIncidents(group, arrival, incidents)) knownResolution = false;
     } else countMessage(group, arrival, index);
   }
+  countIncidentStates(incidents.values(), knownResolution);
   if (!places.size) {
     for (const group of groups.values())
       if (group.provider) places.set(group.place, group);
-  }
-  for (const incident of incidents.values()) {
-    if (incident.active) incident.group.active++;
-    if (knownResolution && incident.resolved) incident.group.resolved++;
   }
   return { groups, places, kinds, posted, postsOnly };
 }
@@ -384,9 +391,12 @@ function byPriority(a: ActivityPreview, b: ActivityPreview): number {
 }
 
 export function previewConversations(line: ActivityLine): ActivityCard[] {
-  const places = byPlace(line.conversations);
+  // A bot step can lack a target until its body arrives. Keep it in Show all,
+  // but only make cards for places the index or the loaded messages identify.
+  const placed = line.conversations.filter((group) => group.provider !== "");
+  const places = byPlace(placed);
   if (places.size === 1) {
-    const rows = line.conversations
+    const rows = placed
       .map((group) => previewRow([group]))
       .sort(byPriority)
       .slice(0, 3);

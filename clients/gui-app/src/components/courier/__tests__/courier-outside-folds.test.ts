@@ -5,7 +5,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
-import { foldOutsideActivity } from "../courier-outside-folds";
+import { createActivityProjection, foldOutsideActivity } from "../courier-outside-folds";
 import {
   DAY_ONE,
   DAY_TWO,
@@ -479,6 +479,65 @@ describe("outside activity intervals", () => {
 
     expect(recipient.row.model.externalMessage?.sender.displayName).toBe(
       "Priya Shah",
+    );
+  });
+
+  it("keeps the same place cards when a bot note gains its target from the body", () => {
+    const messages: Message[] = [
+      outsideRow(priya("ask", DAY_ONE)),
+      outsideRow(
+        providerMessage(priya("second", DAY_ONE + 2), "slack", "C-ops", "#ops"),
+      ),
+      turn("t", DAY_ONE + 1, [
+        steer("second", DAY_ONE + 2),
+        { ...reply("note", DAY_ONE + 3, "ask"), reading: "skippable" },
+      ]),
+    ];
+    const events = [
+      event("turn.started", "t", "ask", DAY_ONE + 1),
+      event("turn.completed", "t", null, DAY_ONE + 4),
+    ];
+    const skeleton = buildRowSkeleton(
+      { messages, events, activeTurnId: null, chatId: "chat" },
+      transcriptPreviewProjection,
+      null,
+    );
+    const cold = transcriptListRows({
+      window: windowOf({
+        rowCount: skeleton.length,
+        skeleton,
+        skeletonComplete: true,
+        invalidated: false,
+        spans: [],
+      }),
+      rendered: [],
+      projected: [],
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const loaded = drawRun(
+      messages,
+      { events, activeTurn: null },
+      [],
+      asListed,
+    );
+    const opened = new Set([lineAt(loaded, 0).id]);
+    const project = createActivityProjection();
+    const cards = (rows: readonly TranscriptListRow[]) => {
+      const folded = project({ rows, skeleton, turnEvents: new Map(), opened });
+      return folded.rows.flatMap((row) => {
+        if (row.kind !== "hydrated" || row.activity?.content.kind !== "preview")
+          return [];
+        return row.activity.content.cards.map((card) => card.group.name);
+      });
+    };
+    expect(cards(cold)).toEqual(["#ops", "#eng"]);
+    expect(cards(loaded.listed)).toEqual(["#ops", "#eng"]);
+    const eng = lineAt(loaded, 0).conversations.find(
+      (group) => group.name === "#eng",
+    );
+    expect(eng?.parts.map((part) => part.row.key)).toContain(
+      loaded.targets.get("note")?.key,
     );
   });
 
