@@ -9,6 +9,7 @@ import {
   stampOf,
 } from "@/stores/chats/__tests__/request-test-support";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { activityArrival } from "./chat-activity-navigation-fixtures";
 import {
   FOLDED,
   TRANSCRIPT,
@@ -311,6 +312,24 @@ describe("find in a bot's focused view", () => {
         line.querySelector("button")?.getAttribute("aria-expanded"),
       ),
     ).toEqual(["false", "true"]);
+  });
+
+  it("finds and opens the oldest event beyond four closed-line previews", async () => {
+    const arrivals = Array.from({ length: 5 }, (_unused, index) =>
+      activityArrival(index + 1),
+    );
+    const [target, neighbor] = arrivals;
+    const { adapter } = mountWithFind(scene(null, arrivals));
+    await settle();
+    expect(rowOf(target.id)).toBeNull();
+
+    await search(adapter(), "Incident 1");
+
+    expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
+    const unit = activeUnit(adapter());
+    expect(unit?.textContent).toContain("Incident 1");
+    expect(rowOf(target.id)?.contains(unit)).toBe(true);
+    expect(rowOf(neighbor.id)).toBeNull();
   });
 
   it("leaves the fold closed once the reader closes it again", async () => {
