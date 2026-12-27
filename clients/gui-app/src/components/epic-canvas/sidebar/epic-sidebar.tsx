@@ -2108,14 +2108,17 @@ function SidebarBulkDeleteController(props: {
         const successfulIds = targets.flatMap((target, index) =>
           results[index].status === "fulfilled" ? [target.id] : [],
         );
+        // A row can be restored while a different member of the batch waits.
+        const liveArtifacts = epicHandle.store.getState().artifacts.byId;
         const successfulArtifactSubtreeIds = new Set(
           targets.flatMap((target, index) =>
             target.kind === "artifact" && results[index].status === "fulfilled"
-              ? markedIdsByTarget[index]
+              ? markedIdsByTarget[index].filter(
+                  (id) => !Object.hasOwn(liveArtifacts, id),
+                )
               : [],
           ),
         );
-        successfulArtifactSubtreeIds.forEach(markArtifactSelfDeleted);
         pruneRecoveryTiles(
           (tile, epicId) =>
             epicId === props.epicId &&
@@ -2132,10 +2135,10 @@ function SidebarBulkDeleteController(props: {
         // close every successfully-deleted open tab raw, then compute and
         // commit the post-batch focus target exactly once.
         // Agent mutation hooks already closed the owning host's tiles.
-        const openTargets = targets.flatMap((target, index) => {
+        const openTargets = targets.flatMap((target) => {
           if (
             target.kind !== "artifact" ||
-            results[index].status !== "fulfilled"
+            !successfulArtifactSubtreeIds.has(target.id)
           )
             return [];
           const found = findOpenArtifactInTab(props.tabId, target.id);

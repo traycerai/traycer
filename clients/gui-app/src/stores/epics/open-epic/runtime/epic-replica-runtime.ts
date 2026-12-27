@@ -543,7 +543,7 @@ export function createEpicReplicaRuntime(
   let recordsAuthority: string | null = null;
   let artifactMembershipNeedsSnapshot = false;
   let membershipRead: PromiseWithResolvers<boolean> | null = null;
-  let membershipRefreshRefused = false;
+  let membershipLaneRefused = false;
   let needsRecordsAfterSecurityReset = false;
   let taskReady = false;
   let poolOpenRecordsDenied = false;
@@ -818,7 +818,7 @@ export function createEpicReplicaRuntime(
       accept: ({ intent }) =>
         !disposed &&
         poolReplacementWriteEvidence === null &&
-        (!membershipRefreshRefused || !isGuardedArtifactDelete(intent)),
+        (!membershipLaneRefused || !isGuardedArtifactDelete(intent)),
       onEnqueued: (command) => {
         const lane = laneAdmissionOf(command.intent);
         if (lane !== null) {
@@ -1777,24 +1777,18 @@ export function createEpicReplicaRuntime(
         records.applyLaneState(slices);
       });
     },
-    onMembershipTransportInterrupted: (terminal) => {
-      // Let the lane report its new status before advancing the queue.
-      environment.scheduler.scheduleMicrotask(() =>
-        interruptArtifactMembership(terminal),
-      );
-    },
     onStateLeadSnapshot: (authorityEpoch, resumed, wholeList) => {
       if (taskFenced) return;
       // Carried writes need the full records answer requested above.
       if (resumed && onPool && hasCarriedWritesToSend()) return;
       delivery.batch(() => {
-        membershipRefreshRefused = false;
+        membershipLaneRefused = false;
         const membershipNeedsSnapshot = resumed && wholeList;
         if (artifactMembershipNeedsSnapshot !== membershipNeedsSnapshot) {
           artifactMembershipNeedsSnapshot = membershipNeedsSnapshot;
           delivery.publish({ artifactMembershipNeedsSnapshot });
         }
-        if (!wholeList) interruptArtifactMembership(true);
+        if (!wholeList) failArtifactMembership();
         if (!resumed) {
           records.publishLaneSnapshotLoaded();
           if (wholeList) settleArtifactMembershipRead(true);
@@ -1973,12 +1967,9 @@ export function createEpicReplicaRuntime(
     if (onPool) applyPoolLaneStatus(event);
     else if (laneAccessRefused(event) && !notFoundBeforeOpen(event))
       applyControlEvent({ kind: "permission-changed", role: null });
-    if (
-      event.ownsControlCycle &&
-      (event.status === "closed" || event.status === "reconnecting")
-    ) {
-      interruptArtifactMembership(event.status === "closed");
-    }
+    if (event.status === "closed") refuseArtifactMembershipLane();
+    else if (event.status === "reconnecting" && membershipRead !== null)
+      failArtifactMembership();
   }
 
   /**
@@ -2540,6 +2531,7 @@ export function createEpicReplicaRuntime(
   ): void {
     if (disposed || taskFenced || transportDetached || laneRefused) return;
     if (onPool) {
+      refuseArtifactMembershipLane();
       unservedCause = "lanes";
       if (lane === "status" && !taskReady) {
         delivery.batch(() => endPoolOpenStatus("failed"));
@@ -2576,13 +2568,10 @@ export function createEpicReplicaRuntime(
     );
   }
 
-  function interruptArtifactMembership(terminal: boolean): void {
-    if (
-      membershipRead !== null ||
-      (terminal && artifactMembershipNeedsSnapshot && !membershipRefreshRefused)
-    ) {
-      failArtifactMembership(terminal);
-    }
+  function refuseArtifactMembershipLane(): void {
+    if (membershipLaneRefused) return;
+    membershipLaneRefused = true;
+    failArtifactMembership();
   }
 
   function settleArtifactMembershipRead(applied: boolean): void {
@@ -2591,8 +2580,7 @@ export function createEpicReplicaRuntime(
     request?.resolve(applied);
   }
 
-  function failArtifactMembership(terminal: boolean): void {
-    if (terminal) membershipRefreshRefused = true;
+  function failArtifactMembership(): void {
     settleArtifactMembershipRead(false);
     delivery.batch(() => {
       commandQueue.resolveAll(
@@ -2625,7 +2613,7 @@ export function createEpicReplicaRuntime(
       transportDetached ||
       taskFenced ||
       laneRefused ||
-      membershipRefreshRefused
+      membershipLaneRefused
     )
       return Promise.resolve(false);
     if (!artifactMembershipNeedsSnapshot)
@@ -2695,7 +2683,7 @@ export function createEpicReplicaRuntime(
   function detachTransport(): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
-    interruptArtifactMembership(true);
+    refuseArtifactMembershipLane();
     stopRefusalProbe?.();
     tier.cancelCarryWaiters(undefined);
     rooms.cancelTakeoverSeedReads();

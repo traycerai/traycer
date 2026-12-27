@@ -157,7 +157,6 @@ export interface EpicLaneArmSources {
   readonly onRoomEvent: (event: EpicRoomEvent, bodyMoved: boolean) => void;
   /** A control frame proves the status lane can serve this connection. */
   readonly onProbeSucceeded: () => void;
-  readonly onMembershipTransportInterrupted?: (terminal: boolean) => void;
   /** A required status, records or body lane was refused by the host. */
   readonly onRequiredLaneUnsupported: (
     lane: "status" | "other",
@@ -498,10 +497,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     connection: "connecting" | "open" | "reconnecting" | "closed",
   ): void {
     recordsOpen = connection === "open";
-    if (connection === "reconnecting" || connection === "closed") {
+    if (connection === "reconnecting" || connection === "closed")
       readingArtifactMembership = false;
-      sources.onMembershipTransportInterrupted?.(connection === "closed");
-    }
   }
 
   function refuseMissingIndex(): boolean {
