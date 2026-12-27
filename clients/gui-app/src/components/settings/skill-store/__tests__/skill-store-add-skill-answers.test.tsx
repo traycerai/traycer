@@ -17,7 +17,13 @@ import {
   type RepositoryRow,
 } from "./skill-store-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
-import { encoder, makeFile, skillMarkdown } from "./add-skill-test-support";
+import {
+  NAME_IN_USE,
+  encoder,
+  makeFile,
+  shownSkill,
+  skillMarkdown,
+} from "./add-skill-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -47,7 +53,7 @@ async function giveDeployNotes(user: UserEvent): Promise<HTMLElement> {
       encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
     ),
   ]);
-  await within(dialog).findByText("deploy-notes");
+  await shownSkill(dialog, "deploy-notes");
   return dialog;
 }
 
@@ -153,7 +159,7 @@ describe("Add skill while new skills become pull requests", () => {
         name: "deploy-notes",
         in: "environment",
       },
-      line: "Couldn't open the pull request. Already here. Rename it in the file.",
+      line: `Couldn't open the pull request. ${NAME_IN_USE}`,
     },
     {
       why: "their own pull request adds it",
@@ -216,7 +222,7 @@ describe("Add skill while new skills become pull requests", () => {
       const reason = await within(dialog).findByText(line);
       expect(reason.getAttribute("role")).toBe("alert");
       expect(noticeIsShown("Couldn't open the pull request.")).toBe(false);
-      expect(within(dialog).getByText("deploy-notes")).toBeTruthy();
+      expect(await shownSkill(dialog, "deploy-notes")).toBeTruthy();
       expect(await openPullRequestButton(dialog)).toBeTruthy();
     },
   );
@@ -433,7 +439,7 @@ describe("Add skill, whatever the store answers to Add", () => {
         encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
       ),
     ]);
-    await within(dialog).findByText("deploy-notes");
+    await shownSkill(dialog, "deploy-notes");
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 

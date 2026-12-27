@@ -1,4 +1,11 @@
+import { screen, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { PICKER_NAME } from "./skill-store-test-support";
+
 export const encoder = new TextEncoder();
+
+/** What Add skill says of a name the environment has already, in one place. */
+export const NAME_IN_USE = "This name is in use. Rename it in the file.";
 
 export function skillMarkdown(name: string, description: string): string {
   return `---\nname: ${name}\ndescription: ${description}\n---\nSteps.\n`;
@@ -6,4 +13,34 @@ export function skillMarkdown(name: string, description: string): string {
 
 export function makeFile(name: string, bytes: Uint8Array): File {
   return new File([new Uint8Array(bytes)], name);
+}
+
+/** The read skill, once the window shows it: its `SKILL.md`, by the name in its front matter. */
+export async function shownSkill(
+  dialog: HTMLElement,
+  name: string,
+): Promise<HTMLElement> {
+  return within(dialog).findByText(new RegExp(`name: ${name}\\b`));
+}
+
+/**
+ * Opens the window's "Who gets …" (`name` is what its button says before the
+ * reach), picks "only some", presses these tasks and bots, and applies.
+ */
+export async function pickOnly(
+  user: UserEvent,
+  dialog: HTMLElement,
+  name: "Who gets it" | "Who gets them",
+  boxes: readonly string[],
+): Promise<void> {
+  await user.click(
+    within(dialog).getByRole("button", { name: new RegExp(`^${name}`) }),
+  );
+  const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
+  await user.click(
+    within(panel).getByRole("radio", { name: "Only some tasks and bots" }),
+  );
+  for (const box of boxes)
+    await user.click(await within(panel).findByRole("checkbox", { name: box }));
+  await user.click(within(panel).getByRole("button", { name: "Apply" }));
 }
