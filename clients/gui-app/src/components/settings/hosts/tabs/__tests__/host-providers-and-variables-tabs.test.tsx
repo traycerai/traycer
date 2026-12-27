@@ -4059,8 +4059,11 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       createDeferredAnswer<EnvironmentTransportAnswer>();
     let warmEmptyKeysRequested = false;
     let keysMode:
-      "cold_deferred" | "empty" | "warm_deferred_empty" | "overlap" | "error" =
-      "cold_deferred";
+      | "cold_deferred"
+      | "empty"
+      | "warm_deferred_empty"
+      | "overlap"
+      | "error" = "cold_deferred";
     harness.cloudResponses.set(
       "GET /api/v3/environments/env-a/model-provider-keys",
       () => {
