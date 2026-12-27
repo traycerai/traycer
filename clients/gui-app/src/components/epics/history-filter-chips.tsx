@@ -1,12 +1,24 @@
 import { useRef, type MouseEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
-import type { HistoryFilterSection } from "@/components/epics/history-filter-sections";
 import { Button } from "@/components/ui/button";
 import { StartTruncatedText } from "@/components/ui/start-truncated-text";
 
+/** One of the filters: what it offers and which of that is on. */
+interface FilterChipSection {
+  readonly group: string;
+  readonly options: ReadonlyArray<{
+    readonly value: string;
+    readonly label: string;
+    /** Null for a value that is only words. */
+    readonly icon: ReactNode;
+  }>;
+  readonly selected: ReadonlySet<string>;
+  readonly onToggle: (value: string) => void;
+}
+
 /** One chip per filter that is on, then "Clear filters". */
 export function HistoryFilterChips(props: {
-  readonly sections: ReadonlyArray<HistoryFilterSection>;
+  readonly sections: ReadonlyArray<FilterChipSection>;
   readonly onClear: () => void;
   /** Where the keyboard goes when the chips it was on are gone. */
   readonly onFocusSearch: () => void;
@@ -38,9 +50,11 @@ export function HistoryFilterChips(props: {
             key={`${section.group}:${option.value}`}
             className="flex min-w-0 max-w-64 items-center gap-1.5 rounded-md bg-foreground/8 pl-2 text-ui-sm"
           >
-            <span className="flex size-4 shrink-0 items-center justify-center">
-              {option.icon}
-            </span>
+            {option.icon === null ? null : (
+              <span className="flex size-4 shrink-0 items-center justify-center">
+                {option.icon}
+              </span>
+            )}
             {section.group === "folder" ? (
               <StartTruncatedText className="min-w-0">
                 {option.label}

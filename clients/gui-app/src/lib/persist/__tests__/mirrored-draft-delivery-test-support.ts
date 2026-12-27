@@ -69,6 +69,7 @@ export function createMirroredDraftDeliveryHarness() {
     openRendererBeforeSnapshot,
     alignRendererLaunchTime,
     start,
+    startMain,
   };
   afterEach(async () => {
     for (const dispose of cleanup.splice(0).reverse()) dispose();
@@ -153,7 +154,7 @@ export function createMirroredDraftDeliveryHarness() {
     };
   }
 
-  async function start() {
+  async function startMain() {
     window.localStorage.clear();
     const main = await DesktopStateTestMain.create();
     harness.preferences = main;
@@ -163,13 +164,18 @@ export function createMirroredDraftDeliveryHarness() {
       new ManualSendsClock(),
     );
     harness.retirements = ledger;
+    return { main, ledger };
+  }
+
+  async function start() {
+    const { main, ledger } = await startMain();
     return { main, ledger, renderer: await openRenderer(main, ledger, "w1") };
   }
 
   return harness;
 }
 
-export function dispatchCaptured(first: Renderer) {
+export function dispatchCaptured(first: Pick<Renderer, "session" | "mirror">) {
   const dispatched = first.session.handle.store.getState().sendMessage({
     content: sendable(MESSAGE_CONTENT),
     sender: { type: "user", userId: target.accountId },

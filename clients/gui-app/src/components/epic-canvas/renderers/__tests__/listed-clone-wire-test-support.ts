@@ -57,6 +57,7 @@ export function listedComputer(
   };
   const directory = {
     onChange: () => ({ dispose() {} }),
+    awaitsFirstListing: () => false,
     getLocalHostId: () => null,
     getLocalEntry: () => null,
     knownHostIds: () => [entry.hostId],

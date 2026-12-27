@@ -60,6 +60,7 @@ interface BodyReading extends EpicRouteSessionBodyProps {
 const renderBody = vi.fn<(reading: BodyReading) => void>();
 
 vi.mock("@tanstack/react-router", () => ({
+  useRouterState: () => false,
   useMatch: (options: { readonly select: (match: EpicMatch) => unknown }) =>
     route === null ? undefined : options.select(route),
 }));

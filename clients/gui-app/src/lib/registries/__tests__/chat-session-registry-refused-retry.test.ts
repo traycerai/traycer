@@ -6,7 +6,11 @@ import {
   reopenRefusedChat,
 } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import { emitLegacySnapshot } from "@/stores/chats/__tests__/chat-session-test-support";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import {
@@ -30,6 +34,8 @@ afterEach(() => {
 interface ChatOnScreen {
   /** The streams opened for the chat so far, the newest last. */
   readonly opened: ChatStreamCallbacks[];
+  readonly handle: ChatSessionStoreHandle;
+  readonly closes: () => number;
   readonly refuse: () => void;
 }
 
@@ -43,7 +49,8 @@ function holdChat(
 ): ChatOnScreen {
   const opened: ChatStreamCallbacks[] = [];
   let attempt = 0;
-  getChatSessionRegistry().acquire(
+  let closes = 0;
+  const handle = getChatSessionRegistry().acquire(
     {
       epicId: EPIC_ID,
       hostId: HOST_ID,
@@ -64,7 +71,9 @@ function holdChat(
           opened.push(callbacks);
           return {
             sendAction: () => undefined,
-            close: () => undefined,
+            close: () => {
+              closes += 1;
+            },
             sameTurnSteeringProtocolSupported: () => true,
             draftBlobBridgeSupported: () => true,
             requestTranscriptRange: () => undefined,
@@ -80,6 +89,8 @@ function holdChat(
   );
   return {
     opened,
+    handle,
+    closes: () => closes,
     refuse: () => {
       opened.at(-1)?.onConnectionStatus(
         "reconnecting",
@@ -121,6 +132,93 @@ function openTask(): LaneSessionDriver {
   );
   return lanes;
 }
+
+function invite(
+  stream: ChatStreamCallbacks,
+  doorReason: "owner_sign_in" | "registering",
+) {
+  stream.onConnectionStatus(
+    "reconnecting",
+    null,
+    {
+      code: "UNAUTHORIZED",
+      doorReason,
+      reason: "Host not ready",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+    },
+    null,
+  );
+}
+
+describe("a task loading while its chat still awaits a first answer", () => {
+  it.each([
+    "invited",
+    "registering",
+    "open",
+    "silent",
+    "held",
+    "resubscribed",
+  ] as const)("keeps the original stream when %s", (step) => {
+    const task = openTask();
+    const chat = holdChat("chat-1", dials);
+    const stream = chat.opened[0];
+    if (step === "resubscribed" || step === "silent" || step === "held")
+      chat.refuse();
+    else
+      invite(stream, step === "registering" ? "registering" : "owner_sign_in");
+    const before = chat.handle.store.getState().preSnapshotRetries;
+    if (step === "open") stream.onConnectionStatus("open", null, null, null);
+    if (step === "silent")
+      stream.onConnectionStatus("reconnecting", null, null, null);
+    if (step === "held")
+      stream.onConnectionStatus("reconnecting", null, null, "held");
+    // Mux asks for subscribe params again without a connecting transition.
+    if (step === "resubscribed") stream.onSubscribeAttempt?.();
+    task.serve(laneTask({}));
+    expect(chat.closes()).toBe(0);
+    expect(chat.opened).toHaveLength(1);
+    expect(chat.handle.store.getState().preSnapshotRetries).toEqual({
+      ...before,
+      count: step === "silent" ? 2 : 1,
+    });
+    emitLegacySnapshot(
+      stream,
+      {
+        epicId: EPIC_ID,
+        chatId: "chat-1",
+        hostId: HOST_ID,
+        snapshotHostId: HOST_ID,
+        userId: "owner",
+      },
+      { pendingFallback: undefined, pendingReturn: undefined },
+    );
+    expect(chat.handle.store.getState().snapshotLoaded).toBe(true);
+  });
+
+  it("retries a later refusal even when the legacy peer omits retryable", () => {
+    const task = openTask();
+    const chat = holdChat("chat-1", dials);
+    const stream = chat.opened[0];
+    invite(stream, "owner_sign_in");
+    stream.onConnectionStatus("open", null, null, null);
+    stream.onConnectionStatus(
+      "reconnecting",
+      null,
+      {
+        code: "SESSION_NOT_READY",
+        reason: "not yet",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+      null,
+    );
+    task.serve(laneTask({}));
+    expect(chat.closes()).toBe(1);
+    expect(chat.opened).toHaveLength(2);
+  });
+});
 
 describe("a chat refused while its task could not be opened", () => {
   it("asks again as soon as the task has loaded, once", () => {

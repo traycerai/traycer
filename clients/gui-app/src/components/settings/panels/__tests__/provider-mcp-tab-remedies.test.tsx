@@ -64,7 +64,6 @@ const mcpMocks = vi.hoisted(() => ({
     scope: string;
     workspaceRoot: string | null;
     enabled: boolean;
-    pollWhilePending: boolean;
   }>,
 }));
 
@@ -191,7 +190,6 @@ vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
     scope: string;
     workspaceRoot: string | null;
     enabled: boolean;
-    pollWhilePending: boolean;
   }) => {
     mcpMocks.listCalls.push(args);
     if (!args.enabled) {

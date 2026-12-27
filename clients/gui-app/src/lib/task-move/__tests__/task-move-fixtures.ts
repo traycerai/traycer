@@ -188,6 +188,8 @@ export const INPUTS: MoveInputs = {
       sandboxState: null,
     },
   ],
+  viewerUserId: "user-recipient",
+  notInPersonal: [],
   preview: {
     refusals: [],
     losesAccess: [{ kind: "person", userId: "user-priya" }, { kind: "link" }],

@@ -31,6 +31,11 @@ const desktopBundles = [
     entry: "src/electron-preload/guest-prompt-preload.ts",
     output: "preload/guest-prompt.js",
   },
+  {
+    label: "guest-badge-preload",
+    entry: "src/electron-preload/guest-badge-preload.ts",
+    output: "preload/guest-badge.js",
+  },
 ];
 
 /**

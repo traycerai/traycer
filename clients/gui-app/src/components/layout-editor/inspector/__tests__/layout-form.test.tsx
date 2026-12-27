@@ -148,48 +148,6 @@ describe("a region row's own disclosure click selects it too (item toggleRow)", 
   });
 });
 
-describe("a non-disclosing region row selects from its own label button (item C)", () => {
-  // "Home tab" (topBar/"Task tabs") has no hint and no detail rows at all
-  // (`rows: []`), and it is a LOOSE region - not part of any order group's
-  // orderable SortableList - so it is the plain "select, nothing to open"
-  // case `toggleSelected` exists for.
-  it("selects on click with aria-pressed, and a second click clears it", () => {
-    render(<Harness />);
-    act(() => {
-      useLayoutEditorStore.getState().openArea("topBar", null);
-    });
-
-    const button = rowButton("homeTab");
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-
-    fireEvent.click(button);
-
-    expect(useLayoutEditorStore.getState().selected).toBe("homeTab");
-    expect(button.getAttribute("aria-pressed")).toBe("true");
-    expect(row("homeTab").getAttribute("data-sortable-selected")).toBe("1");
-
-    fireEvent.click(button);
-
-    expect(useLayoutEditorStore.getState().selected).toBeNull();
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-  });
-
-  it("Enter selects it and Space clears it, both from the keyboard", () => {
-    render(<Harness />);
-    act(() => {
-      useLayoutEditorStore.getState().openArea("topBar", null);
-    });
-    const button = rowButton("homeTab");
-    button.focus();
-
-    fireEvent.keyDown(button, { key: "Enter" });
-    expect(useLayoutEditorStore.getState().selected).toBe("homeTab");
-
-    fireEvent.keyDown(button, { key: " " });
-    expect(useLayoutEditorStore.getState().selected).toBeNull();
-  });
-});
-
 describe("Find (item 2, item 6)", () => {
   function findResult(key: string): HTMLElement {
     const node = document.querySelector(`[data-layout-find-result="${key}"]`);

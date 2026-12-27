@@ -38,6 +38,11 @@
  *     seconds after its tab said it was gone. A row ABOVE the watermark is a
  *     later copy of the identity (a chat moved away and back) and starts it
  *     again; a removal below a watermark already applied is ignored.
+ *     A `revoked` removal also ends on a list answer ISSUED AFTER it was
+ *     applied that still carries the row: that answer cannot be the in-flight
+ *     one above, so the viewer can see the row again. `deleted` and `moved`
+ *     never end this way. A served row the filter still holds back leaves the
+ *     table incomplete, so the next read is a full answer, not `unchanged`.
  *  4. **One recompute**, shared by the poll and the push so the two halves of
  *     one table cannot drift in how they publish it, with the change gate on
  *     it: an answer that says the same thing as the last one writes nothing, so
@@ -262,6 +267,12 @@ export interface RecordRetraction {
   readonly watermark: number;
 }
 
+/** A removal as the table holds it, placed in the table's ingest order. */
+interface HeldRetraction extends RecordRetraction {
+  /** The ingest sequence after which a request was sent knowing the removal. */
+  readonly appliedAtSeq: number;
+}
+
 /**
  * What {@link RecordTable.applyTouches} needs to know about a plane's row
  * shape - and deliberately no more than that, because the RULE it applies
@@ -472,7 +483,7 @@ export interface RecordTable<TRow, TSlice> {
   /**
    * The ingest counter as it stands now - the value a list request captures at
    * dispatch and passes back as `issuedAtSeq`. Monotonic, per session; every
-   * accepted row write advances it.
+   * accepted row write advances it, and so does a `revoked` removal.
    */
   ingestSeq(): number;
   /**
@@ -540,6 +551,12 @@ export interface RecordTable<TRow, TSlice> {
   ): RecordTablePublication<TSlice> | null;
   /** A single authoritative list row, retaining snapshot supersession rules. */
   applyPointRead(row: TRow): RecordTablePublication<TSlice> | null;
+  /**
+   * Holds a row the plane's list leaves out through the next snapshot, which
+   * then neither drops it nor is incomplete for it. A delta of the row ends
+   * that: the row is the list's again.
+   */
+  holdUnlisted(rowKey: string): void;
   /** A confirmed point write that leaves the content and recency revisions alone. */
   applyPointReadOverlay(
     row: TRow,
@@ -581,8 +598,8 @@ export interface RecordTable<TRow, TSlice> {
   /**
    * Forget every absorbed retraction.
    *
-   * The ONE escape from rule 3, and it exists because that rule's justification
-   * is scoped to a single authority: "the host applies a removal before it
+   * The one WHOLESALE escape from rule 3, and it exists because that rule's
+   * justification is scoped to a single authority: "the host applies a removal before it
    * emits one, so a response that still carries the row was necessarily issued
    * before the retraction". That is an ordering argument about one store, and
    * an authority-epoch replacement is precisely the event that ends it - the
@@ -653,13 +670,13 @@ export function createRecordTable<TRow, TSlice>(
    * Keyed by the removal's id, which is what
    * {@link RecordTablePlane.retractionIdOf} names.
    */
-  const retractions = new Map<string, RecordRetraction>();
+  const retractions = new Map<string, HeldRetraction>();
   let retractionRawBytes = 0;
   let retractionEstimatedHeapBytes = 0;
 
   function retractionEntrySize(
     id: string,
-    retraction: RecordRetraction,
+    retraction: HeldRetraction,
   ): RetainedValueSize {
     const key = retainedValueSize(id);
     const value = retainedValueSize(retraction);
@@ -676,6 +693,61 @@ export function createRecordTable<TRow, TSlice>(
     return (
       retraction !== undefined && plane.watermarkOf(row) <= retraction.watermark
     );
+  }
+
+  /** The removal holding `row` back that a later answer can end, if any. */
+  function heldRevocation(row: TRow): HeldRetraction | null {
+    if (!isAbsorbed(row)) return null;
+    const retraction = retractions.get(plane.retractionIdOf(row));
+    return retraction?.reason === "revoked" ? retraction : null;
+  }
+
+  /**
+   * The rows of a list answer the retraction filter lets through, ending each
+   * revocation the answer disproves, and whether one still holds a row back.
+   */
+  function admitServed(
+    served: readonly TRow[],
+    issuedAtSeq: number | null,
+  ): { readonly admitted: Map<string, TRow>; readonly heldBack: boolean } {
+    const admitted = new Map<string, TRow>();
+    let heldBack = false;
+    for (const row of served) {
+      if (isAbsorbed(row)) {
+        const revocation = heldRevocation(row);
+        // An answer that cannot say when it was issued proves nothing.
+        if (revocation === null || issuedAtSeq === null) continue;
+        if (issuedAtSeq < revocation.appliedAtSeq) {
+          heldBack = true;
+          continue;
+        }
+        forgetRetraction(plane.retractionIdOf(row));
+      }
+      admitted.set(plane.rowKey(row), row);
+    }
+    return { admitted, heldBack };
+  }
+
+  /** Drops a retraction with what it was charged, and says whether one was held. */
+  function releaseRetraction(id: string): boolean {
+    const retraction = retractions.get(id);
+    if (retraction === undefined) return false;
+    const size = retractionEntrySize(id, retraction);
+    retractionRawBytes -= size.rawBytes;
+    retractionEstimatedHeapBytes -= size.estimatedHeapBytes;
+    return retractions.delete(id);
+  }
+
+  function holdRetraction(id: string, retraction: HeldRetraction): void {
+    releaseRetraction(id);
+    const size = retractionEntrySize(id, retraction);
+    retractions.set(id, retraction);
+    retractionRawBytes += size.rawBytes;
+    retractionEstimatedHeapBytes += size.estimatedHeapBytes;
+  }
+
+  function forgetRetraction(id: string): void {
+    if (releaseRetraction(id)) retractionsInForceMoved = true;
   }
 
   /** See {@link RecordTable.retractionsInForce}. */
@@ -717,6 +789,8 @@ export function createRecordTable<TRow, TSlice>(
 
   /** Local ingest order per row, and the watermark the last answer left. */
   const rowSeq = new Map<string, number>();
+  /** See {@link RecordTable.holdUnlisted}. */
+  const unlisted = new Set<string>();
   /** A row write moved {@link retractionsInForce} since the last publication. */
   let retractionsInForceMoved = false;
   let ingestSeq = 0;
@@ -768,6 +842,7 @@ export function createRecordTable<TRow, TSlice>(
     rows.delete(key);
     rowSeq.delete(key);
     recencyRevision.delete(key);
+    unlisted.delete(key);
   }
 
   /** The newest revision anything has told this table about `key`'s recency. */
@@ -854,11 +929,7 @@ export function createRecordTable<TRow, TSlice>(
     },
 
     applySnapshot(served, issuedAtSeq) {
-      const admitted = new Map<string, TRow>();
-      for (const row of served) {
-        if (isAbsorbed(row)) continue;
-        admitted.set(plane.rowKey(row), row);
-      }
+      const { admitted, heldBack } = admitServed(served, issuedAtSeq);
       // Whether the fence held a row back from this answer, on either half.
       // What it licenses is a caller DECLINING the answer's list stamp - see
       // `snapshotIncompleteSeq` and the module doc.
@@ -869,7 +940,7 @@ export function createRecordTable<TRow, TSlice>(
       // it.
       const fence = issuedAtSeq ?? snapshotFence;
       for (const key of [...rows.keys()]) {
-        if (admitted.has(key)) continue;
+        if (admitted.has(key) || unlisted.has(key)) continue;
         if ((rowSeq.get(key) ?? 0) > fence) {
           fenceHeldBack = true;
           continue;
@@ -907,8 +978,9 @@ export function createRecordTable<TRow, TSlice>(
         }
         setRow(key, plane.landedRow(row, held, rule), rule);
       }
+      unlisted.clear();
       snapshotFence = ingestSeq;
-      if (fenceHeldBack) snapshotIncompleteSeq += 1;
+      if (fenceHeldBack || heldBack) snapshotIncompleteSeq += 1;
       return recompute(false);
     },
 
@@ -968,11 +1040,16 @@ export function createRecordTable<TRow, TSlice>(
     applyUpsert(row, completeness) {
       // Removal is TERMINAL AND ABSORBING at and below its watermark - the
       // one lifecycle rule in this design - so no later upsert resurrects the
-      // row here.
-      if (isAbsorbed(row)) return null;
+      // row here. For a revoked one it asks for a full list read instead, and
+      // that answer decides (rule 3).
+      if (isAbsorbed(row)) {
+        if (heldRevocation(row) !== null) deltaIncompleteSeq += 1;
+        return null;
+      }
       const key = plane.rowKey(row);
       const held = rows.get(key);
       const rule = admission(row, held, "upsert");
+      unlisted.delete(key);
       if (rule === null) return null;
       // Past the fence the last snapshot left: an answer already in flight
       // cannot carry this row's new version, so its omission - or its stale
@@ -993,6 +1070,9 @@ export function createRecordTable<TRow, TSlice>(
       const rule = admission(row, held, "snapshot");
       if (rule !== null) setRow(key, plane.landedRow(row, held, rule), rule);
       return recompute(false);
+    },
+    holdUnlisted(key) {
+      if (rows.has(key)) unlisted.add(key);
     },
     applyPointReadOverlay(row, overlay) {
       if (isAbsorbed(row)) return null;
@@ -1029,26 +1109,34 @@ export function createRecordTable<TRow, TSlice>(
         doomed.push(key);
       }
       const changedPlaneState = onApplied();
+      // Moves the sequence, so a request already in flight stays below it. A
+      // redelivered removal counts too: it is the newer word on the row.
+      if (retraction.reason === "revoked") ingestSeq += 1;
+      // Lost access says nothing new about a copy that was deleted or moved,
+      // and must not make its removal one a later list can end.
+      const reason =
+        retraction.reason === "revoked" &&
+        previous?.watermark === retraction.watermark
+          ? previous.reason
+          : retraction.reason;
+      const applied: HeldRetraction = {
+        reason,
+        watermark: retraction.watermark,
+        appliedAtSeq: ingestSeq,
+      };
       // Idempotent: a redelivered removal is not a state change, and
       // re-publishing on it would re-project the epic for nothing.
       if (
         previous !== undefined &&
-        previous.reason === retraction.reason &&
+        previous.reason === reason &&
         previous.watermark === retraction.watermark &&
         doomed.length === 0 &&
         !changedPlaneState
       ) {
+        holdRetraction(retractionId, applied);
         return null;
       }
-      if (previous !== undefined) {
-        const size = retractionEntrySize(retractionId, previous);
-        retractionRawBytes -= size.rawBytes;
-        retractionEstimatedHeapBytes -= size.estimatedHeapBytes;
-      }
-      const next = retractionEntrySize(retractionId, retraction);
-      retractions.set(retractionId, retraction);
-      retractionRawBytes += next.rawBytes;
-      retractionEstimatedHeapBytes += next.estimatedHeapBytes;
+      holdRetraction(retractionId, applied);
       for (const key of doomed) dropRow(key);
       return recompute(true);
     },

@@ -36,6 +36,9 @@ export const MENTION_ATTRIBUTE_NAMES: ReadonlyArray<string> = [
   "contextType",
   "id",
   "hostId",
+  // The name of the `hostId` computer of a file or folder dragged in from the
+  // app's own file views, for the agent alone.
+  "hostName",
   "path",
   "pathKind",
   "relPath",

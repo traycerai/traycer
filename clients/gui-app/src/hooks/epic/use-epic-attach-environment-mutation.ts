@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -29,6 +30,7 @@ import {
   toastSendRefusal,
 } from "@/lib/host-error-toast";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
+import { askTeamCommGraphFeedAgain } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
@@ -146,8 +148,8 @@ export function useEpicAttachmentClient(
   servingClient: HostClient<HostRpcRegistry> | null,
 ): HostClient<HostRpcRegistry> | null {
   const appWideClient = useHostClient();
-  const servingHostId = servingClient?.getActiveHostId() ?? null;
-  const appWideHostId = appWideClient.getActiveHostId();
+  const servingHostId = useRequesterHostId(servingClient);
+  const appWideHostId = useRequesterHostId(appWideClient);
   const servingTeamId = useHostOwnerTeamId(servingHostId);
   const appWideTeamId = useHostOwnerTeamId(appWideHostId);
   if (servingHostId !== null && servingTeamId === null) return servingClient;
@@ -289,12 +291,13 @@ export function useEpicAttachEnvironment(
       onMutate: () => ({
         userId: useAuthStore.getState().profile?.userId ?? null,
       }),
-      // The team's arms for this task, refused while it was not attached,
-      // answer now.
+      // The team's arms for this task and its computers, refused while it was
+      // not attached, answer now.
       onSuccess: (_response, variables, context) => {
         attachedThisRun.add(attachedKey(variables.epicId, variables.teamId));
         if (!pressedSignInCurrent(variables.operation, context.userId)) return;
         reopenEnvironmentArms(variables.teamId, variables.epicId);
+        askTeamCommGraphFeedAgain(variables.teamId, variables.epicId);
       },
       onError: (error, variables, context) => {
         if (

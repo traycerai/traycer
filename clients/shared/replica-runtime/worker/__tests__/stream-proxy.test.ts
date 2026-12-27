@@ -6,6 +6,7 @@
  * pipe. So a test here exercises the real correlation, the real params
  * narrowing and the real close semantics against a real serialization boundary.
  */
+import type { ArtifactWriteSession } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import { stubMainCallHandlers } from "../test-support/stub-main-call-handlers";
 import { describe, expect, it } from "vitest";
 import {
@@ -130,7 +131,7 @@ describe("the bridge vocabulary and its version", () => {
     // 36 names, in the activation of a carried prefix, the lane writes whose proof was complete.
     // 37 carries the required state line for a task-authorized declaration.
     // 38 carries whether the page supports task state selection.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(38);
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(40);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -189,6 +190,25 @@ describe("the bridge vocabulary and its version", () => {
       "command/adopt-replacement",
       "chat-creations/read",
     ]);
+  });
+});
+
+describe("session records bridge response", () => {
+  it("keeps what a server states of a document, and that nothing arrived", () => {
+    const parse = CALL_RESPONSE_PARSERS["body/session-records"];
+    const record = { docGuid: "doc-a", snapshotBase64: "AAA=" };
+    const nothing = { result: "nothing", docGuid: "doc-b" };
+    const answer = { records: [record, nothing] };
+    expect(parse(structuredClone(answer))).toEqual(answer);
+  });
+
+  it.each([
+    { result: "missing", docGuid: "doc-b" },
+    { result: "nothing" },
+    { result: "none", docGuid: "doc-b" },
+  ])("takes no statement from %o", (entry) => {
+    const parse = CALL_RESPONSE_PARSERS["body/session-records"];
+    expect(parse({ records: [entry] })).toEqual({ records: [] });
   });
 });
 
@@ -281,6 +301,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: { kind: "noop" },
       attempt: 1,
+      fieldValues: null,
     });
     await pair.flush();
 
@@ -294,6 +315,37 @@ describe("the worker->main calls", () => {
         reason: "keyed attempt went ambiguous",
       },
     });
+    worker.dispose();
+  });
+
+  it("carries what a write's field may show to main", async () => {
+    const pair = createFakeBridgePair("queued");
+    const asked: unknown[] = [];
+    createMainBridgeEndpoint(
+      pair.main,
+      stubMainCallHandlers({
+        "main/write-command": (request) => {
+          asked.push(request);
+          return Promise.resolve({ ok: true, hostId: "host-1", lane: null });
+        },
+      }),
+    );
+    const worker = createWorkerBridgeEndpoint(
+      pair.worker,
+      stubRuntimeWorkerCallHandlers({}),
+    );
+    const request = {
+      commandId: "cmd-1",
+      intent: { kind: "noop" },
+      attempt: 1,
+      fieldValues: ["One", null, 3],
+    };
+
+    const answered = worker.call("main/write-command", request);
+    await pair.flush();
+
+    await answered;
+    expect(asked).toEqual([request]);
     worker.dispose();
   });
 
@@ -318,6 +370,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: { kind: "noop" },
       attempt: 2,
+      fieldValues: null,
     });
     await pair.flush();
 
@@ -327,6 +380,45 @@ describe("the worker->main calls", () => {
     });
     worker.dispose();
   });
+
+  it.each([true, false])(
+    "carries whether a failed write may have run (%s), and whether its attempt did not, to the worker",
+    async (mayHaveRun) => {
+      const pair = createFakeBridgePair("queued");
+      const reply = {
+        ok: false as const,
+        failure: {
+          kind: "queued" as const,
+          reason: "no connection",
+          boundedRetry: true,
+          retryAfterMs: null,
+        },
+        mayHaveRun,
+        attemptDidNotRun: !mayHaveRun,
+      };
+      createMainBridgeEndpoint(
+        pair.main,
+        stubMainCallHandlers({
+          "main/write-command": () => Promise.resolve(reply),
+        }),
+      );
+      const worker = createWorkerBridgeEndpoint(
+        pair.worker,
+        stubRuntimeWorkerCallHandlers({}),
+      );
+
+      const answered = worker.call("main/write-command", {
+        commandId: "cmd-1",
+        intent: { kind: "noop" },
+        attempt: 1,
+        fieldValues: null,
+      });
+      await pair.flush();
+
+      await expect(answered).resolves.toEqual(reply);
+      worker.dispose();
+    },
+  );
 
   it("refuses a queued verdict that lost its retry policy", async () => {
     const pair = createFakeBridgePair("queued");
@@ -364,6 +456,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: null,
       attempt: 1,
+      fieldValues: null,
     });
 
     await expect(pending).rejects.toThrow("The main thread answered");
@@ -676,6 +769,125 @@ describe("stream proxy — opening", () => {
 });
 
 describe("stream proxy — versions", () => {
+  it.each(["current", "reconnected", "edited", "expired"])(
+    "checks a placed deletion at socket dispatch (%s)",
+    async (state) => {
+      const { recording, worker, pair } = connect();
+      const session: ArtifactWriteSession = worker.client.subscribe(
+        "artifact.subscribe",
+        {
+          epicId: "e",
+          artifactId: "a",
+          authorityEpoch: "epoch-1",
+          identityGuard: null,
+        },
+      );
+      const opened = recording.opened()[0];
+      if (!opened || !session.sendPlacedFrame)
+        throw new Error("expected a bridged artifact session");
+      opened.setNegotiatedVersion({ major: 1, minor: 8 });
+      opened.emitStatus("open", null);
+      const answer = {
+        kind: "sessionRecords",
+        docGuid: "d",
+        hasBinaryPayload: false,
+      };
+      opened.emitFrame(answer, null);
+      pair.setDelivery("queued");
+      const envelope = {
+        kind: "applyUpdate",
+        docGuid: "d",
+        hasBinaryPayload: true,
+        placed: {
+          placedId: "one",
+          onPublishedSeq: 70,
+          sessions: [{ docGuid: "old", snapshotBase64: "AAA=" }],
+        },
+      };
+      session.sendPlacedFrame(
+        envelope,
+        new Uint8Array([5]),
+        state === "expired" ? 0 : Date.now() + 60000,
+      );
+      if (state === "reconnected") {
+        opened.emitStatus("reconnecting", null);
+        opened.emitStatus("open", null);
+      }
+      if (state === "edited")
+        opened.emitFrame(
+          { kind: "docUpdate", docGuid: "d", hasBinaryPayload: true },
+          new Uint8Array([9]),
+        );
+      await pair.flush();
+      expect(opened.sent).toEqual(
+        state === "current"
+          ? [{ envelope, binaryPayload: new Uint8Array([5]) }]
+          : [],
+      );
+      expect(opened.reconnectCount()).toBe(state === "current" ? 0 : 1);
+    },
+  );
+
+  it("reclaims a placed edit when the socket loses support while the edit crosses the bridge", async () => {
+    const { recording, worker, pair } = connect();
+    const session = worker.client.subscribe("artifact.subscribe", {
+      epicId: "e",
+      artifactId: "a",
+      authorityEpoch: "epoch-1",
+      identityGuard: null,
+    });
+    const opened = recording.opened()[0];
+    if (!opened) throw new Error("Expected an artifact subscription");
+    opened.setNegotiatedVersion({ major: 1, minor: 8 });
+    opened.emitStatus("open", null);
+    const question = {
+      kind: "needSessionRecords",
+      artifactId: "a",
+      docGuid: "d",
+      requestId: "ask",
+      sessions: ["old"],
+      hasBinaryPayload: false,
+    };
+    const update = {
+      kind: "applyUpdate",
+      artifactId: "a",
+      docGuid: "d",
+      hasBinaryPayload: true,
+    };
+    const placed = {
+      placedId: "place",
+      onPublishedSeq: 70,
+      sessions: [{ docGuid: "old", snapshotBase64: "AAA=" }],
+    };
+
+    pair.setDelivery("queued");
+    session.sendClientFrame({ ...question, heldSince: 70 }, null);
+    session.sendClientFrame({ ...update, placed }, new Uint8Array([1]));
+    opened.setNegotiatedVersion({ major: 1, minor: 7 });
+    await pair.flush();
+    expect(opened.sent).toEqual([{ envelope: question, binaryPayload: null }]);
+    expect(opened.reconnectCount()).toBe(1);
+
+    // Ordinary writes still work on the older peer. A new capable opening
+    // receives the whole statement and question.
+    opened.emitStatus("reconnecting", null);
+    opened.emitStatus("open", null);
+    await pair.flush();
+    session.sendClientFrame(update, new Uint8Array([2]));
+    await pair.flush();
+    opened.setNegotiatedVersion({ major: 1, minor: 8 });
+    opened.emitStatus("open", null);
+    await pair.flush();
+    session.sendClientFrame({ ...question, heldSince: 70 }, null);
+    session.sendClientFrame({ ...update, placed }, new Uint8Array([3]));
+    await pair.flush();
+    expect(opened.sent.slice(1)).toEqual([
+      { envelope: update, binaryPayload: new Uint8Array([2]) },
+      { envelope: { ...question, heldSince: 70 }, binaryPayload: null },
+      { envelope: { ...update, placed }, binaryPayload: new Uint8Array([3]) },
+    ]);
+  });
+
   it("pushes the negotiated version BEFORE the status it belongs to", () => {
     const { recording, worker, toWorker } = connect();
     const session = worker.client.subscribe("epic.status.subscribe", {

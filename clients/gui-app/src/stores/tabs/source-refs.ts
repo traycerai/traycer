@@ -32,7 +32,7 @@ export function tabSourceRefs(): ReadonlyArray<TabRef> {
 /**
  * Whether `kind` is one of the SOURCE-BACKED kinds: a ref the layout may hold
  * only while its source store holds a record. The two system kinds live in the
- * tabs store itself, and `home` has no record at all. Every place that walks a
+ * tabs store itself. Every place that walks a
  * layout asking "is this ref still backed" reads this rather than spelling the
  * kinds out, so a new source kind reaches all of them at once.
  */

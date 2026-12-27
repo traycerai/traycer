@@ -300,3 +300,12 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^protocol/src/environment/__tests__/connector-discord\.test\.ts$''']
 regexes = ['''^4a1f0c52-6d3e-4b7a-9c8d-2e1f0a3b4c5d$''']
+
+[[rules.allowlists]]
+description = "Name of a key press in the caret browser test: `Shift+ArrowLeft` in its `key` field is what the test presses on the keyboard, never a credential; the generic-api-key rule fires on the field name. Scoped to the exact value and the one suite so any other value there still reports. The full-history Secret scan reads the unmerged branch that introduces it (`fix/caret-key-after-focus`), so main needs this before it lands."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/browser-tests/caret-input-after-focus\.spec\.ts$''',
+]
+regexes = ['''^Shift\+ArrowLeft$''']

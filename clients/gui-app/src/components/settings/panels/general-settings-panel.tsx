@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import { AskBeforeBotLeavesRow } from "@/components/settings/ask-before-bot-leaves-row";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { EnumSelect } from "@/components/settings/settings-enum-select";
@@ -11,7 +12,6 @@ import {
 import { PreventSleepSettingsSection } from "@/components/settings/prevent-sleep-settings-section";
 import { HostLifecycleSettingsRow } from "@/components/settings/host-lifecycle-settings-section";
 import { WorktreeBranchPrefixSection } from "@/components/settings/worktree-branch-prefix-section";
-import { ChatAutoArchiveSettingsRow } from "@/components/settings/panels/chat-auto-archive-settings-row";
 import { HostOverviewDesktopAppRow } from "@/components/settings/panels/host-overview-desktop-app-row";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useSettingsDensity } from "@/providers/settings-density-context";
@@ -211,7 +211,8 @@ export function GeneralSettingsPanel() {
               }
             />
           ) : null}
-          <ChatAutoArchiveSettingsRow />
+          <AskBeforeBotLeavesRow window="archive" />
+          <AskBeforeBotLeavesRow window="delete" />
         </SettingsGroup>
 
         <SettingsGroup

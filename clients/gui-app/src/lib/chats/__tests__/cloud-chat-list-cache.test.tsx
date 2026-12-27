@@ -8,13 +8,17 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type { ChatRecordSummaryStreamV112 } from "@traycer/protocol/host/epic/chat-records";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type {
+  ChatKind,
+  ChatRecordSummaryStreamV112,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   cloudChatListQueryKey,
   cloudChatViewerIdSnapshot,
+  invalidateCloudChatList,
   invalidateCloudChatListOnRecordDelta,
   readCloudKnownChatIds,
 } from "@/lib/chats/cloud-chat-list-cache";
@@ -34,8 +38,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 const VIEWER = "viewer-a";
 const TASK_ID = "task-1";
+const OTHER_TASK_ID = "task-2";
 const LOCAL_HOST = mockLocalHostEntry.hostId;
 const OTHER_HOST = "host-elsewhere";
+
+type ListedCloudChatSummary = CloudChatSummaryV17 &
+  Pick<ChatRecordSummaryStreamV112, "chatKind">;
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
@@ -43,7 +51,7 @@ function row(
   chatId: string,
   isOwnedByViewer: boolean,
   ownerHostId: string,
-): CloudChatSummary {
+): CloudChatSummaryV17 {
   return {
     identity: {
       taskId: TASK_ID,
@@ -63,18 +71,23 @@ function row(
     publishedAt: null,
     throughRecordSeq: null,
     isOwnedByViewer,
+    publicId: null,
   };
 }
 
 interface Harness {
   readonly queryClient: QueryClient;
   readonly client: HostClient<HostRpcRegistry>;
+  readonly listReads: () => number;
 }
 
 function createHarness(
-  answer: () => readonly CloudChatSummary[] | Promise<never>,
+  answer: () =>
+    | readonly ListedCloudChatSummary[]
+    | Promise<readonly ListedCloudChatSummary[]>,
 ): Harness {
   const queryClient = createAppQueryClient();
+  let listReadCount = 0;
   queryClient.setDefaultOptions({
     // The hook under test sets its own `retry` predicate, and per-query
     // options beat these defaults - so `retry: false` never reaches it and
@@ -99,8 +112,11 @@ function createHarness(
       requestId: () => "request-1",
       handlers: {
         "epic.listCloudChats": () => {
+          listReadCount += 1;
           const chats = answer();
-          return chats instanceof Promise ? chats : { chats: [...chats] };
+          return chats instanceof Promise
+            ? chats.then((rows) => ({ chats: [...rows] }))
+            : { chats: [...chats] };
         },
       },
     }),
@@ -118,7 +134,11 @@ function createHarness(
     status: "signed-in",
     contextMetadata: { userId: VIEWER, username: VIEWER },
   });
-  return { queryClient, client: spine.createRequester(mockLocalHostEntry) };
+  return {
+    queryClient,
+    client: spine.createRequester(mockLocalHostEntry),
+    listReads: () => listReadCount,
+  };
 }
 
 function wrapperFor(queryClient: QueryClient) {
@@ -126,12 +146,15 @@ function wrapperFor(queryClient: QueryClient) {
     createElement(QueryClientProvider, { client: queryClient }, props.children);
 }
 
-async function mountList(harness: Harness): Promise<void> {
-  const { result } = renderHook(
+async function mountListForTask(
+  harness: Harness,
+  taskId: string,
+): Promise<() => void> {
+  const { result, unmount } = renderHook(
     () =>
       useCloudChatList({
         client: harness.client,
-        taskId: TASK_ID,
+        taskId,
         enabled: true,
       }),
     { wrapper: wrapperFor(harness.queryClient) },
@@ -139,6 +162,11 @@ async function mountList(harness: Harness): Promise<void> {
   await waitFor(() => {
     expect(result.current.isSuccess || result.current.isError).toBe(true);
   });
+  return unmount;
+}
+
+async function mountList(harness: Harness): Promise<void> {
+  await mountListForTask(harness, TASK_ID);
 }
 
 function readIds(harness: Harness): ReadonlySet<string> | null {
@@ -316,24 +344,107 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
 
   // The list is mounted by the real hook; a delta that needs the list read
   // again leaves its query fetching, and any other leaves it settled.
-  async function listWithTheirChat(): Promise<Harness> {
-    const harness = createHarness(() => [row("theirs", false, LOCAL_HOST)]);
+  async function listWithTheirChat(
+    chatKind: ChatKind | undefined,
+  ): Promise<Harness> {
+    const listed = row("theirs", false, LOCAL_HOST);
+    const harness = createHarness(() =>
+      chatKind === undefined ? [listed] : [{ ...listed, chatKind }],
+    );
     await mountList(harness);
     expect(harness.queryClient.isFetching()).toBe(0);
+    expect(harness.listReads()).toBe(1);
     return harness;
   }
 
+  async function waitForRead(
+    harness: Harness,
+    readCount: number,
+  ): Promise<void> {
+    await waitFor(() => {
+      expect(harness.listReads()).toBe(readCount);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+  }
+
   function apply(harness: Harness, delta: ChatRecordDelta): boolean {
+    return applyForTask(harness, delta, TASK_ID);
+  }
+
+  function applyForTask(
+    harness: Harness,
+    delta: ChatRecordDelta,
+    taskId: string,
+  ): boolean {
     invalidateCloudChatListOnRecordDelta(
       harness.queryClient,
       {
         hostId: mockLocalHostEntry.hostId,
         viewerUserId: VIEWER,
-        taskId: TASK_ID,
+        taskId,
       },
       delta,
     );
     return harness.queryClient.isFetching() > 0;
+  }
+
+  function roleUpsert(revision: number, chatKind: ChatKind): ChatRecordDelta {
+    return roleUpsertForTask("theirs", revision, chatKind, TASK_ID);
+  }
+
+  function roleUpsertForTask(
+    chatId: string,
+    revision: number,
+    chatKind: ChatKind,
+    taskId: string,
+  ): ChatRecordDelta {
+    const delta = upsert(chatId, "someone-else", "task");
+    if (delta.kind !== "upsert") throw new Error("expected an upsert");
+    return {
+      ...delta,
+      epicId: taskId,
+      record: { ...delta.record, revision, chatKind },
+    };
+  }
+
+  function chatKindInList(
+    harness: Harness,
+    taskId: string,
+  ): ChatKind | undefined {
+    const list = harness.queryClient.getQueryData<{
+      chats: ListedCloudChatSummary[];
+    }>(
+      cloudChatListQueryKey({
+        hostId: mockLocalHostEntry.hostId,
+        viewerUserId: VIEWER,
+        taskId,
+      }),
+    );
+    return list?.chats.find((chat) => chat.identity.chatId === "theirs")
+      ?.chatKind;
+  }
+
+  async function reopenAfterKindRead(
+    clearCache: (harness: Harness) => void,
+  ): Promise<void> {
+    let answer: readonly ListedCloudChatSummary[] = [
+      { ...row("theirs", false, LOCAL_HOST), chatKind: "bot" },
+    ];
+    const harness = createHarness(() => answer);
+    const unmount = await mountListForTask(harness, TASK_ID);
+
+    answer = [{ ...row("theirs", false, LOCAL_HOST), chatKind: "agent" }];
+    expect(apply(harness, roleUpsert(2, "agent"))).toBe(true);
+    await waitForRead(harness, 2);
+    expect(chatKindInList(harness, TASK_ID)).toBe("agent");
+
+    unmount();
+    clearCache(harness);
+    answer = [{ ...row("theirs", false, LOCAL_HOST), chatKind: "bot" }];
+    await mountList(harness);
+    expect(chatKindInList(harness, TASK_ID)).toBe("bot");
+    expect(apply(harness, roleUpsert(3, "agent"))).toBe(true);
+    await waitForRead(harness, 4);
   }
 
   it.each([
@@ -350,7 +461,7 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
       delta: upsert("newly-shared", "someone-else", "task"),
     },
   ])("reads the list again when $why", async ({ delta }) => {
-    const harness = await listWithTheirChat();
+    const harness = await listWithTheirChat("bot");
 
     expect(apply(harness, delta)).toBe(true);
   });
@@ -373,9 +484,247 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
       delta: remove("never-listed", "someone-else"),
     },
   ])("leaves the list alone when $why", async ({ delta }) => {
-    const harness = await listWithTheirChat();
+    const harness = await listWithTheirChat("bot");
 
     expect(apply(harness, delta)).toBe(false);
+  });
+
+  it("reads the list again when a collaborator's listed chat changes kind", async () => {
+    const harness = await listWithTheirChat("bot");
+    const delta = upsert("theirs", "someone-else", "task");
+    if (delta.kind !== "upsert") throw new Error("expected an upsert");
+
+    expect(
+      apply(harness, {
+        ...delta,
+        record: { ...delta.record, chatKind: "agent" },
+      }),
+    ).toBe(true);
+  });
+
+  it.each([
+    { label: "same kind", chatKind: "bot" as const },
+    { label: "no kind", chatKind: undefined },
+  ])(
+    "does not refetch for a collaborator's $label row",
+    async ({ chatKind }) => {
+      const harness = await listWithTheirChat("bot");
+      const delta = upsert("theirs", "someone-else", "task");
+      if (delta.kind !== "upsert") throw new Error("expected an upsert");
+
+      expect(
+        apply(harness, {
+          ...delta,
+          record: { ...delta.record, chatKind },
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it("reads once for repeated worker-to-bot rows after a stale list answer", async () => {
+    const harness = await listWithTheirChat("agent");
+
+    expect(apply(harness, roleUpsert(2, "bot"))).toBe(true);
+    await waitForRead(harness, 2);
+    expect(apply(harness, roleUpsert(3, "bot"))).toBe(false);
+    expect(apply(harness, roleUpsert(4, "bot"))).toBe(false);
+    expect(harness.listReads()).toBe(2);
+  });
+
+  it("does not read again when the listed chat has no role", async () => {
+    const harness = await listWithTheirChat(undefined);
+
+    expect(apply(harness, roleUpsert(2, "bot"))).toBe(false);
+    expect(apply(harness, roleUpsert(3, "bot"))).toBe(false);
+    expect(apply(harness, roleUpsert(4, "bot"))).toBe(false);
+    expect(harness.listReads()).toBe(1);
+  });
+
+  it("reads a repeated difference again after a row agrees with the list", async () => {
+    const harness = await listWithTheirChat("agent");
+
+    expect(apply(harness, roleUpsert(2, "bot"))).toBe(true);
+    await waitForRead(harness, 2);
+    expect(apply(harness, roleUpsert(3, "agent"))).toBe(false);
+    expect(apply(harness, roleUpsert(4, "bot"))).toBe(true);
+    await waitForRead(harness, 3);
+    expect(harness.listReads()).toBe(3);
+  });
+
+  it.each([
+    {
+      why: "the task list is removed",
+      clearCache: (harness: Harness) =>
+        harness.queryClient.removeQueries({
+          queryKey: cloudChatListQueryKey({
+            hostId: mockLocalHostEntry.hostId,
+            viewerUserId: VIEWER,
+            taskId: TASK_ID,
+          }),
+        }),
+    },
+    {
+      why: "the whole query cache is cleared",
+      clearCache: (harness: Harness) => harness.queryClient.clear(),
+    },
+  ])("reads the list again after $why", async ({ clearCache }) => {
+    await reopenAfterKindRead(clearCache);
+  });
+
+  it("keeps kind read history separate for two tasks", async () => {
+    const answer: readonly ListedCloudChatSummary[] = [
+      {
+        ...row("theirs", false, LOCAL_HOST),
+        identity: {
+          ...row("theirs", false, LOCAL_HOST).identity,
+          taskId: TASK_ID,
+        },
+        chatKind: "bot",
+      },
+      {
+        ...row("theirs", false, LOCAL_HOST),
+        identity: {
+          ...row("theirs", false, LOCAL_HOST).identity,
+          taskId: OTHER_TASK_ID,
+        },
+        chatKind: "bot",
+      },
+    ];
+    const harness = createHarness(() => answer);
+    await mountListForTask(harness, TASK_ID);
+    await mountListForTask(harness, OTHER_TASK_ID);
+    expect(harness.listReads()).toBe(2);
+
+    expect(
+      applyForTask(
+        harness,
+        roleUpsertForTask("theirs", 2, "agent", TASK_ID),
+        TASK_ID,
+      ),
+    ).toBe(true);
+    await waitForRead(harness, 3);
+
+    expect(
+      applyForTask(
+        harness,
+        roleUpsertForTask("theirs", 2, "agent", OTHER_TASK_ID),
+        OTHER_TASK_ID,
+      ),
+    ).toBe(true);
+    await waitForRead(harness, 4);
+  });
+
+  it("reads once for each chat in a stale list", async () => {
+    const answer: readonly ListedCloudChatSummary[] = [
+      { ...row("chat-1", false, LOCAL_HOST), chatKind: "bot" },
+      { ...row("chat-2", false, LOCAL_HOST), chatKind: "bot" },
+    ];
+    const harness = createHarness(() => answer);
+    await mountList(harness);
+
+    expect(
+      apply(harness, roleUpsertForTask("chat-1", 2, "agent", TASK_ID)),
+    ).toBe(true);
+    await waitForRead(harness, 2);
+    expect(
+      apply(harness, roleUpsertForTask("chat-2", 2, "agent", TASK_ID)),
+    ).toBe(true);
+    await waitForRead(harness, 3);
+    expect(
+      apply(harness, roleUpsertForTask("chat-1", 3, "agent", TASK_ID)),
+    ).toBe(false);
+    expect(
+      apply(harness, roleUpsertForTask("chat-2", 3, "agent", TASK_ID)),
+    ).toBe(false);
+    expect(harness.listReads()).toBe(3);
+  });
+
+  it("forgets a kind once the list holds it", async () => {
+    let answer: readonly ListedCloudChatSummary[] = [
+      { ...row("theirs", false, LOCAL_HOST), chatKind: "bot" },
+      { ...row("chat-2", false, LOCAL_HOST), chatKind: "bot" },
+    ];
+    const harness = createHarness(() => answer);
+    await mountList(harness);
+
+    answer = [
+      { ...row("theirs", false, LOCAL_HOST), chatKind: "agent" },
+      { ...row("chat-2", false, LOCAL_HOST), chatKind: "bot" },
+    ];
+    expect(
+      apply(harness, roleUpsertForTask("theirs", 2, "agent", TASK_ID)),
+    ).toBe(true);
+    await waitForRead(harness, 2);
+    expect(chatKindInList(harness, TASK_ID)).toBe("agent");
+
+    answer = [
+      { ...row("theirs", false, LOCAL_HOST), chatKind: "bot" },
+      { ...row("chat-2", false, LOCAL_HOST), chatKind: "bot" },
+    ];
+    expect(
+      apply(harness, roleUpsertForTask("chat-2", 2, "agent", TASK_ID)),
+    ).toBe(true);
+    await waitForRead(harness, 3);
+    expect(chatKindInList(harness, TASK_ID)).toBe("bot");
+
+    answer = [
+      { ...row("theirs", false, LOCAL_HOST), chatKind: "agent" },
+      { ...row("chat-2", false, LOCAL_HOST), chatKind: "bot" },
+    ];
+    expect(
+      apply(harness, roleUpsertForTask("theirs", 3, "agent", TASK_ID)),
+    ).toBe(true);
+    await waitForRead(harness, 4);
+  });
+
+  it("drops kind history when another list answer stays stale", async () => {
+    const answer: readonly ListedCloudChatSummary[] = [
+      { ...row("theirs", false, LOCAL_HOST), chatKind: "bot" },
+    ];
+    const harness = createHarness(() => answer);
+    await mountList(harness);
+
+    expect(apply(harness, roleUpsert(2, "agent"))).toBe(true);
+    await waitForRead(harness, 2);
+    expect(chatKindInList(harness, TASK_ID)).toBe("bot");
+
+    invalidateCloudChatList(harness.queryClient, {
+      hostId: mockLocalHostEntry.hostId,
+      viewerUserId: VIEWER,
+      taskId: TASK_ID,
+    });
+    await waitForRead(harness, 3);
+    expect(chatKindInList(harness, TASK_ID)).toBe("bot");
+
+    expect(apply(harness, roleUpsert(3, "agent"))).toBe(true);
+    await waitForRead(harness, 4);
+    expect(apply(harness, roleUpsert(4, "agent"))).toBe(false);
+    expect(harness.listReads()).toBe(4);
+  });
+
+  it("reads again after a stale answer follows an undone kind change", async () => {
+    const answerRows: readonly ListedCloudChatSummary[] = [
+      { ...row("theirs", false, LOCAL_HOST), chatKind: "bot" },
+    ];
+    let pendingAnswer: Promise<readonly ListedCloudChatSummary[]> | null = null;
+    const harness = createHarness(() => pendingAnswer ?? answerRows);
+    await mountList(harness);
+
+    let finishRead: (rows: readonly ListedCloudChatSummary[]) => void = () => {
+      throw new Error("the pending list read has not started");
+    };
+    pendingAnswer = new Promise((resolve) => {
+      finishRead = resolve;
+    });
+    expect(apply(harness, roleUpsert(2, "agent"))).toBe(true);
+    expect(harness.queryClient.isFetching()).toBeGreaterThan(0);
+    void apply(harness, roleUpsert(3, "bot"));
+
+    finishRead(answerRows);
+    await waitForRead(harness, 2);
+    pendingAnswer = null;
+    expect(apply(harness, roleUpsert(4, "agent"))).toBe(true);
+    await waitForRead(harness, 3);
   });
 
   it("leaves a task with no cached list alone", () => {

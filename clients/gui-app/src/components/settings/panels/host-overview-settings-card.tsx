@@ -1,4 +1,3 @@
-import type { QueryKey } from "@tanstack/react-query";
 import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import {
@@ -33,7 +32,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Cloud, Laptop, Users } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
@@ -55,6 +53,10 @@ import {
   hostSettingsRowModel,
   type HostSettingsRowModel,
 } from "@/components/settings/panels/host-overview-settings-card-model";
+import {
+  EnvironmentKindIcon,
+  HostOverviewRow,
+} from "@/components/settings/panels/host-overview-row";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
 import { SettingsRow } from "@/components/settings/settings-row";
 import {
@@ -70,11 +72,8 @@ import {
   type EnvironmentHostRead,
   useEnvironmentHostReadQuery,
 } from "@/hooks/environment/use-environment-host-read-query";
-import { useInventoryAnswer } from "@/components/settings/panels/use-overview-inventory";
-import {
-  hostEnvironmentBindingQueryKey,
-  readsHostBindingsFromPool,
-} from "@/hooks/environment/use-host-environment-bindings-query";
+import { useBindingAnswer } from "@/components/settings/panels/use-overview-inventory";
+import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import {
   useHostNegotiatedMethodVersions,
@@ -119,24 +118,6 @@ export interface RailFollowOwner {
   /** This app's own computer, whose id alone a re-enrolment replaces. */
   readonly isLocalMachine: boolean;
   readonly act: number;
-}
-
-function EnvironmentKindIcon(props: {
-  readonly kind: "local" | "personal" | "team";
-}): ReactNode {
-  if (props.kind === "local") {
-    return (
-      <Laptop className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-    );
-  }
-  if (props.kind === "team") {
-    return (
-      <Users className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-    );
-  }
-  return (
-    <Cloud className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-  );
 }
 
 /** The named host's Environment row on its Overview tab. */
@@ -187,16 +168,20 @@ export function HostOverviewSettingsCard(props: {
   if (model.kind === "loading" || props.status === null) {
     return (
       <>
-        <SettingsRow
+        <HostOverviewRow
           row={HOST_OVERVIEW.definitions.settingsRow}
-          control={
-            <Skeleton
-              className="h-7 w-[18ch]"
-              role="status"
-              aria-label="Reading"
+          icon={
+            <EnvironmentKindIcon
+              kind={teamOwner === null ? "personal" : "team"}
             />
           }
-        />
+        >
+          <Skeleton
+            className="h-7 w-[18ch]"
+            role="status"
+            aria-label="Reading"
+          />
+        </HostOverviewRow>
         <TransferReceipt value={props.receipt.line} />
       </>
     );
@@ -310,17 +295,14 @@ function PersonalOrLocalHostSettingsRow(props: {
   }
   return (
     <div className="shrink-0" data-testid="host-settings-source">
-      <SettingsRow
+      <HostOverviewRow
         row={HOST_OVERVIEW.definitions.settingsRow}
-        status={
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <EnvironmentKindIcon kind={isLocal ? "local" : "personal"} />
-            <span>{statusText}</span>
-            <OverviewCardDetailsLine {...lineProps} />
-          </div>
-        }
-        control={control}
-      />
+        icon={<EnvironmentKindIcon kind={isLocal ? "local" : "personal"} />}
+      >
+        <span className="min-w-0 wrap-anywhere">{statusText}</span>
+        <OverviewCardDetailsLine {...lineProps} />
+        {control}
+      </HostOverviewRow>
     </div>
   );
 }
@@ -332,6 +314,13 @@ function MoveProgressRow(
   return (
     <SettingsRow
       row={HOST_OVERVIEW.definitions.settingsRow}
+      icon={
+        <EnvironmentKindIcon
+          kind={
+            movingRunsPersonal(progress, props.status) ? "personal" : "local"
+          }
+        />
+      }
       status={
         <div className="flex flex-wrap items-center gap-1">
           <MoveProgressLine {...lineProps} progress={progress} />
@@ -417,51 +406,44 @@ function TeamOwnedHostSettingsRow(props: {
   const teamLabel = props.owner?.name ?? props.fallback?.label ?? "Team";
   return (
     <div className="shrink-0" data-testid="host-settings-source">
-      <SettingsRow
+      <HostOverviewRow
         row={HOST_OVERVIEW.definitions.settingsRow}
-        status={
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <EnvironmentKindIcon kind="team" />
-            <span>{teamLabel}</span>
-            <OverviewCardDetailsLine
-              client={props.client}
-              hostId={props.hostId}
-              hostName={props.hostName}
-              status={props.status}
-            />
-          </div>
-        }
-        control={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!props.canEdit}
-              data-testid="host-environment-move-to"
-              onClick={() =>
-                openMoveDialog({
-                  hostId: props.hostId,
-                  from: "team",
-                  to: null,
-                })
-              }
-            >
-              Move to…
-            </Button>
-            {props.isLocalMachine &&
-            props.owner !== null &&
-            props.binding !== null ? (
-              <ClaimLocalTeamComputer
-                environmentId={props.binding.environment.environmentId}
-                hostId={props.hostId}
-                hostName={props.hostName}
-                onClaimed={props.onClaimed}
-              />
-            ) : null}
-          </div>
-        }
-      />
+        icon={<EnvironmentKindIcon kind="team" />}
+      >
+        <span className="min-w-0 wrap-anywhere">{teamLabel}</span>
+        <OverviewCardDetailsLine
+          client={props.client}
+          hostId={props.hostId}
+          hostName={props.hostName}
+          status={props.status}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!props.canEdit}
+          data-testid="host-environment-move-to"
+          onClick={() =>
+            openMoveDialog({
+              hostId: props.hostId,
+              from: "team",
+              to: null,
+            })
+          }
+        >
+          Move to…
+        </Button>
+        {props.isLocalMachine &&
+        props.owner !== null &&
+        props.binding !== null ? (
+          <ClaimLocalTeamComputer
+            environmentId={props.binding.environment.environmentId}
+            hostId={props.hostId}
+            hostName={props.hostName}
+            onClaimed={props.onClaimed}
+          />
+        ) : null}
+      </HostOverviewRow>
     </div>
   );
 }
@@ -774,7 +756,6 @@ function confirmedRailBindingSubject(
   userId: string | null,
   status: EnvironmentStatusResponseV14 | null,
 ): {
-  readonly key: QueryKey;
   readonly subject: string | null;
   readonly generation: number | null;
 } {
@@ -789,10 +770,9 @@ function confirmedRailBindingSubject(
     status.sharingGeneration < confirmed.commitGeneration ||
     status.moveDestination !== null
   ) {
-    return { key: [], subject: null, generation };
+    return { subject: null, generation };
   }
   return {
-    key: hostEnvironmentBindingQueryKey(hostId, userId),
     subject: JSON.stringify([userId, confirmed.act, status.sharingGeneration]),
     generation: status.sharingGeneration,
   };
@@ -809,16 +789,17 @@ function useConfirmedRailBinding(
   const confirmed = useSettingsEnvironmentPickStore(
     (state) => state.confirmedMove,
   );
-  const { key, subject, generation } = confirmedRailBindingSubject(
+  const { subject, generation } = confirmedRailBindingSubject(
     confirmed,
     hostId,
     userId,
     status,
   );
-  const answer = useInventoryAnswer(
-    key,
+  const answer = useBindingAnswer(
     placement.kind === "binding" ? placement.query : null,
     subject,
+    hostId,
+    userId,
   );
   if (answer === null || answer.data.hostId !== hostId) return undefined;
   const binding = answer.data;

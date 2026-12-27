@@ -3,6 +3,7 @@
  * the real side strip, top strip and phone drawer, over a real router with the
  * real tab navigation controller and `TracyTabCloser`.
  */
+import "@/components/layout/shell/__tests__/row-menu-list-host-stubs";
 import "../../../../../__tests__/test-browser-apis";
 
 import {

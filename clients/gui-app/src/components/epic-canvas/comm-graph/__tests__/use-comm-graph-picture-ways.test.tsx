@@ -85,6 +85,7 @@ import {
   type CommGraphCloudSubscriptionHandlers,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import { personComputer, relaysThrough } from "@/lib/comm-graph/__tests__/listed-computers";
 import {
   aggregateCommGraphNodeEdges,
   commGraphForeignEndAmong,
@@ -493,9 +494,9 @@ function openFeed(
       return { close: () => undefined };
     },
     () => undefined,
-    0,
+    { dataCommitWindowMs: 0, refusedForAll: false },
   );
-  manager.setRelayHostIds(["relay-a"]);
+  manager.reconcileRelays(relaysThrough([personComputer("relay-a")]));
   manager.attach();
   const stream = () => streams[streams.length - 1];
   stream().onSnapshot(held, held.length, null);

@@ -45,6 +45,9 @@ vi.mock("@/components/layout/bridges/host-tray-command-listener", () => ({
 vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
   NotificationEmissionController: () => null,
 }));
+vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
+  useAppIconBadge: () => undefined,
+}));
 vi.mock("@/components/layout/bridges/tab-navigation-route-bridge", () => ({
   TabNavigationRouteBridge: () => null,
 }));

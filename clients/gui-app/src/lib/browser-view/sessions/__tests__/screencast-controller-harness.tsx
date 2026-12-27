@@ -171,6 +171,8 @@ export interface MountControllerOptions {
   readonly readChannelTouch?: () => boolean;
   readonly readGroupedTouch?: () => boolean;
   readonly readNumberedKeys?: () => boolean;
+  /** Whether the host queues long typing for every tab (2.14). */
+  readonly readLongTyping?: () => boolean;
 }
 
 /**
@@ -215,6 +217,7 @@ export function mountController(
       readChannelTouch: options?.readChannelTouch ?? (() => false),
       readGroupedTouch: options?.readGroupedTouch ?? (() => false),
       readNumberedKeys: options?.readNumberedKeys ?? (() => false),
+      readLongTyping: options?.readLongTyping ?? (() => false),
       refs: {
         tileRef,
         viewportRef,

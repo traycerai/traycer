@@ -1086,7 +1086,7 @@ function ResourceMonitorHostUnavailableNotice(props: {
         data-testid="resource-monitor-host-connecting"
       >
         <MutedAgentSpinner />
-        Finding {scope.hostLabel}…
+        {scope.hostId === null ? "Connecting…" : `Finding ${scope.hostLabel}…`}
       </div>
     );
   }

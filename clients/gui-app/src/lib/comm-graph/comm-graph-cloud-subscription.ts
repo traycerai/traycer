@@ -5,12 +5,11 @@ import type {
 import {
   compareCommGraphEvents,
   type CommGraphEvent,
+  type CommGraphHostSnapshotBoundary,
   type CommGraphHostStatus,
-  type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
   CommGraphCloudRelay,
-  sameOrderedHostIds,
   type CommGraphRelayReconciliation,
   type CommGraphRelayTurn,
 } from "@/lib/comm-graph/comm-graph-cloud-relay";
@@ -20,6 +19,12 @@ export type CommGraphCloudAvailability =
   | "pending"
   | "available"
   | "unsupported";
+
+/**
+ * What a cloud stream reports: its host's status, or `denied`, the cloud's
+ * refusal of the task to whom the host asks for (`isPersonCommGraphFeed`).
+ */
+export type CommGraphCloudStreamStatus = CommGraphHostStatus | "denied";
 
 export interface CommGraphCloudSubscriptionHandlers {
   readonly onAvailability: (availability: "available") => void;
@@ -33,7 +38,7 @@ export interface CommGraphCloudSubscriptionHandlers {
     cursor: HostCommunicationGraphCloudFeedCursor | null,
     headVersion: number,
   ) => void;
-  readonly onStatus: (status: CommGraphHostStatus) => void;
+  readonly onStatus: (status: CommGraphCloudStreamStatus) => void;
 }
 
 export interface CommGraphCloudSubscriptionRequest {
@@ -52,10 +57,30 @@ export type CommGraphCloudSubscriptionOpener = (
   request: CommGraphCloudSubscriptionRequest,
 ) => CommGraphCloudSubscriptionHandle;
 
+/** One feed as last published: its rows, and what it says of itself. */
+export interface CommGraphFeedSnapshot {
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly status: CommGraphHostStatus;
+  /** Whose turn it is to relay the feed, or `null` while no host can be asked. */
+  readonly relayHostId: string | null;
+  /** The ingest version of the last row applied. */
+  readonly cursor: number | null;
+  readonly snapshotBoundary: CommGraphHostSnapshotBoundary | null;
+  readonly historyCaughtUp: boolean;
+  /**
+   * The history has been read to its end. Its rows are kept and a later stream
+   * goes on after them, so this holds while the feed is closed as well.
+   */
+  readonly historyRead: boolean;
+  readonly lastArrival: CommGraphEvent | null;
+  /** The last computer asked said that the feed does not hold the task. */
+  readonly refused: boolean;
+}
+
 /**
- * One retained cloud-authoritative feed per epic. Relay hosts are transport
- * choices only: changing one never changes the graph authority, event set, or
- * compound cursor.
+ * One retained cloud-authoritative feed of an epic (`commGraphFeedsOf`). The
+ * hosts that relay it are transport choices only: changing one never changes
+ * the graph authority, event set, or compound cursor.
  */
 export class CommGraphCloudSubscriptionManager {
   private readonly epicId: string;
@@ -63,14 +88,13 @@ export class CommGraphCloudSubscriptionManager {
   private readonly onRowsPruned: (rowKeys: ReadonlySet<string>) => void;
   private readonly listeners = new Set<() => void>();
   private readonly relay: CommGraphCloudRelay;
-  /** Every host whose agents this epic projects. The cloud feed is shared
-   * across them, so its state must not be shown only on the transport relay. */
-  private originHostIds: ReadonlyArray<string> = [];
-  private publishedRelayStatus: CommGraphHostStatus = "connecting";
+  private readonly refusedForAll: boolean;
+  private refused = false;
   private cursor: HostCommunicationGraphCloudFeedCursor | null = null;
   private historyBoundary: number | null = null;
   private historyBoundaryInitialized = false;
   private historyCaughtUp = false;
+  private historyRead = false;
   private availability: CommGraphCloudAvailability = "pending";
   private events: CommGraphEvent[] = [];
   private lastArrival: CommGraphEvent | null = null;
@@ -79,28 +103,41 @@ export class CommGraphCloudSubscriptionManager {
   /** When the snapshot was last published, by any path. */
   private lastCommitAt = Number.NEGATIVE_INFINITY;
   private disposed = false;
-  private snapshot: CommGraphSnapshot = {
+  private snapshot: CommGraphFeedSnapshot = {
     events: [],
-    hosts: [],
-    initialHistoryCaughtUp: false,
+    status: "connecting",
+    relayHostId: null,
+    cursor: null,
+    snapshotBoundary: null,
+    historyCaughtUp: false,
+    historyRead: false,
     lastArrival: null,
+    refused: false,
   };
 
   /**
    * `dataCommitWindowMs` is how long rows arriving on the heels of a publish
    * are held before the next one - see `requestDataCommit`. Zero publishes
    * every frame as it is applied.
+   *
+   * `refusedForAll` says that a refusal one host brings is every host's: they
+   * all ask as the feed's owner, a team, which the task does not belong to. In
+   * a feed that is read as the person, another host is asked instead.
    */
   constructor(
     epicId: string,
     opener: CommGraphCloudSubscriptionOpener,
     onRowsPruned: (rowKeys: ReadonlySet<string>) => void,
-    dataCommitWindowMs: number,
+    {
+      dataCommitWindowMs,
+      refusedForAll,
+    }: { readonly dataCommitWindowMs: number; readonly refusedForAll: boolean },
   ) {
     this.epicId = epicId;
     this.opener = opener;
     this.onRowsPruned = onRowsPruned;
     this.dataCommitWindowMs = dataCommitWindowMs;
+    this.refusedForAll = refusedForAll;
     this.relay = new CommGraphCloudRelay(
       epicId,
       (turn) => this.openStream(turn),
@@ -111,27 +148,9 @@ export class CommGraphCloudSubscriptionManager {
     );
   }
 
-  setRelayHostIds(hostIds: ReadonlyArray<string>): void {
-    if (this.disposed) return;
-    this.relay.setRelayHostIds(hostIds);
-  }
-
-  setRelayReadinessKeys(readinessKeys: ReadonlyMap<string, string>): void {
-    if (this.disposed) return;
-    this.relay.setRelayReadinessKeys(readinessKeys);
-  }
-
   reconcileRelays(reconciliation: CommGraphRelayReconciliation): void {
     if (this.disposed) return;
     this.relay.reconcileRelays(reconciliation);
-  }
-
-  setOriginHostIds(hostIds: ReadonlyArray<string>): void {
-    if (this.disposed) return;
-    const next = Array.from(new Set(hostIds));
-    if (sameOrderedHostIds(next, this.originHostIds)) return;
-    this.originHostIds = next;
-    this.commit();
   }
 
   attach(): void {
@@ -156,30 +175,21 @@ export class CommGraphCloudSubscriptionManager {
     this.relay.redialHosts(hostIds);
   }
 
+  /** Asks every host again, whatever each has said. */
+  askAgain(): void {
+    this.relay.askAgain();
+  }
+
   getAvailability(): CommGraphCloudAvailability {
     return this.availability;
   }
 
-  getSnapshot(): CommGraphSnapshot {
+  getSnapshot(): CommGraphFeedSnapshot {
     return this.snapshot;
-  }
-
-  /** See `CommGraphSubscriptionManager.isAttached`. */
-  isAttached(): boolean {
-    return this.relay.isAttached();
   }
 
   isInitialHistoryCaughtUp(): boolean {
     return this.historyCaughtUp;
-  }
-
-  /**
-   * The feed's delivery status as last published, whether or not any origin
-   * host carries it in the snapshot: a task with no known origin hosts still
-   * learns that its last relay was refused.
-   */
-  getPublishedRelayStatus(): CommGraphHostStatus {
-    return this.publishedRelayStatus;
   }
 
   subscribe(listener: () => void): () => void {
@@ -207,6 +217,7 @@ export class CommGraphCloudSubscriptionManager {
   private openStream(
     turn: CommGraphRelayTurn,
   ): CommGraphCloudSubscriptionHandle {
+    this.refused = false;
     return this.opener({
       hostId: turn.hostId,
       epicId: this.epicId,
@@ -229,7 +240,12 @@ export class CommGraphCloudSubscriptionManager {
           this.applyCaughtUp(cursor, headVersion);
         },
         onStatus: (status) => {
-          this.applyStatus(turn, status);
+          if (status === "denied" && this.refusedForAll) {
+            this.applyRefusal(turn);
+            return;
+          }
+          // The person's own feed ends on a refusal as on any other close.
+          this.applyStatus(turn, status === "denied" ? "unreachable" : status);
         },
       },
     });
@@ -323,6 +339,7 @@ export class CommGraphCloudSubscriptionManager {
     const boundary = this.historyBoundary;
     if (this.historyBoundaryInitialized && headVersion >= (boundary ?? 0)) {
       this.historyCaughtUp = true;
+      this.historyRead = true;
     }
     this.commit();
   }
@@ -360,34 +377,18 @@ export class CommGraphCloudSubscriptionManager {
     // anyone downstream hears of this relay.
     if (
       status === this.relay.getRelayStatus() &&
-      this.publishedStatusIs(status)
+      status === this.snapshot.status &&
+      this.relay.getRelayHostId() === this.snapshot.relayHostId
     ) {
       return;
     }
     turn.report(status);
   }
 
-  /** The hosts the feed's status is reported on - see `originHostIds`. */
-  private statusHostIds(): ReadonlyArray<string> {
-    const relayHostId = this.relay.getRelayHostId();
-    if (this.originHostIds.length === 0 && relayHostId !== null) {
-      return [relayHostId];
-    }
-    return this.originHostIds;
-  }
-
-  /** Whether `status` is already published, for the feed and on these hosts. */
-  private publishedStatusIs(status: CommGraphHostStatus): boolean {
-    const expected = this.statusHostIds();
-    const published = this.snapshot.hosts;
-    return (
-      this.publishedRelayStatus === status &&
-      published.length === expected.length &&
-      published.every(
-        (host, index) =>
-          host.hostId === expected[index] && host.status === status,
-      )
-    );
+  private applyRefusal(turn: CommGraphRelayTurn): void {
+    if (!turn.isCurrent()) return;
+    this.refused = true;
+    this.relay.refuse();
   }
 
   /**
@@ -447,19 +448,18 @@ export class CommGraphCloudSubscriptionManager {
     if (this.disposed) return;
     this.clearDataCommitTimer();
     this.lastCommitAt = Date.now();
-    this.publishedRelayStatus = this.relay.getRelayStatus();
     this.snapshot = {
       events: this.events,
-      hosts: this.statusHostIds().map((hostId) => ({
-        hostId,
-        status: this.publishedRelayStatus,
-        cursor: this.cursor?.ingestVersion ?? null,
-        snapshotBoundary: this.historyBoundaryInitialized
-          ? { highestId: this.historyBoundary }
-          : null,
-      })),
-      initialHistoryCaughtUp: this.historyCaughtUp,
+      status: this.relay.getRelayStatus(),
+      relayHostId: this.relay.getRelayHostId(),
+      cursor: this.cursor?.ingestVersion ?? null,
+      snapshotBoundary: this.historyBoundaryInitialized
+        ? { highestId: this.historyBoundary }
+        : null,
+      historyCaughtUp: this.historyCaughtUp,
+      historyRead: this.historyRead,
       lastArrival: this.lastArrival,
+      refused: this.refused,
     };
     for (const listener of Array.from(this.listeners)) listener();
   }
@@ -491,7 +491,7 @@ export function normalizeCloudEvent(
   };
 }
 
-function isCursorAfter(
+export function isCursorAfter(
   candidate: HostCommunicationGraphCloudFeedCursor,
   current: HostCommunicationGraphCloudFeedCursor | null,
 ): boolean {

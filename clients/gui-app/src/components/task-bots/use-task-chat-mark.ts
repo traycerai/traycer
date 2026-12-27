@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useSyncExternalStore,
 } from "react";
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
@@ -37,9 +38,11 @@ import {
 import {
   findCachedCloudChatRowForHost,
   isConcreteChatHostId,
+} from "@/lib/chats/chat-tab-ownership";
+import {
   matchesCloudChatTaskQueryKey,
   readCachedCloudChatsForTask,
-} from "@/lib/chats/chat-tab-ownership";
+} from "@/lib/chats/cloud-chat-list-cache";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
 import {
   EpicSessionContext,
@@ -55,6 +58,10 @@ import {
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
+import {
+  drawsChatsAhead,
+  taskAsDrawn,
+} from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
 import type {
   OpenEpicState,
@@ -373,9 +380,9 @@ function ensureStoreObserverSubscribed(
   observer: SharedStoreMarkObserver,
 ): void {
   if (observer.unsubscribe !== null) return;
-  observer.last = chatMarkInputs(store.getState());
+  observer.last = chatMarkInputs(taskAsDrawn(store.getState()));
   observer.unsubscribe = store.subscribe(() => {
-    const next = store.getState();
+    const next = taskAsDrawn(store.getState());
     const inputs = chatMarkInputs(next);
     if (sameChatMarkInputs(observer.last, inputs)) return;
     observer.last = inputs;
@@ -422,7 +429,7 @@ function readStoreChatMark(
   const observer = storeObserverFor(store);
   const entry = observer.byKey.get(key);
   if (entry !== undefined) return entry.answer;
-  const state = store.getState();
+  const state = taskAsDrawn(store.getState());
   syncPreviewSlices(observer, state);
   const previewed = observer.previewByKey.get(key);
   if (previewed !== undefined) return previewed;
@@ -440,7 +447,7 @@ function subscribeStoreChatMark(
   const observer = storeObserverFor(store);
   let entry = observer.byKey.get(key);
   if (entry === undefined) {
-    const state = store.getState();
+    const state = taskAsDrawn(store.getState());
     syncPreviewSlices(observer, state);
     const answer =
       observer.previewByKey.get(key) ?? resolveTaskChatMark(state, chat);
@@ -466,7 +473,7 @@ function readStoreBotAppearances(
 ): ReadonlyMap<string, TaskBotAppearanceEntry> {
   const observer = storeObserverFor(store);
   if (observer.botMap !== null) return observer.botMap;
-  const state = store.getState();
+  const state = taskAsDrawn(store.getState());
   syncPreviewSlices(observer, state);
   if (observer.previewBotMap === null) {
     observer.previewBotMap = resolveObservedAppearances(observer, state);
@@ -480,7 +487,7 @@ function subscribeStoreBotAppearances(
 ): () => void {
   const observer = storeObserverFor(store);
   if (observer.botMap === null) {
-    const state = store.getState();
+    const state = taskAsDrawn(store.getState());
     syncPreviewSlices(observer, state);
     observer.botMap =
       observer.previewBotMap ?? resolveObservedAppearances(observer, state);
@@ -1000,10 +1007,18 @@ export function useTabChatMark(
   const answered = useAnsweredTaskChatMark(handle, chat, remembered);
   const mark = answered === undefined ? remembered : answered;
   const learnt = !resolvedTaskChatMarksEqual(mark, remembered);
+  const [listed, noteListed] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
-    if (chatTile === null || !learnt) return;
+    if (chatTile === null || !learnt) return undefined;
+    // The tab keeps only what the task's own list says of the chat.
+    if (handle !== null && drawsChatsAhead(handle.store.getState())) {
+      return handle.store.subscribe((state) => {
+        if (!drawsChatsAhead(state)) noteListed();
+      });
+    }
     saveChatTileMark(chatTile, mark === null ? null : tileMark(mark));
-  }, [chatTile, learnt, mark]);
+    return undefined;
+  }, [chatTile, handle, learnt, listed, mark]);
   return mark;
 }
 

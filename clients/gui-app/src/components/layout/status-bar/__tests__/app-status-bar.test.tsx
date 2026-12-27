@@ -182,7 +182,7 @@ vi.mock("@/components/resources/resource-monitor-popover", async () => {
 });
 
 // The quick-verb menu the resource segment now carries (L-144) reaches the
-// router for "Customize layout...". Everything else in the module stays real.
+// router for "Customize Layout". Everything else in the module stays real.
 const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -451,6 +451,17 @@ describe("<AppStatusBar />", () => {
     expect(screen.queryByTestId("status-bar-host-return-to-active")).toBeNull();
   });
 
+  it("does not name an unresolved computer while the saved pick loads", () => {
+    useWatchHostStore.setState({ scopedHostId: "host-b" });
+    scope = hostScopeFixture({ host: null, status: "connecting" });
+
+    render(<AppStatusBar />);
+
+    expect(screen.getByTestId("status-bar-host-connecting").textContent).toBe(
+      "Connecting…",
+    );
+  });
+
   it("offers no return while a pick is still connecting", () => {
     // `connecting` needs a moment, not an action - the difference the three
     // notice arms exist to carry.
@@ -466,7 +477,9 @@ describe("<AppStatusBar />", () => {
 
     render(<AppStatusBar />);
 
-    expect(screen.getByTestId("status-bar-host-connecting")).not.toBeNull();
+    expect(screen.getByTestId("status-bar-host-connecting").textContent).toBe(
+      "Finding Office Linux…",
+    );
     expect(screen.queryByTestId("status-bar-host-return-to-active")).toBeNull();
   });
 

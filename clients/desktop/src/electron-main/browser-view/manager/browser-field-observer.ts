@@ -14,6 +14,7 @@ import type {
   BrowserFieldEditResult,
 } from "../debug/browser-debug-session";
 import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
+import { caretAfterKeys, type TextPlace } from "../debug/typed-word";
 import { isRecord } from "../guards";
 import {
   type BrowserInputDispatch,
@@ -27,6 +28,98 @@ import {
 // activation. Allow their replacements without accumulating abandoned CDP calls.
 const MAX_PENDING_OBSERVATIONS = 4;
 const FINAL_READER_STOP_TIMEOUT_MS = 1_000;
+/** How long a question sent just before a load started may still take. */
+const LATE_ANSWER_MS = 50;
+/**
+ * How long after it was sent a question may still act on the page's
+ * selection. A question that waited for a load reaches the old page once the
+ * load is cancelled, long after it was given up. It is given up
+ * `LATE_ANSWER_MS` after it was sent at the earliest; the rest is for the
+ * answer's way back.
+ */
+const QUESTION_ACTS_FOR_MS = LATE_ANSWER_MS / 2;
+/** A page stops counting as busy at its first answer in time this long after its last late one. */
+const PAGE_RUNS_LATE_FOR_MS = 1_000;
+
+type TextEdit = Extract<BrowserCdpTextEditOperation, { readonly kind: "edit" }>;
+
+interface FieldIdentity {
+  readonly documentToken: string;
+  readonly targetToken: string | null;
+}
+
+/** Text for the caret: it replaces and deletes nothing. */
+function insertsOnly(edit: TextEdit): boolean {
+  return (
+    !edit.replaceComposing &&
+    edit.deleteBefore === 0 &&
+    edit.deleteAfter === 0 &&
+    edit.expectedSelection?.start === edit.expectedSelection?.end
+  );
+}
+
+/** Ends the open composition and leaves nothing of it. */
+function cancelsComposition(edit: TextEdit): boolean {
+  return (
+    edit.replaceComposing &&
+    edit.composing &&
+    edit.text === "" &&
+    edit.deleteBefore === 0 &&
+    edit.deleteAfter === 0
+  );
+}
+
+/** Where an edit goes once the page has prepared it. */
+function preparedPlace(edit: TextEdit): TextPlace {
+  if (edit.replaceComposing) return "open word";
+  if (edit.deleteBefore > 0) return { selected: "Backspace" };
+  return edit.deleteAfter > 0 ? { selected: "Delete" } : "caret";
+}
+
+/**
+ * Where an edit goes with the page unasked: over what `field` has selected, or
+ * over the text before its caret. The edit counts from the selection's end, as
+ * the page's own reader does, and names the selection only where the viewer
+ * sees part of it. `null` where the field does not show what the edit was made
+ * against.
+ */
+function placeIn(
+  field: BrowserFieldReaderSample,
+  edit: TextEdit,
+): TextPlace | null {
+  const { expectedSelection: expected, deleteBefore } = edit;
+  const { selectionStart: start, selectionEnd: end, windowStart } = field;
+  const from = end - deleteBefore;
+  if (
+    edit.deleteAfter !== 0 ||
+    (expected !== null && (expected.start !== start || expected.end !== end))
+  )
+    return null;
+  if (start !== end) return from === start ? { selected: "Backspace" } : null;
+  if (deleteBefore === 0) return "caret";
+  return from >= windowStart
+    ? { typedOver: field.text.slice(from - windowStart, end - windowStart) }
+    : null;
+}
+
+function isIn(
+  edit: BrowserCdpTextEditOperation,
+  field: FieldIdentity | null,
+): boolean {
+  return (
+    field?.documentToken === edit.documentToken &&
+    field.targetToken === edit.targetToken
+  );
+}
+
+/** What the reader returned, or `undefined` for anything but a plain answer. */
+function readerValue(response: unknown): unknown {
+  return isRecord(response) &&
+    response.exceptionDetails === undefined &&
+    isRecord(response.result)
+    ? response.result.value
+    : undefined;
+}
 
 interface FieldSubscriber {
   enabled: boolean;
@@ -77,6 +170,16 @@ export class BrowserFieldObserver {
   private quiet = false;
   private running = false;
   private navigating = false;
+  /** Counts each start and end of a load. The page stays through them. */
+  private loadEdges = 0;
+  private readonly loadStarts = new Set<() => void>();
+  private committedDocuments = 0;
+  /** The field the page on screen last reported. */
+  private reported: FieldIdentity | null = null;
+  /** The field whose composition an edit opened and none has ended. */
+  private openComposition: FieldIdentity | null = null;
+  /** When a busy page last took longer than `QUESTION_ACTS_FOR_MS` to answer. */
+  private pageLateAt: number | null = null;
   private initialObservation: AbortController | null = null;
   private pendingObservations = 0;
   private refreshOnSettlement = false;
@@ -181,18 +284,37 @@ export class BrowserFieldObserver {
     };
   }
 
+  /**
+   * The page answers no question from here on. Its reader goes on reporting
+   * by itself until the next document is there.
+   */
   navigationStarted(): void {
-    this.stopCurrentReader();
     this.navigating = true;
+    this.loadEdges += 1;
     this.generation += 1;
     this.signalInvalidated();
+    for (const started of this.loadStarts) started();
+    for (const subscriber of this.subscribers) {
+      const { held } = subscriber;
+      subscriber.held = null;
+      if (held !== null) this.deliver(subscriber, held);
+    }
+  }
+
+  /** Another page is there, while a further load may still run. */
+  documentCommitted(): void {
+    this.committedDocuments += 1;
     this.context = null;
     this.contextAttachment = null;
     this.running = false;
+    this.reported = null;
+    this.openComposition = null;
+    this.session.fieldReports.clear();
   }
 
   navigationSettled(): void {
     this.navigating = false;
+    this.loadEdges += 1;
     this.reset();
   }
 
@@ -203,6 +325,7 @@ export class BrowserFieldObserver {
         subscriber.held = null;
       }
     }
+    this.session.fieldReports.clear();
     this.context = null;
     this.contextAttachment = null;
     this.installed = false;
@@ -410,10 +533,19 @@ export class BrowserFieldObserver {
     } finally {
       this.starts.delete(start);
     }
-    if (start.stopRequested || generation !== this.generation) return;
-    if (isRecord(transition) && transition.exceptionDetails !== undefined)
+    if (
+      start.stopRequested ||
+      this.context !== context ||
+      this.contextAttachment !== attachment
+    )
+      return;
+    const started =
+      !isRecord(transition) || transition.exceptionDetails === undefined;
+    // It runs on through a load that started meanwhile.
+    this.running = started;
+    if (generation !== this.generation) return;
+    if (!started)
       throw new Error("The field reader could not change observation");
-    this.running = true;
     if (this.hasEnabledSubscriber())
       await this.publishCurrent(context, generation);
   }
@@ -424,14 +556,23 @@ export class BrowserFieldObserver {
     return `${context}`;
   }
 
+  private isReading(): boolean {
+    return (
+      this.running ||
+      [...this.starts].some(
+        (start) =>
+          !start.stopRequested &&
+          start.context === this.context &&
+          start.attachment === this.contextAttachment,
+      )
+    );
+  }
+
   private stopCurrentReader(): void {
+    this.session.fieldReports.clear();
     const context = this.context;
     const attachment = this.contextAttachment;
-    if (context === null || attachment === null) return;
-    const starting = [...this.starts].some(
-      (start) => start.context === context && start.attachment === attachment,
-    );
-    if (!this.running && !starting) return;
+    if (context === null || attachment === null || !this.isReading()) return;
     void this.stopReader(context, attachment);
     this.running = false;
   }
@@ -531,6 +672,7 @@ export class BrowserFieldObserver {
       if (result.value === null)
         throw new Error("The initial field observation is unavailable");
       sample = result.value;
+      this.noteReport(sample);
     } finally {
       if (this.initialObservation === observation)
         this.initialObservation = null;
@@ -557,25 +699,22 @@ export class BrowserFieldObserver {
     inheritInputDeadline(ensureAllowed, guard);
     const generation = this.generation;
     const controlGeneration = this.controlGeneration;
-    const waiting = new AbortController();
-    const cancel = (): void => waiting.abort();
-    this.invalidated.add(cancel);
+    const documents = this.committedDocuments;
+    const loadEdges = this.loadEdges;
+    let edgesSeen: number;
     let release: (() => void) | null;
-    try {
-      release = await this.inputTurn.acquire(
-        {},
-        remainingInputTime(guard),
-        waiting.signal,
-      );
-    } finally {
-      this.invalidated.delete(cancel);
-    }
+    do {
+      // A load that starts or ends breaks the wait, and the page stays.
+      edgesSeen = this.loadEdges;
+      release = await this.takeTurn(guard);
+    } while (release === null && edgesSeen !== this.loadEdges);
     if (release === null) return { outcome: "target-changed", sample: null };
     try {
       if (
         remainingInputTime(guard) <= 0 ||
-        generation !== this.generation ||
-        controlGeneration !== this.controlGeneration
+        documents !== this.committedDocuments ||
+        controlGeneration !== this.controlGeneration ||
+        (generation !== this.generation && loadEdges === this.loadEdges)
       )
         return { outcome: "target-changed", sample: null };
       return await this.applyInTurn(operation, guard, withFocus);
@@ -584,11 +723,255 @@ export class BrowserFieldObserver {
     }
   }
 
+  private async takeTurn(guard: () => void): Promise<(() => void) | null> {
+    const waiting = new AbortController();
+    const cancel = (): void => waiting.abort();
+    this.invalidated.add(cancel);
+    try {
+      return await this.inputTurn.acquire(
+        {},
+        remainingInputTime(guard),
+        waiting.signal,
+      );
+    } finally {
+      this.invalidated.delete(cancel);
+    }
+  }
+
+  /**
+   * The page's answer, or `null` when a load holds it back. Nothing is asked
+   * while one runs: the question would wait, and reach the old page if the load
+   * is cancelled.
+   */
+  private async ask(
+    context: number,
+    expression: string,
+  ): Promise<{ readonly answer: unknown } | null> {
+    if (this.navigating) return null;
+    const asked = this.session
+      .sendMutatingCommand(
+        "Runtime.evaluate",
+        { contextId: context, expression, returnByValue: true },
+        undefined,
+      )
+      .then((answer) => ({ answer }));
+    const heldBack = Promise.withResolvers<null>();
+    let timer: NodeJS.Timeout | null = null;
+    const loadStarted = (): void => {
+      timer ??= setTimeout(() => {
+        // An app that stood still may have the answer waiting behind this turn.
+        setImmediate(() => heldBack.resolve(null));
+      }, LATE_ANSWER_MS);
+    };
+    this.loadStarts.add(loadStarted);
+    try {
+      return await Promise.race([asked, heldBack.promise]);
+    } finally {
+      this.loadStarts.delete(loadStarted);
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
+  /** Asks the reader, and notes by its answer whether the page is busy. */
+  private async askReader(
+    context: number,
+    expression: string,
+  ): Promise<{ readonly answer: unknown } | null> {
+    const sentAt = Date.now();
+    const asked = await this.ask(context, expression);
+    if (asked === null) return null;
+    const now = Date.now();
+    if (now - sentAt > QUESTION_ACTS_FOR_MS) this.pageLateAt = now;
+    else if (
+      this.pageLateAt !== null &&
+      now - this.pageLateAt > PAGE_RUNS_LATE_FOR_MS
+    )
+      this.pageLateAt = null;
+    return asked;
+  }
+
+  /**
+   * Asks the reader to select something. A page that comes to it past its
+   * limit does nothing, and is asked again if it was only busy. One known to
+   * be busy is asked without the limit, to spare it that second question.
+   */
+  private async askToSelect(
+    context: number,
+    call: string,
+  ): Promise<{ readonly answer: unknown } | null> {
+    if (this.pageLateAt !== null) return this.askReader(context, call);
+    const limited = await this.askReader(
+      context,
+      `Date.now() > ${Date.now() + QUESTION_ACTS_FOR_MS} ? "late" : ${call}`,
+    );
+    return limited !== null && readerValue(limited.answer) === "late"
+      ? this.askReader(context, call)
+      : limited;
+  }
+
+  /**
+   * Whether an edit may go to the page unasked while a load holds its answers
+   * back: only in the field the page last reported.
+   */
+  private goesUnasked(edit: TextEdit): boolean {
+    return (
+      isIn(edit, this.reported) &&
+      (cancelsComposition(edit) || this.hasEnabledSubscriber())
+    );
+  }
+
+  private replacesOpenWord(edit: TextEdit): boolean {
+    return edit.replaceComposing && isIn(edit, this.openComposition);
+  }
+
+  private async applyUnasked(
+    operation: BrowserCdpTextEditOperation,
+    ensureAllowed: () => void,
+    withFocus: BrowserInputDispatch,
+  ): Promise<BrowserFieldEditResult> {
+    if (operation.kind !== "edit")
+      return this.answerFromReports(
+        operation,
+        operation.kind === "read" ? "applied" : "target-changed",
+      );
+    const sent =
+      this.goesUnasked(operation) &&
+      (await withFocus(() => this.sendUnasked(operation, ensureAllowed)));
+    return sent
+      ? this.answerFromReports(operation, "applied")
+      : { outcome: "target-changed", sample: null, compositionNotSent: true };
+  }
+
+  /**
+   * Text for the caret or for the open word goes where a plain key's would.
+   * An edit that replaces anything else goes by what the page last reported,
+   * and so does a letter where that shows a selection: a key would replace it.
+   */
+  private async sendUnasked(
+    edit: TextEdit,
+    ensureAllowed: () => void,
+  ): Promise<boolean> {
+    const { fieldReports } = this.session;
+    const last = fieldReports.now();
+    if (
+      edit.replaceComposing ||
+      (insertsOnly(edit) && last?.selectionStart === last?.selectionEnd)
+    )
+      return (
+        this.goesUnasked(edit) &&
+        (!edit.replaceComposing || this.replacesOpenWord(edit)) &&
+        this.sendText(edit, preparedPlace(edit), ensureAllowed)
+      );
+    const field = await fieldReports.onceTyped();
+    if (field === null || !this.goesUnasked(edit)) return false;
+    const place = placeIn(field, edit);
+    return place !== null && this.sendText(edit, place, ensureAllowed);
+  }
+
+  /**
+   * The answer to `operation` while a load holds the page's own back: what the
+   * page last reported, once that shows what was typed.
+   */
+  private async answerFromReports(
+    operation: BrowserCdpTextEditOperation,
+    outcome: "applied" | "target-changed",
+  ): Promise<BrowserFieldEditResult> {
+    const sample =
+      operation.kind === "select"
+        ? null
+        : await this.session.fieldReports.onceTyped();
+    if (sample === null || !this.hasEnabledSubscriber())
+      return this.unavailable(operation, outcome);
+    return this.shown(operation, outcome, sample);
+  }
+
+  private unavailable(
+    operation: BrowserCdpTextEditOperation,
+    outcome: "applied" | "target-changed",
+  ): BrowserFieldEditResult {
+    return {
+      outcome:
+        operation.kind === "read" && !this.navigating
+          ? "target-changed"
+          : outcome,
+      sample: null,
+    };
+  }
+
+  /** `sample` as the viewer has it, and for a read whether it is still its field. */
+  private shown(
+    operation: BrowserCdpTextEditOperation,
+    outcome: "applied" | "target-changed",
+    sample: BrowserFieldReaderSample,
+  ): BrowserFieldEditResult {
+    const isOther =
+      operation.kind === "read" &&
+      (!isIn(operation, sample) || sample.mode !== "mirrored");
+    return {
+      outcome: isOther ? "target-changed" : outcome,
+      sample: this.session.typedWord.shownOpen(sample),
+    };
+  }
+
+  /** False when it can't be put where it belongs: then nothing was sent. */
+  private async sendText(
+    edit: TextEdit,
+    place: TextPlace,
+    ensureAllowed: () => void,
+  ): Promise<boolean> {
+    const { documentToken, targetToken, text, composing } = edit;
+    if (
+      !composing &&
+      text === "" &&
+      edit.deleteBefore === 0 &&
+      edit.deleteAfter === 0 &&
+      !edit.replaceComposing
+    )
+      return true;
+    ensureAllowed();
+    const { typedWord, fieldReports } = this.session;
+    // Focus left the word's field, which ended it.
+    if (!isIn(edit, this.openComposition)) typedWord.over();
+    // Nothing may wait from here until it is sent: once a load runs, only
+    // keys may go.
+    const keys = typedWord.replace(text, place, composing, this.navigating);
+    if (keys === null) return false;
+    this.openComposition =
+      composing && text !== "" ? { documentToken, targetToken } : null;
+    // With no key to send, the page changes nothing and reports nothing.
+    if (keys === "command" || keys.length > 0)
+      fieldReports.typing(text, (field) => {
+        // What the page selected for it may not be reported yet.
+        if (edit.deleteAfter > 0) return null;
+        if (!edit.replaceComposing)
+          return field.selectionEnd - edit.deleteBefore + text.length;
+        return keys !== "command" && place === "open word"
+          ? caretAfterKeys(keys, field)
+          : null;
+      });
+    if (keys !== "command") await this.session.pressKeys(keys, undefined);
+    else if (composing)
+      await this.session.sendMutatingCommand(
+        "Input.imeSetComposition",
+        { text, selectionStart: text.length, selectionEnd: text.length },
+        undefined,
+      );
+    else
+      await this.session.sendMutatingCommand(
+        "Input.insertText",
+        { text },
+        undefined,
+      );
+    return true;
+  }
+
   private async applyInTurn(
     operation: BrowserCdpTextEditOperation,
     ensureAllowed: () => void,
     withFocus: BrowserInputDispatch,
   ): Promise<BrowserFieldEditResult> {
+    if (this.navigating)
+      return this.applyUnasked(operation, ensureAllowed, withFocus);
     const beforeGeneration = this.generation;
     const beforeControl = this.controlGeneration;
     const waiting = new AbortController();
@@ -604,6 +987,8 @@ export class BrowserFieldObserver {
     } finally {
       this.invalidated.delete(cancel);
     }
+    if (this.navigating)
+      return this.applyUnasked(operation, ensureAllowed, withFocus);
     if (
       ready.kind === "expired" ||
       beforeGeneration !== this.generation ||
@@ -614,13 +999,10 @@ export class BrowserFieldObserver {
     const attachment = this.contextAttachment;
     const generation = this.generation;
     const controlGeneration = this.controlGeneration;
+    const loadEdges = this.loadEdges;
+    const documents = this.committedDocuments;
     const cancelling =
-      operation.kind === "edit" &&
-      operation.replaceComposing &&
-      operation.composing &&
-      operation.text === "" &&
-      operation.deleteBefore === 0 &&
-      operation.deleteAfter === 0;
+      operation.kind === "edit" && cancelsComposition(operation);
     if (
       context === null ||
       attachment === null ||
@@ -628,46 +1010,33 @@ export class BrowserFieldObserver {
       (!cancelling && !this.hasEnabledSubscriber())
     )
       return { outcome: "target-changed", sample: null };
-    const current = (): boolean =>
-      this.context === context &&
-      this.generation === generation &&
+    const mayEdit = (): boolean =>
       this.session.attachment() === attachment &&
       this.controlGeneration === controlGeneration &&
       (cancelling || this.hasEnabledSubscriber());
+    const current = (): boolean =>
+      this.context === context && this.generation === generation && mayEdit();
+    /** The page is still the one asked, whatever a load did to its reader. */
+    const samePage = (): boolean =>
+      current() ||
+      (loadEdges !== this.loadEdges &&
+        documents === this.committedDocuments &&
+        mayEdit());
     const identity = {
       documentToken: operation.documentToken,
       targetToken: operation.targetToken,
     };
-    const matches = async (
-      requirePrepared: boolean,
-    ): Promise<boolean | null> => {
-      const match = await this.session.sendMutatingCommand(
-        "Runtime.evaluate",
-        {
-          contextId: context,
-          expression: `globalThis.traycerFieldReader?.matches(${JSON.stringify(requirePrepared ? { ...identity, requirePrepared: true } : identity)})`,
-          returnByValue: true,
-        },
-        undefined,
-      );
-      if (
-        !current() ||
-        !isRecord(match) ||
-        match.exceptionDetails !== undefined ||
-        !isRecord(match.result) ||
-        typeof match.result.value !== "boolean"
-      )
-        return null;
-      return match.result.value;
-    };
+    const matches = (requirePrepared: boolean): string =>
+      `globalThis.traycerFieldReader?.matches(${JSON.stringify(requirePrepared ? { ...identity, requirePrepared: true } : identity)})`;
     const result = async (
       outcome: "applied" | "target-changed",
     ): Promise<BrowserFieldEditResult> => {
-      const unavailable = {
-        outcome: operation.kind === "read" ? "target-changed" : outcome,
-        sample: null,
-      } as const;
-      if (!current() || !this.hasEnabledSubscriber()) return unavailable;
+      // Where a load came in between, the page reports what it can't answer.
+      const unanswered = (): Promise<BrowserFieldEditResult> =>
+        !current() && samePage()
+          ? this.answerFromReports(operation, outcome)
+          : Promise.resolve(this.unavailable(operation, outcome));
+      if (!current() || !this.hasEnabledSubscriber()) return unanswered();
       const observation = new AbortController();
       const invalidate = (): void => observation.abort();
       this.invalidated.add(invalidate);
@@ -679,132 +1048,121 @@ export class BrowserFieldObserver {
           () => this.observe(context),
         );
         if (!current() || result.kind === "expired" || result.value === null)
-          return unavailable;
+          return await unanswered();
         ensureAllowed();
-        return { outcome, sample: result.value };
+        const sample = result.value;
+        this.session.fieldReports.answered(sample);
+        this.session.typedWord.answered(sample.composingStart !== null);
+        return this.shown(operation, outcome, sample);
       } catch (error) {
         // Input has settled. A missing observation cannot undo its effect.
         if (operation.kind !== "read" && outcome === "applied")
-          return unavailable;
+          return this.unavailable(operation, outcome);
         throw error;
       } finally {
         this.invalidated.delete(invalidate);
       }
     };
-    if (operation.kind === "read") {
-      // The next full observation classifies the field and supplies its
-      // identity in one frame. A separate matches() could change reader
-      // state even after an abandoned evaluation finally runs.
-      const snapshot = await result("applied");
-      if (
-        snapshot.sample !== null &&
-        (snapshot.sample.documentToken !== identity.documentToken ||
-          snapshot.sample.targetToken !== identity.targetToken ||
-          snapshot.sample.mode !== "mirrored")
-      )
-        return { ...snapshot, outcome: "target-changed" };
-      return snapshot;
-    }
+    // The next full observation classifies the field and supplies its
+    // identity in one frame. A separate matches() could change reader
+    // state even after an abandoned evaluation finally runs.
+    if (operation.kind === "read") return result("applied");
     // The observer turn orders edits in this guest. Only selection, final
     // target validation and native input need to borrow the window's focus.
     const outcome = await withFocus(
-      async (): Promise<"applied" | "target-changed" | "refused"> => {
-        if (!current()) return "target-changed";
-        if (cancelling) {
-          const matched = await matches(false);
-          if (matched === false) return "refused";
-          if (matched === null) return "target-changed";
-          ensureAllowed();
-          await this.session.sendMutatingCommand(
-            "Input.imeSetComposition",
-            {
-              text: "",
-              selectionStart: 0,
-              selectionEnd: 0,
-            },
-            undefined,
-          );
-          return current() ? "applied" : "target-changed";
-        }
+      async (): Promise<
+        "applied" | "target-changed" | "refused" | "unsent"
+      > => {
+        if (!samePage()) return "target-changed";
+        const { typedWord } = this.session;
         if (operation.kind === "select") {
           ensureAllowed();
-          const selected = await this.session.sendMutatingCommand(
-            "Runtime.evaluate",
-            {
-              contextId: context,
-              expression: `globalThis.traycerFieldReader?.setSelection(${JSON.stringify(operation)})`,
-              returnByValue: true,
-            },
-            undefined,
+          typedWord.touched();
+          const selected = await this.askToSelect(
+            context,
+            `globalThis.traycerFieldReader?.setSelection(${JSON.stringify(operation)})`,
           );
-          return current() &&
-            isRecord(selected) &&
-            isRecord(selected.result) &&
-            selected.result.value === true
+          return current() && readerValue(selected?.answer) === true
             ? "applied"
             : "target-changed";
+        }
+        // A word typed as letters is plain text to the page, which has to
+        // select it before the edit can take its place.
+        const letters = this.replacesOpenWord(operation)
+          ? typedWord.letters()
+          : null;
+        if (letters?.sure === false) return "refused";
+        const unasked = async (): Promise<
+          "applied" | "target-changed" | "unsent"
+        > => {
+          if (!samePage()) return "target-changed";
+          return (await this.sendUnasked(operation, ensureAllowed))
+            ? "applied"
+            : "unsent";
+        };
+        const send = async (): Promise<
+          "applied" | "target-changed" | "refused" | "unsent"
+        > => {
+          const place: TextPlace =
+            letters === null
+              ? preparedPlace(operation)
+              : { selected: "Backspace" };
+          if (!(await this.sendText(operation, place, ensureAllowed)))
+            return this.navigating ? "unsent" : "refused";
+          return samePage() ? "applied" : "target-changed";
+        };
+        if (cancelling && letters === null) {
+          const check = await this.askReader(context, matches(false));
+          if (check === null) return unasked();
+          const matched = readerValue(check.answer);
+          if (!samePage() || typeof matched !== "boolean")
+            return "target-changed";
+          return matched ? send() : "refused";
         }
         const selection = {
           documentToken: operation.documentToken,
           targetToken: operation.targetToken,
-          deleteBefore: operation.deleteBefore,
-          deleteAfter: operation.deleteAfter,
-          replaceComposing: operation.replaceComposing,
+          deleteBefore: letters?.length ?? operation.deleteBefore,
+          deleteAfter: letters === null ? operation.deleteAfter : 0,
+          replaceComposing: operation.replaceComposing && letters === null,
           expectedSelection: operation.expectedSelection,
         };
+        const prepare = `globalThis.traycerFieldReader?.prepareEdit(${JSON.stringify(selection)})`;
         ensureAllowed();
-        const prepared = await this.session.sendMutatingCommand(
-          "Runtime.evaluate",
-          {
-            contextId: context,
-            expression: `globalThis.traycerFieldReader?.prepareEdit(${JSON.stringify(selection)})`,
-            returnByValue: true,
-          },
-          undefined,
-        );
-        if (
-          !current() ||
-          !isRecord(prepared) ||
-          prepared.exceptionDetails !== undefined ||
-          !isRecord(prepared.result) ||
-          typeof prepared.result.value !== "boolean"
-        )
-          return "target-changed";
-        if (!prepared.result.value) return "refused";
-        const matched = await matches(true);
-        if (matched === false) return "refused";
-        if (matched === null) return "target-changed";
-        if (operation.composing) {
-          ensureAllowed();
-          await this.session.sendMutatingCommand(
-            "Input.imeSetComposition",
-            {
-              text: operation.text,
-              selectionStart: operation.text.length,
-              selectionEnd: operation.text.length,
-            },
-            undefined,
-          );
-        } else if (
-          operation.text !== "" ||
-          operation.deleteBefore !== 0 ||
-          operation.deleteAfter !== 0 ||
-          operation.replaceComposing
-        ) {
-          ensureAllowed();
-          await this.session.sendMutatingCommand(
-            "Input.insertText",
-            { text: operation.text },
-            undefined,
-          );
+        // To insert at the caret nothing is selected, so that may come late.
+        const preparation = await (insertsOnly(operation) &&
+        operation.expectedSelection === null
+          ? this.askReader(context, prepare)
+          : this.askToSelect(context, prepare));
+        if (preparation === null) {
+          if (letters === null) return unasked();
+          // The page may have selected the word: keys would delete too much.
+          typedWord.over();
+          return "unsent";
         }
-        return current() ? "applied" : "target-changed";
+        const prepared = readerValue(preparation.answer);
+        if (!samePage() || typeof prepared !== "boolean")
+          return "target-changed";
+        if (!prepared) return "refused";
+        const check = await this.askReader(context, matches(true));
+        // What the edit replaces is selected by now. Without the edit it would
+        // stay selected, and the next letter would replace it.
+        const matched = check === null || readerValue(check.answer);
+        if (!samePage() || typeof matched !== "boolean")
+          return "target-changed";
+        return matched ? send() : "refused";
       },
     );
+    if (outcome === "unsent")
+      return {
+        outcome: "target-changed",
+        sample: null,
+        compositionNotSent: true,
+      };
     if (outcome !== "refused") return result(outcome);
     const refused = await result("target-changed");
     if (
-      current() &&
+      samePage() &&
       operation.kind === "edit" &&
       (refused.sample !== null || (cancelling && !this.hasEnabledSubscriber()))
     )
@@ -837,11 +1195,22 @@ export class BrowserFieldObserver {
         JSON.parse(params.payload),
       );
       if (!parsed.success) return;
+      if (this.isReading()) this.noteReport(parsed.data);
       for (const subscriber of this.subscribers)
         this.deliverBinding(subscriber, parsed.data);
     } catch {
       // Invalid binding payloads do not become field observations.
     }
+  }
+
+  /** What the page says without being asked after the last text. */
+  private noteReport(sample: BrowserFieldReaderSample): void {
+    this.session.fieldReports.reported(sample);
+    this.session.typedWord.reported(sample.composingStart !== null);
+    this.reported = {
+      documentToken: sample.documentToken,
+      targetToken: sample.targetToken,
+    };
   }
 
   private deliverRead(
@@ -866,6 +1235,11 @@ export class BrowserFieldObserver {
     sample: BrowserFieldReaderSample,
   ): void {
     if (!subscriber.enabled) return;
+    // No observation comes while a load runs, so there is none to wait for.
+    if (this.navigating) {
+      this.deliver(subscriber, sample);
+      return;
+    }
     if (
       !subscriber.awaitingInitial &&
       subscriber.lastDocumentToken !== null &&
@@ -902,6 +1276,9 @@ export class BrowserFieldObserver {
     subscriber.lastDocumentToken = sample.documentToken;
     subscriber.lastSampleSeq = sample.sampleSeq;
     if (subscriber.observationGeneration !== null)
-      subscriber.sample(sample, subscriber.observationGeneration);
+      subscriber.sample(
+        this.session.typedWord.shownOpen(sample),
+        subscriber.observationGeneration,
+      );
   }
 }

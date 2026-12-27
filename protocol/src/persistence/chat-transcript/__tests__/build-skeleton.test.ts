@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import type { TranscriptFoldUnit } from "@traycer/protocol/persistence/chat-transcript/row-projection-fold-state";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   chatEventSchema,
@@ -15,6 +17,8 @@ import { extractPlainTextFromComposerJSONContent } from "@traycer/protocol/commo
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   buildRowSkeleton,
+  transcriptFoldUnitSkeleton,
+  transcriptRowBodies,
   type TranscriptPreviewProjection,
 } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import {
@@ -1877,6 +1881,137 @@ describe("assistant record fields in the body fingerprint", () => {
       const edited = split({}, ["before", "after edited"]);
       expect(edited[0]).toBe(base[0]);
       expect(edited[1]).not.toBe(base[1]);
+    });
+
+    describe("the shared digest suffix in a fold unit", () => {
+      function fixture() {
+        const messages = [
+          humanUserMessage({ messageId: "m-steer", timestamp: 5, text: "s" }),
+          turnRecord({ question: openQuestion(true) }, ["before", "after 📝"]),
+        ];
+        const events = [
+          nonMaterializingEvent({ eventId: "one", timestamp: 6 }),
+          nonMaterializingEvent({ eventId: "two", timestamp: 7 }),
+        ];
+        const messageIds = ["m-turn"];
+        const decoratingEventIds = ["one", "absent", "two"];
+        const rows = projectTranscriptRows({
+          messages,
+          events,
+          activeTurnId: null,
+          chatId: "chat-1",
+        });
+        const unit: TranscriptFoldUnit = {
+          unitKey: "t:t-1",
+          messages,
+          events,
+          rows: rows.map((row, entry) => ({
+            order: {
+              section: 0,
+              createdAt: 10,
+              pass: 0,
+              position: 0,
+              entry,
+              slot: 0,
+              card: 0,
+            },
+            unitState: null,
+            descriptor:
+              row.source.kind === "assistant-slice"
+                ? {
+                    ...row,
+                    source: { ...row.source, messageIds, decoratingEventIds },
+                  }
+                : row,
+          })),
+        };
+        expect(unit.rows.map((row) => row.descriptor.source.kind)).toEqual([
+          "assistant-slice",
+          "steer",
+          "assistant-slice",
+        ]);
+        return { unit, events, decoratingEventIds, messageIds };
+      }
+
+      // The plain computation visits every contribution of every row.
+      function check(
+        unit: TranscriptFoldUnit,
+        memo: RecordFingerprintMemo | null,
+      ) {
+        const plain = transcriptRowBodies(
+          unit.rows.map((row) => row.descriptor),
+          unit,
+        );
+        const actual = transcriptFoldUnitSkeleton(unit, previewText, memo);
+        expect(actual).toHaveLength(unit.rows.length);
+        for (const { rowId, bodyDigest, byteLength } of actual) {
+          expect({ bodyDigest, byteLength }).toEqual(plain.get(rowId));
+        }
+        return actual;
+      }
+
+      it("walks the shared lists once, keeping each slice's blocks and length", () => {
+        const { unit, events } = fixture();
+        const memo = new RecordFingerprintMemo();
+        const lookup = vi.spyOn(memo, "lookup");
+        const actual = check(unit, memo);
+        for (const event of events) {
+          expect(
+            lookup.mock.calls.filter(([record]) => record === event),
+          ).toHaveLength(1);
+        }
+        expect(actual[0]?.bodyDigest).not.toBe(actual[2]?.bodyDigest);
+        expect(actual[0]?.byteLength).not.toBe(actual[2]?.byteLength);
+      });
+
+      it("checks both lists when just one slice names different records", () => {
+        const { unit, messageIds, decoratingEventIds } = fixture();
+        for (const lists of [
+          {
+            messageIds: [...messageIds],
+            decoratingEventIds: [...decoratingEventIds],
+          },
+          { messageIds, decoratingEventIds: [...decoratingEventIds].reverse() },
+          { messageIds, decoratingEventIds: ["one", "absent"] },
+          { messageIds: [], decoratingEventIds },
+        ]) {
+          const rows = unit.rows.map((row, i) => {
+            const { descriptor } = row;
+            if (i !== 2 || descriptor.source.kind !== "assistant-slice")
+              return row;
+            return {
+              ...row,
+              descriptor: {
+                ...descriptor,
+                source: { ...descriptor.source, ...lists },
+              },
+            };
+          });
+          check({ ...unit, rows }, new RecordFingerprintMemo());
+        }
+      });
+
+      it("discards the suffix between projections even if the lists are edited in place", () => {
+        const { unit, decoratingEventIds, messageIds } = fixture();
+        const memo = new RecordFingerprintMemo();
+        const original = check(unit, memo);
+        decoratingEventIds.reverse();
+        const reversed = check(unit, memo);
+        expect(reversed[0]?.bodyDigest).not.toBe(original[0]?.bodyDigest);
+        decoratingEventIds.pop();
+        messageIds.pop();
+        check(unit, memo);
+      });
+
+      it("picks up an event edited in place on a fresh projection", () => {
+        const { unit, events } = fixture();
+        const before = check(unit, null);
+        // A record memo assumes immutable records. Exercise a fresh computation
+        // with the very same event and lists, mutating only the event content.
+        Object.assign(events[0]!, { timestamp: 8 });
+        const after = check(unit, null);
+        expect(after[2]?.bodyDigest).not.toBe(before[2]?.bodyDigest);
+      });
     });
   });
 });

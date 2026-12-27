@@ -5,13 +5,17 @@ import {
 } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
-import { dispatchEpicWriteCommand } from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
+import {
+  dispatchEpicWriteCommand,
+  stoppedUnsent,
+} from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import {
-  classifyEpicWriteCommandFailure,
   EpicWriteCommandTransportUnavailableError,
+  isLaneWriteIntent,
   readWriteCommandIntent,
+  type LaneWriteStanding,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { bindTaskStreams } from "@/lib/perf/open-timing";
 import { createLateBoundProjectionTarget } from "@/stores/epics/open-epic/runtime/worker/late-bound-projection-target";
@@ -378,6 +382,7 @@ export function createEpicSessionHandle(
       commandId: string,
       intent: unknown,
       attempt: number,
+      fieldValues: readonly (string | number | null)[] | null,
     ): Promise<WriteCommandOutcome> => {
       const narrowed = readWriteCommandIntent(intent);
       if (narrowed === null) {
@@ -400,18 +405,31 @@ export function createEpicSessionHandle(
         if (hostId === POOL_HOST_ID && transportClosed) {
           throw new EpicWriteCommandTransportUnavailableError();
         }
-        const refusal = created.store
-          .getState()
-          .dispatchLaneWrite(commandId, attempt, narrowed);
-        if (refusal !== null) {
-          return {
-            ok: false,
-            failure: { kind: "rejected", resolution: refusal },
-          };
-        }
+        const standing = (): LaneWriteStanding =>
+          created.store
+            .getState()
+            .laneWriteStanding(commandId, narrowed, fieldValues);
+        const standsNow = standing();
+        if (standsNow !== "send") throw stoppedUnsent(standsNow);
         // The dispatch sends only as `userId`, the account that queued it.
         const sent = await dispatchEpicWriteCommand(
-          { epicId, requester: requesterForHandleHost, owner: userId },
+          {
+            epicId,
+            requester: requesterForHandleHost,
+            owner: userId,
+            ...(isLaneWriteIntent(narrowed) && narrowed.lane !== undefined
+              ? {
+                  lane: {
+                    standing,
+                    handedOff: () => {
+                      created.store
+                        .getState()
+                        .laneWriteHandedOff(commandId, attempt, narrowed);
+                    },
+                  },
+                }
+              : {}),
+          },
           commandId,
           narrowed,
         );
@@ -420,10 +438,9 @@ export function createEpicSessionHandle(
           .laneWriteApplied(commandId, attempt);
         return { ok: true, ...sent, lane };
       } catch (cause: unknown) {
-        return {
-          ok: false,
-          failure: classifyEpicWriteCommandFailure(cause),
-        };
+        return created.store
+          .getState()
+          .writeCommandFailure(commandId, narrowed, cause);
       }
     };
 
@@ -474,8 +491,8 @@ export function createEpicSessionHandle(
       // Classified HERE, on main: an `Error` does not survive structured
       // clone. Keep the send with its waiter until the worker projects the
       // result or a pool replacement claims it.
-      writeCommand: (commandId, intent, attempt) => {
-        const send = sendWriteCommand(commandId, intent, attempt);
+      writeCommand: (commandId, intent, attempt, fieldValues) => {
+        const send = sendWriteCommand(commandId, intent, attempt, fieldValues);
         created.store.getState().retainWriteCommandSend(commandId, send);
         return send;
       },

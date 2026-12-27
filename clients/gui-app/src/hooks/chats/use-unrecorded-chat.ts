@@ -50,12 +50,13 @@ export function useUnrecordedChat(chat: OpenChat): {
   const { stated, asking } = useStatedChat(chat, viewerUserId);
   const conversationWanted = useConversationWanted(chatId);
   const [drawn, setDrawn] = useState(false);
+  const colleague = isOthers(ownerUserId, viewerUserId);
   const asked =
     asking &&
     // What is on screen stays there, also when the chat's record goes.
     !drawn &&
     conversationWanted &&
-    isOthers(ownerUserId, viewerUserId);
+    colleague;
   const late = useLoadDeadline(
     asked && snapshotLoaded ? chatId : null,
     CHAT_ANSWER_WAIT_MS,
@@ -63,12 +64,27 @@ export function useUnrecordedChat(chat: OpenChat): {
   const awaited = asked && !late;
   const drawnNow = snapshotLoaded && !awaited;
   if (drawnNow && !drawn) setDrawn(true);
+  const drawnBefore = useDrawnBeforeStatement(drawnNow, record, stated);
+  // A colleague's first visible rows already determine the fallback view.
+  // Our own chat can still gain a task record and open as a conversation.
+  return {
+    stated,
+    awaited,
+    drawnBefore: drawnBefore && (stated !== undefined || colleague),
+  };
+}
+
+function useDrawnBeforeStatement(
+  drawnNow: boolean,
+  record: ChatProjection | null,
+  stated: StatedChat | undefined,
+): boolean {
   const [drawnBefore, setDrawnBefore] = useState(false);
   const drawnUnstated = drawnNow && record === null && stated === undefined;
   if (drawnUnstated && !drawnBefore) setDrawnBefore(true);
   // A record draws the chat as what it is, whatever was drawn until then.
   if (record !== null && drawnBefore) setDrawnBefore(false);
-  return { stated, awaited, drawnBefore };
+  return drawnBefore;
 }
 
 function isOthers(

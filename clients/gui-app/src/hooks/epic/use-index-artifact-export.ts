@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -43,11 +43,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { displayTitle } from "@/lib/display-title";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
-import {
-  readArtifactPin,
-  useArtifactPinOn,
-  type ArtifactPinView,
-} from "@/stores/epics/artifact-index/use-artifact-pin";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -166,35 +162,6 @@ export function useIndexArtifactExportAvailability(
   const confirmation = useEpicIndexConfirmation(session);
   const body = confirmation !== null && supportsCurrentExportBody(version);
   return { body, plan: body && support === "supported" };
-}
-
-/** A menu can keep its row across a loss of standing, but needs a new answer to export it. */
-export function useIndexArtifactExportRow(
-  session: ArtifactIndexSession,
-  artifactId: string | null,
-): {
-  readonly pin: ArtifactPinView | null;
-  readonly confirmed: boolean;
-} {
-  const pin = useArtifactPinOn(session, artifactId, "row");
-  const confirmation = useEpicIndexConfirmation(session);
-  useEffect(() => {
-    if (
-      artifactId === null ||
-      confirmation === null ||
-      epicIndexConfirmationOf(session) !== confirmation ||
-      session.pinAnswerConfirmed(artifactId) ||
-      readArtifactPin(session, artifactId, "row").state !== "live"
-    ) {
-      return;
-    }
-    session.reanswerPin(artifactId);
-  }, [artifactId, confirmation, session]);
-
-  return {
-    pin,
-    confirmed: artifactId !== null && session.pinAnswerConfirmed(artifactId),
-  };
 }
 
 export function useIndexArtifactExportAvailable(
@@ -348,7 +315,7 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
       )
     )
       return;
-    const pinned = captureSingleExport(authority, session, artifactId);
+    const pinned = captureRowExport(authority, session, artifactId);
     if (pinned === null) return;
     run(
       {
@@ -367,6 +334,42 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
     );
   }
 
+  /** The row and what is nested under it, as one ZIP named after the row. */
+  function startNested(artifactId: string, format: ArtifactExportFormat): void {
+    if (running.current) return;
+    const authority = captureAuthority(handle, session, requester);
+    if (authority !== null && !planSupported(authority.stream)) return;
+    const root =
+      authority?.isCurrent() === true
+        ? captureRowExport(authority, session, artifactId)
+        : null;
+    if (root === null) {
+      toast.error("The export is unavailable.");
+      return;
+    }
+    run(
+      {
+        input: {
+          request: {
+            epicId: session.epicId,
+            selection: {
+              kind: "selection",
+              selection: { positions: [], include: [artifactId], exclude: [] },
+              includeNested: true,
+            },
+          },
+          format,
+          archive: true,
+          archiveTitle: root.title,
+          minimumPlanned: 1,
+        },
+        authority: root.authority,
+        confirm: undefined,
+      },
+      root.release,
+    );
+  }
+
   function run(
     request: IndexExportMutation,
     release: (() => void) | null,
@@ -381,10 +384,15 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
       });
   }
 
-  return { start, startSingle, isPending: mutation.isPending };
+  return { start, startSingle, startNested, isPending: mutation.isPending };
 }
 
-function captureSingleExport(
+/**
+ * The row a press exports, by the index's confirmed answer: its name, and an
+ * authority that ends once that row is gone or its kind or creation time
+ * changes. It says nothing about the rows nested under it.
+ */
+function captureRowExport(
   authority: ExportAuthority,
   session: ArtifactIndexSession,
   artifactId: string,

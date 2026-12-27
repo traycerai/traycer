@@ -40,6 +40,8 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
+import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
+import { selectCloudNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { TaskPanel } from "../task-panel";
@@ -283,6 +285,38 @@ describe("a bot's Failed, on the surfaces the app mounts", () => {
     expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(1);
   });
 
+  it("the task panel marks a bot whose post did not go out with the Failed ping", () => {
+    warmTask();
+    const entry = botServiceEntry({
+      epicId: EPIC_ID,
+      chatId: BOT_ID,
+      updatedAt: 10,
+      stop: { cause: "post_failed", account: null },
+    });
+    answers.byHost.set(HOST_A, {
+      ...selectCloudNotificationIndicators(
+        {
+          [entry.id]: {
+            entryId: entry.id,
+            originHostId: HOST_A,
+            entry: { ...entry, readAt: 10 },
+          },
+        },
+        [EPIC_ID],
+        [BOT_ID],
+      ),
+      complete: true,
+    });
+    const tabId = openTaskWithChatTile(HOST_A);
+
+    render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
+      wrapper: Providers,
+    });
+
+    const row = screen.getByTestId("task-panel-bot-row");
+    expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(1);
+  });
+
   it("the task panel does not read another host's failed turn of a chat with the same id", () => {
     warmTask();
     hostReportsFailure(HOST_B, BOT_ID);
@@ -426,7 +460,6 @@ function hostReportsActivity(
             {
               working: new Set([...turn, ...background]),
               turn: new Set(turn),
-              doing: new Map<string, string>(),
             },
           ],
         ]),

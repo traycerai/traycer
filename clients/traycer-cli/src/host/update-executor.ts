@@ -306,10 +306,11 @@ export function runDesktopStagedApply(
             installed !== null &&
             installGeneration !== null
           ) {
-            await parkDesktopStagedApply(
+            await parkStagedApply(
               options,
               capability,
               staged,
+              null,
               installed.version,
               installGeneration,
             );
@@ -337,23 +338,27 @@ export function runDesktopStagedApply(
   );
 }
 
-async function parkDesktopStagedApply(
+export async function parkStagedApply(
   options: WithCliAttemptExecutorOptions,
   capability: UpdateMutationCapability,
-  staged: DesktopStagedApply,
+  staged: Pick<
+    DesktopStagedApply,
+    "targetVersion" | "stageFingerprint" | "acceptStoreFormatLoss"
+  >,
+  replacing: HostUpdateAttemptIdentity | null,
   installedVersion: string,
   installGeneration: string,
 ): Promise<void> {
   const nowIso = new Date().toISOString();
   const parked = await commitCliExecutorAttemptMutation(capability, options, {
-    kind: "park-staged-apply",
+    kind: replacing === null ? "park-staged-apply" : "replace-automatic-park",
     request: {
       nowIso,
       action: "start",
-      expected: null,
+      expected: replacing,
       newAttemptId: randomUUID(),
       targetVersion: staged.targetVersion,
-      trigger: "manual",
+      trigger: replacing === null ? "manual" : "automatic",
       initialPhase: "preparing",
       initialContinuation: null,
       claim: {

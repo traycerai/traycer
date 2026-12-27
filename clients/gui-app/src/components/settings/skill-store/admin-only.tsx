@@ -1,8 +1,13 @@
 import type { ReactNode } from "react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { cn } from "@/lib/utils";
 import { LOCK_TOOLTIP_MEMBER } from "./skill-dialog-words";
 
-/** A control only an admin may use: anyone else is told so on hover. The control itself is off for them. */
+/**
+ * A control only an admin may use: anyone else is told so on hover and on
+ * focus. The control itself is off for them, as `unavailableAria` has it, so
+ * that the keyboard reaches it.
+ */
 export function AdminOnly(props: {
   readonly reviewer: boolean;
   readonly children: ReactNode;
@@ -14,8 +19,14 @@ export function AdminOnly(props: {
       sideOffset={undefined}
       align="end"
     >
-      {/* A span keeps hover active for the tooltip while the control is off. */}
-      <span className="inline-flex max-w-full">{props.children}</span>
+      <span
+        className={cn(
+          "inline-flex max-w-full",
+          !props.reviewer && "opacity-50",
+        )}
+      >
+        {props.children}
+      </span>
     </TooltipWrapper>
   );
 }

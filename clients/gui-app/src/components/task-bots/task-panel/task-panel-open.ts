@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
-import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+import { appendBlocksToChatDraft } from "@/components/chat/quote/append-quote-to-draft";
 import {
   sameChatIdentity,
   taskChatIdentity,
@@ -31,10 +31,6 @@ import {
 import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import type { EpicCanvasSidebarNodeDragData } from "@/components/epic-canvas/dnd/dnd";
 import { displayTitle } from "@/lib/display-title";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   isOpenableEpicNodeKind,
@@ -215,18 +211,9 @@ export function openBotWithDraft(
   sessionHostId: string,
   text: string,
 ): void {
-  const address = { epicId: taskId, chatId: bot.id };
-  const current = readComposerDraftSnapshot(address);
-  // A null selection puts the caret at the end of the new content.
-  useComposerDraftStore
-    .getState()
-    .replaceDraft(
-      address,
-      appendBlocks(current.content, [
-        { type: "paragraph", content: [{ type: "text", text }] },
-      ]),
-      null,
-    );
+  appendBlocksToChatDraft({ epicId: taskId, chatId: bot.id }, [
+    { type: "paragraph", content: [{ type: "text", text }] },
+  ]);
   openBotTab(taskId, bot, sessionHostId, null);
 }
 

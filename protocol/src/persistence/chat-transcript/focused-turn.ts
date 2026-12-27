@@ -1,13 +1,16 @@
+import { hasOutsideStamp, outsideTurnStopped } from "./outside-activity";
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { codexRetryVisibility } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
-  focusedSandboxCard,
+  drawsRequestCard,
+  focusedWorkDraws,
+  toolDraws,
+  liftedToolCard,
   isUncheckedCommandNoticeId,
   sliceBlockIndicesHomedToCards,
   type FocusedRowClass,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
-import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   sliceSegmentsOf,
   type FocusedSegment,
@@ -48,6 +51,8 @@ export interface FocusedTurnSlice {
 }
 
 export interface FocusedTurnInput {
+  /** The turn decorates an outside message that started it or steered it. */
+  readonly outside?: boolean;
   readonly slices: readonly FocusedTurnSlice[];
   /** The turn's blocks by id, from the turn's own records. */
   readonly blocksById: ReadonlyMap<string, OpenContentBlock>;
@@ -191,6 +196,8 @@ export function focusedTurnSlices(
   }
   const anchor = lastWithFailure ?? lastCandidate;
 
+  const answersOutside = input.outside === true || blocks.some(hasOutsideStamp);
+  const stopped = answersOutside && outsideTurnStopped(input.events);
   const models = new Map<number, FocusedSliceModel>();
   for (const entry of entries) {
     const segments = sliceSegments.get(entry.chunkIndex) ?? [];
@@ -206,6 +213,9 @@ export function focusedTurnSlices(
         hiddenSlices.has(entry.chunkIndex),
         anchorHere ? anchor.id : null,
         routingSettledNoticeId,
+        input.outside === true,
+        answersOutside,
+        stopped && entry === entries.at(-1),
       ),
     );
   }
@@ -272,6 +282,9 @@ function sliceModelOf(
   hidden: boolean,
   manualRungAnchorId: string | null,
   routingSettledNoticeId: string | null,
+  outside: boolean,
+  retainApproval: boolean,
+  stopped: boolean,
 ): FocusedSliceModel {
   const drawnIds: string[] = [];
   const pendingInterviewIds: string[] = [];
@@ -281,7 +294,7 @@ function sliceModelOf(
   const exchangeAgentIds = new Set<string>();
   // A recovery reply the bots view draws from the agent's own text, with
   // the images that text resolves: only the whole row carries them.
-  let wholeRow = false;
+  let wholeRow = stopped;
   if (!hidden) {
     // The bots view pairs the bot's reaction, or its clear, on a call under a
     // card as it does a top-level one (`pairCourierReactions` walks the
@@ -307,9 +320,6 @@ function sliceModelOf(
         case "card":
           drawnIds.push(...liftedIds(segment.children));
           break;
-        case "artifact_operation":
-          drawnIds.push(segment.id);
-          break;
         case "interview":
           if (block.type !== "interview") break;
           if (block.metadata?.["forkedWithoutAnswer"] === true) break;
@@ -327,14 +337,6 @@ function sliceModelOf(
           if (block.decision === null) pendingApprovalIds.push(segment.id);
           else if (!isRepeatWaitingOnRequest(block)) drawnIds.push(segment.id);
           break;
-        case "file_change":
-          if (
-            block.type === "file_change" &&
-            (block.request ?? null) !== null
-          ) {
-            drawnIds.push(segment.id);
-          }
-          break;
         case "error":
           if (segment.id === manualRungAnchorId) drawnIds.push(segment.id);
           break;
@@ -346,17 +348,18 @@ function sliceModelOf(
             drawnIds.push(segment.id);
           }
           break;
+        case "artifact_operation":
+        case "file_change":
         case "text":
-          if (block.type === "text" && block.externalReply !== undefined) {
-            wholeRow = true;
-          }
-          break;
         case "command":
         case "reasoning":
         case "todo":
         case "plan":
         case "compaction":
         case "autonomous_resume":
+          if (block.type === "text" && block.externalReply !== undefined)
+            wholeRow = true;
+          else if (focusedWorkDraws(block)) drawnIds.push(segment.id);
           break;
       }
     }
@@ -365,9 +368,11 @@ function sliceModelOf(
     focusedClass: sliceClassOf(
       wholeRow,
       drawnIds,
-      pendingInterviewIds,
+      pendingInterviewIds.length > 0 ||
+        (retainApproval && pendingApprovalIds.length > 0),
       decorationIds,
       exchangeIds,
+      outside,
     ),
     hidden,
     segments,
@@ -412,27 +417,22 @@ function botReactionIds(segment: FocusedSegment): string[] {
 function sliceClassOf(
   wholeRow: boolean,
   drawnIds: readonly string[],
-  pendingInterviewIds: readonly string[],
+  pending: boolean,
   decorationIds: readonly string[],
   exchangeIds: readonly string[],
+  outside: boolean,
 ): FocusedRowClass {
   if (wholeRow) return "full";
   if (drawnIds.length > 0) return "drawn";
-  if (pendingInterviewIds.length > 0) return "pending";
-  if (decorationIds.length > 0) return "decoration";
+  if (pending) return "pending";
+  // Only assistant slices carry the turn's events. Even a private read or
+  // an exchange hidden from this viewer can decide an outside message's fold.
+  if (outside || decorationIds.length > 0) return "decoration";
   if (exchangeIds.length > 0) return "exchange";
   return "none";
 }
 
 type ToolCallBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
-
-/** A call drawn as the card of the request it raised, whatever else it carries. */
-function drawsRequest(block: ToolCallBlock): boolean {
-  const request = block.request ?? null;
-  return (
-    request !== null && (request.input !== null || request.secret !== null)
-  );
-}
 
 /**
  * `agentReceiverOf`: the agent a top-level send to another agent went to, or
@@ -440,7 +440,7 @@ function drawsRequest(block: ToolCallBlock): boolean {
  * a send is its line or nothing, whatever other stamp it carries.
  */
 function exchangeReceiverOf(block: ToolCallBlock): string | null {
-  if (drawsRequest(block)) return null;
+  if (drawsRequestCard(block)) return null;
   const send = block.agentMessageSend ?? null;
   if (send === null || isSendToPerson(send)) return null;
   return block.agentMessageReceipt?.receiverAgentId ?? send.receiverAgentId;
@@ -458,34 +458,12 @@ function hasSendOutcome(block: ToolCallBlock): boolean {
   return block.status === "errored" && !block.stopped;
 }
 
-/** `projectToolSegment`: a top-level call the bots view draws. */
-function toolDraws(block: ToolCallBlock): boolean {
-  if (drawsRequest(block)) return true;
-  const message = personMessageOf(block);
-  if (message !== null) return message.reached;
-  return liftedToolCard(block);
-}
-
-/** A host card that survives the removal of a subagent's private work. */
-function liftedToolCard(block: ToolCallBlock): boolean {
-  if ((block.artifact ?? null) !== null || block.skillChange !== undefined)
-    return true;
-  if (drawsRequest(block)) return false;
-  return (
-    (block.agentMessageSend ?? null) === null &&
-    (block.triggerProposal !== undefined ||
-      block.deferredTriggerProposal !== undefined ||
-      block.connectorProposal !== undefined ||
-      focusedSandboxCard(block) !== null ||
-      dashboardPreviewCall(block) !== null)
-  );
-}
-
 /**
  * `nestedKeptCalls`: what a card shows the person of its children, at any
  * depth: a call to the person (as `projectToolSegment` decides it) and a
- * call stamped with an artifact, a skill change, a proposal or a created
- * sandbox, or one that made a dashboard preview.
+ * call stamped with an artifact, a skill change, a proposal, a webhook card, a
+ * created sandbox or a post or quiet line of a conversation outside Traycer, or
+ * one that made a dashboard preview.
  */
 function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
   return children.flatMap((child) => {

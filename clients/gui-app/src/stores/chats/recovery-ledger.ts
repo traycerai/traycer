@@ -55,6 +55,9 @@ import type { RangeDeclaration } from "@/stores/chats/range-record-cache";
  */
 
 export const MAX_OUTSTANDING_HYDRATION_REQUESTS = 8;
+// A folded screen can have a separate gap for every visible body. Never
+// coalesce these across the intervening lines of collapsed activity.
+export const MAX_FOLDED_SCREEN_READS = 64;
 
 /** The indexed body this passive read set out to confirm. */
 export interface PassiveRangeRead {
@@ -67,6 +70,9 @@ export interface PassiveRangeRead {
 
 export interface RecoveryRangeEntry {
   readonly scope: "range";
+  readonly foldedOpening?: boolean | undefined;
+  /** Original wire coordinate while unchanged rows cross one or more suffixes. */
+  readonly requestedEpoch?: number;
   readonly requestId: string;
   readonly epoch: number;
   readonly range: OrdinalRange;
@@ -125,6 +131,7 @@ export interface RecoveryLedger {
    * trust is outlawed; an unrecorded response is discarded, never seated.
    */
   readonly openRange: (input: {
+    readonly foldedOpening?: boolean | undefined;
     readonly requestId: string;
     readonly epoch: number;
     readonly range: OrdinalRange;
@@ -190,6 +197,7 @@ export interface RecoveryLedger {
   readonly authorityBoundary: (input: {
     readonly epoch: number;
     readonly announcesRebuild: boolean;
+    readonly keepRequests?: ReadonlySet<string>;
   }) => void;
   /** `skeletonComplete` became true for this epoch - the rebuild delivered. */
   readonly skeletonCompleted: (epoch: number) => void;
@@ -335,6 +343,7 @@ export function createRecoveryLedger(
     openRange: (input) => {
       ranges.set(input.requestId, {
         scope: "range",
+        foldedOpening: input.foldedOpening,
         requestId: input.requestId,
         epoch: input.epoch,
         range: input.range,
@@ -348,8 +357,13 @@ export function createRecoveryLedger(
       // Evict one MORE than the overflow so the caller's single replacement
       // request fits back under the cap without evicting again - the wider
       // request replaces the evicted obligations one-for-many, never chains.
-      if (ranges.size > MAX_OUTSTANDING_HYDRATION_REQUESTS) {
-        const evictCount = ranges.size - MAX_OUTSTANDING_HYDRATION_REQUESTS + 1;
+      const limit =
+        ranges.size > MAX_OUTSTANDING_HYDRATION_REQUESTS &&
+        [...ranges.values()].some((read) => read.foldedOpening)
+          ? MAX_FOLDED_SCREEN_READS
+          : MAX_OUTSTANDING_HYDRATION_REQUESTS;
+      if (ranges.size > limit) {
+        const evictCount = ranges.size - limit + 1;
         for (let index = 0; index < evictCount; index += 1) {
           // Map iterates in insertion order, so this is the oldest entry.
           const oldest = ranges.keys().next();
@@ -478,7 +492,24 @@ export function createRecoveryLedger(
     },
     hasOpenRanges: () => ranges.size > 0,
     authorityBoundary: (input) => {
-      clearRanges();
+      if (!input.keepRequests?.size) clearRanges();
+      else {
+        const removed: RecoveryRangeEntry[] = [];
+        for (const [id, entry] of ranges) {
+          if (input.keepRequests.has(id)) {
+            ranges.set(id, {
+              ...entry,
+              requestedEpoch: entry.requestedEpoch ?? entry.epoch,
+              epoch: input.epoch,
+            });
+          } else {
+            removed.push(entry);
+            ranges.delete(id);
+          }
+        }
+        retireIndexedBodyRevisions();
+        endDeclarations(removed);
+      }
       // The boundary is what the resnapshot asked for - its entries close,
       // whichever epoch asked (an epoch change replaces old-epoch entries by
       // definition, and a same-epoch rebuild answers the same obligation).

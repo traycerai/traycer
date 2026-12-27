@@ -1,5 +1,11 @@
 import { useLayoutEffect, type ReactNode } from "react";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
@@ -8,6 +14,8 @@ import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-
 import { EMPTY_RECORD_STAND_INS } from "@/stores/epics/open-epic/types";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useFiledNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import { useNeedsYouConversations } from "../task-needs-you-counts";
 import { TaskNeedsYouCountsScope } from "../task-needs-you-counts-scope";
 import { useTaskNeedsYouReading } from "../task-needs-you-reading";
 import { cloudRow } from "./strip-sections-fixture";
@@ -198,5 +206,110 @@ describe("TaskNeedsYouCountsScope", () => {
     );
     await waitFor(() => expect(readings.length).toBeGreaterThan(0));
     expect(readings).toEqual([1]);
+  });
+});
+
+describe("an unopened task's workers", () => {
+  beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
+    coolAllEpics();
+  });
+
+  afterEach(() => {
+    cleanup();
+    useCloudNotificationsStore.getState().reset();
+  });
+
+  it("counts two workers of one bot as one conversation on the task", () => {
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: ["first-worker", "second-worker"].map((entryId, index) =>
+          cloudRow({
+            entryId,
+            at: 1000 - index,
+            epicId: "task-a",
+            entry: {
+              kind: "approval.requested",
+              agentTitle: entryId,
+              workerBot: { chatId: "docs-bot", title: "Docs bot" },
+            },
+          }),
+        ),
+        summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+        version: 1,
+      });
+      useCloudNotificationsStore.setState({ connectionState: "connected" });
+    });
+
+    const readings: Array<number | null> = [];
+    render(
+      <ReadingList
+        epicIds={["task-a"]}
+        observe={(_epicId, count) => {
+          readings.push(count);
+        }}
+      />,
+    );
+
+    expect(readings.at(-1)).toBe(1);
+  });
+});
+
+describe("useNeedsYouConversations", () => {
+  beforeEach(() => {
+    useCloudNotificationsStore.getState().reset();
+    coolAllEpics();
+  });
+
+  afterEach(() => {
+    cleanup();
+    coolAllEpics();
+    useCloudNotificationsStore.getState().reset();
+  });
+
+  it("holds a worker's request with its bot's, and drops an archived bot's", () => {
+    warmEpic("task-a", [
+      chatProjection("chat-bot", { chatKind: "bot" }),
+      chatProjection("chat-worker", {
+        chatKind: "agent",
+        parentId: "chat-bot",
+      }),
+      chatProjection("chat-archived", { chatKind: "bot", archivedAt: 1 }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek("task-a");
+    if (handle === null) throw new Error("task A did not open");
+    act(() => {
+      handle.store.setState({ chatRecordListAuthoritative: true });
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: ["worker", "bot", "archived"].map((entryId, index) =>
+          cloudRow({
+            entryId,
+            at: 1000 - index,
+            epicId: "task-a",
+            entry: { kind: "approval.requested", agentTitle: entryId },
+          }),
+        ),
+        summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
+        version: 1,
+      });
+    });
+
+    const { result } = renderHook(
+      () => useNeedsYouConversations(useFiledNeedsYouItems("all")),
+      {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <NotificationFeedModeContext.Provider value="cloud">
+            {props.children}
+          </NotificationFeedModeContext.Provider>
+        ),
+      },
+    );
+
+    expect(
+      result.current.map((conversation) => [
+        conversation.item.row.feedId,
+        conversation.items.map((item) => item.row.feedId),
+      ]),
+    ).toEqual([["cloud:worker", ["cloud:worker", "cloud:bot"]]]);
   });
 });

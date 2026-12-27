@@ -228,7 +228,7 @@ function reportTurns(chatIds: ReadonlyArray<string>): void {
   const working = new Set(chatIds);
   act(() => {
     __setHostAgentActivityHealthForTests(HOST, {
-      byEpic: new Map([[EPIC, { working, turn: working, doing: new Map() }]]),
+      byEpic: new Map([[EPIC, { working, turn: working }]]),
     });
   });
 }

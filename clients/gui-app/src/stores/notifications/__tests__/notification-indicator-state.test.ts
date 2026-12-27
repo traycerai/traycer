@@ -6,7 +6,7 @@ import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV114,
+  HostNotificationsCloudFeedRowV116,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -362,6 +362,84 @@ describe("cloud notification indicator derivation", () => {
     return Object.fromEntries(rows.map((entry) => [entry.entryId, entry]));
   }
 
+  it.each([
+    {
+      state: "an open credits",
+      cause: "credits" as const,
+      resolvedAt: null,
+      approval: true,
+      failure: false,
+    },
+    {
+      state: "a resolved credits",
+      cause: "credits" as const,
+      resolvedAt: 2,
+      approval: false,
+      failure: false,
+    },
+    {
+      state: "an open, read failed-post",
+      cause: "post_failed" as const,
+      resolvedAt: null,
+      approval: false,
+      failure: true,
+    },
+    {
+      state: "a resolved failed-post",
+      cause: "post_failed" as const,
+      resolvedAt: 2,
+      approval: false,
+      failure: false,
+    },
+  ])(
+    "lights pendingApproval ($approval) and unreadFailure ($failure) for $state bot.service row",
+    ({ cause, resolvedAt, approval, failure }) => {
+      const row: HostNotificationsCloudFeedRowV116 = {
+        entryId: "bot-service-1",
+        originHostId: "host-b",
+        coalesceKey: "bot.service:chat-1",
+        entry: {
+          id: "bot-service-1",
+          updatedAt: 1,
+          readAt: 1,
+          kind: "bot.service",
+          sourceRef: null,
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt,
+          epicId: "epic-1",
+          chatId: "chat-1",
+          payload: {
+            kind: "bot_service",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            chatTitle: "Chat",
+            taskTitle: "Epic",
+            service: "slack",
+            cause,
+            account: null,
+          },
+        },
+        presentation: { epicTitle: null, chatTitle: null },
+      };
+
+      const result = selectCloudNotificationIndicators(
+        { [row.entryId]: row },
+        ["epic-1"],
+        ["chat-1"],
+      );
+
+      for (const states of [result.epics, result.chats]) {
+        expect(
+          Object.values(states).some((state) => state.pendingApproval),
+        ).toBe(approval);
+        expect(Object.values(states).some((state) => state.unreadFailure)).toBe(
+          failure,
+        );
+      }
+    },
+  );
+
   it("lights the question glyph for an agent's question request and approval for its permission request", () => {
     const opened = (
       chatId: string,
@@ -450,7 +528,7 @@ describe("cloud notification indicator derivation", () => {
   });
 
   it("keeps an unread waiting review count out of task and chat indicators", () => {
-    const pending: HostNotificationsCloudFeedRowV114 = {
+    const pending: HostNotificationsCloudFeedRowV116 = {
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",

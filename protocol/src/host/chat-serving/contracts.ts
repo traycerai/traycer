@@ -29,9 +29,9 @@ export const chatServingSubscribeV10 = defineStreamRpcContract({
  * host without it is a host that cannot continue a chat, and the app does not
  * offer it as a destination.
  */
-export const chatContinueHereV11 = defineRpcContract({
+export const chatContinueHereV12 = defineRpcContract({
   method: "chat.continueHere",
-  schemaVersion: { major: 1, minor: 1 } as const,
+  schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: chatContinueHereRequestSchema,
   responseSchema: chatContinueHereResponseSchema,
 });

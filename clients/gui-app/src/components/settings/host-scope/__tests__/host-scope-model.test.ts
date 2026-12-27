@@ -1,3 +1,5 @@
+import { hostRowDemotion } from "../host-scope-status";
+import { hostSwitcherChoices } from "../host-switcher-choices";
 import { describe, expect, it } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
@@ -258,6 +260,42 @@ describe("buildHostScopeOptions connectable — composed against real mapped ent
     });
     return option;
   }
+
+  it.each([
+    ["connectable", "Update required", "needs-update"],
+    ["offline", "Offline", null],
+  ] as const)(
+    "explains a %s 1.x computer in Settings, the picker and its info",
+    (connectivity, label, demotion) => {
+      const item = mappedItem("Old Mac", connectivity);
+      const host = buildMapped(
+        {
+          ...item,
+          status: { ...item.status, appVersion: "1.5.5-staging.345.gecc5e7f" },
+        },
+        false,
+      );
+      expect(host.connectable).toBe(false);
+      const [choice] = hostSwitcherChoices(
+        {
+          hosts: [host],
+          composer: null,
+          action: null,
+          intent: "bind",
+          refusalByHostId: new Map(),
+          inertExceptHostId: null,
+          disabled: false,
+        },
+        null,
+      ).rows;
+      expect(choice.compactLabel).toBe(label);
+      expect(choice.info?.host.health.label).toBe(label);
+      expect(choice.detail ?? "").not.toContain("Unavailable");
+      expect(
+        hostRowDemotion({ host, readRefused: true, outdated: false }),
+      ).toBe(demotion);
+    },
+  );
 
   it("is connectable for a host the cloud reports connectable, with or without a session", () => {
     const connectable = mappedItem("Desktop", "connectable");
@@ -572,6 +610,35 @@ describe("buildHostScopeOptions settingUp", () => {
     const remote = options.find((o) => o.hostId === "remote-host");
     expect(local?.settingUp).toBe(true);
     expect(remote?.settingUp).toBe(false);
+  });
+
+  it("keeps the local 1.x host setting up until its replacement finishes", () => {
+    const [host] = buildHostScopeOptions({
+      leases: [{ hostId: "host-a", status: "connecting", dead: null }],
+      authorityAttached: true,
+      directory: [entry({ kind: "local", version: "1.5.4" })],
+      registry: [registryItem("Local")],
+      localHostId: "host-a",
+      activeHostId: "host-a",
+      localService: {
+        state: "running",
+        version: "1.5.4",
+        listenUrl: null,
+        pid: null,
+      },
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: true,
+      localHostTerminalRunNote: null,
+      sandboxes: null,
+      sandboxListFailed: false,
+      nowMs: 0,
+    });
+    expect(host.health.state).toBe("online");
+    expect(
+      hostRowDemotion({ host, readRefused: false, outdated: false }),
+    ).toBeNull();
+    expect(composerComputerSubLine(host, false)).toContain("Setting up");
   });
 
   it("marks nothing when the lane is idle", () => {

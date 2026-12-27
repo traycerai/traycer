@@ -1,5 +1,6 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
+import { holdWaitingPrompts } from "@/stores/notifications/__tests__/waiting-prompts-fixture";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useState } from "react";
 import { RateLimitIconButton } from "@/components/layout/header/rate-limit-icon";
 import { ResourceMonitorPopover } from "@/components/resources/resource-monitor-popover";
@@ -84,7 +85,9 @@ const width = params.get("width");
 const duo = params.has("duo");
 if (duo) {
   useAuthStore.setState({ status: "signed-in" });
-  useNeedsYouTaskCountStore.setState({ count: 2 });
+  holdWaitingPrompts(2, { unreadCount: 0, attentionCount: 0 });
+  // No host summary: the bell's own state stays unknown under the amber mark.
+  useHostNotificationsStore.getState().markSummaryUnknown();
   setMobileAppPlatform("ios");
   setPhoneLayoutOnly(true);
   document.documentElement.style.setProperty("--safe-area-inset-right", "84px");

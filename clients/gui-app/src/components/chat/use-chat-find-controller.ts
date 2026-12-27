@@ -37,6 +37,9 @@ import { useScopedChatSession } from "@/components/chat/use-open-chat-requests";
 import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
+import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
+import { useProposalFindText } from "@/components/chat/segments/use-proposal-find-text";
 import { useCourierNames } from "@/components/courier/use-courier-names";
 import { useThreadOpening } from "@/components/courier/use-thread-opening";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -155,11 +158,9 @@ interface ChatFindControllerArgs {
     then: () => void,
     onCancel: () => void,
   ) => "revealing" | "blocked" | "unchanged";
-  /**
-   * Opens the closed fold over an old conversation when it holds this row, so
-   * the landing that follows finds the row listed.
-   */
-  readonly openFoldOverRow: (messageId: string) => void;
+  readonly pieces?: FoldedOutsideRows["pieces"];
+  /** True while the row is being added to the list by opening its container. */
+  readonly openFoldOverRow: (messageId: string, rowKey: string) => boolean;
   readonly getScroller: () => HTMLElement | null;
   /** Calls afterSettle only once row navigation can no longer correct the scroll. */
   readonly scrollToLocation: (
@@ -269,11 +270,20 @@ export function useChatFindController(
   const queuePauseReasonSupport = useTranscriptQueuePauseReasonSupport();
   const readChipLabels = useReferenceChipLabels();
   const readCourierNames = useCourierNames();
+  const botName = outsideBotName(useOutsideBot());
+  const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
+  const proposalText = useProposalFindText(
+    useCallback(() => {
+      chatFindAdapterRef.current?.notifyRowsChanged();
+    }, []),
+  );
   const threadOpening = useThreadOpening();
   const session = useScopedChatSession();
   // Read when the adapter asks. Any of them taken in directly would register a
   // new adapter as it changes, and drop the search the old one is holding.
   const latest = {
+    pieces: args.pieces,
+    botName,
     drawnReplyQuote,
     getFindPlacement,
     getFirstRowKey,
@@ -285,6 +295,7 @@ export function useChatFindController(
     queuePauseReasonSupport,
     readChipLabels,
     readCourierNames,
+    proposalText,
     requestIndexJump,
     requestIndexRead,
     session,
@@ -296,7 +307,6 @@ export function useChatFindController(
     latestRef.current = latest;
   });
 
-  const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
   const activeFindRevealRef = useRef<ChatFindRevealTarget | null>(null);
   const findRevealGenerationRef = useRef(0);
   const findRevealFrameRef = useRef<number | null>(null);
@@ -599,6 +609,12 @@ export function useChatFindController(
           target.unitId,
         );
         if (unitRoot === null) {
+          // Opening old history can expose another closed line. The rescan
+          // supplies its split row key before this step runs on the new list.
+          if (
+            latestRef.current.openFoldOverRow(target.messageId, target.rowKey)
+          )
+            return;
           findRowNavigationPendingRef.current = true;
           scrollToMessageForFindRef.current(
             target.messageId,
@@ -690,13 +706,20 @@ export function useChatFindController(
       // own `maintainVisibleContentPosition`, unconditionally enabled - no
       // bespoke scroll-preservation wrapper needed here.
       applyFindOpenedTarget(target, true);
-      latestRef.current.openFoldOverRow(target.messageId);
       cancelFindRevealFrame();
+      if (latestRef.current.openFoldOverRow(target.messageId, target.rowKey)) {
+        // Resume on the list commit, once the row can be located.
+        findRowNavigationPendingRef.current = false;
+        findRevealSkipUnitScrollRef.current = false;
+        return;
+      }
       findRevealFrameRef.current = window.requestAnimationFrame(() => {
         findRevealFrameRef.current = null;
         if (findRevealGenerationRef.current !== generation) return;
+        const current = activeFindRevealRef.current;
+        if (current === null) return;
         if (!sameUnit) {
-          scrollToMessageForFind(target.messageId, target.rowKey, () => {
+          scrollToMessageForFind(current.messageId, current.rowKey, () => {
             if (findRevealGenerationRef.current !== generation) return;
             findRowNavigationPendingRef.current = false;
             scheduleFindRevealStep(generation, false);
@@ -716,7 +739,12 @@ export function useChatFindController(
 
   const requestFindReconcile = useCallback(
     (target: ChatFindReconcileTarget): void => {
-      // Passive streaming resync of an already-active target.
+      const active = activeFindRevealRef.current;
+      if (
+        active?.matchKey === target.matchKey &&
+        active.rowKey !== target.rowKey
+      )
+        activeFindRevealRef.current = { ...active, rowKey: target.rowKey };
       applyFindOpenedTarget(target, false);
     },
     [applyFindOpenedTarget],
@@ -727,6 +755,8 @@ export function useChatFindController(
   useLayoutEffect(() => {
     chatFindAdapterRef.current?.notifyRowsChanged();
   }, [
+    args.pieces,
+    botName,
     backgroundToolBlockIds,
     drawnReplyQuote,
     isBotConversationRow,
@@ -761,12 +791,14 @@ export function useChatFindController(
         );
         const reading: ChatFindUnitReading = {
           tileInstanceId: instanceId,
+          outsideBotName: latestRef.current.botName,
           markdownText: markdownTexts.forSearch(
             query,
             latestRef.current.readChipLabels(),
           ),
           shownPath: (path) => shownPath(path, roots),
           courierNames: latestRef.current.readCourierNames(),
+          proposalText: latestRef.current.proposalText,
         };
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
@@ -780,6 +812,7 @@ export function useChatFindController(
           instanceId,
           backgroundToolBlockIdsRef.current,
           {
+            pieces: latestRef.current.pieces,
             hideReasoning: !isThinkingShown(),
             queuePauseReasonProtocolSupported:
               latestRef.current.queuePauseReasonSupport,

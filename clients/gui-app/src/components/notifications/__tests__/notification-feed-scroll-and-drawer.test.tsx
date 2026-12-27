@@ -343,8 +343,11 @@ function hostEntry(
     chatId: "chat-1",
   };
   if (shape === "prompt") {
+    // Each prompt waits in a chat of its own: one Needs you row apiece.
+    const chatId = `chat-of-${id}`;
     return {
       ...base,
+      chatId,
       kind: "approval.requested",
       severity: "needs_action",
       outcome: null,
@@ -352,7 +355,7 @@ function hostEntry(
       payload: {
         kind: "approval",
         epicId: "epic-1",
-        chatId: "chat-1",
+        chatId,
         chatTitle: "Deploy checkout fix",
         taskTitle: "Checkout notification title",
         approvalId: id,
@@ -632,14 +635,16 @@ describe('NotificationsPopover desktop bell (variant="center")', () => {
     bindHostClient();
     const onNavigate = vi.fn();
     applyHostSnapshot([
-      hostEntry("prompt", "p-1", NOW, null),
+      hostEntry("failure", "f-0", NOW, null),
       hostEntry("failure", "f-1", NOW - 1_000, null),
     ]);
 
     const { shell, scrollport } = await renderPopover("center", onNavigate);
     const attention = sectionByHeading(shell, "Needs attention");
-    const promptRow = requireByFeedId(attention, hostFeedId("p-1"));
-    const markReadBtn = within(promptRow).getByTestId("notification-mark-read");
+    const leavingRow = requireByFeedId(attention, hostFeedId("f-0"));
+    const markReadBtn = within(leavingRow).getByTestId(
+      "notification-mark-read",
+    );
     focusElement(markReadBtn);
     expect(document.activeElement).toBe(markReadBtn);
     fireEvent.click(markReadBtn);
@@ -652,9 +657,9 @@ describe('NotificationsPopover desktop bell (variant="center")', () => {
     const departingRow = await waitFor(() => {
       expect(markReadCalls()).toHaveLength(1);
       const recent = sectionByHeading(shell, "Recent activity");
-      const row = requireByFeedId(attention, hostFeedId("p-1"));
+      const row = requireByFeedId(attention, hostFeedId("f-0"));
       expect(row.getAttribute("data-notification-departing")).toBe("");
-      const liveCopy = requireByFeedId(recent, hostFeedId("p-1"));
+      const liveCopy = requireByFeedId(recent, hostFeedId("f-0"));
       expect(
         within(liveCopy).getByTestId("notification-relocation-highlight"),
       ).not.toBeNull();
@@ -665,7 +670,7 @@ describe('NotificationsPopover desktop bell (variant="center")', () => {
 
     const liveCopy = requireByFeedId(
       sectionByHeading(shell, "Recent activity"),
-      hostFeedId("p-1"),
+      hostFeedId("f-0"),
     );
     const restoreMetricsRects = overrideDescriptor(
       HTMLElement.prototype,
@@ -682,7 +687,7 @@ describe('NotificationsPopover desktop bell (variant="center")', () => {
       },
     );
     restoreRects = restoreMetricsRects;
-    expect(collectFeedRowMetrics(scrollport).get(hostFeedId("p-1"))).toEqual({
+    expect(collectFeedRowMetrics(scrollport).get(hostFeedId("f-0"))).toEqual({
       offsetTopPx: 184,
       heightPx: 76,
     });

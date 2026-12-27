@@ -53,6 +53,10 @@ import {
 } from "./mirrored-draft-delivery-test-support";
 import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
+// The first window transforms the entire chat session. Let Vitest do
+// that once at collection. Each launch still resets and imports its own stores.
+await import("@/stores/chats/__tests__/chat-session-test-support");
+
 it.each([
   ["present", "bound"],
   ["absent", "bound"],
@@ -216,7 +220,7 @@ it("returns a refused sandbox fallback to its chat composer and owes the origina
 it.each(["closed", "open", "occupied", "redirected"] as const)(
   "returns a sandbox opening whose task composer is %s",
   async (composer) => {
-    const { main, ledger } = await start();
+    const { main, ledger } = await harness.startMain();
     const sendsFs = new FaultyLandingSendsFs();
     const sends = await UndeliveredSendsTestMain.attach({
       service: main.service,
@@ -375,11 +379,14 @@ it.each(["closed", "open", "occupied", "redirected"] as const)(
           composer === "redirected"
             ? resumePendingSandboxMessageReturn(sandboxSendId)
             : undefined;
-        await vi.waitFor(async () => {
-          await ledger.disk.flush();
-          await main.flush();
-          expect(sends.read(mailboxKey)).toBe("null");
-        });
+        await vi.waitFor(
+          async () => {
+            await ledger.disk.flush();
+            await main.flush();
+            expect(sends.read(mailboxKey)).toBe("null");
+          },
+          { interval: 5 },
+        );
         if (resumed)
           expect(await resumed).toEqual({
             kind: "landing-draft",
@@ -449,11 +456,14 @@ it.each(["closed", "open", "occupied", "redirected"] as const)(
         kind: "task",
         epicId: address.epicId,
       });
-      await vi.waitFor(async () => {
-        await ledger.disk.flush();
-        await main.flush();
-        expect(sends.read(mailboxKey)).toBe("null");
-      });
+      await vi.waitFor(
+        async () => {
+          await ledger.disk.flush();
+          await main.flush();
+          expect(sends.read(mailboxKey)).toBe("null");
+        },
+        { interval: 5 },
+      );
       expect(window.firstSnapshot().landingDrafts).toEqual([]);
       expect(ledger.view().deliveries).toEqual([]);
       expect(
@@ -471,7 +481,7 @@ it.each(["closed", "open", "occupied", "redirected"] as const)(
 );
 
 it("keeps a bound sandbox take and mailbox until the composer batch is durable", async () => {
-  const { main, ledger } = await start();
+  const { main, ledger } = await harness.startMain();
   const sends = await UndeliveredSendsTestMain.attach({
     service: main.service,
     folder: main.directory,
@@ -529,6 +539,7 @@ it("keeps a bound sandbox take and mailbox until the composer batch is durable",
   try {
     await vi.waitFor(() => expect(reachedSave).toHaveBeenCalled(), {
       timeout: 1_000,
+      interval: 5,
     });
     expect(ledger.view().deliveries).toEqual([]);
     expect(savedLandingSends(main.directory)).toContain(sandboxSendId);
@@ -709,18 +720,21 @@ it.each([
         expect(serialized).toContain("An image was not saved with it");
       }
     };
-    await vi.waitFor(async () => {
-      await ledger.disk.flush();
-      await main.flush();
-      expect(window.firstSnapshot().landingDrafts).toMatchObject([
-        { id: recoveryId, closed: true },
-      ]);
-      expectRecoveryNotice(window.firstSnapshot().landingDrafts);
-      expect(port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
-      expect(ledger.view().deliveries).toMatchObject([
-        { draftId, deleteTarget: target },
-      ]);
-    });
+    await vi.waitFor(
+      async () => {
+        await ledger.disk.flush();
+        await main.flush();
+        expect(window.firstSnapshot().landingDrafts).toMatchObject([
+          { id: recoveryId, closed: true },
+        ]);
+        expectRecoveryNotice(window.firstSnapshot().landingDrafts);
+        expect(port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+        expect(ledger.view().deliveries).toMatchObject([
+          { draftId, deleteTarget: target },
+        ]);
+      },
+      { interval: 5 },
+    );
     expect(composer.readComposerDraftSnapshot(address).content).toEqual(
       editedContent,
     );

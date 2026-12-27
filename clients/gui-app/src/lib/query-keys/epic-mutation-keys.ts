@@ -1,6 +1,7 @@
 export const epicMutationKeys = {
   create: () => ["epic.create"] as const,
   openAssistant: () => ["epic.openAssistant"] as const,
+  closeMigrationLesson: () => ["epic.closeMigrationLesson"] as const,
   findTask: () => ["epic.getTaskContexts"] as const,
   batchDelete: () => ["epic.batchDelete"] as const,
   discardCreated: () => ["epic.discardCreated"] as const,
@@ -9,6 +10,8 @@ export const epicMutationKeys = {
   reorderPinned: () => ["epic.reorderPinned"] as const,
   recordViewed: () => ["epic.recordViewed"] as const,
   sendQueuedInvites: () => ["epic.sendQueuedInvites"] as const,
+  changeArtifactSharing: (epicId: string, artifactId: string) =>
+    ["epic.changeArtifactSharing", epicId, artifactId] as const,
   createChat: () => ["epic.createChat"] as const,
   attachEnvironment: () => ["epic.attachEnvironment"] as const,
   continueSubagent: () => ["epic.continueSubagent"] as const,
@@ -35,6 +38,7 @@ export const epicMutationKeys = {
   prepareArtifactImage: () => ["epic.prepareArtifactImage"] as const,
   finishArtifactImage: () => ["epic.finishArtifactImage"] as const,
   archiveChats: () => ["epic.archiveChats"] as const,
+  saveMigrationLessonTick: () => ["epic.migrationLessonSettings.set"] as const,
   saveBotSettings: () => ["epic.saveBotSettings"] as const,
   removeBot: () => ["epic.removeBot"] as const,
   loadOlderArtifactVersions: () => ["epic.loadOlderArtifactVersions"] as const,

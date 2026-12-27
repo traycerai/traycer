@@ -4280,10 +4280,10 @@ describe("execute()'s complete() closure - fault points around the terminal writ
 const CLI_SRC_ROOT = join(__dirname, "..", "..");
 const FENCE_SOURCE_EXTENSIONS = new Set([".ts", ".js", ".cjs", ".mjs"]);
 const EXECUTOR_MODULE = join(CLI_SRC_ROOT, "host", "update-executor.ts");
-// `host/update-delivered-close.ts` is the third owner: the close a download
-// makes before it admits, which can write only `terminalize-complete`
-// (`recoveryConclusions: "delivered-only"`). `commands/host-download.ts`
-// reaches the executor through it and nothing else.
+// `host/update-delivered-close.ts` is the third owner: it closes delivered
+// interrupted attempts before download admission and owns the automatic
+// parked-stage replacement swap. `commands/host-download.ts` reaches those
+// executor mutations through this owner and nothing else.
 const AUTHORIZED_EXECUTOR_OWNERS = [
   "host/update-delivered-close.ts",
   "host/update-run.ts",

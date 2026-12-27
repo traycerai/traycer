@@ -113,6 +113,8 @@ export type {
   MintHostCredentialFetchResult,
   RetainedStepUpVerifyFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
@@ -143,6 +145,8 @@ export type {
   TraycerModelsFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 export type {
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionMintFetchResult,

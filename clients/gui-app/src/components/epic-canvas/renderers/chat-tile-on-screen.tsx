@@ -10,6 +10,10 @@ import {
   useBackgroundTranscriptLoad,
   type BackgroundTranscriptWork,
 } from "@/hooks/chats/use-background-transcript";
+import {
+  useAgentSkillsQuery,
+  type AgentSkillsScope,
+} from "@/hooks/harnesses/use-agent-skills-query";
 import { useGuiHarnessCommandsQuery } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -52,6 +56,8 @@ interface ChatTileOnScreenProps {
   readonly isActive: boolean;
   readonly isCopy: boolean;
   readonly readOnlyNotice: string | null;
+  /** The chat's host still asks whether the reader may open it. */
+  readonly asksAccess: boolean;
   readonly worktreeBinding: ChatSessionState["worktreeBinding"];
   /** Where the folders found missing go. */
   readonly refreshMissingWorktreePaths: ChatSessionState["refreshMissingWorktreePaths"];
@@ -64,6 +70,7 @@ interface ChatTileOnScreenProps {
     readonly harnessId: GuiHarnessId;
     readonly profileId: string | null;
     readonly workingDirectories: ReadonlyArray<string>;
+    readonly agentSkills: AgentSkillsScope;
   };
   readonly installs: ChatTileInstalls;
   /** The view of the chat that is not drawn, loaded while this one is seen. */
@@ -132,6 +139,7 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
     hasWorktreeBinding:
       props.worktreeBinding !== null &&
       props.worktreeBinding.entries.length > 0,
+    asksAccess: props.asksAccess,
   });
   // Pair the missing-folder send-disable with an on-focus / pane-activation
   // re-check so restoring a deleted folder clears the disable without a send or
@@ -149,12 +157,17 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
   // composer, so they cannot read the catalog off its picker store. Asked for
   // under the predicate of the composer's own read: when both are on, TanStack
   // Query dedupes the subscribers into one fetch.
-  const { harnessId, profileId, workingDirectories } = props.commands;
-  useGuiHarnessCommandsQuery(client, harnessId, workingDirectories, {
-    profileId,
+  const { harnessId, profileId, workingDirectories, agentSkills } =
+    props.commands;
+  const discovers = {
     enabled: asks.discoverActionSlashCommands,
     subscribed: asks.discoverActionSlashCommands,
+  };
+  useGuiHarnessCommandsQuery(client, harnessId, workingDirectories, {
+    profileId,
+    ...discovers,
   });
+  useAgentSkillsQuery(client, harnessId, agentSkills, discovers);
   const { nextStep, sendNow, onMoved } = props.installs;
   useAgentInstallMoved(client, nextStep, visible, onMoved);
   useAgentInstallMoved(client, sendNow, visible, onMoved);

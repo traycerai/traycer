@@ -3,6 +3,10 @@
  * pane and every other pane is drawn as one strip to its right. Over the real
  * surface, canvas and store; only tile bodies and the task's panel are faked.
  */
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
   act,
   cleanup,
@@ -13,7 +17,15 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSurface } from "@/components/epic-tabs/epic-surface";
@@ -42,6 +54,7 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
 }));
 
 vi.mock("@tanstack/react-router", () => ({
+  useRouterState: () => false,
   useMatch: () => undefined,
   useNavigate: () => () => Promise.resolve(),
   useRouter: () => undefined,
@@ -49,10 +62,6 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
-}));
-
-vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => null,
 }));
 
 vi.mock("@/providers/epic-session-provider", () => ({
@@ -222,11 +231,50 @@ function open(state: EpicCanvasState): void {
     canvasByTabId: { [TAB_ID]: state },
   });
   showSideBySide();
+  const session = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: "user-1",
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  const artifacts = [
+    [SPEC_A, "spec"],
+    [SPEC_B, "spec"],
+    [TICKET_C, "ticket"],
+  ] as const;
+  session.store.setState({
+    snapshotLoaded: true,
+    artifacts: {
+      allIds: artifacts.map(([tile]) => tile.id),
+      byId: Object.fromEntries(
+        artifacts.map(([tile, kind]) => [
+          tile.id,
+          {
+            id: tile.id,
+            kind,
+            title: tile.name,
+            folderName: tile.id,
+            parentId: null,
+            artifactRoomId: null,
+            createdAt: 0,
+            updatedAt: 0,
+            status: kind === "ticket" ? 0 : null,
+            createdManually: false,
+          },
+        ]),
+      ),
+    },
+    artifactRecordMode: WHOLE_LIST_MODE,
+    artifactRecordDisplayMode: WHOLE_LIST_MODE,
+  });
+  onTestFinished(() => session.dispose());
   render(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
         <TabSurfaceActivityProvider activity={{ visible: true, focused: true }}>
-          <EpicSurface epicId={EPIC_ID} tabId={TAB_ID} />
+          <EpicSessionContext value={session}>
+            <EpicSurface epicId={EPIC_ID} tabId={TAB_ID} />
+          </EpicSessionContext>
         </TabSurfaceActivityProvider>
       </TooltipProvider>
     </QueryClientProvider>,
@@ -238,6 +286,10 @@ function parts(): readonly [HTMLElement, HTMLElement] {
   const [chat, rest, ...more] = screen.getAllByTestId("tab-group");
   expect(more).toEqual([]);
   return [chat, rest];
+}
+
+function avatarIn(part: HTMLElement): HTMLElement {
+  return within(part).getByRole("button", { name: "Bot actions for Tracy" });
 }
 
 function tabIds(): ReadonlyArray<string | undefined> {
@@ -258,6 +310,8 @@ describe("a fixed chat in a task shown side by side", () => {
     const [chat, rest] = parts();
     expect(within(chat).getByTestId(`body-${CHAT.id}`)).toBeTruthy();
     expect(within(chat).queryByTestId("tab-strip")).toBeNull();
+    expect(avatarIn(chat)).toBeTruthy();
+    expect(within(chat).queryByTestId("tab-strip-task-panel")).toBeNull();
     expect(
       within(rest)
         .getAllByRole("tab")
@@ -305,7 +359,7 @@ describe("a fixed chat in a task shown side by side", () => {
     ]);
   });
 
-  it("puts a strip with the task panel's button over a chat left alone", () => {
+  it("puts the avatar and the task panel's button over a chat left alone", () => {
     open(canvasWithFixedChat());
 
     fireEvent.contextMenu(screen.getAllByRole("tab")[0]);
@@ -314,11 +368,12 @@ describe("a fixed chat in a task shown side by side", () => {
     const only = screen.getByTestId("tab-group");
     expect(within(only).getByTestId(`body-${CHAT.id}`)).toBeTruthy();
     expect(tabIds()).toEqual([]);
-    fireEvent.click(screen.getByTestId("tab-strip-task-panel"));
+    expect(avatarIn(only)).toBeTruthy();
+    fireEvent.click(within(only).getByTestId("tab-strip-task-panel"));
     expect(screen.getByTestId("mobile-task-panel-drawer")).toBeTruthy();
   });
 
-  it("opens a blank tab beside a chat left alone from that strip", () => {
+  it("opens a blank tab beside a chat left alone from its bar, not from the avatar", () => {
     open({
       root: { ...pane("p-chat", [CHAT.instanceId]), role: "bots", fixed: true },
       activePaneId: "p-chat",
@@ -326,7 +381,9 @@ describe("a fixed chat in a task shown side by side", () => {
       sizesByGroupId: {},
     });
 
-    fireEvent.doubleClick(screen.getByTestId("tab-strip-end"));
+    fireEvent.doubleClick(avatarIn(screen.getByTestId("tab-group")));
+    expect(collectPanes(canvas().root)).toHaveLength(1);
+    fireEvent.doubleClick(screen.getByTestId("fixed-pane-bar"));
 
     const panes = collectPanes(canvas().root);
     expect(panes.map((each) => each.fixed === true)).toEqual([true, false]);

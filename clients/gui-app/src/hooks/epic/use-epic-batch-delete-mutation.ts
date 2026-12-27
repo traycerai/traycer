@@ -81,6 +81,7 @@ import {
   toastFromOwnerHostWriteError,
 } from "@/lib/owner-host-write-error-toast";
 import { progressToast } from "@/lib/toast/progress-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import {
   batchRefusalAdvice,
   toastHostUnknownOutcome,
@@ -881,8 +882,10 @@ export function useEpicBatchDelete(): UseMutationResult<
     ]);
     if (!batchDeleteTold(variables)) return true;
     for (const index of legs.keys()) {
-      toastHostUnknownOutcome(
-        `${ctx?.progressToastId ?? nextEpicDeleteProgressToastId()}:unknown:${index}`,
+      overMenu(() =>
+        toastHostUnknownOutcome(
+          `${ctx?.progressToastId ?? nextEpicDeleteProgressToastId()}:unknown:${index}`,
+        ),
       );
     }
     return true;
@@ -911,9 +914,11 @@ export function useEpicBatchDelete(): UseMutationResult<
             : { hostId: variables.history?.listPeerId ?? hostId, userId },
         );
         const progressToastId = nextEpicDeleteProgressToastId();
-        progressToast(
-          epicDeleteProgressToastMessage(variables.ids, epicTitlesById),
-          { id: progressToastId, duration: Infinity },
+        overMenu(() =>
+          progressToast(
+            epicDeleteProgressToastMessage(variables.ids, epicTitlesById),
+            { id: progressToastId, duration: Infinity },
+          ),
         );
         return {
           lifetime: captureAccountWriteLifetime(),
@@ -1084,11 +1089,13 @@ export function useEpicBatchDelete(): UseMutationResult<
           ]);
         }
         if (!batchDeleteTold(variables)) return;
-        toastBatchDeleteFailure(
-          error,
-          variables,
-          refused,
-          ctx?.epicTitlesById ?? {},
+        overMenu(() =>
+          toastBatchDeleteFailure(
+            error,
+            variables,
+            refused,
+            ctx?.epicTitlesById ?? {},
+          ),
         );
       },
     }),
@@ -1751,6 +1758,15 @@ const MAX_LISTED_DELETE_REASONS = 2;
  * product copy, and a reason names an absolute worktree path.
  */
 export function emitEpicDeleteToast(
+  level: EpicDeleteToastLevel,
+  message: string,
+  detail: string | null,
+  tryAgain: (() => boolean) | null,
+): void {
+  overMenu(() => raiseEpicDeleteToast(level, message, detail, tryAgain));
+}
+
+function raiseEpicDeleteToast(
   level: EpicDeleteToastLevel,
   message: string,
   detail: string | null,

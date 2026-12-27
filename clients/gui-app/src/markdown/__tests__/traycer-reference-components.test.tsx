@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const OPEN_EPIC_ID = "epic-open";
 
-// A fake open-epic handle. The hook only reads `handle.epicId` and
-// `handle.store.getState()` (which is fed straight into the mocked
-// `epicNodeRefForNodeId`), so an empty state object is enough.
-let mockHandle: { epicId: string; store: { getState: () => object } } | null = {
+// The target selector below accepts an empty task snapshot.
+let mockHandle: {
+  epicId: string;
+  store: { getState: () => object; subscribe: () => () => void };
+} | null = {
   epicId: OPEN_EPIC_ID,
-  store: { getState: () => ({}) },
+  store: { getState: () => ({}), subscribe: () => () => undefined },
 };
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
@@ -32,14 +33,13 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigate,
 }));
 
-// `epicNodeRefForNodeId` resolves a same-epic node id into a ref (or null). The
+// `epicNodeTargetForNodeId` resolves a same-epic node id into a ref (or null). The
 // test maps a handful of known ids; everything else resolves to null.
-const epicNodeRefForNodeId = vi.fn(
+const epicNodeTargetForNodeId = vi.fn(
   (_state: object, nodeId: string, fallbackHostId: string) => {
     if (nodeId === "spec-1") {
       return {
         id: "spec-1",
-        instanceId: "inst-spec",
         type: "spec",
         name: "Spec One",
         hostId: fallbackHostId,
@@ -48,7 +48,6 @@ const epicNodeRefForNodeId = vi.fn(
     if (nodeId === "ticket-1") {
       return {
         id: "ticket-1",
-        instanceId: "inst-ticket",
         type: "ticket",
         name: "Ticket One",
         hostId: fallbackHostId,
@@ -57,7 +56,6 @@ const epicNodeRefForNodeId = vi.fn(
     if (nodeId === "chat-1") {
       return {
         id: "chat-1",
-        instanceId: "inst-chat",
         type: "chat",
         name: "Chat One",
         hostId: fallbackHostId,
@@ -71,8 +69,8 @@ const epicNodeRefForNodeId = vi.fn(
 // real hook, which finds no mounted task here.
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  epicNodeRefForNodeId: (state: object, nodeId: string, fallback: string) =>
-    epicNodeRefForNodeId(state, nodeId, fallback),
+  epicNodeTargetForNodeId: (state: object, nodeId: string, fallback: string) =>
+    epicNodeTargetForNodeId(state, nodeId, fallback),
 }));
 
 // The chip imports the canvas store and `@dnd-kit/core` at its module top, so
@@ -201,11 +199,14 @@ function setEffectiveHostId(hostId: string | null): void {
 }
 
 beforeEach(() => {
-  mockHandle = { epicId: OPEN_EPIC_ID, store: { getState: () => ({}) } };
+  mockHandle = {
+    epicId: OPEN_EPIC_ID,
+    store: { getState: () => ({}), subscribe: () => () => undefined },
+  };
   mockActiveHostId = "active-host-1";
   setEffectiveHostId(mockActiveHostId);
   navigate.mockClear();
-  epicNodeRefForNodeId.mockClear();
+  epicNodeTargetForNodeId.mockClear();
   openTile.mockClear();
   resolveTargetTabForEpic.mockClear();
   resolveTabIdForEpic.mockClear();
@@ -246,7 +247,7 @@ describe("legacy traycer-* reference components", () => {
       {
         node: {
           id: "spec-1",
-          instanceId: "inst-spec",
+          instanceId: expect.any(String) as string,
           type: "spec",
           name: "Spec One",
           hostId: "active-host-1",
@@ -276,7 +277,7 @@ describe("legacy traycer-* reference components", () => {
       {
         node: {
           id: "chat-1",
-          instanceId: "inst-chat",
+          instanceId: expect.any(String) as string,
           type: "chat",
           name: "Chat One",
           hostId: "active-host-1",

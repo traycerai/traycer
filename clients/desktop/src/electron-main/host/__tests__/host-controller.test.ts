@@ -5807,6 +5807,44 @@ describe("yank/apply ordering", () => {
     });
   });
 
+  it("tries the newer pinned candidate when purging a yanked stage yields to a waiting-for-work park", async () => {
+    vi.mocked(prereleaseUpdatesEnabled).mockReturnValue(true);
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    const downloadArgs: string[][] = [];
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+      if (args.includes("available")) {
+        return availableSnapshotFixture("1.7.0", ["1.7.0", "1.9.0-rc.1"]);
+      }
+      if (args.includes("purge-stage")) {
+        throw Object.assign(
+          new TraycerCliError(
+            "E_HOST_UPDATE_ATTEMPT_ACTIVE",
+            "automatic waiting update is being replaced",
+          ),
+          { details: { phase: "waiting-for-work" } },
+        );
+      }
+      return {};
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      downloadArgs.push([...opts.args]);
+      writeStagedRecord("production", "1.9.0-rc.1", "1.9.0-rc.1");
+      return { data: {} };
+    });
+
+    await controller.stageLatest();
+
+    expect(downloadArgs).toEqual([["host", "download", "1.9.0-rc.1"]]);
+    expect(
+      readFileSync(getHostFsLayout("production").stagedRecordFile, "utf8"),
+    ).toContain("1.9.0-rc.1");
+  });
+
   it("applyStaged awaits the download lane before AND after reconciling eligibility (ordering edge)", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {

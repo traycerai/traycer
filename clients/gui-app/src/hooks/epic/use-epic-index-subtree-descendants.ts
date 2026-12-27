@@ -5,10 +5,12 @@ import type {
   EpicIndexSummarizeSubtreesResponse,
 } from "@traycer/protocol/host/epic/index-questions";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import {
   useEpicIndexConfirmation,
   useEpicIndexQuestion,
+  useEpicIndexQuestionFailed,
 } from "@/hooks/epic/use-epic-index-question";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import type { EpicIndexSummaryAuthority } from "./use-epic-index-selection-summary";
@@ -67,16 +69,23 @@ export interface EpicIndexSubtreeAnswer {
 export function useEpicIndexSubtreeDescendants(
   args: UseEpicIndexSubtreeDescendantsArgs,
 ): ArtifactDescendantCounts | null {
-  return useEpicIndexSubtreeAnswer(args, undefined)?.descendantsByKind ?? null;
+  const { answer } = useEpicIndexSubtreeRead(args, undefined);
+  return answer?.descendantsByKind ?? null;
 }
 
-export function useEpicIndexSubtreeAnswer(
+export interface EpicIndexSubtreeRead {
+  readonly answer: EpicIndexSubtreeAnswer | null;
+  /** Whether the read ended without an answer about exactly that artifact. */
+  readonly failed: boolean;
+}
+
+export function useEpicIndexSubtreeRead(
   args: UseEpicIndexSubtreeDescendantsArgs,
   passId: string | undefined,
-): EpicIndexSubtreeAnswer | null {
+): EpicIndexSubtreeRead {
   const { epicId, artifactId } = args;
   const confirmation = useEpicIndexConfirmation(args.session);
-  const hostId = args.client?.getActiveHostId() ?? null;
+  const hostId = useRequesterHostId(args.client);
   const params = useMemo(
     () => ({
       epicId,
@@ -101,7 +110,8 @@ export function useEpicIndexSubtreeAnswer(
   // A failed ask keeps Query's earlier answer beside the error, and a read
   // under way shows the stale answer it replaces: neither answers this one.
   const { data, isEnabled, isError, isStale, fetchStatus } = question;
-  return useMemo(() => {
+  const questionFailed = useEpicIndexQuestionFailed(question);
+  const answer = useMemo(() => {
     if (
       artifactId === null ||
       confirmation === null ||
@@ -126,4 +136,11 @@ export function useEpicIndexSubtreeAnswer(
     isError,
     isStale,
   ]);
+  const misanswered =
+    isEnabled &&
+    fetchStatus === "idle" &&
+    data !== undefined &&
+    data.kind !== "unavailable" &&
+    answer === null;
+  return { answer, failed: questionFailed || misanswered };
 }

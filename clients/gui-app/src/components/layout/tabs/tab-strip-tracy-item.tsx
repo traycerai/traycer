@@ -18,7 +18,7 @@ import {
 } from "./use-tracy-entry";
 
 /**
- * The fixed Tracy tab beside Home, before the scrolling task tabs: no drag, no
+ * The fixed Tracy tab before the scrolling task tabs: no drag, no
  * close and no Alt-digit. It is the assistant task's own tab, so it wears a
  * task tab's states and joins its sheet while it is in front.
  */

@@ -223,7 +223,7 @@ function ExternalThreadLink(props: {
       variant="ghost"
       size="sm"
       className="min-w-0 max-w-1/3 shrink"
-      onClick={() => void openLink(props.url, "app", null)}
+      onClick={() => void openLink(props.url, "service", null)}
     >
       <span className="truncate">
         {BOT_CONNECTION_COPY.openIn(connectorProviderLabel(props.provider))}

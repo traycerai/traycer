@@ -34,6 +34,19 @@ const hostDirectoryMock = vi.hoisted(() => ({
   onChange: () => ({ dispose: () => undefined }),
 }));
 
+const listedDirectory = vi.hoisted(() => ({
+  rows: undefined as ReadonlyArray<HostDirectoryEntry> | null | undefined,
+  listeners: new Set<() => void>(),
+}));
+
+const directory = vi.hoisted(() => ({
+  current: [] as ReadonlyArray<HostDirectoryEntry>,
+}));
+vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
+  useHostDirectoryList: () => ({ data: directory.current }),
+  useHostDirectoryListQuery: () => ({ data: directory.current }),
+}));
+
 vi.mock("@/lib/host", () => ({
   useAuthService: () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
@@ -65,6 +78,26 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
     useDurableStreamTransportFactory: () =>
       fakeDurableStreamTransports().opener,
   };
+});
+
+// Nobody listed is known to be there to dial, so the feed is asked of the
+// computers the task's agents run on.
+vi.mock("@/hooks/host/use-listed-hosts", async () => {
+  const { personComputer } =
+    await import("@/lib/comm-graph/__tests__/listed-computers");
+  const listed = ["host-a", "host-b"].map((hostId) => ({
+    ...personComputer(hostId),
+    websocketUrl: null,
+    transportDialability: "not-dialable" as const,
+  }));
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (listener: () => void) => {
+    listedDirectory.listeners.add(listener);
+    return () => { listedDirectory.listeners.delete(listener); };
+  };
+  const getSnapshot = () =>
+    listedDirectory.rows === undefined ? listed : listedDirectory.rows;
+  return { useListedHosts: () => useSyncExternalStore(subscribe, getSnapshot) };
 });
 
 vi.mock("@/providers/use-resolved-theme", () => ({
@@ -112,7 +145,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   afterEach,
@@ -127,7 +159,11 @@ import {
   advanceLegendListTime,
   installLegendListTestClock,
 } from "@/components/chat/__tests__/legend-list-test-environment";
-import { uiQueryKeys } from "@/lib/query-keys";
+import {
+  computer,
+  PERSON_OWNER,
+} from "@/components/epic-canvas/comm-graph/__tests__/comm-graph-computers-test-support";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import * as commGraphCanvasModule from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import * as officeCanvasModule from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
@@ -135,7 +171,10 @@ import {
   commGraphCursorForEvent,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  readCommGraphTimelineEpicState,
+  useCommGraphTimelineStore,
+} from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
@@ -221,6 +260,11 @@ const HOST_A = "host-a";
 const HOST_B = "host-b";
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: "user-1", username: "U" };
+/** The person's two computers, which relay their feed. */
+const DIRECTORY = [
+  computer(HOST_A, PERSON_OWNER),
+  computer(HOST_B, PERSON_OWNER),
+];
 
 const harness = createEpicSessionTestHarness(EPIC_ID);
 let queryClient: QueryClient;
@@ -708,6 +752,8 @@ async function pushResolvedChat(
 }
 
 beforeEach(() => {
+  listedDirectory.rows = undefined;
+  directory.current = DIRECTORY;
   // Frames publish as they are applied: these cases read the snapshot in the
   // tick they push in.
   __setCommGraphDataCommitWindowMsForTests(0);
@@ -738,6 +784,8 @@ afterEach(() => {
   // changes re-renders and re-claims the relay through the change, redialing
   // for no assertion left to see it.
   cleanup();
+  // A feed outlives its tile: the next case starts with no history read.
+  __resetCommGraphCloudRegistryForTests();
   __setCommGraphCloudSubscriptionOpenerForTests(null);
   // The task's feed keeps its rows, which the next case would read.
   __resetCommGraphCloudRegistryForTests();
@@ -1399,6 +1447,7 @@ describe("CommGraphTile", () => {
   });
 
   it("keeps a legacy chat's host unresolved and captions the node as such", async () => {
+    directory.current = [];
     harness.teardown();
     harness.install(EMPTY_SEED, "owner");
     harness.holdRecordList();
@@ -1455,6 +1504,7 @@ describe("CommGraphTile", () => {
   });
 
   it("opens the relay for the resolved host while a carried chat stays captioned 'Host unknown'", async () => {
+    directory.current = [];
     harness.teardown();
     harness.install(EMPTY_SEED, "owner");
     harness.holdRecordList();
@@ -1506,8 +1556,8 @@ describe("CommGraphTile", () => {
 
       act(() => {
         openedByHost.get(HOST_A)?.onStatus(status, null);
-        // Two origin hosts fall back to two relay CANDIDATES here (no
-        // directory is mocked in this file), and the manager fails over
+        // Two origin hosts fall back to two relay CANDIDATES here (nobody
+        // listed in this file can be dialed), and the manager fails over
         // through them one at a time on rejection - synchronously, within
         // this same call. The failover redial's fresh dial starts back at
         // "connecting", so the second candidate needs driving too, or the
@@ -1591,6 +1641,7 @@ describe("CommGraphTile", () => {
       // as pre-settled existed only to unblock Auto's measurement gate on a
       // fully hostless epic. That gate is gone, so a hostless epic needs no
       // special case at all: it resolves and draws exactly like any other.
+      directory.current = [];
       harness.teardown();
       harness.install(EMPTY_SEED, "owner");
       harness.holdRecordList();
@@ -2730,9 +2781,12 @@ describe("CommGraphTile", () => {
         partition: last.partition,
         occupancy: new Map<string, string>(),
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         activityById: last.activityById,
         viewport: last.viewport,
         previous: null,
+        draft: null,
       });
       expect(rendered.layout.desks.get(ARCHIVED_CHAT_ID)?.kind).toBe(
         settledPlan.desks.get(ARCHIVED_CHAT_ID)?.kind,
@@ -2820,6 +2874,49 @@ describe("CommGraphTile", () => {
     expect(props.agents.map((agent) => agent.id)).not.toContain(WORKER_ID);
     // Its message can still be followed back to it.
     expect(props.canJumpToSender(events[0])).toBe(true);
+  });
+
+  it("does not step on from a message it does not hold while more are on their way", async () => {
+    await renderSeededOffice(DEFAULT_COMM_GRAPH_VIEW);
+    const rows = [10, 30, 50].map((timestamp, index) =>
+      toCloudEvent(HOST_A, {
+        id: index + 1,
+        timestamp,
+        kind: "a2a_message",
+        senderAgentId: ARCHIVED_CHAT_ID,
+        receiverAgentId: CHAT_ID,
+        responseId: null,
+        inReplyTo: null,
+        expectReply: false,
+        messageText: "hi",
+        noticeReason: null,
+        originKind: null,
+        originChatId: null,
+        originRefId: null,
+        peerEpicId: null,
+      }),
+    );
+    // A first page, with the history not yet said to be in.
+    act(() => {
+      relayHandlers.current?.onSnapshot(rows, rows[2].ingestVersion, null);
+    });
+    const between = { timestamp: 20, hostId: HOST_A, id: 99, eventId: "gone" };
+    act(() => {
+      useCommGraphTimelineStore.getState().setCursor(EPIC_ID, between);
+    });
+
+    const track = screen.getByTestId("comm-graph-transport-track");
+    fireEvent.keyDown(track, { key: "ArrowRight" });
+
+    expect(readCommGraphTimelineEpicState(EPIC_ID).cursor).toEqual(between);
+
+    // The history is in, so the message is gone and the next one is known.
+    act(() => {
+      relayHandlers.current?.onCaughtUp(null, rows[2].ingestVersion);
+    });
+    expect(readCommGraphTimelineEpicState(EPIC_ID).cursor?.eventId).toBe(
+      rows[1].eventId,
+    );
   });
 
   describe("an explicit view draws while the feed is behind (fixup 8, H1)", () => {
@@ -3269,9 +3366,7 @@ describe("CommGraphTile where nobody has a place", () => {
   beforeEach(() => {
     // The graph reads no worker's computer from the chat list, so one that the
     // directory lists relays the messages.
-    queryClient.setQueryData(uiQueryKeys.hostPickerMissing(), [
-      { ...hostDirectoryMock.findById(HOST_A), version: "2.0.0" },
-    ]);
+    answerDirectory([REACHABLE]);
   });
 
   /** A message between two agents the task has no record of. */
@@ -3344,14 +3439,15 @@ describe("CommGraphTile where nobody has a place", () => {
   const LOADING_NOTICE = "Loading messages";
 
   /** What the directory of computers answers. */
-  function answerDirectory(computers: ReadonlyArray<HostDirectoryEntry>): void {
+  function answerDirectory(computers: ReadonlyArray<HostDirectoryEntry> | null): void {
     act(() => {
-      queryClient.setQueryData(uiQueryKeys.hostPickerMissing(), computers);
+      listedDirectory.rows = computers;
+      for (const listener of listedDirectory.listeners) listener();
     });
   }
 
   const REACHABLE: HostDirectoryEntry = {
-    ...hostDirectoryMock.findById(HOST_A),
+    ...computer(HOST_A, PERSON_OWNER),
     version: "2.0.0",
   };
 
@@ -3359,7 +3455,7 @@ describe("CommGraphTile where nobody has a place", () => {
     harness.teardown();
     harness.install(WORKERS_SEED, "owner");
     // The directory has not answered yet.
-    queryClient.removeQueries({ queryKey: uiQueryKeys.hostPickerMissing() });
+    answerDirectory(null);
     await renderTile();
     await waitFor(() =>
       expect(screen.getByTestId("comm-graph-canvas")).toBeDefined(),

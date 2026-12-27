@@ -28,7 +28,6 @@ const FIRST_IMPORTS: ReadonlyArray<readonly [string, () => Promise<unknown>]> =
     ["kinds/draft", () => import("@/stores/tabs/kinds/draft")],
     ["kinds/history", () => import("@/stores/tabs/kinds/history")],
     ["kinds/settings", () => import("@/stores/tabs/kinds/settings")],
-    ["kinds/home", () => import("@/stores/tabs/kinds/home")],
   ];
 
 describe("tab registry import order", () => {

@@ -9,7 +9,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { StoreApi } from "zustand";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   CHAT_RECORD_PUBLIC_ID_LIST_MINOR,
@@ -20,7 +20,13 @@ import type {
   RecordListRevision,
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
-import { noteChatListAnswered } from "@/lib/chats/ensure-chats-held";
+import {
+  chatWantSeq,
+  noteChatListAnswered,
+  rowsBesideList,
+  type ListRequestMark,
+  type RowsBesideList,
+} from "@/lib/chats/ensure-chats-held";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useProjectedRecordCounter,
@@ -102,7 +108,10 @@ interface ListDispatch {
   readonly seq: number;
   readonly snapshotIncompleteSeq: number;
   readonly refsSeq: number;
+  // Where the chats wanted by id stood: see `rowsBesideList`.
+  readonly wantSeq: number;
   readonly refsViewerGeneration: number;
+  readonly statusCycle: number;
   readonly generation: string;
   // The generation without its gaps: what a pending snapshot must match.
   readonly source: string;
@@ -268,6 +277,10 @@ interface ChatRecordListAnswer {
    * written while it was in flight. `null` when no session existed.
    */
   readonly refsIssuedAtSeq: number | null;
+  /** What tells which held rows this answer may end. `null` with no session. */
+  readonly listRequest: ListRequestMark | null;
+  /** The task's `statusCycle` the list was asked under. `null` with no session. */
+  readonly statusCycleAtDispatch: number | null;
   /** Whether the rows state `publicId`: the list was asked at its minor or above. */
   readonly publicIdStated: boolean;
   /** The viewer the request was asked for; the store drops the rows for anyone else. */
@@ -303,6 +316,7 @@ function stampAfterAnswer(
 function applyChatRecordAnswer(
   state: OpenEpicState,
   answer: ChatRecordListAnswer,
+  { kept, ended }: RowsBesideList,
 ): void {
   if (answer.chats !== null) {
     state.applyChatRecordSnapshot({
@@ -329,6 +343,8 @@ function applyChatRecordAnswer(
       refsIssuedAtSeq: answer.refsIssuedAtSeq,
       publicIdStated: answer.publicIdStated,
       askedForViewer: answer.askedForViewer,
+      kept,
+      ended,
     });
   } else {
     state.recordChatPublicationRedirectRevision(
@@ -348,7 +364,28 @@ function applyChatRecordAnswer(
     if (answer.touched.length > 0) {
       state.applyChatRecordTouches(answer.touched);
     }
+    if (ended.length > 0) state.applyChatRowsReadById([], ended);
   }
+}
+
+// Match the computer's listCloudChats projection. Only a known unwritten
+// thread with a parent and no anchor evidence can state that it has no
+// anchor. Older rows may leave either fact unknown.
+function poolAnchorMessageId(
+  row: ChatRecordSummaryV116,
+): string | null | undefined {
+  if (row.anchorMessageId !== undefined) return row.anchorMessageId;
+  if (
+    row.firstMessageAt === null &&
+    row.chatKind === "thread" &&
+    row.threadOf !== undefined &&
+    (row.external
+      ? row.threadOf === row.parentChatId
+      : Boolean(row.parentChatId)) &&
+    row.anchorAt === undefined
+  )
+    return null;
+  return undefined;
 }
 
 /**
@@ -377,7 +414,7 @@ function applyChatRecordAnswer(
  */
 export function useEpicSyncChatRecords(
   epicId: string,
-): readonly CloudChatSummary[] | null {
+): readonly CloudChatSummaryV14[] | null {
   // The EPIC SESSION's host - the one `handle` was acquired against - never the
   // app-wide one. The two used to be read as the same thing ("the session is
   // acquired for the addressable host and rebuilt when it changes"), but the
@@ -582,7 +619,8 @@ export function useEpicSyncChatRecords(
     // in flight advances the counter past this value, which is exactly how
     // the store knows the answer could not have carried that row.
     captureRequestContext: () => {
-      if (store === null) return null;
+      if (handle === null) return null;
+      const { store } = handle;
       const state = store.getState();
       const generation = readGeneration();
       const version = readListVersion();
@@ -594,7 +632,9 @@ export function useEpicSyncChatRecords(
         // `ChatRecordListAnswer.snapshotIncompleteSeqAtDispatch`.
         snapshotIncompleteSeq: state.chatSnapshotIncompleteSeq,
         refsSeq: state.chatRecordRefs.seq,
+        wantSeq: chatWantSeq(handle),
         refsViewerGeneration: state.chatRecordRefs.viewerGeneration,
+        statusCycle: state.statusCycle,
         generation,
         source: readSource(),
         version,
@@ -635,6 +675,8 @@ export function useEpicSyncChatRecords(
         snapshotIncompleteSeqAtDispatch:
           context === null ? null : context.snapshotIncompleteSeq,
         refsIssuedAtSeq: context === null ? null : context.refsSeq,
+        listRequest: context,
+        statusCycleAtDispatch: context === null ? null : context.statusCycle,
         refsViewerGenerationAtDispatch:
           context === null ? null : context.refsViewerGeneration,
         publicIdStated: listStatesPublicIds(version),
@@ -705,6 +747,48 @@ export function useEpicSyncChatRecords(
   }, [store, reading]);
 
   const answer = query.data ?? null;
+  // The pool lists the viewer's chats and task-visible collaborator chats in
+  // the same snapshot. The editable projection below the poll keeps only the
+  // viewer's records. Landing and the Bots panel need both.
+  const poolChats = useMemo(() => {
+    if (hostId !== POOL_HOST_ID) return null;
+    if (
+      answer === null ||
+      answer.chats === null ||
+      answeredForEarlierRows(answer, refsViewerGeneration)
+    )
+      return null;
+    return answer.chats.map((row): CloudChatSummaryV14 => ({
+      chatKind: row.chatKind,
+      threadOf: row.threadOf,
+      oldHistory: row.oldHistory,
+      firstMessageAt: row.firstMessageAt,
+      anchorMessageId: poolAnchorMessageId(row),
+      identity: {
+        taskId: epicId,
+        chatId: row.chatId,
+        ownerUserId: row.ownerUserId,
+      },
+      ownerHostId: row.originHostId,
+      createdAt: row.createdAt,
+      visibility: row.visibility,
+      title: row.title,
+      isTitleEditedByUser: row.isTitleEditedByUser,
+      parentChatId: row.parentChatId,
+      isArchived: row.archived,
+      runSettingsSummary: row.runSettingsSummary,
+      metadataUpdatedAt: row.updatedAt,
+      headSha256: row.head?.headSha256 ?? null,
+      publishedAt: row.head?.publishedAt ?? null,
+      throughRecordSeq: row.head?.throughRecordSeq ?? null,
+      isOwnedByViewer: isChatVisibleToUser(
+        row.origin,
+        row.ownerUserId,
+        viewerUserId,
+        viewerUserId,
+      ),
+    }));
+  }, [answer, epicId, hostId, refsViewerGeneration, viewerUserId]);
   // A background refresh retains the previous error. Let the pending
   // attempt settle before consuming a first-open recovery for that error.
   const erroredAt =
@@ -755,7 +839,8 @@ export function useEpicSyncChatRecords(
     viewerUserId,
   ]);
   useEffect(() => {
-    if (store === null || !recordListAuthoritative || answer === null) return;
+    if (handle === null || !recordListAuthoritative || answer === null) return;
+    const { store } = handle;
     // A stale RENDER: the store emptied the chat references for a viewer
     // change after this render. Only the render for the current rows applies
     // the answer.
@@ -772,7 +857,8 @@ export function useEpicSyncChatRecords(
     // its stamp. Neither the rows nor the stamp may be replayed.
     const state = store.getState();
     if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
-      applyChatRecordAnswer(state, answer);
+      const beside = rowsBesideList(handle, answer.chats, answer.listRequest);
+      applyChatRecordAnswer(state, answer, beside);
       // The worker can still fence out a row. The dispatch counters keep
       // the stamp provisional until the next read checks the projection.
       stamp.hold(
@@ -784,10 +870,18 @@ export function useEpicSyncChatRecords(
         answer.refsViewerGenerationAtDispatch,
         answer.snapshotFacts,
       );
-      store.getState().markChatRecordListAuthoritative();
-      if (handle !== null) {
-        noteChatListAnswered(handle, answer.listStamp, answer.chats !== null);
+      if (answer.statusCycleAtDispatch !== null) {
+        state.noteChatRecordListCycle(answer.statusCycleAtDispatch);
       }
+      if (poolChats !== null) {
+        store.setState({ poolChatList: { viewerUserId, chats: poolChats } });
+      }
+      store.getState().markChatRecordListAuthoritative();
+      noteChatListAnswered(
+        handle,
+        answer.listStamp,
+        answer.chats === null ? null : beside.kept,
+      );
     }
     // A gap while this request was out joined it instead of asking again. So
     // did a reconnect or a version change before a first answer existed (a
@@ -802,51 +896,16 @@ export function useEpicSyncChatRecords(
   }, [
     answer,
     handle,
+    poolChats,
+    viewerUserId,
     readSnapshotFacts,
     recordListAuthoritative,
     readRefsViewerGeneration,
     refsViewerGeneration,
     stamp,
-    store,
   ]);
 
-  // The pool lists the viewer's chats and task-visible collaborator chats in
-  // the same snapshot. The editable projection below the poll keeps only the
-  // viewer's records. First-open also needs the readable collaborator rows.
-  return useMemo(() => {
-    if (hostId !== POOL_HOST_ID) return null;
-    if (
-      answer === null ||
-      answer.chats === null ||
-      answeredForEarlierRows(answer, refsViewerGeneration)
-    )
-      return null;
-    return answer.chats.map((row): CloudChatSummary => ({
-      identity: {
-        taskId: epicId,
-        chatId: row.chatId,
-        ownerUserId: row.ownerUserId,
-      },
-      ownerHostId: row.originHostId,
-      createdAt: row.createdAt,
-      visibility: row.visibility,
-      title: row.title,
-      isTitleEditedByUser: row.isTitleEditedByUser,
-      parentChatId: row.parentChatId,
-      isArchived: row.archived,
-      runSettingsSummary: row.runSettingsSummary,
-      metadataUpdatedAt: row.updatedAt,
-      headSha256: row.head?.headSha256 ?? null,
-      publishedAt: row.head?.publishedAt ?? null,
-      throughRecordSeq: row.head?.throughRecordSeq ?? null,
-      isOwnedByViewer: isChatVisibleToUser(
-        row.origin,
-        row.ownerUserId,
-        viewerUserId,
-        viewerUserId,
-      ),
-    }));
-  }, [answer, epicId, hostId, refsViewerGeneration, viewerUserId]);
+  return poolChats;
 }
 
 /**

@@ -175,3 +175,70 @@ describe("the mintVoiceSession handler", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("the answerVoiceCard handler", () => {
+  const REQUEST = {
+    card: {
+      kind: "approval",
+      title: "Run the tests",
+      fields: [],
+      summary: null,
+      candidate: null,
+    },
+    said: "yes",
+  };
+
+  function answer(...args: readonly unknown[]): unknown {
+    const handler = handlers.get(RunnerHostInvoke.answerVoiceCard);
+    if (handler === undefined) throw new Error("answer handler not registered");
+    return handler(RENDERER, ...args);
+  }
+
+  it("sends the request to the session's answer route with the token and returns the result", async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({ outcome: "decision", decision: "allow" }),
+          { status: 200 },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(answer("user-jwt", "vs_123", REQUEST)).resolves.toEqual({
+      kind: "ok",
+      answer: { outcome: "decision", decision: "allow" },
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(String(url)).toMatch(/\/api\/voice\/sessions\/vs_123\/answer$/);
+    expect(new Headers(init?.headers).get("authorization")).toBe(
+      "Bearer user-jwt",
+    );
+    expect(JSON.parse(String(init?.body))).toEqual(REQUEST);
+  });
+
+  it.each([
+    [
+      "a token that is not a string",
+      [null, "vs_123", REQUEST],
+      "answerVoiceCard.bearerToken",
+    ],
+    [
+      "a session id that is not a string",
+      ["user-jwt", 7, REQUEST],
+      "answerVoiceCard.voiceSessionId",
+    ],
+    [
+      "a request that is no card and words",
+      ["user-jwt", "vs_123", { ...REQUEST, said: "" }],
+      "answerVoiceCard.request is not a card and its words",
+    ],
+  ])("refuses %s without calling the server", async (_n, args, message) => {
+    const fetchMock = stubFetch();
+
+    await expect(answer(...args)).resolves.toMatchObject({
+      displayMessage: expect.stringContaining(message),
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

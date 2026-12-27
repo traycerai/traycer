@@ -2927,7 +2927,7 @@ describe("DesktopTouchZoom on an embedded page", () => {
     /** Keeps the tab page's answer to the next question about a pinch. */
     readonly holdQuestion: () => HeldQuestion;
     /** Keeps the embedded page's answer to the lift's next question. */
-    readonly holdLiftQuestion: () => () => void;
+    readonly holdLiftQuestion: () => PromiseWithResolvers<void>;
   }
 
   interface PinchPolicyAnswer {
@@ -2963,7 +2963,7 @@ describe("DesktopTouchZoom on an embedded page", () => {
         }
         if (params["expression"] === "0") {
           const held = heldLiftQuestions.shift();
-          if (held !== undefined) return held.then(() => answer);
+          if (held !== undefined) return held;
         }
         return answer;
       },
@@ -3001,7 +3001,7 @@ describe("DesktopTouchZoom on an embedded page", () => {
       holdLiftQuestion: () => {
         const answered = Promise.withResolvers<void>();
         heldLiftQuestions.push(answered.promise);
-        return () => answered.resolve();
+        return answered;
       },
       commands,
       zoom,
@@ -3279,13 +3279,13 @@ describe("DesktopTouchZoom on an embedded page", () => {
   async function waitingLift() {
     vi.useFakeTimers();
     const tab = await busyPinch(() => Date.now());
-    const answer = tab.holdLiftQuestion();
+    const { resolve: answer, promise: answered } = tab.holdLiftQuestion();
     await tab.move(SPREAD);
     const lift = { isDone: false };
     const waiting = tab.catchUp("touchEnd").then(() => {
       lift.isDone = true;
     });
-    return { tab, answer, lift, waiting };
+    return { tab, answer, answered, lift, waiting };
   }
 
   it("zooms when the page leaves the pinch while its answer to the lift's question is still out after 50 ms", async () => {
@@ -3363,18 +3363,18 @@ describe("DesktopTouchZoom on an embedded page", () => {
   });
 
   it("lets a lift go at once when the gesture is cleared while its question is out, and a late answer changes nothing", async () => {
-    const { tab, answer, lift, waiting } = await waitingLift();
-    await vi.advanceTimersByTimeAsync(5);
+    const { tab, answer, answered, lift, waiting } = await waitingLift();
+    // Stay in this turn so unrelated real callbacks cannot add fake timers.
+    vi.advanceTimersByTime(5);
     expect(lift.isDone).toBe(false);
+    expect(vi.getTimerCount()).toBe(1);
 
     tab.zoom.navigationStarted();
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(lift.isDone).toBe(true);
     await waiting;
+    expect(lift.isDone).toBe(true);
     const sent = tab.commands.length;
     answer();
-    await vi.advanceTimersByTimeAsync(0);
+    await answered;
     expect(vi.getTimerCount()).toBe(0);
     expect(tab.commands).toHaveLength(sent);
     expect(appliedScales(tab.commands)).toEqual([]);

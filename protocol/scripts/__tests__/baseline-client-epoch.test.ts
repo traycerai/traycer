@@ -16,6 +16,10 @@ function commitIdentity(source: string | null): string {
   if (repository === null) {
     repository = mkdtempSync(join(tmpdir(), "baseline-client-epoch-"));
     execFileSync("git", ["init", "-q"], { cwd: repository });
+    execFileSync("git", ["config", "maintenance.auto", "false"], {
+      cwd: repository,
+    });
+    execFileSync("git", ["config", "gc.auto", "0"], { cwd: repository });
     execFileSync("git", ["config", "user.email", "tests@example.invalid"], {
       cwd: repository,
     });

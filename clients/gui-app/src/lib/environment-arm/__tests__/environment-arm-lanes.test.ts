@@ -112,6 +112,7 @@ describe("createEnvironmentArmLanes", () => {
         return null;
       },
       reduce: (state, frame) => [...state, frame.value],
+      reachesHead: (frame) => frame.value === "head",
     };
   }
 
@@ -139,6 +140,21 @@ describe("createEnvironmentArmLanes", () => {
     expect(lanes.read("k", [])).toEqual([]);
   });
 
+  it("interrupts only the unanswered first read and continues receiving snapshots", () => {
+    const release = lanes.acquire({
+      ...spec("k"),
+      interrupted: ["interrupted"],
+      reduce: (_state, frame) => [frame.value],
+    });
+    const session = sessions[0];
+    session.emitStatus("reconnecting");
+    expect(lanes.read("k", [])).toEqual(["interrupted"]);
+    session.emitStatus("open");
+    session.emit(frameEnvelope(0, "received"), null);
+    session.emitStatus("reconnecting");
+    expect(lanes.read("k", [])).toEqual(["received"]);
+    release();
+  });
   it("applies frames in order and discards one built under an older generation", () => {
     lanes.acquire(spec("k"));
     const session = sessions[0];
@@ -325,6 +341,117 @@ describe("createEnvironmentArmLanes", () => {
     unsubscribe();
     sessions[0]?.emit(frameEnvelope(1, "b"), null);
     expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it("is pending until a frame brings everything up to the head", () => {
+    const heard = vi.fn();
+    lanes.subscribe("k", heard);
+    lanes.acquire(spec("k"));
+    sessions[0]?.emit(frameEnvelope(1, "a"), null);
+    expect(lanes.readAnswer("k")).toBe("pending");
+    heard.mockClear();
+
+    sessions[0]?.emit(frameEnvelope(1, "head"), null);
+
+    expect(lanes.readAnswer("k")).toBe("delivering");
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  /** A lane that has been brought up to the head. */
+  function deliveringLane(): () => void {
+    const release = lanes.acquire(spec("k"));
+    sessions[0]?.emit(frameEnvelope(1, "head"), null);
+    return release;
+  }
+
+  it("is down once the stream drops, until it delivers again", () => {
+    deliveringLane();
+    const session = sessions[0];
+    const heard = vi.fn();
+    lanes.subscribe("k", heard);
+
+    session.emitContinuityStatus("reconnecting", null);
+    expect(lanes.readAnswer("k")).toBe("down");
+    expect(heard).toHaveBeenCalledTimes(1);
+
+    session.emitContinuityStatus("open", null);
+    session.emit(frameEnvelope(0, "a"), null);
+    expect(lanes.readAnswer("k")).toBe("down");
+
+    session.emit(frameEnvelope(0, "head"), null);
+    expect(lanes.readAnswer("k")).toBe("delivering");
+  });
+
+  it("says nothing new through a reconnect that the pool holds", () => {
+    deliveringLane();
+    const heard = vi.fn();
+    lanes.subscribe("k", heard);
+
+    sessions[0]?.emitContinuityStatus("reconnecting", "held");
+    sessions[0]?.emitContinuityStatus("open", "continued");
+
+    expect(lanes.readAnswer("k")).toBe("delivering");
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["UNAUTHORIZED", "down"],
+    ["TEAM_MEMBER_REMOVED", "down"],
+    ["FORBIDDEN", "refused"],
+  ])("answers a %s close with %s", (code, answer) => {
+    deliveringLane();
+
+    sessions[0]?.closeWith(fatal(code));
+
+    expect(lanes.readAnswer("k")).toBe(answer);
+  });
+
+  it.each([
+    {
+      how: "reconnects",
+      drop: (session: ArmSession) => session.emitStatus("reconnecting"),
+    },
+    {
+      how: "closes",
+      drop: (session: ArmSession) => session.closeWith(fatal("UNAUTHORIZED")),
+    },
+  ])(
+    "holds interrupted and answers down when an arm $how before its first answer",
+    ({ drop }) => {
+      lanes.acquire({ ...spec("k"), interrupted: ["interrupted"] });
+
+      drop(sessions[0]);
+
+      expect(lanes.read("k", [])).toEqual(["interrupted"]);
+      expect(lanes.readAnswer("k")).toBe("down");
+    },
+  );
+
+  it("starts down when it was let go of while down", () => {
+    const release = deliveringLane();
+    sessions[0]?.emitContinuityStatus("reconnecting", null);
+    release();
+
+    lanes.acquire(spec("k"));
+
+    expect(lanes.readAnswer("k")).toBe("down");
+  });
+
+  it("starts pending when it was let go of while delivering", () => {
+    deliveringLane()();
+
+    lanes.acquire(spec("k"));
+
+    expect(lanes.readAnswer("k")).toBe("pending");
+  });
+
+  it("is pending again when a refused arm is reopened", () => {
+    deliveringLane();
+    sessions[0]?.closeWith(fatal("FORBIDDEN"));
+
+    lanes.reopen("k");
+
+    expect(lanes.readAnswer("k")).toBe("pending");
   });
 
   it("shows an arm that ended while it opened to read() at the last notification", () => {

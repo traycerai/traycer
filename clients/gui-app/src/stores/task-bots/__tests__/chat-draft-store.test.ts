@@ -102,6 +102,18 @@ describe("a chat draft", () => {
     expect(draft.content.content).toEqual([quote, { type: "paragraph" }]);
   });
 
+  it("holds a begun paragraph with no empty one after it", async () => {
+    const { createChatDraft } = await loadStore();
+    const begun: JsonContent = {
+      type: "paragraph",
+      content: [{ type: "text", text: "Add a webhook: " }],
+    };
+
+    const draft = await createChatDraft(TARGET, begun);
+
+    expect(draft.content.content).toEqual([begun]);
+  });
+
   it("keeps its target, thread, fork and ids through a restart", async () => {
     const first = await loadStore();
     const thread = { botChatId: "bot-1", anchorMessageId: "m-1", anchorAt: 5 };

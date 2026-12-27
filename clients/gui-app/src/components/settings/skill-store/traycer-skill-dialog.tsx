@@ -1,48 +1,57 @@
-import { useState, type ReactNode } from "react";
-import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
-import {
-  useTraycerSkillChange,
-  useTraycerSkillChanging,
-} from "@/hooks/skill-store/use-traycer-skill-mutation";
+import type { ReactNode } from "react";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { TraycerSkill } from "@/lib/skill-store/skill-store-answers";
 import {
-  REMOVE_DESCRIPTION,
-  TRAYCER_SKILL_MARK,
-  removeTitle,
-} from "./skill-dialog-words";
-import { SkillDialogFrame, SkillDialogMenu } from "./skill-dialog";
+  skillModeLabel,
+  type BotPlace,
+} from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import { TRAYCER_SKILL_MARK, UPDATES_WITH_THE_APP } from "./skill-dialog-words";
+import { SkillDialogFrame } from "./skill-dialog";
+import { traycerRowKey } from "./skill-list-model";
 import { TraycerSkillFilesTab } from "./skill-files-tab";
-import { useViewerLock } from "./viewer-lock";
+import { TraycerSkillSwitchAndBin } from "./skill-switch-and-bin";
 
 /**
- * One of Traycer's skills over the list: its text, and Remove. It always has
- * Traycer's latest text and applies to all of the environment, so it has no
- * setting, no History and nothing under "Applies to". The page closes it once
- * the list no longer has it on.
+ * One of Traycer's skills over the list: its text, and its switch. It always
+ * has Traycer's latest text and applies to all of the environment, so its mode
+ * is only said, and it has no History and nothing under "Who gets it".
  */
 export function TraycerSkillDialog(props: {
-  readonly environmentId: string;
+  readonly environment: SkillsPickEnvironment;
+  /** Whose list it was opened over; null over the whole one. */
+  readonly bot: BotPlace | null;
   readonly skill: TraycerSkill;
   readonly onClose: () => void;
 }): ReactNode {
-  const { environmentId, skill } = props;
-  const [asking, setAsking] = useState(false);
-  const change = useTraycerSkillChange(environmentId, skill.name);
-  const changing = useTraycerSkillChanging(environmentId, skill.name);
-  const locked = useViewerLock();
-  if (asking && locked !== null) setAsking(false);
+  const { environment, skill } = props;
+  const { environmentId } = environment;
   return (
     <SkillDialogFrame
+      rowKey={traycerRowKey(skill.name)}
       name={skill.name}
       marks={{ team: null, chips: [TRAYCER_SKILL_MARK], derivedFrom: null }}
       appliesTo={null}
       controls={
-        <SkillDialogMenu
-          canRemove
-          unavailable={locked}
-          disabled={changing}
-          onRemove={() => setAsking(true)}
-        />
+        <>
+          <TooltipWrapper
+            label={UPDATES_WITH_THE_APP}
+            side="bottom"
+            sideOffset={undefined}
+            align="end"
+          >
+            <span className="pe-1.5 text-ui-xs text-muted-foreground">
+              {skillModeLabel("auto_update")}
+            </span>
+          </TooltipWrapper>
+          <TraycerSkillSwitchAndBin
+            place="opened"
+            environment={environment}
+            bot={props.bot}
+            name={skill.name}
+            off={skill.off}
+          />
+        </>
       }
       lines={null}
       files={
@@ -50,22 +59,8 @@ export function TraycerSkillDialog(props: {
       }
       history={null}
       opensOnHistory={false}
+      opensAtReview={false}
       onClose={props.onClose}
-      layer={
-        <ConfirmDestructiveDialog
-          open={asking}
-          onOpenChange={setAsking}
-          title={removeTitle(skill.name)}
-          description={REMOVE_DESCRIPTION}
-          cascadeSummary={null}
-          actionLabel="Remove"
-          isPending={changing}
-          blockedReason={null}
-          onConfirm={() =>
-            change.mutate(false, { onError: () => setAsking(false) })
-          }
-        />
-      }
     />
   );
 }

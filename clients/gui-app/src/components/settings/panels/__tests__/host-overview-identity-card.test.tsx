@@ -209,6 +209,7 @@ describe("<HostSettingsPanel /> Overview identity card — rename affordance and
           duplicateShortId: "0203",
           duplicateNameCount: 3,
           versionFacts: null,
+          overrides: null,
         }}
       >
         <HostSettingsPanel />

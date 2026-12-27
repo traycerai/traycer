@@ -1,5 +1,5 @@
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { useShallow } from "zustand/react/shallow";
 import { LaneArtifactDeleteDialog } from "@/components/epic-canvas/sidebar/lane-artifact-delete-dialog";
 import { LazySidebarConfirmDialog } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
@@ -10,13 +10,14 @@ import {
   describeTreeDeleteDisclosure,
   selectionDescendantCounts,
 } from "@/lib/epic-tree-cascade";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 interface ArtifactRowDeleteDialogProps {
   readonly tabId: string;
   readonly nodeId: string;
-  readonly title: string;
+  readonly name: string;
+  readonly titleOf: (name: string) => string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly isPending: boolean;
@@ -45,7 +46,7 @@ function TreeArtifactDeleteDialog(props: ArtifactRowDeleteDialogProps) {
       blockedReason={null}
       open={props.open}
       onOpenChange={props.onOpenChange}
-      title={props.title}
+      title={props.titleOf(props.name)}
       description={disclosure.description}
       cascadeSummary={disclosure.cascadeSummary}
       cascadeNestedUnder={disclosure.cascadeNestedUnder}
@@ -62,15 +63,16 @@ function TreeArtifactDeleteDialog(props: ArtifactRowDeleteDialogProps) {
  * touches no host query.
  */
 export function ArtifactRowDeleteDialog(props: ArtifactRowDeleteDialogProps) {
-  const session = useArtifactIndexSession();
+  const session = useArtifactIndexDisplaySession();
   const projected = useMaybeEpicStore(
-    projectionHasArtifactRecords,
-    projectionHasArtifactRecords(null),
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
   );
   if (session === null && !projected) return null;
   return session === null ? (
     <TreeArtifactDeleteDialog {...props} />
   ) : (
-    <LaneArtifactDeleteDialog {...props} session={session} />
+    // The row can be one read before a hold, so its name proves nothing.
+    <LaneArtifactDeleteDialog {...props} name={null} session={session} />
   );
 }

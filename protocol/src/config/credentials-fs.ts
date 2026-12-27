@@ -147,15 +147,34 @@ export async function renameWithWindowsRetry(
   target: string,
   retryIndex: number,
 ): Promise<void> {
+  return renameWithWindowsRetryChecked(source, target, retryIndex, null);
+}
+
+/** Recheck cancellation or other preconditions immediately before each attempt. */
+export async function renameWithWindowsRetryChecked(
+  source: string,
+  target: string,
+  retryIndex: number,
+  beforeAttempt: (() => void) | null,
+): Promise<void> {
   try {
-    await credentialsWrite(() => rename(source, target));
+    await credentialsWrite(() => {
+      // A cancellation or deadline may have arrived during the retry delay.
+      beforeAttempt?.();
+      return rename(source, target);
+    });
   } catch (err) {
     const retryDelay = windowsRenameRetryDelayMs(err, retryIndex);
     if (retryDelay === null) throw err;
     await new Promise<void>((resolve) => {
       setTimeout(resolve, retryDelay);
     });
-    await renameWithWindowsRetry(source, target, retryIndex + 1);
+    await renameWithWindowsRetryChecked(
+      source,
+      target,
+      retryIndex + 1,
+      beforeAttempt,
+    );
   }
 }
 

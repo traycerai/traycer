@@ -1,5 +1,11 @@
+import {
+  QueryClient,
+  queryOptions,
+  type QueryState,
+} from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import {
+  deletedSkillsSchema,
   skillListSchema,
   skillName,
   type SkillList,
@@ -9,6 +15,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   listRows,
   orderedWaitingChanges,
+  skillListsForActions,
   waitingRows,
   type WaitingRow,
 } from "../skill-list-model";
@@ -31,6 +38,7 @@ import {
 import {
   byBot,
   bySource,
+  deletedSkill,
   listedSkill,
   minutesAgo,
   traycerSkill,
@@ -67,7 +75,7 @@ describe("what the list's rows are", () => {
     expect(rows.map((row) => row.name)).toEqual(["on-two-bots"]);
   });
 
-  it("lists only those that are on, each opening as Traycer's", () => {
+  it("lists Traycer's skills, those that are off too, each opening as Traycer's", () => {
     const rows = listRows(
       TEAM_ENVIRONMENT,
       answered(
@@ -78,13 +86,21 @@ describe("what the list's rows are", () => {
             name: "traycer-execute",
             off: { by: "Dana", at: minutesAgo(10) },
           }),
-          traycerSkill({ name: "traycer-review", off: { by: null, at: null } }),
         ],
       ),
     );
 
-    expect(rows.map((row) => [row.name, row.opens])).toEqual([
-      ["traycer-debate", { kind: "traycer-skill", name: "traycer-debate" }],
+    expect(rows.map((row) => [row.name, row.off?.by, row.opens])).toEqual([
+      [
+        "traycer-debate",
+        undefined,
+        { kind: "traycer-skill", name: "traycer-debate" },
+      ],
+      [
+        "traycer-execute",
+        "Dana",
+        { kind: "traycer-skill", name: "traycer-execute" },
+      ],
     ]);
   });
 });
@@ -97,7 +113,7 @@ describe("what Needs approval holds", () => {
     return waitingRows(environment, answered(skills, TRAYCER_SKILLS).skills);
   }
 
-  /** Each row as "skill:[v1,v2]", longest-waiting first. */
+  /** Each row as "skill:[v1,v2]", the newest first. */
   function rowsSummary(
     environment: SkillsPickEnvironment,
     skills: readonly ListedSkill[],
@@ -114,12 +130,12 @@ describe("what Needs approval holds", () => {
         withWaiting(
           skillOn(TEAM_OWNER, "review-steps", [RELEASE_BOT]),
           "w-steps",
-          50,
+          20,
         ),
         withWaiting(
           skillOn(TEAM_OWNER, "triage", [HOTFIX_BOT]),
           "w-triage",
-          45,
+          30,
         ),
         withWaiting(
           skillOn(TEAM_OWNER, "style-guide", [WHOLE_ENVIRONMENT]),
@@ -127,10 +143,10 @@ describe("what Needs approval holds", () => {
           40,
         ),
         skillOn(TEAM_OWNER, "nothing-waits", [WHOLE_ENVIRONMENT]),
-        newSkillWaiting("new-for-hotfix-bot", [HOTFIX_BOT], 30),
+        newSkillWaiting("new-for-hotfix-bot", [HOTFIX_BOT], 45),
         // A removed skill a member restored: nothing in use, shared before.
         {
-          ...newSkillWaiting("restored", [RELEASE_TASK], 20),
+          ...newSkillWaiting("restored", [RELEASE_TASK], 50),
           shared: "restored-v1",
         },
       ]),
@@ -143,7 +159,7 @@ describe("what Needs approval holds", () => {
     ]);
   });
 
-  it("collapses multiple waiting versions on one skill into one row ordered newest first and orders rows longest-waiting first then by skill id", () => {
+  it("collapses multiple waiting versions on one skill into one row ordered newest first and orders rows of the same moment by skill id", () => {
     const sameMoment = minutesAgo(30);
     const waitingAt = (
       skill: ListedSkill,
@@ -201,10 +217,10 @@ describe("what Needs approval holds", () => {
     ).toEqual(["v-bot-tie", "v-source-tie", "v-older"]);
   });
 
-  it("carries a new skill's waiting description, collapses multiline descriptions, and tracks oldestAt vs latestAt", () => {
+  it("carries a new skill's waiting description, collapses multiline descriptions, and is as old as the newest change", () => {
     const olderAt = minutesAgo(180);
     const newerAt = minutesAgo(25);
-    const [rowNew, rowCompeting] = rowsOf(TEAM_ENVIRONMENT, [
+    const [rowCompeting, rowNew] = rowsOf(TEAM_ENVIRONMENT, [
       {
         ...listedSkill({ skillId: "brand-new", owner: TEAM_OWNER }),
         shared: null,
@@ -252,7 +268,6 @@ describe("what Needs approval holds", () => {
       },
     ]);
     expect(rowCompeting.descriptionLine).toBe("The team's text.");
-    expect(rowCompeting.oldestAt).toBe(olderAt + 1000);
     expect(rowCompeting.latestAt).toBe(newerAt);
     expect(rowCompeting.changes.map((c) => c.version)).toEqual([
       "w-bot",
@@ -275,5 +290,56 @@ describe("what Needs approval holds", () => {
         ),
       ]),
     ).toEqual(["my-notes:w-mine"]);
+  });
+});
+
+describe("who a deleted skill's Restore is for", () => {
+  /** A read of `answer` in the query cache: `state` is how that holds it now, and `ended` when it is over. */
+  function startRead<T>(answer: Promise<T>): {
+    readonly state: () => QueryState<T> | undefined;
+    readonly ended: Promise<void>;
+  } {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const read = queryOptions({ queryKey: ["read"], queryFn: () => answer });
+    return {
+      ended: client.prefetchQuery(read),
+      state: () => client.getQueryState(read.queryKey),
+    };
+  }
+
+  async function readOf<T>(
+    answer: Promise<T>,
+  ): Promise<QueryState<T> | undefined> {
+    const { state, ended } = startRead(answer);
+    await ended;
+    return state();
+  }
+
+  it("is nobody's until the list has answered, an admin's while the list can't be read, and then what the list says", async () => {
+    const deleted = await readOf(
+      Promise.resolve(
+        deletedSkillsSchema.parse({
+          skills: [deletedSkill({ skillId: "gone" })],
+        }).skills,
+      ),
+    );
+    const listed = (reviewer: boolean): Promise<SkillList> =>
+      Promise.resolve({ ...answered([], []), reviewer });
+    const lists = [
+      startRead(new Promise<SkillList>(() => undefined)).state(),
+      await readOf(Promise.reject<SkillList>(new Error("unreachable"))),
+      await readOf(listed(true)),
+      await readOf(listed(false)),
+    ];
+
+    expect(
+      lists.map((list) =>
+        skillListsForActions(list, deleted).deletedRows?.map(
+          (row) => row.admin,
+        ),
+      ),
+    ).toEqual([[null], [true], [true], [false]]);
   });
 });

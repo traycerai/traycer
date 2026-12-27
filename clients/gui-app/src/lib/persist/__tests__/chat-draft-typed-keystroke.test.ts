@@ -20,7 +20,10 @@ import {
   identity,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
-import { openChatWithMainAuth } from "./chat-draft-send-recovery.fixture";
+import {
+  openChatWithMainAuth,
+  sendFromWindow,
+} from "./chat-draft-send-recovery.fixture";
 
 vi.mock("@/lib/composer/strip-base64-image-nodes", async (importOriginal) => {
   const actual =
@@ -131,7 +134,7 @@ async function openTypingWindow(
       .length;
   await main.flush();
   composerWrites.length = 0;
-  return { renderer, composerWrites, authoredEdits, publishes };
+  return { renderer, composerWrites, authoredEdits, publishes, calls };
 }
 
 async function openAuthedTypingWindow() {
@@ -355,4 +358,49 @@ it("keeps what was typed over an older saved record while main could not read it
       reopened.composer.readComposerDraftSnapshot(address).content,
     ),
   ).toContain("newer typed text");
+});
+
+it("follows only the same editor's admitted edit in the same chat and on the same host", async () => {
+  const { main, renderer, calls } = await openAuthedTypingWindow();
+  const composer = await mountComposer(renderer);
+  composer.type("first");
+  act(() => sendFromWindow(renderer));
+  await act(async () => main.flush());
+  composer.type("second");
+  const { readDisplayedComposerDraftId } =
+    await import("@/components/chat/composer/composer-displayed-draft");
+  const { draftId, content } = composer.row();
+  const request = calls.mock.calls.findLast(
+    ([input]) => input.kind === "author-draft",
+  )?.[0];
+  if (request?.kind !== "author-draft")
+    throw new Error("expected the second edit");
+  const displayedDraftId = request.edit.draftId;
+  expect(displayedDraftId).not.toBe(draftId);
+  expect(
+    readDisplayedComposerDraftId(composer.handle.getEditorIncarnation()),
+  ).toBe(draftId);
+  const original = { address, submittedContent: content, displayedDraftId };
+  const capture = (input: typeof original, host: string) =>
+    renderer.mirror.captureComposerDraftDeliveries(input, host)
+      .draftDeliveries?.[0]?.draftId;
+
+  // A submit can also arrive in the same turn, before the editor follows the id.
+  expect(capture(original, identity.hostId)).toBe(draftId);
+  expect(
+    capture({ ...original, submittedContent: typed("other") }, identity.hostId),
+  ).toBe(displayedDraftId);
+  expect(
+    capture(
+      { ...original, address: { ...address, chatId: "other" } },
+      identity.hostId,
+    ),
+  ).toBe(displayedDraftId);
+  expect(capture(original, "other-host")).toBe(displayedDraftId);
+  expect(
+    capture(
+      { ...original, displayedDraftId: "another-device" },
+      identity.hostId,
+    ),
+  ).toBe("another-device");
 });

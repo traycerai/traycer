@@ -240,7 +240,9 @@ const OPENERS: ReadonlyArray<OpenerCase> = [
       const { result } = renderHook(() =>
         useOpenCloudTaskChat(TASK_ID, target),
       );
-      act(() => result.current(cloudBot, "Cloud bot", "bots"));
+      act(() => {
+        result.current(cloudBot, "Cloud bot", "bots");
+      });
     },
   },
 ];

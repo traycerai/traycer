@@ -8,19 +8,31 @@ import type {
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
+  FILED_ONLY_REASONS,
   needsYouItemChatId,
   needsYouItemEpicId,
+  needsYouItemWorkerBot,
   needsYouReasonOfRequest,
   useFiledNeedsYouItems,
   type NeedsYouItem,
   type NeedsYouReason,
 } from "@/stores/notifications/needs-you-items";
+import {
+  useBotServiceNeedsStore,
+  type BotServiceNeed,
+} from "@/stores/task-bots/bot-service-needs-store";
 
 /** A prompt waiting on the person in a task; `chatId` is `null` for a request that names no chat. */
 export interface NeedsYouPrompt {
   readonly epicId: string;
   readonly chatId: string | null;
   readonly reason: NeedsYouReason;
+  /**
+   * The bot a worker's request says it was started under, which places the
+   * request while its task is not open here. `null` for a bot's or thread's
+   * own request, and where the request does not say.
+   */
+  readonly workerBotId: string | null;
 }
 
 /** What a chat's live session says waits on the person: a reason, or `null` for nothing. */
@@ -215,7 +227,8 @@ export function useLiveChatReasons(
 /**
  * Whether a filed request's chat has a live session in this window, which
  * answers for that chat itself: the one rule for whether a filed request
- * still waits. A secret request rides no session, so its row stands.
+ * still waits. The reasons no session rides ({@link FILED_ONLY_REASONS})
+ * keep their row.
  */
 function answeredLive(
   item: NeedsYouItem,
@@ -226,7 +239,7 @@ function answeredLive(
   return (
     epicId !== null &&
     chatId !== null &&
-    item.reason !== "secret" &&
+    !FILED_ONLY_REASONS.has(item.reason) &&
     answers.has(answerKey(epicId, chatId))
   );
 }
@@ -258,6 +271,52 @@ export function useNeedsYouItemsStillWaiting(
   return keepWaiting(items, answers);
 }
 
+const keepUnsettled = weakMapMemoize(
+  (
+    items: ReadonlyArray<NeedsYouItem>,
+    answers: ReadonlyMap<string, LiveSessionAnswer>,
+  ): ReadonlyArray<NeedsYouItem> =>
+    answers.size === 0
+      ? items
+      : items.filter((item) => !settledLive(item, answers)),
+);
+
+/** Whether the request's chat has a live session here that says nothing waits. */
+function settledLive(
+  item: NeedsYouItem,
+  answers: ReadonlyMap<string, LiveSessionAnswer>,
+): boolean {
+  const epicId = needsYouItemEpicId(item);
+  const chatId = needsYouItemChatId(item);
+  if (
+    epicId === null ||
+    chatId === null ||
+    FILED_ONLY_REASONS.has(item.reason)
+  ) {
+    return false;
+  }
+  const answer = answers.get(answerKey(epicId, chatId));
+  return answer !== undefined && answer.reason === null;
+}
+
+/**
+ * `items` less the ones whose chat's live session in this window says nothing
+ * waits. A request whose session still holds a prompt keeps its row: the row
+ * is what a list of requests draws for it, where
+ * {@link useNeedsYouItemsStillWaiting} hands the chat to its session's own
+ * prompts.
+ */
+export function useNeedsYouItemsUnsettled(
+  items: ReadonlyArray<NeedsYouItem>,
+): ReadonlyArray<NeedsYouItem> {
+  const answers = useSyncExternalStore(
+    subscribeLiveAnswers,
+    () => liveAnswersFor(null),
+    () => NO_ANSWERS,
+  );
+  return keepUnsettled(items, answers);
+}
+
 function needsYouPromptsOf(
   items: ReadonlyArray<NeedsYouItem>,
   answers: ReadonlyMap<string, LiveSessionAnswer>,
@@ -270,6 +329,7 @@ function needsYouPromptsOf(
       epicId,
       chatId: needsYouItemChatId(item),
       reason: item.reason,
+      workerBotId: needsYouItemWorkerBot(item)?.chatId ?? null,
     });
   }
   for (const answer of answers.values()) {
@@ -278,6 +338,7 @@ function needsYouPromptsOf(
       epicId: answer.epicId,
       chatId: answer.chatId,
       reason: answer.reason,
+      workerBotId: null,
     });
   }
   return prompts;
@@ -285,13 +346,33 @@ function needsYouPromptsOf(
 
 const promptsOf = weakMapMemoize(needsYouPromptsOf);
 
+const NO_NEEDS: ReadonlyArray<BotServiceNeed> = [];
+
+const allNeeds = weakMapMemoize(
+  (
+    byTask: ReadonlyMap<string, ReadonlyArray<BotServiceNeed>>,
+  ): ReadonlyArray<BotServiceNeed> =>
+    byTask.size === 0 ? NO_NEEDS : [...byTask.values()].flat(),
+);
+
+const withNeeds = weakMapMemoize(
+  (
+    prompts: ReadonlyArray<NeedsYouPrompt>,
+    needs: ReadonlyArray<BotServiceNeed>,
+  ): ReadonlyArray<NeedsYouPrompt> => [
+    ...prompts,
+    ...needs.map((need) => ({ ...need, workerBotId: null })),
+  ],
+);
+
 /**
  * Every prompt waiting on the person in a task: the notifications' unresolved
  * prompts, except that a chat with a live session in this window answers for
  * itself. Its session's pending prompts stand in for its rows, so a prompt
  * shows while the notification stream is down, and one answered in another
- * window clears without waiting for it. A secret request rides no session
- * and always comes from its row. Pass the task id when only that task is shown.
+ * window clears without waiting for it. What no session rides always comes
+ * from its row, and a bot that a chat service keeps out comes from the server.
+ * Pass the task id when only that task is shown.
  */
 export function useNeedsYouPrompts(
   epicId: string | null,
@@ -302,5 +383,9 @@ export function useNeedsYouPrompts(
     () => liveAnswersFor(epicId),
     () => NO_ANSWERS,
   );
-  return promptsOf(items, answers);
+  const needs = useBotServiceNeedsStore(({ byTask }) =>
+    epicId === null ? allNeeds(byTask) : (byTask.get(epicId) ?? NO_NEEDS),
+  );
+  const prompts = promptsOf(items, answers);
+  return needs.length === 0 ? prompts : withNeeds(prompts, needs);
 }

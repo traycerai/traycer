@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -70,7 +71,14 @@ vi.mock("@/lib/files/save-blob-to-disk", () => ({
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({
     store: {
+      subscribe: () => () => undefined,
       getState: () => ({
+        artifactRecordMode: WHOLE_LIST_MODE,
+        snapshotLoaded: true,
+        poolTaskStatus: null,
+        writeSessionEnded: false,
+        accessLost: false,
+        epicDeleted: null,
         acquireResidentArtifactBodyLease,
         getArtifactFragment,
         artifacts: { byId: artifactRecords.current },

@@ -1,0 +1,7 @@
+/* The pixel face ships with the app. Only the pictures and pages that import
+   this set it. */
+@font-face {
+  font-family: "Geist Pixel Square";
+  src: url("../assets/fonts/GeistPixel-Square.woff2") format("woff2");
+  font-display: block;
+}

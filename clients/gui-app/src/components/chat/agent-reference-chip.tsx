@@ -24,6 +24,7 @@ import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import type { PointerDragSource } from "@/components/epic-canvas/dnd/use-pointer-drag-source";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
@@ -146,6 +147,8 @@ function ListedChatReferenceButton(props: {
   const { drawn, epicId, askedText } = props;
   const { record } = drawn;
   const handle = useOpenEpicHandle();
+  // Without a public id only this row opens it, so it stays while this shows.
+  useHoldChat(typeof drawn.publicId === "string" ? null : record.id);
   const hostClient = useOptionalHostClient();
   const openDirectly = useDirectAgentOpen(record, epicId);
   const openByAddress = useAgentAddressOpen({

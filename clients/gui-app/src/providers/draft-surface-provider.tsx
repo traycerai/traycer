@@ -18,6 +18,31 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 
+interface Binding {
+  readonly draftId: string | null;
+  readonly runtime: DraftRuntime | null;
+  readonly sourceRow: LandingDraftTab | null;
+  readonly incarnation: number;
+}
+
+function draftRow(draftId: string | null): LandingDraftTab | null {
+  if (draftId === null) return null;
+  return (
+    useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId) ?? null
+  );
+}
+
+function bindDraft(draftId: string | null, incarnation: number): Binding {
+  return {
+    draftId,
+    runtime: draftRuntimeRegistry.getOrHydrate(draftId),
+    sourceRow: draftRow(draftId),
+    incarnation,
+  };
+}
+
 /**
  * Keyed per-draft mount point. The draft runtime registry sits beneath this
  * boundary without changing the top-level host's retention identity.
@@ -26,66 +51,40 @@ export function DraftSurfaceProvider(props: {
   readonly draftId: string | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const runtime = draftRuntimeRegistry.getOrHydrate(props.draftId);
-  const [binding, setBinding] = useState<{
-    readonly draftId: string | null;
-    readonly runtime: DraftRuntime | null;
-    readonly sourceRow: LandingDraftTab | null;
-    readonly incarnation: number;
-  }>(() => ({
-    draftId: props.draftId,
-    runtime,
-    sourceRow:
-      props.draftId === null
+  const [binding, setBinding] = useState(() => bindDraft(props.draftId, 0));
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stopRows = useLandingDraftStore.subscribe(listener);
+      const stopRuntime = binding.runtime?.store.subscribe(listener);
+      return () => {
+        stopRows();
+        stopRuntime?.();
+      };
+    },
+    [binding.runtime],
+  );
+  // A failed move can return the same draft ID with a different writer
+  // before React draws again. Observe the returned row, keeping the old
+  // binding through a gap. Hydration creates a writer and belongs outside
+  // the store notification, which can run during the transfer.
+  const replacementRow = useCallback(
+    () =>
+      binding.runtime !== null &&
+      draftRuntimeRegistry.isCurrentRuntime(binding.runtime)
         ? null
-        : (useLandingDraftStore
-            .getState()
-            .drafts.find((draft) => draft.id === props.draftId) ?? null),
-    incarnation: 0,
-  }));
-  // Only a missing or invalidated runtime needs the row to wake a rebind.
-  const row = useLandingDraftStore((state) => {
-    if (
-      props.draftId === null ||
-      (binding.draftId === props.draftId &&
-        binding.runtime !== null &&
-        runtime === binding.runtime &&
-        !binding.runtime.hasInvalidatedSource())
-    )
-      return null;
-    return state.drafts.find((draft) => draft.id === props.draftId) ?? null;
-  });
-  const subscribeRuntime = useCallback(
-    (listener: () => void) =>
-      binding.runtime?.store.subscribe(listener) ?? (() => {}),
-    [binding.runtime],
+        : draftRow(binding.draftId),
+    [binding.draftId, binding.runtime],
   );
-  const runtimeInvalidationVersion = useCallback(
-    () => binding.runtime?.invalidationVersion() ?? 0,
-    [binding.runtime],
+  const replacement = useSyncExternalStore(
+    subscribe,
+    replacementRow,
+    replacementRow,
   );
-  useSyncExternalStore(
-    subscribeRuntime,
-    runtimeInvalidationVersion,
-    runtimeInvalidationVersion,
-  );
-  const [, retryAttach] = useState(0);
   if (binding.draftId !== props.draftId) {
-    setBinding({
-      draftId: props.draftId,
-      runtime,
-      sourceRow: row,
-      incarnation: 0,
-    });
-  } else if (runtime !== null && binding.runtime !== runtime) {
-    setBinding({
-      draftId: props.draftId,
-      runtime,
-      sourceRow: row,
-      incarnation:
-        binding.incarnation +
-        (binding.runtime?.hasInvalidatedSource() === true ? 1 : 0),
-    });
+    setBinding(bindDraft(props.draftId, 0));
+  } else if (replacement !== null) {
+    const next = bindDraft(replacement.id, binding.incarnation + 1);
+    if (next.runtime !== null) setBinding(next);
   }
 
   useEffect(() => {
@@ -101,14 +100,16 @@ export function DraftSurfaceProvider(props: {
       // Render again once this commit settles, to bind whatever replaced it.
       let retry = true;
       queueMicrotask(() => {
-        if (retry) retryAttach((value) => value + 1);
+        if (!retry) return;
+        const next = bindDraft(runtime.draftId, binding.incarnation + 1);
+        if (next.runtime !== null && next.runtime !== runtime) setBinding(next);
       });
       return () => {
         retry = false;
       };
     }
     return () => draftRuntimeRegistry.detachRuntime(runtime);
-  }, [binding.runtime, binding.sourceRow]);
+  }, [binding]);
 
   return (
     <DraftSurfaceContext.Provider value={props.draftId}>

@@ -228,6 +228,9 @@ function createChatHarness(): {
               sent.push(frame);
             },
             sameTurnSteeringProtocolSupported: () => true,
+            requestsProtocolSupported: () => hostState.deferredTriggerSupported,
+            deferredTriggerProtocolSupported: () =>
+              hostState.deferredTriggerSupported,
             queuedWorktreeIntentProtocolSupported: () => true,
             accessPublicationProtocolSupported: () =>
               hostState.accessPublicationSupported,
@@ -295,6 +298,7 @@ export const hostState: {
   queuePaused: boolean;
   /** Whether the connected host negotiates `chat.subscribe@1.63` access verdicts. */
   accessPublicationSupported: boolean;
+  deferredTriggerSupported: boolean;
   /** Whether the chat's connection takes messages marked spoken. */
   spokenSendSupported: boolean;
   /** How long the chat's host takes to send its first snapshot. */
@@ -310,6 +314,7 @@ export const hostState: {
   begunQueuedMessageIds: [],
   queuePaused: false,
   accessPublicationSupported: true,
+  deferredTriggerSupported: false,
   spokenSendSupported: false,
   firstSnapshotAfterMs: 0,
 };
@@ -584,6 +589,7 @@ export function resetQueueEditTileTest(): void {
   hostState.begunQueuedMessageIds = [];
   hostState.queuePaused = false;
   hostState.accessPublicationSupported = true;
+  hostState.deferredTriggerSupported = false;
   hostState.spokenSendSupported = false;
   hostState.firstSnapshotAfterMs = 0;
   classicChat.forced = false;

@@ -10,6 +10,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import { chatApprovalStateSchema } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  ChatRequestListening,
+  ExternalMessageNote,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   accumulateTurnContent,
   createTurnContentState,
@@ -20,6 +25,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   chatTranscriptJumpKey,
@@ -43,7 +49,9 @@ const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
 );
 const openSettings = vi.hoisted(() => vi.fn());
+const openLink = vi.hoisted(() => vi.fn());
 
+vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 vi.mock("@/lib/registries/chat-session-registry", () => ({
   useExistingChatSessionHandle: () => mockSession.handle,
 }));
@@ -78,6 +86,7 @@ beforeEach(() => {
   mockSession.handle = session.handle;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   openSettings.mockClear();
+  openLink.mockClear();
 });
 
 afterEach(() => {
@@ -85,6 +94,7 @@ afterEach(() => {
   resetNegotiatedManifests();
   session.handle.dispose();
   mockSession.handle = null;
+  useAuthStore.setState({ profile: null });
   vi.useRealTimers();
 });
 
@@ -163,7 +173,208 @@ function open(
   return request;
 }
 
+function openBrowserActionCard(options: {
+  readonly id: string;
+  readonly allowScopes: readonly ("once" | "chat" | "always")[];
+  readonly hasHostFact?: boolean;
+  readonly rule?: string;
+  readonly reasonText?: string;
+}) {
+  const request = permissionRequest(options.id, {
+    allowScopes: [...options.allowScopes],
+  });
+  if (request.payload.approval.kind !== "tool")
+    throw new Error("expected a browser tool request");
+  const browserCard = chatApprovalStateSchema.parse({
+    ...request.payload.approval.card,
+    toolName: "request_action_confirmation",
+    description: "Bot text: open example.com and use the saved session.",
+    input: {
+      title: "Open example.com",
+      message: "Use the signed-in session in the current browser.",
+      artifact: null,
+    },
+    ...(options.hasHostFact === false
+      ? {}
+      : {
+          displayFacts: [
+            {
+              label: options.rule
+                ? "Browser action"
+                : "Browser action (default rule)",
+              value: "Allow this action in the browser?",
+            },
+          ],
+        }),
+    reason: {
+      rule: options.rule ?? "Blocked",
+      text:
+        options.reasonText ??
+        "The judge blocked this action and gave no reason.",
+      tier: options.rule ? "hard" : null,
+    },
+  });
+  const seated = {
+    ...request,
+    payload: {
+      ...request.payload,
+      approval: { kind: "tool" as const, card: browserCard },
+    },
+  };
+  seatRequests(session, OWNER_ACCESS, [seated]);
+  const stamp = stampOf(request.id, null, null);
+  render(
+    cardOf(stamp, {
+      id: `block-${options.id}`,
+      kind: "approval",
+      toolName: browserCard.toolName,
+      description: browserCard.description,
+      inputSummary: null,
+      inputDetail: null,
+      decision: null,
+      request: stamp,
+    }),
+  );
+  return screen.getByRole("region", {
+    name: "Permission request from the agent",
+  });
+}
+
 describe("RequestPermissionCard open", () => {
+  it("uses the host browser question and keeps bot-written details beneath it", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-action-once",
+      allowScopes: ["once"],
+    });
+    const question = within(shell).getByText(
+      "Allow this action in the browser?",
+    );
+    const title = within(shell).getByText("Open example.com");
+    expect(question).toBeTruthy();
+    expect(title).toBeTruthy();
+    expect(within(shell).getByText("From the bot")).toBeTruthy();
+    expect(within(shell).queryByText("Blocked")).toBeNull();
+    expect(
+      within(shell).getByText(
+        "Use the signed-in session in the current browser.",
+      ),
+    ).toBeTruthy();
+    expect(
+      question.compareDocumentPosition(title) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(
+      within(shell)
+        .getAllByRole("button", { name: /^(Allow|Always|Deny)/u })
+        .map((button) => button.textContent),
+    ).toEqual(["Allow", "Deny…"]);
+    expect(
+      within(shell).queryByText(
+        "The judge blocked this action and gave no reason.",
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps Allow once when the browser action request offers wider scopes", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-action-scoped",
+      allowScopes: ["once", "chat", "always"],
+    });
+    expect(
+      within(shell).getByText("Allow this action in the browser?"),
+    ).toBeTruthy();
+    expect(
+      within(shell)
+        .getAllByRole("button", { name: /^(Allow|Always|Deny)/u })
+        .map((button) => button.textContent),
+    ).toEqual(["Allow once", "Allow in this chat", "Always allow", "Deny…"]);
+  });
+
+  it("does not treat a custom browser-tool namesake as a host browser action", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-namesake",
+      allowScopes: ["once"],
+      hasHostFact: false,
+    });
+    expect(
+      within(shell).queryByText("Allow this action in the browser?"),
+    ).toBeNull();
+    expect(within(shell).getByText("request_action_confirmation")).toBeTruthy();
+  });
+
+  it("keeps an actual Blocked rule and its reason on a browser action", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-action-blocked",
+      allowScopes: ["once"],
+      rule: "Blocked",
+      reasonText: "This browser action was blocked by policy.",
+    });
+    expect(within(shell).getByText("Blocked")).toBeTruthy();
+    expect(
+      within(shell).getByText("This browser action was blocked by policy."),
+    ).toBeTruthy();
+  });
+
+  it("shows a connected Slack post as a plain-language ask with its full message", () => {
+    const id = "slack-post";
+    const base = permissionRequest(id, {});
+    if (base.payload.approval.kind !== "tool") throw new Error("not a tool");
+    const request = {
+      ...base,
+      payload: {
+        ...base.payload,
+        approval: {
+          kind: "tool" as const,
+          card: chatApprovalStateSchema.parse({
+            ...base.payload.approval.card,
+            toolName: "mcp__slack__post_message",
+            description: "Allow tool mcp__slack__post_message?",
+            input: { channel: "#general", text: "Deployment is complete." },
+            displayFacts: [{ label: "Connected service", value: "Slack" }],
+            reason: {
+              rule: "",
+              text: "The judge blocked this action and gave no reason.",
+              tier: null,
+            },
+          }),
+        },
+      },
+    };
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(id, null, null);
+    render(
+      cardOf(stamp, {
+        id: `block-${id}`,
+        kind: "approval",
+        toolName: "mcp__slack__post_message",
+        description: "Allow tool mcp__slack__post_message?",
+        inputSummary: null,
+        inputDetail: null,
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    const shell = screen.getByRole("region", {
+      name: "Permission request from the agent",
+    });
+    expect(
+      within(shell).getByText("Post this message in #general?"),
+    ).toBeTruthy();
+    expect(within(shell).getByText("Deployment is complete.")).toBeTruthy();
+    expect(within(shell).getByText("Slack")).toBeTruthy();
+    expect(
+      within(shell).queryByText(
+        "The judge blocked this action and gave no reason.",
+      ),
+    ).toBeNull();
+    expect(
+      within(shell)
+        .getByRole("button", { name: "Details" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+
   it("draws the request in a shell with its footer actions and sends Allow once", () => {
     const request = open("allow-once", OWNER_ACCESS, {});
 
@@ -210,6 +421,61 @@ describe("RequestPermissionCard open", () => {
 
     expect(screen.getByText("Run this command?")).toBeDefined();
     expect(screen.getAllByText(command)).toHaveLength(1);
+  });
+
+  it("heads a bot post with its question, shows what it sends below, and keeps Full input", () => {
+    const request = permissionRequest("post-open", {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, null, null);
+    render(
+      cardOf(stamp, {
+        id: "approval-block",
+        kind: "approval",
+        toolName: "mcp__traycer_a2a__traycer_post",
+        description: "Post in #run-4?\n\nDeployed.",
+        inputSummary: null,
+        inputDetail: {
+          kind: "fields",
+          entries: [
+            { key: "service", label: "Service", value: "slack" },
+            { key: "place", label: "Place", value: "C1" },
+            { key: "text", label: "Text", value: "Deployed." },
+          ],
+        },
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    expect(screen.getByText(markedLine("Post in #run-4?"))).toBeDefined();
+    expect(screen.queryByText(/Use /)).toBeNull();
+    expect(screen.getByText("Deployed.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Full input" })).toBeDefined();
+  });
+
+  it("offers only once or deny for a Jira post with unknown project type", () => {
+    const request = permissionRequest("unknown-project", {
+      allowScopes: ["once"],
+    });
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(request.id, null, null);
+    render(
+      cardOf(stamp, {
+        id: "approval-block",
+        kind: "approval",
+        toolName: "mcp__traycer_a2a__traycer_post",
+        description: "Post on HELP-42?\n\nWaiting for your answer.",
+        inputSummary: null,
+        inputDetail: null,
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    expect(screen.getByText("Waiting for your answer.")).toBeDefined();
+    expect(
+      screen.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Allow once", "Deny…"]);
   });
 
   it("shows a Codex command as its model typed it, a multi-line one in the mono block", () => {
@@ -513,6 +779,34 @@ describe("RequestPermissionCard settled", () => {
     },
   );
 
+  it("does not call a colleague's note the viewer's", () => {
+    useAuthStore.setState({
+      profile: {
+        userId: REQUEST_IDS.userId,
+        userName: "Priya",
+        email: "priya@example.com",
+      },
+    });
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      card(
+        stampOf(
+          "settled",
+          null,
+          settlement({
+            outcome: "denied",
+            note: "too risky",
+            by: "owner",
+            byName: "Omar Farouk",
+            byUserId: "user-omar",
+          }),
+        ),
+      ),
+    );
+
+    expect(screen.getByText(markedLine("Note: too risky"))).toBeDefined();
+  });
+
   it("stays decided when the request closes before its settled row is read", () => {
     const request = open("closed-first", OWNER_ACCESS, {});
     act(() => {
@@ -536,6 +830,42 @@ describe("RequestPermissionCard settled", () => {
     expect(
       screen.getByRole("button", { expanded: false, name: /Allowed once/ }),
     ).toBeDefined();
+  });
+
+  it("names the question on a settled bot post's closed line", () => {
+    seatRequests(session, OWNER_ACCESS, []);
+    const stamp = stampOf(
+      "settled-post",
+      null,
+      settlement({ outcome: "allowedOnce", by: "owner" }),
+    );
+    render(
+      cardOf(stamp, {
+        id: "approval-block",
+        kind: "approval",
+        toolName: "mcp__traycer_a2a__traycer_post",
+        description: "Post in #run-4?\n\nDeployed.",
+        inputSummary: null,
+        inputDetail: {
+          kind: "fields",
+          entries: [
+            { key: "service", label: "Service", value: "slack" },
+            { key: "place", label: "Place", value: "C1" },
+            { key: "text", label: "Text", value: "Deployed." },
+          ],
+        },
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    const toggle = screen.getByRole("button", {
+      expanded: false,
+      name: /Allowed once/,
+    });
+    expect(within(toggle).getByText("Allowed once")).toBeDefined();
+    expect(within(toggle).getByText("Post in #run-4?")).toBeDefined();
+    expect(toggle.textContent).not.toContain("traycer_post");
   });
 
   it("says an allow in this chat lets the agent run it again, and names no Settings path that may not reach its host", () => {
@@ -704,5 +1034,260 @@ describe("RequestPermissionCard settled", () => {
     render(card(stampOf(request.id, null, request.settlement)));
 
     expect(screen.queryByRole("button", { name: "Interrupt now" })).toBeNull();
+  });
+});
+
+describe("RequestPermissionCard settled by a named person", () => {
+  it.each([
+    ["allowedOnce", "Allowed by Omar Farouk"],
+    ["denied", "Denied by Omar Farouk"],
+  ] as const)("says who answered an %s request", (outcome, verdict) => {
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      card(
+        stampOf(
+          "named",
+          null,
+          settlement({ outcome, by: "member", byName: "Omar Farouk" }),
+        ),
+      ),
+    );
+
+    expect(screen.getByText(verdict)).toBeDefined();
+  });
+});
+
+const LISTENING: ChatRequestListening = {
+  provider: "slack",
+  place: { id: "C-alerts", name: "#sentry-alerts", kind: "public" },
+  thread: null,
+  threadTitle: null,
+  level: "everything",
+  posts: { count: 214, more: false },
+  receiver: { chatId: "worker-1", name: "Sentry triage" },
+};
+
+function listeningCard(
+  listening: ChatRequestListening,
+  stamp: ChatRequestStamp,
+): ReactNode {
+  return (
+    <TooltipProvider>
+      <ChatAttachmentScopeContext.Provider value={SCOPE}>
+        <RequestPermissionCard
+          subject={{ kind: "listening", listening }}
+          stamp={stamp}
+          forChild={null}
+        />
+      </ChatAttachmentScopeContext.Provider>
+    </TooltipProvider>
+  );
+}
+
+describe("RequestPermissionCard asking to hear more in a place", () => {
+  function openListening(listening: ChatRequestListening): void {
+    seatRequests(session, OWNER_ACCESS, [permissionRequest("listen", {})]);
+    render(listeningCard(listening, stampOf("listen", null, null)));
+  }
+
+  it("asks for the level with how much comes and to whom, and offers two answers", () => {
+    openListening(LISTENING);
+
+    expect(
+      screen.getByText(
+        markedLine(
+          "#sentry-alerts: Everything · 214 posts in 24 h, to Sentry triage",
+        ),
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Allow", "Not now"]);
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("asks for a Telegram group's messages in words, under the service's name", () => {
+    openListening({
+      ...LISTENING,
+      provider: "telegram",
+      place: {
+        ...LISTENING.place,
+        id: "-1001",
+        name: "Launch team",
+        kind: "group",
+      },
+      posts: null,
+      receiver: null,
+    });
+
+    expect(
+      screen.getByText(markedLine("Hear all messages in Launch team")),
+    ).toBeDefined();
+    expect(screen.getByText("Telegram")).toBeDefined();
+    expect(screen.queryByText("Permission")).toBeNull();
+  });
+
+  it.each([
+    ["Allow", "allowOnce"],
+    ["Not now", "deny"],
+  ])("sends %s as %s", (name, decision) => {
+    openListening(LISTENING);
+
+    fireEvent.click(press(name));
+
+    expect(decisions()).toEqual([
+      expect.objectContaining({ requestId: "listen", decision, note: null }),
+    ]);
+  });
+
+  it.each([
+    {
+      volume: "more posts than were counted",
+      posts: { count: 214, more: true },
+      receiver: null,
+      words: "#sentry-alerts: Everything · 214+ posts in 24 h",
+    },
+    {
+      volume: "a count in the thousands",
+      posts: { count: 1214, more: false },
+      receiver: null,
+      words: "#sentry-alerts: Everything · 1,214 posts in 24 h",
+    },
+    {
+      volume: "one post",
+      posts: { count: 1, more: false },
+      receiver: null,
+      words: "#sentry-alerts: Everything · 1 post in 24 h",
+    },
+    {
+      volume: "a receiver without a name",
+      posts: { count: 214, more: false },
+      receiver: { chatId: "worker-1", name: "" },
+      words:
+        "#sentry-alerts: Everything · 214 posts in 24 h, to Untitled worker",
+    },
+    {
+      volume: "no count and no receiver",
+      posts: null,
+      receiver: null,
+      words: "#sentry-alerts: Everything",
+    },
+  ])("says $volume", ({ posts, receiver, words }) => {
+    openListening({ ...LISTENING, posts, receiver });
+
+    expect(screen.getByText(markedLine(words))).toBeDefined();
+  });
+
+  it.each([
+    { outcome: "allowedOnce" as const, byName: undefined, verdict: "Allowed" },
+    { outcome: "denied" as const, byName: undefined, verdict: "Not now" },
+    {
+      outcome: "allowedOnce" as const,
+      byName: "Omar Farouk",
+      verdict: "Allowed by Omar Farouk",
+    },
+  ])("reads $verdict once settled", ({ outcome, byName, verdict }) => {
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      listeningCard(
+        LISTENING,
+        stampOf(
+          "listen",
+          null,
+          settlement({
+            outcome,
+            ...(byName === undefined ? {} : { byName }),
+          }),
+        ),
+      ),
+    );
+
+    const toggle = screen.getByRole("button", { expanded: false });
+    expect(within(toggle).getByText(verdict)).toBeDefined();
+  });
+});
+
+describe("RequestPermissionCard for something asked for outside", () => {
+  const PAGE = "https://discord.com/channels/1001/2/3";
+
+  /** An open request that answers what Priya K wrote, or did, in #web. */
+  function openAskedOutside(asked: {
+    readonly provider: "discord" | "slack";
+    readonly url: string | null;
+    readonly note: ExternalMessageNote | null;
+  }): void {
+    seatRequests(session, OWNER_ACCESS, [permissionRequest("outside", {})]);
+    session.handle.store.setState({
+      messages: [
+        {
+          role: "user",
+          messageId: "message-1",
+          sender: { type: "user", userId: REQUEST_IDS.userId },
+          message: {
+            kind: "external",
+            content: { type: "doc", content: [] },
+            sender: { displayName: "Priya K", provider: asked.provider },
+            replyable: true,
+            late: false,
+            place: {
+              id: "2",
+              name: "#web",
+              kind: "public",
+              shared: false,
+              thread: null,
+              threadTitle: null,
+              message: "3",
+              asked: true,
+              url: asked.url,
+              botsInARow: null,
+            },
+            ...(asked.note === null ? {} : { note: asked.note }),
+          },
+          timestamp: 1,
+          sessionAnchor: null,
+        },
+      ],
+    });
+    render(
+      card({
+        ...stampOf("outside", null, null),
+        answersEvent: { messageId: "message-1" },
+      }),
+    );
+  }
+
+  function asker(): string | null {
+    return screen.getByText(/asked for it in/).textContent;
+  }
+
+  it("says who asked and where, and opens the message there", () => {
+    openAskedOutside({ provider: "discord", url: PAGE, note: null });
+
+    expect(asker()).toBe("Priya K asked for it in #web");
+    fireEvent.click(press("#web"));
+    expect(openLink.mock.calls).toEqual([[PAGE, "app", expect.anything()]]);
+  });
+
+  it("names the place without a link where the message has none", () => {
+    openAskedOutside({ provider: "discord", url: null, note: null });
+
+    expect(asker()).toBe("Priya K asked for it in #web");
+    expect(screen.queryByRole("button", { name: "#web" })).toBeNull();
+  });
+
+  it("says nobody asked where the bot was only told that something happened", () => {
+    openAskedOutside({
+      provider: "discord",
+      url: PAGE,
+      note: { kind: "added" },
+    });
+
+    expect(screen.queryByText(/asked for it/)).toBeNull();
+  });
+
+  it("leaves the card of a request from Slack as it was", () => {
+    openAskedOutside({ provider: "slack", url: PAGE, note: null });
+
+    expect(screen.queryByText(/asked for it/)).toBeNull();
   });
 });

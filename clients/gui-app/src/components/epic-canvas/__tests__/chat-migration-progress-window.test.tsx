@@ -167,6 +167,23 @@ afterEach(() => {
 });
 
 describe("the progress window", () => {
+  it("the second window stands back for a lesson word and opens again after that word ends", async () => {
+    await openTask();
+    render(task({ window: true, row: true }));
+
+    await deliver({ runId: 1 });
+    await elapse(SHOW_AFTER);
+    expect(windowOf()).not.toBeNull();
+
+    act(() => rig.handle.store.setState({ lesson: { state: "pending" } }));
+    expect(windowOf()).toBeNull();
+    expect(rowState()).toBe("updating");
+
+    act(() => rig.handle.store.setState({ lesson: null }));
+    await elapse(0);
+    expect(windowOf()).not.toBeNull();
+  });
+
   it("never opens, and the row never changes, for a run that ends before a second", async () => {
     await openTask();
     await deliver({ seq: 1, runId: 1, outcome: "waiting-for-next-open" });

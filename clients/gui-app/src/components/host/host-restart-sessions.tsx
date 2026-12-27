@@ -5,7 +5,7 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { Button } from "@/components/ui/button";
-import { useFocusModel } from "@/hooks/home-focus/use-focus-model";
+import { useRunningAgents } from "@/hooks/host/use-running-agents";
 import { routeNotificationForHost } from "@/lib/notifications";
 import {
   getTerminalSessionHandleHostId,
@@ -47,7 +47,7 @@ export function HostRestartSessions(props: HostRestartSessionsProps) {
  */
 export function KnownHostSessionsList(props: HostRestartSessionsProps) {
   const { hostId, onNavigate } = props;
-  const model = useFocusModel();
+  const tasks = useRunningAgents();
   const navigate = useNavigate();
   const registry = getTerminalSessionRegistry();
   const [terminals, setTerminals] = useState(() => registry.listHandles());
@@ -57,7 +57,7 @@ export function KnownHostSessionsList(props: HostRestartSessionsProps) {
     update();
     return unsubscribe;
   }, [registry]);
-  const agents = model.tasks.flatMap((task) =>
+  const agents = tasks.flatMap((task) =>
     task.agents
       .filter((agent) => agent.hostId === props.hostId)
       .map((agent) => ({ ...agent, epicId: task.epicId })),

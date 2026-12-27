@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import {
+  cloudBotOf,
   cloudThreadOriginOf,
   teammateTaskBots,
   teammateThreadsOfOwnBots,
@@ -63,6 +64,46 @@ function row(input: {
 
 const ids = (rows: ReadonlyArray<{ chat: CloudChatSummaryV14 }>): string[] =>
   rows.map((entry) => entry.chat.identity.chatId);
+
+describe("cloudBotOf", () => {
+  const LIST = [
+    row({ chatId: "bot", kind: "bot" }),
+    row({ chatId: "thread", kind: "thread", threadOf: "bot" }),
+    row({ chatId: "worker", kind: "agent", parentId: "thread" }),
+    row({ chatId: "bot", kind: "bot", ownerUserId: "somebody-else" }),
+    row({ chatId: "orphan", kind: "thread", threadOf: "not-listed" }),
+  ];
+
+  it.each([
+    { chatId: "bot", bot: "bot" },
+    { chatId: "thread", bot: "bot" },
+    { chatId: "worker", bot: "bot" },
+    { chatId: "orphan", bot: undefined },
+    { chatId: "not-listed", bot: undefined },
+  ])("finds the bot of $chatId under its own owner", ({ chatId, bot }) => {
+    const found = cloudBotOf(LIST, {
+      taskId: TASK,
+      chatId,
+      ownerUserId: "teammate",
+    });
+
+    expect(found?.identity).toEqual(
+      bot === undefined
+        ? undefined
+        : { taskId: TASK, chatId: bot, ownerUserId: "teammate" },
+    );
+  });
+
+  it("does not take a bot of another owner for a thread's", () => {
+    expect(
+      cloudBotOf(LIST, {
+        taskId: TASK,
+        chatId: "thread",
+        ownerUserId: "somebody-else",
+      }),
+    ).toBeNull();
+  });
+});
 
 describe("cloudThreadOriginOf", () => {
   it("returns the parent thread when a thread was started under it", () => {

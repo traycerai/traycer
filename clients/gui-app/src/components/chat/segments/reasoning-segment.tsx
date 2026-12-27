@@ -73,18 +73,7 @@ interface ReasoningContentProps {
   isStreaming: boolean;
 }
 
-// `.md-prose` pins the prose body/heading/bold colors to `--color-foreground`,
-// so a wrapper `text-muted-foreground` can't reach the markdown. Re-point the
-// prose color tokens (regular + `dark:prose-invert`) at the muted token so the
-// thinking text reads as secondary, like a tool-call summary.
-const MUTED_PROSE = cn(
-  "[--tw-prose-body:var(--color-muted-foreground)]",
-  "[--tw-prose-invert-body:var(--color-muted-foreground)]",
-  "[--tw-prose-headings:var(--color-muted-foreground)]",
-  "[--tw-prose-invert-headings:var(--color-muted-foreground)]",
-  "[--tw-prose-bold:var(--color-muted-foreground)]",
-  "[--tw-prose-invert-bold:var(--color-muted-foreground)]",
-);
+const MUTED_PROSE = "md-prose-muted-body md-prose-muted-emphasis";
 
 /**
  * Whether a click landing anywhere in the trace body was aimed at the

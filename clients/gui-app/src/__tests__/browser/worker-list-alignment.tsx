@@ -44,7 +44,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * - `stops=all`: the working list is six workers that ALL have a Stop, each
  *   with a short one-line title and a short one-line state;
  * - `rows=11`: the working list is eleven workers whose titles run 20, 60 and
- *   120 characters in turn, with different host activity seeded in the store;
+ *   120 characters in turn;
  * - `doing`: the bot's own step (a `CourierBotDoing`); `waiting=1` ends its
  *   turn so the line says it waits on its workers.
  */
@@ -53,9 +53,6 @@ const QUERY = new URLSearchParams(window.location.search);
 // Exactly 120 characters, wide ones: one line, cut wherever it runs out of room.
 const LONG_TITLE =
   "MIGRATE THE BILLING SERVICE TO THE NEW LEDGER SCHEMA AND BACKFILL EVERY HISTORICAL INVOICE BEFORE MONTH-END CLOSE MMMMMM";
-const DOING_SHORT = "Reading files";
-const DOING_LONG =
-  "Running the full integration suite against the staging database and waiting for the nightly migration job to finish before it checks the results";
 
 /** A worker with no activity is a failed one. */
 function worker(
@@ -109,12 +106,6 @@ const FAILED: ReadonlyArray<CourierWorker> = [
 
 const FILLER =
   "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega ";
-const ELEVEN_DOING = [
-  null,
-  "Running in the background",
-  "Running the full test suite for the billing package and mock",
-] as const;
-
 function filled(index: number, length: number): string {
   const text = `${String(index + 1)} ${FILLER}`.slice(0, length);
   return text.endsWith(" ") ? `${text.slice(0, -1)}x` : text;
@@ -144,12 +135,11 @@ const SHORT: ReadonlyArray<CourierWorker> = SHORT_NAMES.map((name, index) =>
     "working",
   ),
 );
-/** The workers the page draws, and which of them work, stop and say what. */
+/** The workers the page draws, and which of them work and stop. */
 interface FixtureLists {
   readonly working: ReadonlyArray<CourierWorker>;
   readonly stoppable: ReadonlyArray<string>;
   readonly workingIds: ReadonlyArray<string>;
-  readonly doingById: ReadonlyArray<readonly [string, string]>;
 }
 
 function fixtureLists(): FixtureLists {
@@ -158,10 +148,6 @@ function fixtureLists(): FixtureLists {
       working: ELEVEN,
       stoppable: ELEVEN.filter((_, index) => index % 2 === 0).map((w) => w.id),
       workingIds: ELEVEN.map((w) => w.id),
-      doingById: ELEVEN.flatMap((w, index) => {
-        const line = ELEVEN_DOING[index % 3];
-        return line === null ? [] : [[w.id, line] as const];
-      }),
     };
   }
   if (ALL_STOPS) {
@@ -169,20 +155,12 @@ function fixtureLists(): FixtureLists {
       working: SHORT,
       stoppable: SHORT.map((w) => w.id),
       workingIds: SHORT.map((w) => w.id),
-      doingById: SHORT.flatMap((w, index) =>
-        index % 2 === 0 ? [[w.id, "Reading files"] as const] : [],
-      ),
     };
   }
   return {
     working: SIX_WORKING,
     stoppable: ["wla-1", "wla-2", "wla-4"],
     workingIds: ["wla-1", "wla-2", "wla-3", "wla-4"],
-    doingById: [
-      ["wla-1", DOING_SHORT],
-      ["wla-2", DOING_LONG],
-      ["wla-3", "Editing files"],
-    ],
   };
 }
 
@@ -190,7 +168,6 @@ const {
   working: WORKING,
   stoppable: STOPPABLE,
   workingIds: WORKING_IDS,
-  doingById: DOING_BY_ID,
 } = fixtureLists();
 
 seedWorkingLine();
@@ -200,7 +177,6 @@ __setHostAgentActivityStateForTests(
     [EPIC_ID]: {
       working: [...WORKING_IDS],
       turn: [],
-      doing: Object.fromEntries(DOING_BY_ID),
     },
   },
   "local",

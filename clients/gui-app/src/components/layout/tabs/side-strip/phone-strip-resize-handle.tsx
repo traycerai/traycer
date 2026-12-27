@@ -22,12 +22,21 @@ import {
 const KEYBOARD_RESIZE_STEP_PX = 24;
 
 /**
- * Where a finger lands: the handle's press area reaches into the content
- * beside the strip, away from the rows' own trailing controls.
+ * Where a finger lands along the whole edge: 8px over the sidebar, which stops
+ * short of the rows' own trailing controls, and 20px over the content.
  */
-const HANDLE_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
-  left: "right-0 after:left-0 after:w-5 after:translate-x-0",
-  right: "left-0 after:left-auto after:right-0 after:w-5 after:translate-x-0",
+const EDGE_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
+  left: "right-0 after:-left-2 after:w-7 after:translate-x-0",
+  right: "left-0 after:left-auto after:-right-2 after:w-7 after:translate-x-0",
+};
+
+/**
+ * Where a finger lands at the edge's middle, wider than along the rest: 20px
+ * over the sidebar and 28px over the content.
+ */
+const MIDDLE_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
+  left: "-left-5",
+  right: "-right-5",
 };
 
 interface PhoneStripDragState {
@@ -143,9 +152,17 @@ export function PhoneStripResizeHandle(props: {
       className={cn(
         "absolute inset-y-0 z-20 focus-visible:bg-ring focus-visible:outline-hidden",
         pointerDragHandleAxisClassName("horizontal"),
-        HANDLE_PRESS_AREA_CLASS[edge],
+        EDGE_PRESS_AREA_CLASS[edge],
         GROUND_RESIZE_HANDLE_LINE_CLASS,
       )}
-    />
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "absolute top-1/2 h-32 w-12 -translate-y-1/2",
+          MIDDLE_PRESS_AREA_CLASS[edge],
+        )}
+      />
+    </div>
   );
 }

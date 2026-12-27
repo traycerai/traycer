@@ -1,4 +1,28 @@
-import type { Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
+
+import { centreOf } from "./fixtures.ts";
+
+/**
+ * Holds a finger on `target` until `appears` is visible, then lifts it: a
+ * touch long press, which a right-click is not.
+ */
+export async function longPress(
+  page: Page,
+  target: Locator,
+  appears: Locator,
+): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [await centreOf(target)],
+  });
+  await expect(appears).toBeVisible();
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await cdp.detach();
+}
 
 /**
  * Moves a finger sideways and lifts it after a rest. The rest is in the events'

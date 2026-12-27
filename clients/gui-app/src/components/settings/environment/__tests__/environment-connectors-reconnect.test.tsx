@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import {
   authnWritesSince,
   openConnectorAuthorization,
@@ -64,9 +65,9 @@ import {
   waitForOffer,
 } from "./connector-list-test-support";
 
-const PARTLY_ACTIONS = ["Reconnect", "Disconnect"];
-/** A service whose tools are signed in has their switches to read too. */
-const TOOLS_PARTLY_ACTIONS = ["Reconnect", "Tools", "Disconnect"];
+/** Linear and GitLab name the environment in the Disconnect action. */
+const LINEAR_PARTLY_ACTIONS = ["Reconnect", "Disconnect for Acme"];
+const TOOLS_PARTLY_ACTIONS = ["Reconnect", "Tools", "Disconnect for Acme"];
 const INSTALL = {
   installKey: SLACK_INSTALL_KEY,
   ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
@@ -135,6 +136,8 @@ class OneLinearBot implements BotConnectorSettingsClient {
   ): Promise<BotConnectorSettingsResult> {
     if (request.op !== "usage.list")
       return Promise.resolve({ kind: "not_found" });
+    if (request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     const usage: ConnectorUsageResponse = {
       environmentId: "env-a",
       installs: [
@@ -316,7 +319,7 @@ describe("Reconnect on a partly connected service", () => {
       "absent",
       {},
     );
-    const before = await partlyRow(name, PARTLY_ACTIONS);
+    const before = await partlyRow(name, LINEAR_PARTLY_ACTIONS);
     await within(before).findByRole("button", { name: "1 bot" });
     await settled(harness);
     const start = sentSoFar(harness);
@@ -449,11 +452,11 @@ describe("a partly connected row's buttons", () => {
       </ConfigurationSourceContext.Provider>,
       { wrapper: harness.Wrapper },
     );
-    await waitFor(() => connectorNamed("Microsoft Teams"));
+    await waitFor(() => connectorNamed("Teams"));
     await settled(harness);
 
     expect(
-      ["Slack", "Microsoft Teams"].map((name) => ({
+      ["Slack", "Teams"].map((name) => ({
         actions: offeredBy(connectorNamed(name)),
         notConnected: within(connectorNamed(name)).queryByText("Not connected"),
       })),
@@ -494,10 +497,10 @@ describe("a partly connected row's buttons", () => {
       },
     );
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await partlyRow("Slack", PARTLY_ACTIONS);
+    await partlyRow("Slack", ["Reconnect", "Disconnect for Acme"]);
     await settled(harness);
 
-    choose(connectorNamed("Slack"), "Disconnect");
+    choose(connectorNamed("Slack"), "Disconnect for Acme");
     confirmDisconnect();
 
     await waitForOffer(() =>

@@ -727,7 +727,7 @@ describe("draft listing @2.1 tombstone filtering and coordinator shrink", () => 
     expect(landingDraftAdmission("unheld-v10")).toBe("allowed");
   });
 
-  it("preserves unsent dirty composer content on a listed tombstone and revives it via drafts.upsert", async () => {
+  it("saves unsent composer text under a new id after a listed tombstone", async () => {
     const address = { epicId: "epic-1", chatId: "chat-dirty" };
     bindComposerDraftHost(address, HOST_ID);
     applyComposerHostDocument(
@@ -755,7 +755,7 @@ describe("draft listing @2.1 tombstone filtering and coordinator shrink", () => 
     const upsertCalls: DraftsUpsertRequest[] = [];
     const dirtyAcked = Promise.withResolvers<void>();
     const unsubscribeStore = useComposerDraftStore.subscribe(() => {
-      if (!composerDraftIsDirty("dirty-composer")) {
+      if (readComposerDraftSnapshot(address).hostRevision === 3) {
         dirtyAcked.resolve();
       }
     });
@@ -815,7 +815,14 @@ describe("draft listing @2.1 tombstone filtering and coordinator shrink", () => 
       ),
     ).toBeNull();
     expect(upsertCalls).toHaveLength(1);
-    expect(upsertCalls[0]?.draft.draftId).toBe("dirty-composer");
+    const fresh = readComposerDraftSnapshot(address).draftId;
+    expect(fresh).not.toBe("dirty-composer");
+    expect(upsertCalls[0].draft).toMatchObject({
+      draftId: fresh,
+      revision: 0,
+      supersedes: null,
+      portable: { content: editedDoc },
+    });
     expect(readComposerDraftSnapshot(address).content).toEqual(editedDoc);
     expect(readComposerDraftSnapshot(address).hostRevision).toBe(3);
     expect(composerDraftIsDirty("dirty-composer")).toBe(false);

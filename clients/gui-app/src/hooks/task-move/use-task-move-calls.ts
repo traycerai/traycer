@@ -28,6 +28,7 @@ import {
   taskMoveMutationKeys,
   taskMoveQueryKeys,
 } from "@/lib/query-keys/task-move-query-keys";
+import { overMenu } from "@/lib/toast/over-menu";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -253,10 +254,10 @@ export function useTaskMoveSendMutation(
           answer,
         );
       }
-      onAnswer?.(answer, call);
+      overMenu(() => onAnswer?.(answer, call));
     },
     onError: (_error, call) => {
-      toast.error(WRITE_FAILURE_LINES[call.op]);
+      overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
     },
     onSettled: (_answer, _error, call) =>
       queryClient.invalidateQueries({

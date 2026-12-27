@@ -1,3 +1,4 @@
+import { useHoldChatPaint } from "./chat-first-paint";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
@@ -8,6 +9,8 @@ import {
 } from "@/components/courier/courier-lines";
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { OldHistoryFoldRow } from "@/components/courier/old-history-fold-row";
+import { OutsideActivityRow } from "@/components/courier/outside-fold-divider";
+import type { ActivityItem } from "@/components/courier/outside-activity";
 import {
   sameSetupTranscriptLayout,
   setupTranscriptLayout,
@@ -52,12 +55,14 @@ import { appLogger } from "@/lib/logger";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
+import { BotServiceLines } from "@/components/chat/bot-service-lines";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { TranscriptEndInsetContext } from "@/components/chat/transcript-end-inset-context";
 import {
   TranscriptShownContext,
   type TranscriptShownListener,
 } from "@/components/chat/transcript-shown-context";
+import { CourierCardRunTime } from "@/components/courier/courier-bubble-stamp";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
   CourierSkinContext,
@@ -67,6 +72,7 @@ import {
   CourierThreadContext,
   useCourierThreadMarks,
   DetailedUnreadRowContext,
+  RevealUnreadReplyContext,
 } from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
@@ -188,6 +194,7 @@ interface ChatTimelineItemSizeOscillationInfo {
  * toggle does.
  */
 export interface ChatTimelineOldHistory {
+  readonly whole?: boolean;
   readonly isOldRow: (row: TranscriptListRow) => boolean;
   readonly onToggleFold: () => void;
   readonly foldRef: (row: HTMLDivElement | null) => void;
@@ -199,6 +206,7 @@ export interface ChatTimelineOldHistory {
 }
 
 export interface ChatTimelineProps {
+  readonly firstMessageHeader?: ReactNode;
   /**
    * An old chat's cut, or `null` for every other chat: each old row is drawn
    * classic whatever the chat's skin, and the fold item opens and closes.
@@ -222,10 +230,12 @@ export interface ChatTimelineProps {
    * window so hydration modestly prefetches around the reading line. The
    * windowed line turns this into ordinal-range hydration requests; on the
    * legacy line the ranges resolve to no ordinals and the report is inert.
+   * `topIndex` is the first row in view, which the buffered ones can precede.
    */
   readonly onVisibleRowRangeChange?: (
     fromIndex: number,
     toIndex: number,
+    topIndex: number,
   ) => void;
   readonly taskTitle: string;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
@@ -250,6 +260,7 @@ export interface ChatTimelineProps {
    * restore.
    */
   readonly initialScrollAtEnd?: boolean;
+  readonly openingTail?: boolean;
   /**
    * The initial mount parks at the tail with the reader NOT following: a saved
    * reading position has no row to land on yet, and the restore waiting for it
@@ -342,6 +353,19 @@ export interface ChatTimelineProps {
   }) => void;
 }
 
+function useOpeningDrawDistance(openingTail: boolean | undefined) {
+  // Render only the viewport until the first end position has painted.
+  const [visibleOnly, setVisibleOnly] = useState(openingTail);
+  useLayoutEffect(() => {
+    if (!visibleOnly) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setVisibleOnly(false));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [visibleOnly]);
+  return visibleOnly ? 0 : undefined;
+}
+
 /**
  * LegendList-owned chat transcript. Renders our existing `ChatMessage` rows
  * unchanged. Bottom-follow is a strict 1px edge, owned by
@@ -355,6 +379,7 @@ export interface ChatTimelineProps {
  */
 export const ChatTimeline = memo(function ChatTimeline({
   rows: inputRows,
+  firstMessageHeader,
   rowIndex,
   onVisibleRowRangeChange,
   taskTitle,
@@ -365,6 +390,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   onScroll,
   className,
   initialScrollAtEnd = true,
+  openingTail,
   initialParkAtEnd = false,
   initialScrollIndex = null,
   contentInsetEndAdjustment = 0,
@@ -395,6 +421,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   oldHistory,
   ...rest
 }: ChatTimelineProps) {
+  const drawDistance = useOpeningDrawDistance(openingTail);
   const [mount] = useState(() => ({}));
   const rows = useMemo(() => {
     const previous =
@@ -409,8 +436,22 @@ export const ChatTimeline = memo(function ChatTimeline({
   // A bot's conversation adds no footer of its own: what is docked under the
   // transcript stands apart from its last row by itself.
   const courierSkin = useCourierSkin();
+  // An old conversation opened in classic rows keeps its bottom spacing
+  // until the rows themselves change. A known bot opens as before.
+  const [openedClassic] = useState(!courierSkin);
+  const keepClassicFooter = useMemo(
+    () => !courierSkin || (openedClassic && oldHistory?.whole === true),
+    [courierSkin, openedClassic, oldHistory],
+  );
+  const readerView = useMemo(
+    () => rowIndex && { focused: courierSkin, index: rowIndex },
+    [courierSkin, rowIndex],
+  );
 
-  const keySequenceChanged = useCommittedKeySequenceChanged(mount, rows);
+  const { keySequenceChanged, retainedTail } = useCommittedRowChange(
+    mount,
+    rows,
+  );
 
   // Set from a row-shape-changing commit until its layout has settled; see
   // the effect that owns it below.
@@ -479,6 +520,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     initialScrollAtEnd,
     rows.length > 0,
     {
+      readerView,
       onFollowIntentChange,
       onReaderGesture,
       isCorrectionSuppressed: isFollowCorrectionSuppressed,
@@ -559,6 +601,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     reportShownOnceMeasured();
   }, [reportShownOnceMeasured]);
   const rowsHeld = useRowsHeldUnseen(shownListener);
+  useHoldChatPaint(drawsList && rowsHeld);
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);
@@ -584,18 +627,24 @@ export const ChatTimeline = memo(function ChatTimeline({
   const listHeader = useMemo(
     () => (
       <>
+        {firstMessageHeader}
         {CHAT_TIMELINE_LIST_HEADER}
         {header}
         {setupHeader}
       </>
     ),
-    [header, setupHeader],
+    [firstMessageHeader, header, setupHeader],
   );
   // The list takes a null footer for no footer, which changes how it holds to
   // the end, so the fragment keeps one present in a bot's chat.
   const listFooter = useMemo(
-    () => <>{courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}</>,
-    [courierSkin],
+    () => (
+      <>
+        <BotServiceLines />
+        {keepClassicFooter ? CHAT_TIMELINE_LIST_FOOTER : null}
+      </>
+    ),
+    [keepClassicFooter],
   );
 
   const sharedState = useMemo<ChatTimelineRowSharedState>(
@@ -622,7 +671,11 @@ export const ChatTimeline = memo(function ChatTimeline({
   // mount, not only the ones already on screen.
   const handleViewableItemsChanged = useCallback(
     (info: OnViewableItemsChangedInfo<TranscriptListRow>): void => {
-      onVisibleRowRangeChange?.(info.startBuffered, info.endBuffered + 1);
+      onVisibleRowRangeChange?.(
+        info.startBuffered,
+        info.endBuffered + 1,
+        info.start,
+      );
     },
     [onVisibleRowRangeChange],
   );
@@ -656,6 +709,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           rowKey={item.key}
           message={item.model}
           part={item.part}
+          activity={item.activity ?? null}
         />
       );
       // One shape with or without setup rows: the row keeps its slot, so setup
@@ -707,7 +761,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           />
         );
       }
-      if (oldHistory?.isOldRow(item) === true) {
+      if (!courierSkin || oldHistory?.isOldRow(item) === true) {
         return (
           <CourierSkinContext value={false}>
             <CourierThreadContext value={null}>
@@ -718,13 +772,13 @@ export const ChatTimeline = memo(function ChatTimeline({
       }
       return renderTranscriptRow(item);
     },
-    [oldHistory, renderTranscriptRow, takeFoldArrival],
+    [courierSkin, oldHistory, renderTranscriptRow, takeFoldArrival],
   );
   // An old row and a bubble draw the same message differently, so they never
   // share a measured height.
   const getItemType = useMemo(
     () =>
-      oldHistory === null
+      oldHistory === null || oldHistory.whole
         ? chatTimelineGetItemType
         : (item: TranscriptListRow) =>
             oldHistory.isOldRow(item)
@@ -733,8 +787,8 @@ export const ChatTimeline = memo(function ChatTimeline({
     [oldHistory],
   );
   const extraData = useMemo(
-    () => ({ setupRows, oldHistory }),
-    [oldHistory, setupRows],
+    () => ({ setupRows, oldHistory, courierSkin }),
+    [oldHistory, setupRows, courierSkin],
   );
 
   const handleScroll = useCallback(() => {
@@ -819,10 +873,10 @@ export const ChatTimeline = memo(function ChatTimeline({
   // sees the flag. A later structural commit restarts the wait; one that
   // changes no key and no kind leaves it running.
   //
-  // A row-shape commit that overlaps a void or replaces its window also opens
-  // the latch's structural hold. An end written while those rows stand at
-  // estimates meets a scrollable size WebKit can revert or clamp. Ordinary
-  // appends must be corrected in their own commit, before the prompt paints.
+  // Hold end writes during a void and while a new tail stands at estimates
+  // that WebKit can revert or clamp. If the same hydrated row still ends the
+  // list, inserting rows above it must be followed before the first paint or
+  // the virtualizer can unmount that row for a frame.
   // The first requested frame runs before this commit paints; the hold closes
   // in the second, after the replacement has rendered.
   const structuralSettleFrameRef = useRef<number | null>(null);
@@ -832,11 +886,9 @@ export const ChatTimeline = memo(function ChatTimeline({
     if (structuralSettleFrameRef.current !== null) {
       cancelAnimationFrame(structuralSettleFrameRef.current);
     }
-    // An ordinary append can be followed before its first paint. Only a
-    // voided window's replacement needs the extra frame: clearing the window
-    // bit in this same commit must not flush into estimated replacement rows.
     const holdForRekey =
-      previousWindowInvalidatedRef.current || isTranscriptWindowInvalidated;
+      isTranscriptWindowInvalidated ||
+      (previousWindowInvalidatedRef.current && !retainedTail);
     if (holdForRekey) followLatch.openStructuralHold();
     structuralCommitUnsettledRef.current = true;
     const readScrollHeight = (): number | null => {
@@ -874,15 +926,14 @@ export const ChatTimeline = memo(function ChatTimeline({
     followLatch,
     isTranscriptWindowInvalidated,
     keySequenceChanged,
+    retainedTail,
     listRef,
     rows,
   ]);
 
   // The voided window holds automatic correction too, from the void until its
-  // index returns. After the structural settle above: a commit that ends the
-  // void and reshapes the rows has opened the structural hold before this
-  // clears the window's, so the correction owed waits for the structural
-  // close. Before the maintain effect below, which this commit's bits gate.
+  // index returns. Open any structural hold above before clearing the window
+  // hold here, so a correction owed for a new tail waits for it to settle.
   useLayoutEffect(() => {
     followLatch.setWindowInvalidated(isTranscriptWindowInvalidated);
     previousWindowInvalidatedRef.current = isTranscriptWindowInvalidated;
@@ -949,6 +1000,7 @@ export const ChatTimeline = memo(function ChatTimeline({
             renderItem={renderItem}
             extraData={extraData}
             estimatedItemSize={90}
+            drawDistance={drawDistance}
             alwaysRender={alwaysRender}
             // Keep LegendList's proximity threshold explicit for onEndReached and
             // presentation consumers. Follow ownership deliberately reads only
@@ -1095,6 +1147,7 @@ const SEEDED_ROW_SHARED_STATE: ChatTimelineRowSharedState = {
  * `OpeningChatTranscript`).
  */
 export function SeededChatTimeline(props: {
+  readonly firstMessageHeader?: ReactNode;
   readonly rows: ReadonlyArray<TranscriptListRow>;
   /** The message box's height, reserved under the last row as the list does. */
   readonly contentInsetEndAdjustment: number;
@@ -1106,6 +1159,7 @@ export function SeededChatTimeline(props: {
   const rowSharedStore = useChatTimelineRowSharedStore(SEEDED_ROW_SHARED_STATE);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
   // At the end, where a fresh chat's list starts, through every size the list,
   // its rows and the inset under them settle at, until the person scrolls up
   // and for as long as they stay there.
@@ -1131,7 +1185,19 @@ export function SeededChatTimeline(props: {
     };
     toEnd();
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    const observer = new ResizeObserver(toEnd);
+    const start = headerRef.current;
+    let height = start?.getBoundingClientRect().height ?? 0;
+    const observer = new ResizeObserver(() => {
+      const previous = height;
+      height = start?.getBoundingClientRect().height ?? 0;
+      if (followsEndRef.current) toEnd();
+      else if (height !== previous && scroller.scrollTop >= previous) {
+        // A detached reader already past the header keeps the same text
+        // in view when setup changes height, as in the live list.
+        scroller.scrollTop += height - previous;
+      }
+    });
+    if (start !== null) observer.observe(start);
     observer.observe(scroller);
     observer.observe(content);
     return () => {
@@ -1154,7 +1220,8 @@ export function SeededChatTimeline(props: {
             {...TRANSCRIPT_LAYOUT_PASSIVE}
           >
             <div ref={contentRef} className={SEEDED_CONTENT_CLASS}>
-              <div>
+              <div ref={headerRef}>
+                {props.firstMessageHeader}
                 {CHAT_TIMELINE_LIST_HEADER}
                 {header}
               </div>
@@ -1166,12 +1233,16 @@ export function SeededChatTimeline(props: {
                         rowKey={row.key}
                         message={row.model}
                         part={row.part}
+                        activity={row.activity ?? null}
                       />
                     </div>
                   ) : null,
                 )}
               </div>
-              {courierSkin ? null : <div>{CHAT_TIMELINE_LIST_FOOTER}</div>}
+              <div>
+                <BotServiceLines />
+                {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+              </div>
               <div style={{ height: contentInsetEndAdjustment }} />
             </div>
           </div>
@@ -1203,14 +1274,18 @@ function chatTimelineKeyExtractor(item: TranscriptListRow): string {
  * replaces: the row gap belongs under its LAST part, and the boundaries inside
  * it carry none. Each part's body already pads itself `py-1` at both ends, so
  * two adjacent parts meet at 8px - the same `gap-2` the body puts between two
- * items of one part.
+ * items of one part. Activity rows keep the smaller gap of a bot's conversation.
  */
 function chatTimelineRowBottomPaddingClassName(
   part: TranscriptRowPart | null,
   closeToNext: boolean,
+  activity: ActivityItem | null,
 ): string {
-  if (part !== null && part.index < part.count - 1) return "pb-0";
-  if (closeToNext) return "pb-2 [--chat-row-pad-bottom:0.5rem]";
+  if (part !== null && part.index < part.count - 1) {
+    return "pb-0";
+  }
+  if (closeToNext || activity !== null)
+    return "pb-2 [--chat-row-pad-bottom:0.5rem]";
   return "pb-6 [--chat-row-pad-bottom:1.5rem]";
 }
 
@@ -1222,18 +1297,26 @@ const stableRows = new WeakMap<object, StableTranscriptListRowsState>();
 // row reuse, but its insertions must still anchor the next real commit.
 const committedRows = new WeakMap<object, readonly TranscriptListRow[]>();
 
-function useCommittedKeySequenceChanged(
+function useCommittedRowChange(
   mount: object,
   rows: readonly TranscriptListRow[],
-): boolean {
-  const changed = useMemo(
-    () => didTranscriptListKeySequenceChange(committedRows.get(mount), rows),
-    [mount, rows],
-  );
+): { readonly keySequenceChanged: boolean; readonly retainedTail: boolean } {
+  const change = useMemo(() => {
+    const previous = committedRows.get(mount);
+    const last = rows.at(-1);
+    const before = previous?.at(-1);
+    return {
+      keySequenceChanged: didTranscriptListKeySequenceChange(previous, rows),
+      retainedTail:
+        last?.kind === "hydrated" &&
+        before?.kind === "hydrated" &&
+        last.key === before.key,
+    };
+  }, [mount, rows]);
   useLayoutEffect(() => {
     committedRows.set(mount, rows);
   }, [mount, rows]);
-  return changed;
+  return change;
 }
 
 /**
@@ -1254,10 +1337,12 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   rowKey,
   message,
   part,
+  activity,
 }: {
   rowKey: string;
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
+  activity: ActivityItem | null;
 }) {
   const sharedStore = use(ChatTimelineRowCtx);
   if (sharedStore === null) {
@@ -1277,12 +1362,14 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   const { onRowMount } = share;
   const highlightRow = highlightGeneration > 0;
 
+  const opensDay = marks?.dayBefore.has(rowKey);
   // LegendList's size callback is not a mount callback: a recycled row whose
   // cached height is unchanged does not report a size delta. Find needs this
   // commit-boundary signal to resume a pending reveal for every real row mount.
+  // A jump needs the same signal when the row gains or loses a day heading.
   useLayoutEffect(() => {
     onRowMount?.(message.id, rowRef.current);
-  }, [message.id, onRowMount]);
+  }, [message.id, onRowMount, opensDay]);
 
   if (marks !== null) {
     // What the pointer shows the row's actions from: as wide as the list, as
@@ -1294,6 +1381,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
           rowKey={rowKey}
           message={message}
           part={part}
+          activity={activity}
           marks={marks}
           highlightRow={highlightRow}
           share={share}
@@ -1302,6 +1390,15 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     );
   }
 
+  const said = (
+    <ChatMessage
+      message={message}
+      actions={share.actions}
+      backgroundToolBlockIds={share.backgroundToolBlockIds}
+      nextStepActions={share.nextStepActions}
+      part={part}
+    />
+  );
   return (
     <div
       ref={rowRef}
@@ -1320,20 +1417,23 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         chatTimelineRowBottomPaddingClassName(
           part,
           message.closeToNext === true,
+          activity,
         ),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      {detailedNew === rowKey ? <CourierNewDivider /> : null}
-      <ChatMessage
-        message={message}
-        actions={share.actions}
-        backgroundToolBlockIds={share.backgroundToolBlockIds}
-        nextStepActions={share.nextStepActions}
-        part={part}
-      />
+      {detailedNew === rowKey ? (
+        <CourierNewDivider hidden={activity?.content.kind === "head"} />
+      ) : null}
+      {activity === null ? (
+        said
+      ) : (
+        <OutsideActivityRow item={activity} message={message}>
+          {said}
+        </OutsideActivityRow>
+      )}
     </div>
   );
 });
@@ -1350,11 +1450,17 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 function courierRowPaddingClassName(
   afterRunEnd: boolean,
   phone: boolean,
+  activity: ActivityItem | null,
 ): string {
-  if (!afterRunEnd) return "pb-2 [--chat-row-pad-bottom:0.5rem]";
-  return phone
-    ? "pt-1.75 pb-2 [--chat-row-pad-top:0.4375rem] [--chat-row-pad-bottom:0.5rem]"
-    : "pt-2.5 pb-2 [--chat-row-pad-top:0.625rem] [--chat-row-pad-bottom:0.5rem]";
+  const above = phone
+    ? "pt-1.75 [--chat-row-pad-top:0.4375rem]"
+    : "pt-2.5 [--chat-row-pad-top:0.625rem]";
+  return cn(
+    afterRunEnd &&
+      (activity === null || activity.content.kind === "head") &&
+      above,
+    "pb-2 [--chat-row-pad-bottom:0.5rem]",
+  );
 }
 
 function ChatTimelineWithoutRows(props: {
@@ -1372,15 +1478,19 @@ function ChatTimelineWithoutRows(props: {
 }
 
 /** Above the first message the person had not seen when the chat came on screen. */
-function CourierNewDivider() {
+function CourierNewDivider({ hidden }: { readonly hidden: boolean }) {
+  const reveal = use(RevealUnreadReplyContext);
+  const Divider = hidden && reveal ? "button" : "div";
   return (
-    <div
+    <Divider
+      type={Divider === "button" ? "button" : undefined}
+      onClick={hidden ? (reveal ?? undefined) : undefined}
       data-unread-divider
       data-legend-list-anchor-skip=""
       className="flex items-center gap-2.5 pb-3 text-ui-xs font-semibold text-info-foreground before:h-px before:flex-1 before:bg-info-foreground/45 after:h-px after:flex-1 after:bg-info-foreground/45"
     >
       New
-    </div>
+    </Divider>
   );
 }
 
@@ -1403,6 +1513,7 @@ function CourierTimelineRow({
   rowKey,
   message,
   part,
+  activity,
   marks,
   highlightRow,
   share,
@@ -1410,6 +1521,7 @@ function CourierTimelineRow({
   rowKey: string;
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
+  activity: ActivityItem | null;
   marks: CourierThreadMarks;
   highlightRow: boolean;
   share: ChatTimelineRowShare;
@@ -1423,19 +1535,10 @@ function CourierTimelineRow({
   const cardRunTime = timesShown
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
-  const { actions } = share;
-  // The lines a turn opens with, above its first part's divider and face:
-  // they belong to no bubble. A turn of nothing but lines is only them.
-  const leading =
-    message.role === "assistant" && (part === null || part.index === 0)
-      ? message.segments.slice(0, leadingLineCount(message.segments))
-      : [];
-  // Messages bots or threads sent this chat: a line naming them, with no
-  // face, bubble or actions.
-  const received = message.role === "user" ? courierExchangeOf(message) : null;
-  const linesOnly = received !== null || isLinesOnly(message.segments);
+  const rowRef = useRef<HTMLDivElement | null>(null);
   return (
     <div
+      ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
       data-follow-stamp={renderedRowStamp(message)}
@@ -1443,7 +1546,11 @@ function CourierTimelineRow({
       className={cn(
         CHAT_TRANSCRIPT_COLUMN_CLASS,
         "flex flex-col rounded-lg [contain:layout_paint_style]",
-        courierRowPaddingClassName(marks.afterRunEnd.has(rowKey), phone),
+        courierRowPaddingClassName(
+          marks.afterRunEnd.has(rowKey),
+          phone,
+          activity,
+        ),
         // A skills line that has nothing to tell yet leaves no gap for it.
         "empty:p-0",
         readingWidth.className,
@@ -1454,11 +1561,76 @@ function CourierTimelineRow({
       {day === undefined ? null : (
         <span
           data-legend-list-anchor-skip=""
+          data-courier-day-heading=""
           className="self-center pt-2 pb-4.5 text-ui-xs text-muted-foreground"
         >
           {day}
         </span>
       )}
+      {activity !== null && marks.unreadFrom === rowKey ? (
+        <CourierNewDivider hidden={activity.content.kind === "head"} />
+      ) : null}
+      <CourierRowContent
+        rowKey={rowKey}
+        message={message}
+        part={part}
+        marks={marks}
+        share={share}
+        activity={activity}
+      />
+      {cardRunTime === null ? null : (
+        <CourierCardRunTime
+          time={cardRunTime}
+          className={COURIER_CARD_RUN_TIME_CLASSNAME}
+        />
+      )}
+    </div>
+  );
+}
+
+/** What a row of a bot's conversation says: its lines, then its bubbles. */
+function CourierRowContent(props: {
+  readonly rowKey: string;
+  readonly message: ChatMessageModel;
+  readonly part: TranscriptRowPart | null;
+  readonly marks: CourierThreadMarks;
+  readonly share: ChatTimelineRowShare;
+  readonly activity: ActivityItem | null;
+}): ReactNode {
+  const { rowKey, message, part, marks, share, activity } = props;
+  // The lines a turn opens with, above its first part's divider and face:
+  // they belong to no bubble. A turn of nothing but lines is only them.
+  const leading =
+    message.role === "assistant" && (part === null || part.index === 0)
+      ? message.segments.slice(0, leadingLineCount(message.segments))
+      : [];
+  // Messages bots or threads sent this chat: a line naming them, with no
+  // face, bubble or actions.
+  const received = message.role === "user" ? courierExchangeOf(message) : null;
+  const linesOnly = received !== null || isLinesOnly(message.segments);
+  const said = (
+    <ChatMessage
+      message={message}
+      actions={share.actions}
+      backgroundToolBlockIds={share.backgroundToolBlockIds}
+      nextStepActions={share.nextStepActions}
+      part={part}
+    />
+  );
+  const authored = (
+    <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
+      {said}
+    </CourierRowAuthor>
+  );
+  if (activity !== null) {
+    return (
+      <OutsideActivityRow item={activity} message={message}>
+        {marks.otherPersonRows.has(rowKey) ? authored : said}
+      </OutsideActivityRow>
+    );
+  }
+  return (
+    <>
       {leading.map((segment) => (
         <CourierLine key={segment.id} item={segment} />
       ))}
@@ -1468,21 +1640,10 @@ function CourierTimelineRow({
           findUnitId={courierLineFindUnitId(message.id)}
         />
       )}
-      {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
-      {linesOnly ? null : (
-        <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
-          <ChatMessage
-            message={message}
-            actions={actions}
-            backgroundToolBlockIds={share.backgroundToolBlockIds}
-            nextStepActions={share.nextStepActions}
-            part={part}
-          />
-        </CourierRowAuthor>
-      )}
-      {cardRunTime === null ? null : (
-        <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
-      )}
-    </div>
+      {marks.unreadFrom === rowKey ? (
+        <CourierNewDivider hidden={false} />
+      ) : null}
+      {linesOnly ? null : authored}
+    </>
   );
 }

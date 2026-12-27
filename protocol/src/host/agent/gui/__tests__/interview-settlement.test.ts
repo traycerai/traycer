@@ -1807,6 +1807,7 @@ const SETTLEMENT_OWNED_BLOCK_KEYS = [
 ] as const;
 
 const FRAMING_BLOCK_KEYS = [
+  "answersEvent",
   "blockId",
   "timestamp",
   "parentBlockId",

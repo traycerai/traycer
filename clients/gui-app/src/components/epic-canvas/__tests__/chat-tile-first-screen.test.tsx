@@ -5,25 +5,13 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import {
   advanceLegendListTime,
-  setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import * as mobileViewport from "@/hooks/ui/use-mobile-viewport";
-import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
-import {
-  clearNewTaskBots,
-  noteNewTaskBot,
-} from "@/lib/bots-in-tasks/new-task-bot";
-import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
-import {
-  evictChatTabStateForEpic,
-  saveChatTabState,
-} from "@/stores/chats/chat-tab-state-cache";
+import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   answerRange,
@@ -36,123 +24,60 @@ import {
   type PagedStream,
   wheelTo,
 } from "./chat-tile-focused-jump-scene";
-import { publishBot, publishChats } from "./chat-tile-old-history-harness";
+import { publishChats } from "./chat-tile-old-history-harness";
+import {
+  answerAll,
+  botChat,
+  cleanUpPagedTileTest,
+  connect,
+  leaveAt,
+  listRows,
+  loadingState,
+  waitForRows,
+  NEWEST,
+  openPagedTile,
+  placeholdersOnScreen,
+  requestResnapshot,
+  resetPagedTileTest,
+  ROWS,
+  rowId,
+  rowsOnScreen,
+  streams,
+} from "./chat-tile-paged-scene";
 import {
   agentMessage,
   SIBLING,
 } from "@/components/courier/__tests__/support/focused-turn-fixtures";
-import {
-  CHAT_ARTIFACT,
-  cleanUpQueueEditTileTest,
-  EPIC_ID,
-  holdChatRecordList,
-  hostState,
-  renderChatTile,
-  resetQueueEditTileTest,
-} from "./chat-tile-queue-edit-harness";
+import { CHAT_ARTIFACT, EPIC_ID } from "./chat-tile-queue-edit-harness";
 
 // The phone's message box, with the theme it reads.
 vi.mock("@/components/home/mobile/composer-options-sheet", () => ({
   ComposerOptionsSheet: () => null,
 }));
 
-const ROWS = 30;
-const NEWEST = ROWS - 1;
+// Keep the real messages and their list measurements. These cases never
+// open the action menu that each visible bubble mounts.
+vi.mock("@/components/courier/courier-bubble-actions", async (load) => ({
+  ...(await load<
+    typeof import("@/components/courier/courier-bubble-actions")
+  >()),
+  CourierBubbleLine: () => null,
+}));
+
+// The editor and its controls mount on reveal, but these tests only read
+// the transcript above them.
+vi.mock("../renderers/chat-tile-lower-surfaces", async (load) => ({
+  ...(await load<typeof import("../renderers/chat-tile-lower-surfaces")>()),
+  ChatTileLowerSurfaces: () => null,
+}));
+
 const SAVED = 5;
-const rowId = (ordinal: number): string => `message-${String(ordinal)}`;
 
-/** A bot's chat of thirty rows, as the index of one view lists it. */
-function botChat(focused: boolean): PagedChat {
-  const messages = Array.from({ length: ROWS }, (_, at) =>
-    personMessage(rowId(at), 100 + at),
-  );
-  const skeleton = skeletonOf(messages);
-  return {
-    messages,
-    skeleton: focused
-      ? skeleton.map((entry) => ({ ...entry, focusedClass: "drawn" as const }))
-      : skeleton,
-    epoch: focused ? 7 : 1,
-    focused,
-  };
-}
-
-const streams: PagedStream[] = [];
-let releaseRecordList: () => void = () => undefined;
-
-/**
- * The tile on `chat`, a bot's from its first frame, once it has subscribed and
- * been sent a snapshot with only the newest row and the whole index.
- */
+/** The tile on `chat`, sent a snapshot with only the newest row and the whole index. */
 async function openOnNewestRow(chat: PagedChat): Promise<PagedStream> {
-  __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
-    const stream: PagedStream = { callbacks, rangeRequests: [] };
-    streams.push(stream);
-    const client: ChatStreamClientHandle = {
-      sendAction: () => undefined,
-      sameTurnSteeringProtocolSupported: () => true,
-      queuedWorktreeIntentProtocolSupported: () => true,
-      accessPublicationProtocolSupported: () => true,
-      focusedIndexProtocolSupported: () => true,
-      draftBlobBridgeSupported: () => true,
-      requestTranscriptRange: (request) => {
-        stream.rangeRequests.push(request);
-      },
-      requestResnapshot: () => undefined,
-      heldRecordsLine: () => null,
-      close: () => undefined,
-    };
-    return client;
-  });
-  // Its bot before the session picks a view, as a new task's first chat is.
-  releaseRecordList = holdChatRecordList();
-  forgetChatCreatedHere(CHAT_ARTIFACT.id);
-  noteNewTaskBot(CHAT_ARTIFACT.hostId, EPIC_ID, CHAT_ARTIFACT.id);
-  renderChatTile();
-  await waitFor(() => {
-    expect(__getOpenEpicRegistryForTests().get(EPIC_ID)).not.toBeNull();
-  });
-  publishBot({ version: 1, state: "new" }, 2);
-  await waitFor(() => {
-    expect(streams).toHaveLength(1);
-  });
-  const stream = streams[0];
-  act(() => {
-    stream.callbacks.onConnectionStatus("open", null, null, null);
-  });
+  const stream = await openPagedTile();
   emitPaged(stream, chat, NEWEST, []);
   return stream;
-}
-
-function loadingState(): Element | null {
-  return document.querySelector(
-    `[data-testid="chat-tile-pre-content-${CHAT_ARTIFACT.id}"]`,
-  );
-}
-
-function listRows(): number {
-  return document.querySelectorAll("[data-row-key]").length;
-}
-
-/** The elements matching `selector` that are inside the list's viewport. */
-function onScreen(selector: string): ReadonlyArray<Element> {
-  const view = screen
-    .getByTestId("chat-messages-scroll")
-    .getBoundingClientRect();
-  return [...document.querySelectorAll(selector)].filter((element) => {
-    const box = element.getBoundingClientRect();
-    return box.bottom > view.top && box.top < view.bottom;
-  });
-}
-
-function rowsOnScreen(): ReadonlyArray<string | null> {
-  return onScreen("[data-row-key]").map((row) =>
-    row.getAttribute("data-row-key"),
-  );
-}
-
-function placeholdersOnScreen(): number {
-  return onScreen('[data-testid="chat-transcript-placeholder-row"]').length;
 }
 
 /**
@@ -164,7 +89,7 @@ function answerWhileLoading(
   chat: PagedChat,
 ): ReadonlyArray<number> {
   const answered: number[] = [];
-  while (loadingState() !== null) {
+  while (waitForRows() !== null) {
     expect(listRows()).toBe(0);
     const request = stream.rangeRequests.shift();
     if (request === undefined) {
@@ -178,20 +103,10 @@ function answerWhileLoading(
   return answered;
 }
 
-beforeEach(() => {
-  resetQueueEditTileTest();
-  evictChatTabStateForEpic(EPIC_ID);
-  hostState.turnRunning = false;
-  setCourierDetailedView(CHAT_ARTIFACT.id, false);
-  // The height of the thirty rows, so the list opens where a real one would.
-  setLegendListScrollContainerScrollHeightOverride(2_700);
-  streams.length = 0;
-});
+beforeEach(resetPagedTileTest);
 afterEach(() => {
   vi.restoreAllMocks();
-  releaseRecordList();
-  clearNewTaskBots();
-  cleanUpQueueEditTileTest();
+  cleanUpPagedTileTest();
 });
 
 describe("a bot's chat opening with only its newest row", () => {
@@ -199,7 +114,7 @@ describe("a bot's chat opening with only its newest row", () => {
     const chat = botChat(true);
     const stream = await openOnNewestRow(chat);
 
-    expect(loadingState()).not.toBeNull();
+    expect(waitForRows()).not.toBeNull();
     expect(listRows()).toBe(0);
 
     const answered = answerWhileLoading(stream, chat);
@@ -215,24 +130,11 @@ describe("a bot's chat opening with only its newest row", () => {
   });
 
   it("asks from a saved place and shows the loading state until those rows are loaded", async () => {
-    const place = {
-      tileInstanceId: `courier:${CHAT_ARTIFACT.instanceId}`,
-      epicId: EPIC_ID,
-      chatId: `courier:${CHAT_ARTIFACT.id}`,
-      hostId: CHAT_ARTIFACT.hostId,
-    };
-    saveChatTabState({
-      identity: place,
-      mode: "free-scrolling",
-      anchorMessageId: rowId(SAVED),
-      anchorRowKey: rowId(SAVED),
-      anchorIndex: SAVED,
-      offset: 0,
-    });
+    leaveAt("focused", SAVED);
     const chat = botChat(true);
     const stream = await openOnNewestRow(chat);
 
-    expect(loadingState()).not.toBeNull();
+    expect(waitForRows()).not.toBeNull();
     expect(stream.rangeRequests[0]?.fromOrdinal).toBe(SAVED);
 
     const answered = answerWhileLoading(stream, chat);
@@ -244,18 +146,109 @@ describe("a bot's chat opening with only its newest row", () => {
     expect(placeholdersOnScreen()).toBe(0);
   });
 
-  it("draws the list at once in Detailed", async () => {
+  it("waits for visible bodies in Detailed and opens with no placeholders", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
 
-    await openOnNewestRow(botChat(false));
-
-    expect(loadingState()).toBeNull();
+    const chat = botChat(false);
+    const stream = await openOnNewestRow(chat);
+    expect(waitForRows()).not.toBeNull();
+    expect(listRows()).toBe(0);
+    expect(answerWhileLoading(stream, chat)).toContain(NEWEST - 1);
+    await settleLegendList();
+    expect(placeholdersOnScreen()).toBe(0);
+    expect(waitForRows()).toBeNull();
     expect(mountedRow(rowId(NEWEST))).not.toBeNull();
   });
 });
 
+describe("a restored chat whose index resets", () => {
+  const original = botChat(false);
+  const messages = [
+    ...original.messages.slice(0, NEWEST - 1),
+    personMessage("changed-key", 100 + NEWEST - 1),
+    personMessage("provider-key", 100 + NEWEST),
+  ];
+  const replacement: PagedChat = {
+    ...original,
+    epoch: original.epoch + 1,
+    messages,
+    skeleton: skeletonOf(messages),
+  };
+
+  function resetIndex(stream: PagedStream) {
+    act(() => {
+      stream.callbacks.onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        epoch: replacement.epoch,
+        rowCount: ROWS,
+        indexRevision: ROWS,
+        changes: [{ type: "reindexed" }],
+      });
+    });
+  }
+
+  function expectLoading() {
+    expect(waitForRows()).not.toBeNull();
+    expect(listRows()).toBe(0);
+  }
+
+  function expectRevealed() {
+    expect(loadingState()).toBeNull();
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+  }
+
+  it("waits through a reset for the new first screen, then reveals it without placeholders", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    const stream = await openOnNewestRow(original);
+    expectLoading();
+    const oldRequest = stream.rangeRequests.shift();
+    if (!oldRequest) throw new Error("no first screen request");
+
+    resetIndex(stream);
+    expect(requestResnapshot).toHaveBeenCalledTimes(1);
+    expectLoading();
+    emitPaged(stream, replacement, NEWEST, []);
+    expectLoading();
+    answerRange(stream, original, oldRequest);
+    await advanceLegendListTime(2_100);
+    expectLoading();
+    expect(stream.rangeRequests[0]?.epoch).toBe(replacement.epoch);
+
+    expect(answerWhileLoading(stream, replacement)).toContain(NEWEST - 1);
+    expect(placeholdersOnScreen()).toBe(0);
+    await settleLegendList();
+    expectRevealed();
+    expect(rowsOnScreen()).toEqual(
+      expect.arrayContaining(["changed-key", "provider-key"]),
+    );
+    expect(placeholdersOnScreen()).toBe(0);
+  });
+
+  it("does not bring loading back on a reset just after the first reveal", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    const stream = await openOnNewestRow(original);
+    expectLoading();
+    answerWhileLoading(stream, original);
+    await settleLegendList();
+    expectRevealed();
+    expect(rowsOnScreen()).toContain(rowId(NEWEST));
+
+    resetIndex(stream);
+    expect(requestResnapshot).toHaveBeenCalledTimes(1);
+    expectRevealed();
+    emitPaged(stream, replacement, NEWEST, []);
+    expectRevealed();
+    await answerAll(stream, replacement);
+    expectRevealed();
+    expect(rowsOnScreen()).toContain("provider-key");
+  });
+});
+
 describe("a switch to Detailed whose stream does not answer", () => {
-  it("shows the loading state after two seconds, until the screen it opens on is loaded", async () => {
+  it("keeps Focused rows past two seconds until the Detailed screen has loaded", async () => {
     const focused = botChat(true);
     const stream = await openOnNewestRow(focused);
     answerWhileLoading(stream, focused);
@@ -266,48 +259,36 @@ describe("a switch to Detailed whose stream does not answer", () => {
     });
     expect(streams).toHaveLength(2);
     await advanceLegendListTime(1_999);
-    expect(loadingState()).toBeNull();
+    expect(waitForRows()).toBeNull();
     expect(listRows()).toBeGreaterThan(0);
 
+    const before = rowsOnScreen();
     await advanceLegendListTime(1);
-    expect(loadingState()).not.toBeNull();
-    expect(listRows()).toBe(0);
+    expect(waitForRows()).toBeNull();
+    expect(rowsOnScreen()).toEqual(before);
 
     const detailed = botChat(false);
     const beside = streams[1];
-    act(() => {
-      beside.callbacks.onConnectionStatus("open", null, null, null);
-    });
-    emitPaged(beside, detailed, NEWEST, []);
-    expect(loadingState()).not.toBeNull();
-    const answered = answerWhileLoading(beside, detailed);
-    await settleLegendList();
-
-    expect(answered).toContain(NEWEST - 1);
+    sendIndex(beside, detailed);
+    expect(waitForRows()).toBeNull();
+    expect(rowsOnScreen()).toEqual(before);
+    expect(
+      beside.rangeRequests.some(
+        ({ fromOrdinal, toOrdinal }) =>
+          fromOrdinal <= NEWEST - 1 && toOrdinal >= NEWEST - 1,
+      ),
+    ).toBe(true);
+    await answerAll(beside, detailed);
+    expect(waitForRows()).toBeNull();
     expect(rowsOnScreen()).toEqual(
       expect.arrayContaining([rowId(NEWEST - 1), rowId(NEWEST)]),
     );
   });
 });
 
-/** Answers every ask of `stream`, and those that follow, until none comes. */
-async function answerAll(stream: PagedStream, chat: PagedChat): Promise<void> {
-  await settleLegendList();
-  for (
-    let request = stream.rangeRequests.shift();
-    request !== undefined;
-    request = stream.rangeRequests.shift()
-  ) {
-    answerRange(stream, chat, request);
-    await settleLegendList();
-  }
-}
-
 /** The stream of the view just picked, or loading behind this one, sends its index. */
 function sendIndex(stream: PagedStream, chat: PagedChat): void {
-  act(() => {
-    stream.callbacks.onConnectionStatus("open", null, null, null);
-  });
+  connect(stream);
   emitPaged(stream, chat, NEWEST, []);
 }
 
@@ -365,19 +346,7 @@ describe("a switch by a reader who is scrolled up", () => {
 
 describe("a view loaded behind the one on screen", () => {
   it("holds the newest rows for a reader at the end, though it was left further up itself", async () => {
-    saveChatTabState({
-      identity: {
-        tileInstanceId: CHAT_ARTIFACT.instanceId,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-        hostId: CHAT_ARTIFACT.hostId,
-      },
-      mode: "free-scrolling",
-      anchorMessageId: rowId(SAVED),
-      anchorRowKey: rowId(SAVED),
-      anchorIndex: SAVED,
-      offset: 0,
-    });
+    leaveAt("detailed", SAVED);
     const focused = botChat(true);
     const stream = await openOnNewestRow(focused);
     await answerAll(stream, focused);
@@ -398,7 +367,7 @@ describe("a view loaded behind the one on screen", () => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
     });
 
-    expect(loadingState()).toBeNull();
+    expect(waitForRows()).toBeNull();
     await settleLegendList();
     expect(rowsOnScreen()).toContain(rowId(NEWEST));
     expect(placeholdersOnScreen()).toBe(0);

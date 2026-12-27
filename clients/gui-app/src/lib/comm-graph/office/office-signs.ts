@@ -114,6 +114,18 @@ export interface OfficeSignToDraw {
   readonly sirenFrame: 0 | 1 | null;
   /** Board on a wall, or lettering hung over the room. */
   readonly mount: OfficeSignMount;
+  /**
+   * How far left of its tiles' middle the lettering stands, in screen pixels.
+   * Only a board whose count needs more than its own tiles moves, and the plate
+   * it takes them from.
+   */
+  readonly shiftLeftPx: number;
+  /**
+   * The most its backing may fill, in screen pixels, or `null` for as much as
+   * the text needs. A count is drawn narrower than its face where its desk is
+   * too narrow for it, because it is never left out.
+   */
+  readonly maxWidthPx: number | null;
 }
 
 /** A storey's name over its stairwell, already projected. */
@@ -137,12 +149,6 @@ export interface OfficeFloorSignToDraw {
  * they keep the ellipsis they have always had.
  */
 export type OfficePlateMeasure = (text: string) => number;
-
-/**
- * The mark a board falls back to when not even a bare count fits its pixels.
- * One character, so it fits the narrowest plate any real board ever has.
- */
-const BOARD_OVERFLOW_GLYPH = "…";
 
 /**
  * THE MOST CHARACTERS A PLATE CAN CARRY, whatever its pixels allow.
@@ -243,14 +249,15 @@ function countRoster(
 }
 
 /**
- * The same reading at decreasing lengths, widest first. Every rung down to the
- * last pair says all four numbers: a board that dropped a category to fit would
- * be lying about the room rather than abbreviating.
+ * The same reading at decreasing lengths, widest first. Every rung but the last
+ * says all four numbers: a board that dropped a category to fit would be lying
+ * about the room rather than abbreviating.
  *
  * The separators go before the words do - " · " to " " to nothing at all, which
  * a letter-suffixed count survives unambiguously ("1D1W1I1A" cannot be read any
- * other way). Below that the categories genuinely cannot be kept, and the tail
- * is what any board can always show.
+ * other way). Below that the categories genuinely cannot be kept, and what is
+ * left is how many there are. That is never given up: a board too narrow for it
+ * takes the pixels from the plate beside it ({@link boardReachPx}).
  */
 function boardRenderings(counts: BoardCounts): ReadonlyArray<string> {
   const { archived, doing, idle, waiting } = counts;
@@ -265,23 +272,48 @@ function boardRenderings(counts: BoardCounts): ReadonlyArray<string> {
     short.join(" · "),
     short.join(" "),
     short.join(""),
-    ...lastResortRungs(doing + waiting + idle + archived),
+    `${doing + waiting + idle + archived}`,
   ];
 }
 
 /**
- * What is left when no reading of the roster fits: how many there are, then a
- * mark saying the board has something on it, then nothing at all.
+ * How far a board's count reaches over the plate beside it, in screen pixels.
  *
- * THE EMPTY RUNG IS WHAT MAKES THIS A GUARANTEE. The narrowest board a plan
- * emits is the oblique views' per-team board, which is ONE tile - 11.2px at
- * zoom 0.7, the lowest zoom that draws lettering at all - and a single glyph
- * needs 14.8px of it. There is no reading of a roster that fits there, so the
- * last rung has to be the absence of one; a board with nothing it can say is
- * dropped by the resolver rather than painted as a bare plate.
+ * The oblique views' board is ONE tile, 11.2px at the lowest zoom that draws
+ * lettering, and a single digit needs 14.8px. The plate beside it is fitted to
+ * what is left, so of the two it is the name that gives way.
  */
-function lastResortRungs(total: number): ReadonlyArray<string> {
-  return [`${total}`, BOARD_OVERFLOW_GLYPH, ""];
+function boardReachPx(args: {
+  readonly count: number;
+  readonly boardTiles: number;
+  readonly zoom: number;
+  readonly measure: OfficePlateMeasure;
+}): number {
+  const { boardTiles, count, measure, zoom } = args;
+  return Math.max(
+    0,
+    measure(`${count}`) - officePlateWidthPx(boardTiles, zoom),
+  );
+}
+
+/**
+ * What a plate counts that has no board beside it: its group, and before that
+ * how many of them sit here, where that is not all of them.
+ */
+function plateCount(seated: number, total: number): string {
+  return seated === total ? `${total}` : `${seated}/${total}`;
+}
+
+/**
+ * The readings of a plate that counts: the count goes with the longest name
+ * there is room for, and stands alone where there is none. The separator never
+ * goes: a name can have a number of its own, and "Team 2" would name a team.
+ */
+function countedRungs(
+  names: ReadonlyArray<string>,
+  count: string,
+): ReadonlyArray<string> {
+  return names.map((name) => `${name} · ${count}`);
 }
 
 interface FitRequest {
@@ -298,7 +330,7 @@ interface FitRequest {
  * a plate, because "widest that fits" is the same question about the same
  * measured face and two copies of it would drift the moment one of them was
  * taught something. What differs is the ANSWER TO NOTHING FITTING - a board
- * has a last rung it can always show, a plate is dropped - so that choice is
+ * says how many there are all the same, a plate is dropped - so that choice is
  * left to the two callers rather than decided here.
  */
 function firstThatFits(args: FitRequest): string | null {
@@ -428,22 +460,24 @@ export function officePlateRungs(label: string): ReadonlyArray<string> {
  *
  * `null` is a real answer, not a failure: a plate whose narrowest reading is
  * still wider than its room is dropped rather than drawn over the room next
- * door, exactly as a board with nothing it can say is dropped.
+ * door. Only a count is never dropped, and `nameSignToDraw` sees to that.
  */
 export function officePlateTextThatFits(args: {
   /** The same lettering at decreasing lengths, widest first. */
   readonly rungs: ReadonlyArray<string>;
   /** The plate's own span in tiles: the pod, the tier run, the room. */
   readonly widthTiles: number;
+  /** What a board beside it takes of that span, in screen pixels. */
+  readonly takenPx: number;
   /** The camera's zoom, because the tiles' width on screen is a camera fact. */
   readonly zoom: number;
   readonly measure: OfficePlateMeasure;
 }): string | null {
-  const { measure, rungs, widthTiles, zoom } = args;
+  const { measure, rungs, takenPx, widthTiles, zoom } = args;
   const maxChars = plateMaxChars(widthTiles);
   return firstThatFits({
     renderings: rungs.filter((text) => text.length <= maxChars),
-    available: officePlateWidthPx(widthTiles, zoom),
+    available: officePlateWidthPx(widthTiles, zoom) - takenPx,
     measure,
   });
 }
@@ -645,14 +679,15 @@ export function officeSignLetteredAt(args: {
   readonly sign: OfficeSign;
   readonly lod: OfficeLod;
   /**
-   * For a `civic` sign: whether the reading that fits its room at this zoom
-   * actually carries the room's counter. A ward too narrow to say `2 of 3`
-   * here has nothing to report here, so it is a fixture like any other until
-   * the camera comes in. `false` for every other kind, which never counts.
+   * Whether the reading at this zoom carries a count: always for a plate that
+   * counts its group, and for a `civic` sign where its room has the width. A ward
+   * too narrow to say `2 of 3` here has nothing to report here, so it is a
+   * fixture like any other until the camera comes in. `false` for every other
+   * kind, which never counts.
    */
-  readonly civicReports: boolean;
+  readonly reports: boolean;
 }): boolean {
-  const { civicReports, lod, sign } = args;
+  const { lod, reports, sign } = args;
   // NO LETTERING AT OVERVIEW. The block map carries the whole reading there.
   if (lod === 0) return false;
   if (lod >= OFFICE_FIXTURE_LETTERING_LOD) return true;
@@ -666,7 +701,7 @@ export function officeSignLetteredAt(args: {
     case "host":
       return true;
     case "civic":
-      return civicReports;
+      return reports;
     // A cabin sign, a pod plate: lettered at office zoom when it names a
     // person, silent when it names the furniture. `ownerAgentId` is what the
     // plan sets for a room with a lead and leaves `null` for a solo pod, whose
@@ -676,7 +711,7 @@ export function officeSignLetteredAt(args: {
     case "room":
     case "pod":
     case "plate":
-      return sign.ownerAgentId !== null;
+      return reports || sign.ownerAgentId !== null;
     // An amenity: the cafeteria is a cafeteria at every zoom.
     case "area":
       return false;
@@ -933,7 +968,7 @@ function civicSignToDraw(args: {
   // street for an ambulance to come down.
   if (
     sirenFrame === null &&
-    !officeSignLetteredAt({ sign, lod, civicReports: reading.reports })
+    !officeSignLetteredAt({ sign, lod, reports: reading.reports })
   ) {
     return null;
   }
@@ -963,6 +998,8 @@ function civicSignToDraw(args: {
               projector.project(sign.tile.col, placed.room.bounds.row).y,
             ),
           },
+    shiftLeftPx: 0,
+    maxWidthPx: null,
   };
 }
 
@@ -1024,6 +1061,8 @@ export function officeSignsToDraw(args: {
   // NO LETTERING AT OVERVIEW. The block map carries the whole reading there.
   if (lod === 0) return NO_SIGNS_TO_DRAW;
   const placements = civicPlacements(floors);
+  const howMany = (agentIds: ReadonlyArray<string>): number =>
+    agentIds.filter((agentId) => visibleAgentIds.has(agentId)).length;
   const out: OfficeSignToDraw[] = [];
   for (const sign of signs) {
     const owner = sign.ownerAgentId;
@@ -1046,8 +1085,12 @@ export function officeSignsToDraw(args: {
       if (civic !== null) out.push(civic);
       continue;
     }
-    // Every other kind decides on the sign alone - only `civic` counts, so
-    // only `civic` has a reading to consult.
+    const count =
+      sign.seatedAgentIds === undefined
+        ? null
+        : plateCount(howMany(sign.seatedAgentIds), howMany(sign.agentIds));
+    // Every other kind decides on the sign alone, save for a plate that has
+    // something to count.
     //
     // THIS DROPS THE BOARD TOO, not only the lettering. A sign that is not
     // lettered here gets no entry at all, and the renderer draws a sign's
@@ -1058,7 +1101,7 @@ export function officeSignsToDraw(args: {
     // cover the artwork", and a BLANK plaque covers exactly as much of it as
     // a lettered one. Leaving the board behind would answer the complaint by
     // deleting the only part of the sign that was doing any work.
-    if (!officeSignLetteredAt({ sign, lod, civicReports: false })) continue;
+    if (!officeSignLetteredAt({ sign, lod, reports: count !== null })) continue;
     if (sign.kind === "board" || sign.kind === "hq-board") {
       const text = officeBoardText({
         sign,
@@ -1068,18 +1111,15 @@ export function officeSignsToDraw(args: {
         available: officeBoardWidthPx(sign, zoom),
         measure,
       });
-      // A one-tile board at the lowest lettered zoom has room for no reading
-      // of its roster, not even a glyph. It draws NOTHING rather than an empty
-      // plate: a plate is only its padding at that point, and a box painted
-      // over the room next door says less than the board art already does.
-      if (text === "") continue;
       out.push({
-        sign,
-        text,
-        subtext: null,
-        anchor,
-        sirenFrame: null,
-        mount: WALL_MOUNT,
+        ...wallSign(sign, text, anchor),
+        shiftLeftPx:
+          boardReachPx({
+            count: howMany(sign.agentIds),
+            boardTiles: sign.widthTiles,
+            zoom,
+            measure,
+          }) / 2,
       });
       continue;
     }
@@ -1087,6 +1127,16 @@ export function officeSignsToDraw(args: {
       sign,
       owner,
       anchor,
+      count,
+      takenPx:
+        sign.boardTiles === undefined
+          ? 0
+          : boardReachPx({
+              count: howMany(sign.agentIds),
+              boardTiles: sign.boardTiles,
+              zoom,
+              measure,
+            }),
       nameById,
       hostNameById,
       zoom,
@@ -1110,12 +1160,26 @@ function nameSignToDraw(args: {
   readonly sign: OfficeSign;
   readonly owner: string | null;
   readonly anchor: OfficePoint;
+  /** What a plate counts, or `null` for one that only names. */
+  readonly count: string | null;
+  /** What the board beside it takes of its span, in screen pixels. */
+  readonly takenPx: number;
   readonly nameById: ReadonlyMap<string, string>;
   readonly hostNameById: ReadonlyMap<string, string>;
   readonly zoom: number;
   readonly measure: OfficePlateMeasure;
 }): OfficeSignToDraw | null {
-  const { anchor, hostNameById, measure, nameById, owner, sign, zoom } = args;
+  const {
+    anchor,
+    count,
+    hostNameById,
+    measure,
+    nameById,
+    owner,
+    sign,
+    takenPx,
+    zoom,
+  } = args;
   // A host sign carries no text of its own: the layout knows the id and the
   // directory knows what the machine is called. Everything else says what
   // the plan wrote, re-lettered from the owner's current name.
@@ -1125,30 +1189,39 @@ function nameSignToDraw(args: {
   // A sign that names no ladder is drawn as written, which is every sign on
   // every view but the two oblique ones: their plates are the only lettering
   // whose room is narrow enough for the reading to have to give way.
-  if (rungs === null) {
-    return {
-      sign,
-      text,
-      subtext: null,
-      anchor,
-      sirenFrame: null,
-      mount: WALL_MOUNT,
-    };
-  }
+  if (rungs === null) return wallSign(sign, text, anchor);
   const fitted = officePlateTextThatFits({
-    rungs,
+    rungs: count === null ? rungs : countedRungs(rungs, count),
     widthTiles: sign.widthTiles,
+    takenPx,
     zoom,
     measure,
   });
+  if (count !== null) {
+    return {
+      ...wallSign(sign, fitted ?? count, anchor),
+      maxWidthPx: officePlateWidthPx(sign.widthTiles, zoom),
+    };
+  }
   if (fitted === null) return null;
+  return { ...wallSign(sign, fitted, anchor), shiftLeftPx: takenPx / 2 };
+}
+
+/** A sign on the wall, its lettering in the middle of its own tiles. */
+function wallSign(
+  sign: OfficeSign,
+  text: string,
+  anchor: OfficePoint,
+): OfficeSignToDraw {
   return {
     sign,
-    text: fitted,
+    text,
     subtext: null,
     anchor,
     sirenFrame: null,
     mount: WALL_MOUNT,
+    shiftLeftPx: 0,
+    maxWidthPx: null,
   };
 }
 

@@ -17,7 +17,10 @@ import {
   useChatAttachmentScope,
 } from "@/components/chat/chat-attachment-scope-context";
 import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
-import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
+import {
+  askedPost,
+  fileEditPathSummary,
+} from "@traycer/protocol/host/agent/gui/approval-text";
 import { ChatDockPhoneLineContext } from "@/components/chat/chat-dock-compact-context";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import {
@@ -26,8 +29,15 @@ import {
   useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
 import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
-import type { PermissionSubject } from "@/components/chat/segments/request-card-text";
-import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
+import {
+  listeningAsk,
+  type PermissionSubject,
+} from "@/components/chat/segments/request-card-text";
+import { ChildApprovalCard } from "@/components/chat/segments/child-approval-card";
+import {
+  RequestPermissionCard,
+  type ChildAgentLink,
+} from "@/components/chat/segments/request-permission-card";
 import { questionReplyText } from "@/components/chat/segments/request-question-values";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { courierBotNameOf } from "@/components/courier/use-courier-chat-scope";
@@ -42,6 +52,7 @@ import {
 import {
   useRequestJump,
   useScopedChatSession,
+  type ChildChatApproval,
   type ChildChatRequest,
   type ChildRequestChat,
 } from "@/components/chat/use-open-chat-requests";
@@ -71,6 +82,10 @@ import {
 import { setCourierReply } from "@/stores/courier/courier-reply-store";
 
 type InputChatRequest = Extract<ChatRequest, { kind: "input" }>;
+type PermissionApproval = Extract<
+  ChatRequest,
+  { kind: "permission" }
+>["payload"]["approval"];
 
 interface OpenRequestReplyAction {
   readonly chatId: string;
@@ -116,20 +131,44 @@ function requestTitle(
         KIND_NOUN.input.label
       );
     case "permission": {
-      const approval = request.payload.approval;
-      if (approval.kind === "fileEdit") {
-        return fileEditPathSummary(
-          approval.card.operation,
-          approval.card.paths.map((path) => shownPath(path, workspaceRoots)),
+      const { approval, change, listening } = request.payload;
+      if (change !== undefined) return change.question;
+      if (listening !== undefined)
+        return (
+          askedPost(approval.card.toolName, approval.card.description)
+            ?.question ?? listeningAsk(listening)
         );
-      }
-      const { toolName, description, input } = approval.card;
-      const shown = approvalDisplay(toolName, description, input).description;
-      return shown.length > 0 ? shown : toolName;
+      return approvalTitle(approval, workspaceRoots);
     }
     case "secret":
       return request.payload.name;
   }
+}
+
+function approvalTitle(
+  approval: PermissionApproval,
+  workspaceRoots: ReadonlyArray<string>,
+): string {
+  if (approval.kind === "fileEdit") {
+    return fileEditPathSummary(
+      approval.card.operation,
+      approval.card.paths.map((path) => shownPath(path, workspaceRoots)),
+    );
+  }
+  const { toolName, description, input } = approval.card;
+  const shown =
+    askedPost(toolName, description)?.question ??
+    approvalDisplay(toolName, description, input).description;
+  return shown.length > 0 ? shown : toolName;
+}
+
+function entryTitle(
+  entry: OpenRequestEntry,
+  workspaceRoots: ReadonlyArray<string>,
+): string {
+  return entry.request === null
+    ? approvalTitle(entry.child, workspaceRoots)
+    : requestTitle(entry.request, workspaceRoots);
 }
 
 /**
@@ -193,15 +232,15 @@ export function OpenRequestsList(props: {
     if (row !== null) revealInList(list, row);
   }, [currentId, expandedId]);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
-  const current = entries.findIndex((entry) => entry.request.id === currentId);
+  const current = entries.findIndex((entry) => entry.id === currentId);
   const land = (entry: OpenRequestEntry): void => {
-    setCurrentId(entry.request.id);
+    setCurrentId(entry.id);
     if (entry.child === null) {
       if (phone) onClose();
       jumpToBlock(entry.request.blockId);
       return;
     }
-    setExpandedId(entry.request.id);
+    setExpandedId(entry.id);
   };
   const step = (delta: 1 | -1): void => {
     // Unstepped, Next lands on the first request and Previous on the last.
@@ -278,7 +317,7 @@ export function OpenRequestsList(props: {
               }
         }
         onSelect={(entry) => {
-          if (entry.child !== null && expandedId === entry.request.id) {
+          if (entry.child !== null && expandedId === entry.id) {
             setExpandedId(null);
             return;
           }
@@ -318,23 +357,21 @@ function OpenRequestRows(props: {
 }): ReactNode {
   const phone = useIsMobileViewport();
   return props.entries.map((entry, at) => {
-    const title = requestTitle(entry.request, props.workspaceRoots);
+    const title = entryTitle(entry, props.workspaceRoots);
     const onReply = props.onReply;
     const inputRequest =
       onReply !== null && entry.child === null && entry.request.kind === "input"
         ? entry.request
         : null;
     return (
-      <Fragment key={entry.request.id}>
+      <Fragment key={entry.id}>
         <div className="flex min-w-0 items-center gap-1">
           <button
             type="button"
-            data-request-row={entry.request.id}
+            data-request-row={entry.id}
             aria-current={props.current === at ? "true" : undefined}
             aria-expanded={
-              entry.child === null
-                ? undefined
-                : props.expandedId === entry.request.id
+              entry.child === null ? undefined : props.expandedId === entry.id
             }
             onClick={() => {
               props.onSelect(entry);
@@ -345,7 +382,7 @@ function OpenRequestRows(props: {
             )}
           >
             <span className="text-ui-xs font-semibold text-muted-foreground">
-              {KIND_NOUN[entry.request.kind].label}
+              {KIND_NOUN[entry.kind].label}
               {entry.childName === null ? null : ` · ${entry.childName}`}
             </span>
             <span className="text-ui-sm font-medium break-words text-foreground">
@@ -366,7 +403,7 @@ function OpenRequestRows(props: {
             </Button>
           )}
         </div>
-        {entry.child !== null && props.expandedId === entry.request.id ? (
+        {entry.child !== null && props.expandedId === entry.id ? (
           <div className="min-w-0 px-1 pb-1">
             <ChildRequestCard entry={entry.child} />
           </div>
@@ -377,8 +414,8 @@ function OpenRequestRows(props: {
 }
 
 /**
- * The child agents' open permissions, each drawn by the card its own chat
- * draws, stacked above the dock's line so they are answered from here. A
+ * What the child agents wait on the person's permission for, each drawn by the
+ * card its own chat draws, stacked above the dock's line so they are answered from here. A
  * phone draws none, nor does a desktop while the requests' list is open:
  * their rows in the list open them there.
  */
@@ -386,28 +423,29 @@ export function ChildRequestStack(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
 }): ReactNode {
   const children = props.entries.flatMap((entry) =>
-    entry.child === null ? [] : [entry.child],
+    entry.child === null ? [] : [{ id: entry.id, child: entry.child }],
   );
   return (
     <div
       data-testid="child-request-stack"
       className="flex max-h-[min(28dvh,30cqh)] flex-col gap-2 overflow-y-auto overscroll-contain pb-2"
     >
-      {children.map((entry) => (
-        <ChildRequestCard key={entry.request.id} entry={entry} />
+      {children.map(({ id, child }) => (
+        <ChildRequestCard key={id} entry={child} />
       ))}
     </div>
   );
 }
 
 /**
- * A child agent's open permission, drawn by the card its own chat draws,
- * under the child's chat scope: its session, its host, its owner.
+ * What a child agent asks permission for, drawn by the card its own chat
+ * draws, under the child's chat scope: its session, its host, its owner.
  */
 function ChildRequestCard(props: {
-  readonly entry: ChildChatRequest;
+  readonly entry: ChildChatRequest | ChildChatApproval;
 }): ReactNode {
-  const { request, chat } = props.entry;
+  const { entry } = props;
+  const { chat } = entry;
   const scope = useChatAttachmentScope();
   const epicId = scope?.epicId ?? "";
   const { openTile } = useEpicTileNavigation();
@@ -429,61 +467,70 @@ function ChildRequestCard(props: {
       client: null,
     };
   }, [chat.hostId, chat.id, scope]);
-  const approval = request.payload.approval;
-  let subject: PermissionSubject;
+  const forChild: ChildAgentLink = {
+    name: chat.name,
+    onOpen: (event) => {
+      openTile(
+        {
+          node: buildOpenRef(),
+          target: { epicId },
+          gesture: "explicit",
+          modifiers: modifiersFromMouseEvent(event),
+          placement: null,
+          dedupe: true,
+          source: "direct_ui",
+        },
+        "user",
+      );
+    },
+  };
+  return (
+    <ChatAttachmentScopeContext.Provider value={childScope}>
+      {"request" in entry ? (
+        <RequestPermissionCard
+          subject={permissionSubjectOf(entry.request)}
+          stamp={{
+            requestId: entry.request.id,
+            input: null,
+            secret: null,
+            settlement: null,
+          }}
+          forChild={forChild}
+        />
+      ) : (
+        <ChildApprovalCard entry={entry} forChild={forChild} />
+      )}
+    </ChatAttachmentScopeContext.Provider>
+  );
+}
+
+function permissionSubjectOf(
+  request: ChildChatRequest["request"],
+): PermissionSubject {
+  const { approval, listening } = request.payload;
+  if (listening !== undefined) return { kind: "listening", listening };
   if (approval.kind === "fileEdit") {
-    subject = {
+    return {
       kind: "fileEdit",
       paths: approval.card.paths,
       operation: approval.card.operation,
     };
-  } else {
-    const { toolName } = approval.card;
-    subject = {
-      kind: "tool",
-      segment: {
-        id: request.blockId,
-        kind: "approval",
-        toolName,
-        ...approvalDisplay(
-          toolName,
-          approval.card.description,
-          approval.card.input,
-        ),
-        decision: null,
-      },
-    };
   }
-  return (
-    <ChatAttachmentScopeContext.Provider value={childScope}>
-      <RequestPermissionCard
-        subject={subject}
-        stamp={{
-          requestId: request.id,
-          input: null,
-          secret: null,
-          settlement: null,
-        }}
-        forChild={{
-          name: chat.name,
-          onOpen: (event) => {
-            openTile(
-              {
-                node: buildOpenRef(),
-                target: { epicId },
-                gesture: "explicit",
-                modifiers: modifiersFromMouseEvent(event),
-                placement: null,
-                dedupe: true,
-                source: "direct_ui",
-              },
-              "user",
-            );
-          },
-        }}
-      />
-    </ChatAttachmentScopeContext.Provider>
-  );
+  const { toolName } = approval.card;
+  return {
+    kind: "tool",
+    segment: {
+      id: request.blockId,
+      kind: "approval",
+      toolName,
+      ...approvalDisplay(
+        toolName,
+        approval.card.description,
+        approval.card.input,
+      ),
+      decision: null,
+    },
+  };
 }
 
 /**
@@ -621,9 +668,7 @@ export function OpenRequestsSheetChip(props: {
             }
             onSelect={(entry) => {
               if (entry.child !== null) {
-                setExpandedId(
-                  expandedId === entry.request.id ? null : entry.request.id,
-                );
+                setExpandedId(expandedId === entry.id ? null : entry.id);
                 return;
               }
               setOpen(false);

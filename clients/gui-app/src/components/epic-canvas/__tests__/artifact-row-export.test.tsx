@@ -31,13 +31,14 @@ import {
   type FakeIndexExportStreamClient,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
 import {
-  createIndexLaneRig,
+  createAttestedIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
+  ArtifactIndexDisplaySessionContext,
   ArtifactIndexSessionContext,
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -245,7 +246,7 @@ afterEach(() => {
 
 describe("ArtifactRowExport on the index lane", () => {
   beforeEach(() => {
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
     rig.lane.upsert([entryOf("a-1", { kind: "spec", title: "Spec a-1" })]);
   });
 
@@ -283,7 +284,7 @@ describe("ArtifactRowExport on the index lane", () => {
       entry("c-1", "a-1"),
       endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
     ]);
-    await confirmedSession();
+    await holdConfirmedPin(await confirmedSession(), "a-1");
     render(<Row artifactId="a-1" />, { wrapper: Wrapper });
 
     pressable().mutate({
@@ -360,7 +361,7 @@ describe("ArtifactRowExport on a task without an index session", () => {
 
 describe("ArtifactRowExport entering and leaving index mode", () => {
   beforeEach(() => {
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
     rig.lane.upsert([entryOf("a-1", { kind: "spec", title: "Spec a-1" })]);
   });
 
@@ -368,9 +369,11 @@ describe("ArtifactRowExport entering and leaving index mode", () => {
     const session = await confirmedSession();
     function Tree(props: { readonly session: ArtifactIndexSession | null }) {
       return (
-        <ArtifactIndexSessionContext.Provider value={props.session}>
-          <Row artifactId="a-1" />
-        </ArtifactIndexSessionContext.Provider>
+        <ArtifactIndexDisplaySessionContext.Provider value={props.session}>
+          <ArtifactIndexSessionContext.Provider value={props.session}>
+            <Row artifactId="a-1" />
+          </ArtifactIndexSessionContext.Provider>
+        </ArtifactIndexDisplaySessionContext.Provider>
       );
     }
     const view = render(<Tree session={session} />, { wrapper: Wrapper });

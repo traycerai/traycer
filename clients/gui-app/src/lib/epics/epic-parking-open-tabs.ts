@@ -28,6 +28,9 @@ import { syncEpicParkingOpenTabs } from "@/lib/epics/epic-parking";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
+/** The epics a surface without a tab holds open, by the id it holds under. */
+const holders = new Map<string, string>();
+
 /**
  * The open tab ids of every epic with at least one OPEN tab in this window -
  * the same projection `releaseOpenEpicSessionIfUnused` reads to decide whether
@@ -40,6 +43,8 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
  * membership, and desktop ownership is claimed per tab). Deriving both from
  * one walk is what makes every way a tab appears or leaves - background open,
  * restore, duplicate, draft swap, close, window transfer - reach both.
+ *
+ * A holder ({@link holdEpicSession}) counts as one more open tab.
  */
 function openEpicTabIds(): ReadonlyMap<string, ReadonlyArray<string>> {
   const state = useEpicCanvasStore.getState();
@@ -51,6 +56,8 @@ function openEpicTabIds(): ReadonlyMap<string, ReadonlyArray<string>> {
     if (tabIds === undefined) open.set(epicId, [tabId]);
     else tabIds.push(tabId);
   }
+  for (const [holderId, epicId] of holders)
+    open.set(epicId, [...(open.get(epicId) ?? []), holderId]);
   return open;
 }
 
@@ -61,6 +68,21 @@ function syncOpenEpicTabs(): void {
   // no entry to answer from.
   syncEpicParkingOpenTabs(new Set(open.keys()));
   getEpicSessionController().syncOpenTabs(open);
+}
+
+/**
+ * Gives `epicId` a session in this window for a surface that has no tab, as an
+ * open tab would, until the returned release is called. The surface mounts its
+ * `EpicSessionProvider` with `holderId` for the tab. The id must be unique
+ * across windows: the desktop app grants a session to one window per id.
+ */
+export function holdEpicSession(epicId: string, holderId: string): () => void {
+  holders.set(holderId, epicId);
+  syncOpenEpicTabs();
+  return () => {
+    holders.delete(holderId);
+    syncOpenEpicTabs();
+  };
 }
 
 /**

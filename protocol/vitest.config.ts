@@ -31,6 +31,8 @@ const FRESH_MODULE_FILES = [
   "**/src/config/__tests__/adversarial-hostile-config.test.ts",
   "**/src/config/__tests__/adversarial-detect-shells.test.ts",
   "**/src/config/__tests__/apply-env-overrides.test.ts",
+  // The retry tests must install their rename mock before credentials-fs loads.
+  "**/src/config/__tests__/credentials-fs-retry.test.ts",
   "**/src/config/__tests__/credentials-lock.test.ts",
   "**/src/config/__tests__/data-root.test.ts",
   "**/src/config/__tests__/data-root-consumers.test.ts",
@@ -67,9 +69,9 @@ const freshIsolateFiles = FRESH_MODULE_FILES.filter(
 const lockClockFiles = FRESH_MODULE_FILES.filter((file) =>
   LOCK_CLOCK_FILES.has(file),
 );
-if (freshIsolateFiles.length !== 21 || lockClockFiles.length !== 3) {
+if (freshIsolateFiles.length !== 22 || lockClockFiles.length !== 3) {
   throw new Error(
-    `protocol vitest projects expected 21 fresh-isolate files and 3 lock-clock files, got ${freshIsolateFiles.length} and ${lockClockFiles.length}`,
+    `protocol vitest projects expected 22 fresh-isolate files and 3 lock-clock files, got ${freshIsolateFiles.length} and ${lockClockFiles.length}`,
   );
 }
 

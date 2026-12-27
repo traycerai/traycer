@@ -7,7 +7,8 @@
  * One "world" is one app instance: see `held-body-worlds.ts` and
  * `held-body-journal-suite.ts`.
  */
-import { waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
@@ -226,6 +227,58 @@ describe("the app closes after a kept edit was placed in another document", () =
     });
   }, 20_000);
 
+  it.each(["commit", "timeout"])(
+    "waits for staged bytes, still sending from memory after a 250 ms storage timeout (%s)",
+    async (finish) => {
+      const faulty = installFaultyIndexedDb("cuts");
+      suite.faulty = faulty;
+      const world = await startWorld({
+        name: nextName(),
+        userId: FIRST_ACCOUNT,
+      });
+      await typeOnThePool(world, [world.edits.append(0, WORD_1)]);
+      await world.journalSettles();
+      const parked = Promise.withResolvers<{
+        readonly whenParked: Promise<void>;
+        readonly release: () => void;
+      }>();
+      const before = writesToServers(world.rig);
+      const seeding = seedSilentComputer(world, line(), () => {
+        // The first transaction announces the move. The second carries its bytes.
+        faulty.arm((n) => {
+          if (n === 2) parked.resolve(faulty.holdNextWrite());
+          return false;
+        });
+      });
+      const slow = await parked.promise;
+      try {
+        await slow.whenParked;
+        expect(faulty.durabilities()).toEqual(["strict", "strict"]);
+        expect(writesToServers(world.rig)).toBe(before);
+        if (finish === "timeout") {
+          // Seeding already drives React. Wait for that scope to close before
+          // driving again, while the staged write is still held.
+          await seeding;
+          await waitFor(async () => {
+            await world.rig.drive();
+            expect(world.rig.computerSaved()).toEqual(line(WORD_1));
+          });
+        }
+      } finally {
+        slow.release();
+        await seeding;
+      }
+      await waitFor(async () => {
+        await world.rig.drive();
+        expect(world.rig.computerSaved()).toEqual(line(WORD_1));
+      });
+      expect(writesToServers(world.rig)).toBe(before + 1);
+      await world.journalSettles();
+      expect(await knowsAPlace()).toBe(true);
+    },
+    20000,
+  );
+
   it("A deletion on an unchanged line applies even when the device cannot keep the note, and settles on the next start", async () => {
     const name = nextName();
     const faulty = installFaultyIndexedDb("cuts");
@@ -375,4 +428,10 @@ describe("the app closes after a placing and before the server has its statement
     },
     20_000,
   );
+});
+
+// A leaked act scope would keep the next file's render from committing.
+it("leaves React able to render after the held writes", () => {
+  render(createElement("p", null, "rendered after placement"));
+  expect(screen.getByText("rendered after placement")).toBeTruthy();
 });

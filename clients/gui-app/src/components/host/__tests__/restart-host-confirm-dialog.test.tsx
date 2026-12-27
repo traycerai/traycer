@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RestartHostConfirmDialog } from "@/components/host/restart-host-confirm-dialog";
 
 /**
- * `HostRestartSessions` pulls in `useFocusModel`, the terminal registry and
+ * `HostRestartSessions` pulls in `useRunningAgents`, the terminal registry and
  * the epic canvas store - none of which this suite is about. It is replaced
  * with a stand-in that exposes exactly the one prop under test here:
  * `onNavigate`, wired to a button so a click can drive the same

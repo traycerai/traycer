@@ -57,14 +57,14 @@ test("long move reviews scroll between fixed controls within the safe viewport",
   }
 });
 
-test("a host with many skills lists each once, folded until opened", async ({
+test("a host with many connectors lists each once, folded until opened", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto(`${fixture("one-plan-move")}?skills=1`);
+  await page.goto(`${fixture("one-plan-move")}?connectors=1`);
   const dialog = page.getByRole("dialog");
   const stay = dialog.getByTestId("one-plan-move-section-stay");
-  await expect(stay.getByText("30 skills", { exact: true })).toBeVisible();
+  await expect(stay.getByText("30 connectors", { exact: true })).toBeVisible();
   await expect(stay.getByText(/and 25 more$/u)).toBeVisible();
   await expect(stay.getByText("write-changelog")).toHaveCount(0);
 

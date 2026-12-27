@@ -28,6 +28,13 @@ export interface AgentConversation {
 
 const ROW_PREFIX = "agent-conversation:";
 
+/** The id of the row `event` is drawn as. */
+export function conversationRowId(
+  event: Pick<CommGraphEvent, "hostId" | "id">,
+): string {
+  return `${ROW_PREFIX}${event.hostId}:${String(event.id)}`;
+}
+
 /**
  * Each message's row, by the log row it is drawn from: a log row is never
  * rewritten, so its row is built once, and traffic between other chats or a
@@ -37,8 +44,8 @@ const rowByEvent = new WeakMap<CommGraphEvent, ChatMessage>();
 
 /**
  * The messages `sides` sent each other, from the task's communication log:
- * every delivered message from one side to the other, in the log's order,
- * which is oldest first. `previous` is handed back when the rows are the
+ * every delivered message from one side to the other, in the order of
+ * `events`, which is oldest first. `previous` is handed back when the rows are the
  * same, so a log that grew elsewhere redraws nothing here.
  */
 export function agentConversation(
@@ -56,7 +63,7 @@ export function agentConversation(
     let row = rowByEvent.get(event);
     if (row === undefined) {
       row = conversationRow(
-        `${ROW_PREFIX}${event.hostId}:${String(event.id)}`,
+        conversationRowId(event),
         event.messageText ?? "",
         event.timestamp,
       );

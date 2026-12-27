@@ -106,7 +106,9 @@ describe("the change list", () => {
 
   it("revertLayoutChange on a value line puts back only that key", () => {
     useLayoutStore.getState().setRegionValues("mic", { shown: "hidden" });
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+    useLayoutStore
+      .getState()
+      .setRegionValues("timestamps", { shown: "hidden" });
 
     const change = layoutChanges(getLayoutSnapshot()).styles.find(
       (candidate) => candidate.region === "mic",
@@ -118,7 +120,7 @@ describe("the change list", () => {
       .replaceAll(revertLayoutChange(getLayoutSnapshot(), change));
 
     expect(getLayoutSnapshot().overrides).toEqual({
-      homeTab: { shown: "shown" },
+      timestamps: { shown: "hidden" },
     });
   });
 

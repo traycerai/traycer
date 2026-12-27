@@ -103,7 +103,9 @@ export function pinnedPresence(
   };
 }
 
-function presenceOf(answer: EpicIndexPinAnswer): ArtifactPresence {
+function presenceOf(
+  answer: Exclude<EpicIndexPinAnswer, { state: "held" }>,
+): ArtifactPresence {
   return answer.state === "unknownId" ? "unknown" : answer.state;
 }
 
@@ -135,7 +137,7 @@ export function lanePresence(
   function onEvent(event: EpicIndexLaneEvent): void {
     switch (event.kind) {
       case "pin-answer":
-        if (!hasStanding()) return;
+        if (!hasStanding() || event.answer.state === "held") return;
         answers.set(event.artifactId, presenceOf(event.answer));
         break;
       case "pin-uncovered":

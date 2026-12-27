@@ -577,6 +577,7 @@ export type MigrationStatus =
        */
       readonly chunksDone: number;
       readonly chunksTotal: number;
+      readonly waitingFor?: "removal";
     }
   /**
    * Terminal failure of an in-flight migration, delivered INSTEAD of a fatal

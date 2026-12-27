@@ -1,5 +1,6 @@
 import { LegendList } from "@legendapp/list/react";
 import { useEffect, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
 /**
@@ -14,6 +15,7 @@ import { createRoot } from "react-dom/client";
 
 declare global {
   interface Window {
+    __setEndInset?: (pixels: number) => void;
     __setRows?: (count: number | null) => void;
   }
 }
@@ -60,11 +62,14 @@ function renderRow({ item }: { readonly item: Row }) {
 }
 
 export function Harness() {
+  const [endInset, setEndInset] = useState(0);
   const [count, setCount] = useState<number | null>(null);
   useEffect(() => {
     window.__setRows = setCount;
+    window.__setEndInset = (pixels) => flushSync(() => setEndInset(pixels));
     return () => {
       delete window.__setRows;
+      delete window.__setEndInset;
     };
   }, []);
   const rows = useMemo(
@@ -81,7 +86,10 @@ export function Harness() {
       // Only the rows in view: rows mounted ahead of the reader would be
       // styled in the same frames as the ones that are shown.
       drawDistance={0}
-      initialScrollAtEnd
+      contentInsetEndAdjustment={endInset}
+      initialScrollAtEnd={
+        !new URLSearchParams(window.location.search).has("inset")
+      }
       data-testid="list"
       style={{ height: 700, width: 600 }}
     />

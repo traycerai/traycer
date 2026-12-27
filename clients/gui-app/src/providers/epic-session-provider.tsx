@@ -21,6 +21,7 @@ import {
 import "@/lib/epics/epic-parking-open-tabs";
 import { useImportedUnseenStore } from "@/stores/session-import/imported-unseen-store";
 import {
+  ArtifactIndexAcquiringContext,
   ArtifactIndexDisplaySessionContext,
   ArtifactIndexSessionContext,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -98,6 +99,7 @@ export function EpicSessionProvider(
   }, [controller, epicId]);
   const {
     artifactIndexSession,
+    artifactIndexAcquiring,
     artifactIndexDisplaySession,
     desktopOwnershipClaimed,
     handle,
@@ -122,7 +124,9 @@ export function EpicSessionProvider(
             <ArtifactIndexDisplaySessionContext.Provider
               value={artifactIndexDisplaySession}
             >
-              {children}
+              <ArtifactIndexAcquiringContext value={artifactIndexAcquiring}>
+                {children}
+              </ArtifactIndexAcquiringContext>
             </ArtifactIndexDisplaySessionContext.Provider>
           </ArtifactIndexSessionContext.Provider>
         </EpicSessionHostClientContext.Provider>

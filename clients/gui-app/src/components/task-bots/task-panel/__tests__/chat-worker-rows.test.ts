@@ -1,51 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { chatWorkerRows, type TaskChatRow } from "../task-bots-model";
+import {
+  chatWorkerRows,
+  workersByRow,
+  type TaskChatRow,
+} from "../task-bots-model";
+import { bot, chat, thread, worker } from "./task-chat-row-fixture";
 
 /**
  * The workers a bot's or a thread's chat lists above its message box: a bot's
  * are those under it and under its threads, a thread's are its own.
  */
-
-function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
-  return {
-    id,
-    title: id,
-    parentId: null,
-    parentKind: "none",
-    threadOf: null,
-    chatKind: null,
-    appearance: undefined,
-    createdAt: 1,
-    updatedAt: 1,
-    archivedAt: null,
-    ownedByViewer: true,
-    hostId: "host-a",
-    userId: "user-1",
-    starterUserId: null,
-    pendingMove: false,
-    ...overrides,
-  };
-}
-
-function bot(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
-  return chat(id, { chatKind: "bot", ...overrides });
-}
-
-function thread(
-  id: string,
-  botId: string,
-  overrides: Partial<TaskChatRow>,
-): TaskChatRow {
-  return chat(id, { chatKind: "thread", threadOf: botId, ...overrides });
-}
-
-function worker(
-  id: string,
-  parentId: string,
-  overrides: Partial<TaskChatRow>,
-): TaskChatRow {
-  return chat(id, { chatKind: "agent", parentId, ...overrides });
-}
 
 function idsOf(
   chatId: string,
@@ -201,5 +165,61 @@ describe("chatWorkerRows: a chat that is neither", () => {
 
     expect(idsOf("w1", chats)).toEqual([]);
     expect(idsOf("plain", chats)).toEqual([]);
+  });
+});
+
+describe("workersByRow", () => {
+  function listed(
+    rowIds: ReadonlyArray<string>,
+    chats: ReadonlyArray<TaskChatRow>,
+  ) {
+    return Object.fromEntries(
+      [...workersByRow({ rowIds, chats, uncheckedChatIds: [] })].map(
+        ([rowId, { live, archived }]) => [
+          rowId,
+          {
+            live: live.map((row) => row.id),
+            archived: archived.map((row) => row.id),
+          },
+        ],
+      ),
+    );
+  }
+
+  it("lists each row's own workers at any depth, oldest first, each followed by its own", () => {
+    const chats = [
+      bot("bot", {}),
+      thread("th", "bot", { parentId: "bot" }),
+      worker("late", "bot", { createdAt: 30 }),
+      worker("early", "bot", { createdAt: 10 }),
+      worker("under-early", "early", { createdAt: 40 }),
+      worker("deeper", "under-early", { createdAt: 50 }),
+      worker("of-thread", "th", { createdAt: 20 }),
+    ];
+
+    expect(listed(["bot", "th"], chats)).toEqual({
+      bot: {
+        live: ["early", "under-early", "deeper", "late"],
+        archived: [],
+      },
+      th: { live: ["of-thread"], archived: [] },
+    });
+  });
+
+  it("lists an archived worker and everything under it as archived, most recent first", () => {
+    const chats = [
+      bot("bot", {}),
+      worker("archived-first", "bot", { archivedAt: 100 }),
+      worker("archived-last", "bot", { archivedAt: 300 }),
+      worker("under-archived", "archived-first", { updatedAt: 200 }),
+      worker("kept", "bot", {}),
+    ];
+
+    expect(listed(["bot"], chats)).toEqual({
+      bot: {
+        live: ["kept"],
+        archived: ["archived-last", "under-archived", "archived-first"],
+      },
+    });
   });
 });

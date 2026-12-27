@@ -8,6 +8,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useChatMigrationRun } from "@/components/epic-canvas/use-chat-migration-run";
+import { useHasOpenLesson } from "@/components/migration-lesson/lesson-visits";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   chatMigrationProgressLine,
   TASK_STILL_USABLE_COPY,
@@ -56,14 +58,17 @@ function decideOpen(key: string, open: (key: string) => void): void {
  * focus from someone typing. Closed by hand, it never comes back for that run
  * in this app window. Closing it never waits on the update: the row at the
  * top of the task says the same until the run ends, and the window closes by
- * itself when it does.
+ * itself when it does. It stands back for the migration lesson.
  */
 export function ChatMigrationProgressWindow(): ReactNode {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const onShown = useCallback((key: string) => {
     decideOpen(key, setOpenKey);
   }, []);
-  const runKey = useChatMigrationRun(onShown);
+  const standsBack = useLessonStands();
+  // Asked again once the lesson is over: somebody may be typing by then.
+  if (standsBack && openKey !== null) setOpenKey(null);
+  const runKey = useChatMigrationRun(standsBack ? null : onShown);
   const progress = useChatMigrationState().running?.progress ?? null;
   return (
     <ChatMigrationProgressWindowView
@@ -75,6 +80,12 @@ export function ChatMigrationProgressWindow(): ReactNode {
       }}
     />
   );
+}
+
+/** Whether the host has a word on the migration lesson, or it is open. */
+function useLessonStands(): boolean {
+  const hasWord = useEpicStore((state) => state.lesson !== null);
+  return useHasOpenLesson() || hasWord;
 }
 
 /** The window itself, with no reads of its own. */

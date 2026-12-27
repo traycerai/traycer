@@ -1,9 +1,4 @@
-import {
-  useId,
-  type ClipboardEvent,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import {
   addServiceAsCustom,
@@ -89,12 +84,8 @@ interface FieldProps {
 }
 
 /** Everything between the title and the buttons. */
-export function ConnectorFormFields(props: {
-  readonly work: CustomConnectorFormWork;
-}): ReactNode {
-  const { work } = props;
+export function ConnectorFormFields({ work, id }: FieldProps): ReactNode {
   const { form } = work;
-  const id = useId();
   if (form.mode.kind === "key-only")
     return (
       <Fields work={work}>
@@ -317,7 +308,12 @@ function SignInField({ work, id }: FieldProps): ReactNode {
       </RadioGroup>
       <Problem id={`${id}signInError`} text={problem} />
       {limit === null ? null : (
-        <p className="text-[0.8125rem]/4.75 text-warning-foreground">{limit}</p>
+        <p
+          id={`${id}signInLimit`}
+          className="text-[0.8125rem]/4.75 text-warning-foreground"
+        >
+          {limit}
+        </p>
       )}
     </div>
   );

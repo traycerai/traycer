@@ -1,3 +1,4 @@
+import { watchReadingPlace } from "./guest-reading-place";
 import { contextBridge, ipcRenderer, webFrame } from "electron";
 import { GUEST_PROMPT_RELAYED_CHANNEL } from "../ipc-contracts/guest-prompt-channel";
 import {
@@ -21,6 +22,7 @@ function isPrompt(value: unknown): value is Prompt {
   return typeof value === "function";
 }
 
+if (window === window.top) watchReadingPlace();
 claimFramePresses();
 offerGuestFrames();
 answerEmbedQuestions();

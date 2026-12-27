@@ -1,4 +1,4 @@
-import "./environment-mcp-servers-test-support";
+import { connectorHandOver } from "./environment-mcp-servers-test-support";
 import { createElement } from "react";
 import {
   act,
@@ -158,7 +158,7 @@ describe("connector switch immediate display and redraw isolation", () => {
     markDraws.clear();
   });
 
-  it("shows Off at once on Turn off, holds until the list reread lands, and draws a sibling row once for each press", async () => {
+  it("keeps On until the computer and the list answer, and draws a sibling row once for each press", async () => {
     const harness = mountHandAddedWorld(true);
     await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
 
@@ -175,15 +175,20 @@ describe("connector switch immediate display and redraw isolation", () => {
     choose(connectorNamed(CUSTOM_NAME), "Turn off");
     await write.asked();
 
-    // Immediately shows Off with disabled Turn on and spinning menu; sibling untouched.
-    expect(rowSnapshot(CUSTOM_NAME)).toBe(
-      "Off · tools.example.com|btn-disabled|held/spin",
-    );
+    // The menu spins on the current standing.
+    expect(rowSnapshot(CUSTOM_NAME)).toBe("tools.example.com|no-btn|held/spin");
     expect(markDraws.get(NEIGHBOUR_NAME)).toBe(neighbourBefore);
 
     // The rereads the write starts draw no other row until the list answers.
+    const applied = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(applied.promise);
     const reread = holdNext(harness, SERVERS_READ);
     write.release(null);
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    expect(rowSnapshot(CUSTOM_NAME)).toBe("tools.example.com|no-btn|held/spin");
+    applied.resolve();
     await reread.asked();
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(1));
     expect(markDraws.get(NEIGHBOUR_NAME)).toBe(neighbourBefore);
@@ -199,7 +204,7 @@ describe("connector switch immediate display and redraw isolation", () => {
     expect(markDraws.get(NEIGHBOUR_NAME)).toBe(neighbourBefore + 1);
     expect(drawn).toEqual([
       "tools.example.com|no-btn|free/idle",
-      "Off · tools.example.com|btn-disabled|held/spin",
+      "tools.example.com|no-btn|held/spin",
       "Off · tools.example.com|btn-enabled|free/idle",
     ]);
 

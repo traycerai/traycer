@@ -24,6 +24,9 @@ export interface ChatTranscriptIdentity {
 export const ChatTranscriptContext =
   createContext<ChatTranscriptIdentity | null>(null);
 
+/** Whose chat the transcript shows: a person, or a team's environment. */
+export const ChatOwnerContext = createContext<string | null>(null);
+
 export const ChatTranscriptProvider = ChatTranscriptContext.Provider;
 
 export function useMaybeChatTranscript(): ChatTranscriptIdentity | null {

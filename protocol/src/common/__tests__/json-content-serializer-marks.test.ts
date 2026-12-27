@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import type { JsonContent } from "../registry";
 import { jsonContentToMarkdown } from "../json-content-serializer";
+import {
+  droppedPathDocument,
+  DROPPED_PATH_RECORD,
+} from "./dropped-path-test-support";
 
 /**
  * Regression tests for inline mark serialization at text-node boundaries.
@@ -39,6 +43,12 @@ function toMarkdown(content: JsonContent): string {
 }
 
 describe("inline mark serialization across text-node boundaries", () => {
+  it("serializes an older-host code mark with dropped-path facts as ordinary code", () => {
+    const content = droppedPathDocument(DROPPED_PATH_RECORD, "data/orders.csv");
+
+    expect(toMarkdown(content)).toBe("`data/orders.csv`");
+  });
+
   it("keeps a bold span continuous around nested inline code", () => {
     const doc = paragraphDoc([
       text("has ", undefined),

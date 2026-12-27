@@ -31,7 +31,7 @@ import {
 } from "@/stores/settings/settings-store";
 
 /**
- * The tools' own looks: the terminal and the worker office. The start page
+ * The tools' own looks: the terminal and the office. The start page
  * (`start-page-settings-section.tsx`) and the diff viewer
  * (`diff-viewer-settings-section.tsx`) are whole sections of their own.
  */
@@ -279,7 +279,7 @@ export function WorkerOfficeViewRow(): ReactNode {
         >
           <SelectTrigger
             size="sm"
-            aria-label="Worker office default view"
+            aria-label="Office default view"
             className="w-[40vw] max-w-32"
           >
             <SelectValue />

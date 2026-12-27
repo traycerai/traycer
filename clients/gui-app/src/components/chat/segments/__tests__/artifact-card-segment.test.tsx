@@ -104,6 +104,13 @@ const tileNavigation = vi.hoisted(() => ({
   openTile: vi.fn<(intent: TileOpenIntent) => null>(() => null),
 }));
 
+// The open task's record mode, as its handle states it: a whole list here,
+// which a test can withdraw.
+const openTask = vi.hoisted(() => ({
+  holdRecordMode: (): void => undefined,
+  serveWholeList: (): void => undefined,
+}));
+
 // The card renders its live form only inside an Epic session (the gate asks
 // the session handle); outside one it is inert, which the bot transcript
 // suite covers. This suite is the in-session half.
@@ -113,10 +120,26 @@ vi.mock("@/providers/use-open-epic-handle", async () => {
     await import("@/stores/epics/artifact-index/index-write-overlay");
   // One handle for every render, as a session's is: its store answers the
   // drawn index's `indexWrites` read.
+  const wholeList = {
+    pair: "state1",
+    authorityEpoch: "epoch-1",
+    replicaGeneration: 1,
+    cycle: 1,
+  };
   const handle = {
     epicId: "epic-1",
-    store: createStore(() => ({ indexWrites: NO_INDEX_WRITES })),
+    store: createStore<{
+      readonly indexWrites: typeof NO_INDEX_WRITES;
+      readonly artifactRecordMode: typeof wholeList | null;
+    }>(() => ({
+      indexWrites: NO_INDEX_WRITES,
+      artifactRecordMode: wholeList,
+    })),
   };
+  openTask.holdRecordMode = () =>
+    handle.store.setState({ artifactRecordMode: null });
+  openTask.serveWholeList = () =>
+    handle.store.setState({ artifactRecordMode: wholeList });
   return {
     useMaybeOpenEpicHandle: () => {
       hookCalls.openEpicHandle += 1;
@@ -204,6 +227,7 @@ describe("<ArtifactCardSegment />", () => {
     projection.deleted = {};
     projection.hostId = "host-1";
     projection.resolvedTabId = "tab-1";
+    openTask.serveWholeList();
     dnd.draggables = [];
     hookCalls.openEpicHandle = 0;
     hookCalls.artifactById = 0;
@@ -546,6 +570,25 @@ describe("<ArtifactCardSegment />", () => {
     expect(title.className).toContain("line-through");
     expect(tooltipTextNear(title)).toBe("This artifact was deleted.");
     expect(screen.queryByText("deleted")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Open/ })).toBeNull();
+  });
+
+  it("does not draw an absent titled artifact as deleted while the task states no record mode", () => {
+    openTask.holdRecordMode();
+    render(
+      <ArtifactCardSegment
+        findUnitId={null}
+        operation="update"
+        artifactKind="spec"
+        artifactId="not-listed"
+        title="Captured Spec"
+        change={null}
+      />,
+    );
+
+    const title = screen.getByText("Captured Spec");
+    expect(title.className).not.toContain("line-through");
+    expect(tooltipTextNear(title)).not.toBe("This artifact was deleted.");
     expect(screen.queryByRole("button", { name: /Open/ })).toBeNull();
   });
 

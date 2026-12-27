@@ -83,12 +83,21 @@ export function resetLabelSpace(space: OfficeLabelSpace): OfficeLabelSpace {
   return space;
 }
 
+/**
+ * Boxes that share an edge do not overlap, and an edge worked out in two ways is
+ * the same edge though the last digits differ.
+ */
+const SAME_EDGE_PX = 0.001;
+
 export function officeLabelBoxesOverlap(
   a: OfficeLabelBox,
   b: OfficeLabelBox,
 ): boolean {
   return (
-    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+    b.right - a.left > SAME_EDGE_PX &&
+    a.right - b.left > SAME_EDGE_PX &&
+    b.bottom - a.top > SAME_EDGE_PX &&
+    a.bottom - b.top > SAME_EDGE_PX
   );
 }
 

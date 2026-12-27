@@ -729,6 +729,26 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     expect(readStagedSandbox(FORK_SURFACE)).toBeNull();
   });
 
+  it("hands a whole-chat clone intent to a new sandbox without sending the draft", async () => {
+    dialogMocks.publication = { kind: "covered" };
+    renderStagedTarget({
+      ...stagedForkTarget(NEW_SANDBOX),
+      assistantMessageId: null,
+      carriesComposerDraft: true,
+    });
+    fillTitle();
+    fireEvent.click(forkButton());
+    await waitFor(() =>
+      expect(dialogMocks.onOpenChange).toHaveBeenCalledWith(false),
+    );
+    expect(onlyPendingSend().request).toMatchObject({
+      kind: "fork",
+      carriesComposerDraft: true,
+      forkSource: { boundary: "latest", sourceChatId: "source-chat" },
+    });
+    expect(dialogMocks.createMutate).not.toHaveBeenCalled();
+  });
+
   it("hands Fork to the task as a pending fork, and sends nothing on the tab's host", async () => {
     dialogMocks.publication = { kind: "covered" };
     renderStaged(NEW_SANDBOX);

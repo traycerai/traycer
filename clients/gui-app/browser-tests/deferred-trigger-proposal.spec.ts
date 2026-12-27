@@ -59,7 +59,7 @@ for (const view of [
         await expect(card.getByRole("button")).toHaveCount(1);
 
         const dismiss = card.getByRole("button", {
-          name: view === "focused" ? "Dismiss" : "Not now",
+          name: "Not now",
           exact: true,
         });
         await expect(dismiss).toBeInViewport({ ratio: 0.99 });

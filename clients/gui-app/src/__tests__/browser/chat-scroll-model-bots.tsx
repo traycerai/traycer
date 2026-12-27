@@ -1,3 +1,6 @@
+import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { MockMethodHandler } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
 import {
   createContext,
   useContext,
@@ -70,6 +73,8 @@ function makeMeta(epicId: string): EarlyMetaEpic {
 }
 
 export function BotsViewProviders(props: {
+  readonly runner?: MockRunnerHost;
+  readonly lookup?: MockMethodHandler<HostRpcRegistry, "chat.unreadReplies">;
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
@@ -81,7 +86,7 @@ export function BotsViewProviders(props: {
   } | null;
   readonly children: ReactNode;
 }): ReactElement {
-  const { epicId, chatId, hostId, reading, children } = props;
+  const { epicId, chatId, hostId, reading, children, runner, lookup } = props;
   const parts = useMemo(() => {
     const session = openFixtureSession({
       epicId,
@@ -119,13 +124,13 @@ export function BotsViewProviders(props: {
     return {
       session,
       queryClient: createPageQueryClient(),
-      runnerHost: createFixtureRunnerHost(),
+      runnerHost: runner ?? createFixtureRunnerHost(),
       messengerFactory: createFixtureMessengerFactory({
         requestIdPrefix: "bots-view-tail",
-        extra: {},
+        extra: lookup ? { "chat.unreadReplies": lookup } : {},
       }),
     };
-  }, [epicId, chatId, hostId, reading]);
+  }, [epicId, chatId, hostId, reading, runner, lookup]);
   const { router, content } = useMemo(() => {
     const rootRoute = createRootRoute({
       component: BotsViewRoute,

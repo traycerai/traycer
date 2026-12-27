@@ -118,9 +118,6 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { olderHostUpdateVariant } from "@/lib/host/window-narration";
 
-// The floor is mocked above, and the detail carries yet another minimum, so a
-// request that still named either could not pass as the newest.
-
 const HOST_ID = "host-remote";
 const TEST_FLOOR = "2.0.0";
 
@@ -132,7 +129,6 @@ const OLDER_HOST: SelectionIncompatibility = {
 };
 
 const AUTHN = "http://localhost:5005";
-const LATEST_PATCH_BODY = JSON.stringify({ desiredVersion: "latest" });
 
 type PatchAnswer = "ok" | "invalid" | "network-error" | "not-found";
 
@@ -148,17 +144,18 @@ interface OpenedRuntime {
 
 const opened: OpenedRuntime[] = [];
 
-function host154(
+function remoteHost(
   updateState: "pending" | "current" | "required",
+  version: string,
 ): RemoteHostDirectoryEntry {
   const base = remoteEntry(HOST_ID, null);
   return {
     ...base,
-    version: "1.5.4",
+    version,
     remoteStatus: {
       ...base.remoteStatus,
       updateState,
-      appVersion: "1.5.4",
+      appVersion: version,
     },
   };
 }
@@ -198,7 +195,10 @@ function installPolicyFetch(): void {
           JSON.stringify({
             host_id: HOST_ID,
             update_policy: "manual",
-            desired_version: "latest:4645de30-aef5-4d84-ae00-f492080a4de7",
+            desired_version:
+              raw === JSON.stringify({ desiredVersion: "latest" })
+                ? "latest:4645de30-aef5-4d84-ae00-f492080a4de7"
+                : TEST_FLOOR,
           }),
           {
             status: 200,
@@ -385,11 +385,11 @@ function updateButton(): HTMLButtonElement {
   return button;
 }
 
-function expectLatestPatch(): void {
+function expectPatch(desiredVersion: string): void {
   expect(patchCalls).toEqual([
     {
       url: `${AUTHN}/api/v3/hosts/${HOST_ID}`,
-      body: LATEST_PATCH_BODY,
+      body: JSON.stringify({ desiredVersion }),
     },
   ]);
 }
@@ -455,24 +455,29 @@ describe("useOlderHostUpdate remote write", () => {
     },
   );
 
-  it("asks a remote host for its newest version from a shell with no host management, and does not dial", async () => {
-    await renderSignedIn(
-      {
-        localHostId: null,
-        entry: null,
-        applyStaged: null,
-      },
-      undefined,
-    );
+  it.each([
+    [null, "latest"],
+    ["1.5.4", TEST_FLOOR],
+    ["2.0.0", "latest"],
+    ["not-a-version", "latest"],
+  ] as const)(
+    "with registry version %s, requests %s without dialing the remote host",
+    async (version, desiredVersion) => {
+      await renderSignedIn(
+        {
+          localHostId: null,
+          entry: version === null ? null : remoteHost("current", version),
+          applyStaged: null,
+        },
+        undefined,
+      );
 
-    updateButton().click();
+      updateButton().click();
 
-    await waitFor(() => {
-      expect(patchCalls).toHaveLength(1);
-    });
-    expectLatestPatch();
-    expectNoDial();
-  });
+      await waitFor(() => expectPatch(desiredVersion));
+      expectNoDial();
+    },
+  );
 
   it("asks a remote host for its newest version on desktop when the host is not this machine", async () => {
     const applyCalls: Array<readonly [string, boolean]> = [];
@@ -501,7 +506,7 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectLatestPatch();
+    expectPatch("latest");
     expect(applyCalls).toEqual([]);
     expectNoDial();
   });
@@ -560,7 +565,7 @@ describe("useOlderHostUpdate remote write", () => {
         expect(screen.getByRole("alert").textContent).toBe(message);
       });
       expect(authErrorToast.show).not.toHaveBeenCalled();
-      expectLatestPatch();
+      expectPatch("latest");
       expectNoDial();
     },
   );
@@ -725,11 +730,11 @@ describe("useOlderHostUpdate remote write", () => {
     expectNoDial();
   });
 
-  it("acknowledges the latest request independently of the directory status", async () => {
+  it("acknowledges the update request independently of the directory status", async () => {
     await renderSignedIn(
       {
         localHostId: null,
-        entry: host154("current"),
+        entry: remoteHost("current", "1.5.4"),
         applyStaged: null,
       },
       undefined,
@@ -740,7 +745,7 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectLatestPatch();
+    expectPatch(TEST_FLOOR);
     await waitFor(() => {
       expect(updateButton().disabled).toBe(false);
     });
@@ -753,7 +758,11 @@ describe("useOlderHostUpdate remote write", () => {
 
   it("explains that a host below authn's support floor will update after check-in and idle", async () => {
     await renderSignedIn(
-      { localHostId: null, entry: host154("required"), applyStaged: null },
+      {
+        localHostId: null,
+        entry: remoteHost("required", "1.5.4"),
+        applyStaged: null,
+      },
       undefined,
     );
 
@@ -762,7 +771,7 @@ describe("useOlderHostUpdate remote write", () => {
     expect((await screen.findByRole("status")).textContent).toBe(
       "Update required. The host will update after it checks in and its running work finishes.",
     );
-    expectLatestPatch();
+    expectPatch(TEST_FLOOR);
     expectNoDial();
   });
 
@@ -770,7 +779,7 @@ describe("useOlderHostUpdate remote write", () => {
     const harness = await renderSignedIn(
       {
         localHostId: null,
-        entry: host154("pending"),
+        entry: remoteHost("pending", "1.5.4"),
         applyStaged: null,
       },
       undefined,
@@ -785,7 +794,7 @@ describe("useOlderHostUpdate remote write", () => {
     ).toBeTruthy();
     expect(patchCalls).toEqual([]);
 
-    harness.rows.current = [host154("current")];
+    harness.rows.current = [remoteHost("current", "1.5.4")];
     await harness.directory.refresh();
     await waitFor(() => {
       expect(screen.queryByText("Update pending")).toBeNull();
@@ -796,7 +805,7 @@ describe("useOlderHostUpdate remote write", () => {
     await waitFor(() => {
       expect(patchCalls).toHaveLength(1);
     });
-    expectLatestPatch();
+    expectPatch(TEST_FLOOR);
     expectNoDial();
   });
 
@@ -804,7 +813,7 @@ describe("useOlderHostUpdate remote write", () => {
     const harness = await renderSignedIn(
       {
         localHostId: null,
-        entry: host154("current"),
+        entry: remoteHost("current", "1.5.4"),
         applyStaged: null,
       },
       undefined,

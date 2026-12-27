@@ -70,10 +70,10 @@ const STRIP_NAME = /^Release helper: ?.*, go to message$/;
 const NO_MEMBER_NAME = (_id: string): null => null;
 
 function requestRows(
-  by: ChatRequestSettlement["by"],
+  settled: Partial<ChatRequestSettlement>,
 ): ReadonlyArray<ChatMessageModel> {
   return [
-    askingRequestRow("question", "request-1", settlement({ by })),
+    askingRequestRow("question", "request-1", settlement(settled)),
     { ...makeMessage(2, "assistant"), id: "between-question-and-answer" },
     deliveredAnswerRow("request-1", 5_000),
   ];
@@ -635,22 +635,39 @@ describe("a reply quote drawn in Detailed", () => {
   });
 
   it.each([
-    { name: "the viewer", by: "owner", viewer: "owner-1", expected: "You" },
+    {
+      name: "the viewer",
+      settled: { by: "owner" },
+      viewer: "owner-1",
+      expected: "You",
+    },
     {
       name: "the owner",
-      by: "owner",
+      settled: { by: "owner" },
       viewer: "member-2",
       expected: "Avery",
     },
     {
       name: "a member whose name is unavailable",
-      by: "member",
+      settled: { by: "member" },
       viewer: "owner-1",
       expected: "Teammate",
     },
+    {
+      name: "a colleague the record names",
+      settled: { by: "member", byUserId: "owner-1" },
+      viewer: "member-2",
+      expected: "Avery",
+    },
+    {
+      name: "the viewer the record names",
+      settled: { by: "member", byUserId: "owner-1" },
+      viewer: "owner-1",
+      expected: "You",
+    },
   ] as const)(
     "names $name's answer to a bot request",
-    ({ by, viewer, expected }) => {
+    ({ settled, viewer, expected }) => {
       useAuthStore.setState({
         profile: {
           userId: viewer,
@@ -674,7 +691,7 @@ describe("a reply quote drawn in Detailed", () => {
       renderMessage({
         message,
         bubbles: false,
-        rows: requestRows(by),
+        rows: requestRows(settled),
         detailed: true,
         memberName: (id) => (id === "owner-1" ? "Avery" : null),
       });
@@ -710,11 +727,11 @@ describe("a reply quote drawn in Detailed", () => {
     expect(strip().textContent).toContain("Teammate: I voted Tuesday.");
     expect(read.at(-1)?.author).toBe("Teammate");
 
-    act(() => rendered.rerender(requestRows("member"), NO_MEMBER_NAME));
+    act(() => rendered.rerender(requestRows({ by: "member" }), NO_MEMBER_NAME));
     expect(strip().textContent).toContain("Teammate: I voted Tuesday.");
     expect(read.at(-1)?.author).toBe("Teammate");
 
-    act(() => rendered.rerender(requestRows("owner"), NO_MEMBER_NAME));
+    act(() => rendered.rerender(requestRows({ by: "owner" }), NO_MEMBER_NAME));
     expect(strip().textContent).toContain("You: I voted Tuesday.");
     expect(read.at(-1)?.author).toBe("You");
   });
@@ -742,7 +759,7 @@ describe("a reply quote drawn in Detailed", () => {
       renderDetailedAnswerQuote({
         session,
         message,
-        rows: requestRows("owner"),
+        rows: requestRows({ by: "owner" }),
         memberName: () => null,
         onRead: (quote) => read.push(quote),
       });
@@ -814,7 +831,7 @@ describe("a reply quote drawn in Detailed", () => {
           paragraphOf(TYPED),
         ),
       }),
-      rows: requestRows("owner"),
+      rows: requestRows({ by: "owner" }),
       expectedAuthor: "You",
       expectedLine: "The request is approved.",
     },

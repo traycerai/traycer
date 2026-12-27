@@ -202,6 +202,10 @@ const buttonVariants = cva(
         default: DEFAULT_BUTTON_SIZE,
         // A 44 CSS pixel floor holds even when the app scales its root font.
         "default-touch": cn(DEFAULT_BUTTON_SIZE, "pointer-coarse:min-h-[44px]"),
+        // Two lines, start-aligned: a label, and under it what else a press
+        // changes.
+        "two-line":
+          "h-auto min-h-8 gap-1.5 px-2.5 py-1.5 text-left pointer-coarse:min-h-[44px]",
         xs: "h-6 gap-1 rounded-sm px-2 text-ui-xs in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
         // One option of a segmented control: `xs` with the side padding
         // trimmed, so a three-option control and its row's label share one
@@ -270,7 +274,7 @@ const buttonVariants = cva(
         // the always-visible actions button a page row wears on a coarse
         // pointer, a 30px circle.
         "icon-round": "size-7.5 rounded-full",
-        // The vertical strip's nav controls (Notifications, All tasks, Home), as a
+        // The vertical strip's nav controls (Notifications, All tasks), as a
         // Button: `nav-tile` is the collapsed rail's 32px tile, `nav-row` the
         // expanded strip's 32px row. The row's padding is 1px short of the
         // nav row's 8px because the base's transparent border sits inside the

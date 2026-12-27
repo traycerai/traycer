@@ -308,5 +308,76 @@ export const rowSkeletonEntrySchemaV172 = lazySchema(() =>
     focusedExchangeAgentIds: z.array(z.string().min(1)).optional(),
   }),
 );
-/** An entry as the builder makes it: the 1.72 shape, optional fields included. */
-export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV172>;
+
+export const OUTSIDE_POST_LIMIT = 4;
+const outsideKey = lazySchema(() => z.string().min(1).max(255));
+const destination = {
+  provider: outsideKey,
+  placeId: outsideKey,
+  name: lazySchema(() => z.string().max(100)),
+  conversation: outsideKey,
+};
+
+const outsidePostSchema = lazySchema(() =>
+  z.object({
+    ...destination,
+    blockId: outsideKey,
+    status: z.enum(["posted", "checking", "failed", "dismissed"]),
+    answers: outsideKey.optional(),
+    at: z.number(),
+  }),
+);
+export type OutsidePost = z.infer<typeof outsidePostSchema>;
+
+/** Join answers by chat message id. Confirmation changes only the post's row. */
+export const outsideArrivalSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("arrival"),
+    ...destination,
+    messageId: outsideKey,
+    category: z.enum([
+      "message",
+      "comment",
+      "issue",
+      "incident",
+      "request",
+      "event",
+    ]),
+    count: z.number().int().nonnegative(),
+    replyable: z.boolean(),
+    activity: z.enum(["active", "ended", "unknown"]),
+    at: z.number().optional(),
+    incidents: z
+      .array(
+        z.object({ id: outsideKey, resolved: z.boolean(), at: z.number() }),
+      )
+      .max(100)
+      .optional(),
+  }),
+);
+export type OutsideArrival = z.infer<typeof outsideArrivalSchema>;
+
+/** A mixed slice needs its body. Its inputs include only steers before it. */
+export const outsideRowSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    outsideArrivalSchema,
+    z.object({ kind: z.literal("end") }),
+    z.object({
+      kind: z.enum(["work", "mixed"]),
+      outsideOnly: z.boolean(),
+      workerOnly: z.literal(true).optional(),
+      // Another turn can post the answer after this row was indexed.
+      proseOnly: z.literal(true).optional(),
+      target: outsideKey.optional(),
+      at: z.number().optional(),
+      posts: z.array(outsidePostSchema).max(OUTSIDE_POST_LIMIT).optional(),
+    }),
+  ]),
+);
+export type OutsideRow = z.infer<typeof outsideRowSchema>;
+export const rowSkeletonEntrySchemaV176 = lazySchema(() =>
+  rowSkeletonEntrySchemaV172.extend({
+    outside: outsideRowSchema.optional().catch(undefined),
+  }),
+);
+export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV176>;

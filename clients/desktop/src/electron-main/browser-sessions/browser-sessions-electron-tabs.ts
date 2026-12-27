@@ -6,6 +6,7 @@ import {
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
   NATIVE_POINTER_VIEW_CHANGED_MESSAGE,
   type BrowserCdpResult,
+  type BrowserResizedEmbeds,
   type BrowserSessionsClientFrame,
   type BrowserSessionsServerFrame,
   type BrowserStorageState,
@@ -30,7 +31,7 @@ import type {
   BrowserViewTypedAddressLogins,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
-import { isViewerWheel } from "../browser-view/debug/viewer-wheel";
+import { goesToPageBeingLeft } from "../browser-view/debug/viewer-wheel";
 import { remainingInputTime } from "../browser-view/manager/browser-input-turn";
 import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
 import type {
@@ -71,6 +72,10 @@ type ReleaseStaleElectronGuestFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "releaseStaleElectronGuest" }
 >;
+type NativePictureCheck = Extract<
+  BrowserSessionsServerFrame,
+  { kind: "checkNativePicture" }
+>;
 type CdpRequestFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "cdpRequest" }
@@ -107,11 +112,18 @@ export interface BrowserSessionsTabPort {
     windowId: string,
     input: BrowserViewOrphanTabRelease,
   ): Promise<string | null>;
+  checkNativePicture?(
+    input: BrowserViewNativeTabCapability,
+    proof: Extract<NativePictureCheck["proof"], { kind: "touch" }>,
+    signal: AbortSignal,
+  ): Promise<(() => boolean) | null>;
   dispatchElectronTabCdp(
     input: BrowserViewElectronTabCdpDispatch,
   ): Promise<BrowserCdpResult>;
   applyElectronTabViewport(
-    input: BrowserViewElectronViewport,
+    input: BrowserViewElectronViewport & {
+      readonly reportResize?: (notice: BrowserResizedEmbeds) => void;
+    },
   ): Promise<BrowserViewportGeometry>;
   isElectronTabTouchConfirmed?(input: BrowserViewNativeTabCapability): boolean;
   onNativeTabStatusChange(
@@ -189,6 +201,7 @@ export interface ElectronTabsOptions {
    */
   readonly connectionId: () => string | null;
   /** Read as each command arrives: another host can answer the next stream. */
+  readonly supportsNativePictures?: () => boolean;
   readonly sendsFingerPairs: () => boolean;
   /** Whether the home answers `electronTabSeedRequest` on the live connection. */
   readonly answersTypedAddresses: () => boolean;
@@ -1053,6 +1066,80 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       });
   };
 
+  const checks = new Map<
+    string,
+    { stamp: string; current: () => boolean; abort: AbortController }
+  >();
+  async function checkPicture({
+    requestId,
+    tabId,
+    registrationId,
+    proof,
+    remainingMs,
+    frameDocument,
+  }: NativePictureCheck): Promise<void> {
+    const generation = connectionGeneration;
+    const birth = findProvisionedBirthByTabId(birthByRequestId.values(), tabId);
+    if (!birth || birth.provisioned?.registrationId !== registrationId) return;
+    if (proof.kind !== "touch") {
+      options.sendFrame({
+        kind: "nativePictureResult",
+        hasBinaryPayload: false,
+        requestId,
+        matched: false,
+      });
+      return;
+    }
+    const deadline = performance.now() + remainingMs;
+    const key = registrationId;
+    const valid = () =>
+      isCurrentConnection(generation) &&
+      performance.now() < deadline &&
+      coordinator?.changedSince(tabId, frameDocument, false) === null;
+    checks.get(key)?.abort.abort();
+    const abort = new AbortController();
+    const pending: {
+      stamp: string;
+      current: () => boolean;
+      abort: AbortController;
+    } = { stamp: requestId, current: () => false, abort };
+    checks.set(key, pending);
+    const clear = () => {
+      if (checks.get(key) === pending) checks.delete(key);
+      abort.abort();
+    };
+    setTimeout(clear, remainingMs);
+    let matched = false;
+    try {
+      if (valid()) {
+        const check = await options.tabs.checkNativePicture?.(
+          {
+            hostId: options.hostId,
+            sessionId: birth.create.sessionId,
+            tabId,
+            registrationId,
+          },
+          proof,
+          abort.signal,
+        );
+        if (check && checks.get(key) === pending && valid()) {
+          pending.current = () => valid() && check();
+          matched = true;
+        }
+      }
+    } catch {
+      // A torn-down capture or invalid image is a refusal. Never log the payload.
+    }
+    if (!matched) clear();
+    if (isCurrentConnection(generation))
+      options.sendFrame({
+        kind: "nativePictureResult",
+        hasBinaryPayload: false,
+        requestId,
+        matched,
+      });
+  }
+
   const handleCdpFrame = (frame: CdpRequestFrame): void => {
     if (!connected || disposed) return;
     const generation = connectionGeneration;
@@ -1092,6 +1179,17 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     };
     const command = request.command;
     const ingressGeneration = connectionGeneration;
+    const touchStart =
+      command.kind === "cdpDispatchTouchEvent" &&
+      command.type === "touchStart" &&
+      command.touchPoints.length === 1;
+    const key = request.registrationId;
+    const stamp = request.pictureStamp;
+    const check =
+      stamp && request.target.kind === "root" && touchStart
+        ? checks.get(key)
+        : undefined;
+    if (check && stamp === check.stamp) checks.delete(key);
     // Check at send time: the guest can navigate or scroll while input waits.
     // Chromium keeps each finger on its original target while the view
     // moves. The document check applies to the entire gesture.
@@ -1101,6 +1199,11 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         remainingInputTime(refusal) <= 0
       )
         return "The input expired before it was sent.";
+      if (
+        stamp !== undefined &&
+        (!check || check.stamp !== stamp || !check.current())
+      )
+        return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
       if (!("frameDocument" in command) || command.frameDocument === null) {
         return null;
       }
@@ -1110,8 +1213,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           : coordinator.changedSince(
               binding.tabId,
               command.frameDocument,
-              command.kind === "cdpDispatchTouchEvent" ||
-                isViewerWheel(command),
+              goesToPageBeingLeft(command),
             );
       if (changed === "document")
         return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
@@ -1190,8 +1292,31 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           remoteHolder: frame.remoteHolder,
           phoneDensity: frame.phoneDensity,
         };
-        const applied =
-          await options.tabs.applyElectronTabViewport(viewportInput);
+        const reports = options.supportsNativePictures?.() === true;
+        let reported = false;
+        const reportResize = (notice: BrowserResizedEmbeds) => {
+          reported = true;
+          if (isCurrentConnection(generation))
+            options.sendFrame({
+              ...notice,
+              tabId: frame.tabId,
+              registrationId: frame.registrationId,
+            });
+        };
+        const applied = await options.tabs.applyElectronTabViewport(
+          reports && frame.remoteHolder && frame.touch
+            ? { ...viewportInput, reportResize }
+            : viewportInput,
+        );
+        // Even an empty landing replaces the old hit regions before its
+        // acknowledgement lets the viewer start a new gesture.
+        if (reports && !reported)
+          reportResize({
+            kind: "resizedEmbeds",
+            hasBinaryPayload: false,
+            revision: frame.revision,
+            regions: [],
+          });
         const touch =
           frame.touch &&
           (options.tabs.isElectronTabTouchConfirmed?.(viewportInput) ??
@@ -1313,6 +1438,9 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
             waitingAddresses.get(frame.requestId)?.(frame);
           }
           return;
+        case "checkNativePicture":
+          if (connected && !disposed) void checkPicture(frame);
+          return;
         case "cdpRequest":
           handleCdpFrame(frame);
           return;
@@ -1430,6 +1558,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     disconnect: () => {
       connected = false;
       connectionGeneration += 1;
+      for (const check of checks.values()) check.abort.abort();
+      checks.clear();
       coordinator?.retireAll();
       releaseWaitingAddresses();
       retireEveryBirth();
@@ -1446,6 +1576,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       disposed = true;
       connected = false;
       connectionGeneration += 1;
+      for (const check of checks.values()) check.abort.abort();
+      checks.clear();
       coordinator?.dispose();
       disposeCaptureSubscriptions?.();
       disposeCaptureSubscriptions = null;

@@ -51,6 +51,29 @@ export function projectionDisplaysArtifactRecords(
   );
 }
 
+/**
+ * Whether only the index can say which artifacts the open task has: it is
+ * read through the index lane, or how it is read is not known yet. A reader
+ * with nothing from the index then waits, where an empty projection would
+ * read as a task with no artifacts.
+ */
+export function artifactsAwaitIndex(
+  state: Pick<
+    OpenEpicState,
+    | "artifactRecordMode"
+    | "artifactRecordDisplayMode"
+    | "accessLost"
+    | "epicDeleted"
+  > | null,
+): boolean {
+  return (
+    state !== null &&
+    !state.accessLost &&
+    state.epicDeleted === null &&
+    !projectionDisplaysArtifactRecords(state)
+  );
+}
+
 /** Where a task session's index lane comes from. */
 export interface ArtifactIndexLaneSource {
   /**

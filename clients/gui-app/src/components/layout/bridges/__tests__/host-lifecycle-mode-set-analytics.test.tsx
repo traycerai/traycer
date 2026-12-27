@@ -55,11 +55,9 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-vi.mock("@/hooks/home-focus/use-focus-model", async () => {
-  const { EMPTY_FOCUS_MODEL } =
-    await import("@/lib/home-focus/build-focus-model");
-  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
-});
+vi.mock("@/hooks/host/use-running-agents", () => ({
+  useRunningAgents: () => [],
+}));
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {

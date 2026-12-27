@@ -22,6 +22,7 @@ import {
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { useCallback } from "react";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 import {
@@ -294,7 +295,9 @@ export function useEpicSetPinned() {
       },
       onError: async (error, variables, ctx) => {
         if (error.message === EPIC_PIN_UNAUTHORIZED_MESSAGE) {
-          toast.error(historyPinUnavailableTooltip("unverified-session"));
+          overMenu(() =>
+            toast.error(historyPinUnavailableTooltip("unverified-session")),
+          );
           return;
         }
         // A pin refused before it was sent, or answered by the host, rolls
@@ -305,7 +308,8 @@ export function useEpicSetPinned() {
           ctx?.hostId === POOL_HOST_ID &&
           hostWriteFailureOutcome(error, ctx.hostId) === "unknown"
         ) {
-          if (!isUntoldSaveFailure(error)) toastIndeterminateHostWrite();
+          if (!isUntoldSaveFailure(error))
+            overMenu(toastIndeterminateHostWrite);
           if (ctx.userId === null) return;
           const scope = { hostId: ctx.hostId, userId: ctx.userId };
           const contexts = windowComputerPinContexts(
@@ -335,7 +339,9 @@ export function useEpicSetPinned() {
             !variables.pinned,
           );
         }
-        toastFromHostError(error, "Couldn't update pinned task.");
+        overMenu(() =>
+          toastFromHostError(error, "Couldn't update pinned task."),
+        );
       },
     },
   });

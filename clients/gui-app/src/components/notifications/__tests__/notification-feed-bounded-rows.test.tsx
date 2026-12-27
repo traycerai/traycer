@@ -353,6 +353,8 @@ function hostPrompt(
   updatedAt: number,
   readAt: number | null,
 ): HostNotificationEntry {
+  // Each prompt waits in a chat of its own: one Needs you row apiece.
+  const chatId = `chat-of-${id}`;
   return {
     id,
     updatedAt,
@@ -363,11 +365,11 @@ function hostPrompt(
     outcome: null,
     resolvedAt: null,
     epicId: "epic-1",
-    chatId: "chat-1",
+    chatId,
     payload: {
       kind: "approval",
       epicId: "epic-1",
-      chatId: "chat-1",
+      chatId,
       chatTitle: "Deploy checkout fix",
       taskTitle: "Checkout notification title",
       approvalId: id,

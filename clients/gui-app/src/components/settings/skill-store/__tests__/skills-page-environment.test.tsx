@@ -17,7 +17,7 @@ import {
   findListRow,
   listedSkill,
   mountSkillsPageInApp,
-  openPageTab,
+  openSourcesTab,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -143,18 +143,20 @@ describe("the page and the sidebar's active Environment", () => {
       environmentId: "env-unnamed",
     });
     expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "Settings" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Sources" })).toBeNull();
 
     act(() => {
       useSettingsEnvironmentPickStore
         .getState()
         .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
     });
-    // The page is Acme's now, and with it its Settings.
+    // The page is Acme's now, and with it its Sources.
     expect(await findListRow("acme-notes")).toBeTruthy();
-    await openPageTab("Settings");
+    await openSourcesTab();
     expect(
-      await screen.findByRole("combobox", { name: "Made here" }),
+      screen.getByRole("combobox", {
+        name: "How new skills from agents start",
+      }),
     ).toBeTruthy();
   });
 });
@@ -180,20 +182,26 @@ describe("the page with a computer picked in the sidebar", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(COMPUTER);
   });
 
-  it("names the computer in the line under the title, only while it is picked", async () => {
+  it("says under the title whose agents pick the skills up", async () => {
     useSettingsEnvironmentPickStore.setState({ pick: COMPUTER });
     mountSkillsPageInApp(shellOfTwoEnvironments(), "admin");
     expect(
-      await screen.findByText("in Personal · used on Old laptop"),
+      await screen.findByText(
+        "Instructions that your agents pick up when a task calls for them.",
+      ),
     ).toBeTruthy();
 
     act(() => {
-      useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
     });
 
-    expect(screen.getByText(/^in Personal/).textContent).not.toContain(
-      "Old laptop",
-    );
+    expect(
+      await screen.findByText(
+        "Instructions that agents in Acme pick up when a task calls for them.",
+      ),
+    ).toBeTruthy();
   });
 
   it("changes from a team's skills to Personal's when the pick moves from the team to the computer", async () => {

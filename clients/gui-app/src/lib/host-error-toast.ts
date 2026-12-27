@@ -1067,7 +1067,7 @@ function hostErrorToastForSimpleCode(
  * advice this client decides for itself (see `shareUnverifiedMessage`).
  * Collapsing them would re-lose exactly what the taxonomy recovered.
  */
-function shareRefusalMessage(refusal: EpicShareRefusal): string {
+export function shareRefusalMessage(refusal: EpicShareRefusal): string {
   switch (refusal.kind) {
     case "needs-cloud-sync":
       // The host could not show that this epic is in the cloud. Cloud sync is

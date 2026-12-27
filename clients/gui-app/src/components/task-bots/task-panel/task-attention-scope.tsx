@@ -1,3 +1,4 @@
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { notificationEntityFromPayload } from "@/lib/notifications/notification-entity";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
@@ -26,6 +27,7 @@ import {
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import {
@@ -157,6 +159,8 @@ interface Props {
  */
 export function TaskAttentionScope({ epicId, tabId, children }: Props) {
   const handle = useMaybeOpenEpicHandle();
+  // Its panel lists no chats to reveal one in.
+  const assistantTask = useIsAssistantTask(epicId);
   const items = useTaskAttention(epicId);
   const { counts, chats } = useMemo(() => {
     const counts = { "needs-you": 0, failed: 0, unread: 0 };
@@ -183,7 +187,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
         return true;
       }
       if (handle === null) return false;
-      const state = handle.store.getState();
+      const state = taskAsDrawn(handle.store.getState());
       let node;
       if (item.kind === "artifact") {
         const artifact = state.artifacts.byId[id];
@@ -211,7 +215,8 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
           ownerUserId: chat.userId,
           sessionHostId: handle.hostId,
         });
-        if (isTaskBotOrThread(state, id)) revealListedChat(tabId, id);
+        if (!assistantTask && isTaskBotOrThread(state, id))
+          revealListedChat(tabId, id);
       }
       const paneId =
         useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
@@ -232,7 +237,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
       close?.();
       return true;
     },
-    [close, epicId, handle, tabId, router, mobileTarget],
+    [assistantTask, close, epicId, handle, tabId, router, mobileTarget],
   );
   useActivePaneEffect(
     useCallback(() => {

@@ -646,6 +646,7 @@ import {
   type HostUpdateAttemptRecord,
   type UpdateAttemptLockHandle,
 } from "@traycer-clients/shared/host-update";
+import { commitExecutorOnlyAttemptMutation } from "@traycer-clients/shared/host-update/store";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
   decodeUpdateDispatchAck,
@@ -2881,6 +2882,94 @@ describe("runHostUpdate - bound intents", () => {
       "verifying",
     ]);
     expect(outcome.legacy.version).toBe("2.0.0");
+  });
+
+  it("bound continue resumes both old and replacement parks through an absent stage and reparks with each fresh fingerprint", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    world.latest = "2.0.0";
+    allowReleasedChannelOrigin();
+    mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    await expect(
+      runUpdate({ env: { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" } }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+    const oldPark = await requireRecord();
+    expect(oldPark.trigger).toBe("automatic");
+
+    await seedStaged(null);
+    mocks.transferStageIds.length = 0;
+    mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    await expect(
+      runUpdate({ intent: "continue", expectAttempt: oldPark.attemptId }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+    const oldRepark = await requireRecord();
+    const oldFreshFingerprint = mocks.transferStageIds[0];
+    expect(oldRepark).toMatchObject({
+      attemptId: oldPark.attemptId,
+      targetVersion: "2.0.0",
+      phase: "waiting-for-work",
+      claim: { stageFingerprint: oldFreshFingerprint },
+    });
+    expect(oldRepark.generation).toBeGreaterThan(oldPark.generation);
+    expect(oldFreshFingerprint).not.toBe(oldPark.claim?.stageFingerprint);
+
+    await seedStaged(null);
+    const lock = await acquireUpdateAttemptLock({
+      hostHomeDir: currentHome.value,
+      reason: "seed-replacement-park",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (lock.kind !== "acquired") throw new Error("park lock was not free");
+    let replacementId = "replacement-automatic-park";
+    try {
+      if (oldRepark.claim === undefined) throw new Error("park had no claim");
+      const replacement = await commitExecutorOnlyAttemptMutation({
+        handle: lock.handle,
+        intent: {
+          kind: "replace-automatic-park",
+          request: {
+            targetVersion: "3.0.0",
+            trigger: "automatic",
+            action: "start",
+            expected: attemptIdentityOf(oldRepark),
+            newAttemptId: replacementId,
+            initialPhase: "preparing",
+            initialContinuation: null,
+            claim: {
+              ...oldRepark.claim,
+              stageFingerprint: "replacement-stage-fingerprint",
+            },
+            nowIso: "2026-01-01T00:03:00.000Z",
+          },
+        },
+      });
+      expect(replacement.kind).toBe("committed");
+      if (replacement.kind !== "committed") return;
+      replacementId = replacement.record.attemptId;
+    } finally {
+      await lock.handle.release();
+    }
+    world.latest = "3.0.0";
+    mocks.transferStageIds.length = 0;
+    mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    await expect(
+      runUpdate({ intent: "continue", expectAttempt: replacementId }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+    const replacementRepark = await requireRecord();
+    const replacementFreshFingerprint = mocks.transferStageIds[0];
+    expect(replacementRepark).toMatchObject({
+      attemptId: replacementId,
+      targetVersion: "3.0.0",
+      phase: "waiting-for-work",
+      claim: { stageFingerprint: replacementFreshFingerprint },
+    });
+    expect(replacementFreshFingerprint).not.toBe(
+      "replacement-stage-fingerprint",
+    );
+    expect(replacementRepark.generation).toBeGreaterThan(1);
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
   });
 
   it("continue whose stage another actor consumed, installed AND activated: superseded, exit 0, nothing restarted (D-47b)", async () => {

@@ -1,3 +1,4 @@
+import type { TriedEvent } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { ArrowRight, Check, Copy } from "lucide-react";
 import { useCallback } from "react";
 import { ChatSendButton } from "@/components/chat/chat-send-button";
@@ -20,6 +21,8 @@ export interface NextStepSend extends TraycerNextStepOption {
         readonly bytes: ImageBytes;
       }
     | undefined;
+  /** The past event the prompt has the bot try. */
+  readonly tried?: TriedEvent | undefined;
 }
 
 export interface NextStepActionHandler {

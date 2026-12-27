@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import { useTabHostDrawsPage } from "@/components/layout/use-tab-host-draws-page";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 
@@ -29,15 +28,9 @@ function select(ref: TabRef | null): void {
   });
 }
 
-function showHome(shown: "shown" | "hidden"): void {
-  useLayoutStore.getState().setRegionValues("homeTab", { shown });
-}
-
 beforeEach(() => {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
-  showHome("hidden");
   act(() => {
     useEpicCanvasStore.getState().openEpicTabWithId(TASK.id, "epic-1", "Task");
   });
@@ -76,10 +69,8 @@ describe("useTabHostDrawsPage", () => {
     expect(draws(true)).toBe(true);
   });
 
-  it("counts Home only where this window has it", () => {
+  it("does not cover the start page when the window is empty", () => {
     select(null);
     expect(draws(true)).toBe(false);
-    showHome("shown");
-    expect(draws(true)).toBe(true);
   });
 });

@@ -22,6 +22,7 @@ import {
   providerIdToGuiHarnessId,
 } from "@/lib/provider-ordering";
 import {
+  hostMcpServer,
   providerState,
   reachableHost,
   teamEnvironments,
@@ -75,7 +76,13 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 
 vi.mock("sonner", () => ({
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), message: vi.fn() },
+  toast: Object.assign(vi.fn(), {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    message: vi.fn(),
+    dismiss: vi.fn(),
+  }),
 }));
 vi.mock("@/lib/links/open-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
@@ -88,6 +95,7 @@ vi.mock(
       typeof import("@/hooks/environment/use-environment-cloud")
     >()),
     useEnvironmentHandOver: () => connectorHandOver,
+    useHandOverAwaitingBoth: () => connectorHandOver,
   }),
 );
 const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());
@@ -189,6 +197,12 @@ function handlers(options: {
   readonly hostServersByProvider?: Partial<
     Record<ProviderId, readonly ProviderMcpServer[]>
   >;
+  /** The server a forced discovery gives back. */
+  readonly discoverServer?: (
+    name: string,
+  ) => ProviderMcpServer | Promise<ProviderMcpServer>;
+  /** A host whose native provider response predates the MCP list. */
+  readonly legacyNoNativeMcp?: boolean;
   /** The MCP-capable providers the viewing host lists; `CAPABLE` by default. */
   readonly providers?: readonly ProviderId[];
 }): MockHandlerMap<HostRpcRegistry> {
@@ -214,26 +228,42 @@ function handlers(options: {
     }),
     "environment.host.list": () => ({ hosts: [reachableHost] }),
     "environment.list": () => teamEnvironments,
-    "providers.list": (request) =>
-      request.native === null
-        ? {
-            providers: (options.providers ?? CAPABLE).map((id) =>
-              providerState(id, ["global"]),
-            ),
-            native: null,
-          }
-        : {
-            providers: [],
-            native: {
-              ok: true as const,
-              kind: "mcp" as const,
-              servers: [
-                ...(options.hostServersByProvider?.[
-                  request.native.providerId
-                ] ?? options.hostServers),
-              ],
-            },
+    "providers.list": (request) => {
+      const native = request.native;
+      if (native === null)
+        return {
+          providers: (options.providers ?? CAPABLE).map((id) =>
+            providerState(id, ["global"]),
+          ),
+          native: null,
+        };
+      if (native.kind === "mcpDiscover") {
+        const discovered =
+          options.discoverServer?.(native.serverName) ??
+          options.hostServers.find(({ name }) => name === native.serverName) ??
+          hostMcpServer(native.serverName, []);
+        return Promise.resolve(discovered).then((server) => ({
+          providers: [],
+          native: {
+            ok: true as const,
+            kind: "mcpDiscover" as const,
+            server,
           },
+        }));
+      }
+      if (options.legacyNoNativeMcp) return { providers: [], native: null };
+      return {
+        providers: [],
+        native: {
+          ok: true as const,
+          kind: "mcp" as const,
+          servers: [
+            ...(options.hostServersByProvider?.[native.providerId] ??
+              options.hostServers),
+          ],
+        },
+      };
+    },
   };
 }
 

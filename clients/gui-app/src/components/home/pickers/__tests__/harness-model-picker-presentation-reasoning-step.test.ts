@@ -35,6 +35,7 @@ function presentationFor(reasoningFooter: ReasoningFooterConfig | null) {
     selection: SELECTION,
     models: [],
     heldModelName: "",
+    savedLook: null,
     reasoningFooter,
     serviceTierFooter: null,
     harnessesPending: false,

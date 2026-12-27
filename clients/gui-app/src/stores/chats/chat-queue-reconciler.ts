@@ -186,6 +186,8 @@ export type ReconcileQueuePatch = {
  * needed to reconcile pending actions against a newly-received snapshot.
  */
 export type ReconcileSnapshotInput = {
+  /** A replacement stream can settle the old send even when access was lost. */
+  readonly mayResend?: boolean;
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -304,6 +306,15 @@ export interface LostSends {
 }
 
 const NO_LOST_SENDS: LostSends = { resent: [], unsent: [] };
+
+function shouldRetrySpeech(
+  pending: PendingChatAction,
+  mayResend: boolean | undefined,
+): boolean {
+  return (
+    mayResend !== false && pending.spoken === true && pending.resent !== true
+  );
+}
 
 /** What two passes over the same frame lost, as one. */
 export function joinLostSends(
@@ -1331,13 +1342,12 @@ export function reconcileSnapshotChange(
       if (!fromEarlierConnection(pending, input.connectionEpoch)) {
         return next;
       }
-      // The host takes a message id once, so a message it may already have is
-      // safe to send again. Its first loss does that; the next one leaves the
-      // message in the chat as "Not sent". A send with nothing to hand back can
-      // only go this way.
+      // Even a complete snapshot can omit a prompt that ran and was deleted.
+      // Only the person can retry a typed message, under its original ids.
+      // Speech retains the call's one automatic retry.
       if (pending.wireContent !== null || pending.restore === null) {
         const lost = next.lostSends ?? NO_LOST_SENDS;
-        if (pending.resent !== true) {
+        if (shouldRetrySpeech(pending, input.mayResend)) {
           const resent: PendingChatAction = {
             ...pending,
             resent: true,
@@ -2681,7 +2691,9 @@ export function settleObservedRestoreSlot(
 export function retransmittableRestoreActions(
   acceptedActions: Readonly<Record<string, AcceptedChatAction>>,
   connectionEpoch: number,
+  mayReplay: boolean,
 ): ReadonlyArray<AcceptedChatAction> {
+  if (!mayReplay) return [];
   return Object.values(acceptedActions)
     .filter(
       (action) =>

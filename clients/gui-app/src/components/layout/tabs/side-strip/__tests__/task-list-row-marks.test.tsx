@@ -27,6 +27,7 @@ import { UNREAD_NAME_CLASS } from "../side-strip-tokens";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { selectCloudNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
+import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
@@ -85,6 +86,10 @@ vi.mock(
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => ({ getActiveHostId: () => null }),
+}));
+// The closed task's hover card has no computer to fetch chat records from.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
 }));
 
 /**
@@ -282,8 +287,6 @@ function controller(): TabStripController {
     layoutItems: ITEMS,
     tabs: TABS,
     activeItemId: itemIds[0] ?? null,
-    homeTabDrawn: false,
-    homeIsActive: false,
     tracy: null,
     tracyItemIds: new Set(),
     isEmptyLanding: false,
@@ -297,7 +300,6 @@ function controller(): TabStripController {
       chatScopes: [],
     },
     onNewTab: vi.fn(),
-    onHomeTab: vi.fn(),
     dialogs: null,
   };
 }
@@ -1031,6 +1033,36 @@ describe("one unread failure, read by the task's chats and by its tab from the s
         },
       ]);
       // The tab's answer is the cloud projection of the very rows the chats read.
+      tabIndicators.fromCloudRows = true;
+      const row = await rowOf(OTHER);
+
+      expect(marksOf(row)).toEqual(["failed"]);
+    },
+  );
+
+  it.each([true, false])(
+    "reads a bot's post that did not go out as Failed, though read (session %s)",
+    async (session) => {
+      stage([{ ...NOTHING, session }]);
+      const entry = botServiceEntry({
+        epicId: OTHER,
+        chatId: FAIL_CHAT,
+        updatedAt: 900,
+        stop: { cause: "post_failed", account: null },
+      });
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          {
+            entryId: entry.id,
+            originHostId: HOST,
+            coalesceKey: entry.id,
+            entry: { ...entry, readAt: 900 },
+            presentation: { epicTitle: null, chatTitle: null },
+          },
+        ],
+        summary: { totalCount: 1, unreadCount: 0, attentionCount: 1 },
+        version: 2,
+      });
       tabIndicators.fromCloudRows = true;
       const row = await rowOf(OTHER);
 

@@ -7,6 +7,10 @@ import {
 } from "@/hooks/auth/use-host-policy-write-route";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import {
+  MINIMUM_HOST_VERSION,
+  hostDirectoryEntryNeedsUpdate,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { HOST_DESIRED_VERSION_LATEST } from "@traycer/protocol/host/version";
@@ -85,10 +89,13 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
       if (local) {
         localUpdate.run(false);
       } else {
-        // Each host picks its newest on its own release line, as this
-        // computer's apply does for itself.
+        // A 1.x host compares "latest" as zero and ignores the request.
         remoteUpdate.mutate({
-          desiredVersion: HOST_DESIRED_VERSION_LATEST,
+          desiredVersion:
+            entry !== null &&
+            hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
+              ? MINIMUM_HOST_VERSION
+              : HOST_DESIRED_VERSION_LATEST,
           updatePolicy: undefined,
           force: undefined,
         });
@@ -99,8 +106,8 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
     writable: local || remoteWritable,
     remotePending: remoteState === "pending",
     remoteRequired: remoteState === "required",
-    // The registry can acknowledge a request for the newest version before
-    // the host resolves a target. Its directory row may never say "pending".
+    // The registry can acknowledge a request before the host acts on it.
+    // Its directory row may never say "pending".
     remoteRequested: !local && remoteWritable && remoteUpdate.isSuccess,
     localStatus: localUpdate.localStatus,
     failure,

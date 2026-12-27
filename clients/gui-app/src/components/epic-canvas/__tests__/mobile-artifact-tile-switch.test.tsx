@@ -3,7 +3,15 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   recordNegotiatedHostMethods,
@@ -21,10 +29,11 @@ import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-
 import { createAppQueryClient } from "@/lib/query-client";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
-import type {
-  ArtifactProjection,
-  ArtifactsSlice,
-} from "@/stores/epics/open-epic/types";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 
 // The phone view swaps the shown tile in place. This suite runs it through the
 // real tile render registry, so what carries over from one file's tile to the
@@ -34,7 +43,6 @@ const VIEW_TAB_ID = "view-tab-1";
 const HOST_ID = "host-A";
 
 const mocks = vi.hoisted(() => ({
-  artifacts: { byId: {}, allIds: [] } as ArtifactsSlice,
   client: null as HostClient<HostRpcRegistry> | null,
 }));
 
@@ -48,9 +56,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  useEpicArtifact: (id: string) => ({ id }),
-  useArtifactById: (id: string | null) =>
-    id === null ? null : (mocks.artifacts.byId[id] ?? null),
   useEpicArtifactBodyLease: () => undefined,
   useEpicTitle: () => "Epic 1",
   useEpicChatRecordListAuthoritative: () => true,
@@ -64,17 +69,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicSnapshotLoaded: () => true,
   useEpicHostTransportStatus: () => "open",
 }));
-vi.mock("@/hooks/use-epic-store", () => ({
-  useEpicStore: <T,>(
-    selector: (state: { artifacts: ArtifactsSlice }) => T,
-  ): T => selector({ artifacts: mocks.artifacts }),
-  // No task session is mounted (the handle below is null), so the tolerant
-  // read answers its fallback, as the real hook does without a handle.
-  useMaybeEpicStore: <T,>(_selector: unknown, fallback: T): T => fallback,
-}));
-
-// Everything the shown tile's surroundings ask of a host runtime or of an epic
-// session, neither of which this suite mounts.
 vi.mock("@/hooks/drafts/use-tab-draft-mirror", () => ({
   TabDraftMirrorMount: () => null,
 }));
@@ -109,10 +103,6 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 }));
 vi.mock("@/components/epic-canvas/renderers/use-chat-tile-host-label", () => ({
   useChatTileHostLabel: () => null,
-}));
-vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => null,
-  useOpenEpicHandle: () => null,
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatList: () => ({
@@ -247,10 +237,6 @@ beforeEach(() => {
     "epic.readArtifactObject",
     "epic.listFileArtifactVersions",
   ]);
-  mocks.artifacts = {
-    allIds: [X.artifactId, Y.artifactId],
-    byId: { [X.artifactId]: projection(X), [Y.artifactId]: projection(Y) },
-  };
   useEpicCanvasStore.setState({
     tabsById: {
       [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: "epic-1", name: "Epic 1" },
@@ -281,7 +267,6 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  mocks.artifacts = { byId: {}, allIds: [] };
   mocks.client = null;
 });
 
@@ -289,12 +274,30 @@ describe("switching the phone view from one file's tile to another", () => {
   it("starts the next file's history at its newest page, with none of the last file's versions", async () => {
     const host = startHost();
     const user = userEvent.setup();
+    const session = openStoreForTest({
+      epicId: "epic-1",
+      userId: "viewer-1",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    session.store.setState({
+      snapshotLoaded: true,
+      artifacts: {
+        allIds: [X.artifactId, Y.artifactId],
+        byId: { [X.artifactId]: projection(X), [Y.artifactId]: projection(Y) },
+      },
+      artifactRecordMode: WHOLE_LIST_MODE,
+      artifactRecordDisplayMode: WHOLE_LIST_MODE,
+    });
+    onTestFinished(() => session.dispose());
     render(
       <QueryClientProvider client={createAppQueryClient()}>
         <TooltipProvider delayDuration={0}>
-          <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
-            <MobileEpicTileView epicId="epic-1" tabId={VIEW_TAB_ID} />
-          </EpicViewTabContext.Provider>
+          <EpicSessionContext value={session}>
+            <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
+              <MobileEpicTileView epicId="epic-1" tabId={VIEW_TAB_ID} />
+            </EpicViewTabContext.Provider>
+          </EpicSessionContext>
         </TooltipProvider>
       </QueryClientProvider>,
     );

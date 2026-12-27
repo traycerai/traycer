@@ -308,6 +308,27 @@ describe("a task this window is deleting, whose session hears epicDeleted", () =
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith(LANDING_ROUTE);
   });
 
+  it("A2: also when the opening of a chat says first that the task is deleted", async () => {
+    await openSeededTab();
+    await startOwnDelete();
+
+    act(() => {
+      __getOpenEpicRegistryForTests()
+        .peek(EPIC_ID)
+        ?.store.setState({ aheadTakenBack: "deleted" });
+    });
+    await act(() => Promise.resolve());
+    expect(tabIsOpen()).toBe(true);
+    await answerOwnDelete((request) => request.resolve(DELETED));
+    await waitFor(() => expect(tabIsOpen()).toBe(false));
+
+    expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith(
+      `Task "${TAB_NAME}" was deleted`,
+    );
+    expect(mocks.toastInfo).not.toHaveBeenCalled();
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith(LANDING_ROUTE);
+  });
+
   it("B: a delete the host refused leaves the tab to a later deletion by someone else, which closes it with their name", async () => {
     const session = await openSeededTab();
     await startOwnDelete();

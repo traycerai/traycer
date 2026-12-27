@@ -30,8 +30,10 @@ import { epicTab, tabItem } from "./strip-sections-fixture";
 import {
   chatProjection,
   coolAllEpics,
+  rowAhead,
   updateWarmEpicChat,
   warmEpic,
+  warmEpicAhead,
 } from "./warm-epic-fixture";
 
 const NO_FLAGS = {
@@ -562,6 +564,122 @@ function renderGroup(
     },
   );
 }
+
+describe("while the task's chats are drawn ahead of its own list of them", () => {
+  const EPIC = "epic-ahead";
+  const ROWS = [
+    rowAhead("builder", { updatedAt: 40 }),
+    rowAhead("failed", { updatedAt: 30 }),
+    rowAhead("untitled", { title: "", updatedAt: 20 }),
+    rowAhead("thread", {
+      chatKind: "thread",
+      threadOf: "builder",
+      parentChatId: "builder",
+      parentKind: "chat",
+    }),
+    rowAhead("worker", {
+      chatKind: "agent",
+      parentChatId: "thread",
+      parentKind: "chat",
+    }),
+    rowAhead("helper", {
+      chatKind: "agent",
+      parentChatId: "builder",
+      parentKind: "chat",
+      updatedAt: 10,
+    }),
+    rowAhead("gone", { archived: true, archivedAt: 1 }),
+  ];
+
+  it("nests, names and counts them as the list will leave them", () => {
+    const { listed } = warmEpicAhead(EPIC, ROWS);
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["untitled", "helper"], turn: ["untitled"] } },
+      "local",
+      "connected",
+    );
+    const { result } = renderGroup(
+      EPIC,
+      [
+        approvalEntry(EPIC, "builder", 2_000),
+        approvalEntry(EPIC, "worker", 1_000),
+      ],
+      {
+        failed: { ...NO_FLAGS, unreadFailure: true },
+        gone: { ...NO_FLAGS, unreadFailure: true },
+      },
+    );
+
+    const before = result.current;
+    expect(
+      before.group?.rows.map(({ agent, prompt }) => ({
+        id: agent.id,
+        openId: agent.openId,
+        title: agent.title,
+        titleKind: agent.titleKind,
+        status: agent.status,
+        since: agent.since,
+        prompt: prompt?.feedId,
+      })),
+    ).toEqual([
+      {
+        id: "builder",
+        openId: "builder",
+        title: "The builder",
+        titleKind: "bot",
+        status: "waiting",
+        since: 2_000,
+        prompt: "host:approval-builder",
+      },
+      {
+        id: "thread",
+        openId: "worker",
+        title: "The thread",
+        titleKind: "thread",
+        status: "waiting",
+        since: 1_000,
+        prompt: "host:approval-worker",
+      },
+      {
+        id: "failed",
+        openId: "failed",
+        title: "The failed",
+        titleKind: "bot",
+        status: "failed",
+        since: 30,
+      },
+      {
+        id: "untitled",
+        openId: "untitled",
+        title: null,
+        titleKind: "bot",
+        status: "turn",
+        since: 20,
+      },
+    ]);
+    expect(before.taskCount).toBe(2);
+    expect(before.group?.says).toEqual({
+      needsYou: 2,
+      needsYouSaid: true,
+      failed: { chats: new Set(["failed"]), said: true },
+      working: true,
+    });
+
+    listed();
+    expect(result.current).toEqual(before);
+  });
+
+  it("nests none of them once the computer took them back", () => {
+    const { say } = warmEpicAhead(EPIC, ROWS);
+    const { result } = renderGroup(EPIC, [], {
+      failed: { ...NO_FLAGS, unreadFailure: true },
+    });
+    expect(result.current.group?.rows).toHaveLength(1);
+
+    say("ended");
+    expect(result.current.group?.rows ?? []).toEqual([]);
+  });
+});
 
 describe("useStripTaskGroup", () => {
   it("gives a waiting bot's row its own prompt, not its worker's listed first", () => {

@@ -66,6 +66,7 @@ type HostMethodPollPolicy<Method extends keyof HostRpcRegistry & string> =
       readonly intervalMs: number;
       readonly requiresWindowAttention?: true;
     }
+  | { readonly kind: "after-error"; readonly intervalMs: number }
   | ErasedConditionPollPolicy<Method>;
 
 type HostMethodScheduling<Method extends keyof HostRpcRegistry & string> = {
@@ -566,9 +567,24 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS,
     poll: null,
   },
+  // The text and origin of a page's rows, which never change once stored.
+  "host.communicationGraph.readDetails": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS,
+    poll: null,
+  },
+  "environment.communicationGraph.readDetails": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS,
+    poll: null,
+  },
   // One page of a pair's messages. Never polled: new messages reach an open
   // conversation through the feed the first page resumes.
   "host.communicationGraph.readPairPage": { ...LATEST_SCHEDULING, poll: null },
+  "environment.communicationGraph.readPairPage": {
+    ...LATEST_SCHEDULING,
+    poll: null,
+  },
   "host.doctor": { ...LATEST_SCHEDULING, poll: null },
   "host.effectiveSettings.read": { ...LATEST_SCHEDULING, poll: null },
   "host.update.check": {
@@ -992,6 +1008,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: CATALOG_LIST_RESPONSE_TIMEOUT_MS,
     poll: null,
   },
+  "agent.gui.listAgentSkills": { ...LATEST_SCHEDULING, poll: null },
   "agent.gui.getPlan": { ...LATEST_SCHEDULING, poll: null },
   // Creating an agent persists a new collaboration record.
   "agent.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
@@ -1086,6 +1103,16 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "host.fileTransfer.open": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.fileTransfer.digest": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.fileTransfer.read": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -1381,8 +1408,25 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // Deleting a chat permanently removes its collaboration record.
   "epic.deleteChat": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  // The same, with every chat under it.
+  "epic.deleteChatGroup": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Reparenting a chat changes document hierarchy.
   "epic.reparentChat": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Optional host capability, read-only: what a role change would do. Never
+  // polled: asked when a person opens the choice, and again after a reconnect.
+  "epic.previewChatRoleChange": { ...LATEST_SCHEDULING, poll: null },
+  // Changing a chat's role writes chats. An undo follows its change by the
+  // undo id in the answer, not by this queue: requests with other parameters
+  // do not wait for each other.
+  "epic.changeChatRole": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -1501,6 +1545,30 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Closing the lesson of a migrated task saves that it was seen, and the tick.
+  "epic.closeMigrationLesson": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // One method reads the person's setting for the lesson and saves its tick.
+  "epic.migrationLessonSettings": {
+    mode: (params) => (params.action === "read" ? "latest" : "fifo"),
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Optional host capability, read-only: the person's own chats on this
+  // computer while a task migrates. Never polled: asked once for each wait,
+  // and again after a reconnect or Retry.
+  "epic.listChatsDuringMigration": { ...LATEST_SCHEDULING, poll: null },
+  // One method reads and saves what a person chose for the end of a migration.
+  // The contract allows one request for a task at a time, and requests with
+  // other parameters do not wait for each other here: the sender sees to that.
+  "epic.chatChoices": {
+    mode: (params) => (params.kind === "read" ? "latest" : "fifo"),
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Granting access changes the epic's collaborator set.
   "epic.grantAccess": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.attachEnvironment": {
@@ -1516,6 +1584,14 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // Revoking access changes the epic's collaborator set.
   "epic.revokeCollaborator": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Read when an artifact, its menu or its share settings open.
+  "epic.getArtifactShare": { ...LATEST_SCHEDULING, poll: null },
+  // Changing a share can replace its link and send invitation emails.
+  "epic.updateArtifactShare": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -1614,6 +1690,12 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.listCloudChats": { ...LATEST_SCHEDULING, poll: null },
   "epic.resolveCloudChatHead": { ...LATEST_SCHEDULING, poll: null },
   "epic.getChatTitle": { ...LATEST_SCHEDULING, poll: null },
+  // Each answer costs the cloud one whole chat list, so it is asked as often as
+  // a computer reads that list itself, and only while a chat needs it.
+  "epic.readDeletedChats": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "fixed", intervalMs: 2 * MINUTE_MS },
+  },
   // A sandbox's permanent end remains here after it leaves the live list.
   // A mounted task refreshes that fact even when no host can notify it.
   "epic.listTaskHosts": {
@@ -1668,6 +1750,11 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "chat.mcpApp.updateModelContext": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "chat.connectorPost": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -2950,21 +3037,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // The account-wide chat auto-archive setting. Read on Settings mount, never
-  // polled: another device's save reaches this host's cache on its own
-  // 5-minute refresh, and a timer here would only wake the host for it.
-  "chatAutoArchive.get": { ...LATEST_SCHEDULING, poll: null },
-  // Last-write-wins on the server, ordered on the client by
-  // `chatAutoArchiveWriteScope` on `useChatAutoArchiveSetMutation`, exactly as
-  // `autoPolicy.set` above.
-  "chatAutoArchive.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
+  // Some open cards have no Retry. Only those readers opt in, and a
+  // successful list needs no further reads on a timer.
+  "environment.list": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "after-error", intervalMs: 30 * SECOND_MS },
   },
-  // The user's team environments, cached by the host for the signed-in
-  // session; no GUI reads them yet.
-  "environment.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.read": { ...LATEST_SCHEDULING, poll: null },
   // Marks drawn from a sheet follow the hash its list gives it.
   "environment.configuration.spriteSheets.list": {

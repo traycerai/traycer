@@ -1,5 +1,13 @@
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import {
+  desktopSavedTabsPending,
+  subscribeDesktopLandingAdmission,
+} from "@/stores/tabs/desktop-landing-admission";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   bindStartupKeysToChat,
+  rejectLocalStartupTarget,
   type StartupChatTile,
 } from "@/lib/composer/startup-keys";
 import { restoredChatTile } from "@/lib/composer/focused-chat-tile";
@@ -74,8 +82,11 @@ import type {
 } from "@/lib/windows/types";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
-import { subscribeAccountPreferences } from "@/lib/persist/preference-storage";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  retryDesktopAccountLoad,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 
 /** Reads of an admitted account's snapshot, the first included, each wait doubling. */
@@ -207,7 +218,7 @@ export function WindowsBridgeProvider(
   } | null>(null);
   const [knownLocalHost, setKnownLocalHost] = useState<{
     readonly request: WindowsBridgeHydrationRequest;
-    readonly hostId: string;
+    readonly hostId: string | null;
   } | null>(null);
 
   useLayoutEffect(() => {
@@ -221,27 +232,42 @@ export function WindowsBridgeProvider(
       },
     );
     let cancelled = false;
-    // Asked for now, not once the chat is known: the message box can open
-    // early only until the chat's own body mounts.
+    // Ask while restoring tabs so a stopped host can still be identified.
     if (runnerHost.hasLocalHost)
       void runnerHost
         .getLastKnownLocalHostId()
         .then((hostId) => {
-          if (hostId === null || cancelled) return;
+          if (cancelled) return;
           setKnownLocalHost({ request: hydrationRequest, hostId });
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (!cancelled)
+            setKnownLocalHost({ request: hydrationRequest, hostId: null });
+        });
     return () => {
       cancelled = true;
       uninstall();
     };
   }, [bridge, hydrationRequest, runnerHost]);
 
+  useLayoutEffect(() => {
+    if (
+      !hasHydrated ||
+      !restoredTile ||
+      restoredTile.request !== hydrationRequest
+    )
+      return;
+    if (!runnerHost.hasLocalHost)
+      rejectLocalStartupTarget(restoredTile.tile, null);
+    else if (knownLocalHost?.request === hydrationRequest)
+      rejectLocalStartupTarget(restoredTile.tile, knownLocalHost.hostId);
+  }, [hasHydrated, restoredTile, hydrationRequest, knownLocalHost, runnerHost]);
   const restoredChat = useMemo<RestoredWindowChat | null>(
     () =>
       hasHydrated &&
       restoredTile?.request === hydrationRequest &&
-      knownLocalHost?.request === hydrationRequest
+      knownLocalHost?.request === hydrationRequest &&
+      knownLocalHost.hostId !== null
         ? { tile: restoredTile.tile, localHostId: knownLocalHost.hostId }
         : null,
     [hasHydrated, hydrationRequest, knownLocalHost, restoredTile],
@@ -284,6 +310,56 @@ function installMissingDesktopWindowsBridge(): () => void {
       window.removeEventListener("beforeunload", flushFileEditRecovery);
     }
     clearDesktopWindowsBridge();
+  };
+}
+
+/** The window can open before its account loads, including on /draft/new. */
+function watchSavedTabs(retry: () => void): () => void {
+  let timer: number | null = null;
+  let notice: string | number | null = null;
+  const clear = () => {
+    if (timer !== null) window.clearTimeout(timer);
+    if (notice !== null) toast.dismiss(notice);
+    timer = null;
+    notice = null;
+  };
+  const update = () => {
+    if (
+      !desktopSavedTabsPending() ||
+      !admitsLocalPlane(useAuthStore.getState().status)
+    ) {
+      clear();
+      return;
+    }
+    if (timer !== null || notice !== null) return;
+    timer = window.setTimeout(() => {
+      timer = null;
+      notice = toast.warning("Still waiting for your saved tabs.", {
+        description: "New tasks will open when your tabs are ready.",
+        duration: Infinity,
+        dismissible: false,
+        action: (
+          <Button
+            size="sm"
+            onClick={() => {
+              if (notice === null) return;
+              clear();
+              retry();
+              update();
+            }}
+          >
+            Try again
+          </Button>
+        ),
+      });
+    }, 3_000);
+  };
+  const stopTabs = subscribeDesktopLandingAdmission(update);
+  const stopAuth = useAuthStore.subscribe(update);
+  return () => {
+    stopTabs();
+    stopAuth();
+    clear();
   };
 }
 
@@ -495,8 +571,8 @@ function installDesktopWindowsBridge(
 
   let restoredChatNamed = false;
   /**
-   * Name the chat the window restored in front, once: the message box opens
-   * early for it, and text typed while the window starts is kept for it. A
+   * Name the chat the window restored in front, once. Keep startup typing bound
+   * to the original host even if a tab moves while the host is starting. A
    * load that still waits for its account shows no task and names nothing.
    */
   const nameRestoredChat = (route: string, compatible: boolean): void => {
@@ -506,7 +582,20 @@ function installDesktopWindowsBridge(
       return;
     restoredChatNamed = true;
     const tile = restoredChatTile(route);
-    bindStartupKeysToChat(tile);
+    const source =
+      tile === null
+        ? undefined
+        : useEpicCanvasStore.getState().canvasByTabId[tile.viewTabId]
+            ?.tilesByInstanceId[tile.tileInstanceId];
+    bindStartupKeysToChat(
+      tile && source?.type === "chat"
+        ? {
+            ...tile,
+            hostId: source.hostId,
+            localDraftOwnerUserId: source.localDraftOwnerUserId,
+          }
+        : tile,
+    );
     if (tile !== null && compatible) onRestoredChat(tile);
   };
 
@@ -711,6 +800,10 @@ function installDesktopWindowsBridge(
     admissionRefreshRetry = null;
     read(1);
   };
+  const stopNotice = watchSavedTabs(() => {
+    if (agreedAdmission() === null) retryDesktopAccountLoad();
+    else refreshAccountProjection();
+  });
   const stopAccountProjection = subscribeAccountPreferences(
     refreshAccountProjection,
   );
@@ -813,6 +906,7 @@ function installDesktopWindowsBridge(
     uninstallDesktopBackgroundRendering();
     uninstallDesktopWindowVisibility();
     perWindowSubscription.dispose();
+    stopNotice();
     stopAccountProjection();
     stopAuthProjection();
     if (typeof window !== "undefined") {

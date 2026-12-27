@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   useBotSettingsDialogStore,
@@ -69,18 +68,17 @@ function showsSettings(
 }
 
 /**
- * Gives a bot that was put on Slack before pictures were sent its picture,
- * once per sign-in, when its row first shows. While the bot's settings are
- * open their Save sends it, and a picture named under them would move the
- * version they save against, so this waits for them to close, and asks again
- * then when they opened while it was being sent.
+ * Gives a bot with no stored picture its picture, once per sign-in, when its
+ * row first shows, so a service it joins from anywhere already has it. While
+ * the bot's settings are open their Save sends it, and a picture named under
+ * them would move the version they save against, so this waits for them to
+ * close, and asks again then when they opened while it was being sent.
  */
 export function useMissingBotPicture(
   epicId: string,
   chat: TaskChatRow,
   mayEdit: boolean,
 ): void {
-  const queryClient = useQueryClient();
   const viewer = useBotConnectorViewer();
   const settingsOpen = useBotSettingsDialogStore((state) =>
     showsSettings(state.target, epicId, chat.id),
@@ -92,7 +90,6 @@ export function useMissingBotPicture(
     if (giveBack === null) return;
     void inTurn(async () => {
       const spent = await sendMissingPicture({
-        queryClient,
         viewer,
         bot,
         wanted: () =>

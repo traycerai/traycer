@@ -21,6 +21,10 @@ import {
   resetHostConnectionRegistryForTest,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  useRequesterHost,
+  useRequesterHostId,
+} from "@/hooks/host/use-requester-host-id";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useReactiveOwnerIdentityKey } from "@/hooks/host/use-reactive-owner-identity-key";
 
@@ -268,6 +272,33 @@ describe("the registry's row-changed signal (P4.2 handoff)", () => {
     expect(result.current.isReady).toBe(true);
     expect(result.current.hasRpcEndpoint).toBe(true);
     expect(result.current.canExecute).toBe(true);
+  });
+
+  it("follows a late requester row and its replacement under the same id", () => {
+    const directory = new LateArrivingDirectory();
+    const { pinned } = buildPinnedRequester(directory);
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (hostId) => directory.findById(hostId),
+        onDirectoryChanged: (listener) => directory.onChange(listener),
+      },
+      leases: null,
+    });
+    const { result } = renderHook(() => ({
+      id: useRequesterHostId(pinned),
+      row: useRequesterHost(pinned),
+    }));
+    expect(result.current).toEqual({ id: null, row: null });
+    act(() => directory.publishBootingLateHost());
+    expect(result.current).toEqual({
+      id: LATE_HOST_ID,
+      row: BOOTING_LATE_HOST,
+    });
+    act(() => directory.publishLateHost());
+    expect(result.current).toEqual({ id: LATE_HOST_ID, row: LATE_HOST });
+    const ready = result.current;
+    act(() => directory.emitUnchanged());
+    expect(result.current).toBe(ready);
   });
 
   it("publishes an owner-only change to cached remote directory entry consumers", () => {

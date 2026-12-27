@@ -162,6 +162,7 @@ import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
+import { historyWorktree } from "@/components/epics/__tests__/history-worktree-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
@@ -798,36 +799,6 @@ function resetImportedUnseenStore(): void {
   });
 }
 
-function historyWorktree(): WorktreeHostEntryV12 {
-  return {
-    worktreePath: "/worktrees/app/feature-history",
-    repoLabel: "acme/app",
-    repoIdentifier: { owner: "acme", repo: "app" },
-    branch: "feature/history",
-    inUse: false,
-    uncommittedCount: 0,
-    gitRemovable: true,
-    scripts: null,
-    lastActivityAt: null,
-    owners: [
-      {
-        epicId: "epic-from-history",
-        ownerKind: "chat",
-        ownerId: "chat-1",
-        updatedAt: 1,
-      },
-    ],
-    branchStatus: { ahead: 1, behind: 0, mergedIntoDefault: false },
-    createdAt: null,
-    prState: "open",
-    prNumber: 84,
-    prUrl: "https://github.com/acme/app/pull/84",
-    mergedHeadShaMatches: false,
-    submodules: [],
-    atBaseCommit: false,
-  };
-}
-
 /** Opens a row's right-click menu, which its ⋯ button also opens. */
 async function openRowMenu(): Promise<void> {
   fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
@@ -1436,7 +1407,7 @@ describe("<EpicsListPanel />", () => {
       historyItem({ id: "second", epicId: "second", title: "Second" }),
     ];
     testState.worktreesByEpicId = new Map([
-      ["epic-from-history", [historyWorktree()]],
+      ["epic-from-history", [historyWorktree("epic-from-history")]],
     ]);
     renderPanel("picker", "/");
 
@@ -3123,7 +3094,7 @@ describe("<EpicsListPanel />", () => {
 
   it("offers Sweep in the row's menu when the task owns worktrees", async () => {
     testState.worktreesByEpicId = new Map([
-      ["epic-from-history", [historyWorktree()]],
+      ["epic-from-history", [historyWorktree("epic-from-history")]],
     ]);
     renderPanel("page", "/");
     await openRowMenu();
@@ -3168,7 +3139,7 @@ describe("<EpicsListPanel />", () => {
 
   it("shows task PR pills without replacing the row navigation layer", async () => {
     testState.worktreesByEpicId = new Map([
-      ["epic-from-history", [historyWorktree()]],
+      ["epic-from-history", [historyWorktree("epic-from-history")]],
     ]);
     renderPanel("page", "/");
 
@@ -3188,7 +3159,7 @@ describe("<EpicsListPanel />", () => {
         "epic-from-history",
         [
           {
-            ...historyWorktree(),
+            ...historyWorktree("epic-from-history"),
             submodules: [
               {
                 repoIdentifier: { owner: "acme", repo: "shared" },
@@ -3464,7 +3435,9 @@ describe("<EpicsListPanel />", () => {
         title: "Second history item",
       }),
     ];
-    testState.worktreesByEpicId = new Map([["epic-two", [historyWorktree()]]]);
+    testState.worktreesByEpicId = new Map([
+      ["epic-two", [historyWorktree("epic-from-history")]],
+    ]);
     renderPanel("page", "/");
 
     await startSelectingTasks();
@@ -4884,7 +4857,7 @@ describe("<EpicsListPanel />", () => {
 
   it("closes an open Sweep target when the current user changes", async () => {
     testState.worktreesByEpicId = new Map([
-      ["epic-from-history", [historyWorktree()]],
+      ["epic-from-history", [historyWorktree("epic-from-history")]],
     ]);
     renderPanelView("page", "/");
 

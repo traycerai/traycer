@@ -81,6 +81,51 @@ export async function nextFrames(page: Page, count: number): Promise<void> {
 }
 
 /**
+ * Bound for a page-side condition wait, matching `expect.timeout` in
+ * `playwright.config.ts` so a stuck wait fails naming its condition instead of
+ * running out the test's 180-second timeout.
+ */
+export const CONDITION_TIMEOUT_MS = 10_000;
+
+/**
+ * Resolves once every finite time-driven CSS transition and animation has
+ * finished and two frames have been presented since. Endless animations
+ * (spinners, pulses) and scroll-driven timelines (`fade-more-below`) do not
+ * hold this up.
+ */
+export async function waitForFiniteAnimations(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () =>
+      document
+        .getAnimations()
+        .every(
+          (animation) =>
+            animation.playState !== "running" ||
+            !(animation.timeline instanceof DocumentTimeline) ||
+            animation.effect === null ||
+            animation.effect.getComputedTiming().iterations === Infinity,
+        ),
+    undefined,
+    { polling: "raf", timeout: CONDITION_TIMEOUT_MS },
+  );
+  await nextFrames(page, 2);
+}
+
+/**
+ * Waits for an overlay (`dialog`, `menu`, popover, sheet or hover card) to be
+ * visible and finish its finite entry animations before measuring layout boxes
+ * or dispatching pointer input by coordinates.
+ */
+export async function settledLayer(
+  page: Page,
+  layer: Locator,
+): Promise<Locator> {
+  await layer.waitFor({ state: "visible", timeout: CONDITION_TIMEOUT_MS });
+  await waitForFiniteAnimations(page);
+  return layer;
+}
+
+/**
  * Every tile the canvas's error boundary caught on `page` from now on, as the
  * boundary logs it. A crashed tile draws its fallback, which a check of what
  * stays on screen can miss when another surface still draws the same parts.

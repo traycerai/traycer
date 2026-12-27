@@ -67,6 +67,7 @@ const fixture = vi.hoisted(() => ({
   releaseConfirmation: null as (() => void) | null,
   /** Frames the handlers asked the jar-plane registry to put on a host. */
   hostFrames: [] as string[],
+  delivery: new Map([["local", true]]),
   trustedCertificates: [] as string[],
   /**
    * The jar port registration handed the jar-plane registry - the ledgered
@@ -221,6 +222,7 @@ vi.mock("../../app/cert-trust", () => ({
 
 vi.mock("../../browser-view/browser-view-manager", () => ({
   BrowserViewManager: class {
+    readonly windows = { ensureResetListener: vi.fn() };
     constructor(_options: unknown) {}
 
     readClearSiteTarget(): string {
@@ -363,9 +365,14 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     sendForgetRemotePartitionCookies(): boolean {
       return false;
     }
-    forgetLoginsOnEveryHost(): number {
-      fixture.hostFrames.push("forgetLogins");
-      return 0;
+    prepareForgetLogins() {
+      const hosts = [...fixture.delivery.keys()];
+      return () => {
+        fixture.hostFrames.push("forgetLogins");
+        return new Map(
+          hosts.map((id) => [id, fixture.delivery.get(id) ?? null]),
+        );
+      };
     }
     reportGuestsClosed(): void {}
 
@@ -688,6 +695,7 @@ describe("clear-site IPC jar targeting", () => {
     fixture.deferConfirmations = false;
     fixture.releaseConfirmation = null;
     fixture.hostFrames = [];
+    fixture.delivery = new Map([["local", true]]);
     fixture.trustedCertificates = [];
     fixture.jar = null;
     fixture.captureResult = null;
@@ -732,10 +740,243 @@ describe("clear-site IPC jar targeting", () => {
     expect(fixture.forgottenOrigins).toEqual(["example.com"]);
   });
 
+  it("completes Remove all locally when signed in with no open browser connections", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
+    fixture.delivery.clear();
+    const { browserForgetLedgerDigestForHost } =
+      await import("../../browser-view/storage/browser-forget-ledger");
+    await expect(
+      invokeHandler("browserViewForgetLogins", undefined),
+    ).resolves.toBe(true);
+    expect(fixture.jarClears).toEqual([accountPartition("user-a")]);
+    expect(
+      browserForgetLedgerDigestForHost(LEDGER_HOST_ID).forgetAllAt,
+    ).not.toBeNull();
+  });
+
+  it("rejects Remove all if only one of two connected computers was told", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
+    fixture.delivery.set("other", false);
+    await expect(
+      invokeHandler("browserViewForgetLogins", undefined),
+    ).rejects.toThrow("Could not send");
+    expect(fixture.jarClears).toEqual([accountPartition("user-a")]);
+  });
+
+  async function directWindows(initial: "ready" | "pending") {
+    const { registerBrowserViewIpc } = await import("../browser-view-ipc");
+    const { RunnerHostInvoke } =
+      await import("../../../ipc-contracts/ipc-channels");
+    if (initial === "ready") fixture.authSnapshot = verifiedAs("user-a");
+    const bridge = makeBridge();
+    registerBrowserViewIpc(bridge as never);
+    const forget = findInvokeHandler(
+      bridge,
+      RunnerHostInvoke.browserViewForgetLogins,
+    );
+    const report = findInvokeHandler(
+      bridge,
+      RunnerHostInvoke.browserViewDirectRemoval,
+    );
+    const windows = new Set(["first", "second"]);
+    const requests: string[] = [];
+    const answer = (windowId: string, data: object) => {
+      bridge.resolveSenderWindowId.mockReturnValue(windowId);
+      return report({}, data);
+    };
+    const open = (
+      windowId: string,
+      hostId: string,
+      streamId: string,
+      userId: string,
+    ) => answer(windowId, { kind: "open", hostId, streamId, userId });
+    bridge.safeSendToWindow.mockImplementation(
+      (
+        windowId: string,
+        _channel: string,
+        payload: { streamId: string; requestId: string },
+      ) => {
+        requests.push(payload.streamId);
+        if (!windows.has(windowId)) return false;
+        const { requestId } = payload;
+        if (answer(windowId, { kind: "claim", requestId }) === true) {
+          answer(windowId, {
+            kind: "result",
+            requestId,
+            sent: payload.streamId !== "failed",
+          });
+        }
+        return true;
+      },
+    );
+    return {
+      bridge,
+      open,
+      answer,
+      requests,
+      windows,
+      remove: () => forget({}, undefined),
+    };
+  }
+
+  it("assigns one direct stream across tasks and windows, skipping main's send and another account", async () => {
+    const { open, requests, remove } = await directWindows("ready");
+    open("first", "local", "fallback", "user-a");
+    open("first", "team", "other", "user-b");
+    open("second", "team", "second-task", "user-a");
+    open("second", "team", "third-task", "user-a");
+    open("first", "team", "fourth-task", "user-a");
+    expect(await remove()).toBe(true);
+    expect(requests).toEqual(["second-task"]);
+  });
+
+  it("uses an existing stream once its dial account is verified and ignores other accounts", async () => {
+    const { open, requests, remove } = await directWindows("pending");
+    open("first", "team", "one", "user-a");
+    open("second", "elsewhere", "other", "user-b");
+    signInAs("user-a");
+    await vi.waitFor(() => expect(fixture.account).toBe("user-a"));
+    expect(await remove()).toBe(true);
+    expect(requests).toEqual(["one"]);
+    signInAs("user-b");
+    await vi.waitFor(() => expect(fixture.account).toBe("user-b"));
+    expect(await remove()).toBe(true);
+    expect(requests).toEqual(["one", "other"]);
+  });
+
+  it("chooses a surviving original stream if another closes before assignment", async () => {
+    const { open, answer, requests, remove } = await directWindows("ready");
+    open("first", "team", "gone", "user-a");
+    open("second", "team", "live", "user-a");
+    fixture.deferConfirmations = true;
+    const pending = remove();
+    const confirm = await raisedConfirmation();
+    answer("first", { kind: "close", streamId: "gone" });
+    confirm();
+    expect(await pending).toBe(true);
+    expect(requests).toEqual(["live"]);
+  });
+
+  it("counts the lost main connection even when the window reaches another computer", async () => {
+    const { open, requests, remove } = await directWindows("ready");
+    open("first", "team", "live", "user-a");
+    fixture.deferConfirmations = true;
+    const pending = remove();
+    const confirm = await raisedConfirmation();
+    fixture.delivery.clear();
+    confirm();
+    await expect(pending).rejects.toThrow("Could not send");
+    expect(requests).toEqual(["live"]);
+  });
+
+  it("expires unclaimed and unanswered assignments together and refuses late replies", async () => {
+    const { open, answer, bridge, remove } = await directWindows("ready");
+    open("first", "team", "one", "user-a");
+    open("second", "other", "two", "user-a");
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<string>();
+    bridge.safeSendToWindow.mockImplementation(
+      (windowId: string, _channel: string, payload: { requestId: string }) => {
+        (windowId === "first" ? first : second).resolve(payload.requestId);
+        return true;
+      },
+    );
+    vi.useFakeTimers();
+    try {
+      const pending = expect(remove()).rejects.toThrow("Could not send");
+      const [unclaimed, claimed] = await Promise.all([
+        first.promise,
+        second.promise,
+      ]);
+      expect(answer("second", { kind: "claim", requestId: claimed })).toBe(
+        true,
+      );
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(answer("first", { kind: "claim", requestId: unclaimed })).toBe(
+        false,
+      );
+      expect(
+        answer("second", { kind: "result", requestId: claimed, sent: true }),
+      ).toBe(false);
+      await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("settles an outstanding request on disconnect and refuses late or mismatched answers", async () => {
+    const { open, answer, bridge, remove } = await directWindows("ready");
+    open("first", "team", "one", "user-a");
+    const assigned = Promise.withResolvers<string>();
+    bridge.safeSendToWindow.mockImplementationOnce(
+      (_window: string, _channel: string, payload: { requestId: string }) => {
+        assigned.resolve(payload.requestId);
+        return true;
+      },
+    );
+    const pending = remove();
+    const requestId = await assigned.promise;
+    expect(answer("second", { kind: "claim", requestId })).toBe(false);
+    expect(answer("first", { kind: "claim", requestId })).toBe(true);
+    expect(answer("first", { kind: "claim", requestId })).toBe(false);
+    answer("first", { kind: "close", streamId: "one" });
+    await expect(pending).rejects.toThrow("Could not send");
+    expect(answer("first", { kind: "result", requestId, sent: true })).toBe(
+      false,
+    );
+  });
+
+  it("keeps sending to other computers after one direct write fails without assigning a duplicate", async () => {
+    const { open, requests, remove } = await directWindows("ready");
+    fixture.delivery.clear();
+    open("first", "one", "failed", "user-a");
+    open("second", "one", "duplicate", "user-a");
+    open("second", "two", "success", "user-a");
+    await expect(remove()).rejects.toThrow("Could not send");
+    expect(requests).toEqual(["failed", "success"]);
+  });
+
+  it("ignores cancellation and reports the only connected computer lost during confirmation", async () => {
+    const { open, requests, remove, windows } = await directWindows("ready");
+    fixture.delivery.clear();
+    open("first", "team", "one", "user-a");
+    fixture.confirmAnswer = 0;
+    expect(await remove()).toBe(false);
+    expect(requests).toEqual([]);
+    fixture.confirmAnswer = 1;
+    fixture.deferConfirmations = true;
+    const pending = remove();
+    const confirm = await raisedConfirmation();
+    windows.delete("first");
+    confirm();
+    await expect(pending).rejects.toThrow("Could not send");
+  });
+
+  it("does not reuse a replaced direct registration or follow it across an account switch", async () => {
+    const { open, answer, requests, remove } = await directWindows("ready");
+    open("first", "team", "one", "user-a");
+    fixture.deferConfirmations = true;
+    const pending = remove();
+    const confirm = await raisedConfirmation();
+    answer("first", { kind: "close", streamId: "one" });
+    open("first", "team", "replacement", "user-a");
+    confirm();
+    await expect(pending).rejects.toThrow("Could not send");
+    expect(requests).toEqual([]);
+    const again = remove();
+    const accept = await raisedConfirmation();
+    signInAs("user-b");
+    accept();
+    expect(await again).toBe(false);
+    expect(requests).toEqual([]);
+  });
+
   it("forgets ALL logins from the ephemeral jar too when saving is off", async () => {
     fixture.activePartition = fixture.ephemeralPartition;
 
-    await invokeHandler("browserViewForgetLogins", undefined);
+    await expect(
+      invokeHandler("browserViewForgetLogins", undefined),
+    ).resolves.toBe(true);
 
     // The ephemeral jar is not `persist:`, but it outlives the toggle for the
     // whole process run: without this the user clicks "Forget all browser
@@ -823,10 +1064,13 @@ describe("clear-site IPC jar targeting", () => {
     );
   });
 
-  it("forgets from the one shared jar when saving is on", async () => {
-    await invokeHandler("browserViewForgetLogins", undefined);
+  it("completes Remove all on the shared jar when signed out with saving on", async () => {
+    await expect(
+      invokeHandler("browserViewForgetLogins", undefined),
+    ).resolves.toBe(true);
 
     expect(fixture.jarClears).toEqual([fixture.durablePartition]);
+    expect(fixture.hostFrames).toEqual([]);
     expect(fixture.forgetAllResets).toBe(1);
   });
 
@@ -881,6 +1125,9 @@ describe("clear-site IPC jar targeting", () => {
     await invokeHandler("browserViewForgetLogins", undefined);
 
     expect(fixture.confirmations).toEqual(["Remove all website sessions?"]);
+    expect(fixture.confirmationMessages).toEqual([
+      "Remove your saved website sessions here, on your personal computers and sandboxes, and on the team computers you are connected to?",
+    ]);
     expect(fixture.jarClears).toEqual([]);
     expect(fixture.forgetAllResets).toBe(0);
     expect(fixture.tabRecreations).toBe(0);
@@ -1345,18 +1592,13 @@ describe("clear-site IPC jar targeting", () => {
     const ledgerDir = await mkdtemp(join(tmpdir(), "forget-ledger-"));
     const ledgerPath = join(ledgerDir, "browser-forget-ledger.json");
     await ledger.initBrowserForgetLedger(ledgerPath);
-    const { registerBrowserViewIpc } = await import("../browser-view-ipc");
     const { RunnerHostInvoke } =
       await import("../../../ipc-contracts/ipc-channels");
-    const bridge = makeBridge();
-    registerBrowserViewIpc(bridge as never);
+    const { bridge, open, requests, remove } = await directWindows("ready");
+    open("first", "team", "direct", "user-a");
     const clearSaved = findInvokeHandler(
       bridge,
       RunnerHostInvoke.browserViewClearSavedLoginSite,
-    );
-    const forgetAll = findInvokeHandler(
-      bridge,
-      RunnerHostInvoke.browserViewForgetLogins,
     );
     await vi.waitFor(() => expect(fixture.account).toBe("user-a"));
     // A site clear holds the jar, so a switch asked for now waits behind it.
@@ -1372,7 +1614,7 @@ describe("clear-site IPC jar targeting", () => {
       entered: writing.resolve,
       release: release.promise,
     };
-    const forgetting = forgetAll({}, undefined);
+    const forgetting = remove();
     await writing.promise;
     const barriersBeforeSwitch = fixture.barrierRequests;
     signInAs("user-b");
@@ -1388,7 +1630,9 @@ describe("clear-site IPC jar targeting", () => {
     );
     fixture.releaseSiteClear?.();
     await clearing;
-    expect(await forgetting).toBe(true);
+    await expect(forgetting).rejects.toThrow("Could not send");
+    expect(requests).toEqual([]);
+    expect(fixture.hostFrames).toEqual([]);
     await vi.waitFor(() => expect(fixture.account).toBe("user-b"));
 
     expect(fixture.suppressedUnder).not.toContain("user-b");

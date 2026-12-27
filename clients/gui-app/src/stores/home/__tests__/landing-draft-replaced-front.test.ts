@@ -727,24 +727,6 @@ describe("a replacement after an open draft is deleted", () => {
     expectLayout([{ kind: "draft", id: next.draftId }, task, x], task, null);
   });
 
-  it("restores the background replacement without leaving Home", async () => {
-    useLayoutStore.setState({ overrides: { homeTab: { shown: "shown" } } });
-    const stream = await loadRows([
-      landingDocument("home-a", 1, "home draft text"),
-    ]);
-    vi.useFakeTimers();
-    openTab("home-a", "home draft text");
-    const x = addTaskTab("home-task-x");
-    selectRef({ kind: "home", id: "home" });
-    const next = replacementOf("home-a-next", "home-a", "home replacement");
-    emitUpsert(stream, next, 1);
-    await flushFrameWork(2);
-    emitDelete(stream, "home-a", 2);
-    await flushFrameWork(20);
-
-    expectLayout([{ kind: "draft", id: next.draftId }, x], null, null);
-  });
-
   it("restores an omitted draft's place after a reload and another host's tombstone", async () => {
     await loadOldDraft();
     vi.useFakeTimers();

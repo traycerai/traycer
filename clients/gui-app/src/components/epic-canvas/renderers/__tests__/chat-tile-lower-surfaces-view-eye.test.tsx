@@ -2,7 +2,7 @@
  * A chat's view eye floats over its conversation (`CourierFloatingEye`), not
  * inside the composer or any lower surface. Lower surfaces draw no eye in any
  * state (writable composer, viewer read-only row, read-only copy, no message
- * input, state line, full question card, restored draft). Under a subagent's
+ * input, state line, full question card, new task). Under a subagent's
  * open conversation the floating eye is hidden. Across a view switch from a
  * focused eye, the same button keeps focus and a full question card taking the
  * composer's place yields its auto-focus.
@@ -100,12 +100,8 @@ import {
   CourierFloatingEye,
   CourierViewEyeScope,
 } from "@/components/courier/courier-detailed-view-toggle";
-import {
-  RestoredChatComposerOwner,
-  RestoredChatComposerSnapshot,
-} from "@/components/chat/composer/restored-chat-composer";
+import { OpeningChatComposerOwner } from "@/components/chat/composer/opening-chat-composer";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   PaneActivationFocusIntentContext,
@@ -185,7 +181,7 @@ afterEach(() => {
 });
 
 /**
- * `outside` wraps the chat's eye scope, as the restored draft's owner does in
+ * `outside` wraps the chat's eye scope, as the new task's owner does in
  * the app: its dock draws the composer beside the chat, not inside the scope.
  */
 function render(
@@ -581,40 +577,37 @@ describe("the view eye in a chat tile's lower surface", () => {
     });
   });
 
-  it("draws no eye inside a restored draft's composer, keeping only the floating eye", () => {
+  it("draws no eye inside a new task's composer, keeping only the floating eye", () => {
     const tile = {
       epicId: EPIC_ID,
       chatId: CHAT,
       viewTabId: "tab-1",
       tileInstanceId: "tile-1",
     };
-    const binding: BoundRestoredChatDraft = {
+    const binding = {
       tile,
       hostId: HOST,
-      canRetain: () => true,
-      mayConfirm: () => true,
-      mayEdit: () => true,
     };
 
     render(
       <ComposerStartupTileContext value={tile}>
         <CourierFloatingEye hidden={false} dock={null} />
-        <RestoredChatComposerSnapshot tile={tile} verdict="writable" />
         <ChatLowerInteractionSurfaces {...props({}, {})} />
       </ComposerStartupTileContext>,
       "bot",
       (inner) => (
-        <RestoredChatComposerOwner
-          binding={binding}
-          showPending
-          liveRouteMatches
-          livePresented
-          maySettle
+        <OpeningChatComposerOwner
+          tile={binding.tile}
+          hostId={binding.hostId}
+          preLive={null}
+          topJoin={null}
+          routeMatches
+          presented
           liveReadOnly={false}
           composing={false}
         >
           {inner}
-        </RestoredChatComposerOwner>
+        </OpeningChatComposerOwner>
       ),
     );
 
@@ -632,7 +625,7 @@ describe("the view eye in a chat tile's lower surface", () => {
     ).toBeNull();
   });
 
-  it("squares only the top-right corner of a restored draft's composer under the pill alone", () => {
+  it("squares only the top-right corner of a new task's composer under the pill alone", () => {
     useLayoutStore.getState().applyPreset("compact");
     const tile = {
       epicId: EPIC_ID,
@@ -640,44 +633,39 @@ describe("the view eye in a chat tile's lower surface", () => {
       viewTabId: "tab-1",
       tileInstanceId: "tile-1",
     };
-    const binding: BoundRestoredChatDraft = {
+    const binding = {
       tile,
       hostId: HOST,
-      canRetain: () => true,
-      mayConfirm: () => true,
-      mayEdit: () => true,
     };
 
     render(
       <ComposerStartupTileContext value={tile}>
-        <RestoredChatComposerSnapshot tile={tile} verdict="writable" />
         <ChatLowerInteractionSurfaces {...props({}, { todo: SAMPLE_TODO })} />
       </ComposerStartupTileContext>,
       "bot",
       (inner) => (
-        <RestoredChatComposerOwner
-          binding={binding}
-          showPending
-          liveRouteMatches
-          livePresented
-          maySettle
+        <OpeningChatComposerOwner
+          tile={binding.tile}
+          hostId={binding.hostId}
+          preLive={null}
+          topJoin={null}
+          routeMatches
+          presented
           liveReadOnly={false}
           composing={false}
         >
           {inner}
-        </RestoredChatComposerOwner>
+        </OpeningChatComposerOwner>
       ),
     );
 
-    const restoredDock = document.querySelector(
-      "[data-restored-chat-composer]",
-    );
+    const restoredDock = document.querySelector("[data-opening-chat-composer]");
     if (!(restoredDock instanceof HTMLElement)) {
-      throw new Error("expected [data-restored-chat-composer]");
+      throw new Error("expected [data-opening-chat-composer]");
     }
     const shell = restoredDock.querySelector("[data-composer-shell]");
     if (!(shell instanceof HTMLElement)) {
-      throw new Error("expected [data-composer-shell] inside restored slot");
+      throw new Error("expected [data-composer-shell] inside opening slot");
     }
     const overlay = restoredDock.closest("[data-chat-lower-surfaces-overlay]");
     if (!(overlay instanceof HTMLElement)) {

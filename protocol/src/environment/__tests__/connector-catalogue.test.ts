@@ -34,15 +34,15 @@ describe("connector catalogue provider mapping", () => {
     }
   });
 
-  it("keeps Telegram and webhook scoped to bots", () => {
+  it("keeps Telegram, webhook and Traycer scoped to bots", () => {
     const botScopedIds = CONNECTOR_SERVICE_ONLY_CATALOGUE.filter(
       (entry) => entry.connectScope === "bot",
     ).map((entry) => entry.id);
 
-    expect(botScopedIds).toEqual(["telegram", "webhook"]);
+    expect(botScopedIds).toEqual(["telegram", "webhook", "traycer"]);
   });
 
-  it("lists Teams and Discord under Productivity, Telegram and webhook nowhere", () => {
+  it("gives each service-only entry its category, and Traycer none", () => {
     expect(
       Object.fromEntries(
         CONNECTOR_SERVICE_ONLY_CATALOGUE.map(({ id, category }) => [
@@ -53,8 +53,9 @@ describe("connector catalogue provider mapping", () => {
     ).toEqual({
       discord: "Productivity",
       teams: "Productivity",
-      telegram: null,
-      webhook: null,
+      telegram: "Productivity",
+      webhook: "Development",
+      traycer: null,
     });
   });
 });

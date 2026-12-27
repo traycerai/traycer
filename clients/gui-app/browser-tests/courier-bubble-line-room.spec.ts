@@ -335,7 +335,7 @@ const ROW_HEIGHTS: Record<
     "message-20#running-two": 58,
     "message-21": 68,
     "message-22": 112,
-    "message-23": 220,
+    "message-23": 244,
     "message-24": 58,
     "message-25": 68,
   },
@@ -344,24 +344,24 @@ const ROW_HEIGHTS: Record<
     "message-1": 65,
     "message-1#answered-question": 50,
     "message-2": 166,
-    "message-3": 106,
+    "message-3": 130,
     "message-3#pair-second": 130,
-    "message-4": 106,
+    "message-4": 130,
     "message-5": 193.6,
     "message-6": 262.6,
     "message-7": 170,
-    "message-8": 115,
+    "message-8": 139,
     "message-9": 130,
-    "message-10": 106,
+    "message-10": 130,
     "message-11": 65,
     "message-12": 198,
     "message-13": 130,
-    "message-14": 113,
-    "message-15": 65,
+    "message-14": 137,
+    "message-15": 89,
     "message-16": 131,
-    "message-17": 113,
+    "message-17": 137,
     "message-18": 149,
-    "message-19": 85,
+    "message-19": 109,
     "message-20": 65,
     "message-20#running-three": 58,
     "message-20#running-two": 58,
@@ -375,6 +375,8 @@ const ROW_HEIGHTS: Record<
 const RUNNING_ROW_INDEX = 20;
 
 async function openAt(page: Page, query: string): Promise<void> {
+  // June messages have a month and day, with no year, on this date.
+  await page.clock.setFixedTime(new Date("2026-07-01T12:00:00Z"));
   await page.goto(`${fixture("courier-bubble-line-room")}${query}`);
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,

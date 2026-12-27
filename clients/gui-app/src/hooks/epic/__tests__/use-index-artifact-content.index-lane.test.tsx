@@ -6,17 +6,27 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   waitFor,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { useArtifactTabAnswer } from "@/components/epic-canvas/canvas/use-artifact-tab-answer";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useConfirmedArtifactRow } from "../use-confirmed-artifact-row";
+import { TASK_ROOT } from "@/stores/epics/artifact-index/artifact-index-tree";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
+import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import {
-  useIndexArtifactContent,
+  entryOf,
+  SORT_BY_NAME,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  useDisplayedIndexArtifactContent,
   useIndexPagePlacement,
   type IndexContentReader,
 } from "@/hooks/epic/use-index-artifact-content";
@@ -123,7 +133,7 @@ async function mountPlacement() {
   // The tile's own content hook holds the pin the placement reads.
   const view = renderHook(
     () => {
-      useIndexArtifactContent("page");
+      useDisplayedIndexArtifactContent("page");
       return useIndexPagePlacement("page", { treePath: "page" });
     },
     {
@@ -141,7 +151,7 @@ async function mountPlacement() {
 }
 
 function mountHook() {
-  return renderHook(() => useIndexArtifactContent("page"), {
+  return renderHook(() => useDisplayedIndexArtifactContent("page"), {
     wrapper: (props) => (
       <rig.Wrapper>
         <WhenSessionOpen>{props.children}</WhenSessionOpen>
@@ -150,7 +160,82 @@ function mountHook() {
   });
 }
 
-describe("useIndexArtifactContent on the index lane", () => {
+type PageKind = "canvas" | "html" | "spec";
+
+function seedPage(kind: PageKind, title: string): void {
+  const entry = entryOf("page", { kind, title });
+  rig.lane.upsert([
+    kind === "spec"
+      ? entry
+      : {
+          artifact: { ...entry.artifact, layout: "folder" },
+          content: HEAD,
+        },
+  ]);
+}
+
+function ObjectBody(): ReactNode {
+  const content = useDisplayedIndexArtifactContent("page");
+  return content?.state === "shown" && content.shown.answered
+    ? content.shown.row.artifact.title
+    : "waiting";
+}
+
+function MarkdownBody(): ReactNode {
+  const { pin, confirmed } = useConfirmedArtifactRow(
+    useArtifactIndexSession(),
+    "page",
+  );
+  return confirmed && pin?.state === "live"
+    ? pin.row.artifact.title
+    : "waiting";
+}
+
+function SelectedTab({
+  kind,
+}: {
+  readonly kind: PageKind | "chat";
+}): ReactNode {
+  const answer = useArtifactTabAnswer(
+    { instanceId: kind, type: kind, id: kind === "chat" ? "chat" : "page" },
+    { isSelfDeleted: false, isPendingCreate: false, bodyHeld: false },
+  );
+  if (kind === "chat") return "chat";
+  if (answer !== "present") return answer;
+  return kind === "spec" ? <MarkdownBody /> : <ObjectBody />;
+}
+
+const rootView = {
+  sort: SORT_BY_NAME,
+  expanded: new Set<string>(),
+  writes: NO_INDEX_WRITES,
+};
+
+function OpenTask(): ReactNode {
+  const [selected, select] = useState<PageKind | null>(null);
+  const tree = useArtifactIndexTree(
+    useArtifactIndexSession(),
+    rootView,
+    TASK_ROOT,
+  );
+  const { setWindow } = tree;
+  useEffect(() => {
+    setWindow({ start: 0, end: 1 });
+  }, [setWindow]);
+  const row = tree.rowAt(0);
+  if (selected !== null) return <SelectedTab kind={selected} />;
+  if (row?.kind !== "artifact") return null;
+  const { kind, title } = row.row.artifact;
+  if (kind !== "canvas" && kind !== "html" && kind !== "spec")
+    throw new Error("Unexpected page kind");
+  return (
+    <button type="button" onClick={() => select(kind)}>
+      {title}
+    </button>
+  );
+}
+
+describe("useDisplayedIndexArtifactContent on the index lane", () => {
   beforeEach(() => {
     rig = createIndexLaneRig({
       epicId: EPIC_ID,
@@ -167,6 +252,73 @@ describe("useIndexArtifactContent on the index lane", () => {
     resetSessionReads();
     mocks.client = null;
   });
+
+  it.each(["canvas", "spec"] as const)(
+    "mounts a restored %s body when its first row arrives after render",
+    async (kind) => {
+      seedPage(kind, "Restored");
+      rig.lane.mode = "queued";
+      const tab = (type: typeof kind | "chat") => (
+        <rig.Wrapper>
+          <WhenSessionOpen>
+            <SelectedTab kind={type} />
+          </WhenSessionOpen>
+        </rig.Wrapper>
+      );
+      const view = render(tab(kind));
+      await waitFor(() =>
+        expect(rig.lane.session.sentOfKind("pin")).toHaveLength(1),
+      );
+      expect(view.container.textContent).toBe("pending");
+      act(() => {
+        rig.lane.mode = "sync";
+        rig.lane.flush();
+      });
+      await waitFor(() => expect(view.container.textContent).toBe("Restored"));
+      act(() => rig.lane.setIndexConfirmed(false));
+      expect(view.container.textContent).toBe("waiting");
+      act(() => rig.lane.setIndexConfirmed(true));
+      await waitFor(() => expect(view.container.textContent).toBe("Restored"));
+      view.rerender(tab("chat"));
+      expect(view.container.textContent).toBe("chat");
+      view.rerender(tab(kind));
+      await waitFor(() => expect(view.container.textContent).toBe("Restored"));
+    },
+  );
+
+  it.each(["canvas", "html", "spec"] as const)(
+    "opens %s on the first click in a confirmed task when the tab answer arrives after render",
+    async (kind) => {
+      seedPage(kind, "First page");
+      const view = render(
+        <rig.Wrapper>
+          <WhenSessionOpen>
+            <OpenTask />
+          </WhenSessionOpen>
+        </rig.Wrapper>,
+      );
+      const button = await view.findByRole("button", { name: "First page" });
+      const session =
+        getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+      expect(session?.store.getState().indexConfirmed).toBe(true);
+      expect(rig.lane.session.sentOfKind("pin")).toHaveLength(0);
+      rig.lane.mode = "queued";
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(rig.lane.session.sentOfKind("pin").at(-1)?.pins).toEqual([
+          { artifactId: "page", grade: "row" },
+        ]),
+      );
+      expect(view.container.textContent).toBe("pending");
+      act(() => {
+        rig.lane.mode = "sync";
+        rig.lane.flush();
+      });
+      await waitFor(() =>
+        expect(view.container.textContent).toBe("First page"),
+      );
+    },
+  );
 
   it("hands out one reader through confirmed, local and unavailable answers of one authority", async () => {
     rig.lane.upsert([headEntry(HEAD)]);
@@ -238,7 +390,10 @@ describe("useIndexArtifactContent on the index lane", () => {
   it("names two artifacts' readers apart even when they hold the same content", async () => {
     rig.lane.upsert([headEntryOf("x", HEAD), headEntryOf("y", HEAD)]);
     const view = renderHook(
-      () => [useIndexArtifactContent("x"), useIndexArtifactContent("y")],
+      () => [
+        useDisplayedIndexArtifactContent("x"),
+        useDisplayedIndexArtifactContent("y"),
+      ],
       {
         wrapper: (props) => (
           <rig.Wrapper>
@@ -272,8 +427,11 @@ describe("useIndexArtifactContent on the index lane", () => {
     });
     expect(view.result.current?.state).toBe("shown");
 
-    act(() => {
+    // The reopened records lane is served a microtask later.
+    await act(async () => {
       rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
+      await Promise.resolve();
     });
 
     expect(view.result.current?.state).toBe("unavailable");
@@ -290,7 +448,7 @@ describe("useIndexArtifactContent on the index lane", () => {
     const handed = new Map<string, IndexContentReader>();
 
     function Viewer(props: { readonly name: string }): ReactNode {
-      const held = useIndexArtifactContent("page");
+      const held = useDisplayedIndexArtifactContent("page");
       if (held?.state === "shown") handed.set(props.name, held.shown.reader);
       return null;
     }
@@ -516,42 +674,38 @@ describe("useIndexArtifactContent on the index lane", () => {
   });
 
   describe("a page's placement", () => {
-    it("retires a demand the first time the artifact leaves the page's folder, and never takes it up again", async () => {
+    it("holds only while the artifact is in the page's folder", async () => {
       rig.lane.upsert([headEntry(HEAD)]);
       const placement = await mountPlacement();
-      const retiring = placement.retireOnLoss(new AbortController().signal);
+      expect(placement.holds()).toBe(true);
 
-      act(() => {
-        rig.lane.upsert([headEntry(HEAD)]);
-      });
-      expect(retiring.aborted).toBe(false);
       act(() => {
         rig.lane.upsert([headEntryIn("elsewhere")]);
       });
-      expect(retiring.aborted).toBe(true);
+      expect(placement.holds()).toBe(false);
       act(() => {
         rig.lane.upsert([headEntry(HEAD)]);
       });
-
       expect(placement.holds()).toBe(true);
-      expect(retiring.aborted).toBe(true);
-      expect(placement.retireOnLoss(new AbortController().signal).aborted).toBe(
-        false,
-      );
     });
 
-    it("hands back an already retired demand while the artifact is not in the page's folder", async () => {
+    it("does not hold on a place answered before the index was last confirmed", async () => {
       rig.lane.upsert([headEntry(HEAD)]);
       const placement = await mountPlacement();
 
+      rig.lane.mode = "queued";
       act(() => {
-        rig.lane.upsert([headEntryIn("elsewhere")]);
+        rig.lane.setIndexConfirmed(false);
+        rig.lane.setIndexConfirmed(true);
       });
-
       expect(placement.holds()).toBe(false);
-      expect(placement.retireOnLoss(new AbortController().signal).aborted).toBe(
-        true,
-      );
+
+      await waitFor(() => {
+        act(() => {
+          rig.lane.flush();
+        });
+        expect(placement.holds()).toBe(true);
+      });
     });
   });
 });

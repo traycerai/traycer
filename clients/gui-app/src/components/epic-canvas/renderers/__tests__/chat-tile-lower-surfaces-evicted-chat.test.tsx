@@ -88,6 +88,7 @@ const poolActionHarness = vi.hoisted(() => {
       attachTaskEnvironment: vi.fn(),
     },
     directory: {
+      awaitsFirstListing: () => false,
       knownHostIds: () => [],
       getLocalHostId: () => null,
       refresh: vi.fn(),

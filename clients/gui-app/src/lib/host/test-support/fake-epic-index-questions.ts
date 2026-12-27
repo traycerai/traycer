@@ -128,8 +128,8 @@ export interface FakeEpicIndexQuestions {
   /** Every later request of the question fails with a host error. */
   readonly fail: (name: EpicIndexQuestionName, message: string) => void;
 
-  /** Whether the host's directory row supplies an RPC address. */
-  readonly setEndpoint: (present: boolean) => void;
+  /** Whether the host has an RPC address, or its directory row is missing. */
+  readonly setEndpoint: (present: boolean | "missing") => void;
   /**
    * The next request of the question is held: it is received at once and
    * answered only when the returned `release` is called with its reply.
@@ -137,6 +137,7 @@ export interface FakeEpicIndexQuestions {
   readonly holdNext: <Name extends EpicIndexQuestionName>(
     name: Name,
   ) => {
+    readonly requested: Promise<QuestionContracts[Name]["request"]>;
     readonly release: (response: QuestionContracts[Name]["response"]) => void;
   };
   /** One question's requests received so far, in order. */
@@ -169,9 +170,11 @@ export function createFakeEpicIndexQuestions(
   const arrivals: unknown[] = [];
   const answers: { [Name in EpicIndexQuestionName]?: Answer<Name> } = {};
   const failures = new Map<EpicIndexQuestionName, string>();
-  const heldPromises: {
+  const heldAnswers: {
     [Name in EpicIndexQuestionName]: Array<
-      Promise<QuestionContracts[Name]["response"]>
+      (
+        request: QuestionContracts[Name]["request"],
+      ) => Promise<QuestionContracts[Name]["response"]>
     >;
   } = {
     resolvePaths: [],
@@ -199,9 +202,11 @@ export function createFakeEpicIndexQuestions(
       const request = contract.request.parse(raw);
       received[name].push(request);
       arrivals.push(request);
-      const held = heldPromises[name].shift();
+      const held = heldAnswers[name].shift();
       if (held !== undefined) {
-        return held.then((response) => contract.response.parse(response));
+        return held(request).then((response) =>
+          contract.response.parse(response),
+        );
       }
       const failure = failures.get(name);
       if (failure !== undefined) throw new Error(failure);
@@ -215,7 +220,7 @@ export function createFakeEpicIndexQuestions(
     };
   }
 
-  let hostEntry: HostDirectoryEntry = mockLocalHostEntry;
+  let hostEntry: HostDirectoryEntry | null = mockLocalHostEntry;
   const rowListeners = new Set<() => void>();
   let registryInstalled = false;
   const spine = new HostClient<HostRpcRegistry>({
@@ -224,7 +229,7 @@ export function createFakeEpicIndexQuestions(
     schedulingPolicy: hostRpcSchedulingPolicy,
     findHostById: (hostId) => {
       if (hostId === mockLocalHostEntry.hostId) return hostEntry;
-      if (hostId === SECOND_HOST_ID) {
+      if (hostId === SECOND_HOST_ID && hostEntry !== null) {
         return { ...hostEntry, hostId: SECOND_HOST_ID };
       }
       return null;
@@ -281,10 +286,13 @@ export function createFakeEpicIndexQuestions(
       failures.set(name, message);
     },
     setEndpoint: (present) => {
-      hostEntry = {
-        ...mockLocalHostEntry,
-        websocketUrl: present ? mockLocalHostEntry.websocketUrl : null,
-      };
+      hostEntry =
+        present === "missing"
+          ? null
+          : {
+              ...mockLocalHostEntry,
+              websocketUrl: present ? mockLocalHostEntry.websocketUrl : null,
+            };
       if (!registryInstalled) {
         registryInstalled = true;
         installHostConnectionRegistrySource({
@@ -302,15 +310,15 @@ export function createFakeEpicIndexQuestions(
       for (const listener of rowListeners) listener();
     },
     holdNext: (name) => {
-      let release: (
-        response: QuestionContracts[typeof name]["response"],
-      ) => void = () => undefined;
-      heldPromises[name].push(
-        new Promise((resolve) => {
-          release = resolve;
-        }),
-      );
-      return { release: (response) => release(response) };
+      const requested =
+        Promise.withResolvers<QuestionContracts[typeof name]["request"]>();
+      const answer =
+        Promise.withResolvers<QuestionContracts[typeof name]["response"]>();
+      heldAnswers[name].push((request) => {
+        requested.resolve(request);
+        return answer.promise;
+      });
+      return { requested: requested.promise, release: answer.resolve };
     },
     requests: (name) => received[name],
     allRequests: () => arrivals,

@@ -198,9 +198,12 @@ function planInputFor(args: {
     }),
     occupancy: new Map<string, string>(),
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById: new Map<string, number>(),
     viewport: CANVAS,
     previous: null,
+    draft: null,
   };
 }
 

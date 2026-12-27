@@ -1,6 +1,6 @@
 /**
- * The task's "..." menu offers the office between Usage and Clean up
- * worktrees, and choosing it opens the office tile; and the actions a person
+ * The task's "..." menu offers the office and then the bots in 3D between
+ * Usage and Clean up worktrees, and choosing the office opens its tile; and the actions a person
  * pins in it stand as buttons beside the title. The real menu over a real
  * open-epic store; only the tile opener is a spy.
  */
@@ -155,18 +155,20 @@ describe.each([
     resizeTo(width);
   });
 
-  it("offers Worker office after Usage and before Clean up worktrees", async () => {
+  it("offers Workers then Office between Usage and Clean up worktrees", async () => {
     mountMenu(true, "with-usage", true);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
 
     const labels = menuLabels();
     const usage = labels.findIndex((label) => label.startsWith("Usage"));
-    const office = labels.indexOf("Worker office");
+    const workers = labels.indexOf("Workers");
+    const office = labels.indexOf("Office");
     const sweep = labels.findIndex((label) =>
       label.startsWith("Clean up worktrees"),
     );
     expect(usage).toBeGreaterThanOrEqual(0);
-    expect(office).toBe(usage + 1);
+    expect(workers).toBe(usage + 1);
+    expect(office).toBe(workers + 1);
     expect(sweep).toBe(office + 1);
   });
 
@@ -226,9 +228,9 @@ describe("the buttons beside the task's title", () => {
     mountMenu(true, "with-dashboard", true);
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Worker office" }));
+    await user.click(screen.getByRole("button", { name: "Office" }));
     await user.click(screen.getByTestId("task-panel-more"));
-    await user.click(row("Worker office"));
+    await user.click(row("Office"));
 
     expect(tileNavigation.openTile.mock.calls).toEqual([
       OFFICE_OPENED,
@@ -243,7 +245,7 @@ describe("the buttons beside the task's title", () => {
     });
     mountMenu(true, "with-usage", true);
 
-    expect(titleButtons()).toEqual(["Worker office"]);
+    expect(titleButtons()).toEqual(["Office"]);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
     expect(screen.queryByRole("menuitem", { name: "Dashboard" })).toBeNull();
   });
@@ -282,7 +284,7 @@ describe("the buttons beside the task's title", () => {
 
     expect(titleButtons()).toEqual([]);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
-    expect(row("Worker office")).toBeTruthy();
+    expect(row("Office")).toBeTruthy();
     expect(screen.queryAllByTestId(/^task-title-pin-/)).toEqual([]);
   });
 });
@@ -297,7 +299,7 @@ describe("the pins in the title row's menu", () => {
     return user;
   }
 
-  it("stands on the three actions and no other row", async () => {
+  it("stands on the four actions and no other row", async () => {
     await openMenu("with-usage");
     // Usage is this host's in place of Dashboard, and is no button.
     expect(menuLabels().some((label) => label.startsWith("Usage"))).toBe(true);
@@ -306,21 +308,22 @@ describe("the pins in the title row's menu", () => {
         .getAllByTestId(/^task-title-pin-/)
         .map((control) => control.getAttribute("aria-label")),
     ).toEqual([
-      "Show Worker office next to the title",
+      "Show Workers next to the title",
+      "Show Office next to the title",
       "Show Clean up worktrees next to the title",
     ]);
   });
 
   it("shows and hides the button by a press, without running the action or closing the menu", async () => {
     const user = await openMenu("with-dashboard");
-    expect(pin("Worker office").getAttribute("aria-pressed")).toBe("false");
+    expect(pin("Office").getAttribute("aria-pressed")).toBe("false");
 
-    await user.click(pin("Worker office"));
+    await user.click(pin("Office"));
     expect(chosen()).toEqual(["workerOffice"]);
-    expect(pin("Worker office").getAttribute("aria-pressed")).toBe("true");
-    expect(titleButtons()).toEqual(["Worker office"]);
+    expect(pin("Office").getAttribute("aria-pressed")).toBe("true");
+    expect(titleButtons()).toEqual(["Office"]);
 
-    await user.click(pin("Worker office"));
+    await user.click(pin("Office"));
     expect(chosen()).toEqual([]);
     expect(titleButtons()).toEqual([]);
 
@@ -331,11 +334,11 @@ describe("the pins in the title row's menu", () => {
   it("is reached from its row by ArrowRight, toggled by Enter and Space, and left by ArrowLeft", async () => {
     const user = await openMenu("with-dashboard");
     act(() => {
-      row("Worker office").focus();
+      row("Office").focus();
     });
 
     await user.keyboard("{ArrowRight}");
-    expect(document.activeElement).toBe(pin("Worker office"));
+    expect(document.activeElement).toBe(pin("Office"));
     await user.keyboard("{Enter}");
     expect(chosen()).toEqual(["workerOffice"]);
     await user.keyboard(" ");
@@ -344,19 +347,25 @@ describe("the pins in the title row's menu", () => {
     expect(tileNavigation.openTile).not.toHaveBeenCalled();
 
     await user.keyboard("{ArrowLeft}");
-    expect(document.activeElement).toBe(row("Worker office"));
+    expect(document.activeElement).toBe(row("Office"));
   });
 
   it("moves to the neighbouring rows by ArrowUp and ArrowDown, a row with nothing to do included", async () => {
     const user = await openMenu("with-dashboard");
     act(() => {
-      pin("Worker office").focus();
+      pin("Workers").focus();
     });
     await user.keyboard("{ArrowUp}");
     await waitFor(() => expect(document.activeElement).toBe(row("Dashboard")));
 
     act(() => {
-      pin("Worker office").focus();
+      pin("Workers").focus();
+    });
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(row("Office")));
+
+    act(() => {
+      pin("Office").focus();
     });
     await user.keyboard("{ArrowDown}");
     await waitFor(() =>

@@ -108,6 +108,8 @@ const toastMocks = vi.hoisted(() => ({
 }));
 /** What the chat chip's sandbox picker is handed; `null` is the suite's default. */
 const chipMocks = vi.hoisted(() => ({
+  loading: null as "directory" | "registry" | null,
+  directoryLabel: null as string | null,
   hosts: null as HostScopeOption[] | null,
   task: null as SandboxStagingTask | null,
   user: null as AuthenticatedUser | null,
@@ -130,16 +132,20 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
-    data: [
-      {
-        hostId: "host-test",
-        label: "Test host",
-        kind: "local",
-        websocketUrl: null,
-        version: null,
-        transportDialability: "dialable",
-      },
-    ],
+    isLoading: chipMocks.loading === "directory",
+    data:
+      chipMocks.loading && chipMocks.directoryLabel === null
+        ? []
+        : [
+            {
+              hostId: "host-test",
+              label: chipMocks.directoryLabel ?? "Test host",
+              kind: "local",
+              websocketUrl: null,
+              version: null,
+              transportDialability: "dialable",
+            },
+          ],
   }),
 }));
 vi.mock("@/hooks/worktree/use-worktree-list-by-workspace-paths-query", () => ({
@@ -270,6 +276,9 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return {
     useHostOptions: () =>
       hostOptionsFixture({
+        isLoading: chipMocks.loading !== null,
+        listsResolved: chipMocks.loading === null,
+        directoryResolved: chipMocks.loading !== "directory",
         hosts: chipMocks.hosts ?? [
           hostScopeOptionFixture({
             hostId: "host-test",
@@ -581,7 +590,7 @@ it("keeps a dispatched new-worktree branch visible while the binding is unchange
   ).toContain("feat-replacement");
 });
 
-it("draws the computer control and no folders for a chat whose task has none", () => {
+it("shows only the computer when the Assistant task excludes folders", () => {
   folderless = true;
 
   renderBoundSurface("chat", true, null, BINDING);
@@ -1154,6 +1163,53 @@ describe("InEpicSurface (chat owner)", () => {
       screen.getAllByRole("button", { name: /^(?:Move|Remove) / }).length,
     ).toBeGreaterThan(0);
   });
+});
+
+it("keeps the bound computer distinct from the active computer while names arrive", () => {
+  const local = hostScopeOptionFixture({
+    hostId: "other",
+    name: "This computer",
+  });
+  chipMocks.loading = "directory";
+  chipMocks.hosts = [local];
+  try {
+    const { rerenderSurface } = renderBoundSurface("chat", true, null, BINDING);
+    expect(
+      screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
+    chipMocks.loading = "registry";
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
+
+    // A directory entry without a name carries its own id as the label.
+    chipMocks.directoryLabel = "host-test";
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
+
+    chipMocks.directoryLabel = "Build box";
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Build box" }),
+    ).toBeTruthy();
+
+    chipMocks.loading = null;
+    chipMocks.hosts = [
+      local,
+      hostScopeOptionFixture({ hostId: "host-test", name: "Build box" }),
+    ];
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Build box" }),
+    ).toBeTruthy();
+  } finally {
+    chipMocks.loading = null;
+    chipMocks.directoryLabel = null;
+    chipMocks.hosts = null;
+  }
 });
 
 it("disables the shared host switcher when the viewer cannot transfer the chat", () => {
@@ -2074,4 +2130,41 @@ describe("the chat chip is the composer's picker", () => {
     expect(screen.getByTestId("host-switcher-manage-sandboxes")).toBeDefined();
     expect(onMoveToHost).not.toHaveBeenCalled();
   });
+});
+
+it("keeps the exact worktree branch through an unresolved listing, never for another pick", () => {
+  const workspacePath = "/repo/alpha";
+  const entry = {
+    ...bindingEntry({ workspacePath, isPrimary: true }),
+    mode: "worktree" as const,
+    worktreePath: "/wt/abc",
+    branch: "feature/topic",
+  };
+  const view = renderBoundSurface("chat", true, null, { entries: [entry] });
+  const chip = () =>
+    screen.getByTestId("workspace-summary-trigger").textContent;
+  expect(chip()).toContain("feature/topic");
+  listByPathsMocks.workspaces = [
+    {
+      ...resolvedSummary(workspacePath),
+      worktrees: [],
+      mainBranch: null,
+      resolvedAt: null,
+      isGitRepo: false,
+    },
+  ];
+  view.rerenderSurface();
+  expect(chip()).toContain("feature/topic");
+  inFlightWorktreeIntent = {
+    entries: [
+      { kind: "local", workspacePath, isPrimary: true, repoIdentifier: null },
+    ],
+  };
+  view.rerenderSurface();
+  expect(chip()).not.toContain("feature/topic");
+  inFlightWorktreeIntent = {
+    entries: [newWorktreeIntent(workspacePath, "another-branch")],
+  };
+  view.rerenderSurface();
+  expect(chip()).toContain("another-branch");
 });

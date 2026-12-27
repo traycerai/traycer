@@ -38,6 +38,7 @@ import {
   connectedOAuthAuthnServer,
   mountEnvPage,
   press,
+  searchDrawn,
   serverDeclaration,
   settled,
   startedOAuthAuthnServer,
@@ -206,7 +207,7 @@ async function mountReconnect(overrides: Partial<ConnectorReturnWireOptions>) {
   await waitForOffer(() =>
     expect(offeredBy(connectorNamed("Linear"))).toEqual([
       "Reconnect",
-      "Disconnect",
+      "Disconnect for Acme",
     ]),
   );
   await settled(mounted.harness);
@@ -241,11 +242,14 @@ function drawnPage() {
         controls: controlsIn(row),
       })),
     controls: controlsIn(section),
-    // Generated ids differ between two mounts of one page.
-    markup: section.innerHTML.replace(
-      / (id|for|aria-controls|aria-labelledby|aria-describedby)="[^"]*"/g,
-      "",
-    ),
+    // Generated ids differ between two mounts of one page, and the open part's
+    // panel carries a style only until it has drawn once.
+    markup: section.innerHTML
+      .replace(
+        / (id|for|aria-controls|aria-labelledby|aria-describedby)="[^"]*"/g,
+        "",
+      )
+      .replace(/ style="(animation-duration: 0s;)?"/g, ""),
   };
 }
 
@@ -270,26 +274,6 @@ function sentSince(
   };
 }
 
-// Not `findBy`: it gives up after 1 s of real time, which a cold first draw of
-// this page can pass on a slow machine. The case's own limit still ends the wait.
-function searchDrawn(harness: TeamPageHarness): Promise<void> {
-  return new Promise((resolve) => {
-    const look = (): void => {
-      const box = document.body.querySelector(
-        '[aria-label="Search connectors"]',
-      );
-      if (box === null || harness.queryClient.isFetching() !== 0) return;
-      observer.disconnect();
-      unsubscribe();
-      resolve();
-    };
-    const observer = new MutationObserver(look);
-    const unsubscribe = harness.queryClient.getQueryCache().subscribe(look);
-    observer.observe(document.body, { childList: true, subtree: true });
-    look();
-  });
-}
-
 describe("the empty tools entry a cancelled sign-in leaves", () => {
   it.each([
     {
@@ -308,6 +292,8 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       rows: [
         [true, "GitHub"],
         [true, "Linear"],
+        [true, "Telegram"],
+        [true, "Webhook"],
       ],
     },
   ] as const)(
@@ -339,7 +325,9 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       expect(
         without.rows.map((row) => [
           row.tile,
-          row.text.startsWith("GitHub") ? "GitHub" : "Linear",
+          ["GitHub", "Linear", "Telegram", "Webhook"].find((name) =>
+            row.text.startsWith(name),
+          ),
         ]),
       ).toEqual(rows);
       cleanup();
@@ -369,7 +357,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     expect(offeredBy(connectorNamed("Linear"))).toEqual([
       "Reconnect",
-      "Disconnect",
+      "Disconnect for Acme",
     ]);
   });
 
@@ -447,7 +435,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("Linear"))).toEqual([
         "Reconnect",
-        "Disconnect",
+        "Disconnect for Acme",
       ]),
     );
     expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
@@ -465,18 +453,20 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("Linear"))).toEqual([
         "Reconnect",
-        "Disconnect",
+        "Disconnect for Acme",
       ]),
     );
     await settled(harness);
     const start = sentSoFar(harness);
 
-    await press("Linear", "Disconnect");
+    await press("Linear", "Disconnect for Acme");
     const question = within(
-      await screen.findByRole("dialog", { name: "Disconnect Linear?" }),
+      await screen.findByRole("dialog", {
+        name: "Disconnect Linear for Acme?",
+      }),
     );
     expect(
-      question.queryByText("Bots in Acme stop working with Linear."),
+      question.queryByText("The team’s agents stop working with Linear."),
     ).not.toBeNull();
     await settled(harness);
     expect(sentSince(harness, start)).toEqual({ cloud: [], host: [] });
@@ -521,8 +511,9 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
 
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("Linear"))).toEqual([
+        "New bot",
         "Tools",
-        "Disconnect",
+        "Disconnect for Acme",
       ]),
     );
     await settled(harness);

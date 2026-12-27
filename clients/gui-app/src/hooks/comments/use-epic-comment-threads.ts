@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { type CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import type {
@@ -71,7 +72,7 @@ export function useCommentThreadsReadScope(
     (state) => state.bindingVersion,
     null,
   );
-  const hostId = client?.getActiveHostId() ?? null;
+  const hostId = useRequesterHostId(client);
   return {
     sessionHandle,
     hostId,

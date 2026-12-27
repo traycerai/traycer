@@ -28,6 +28,14 @@ const hostDirectoryMock = vi.hoisted(() => ({
   onChange: () => ({ dispose: () => undefined }),
 }));
 
+const directory = vi.hoisted(() => ({
+  current: [] as ReadonlyArray<HostDirectoryEntry>,
+}));
+vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
+  useHostDirectoryList: () => ({ data: directory.current }),
+  useHostDirectoryListQuery: () => ({ data: directory.current }),
+}));
+
 vi.mock("@/lib/host", () => ({
   useAuthService: () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
@@ -49,6 +57,19 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
     useDurableStreamTransportFactory: () =>
       fakeDurableStreamTransports().opener,
   };
+});
+
+// Nobody listed is known to be there to dial, so the feed is asked of the
+// computers the task's agents run on.
+vi.mock("@/hooks/host/use-listed-hosts", async () => {
+  const { personComputer } =
+    await import("@/lib/comm-graph/__tests__/listed-computers");
+  const listed = ["host-a", "host-b"].map((hostId) => ({
+    ...personComputer(hostId),
+    websocketUrl: null,
+    transportDialability: "not-dialable" as const,
+  }));
+  return { useListedHosts: () => listed };
 });
 
 vi.mock("@/providers/use-resolved-theme", () => ({
@@ -104,6 +125,7 @@ import {
   screen,
   waitFor,
   within,
+  renderHook,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -112,11 +134,17 @@ import type {
   EpicCommunicationGraphEvent,
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
+import {
+  computer,
+  PERSON_OWNER,
+} from "@/components/epic-canvas/comm-graph/__tests__/comm-graph-computers-test-support";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import {
   __resetCommGraphCloudRegistryForTests,
-  getCommGraphCloudSubscriptionManager,
+  getCommGraphCloudFeeds,
+  useCommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import {
@@ -161,6 +189,10 @@ const HOST_B = "host-b";
 const LATE_CREATED_AT = 5_000;
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: "user-1", username: "U" };
+directory.current = [
+  computer(HOST_A, PERSON_OWNER),
+  computer(HOST_B, PERSON_OWNER),
+];
 
 const harness = createEpicSessionTestHarness(EPIC_ID);
 let queryClient: QueryClient;
@@ -1095,9 +1127,8 @@ describe("comm-graph subscription sharing", () => {
     await renderTile();
 
     // One claim, one manager, one relay - not one dial per origin host.
-    expect(getCommGraphCloudSubscriptionManager(EPIC_ID).isAttached()).toBe(
-      true,
-    );
+    const { result } = renderHook(() => useCommGraphCloudTask(EPIC_ID));
+    expect(getCommGraphCloudFeeds(result.current).isAttached()).toBe(true);
     expect(openRequests).toHaveLength(1);
   });
 
@@ -1123,9 +1154,8 @@ describe("comm-graph subscription sharing", () => {
     // The surface goes away: the claim releases and the manager DETACHES
     // (keeping its events and cursor) rather than being disposed.
     cleanup();
-    expect(getCommGraphCloudSubscriptionManager(EPIC_ID).isAttached()).toBe(
-      false,
-    );
+    const { result } = renderHook(() => useCommGraphCloudTask(EPIC_ID));
+    expect(getCommGraphCloudFeeds(result.current).isAttached()).toBe(false);
 
     await renderTile();
 

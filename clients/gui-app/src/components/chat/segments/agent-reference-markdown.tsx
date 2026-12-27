@@ -2,6 +2,7 @@ import { ArtifactPathReference } from "@/markdown/components/artifact-path-refer
 import { useMemo, type ComponentType, type ReactNode } from "react";
 import { TraycerMarkdown } from "@/markdown";
 import { AgentReferenceChip } from "@/components/chat/agent-reference-chip";
+import { useIsChatRowStreaming } from "@/components/chat/chat-row-turn-context";
 import { CodeBlock } from "@/markdown/components/code-block";
 import { extractText } from "@/markdown/components/extract-react-node-text";
 import {
@@ -60,6 +61,8 @@ export function AgentReferenceMarkdown({
   // comparator - on this object's IDENTITY, so minting a fresh merge per render
   // would reparse every block of every body on any unrelated rerender of the
   // surface. Callers pass a module-level constant, so this key never churns.
+  const rowStreaming = useIsChatRowStreaming();
+  const effectiveIsStreaming = isStreaming && rowStreaming;
   const mergedComponents = useMemo(
     () =>
       components === null
@@ -77,7 +80,7 @@ export function AgentReferenceMarkdown({
       remarkPlugins={null}
       rehypePlugins={AGENT_REFERENCE_REHYPE_PLUGINS}
       quotable={quotable}
-      isStreaming={isStreaming}
+      isStreaming={effectiveIsStreaming}
     >
       {markdown}
     </TraycerMarkdown>

@@ -28,23 +28,29 @@ import { resetStreamMethodSupportMemo } from "../stream-method-support-registry"
 import { resetNegotiatedStreamVersions } from "../negotiated-stream-version-registry";
 import { WsStreamClient } from "../ws-stream-client";
 
-// The pin itself is not under test: a scoped, mutable stand-in lets one test
-// file give the client a dual-major offer without changing the real pin.
+// Exercise the shipped offer by default. Only the pinned-client case narrows
+// it to reproduce a peer that cannot consume state@2.
 const served = vi.hoisted(() => ({
-  majors: {} as Record<string, readonly number[] | undefined>,
+  majors: null as readonly number[] | null,
 }));
-vi.mock("../served-stream-majors", () => ({
-  CLIENT_SERVED_STREAM_MAJORS: served.majors,
-}));
+vi.mock("../served-stream-majors", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../served-stream-majors")>();
+  return {
+    get CLIENT_SERVED_STREAM_MAJORS() {
+      return served.majors === null
+        ? actual.CLIENT_SERVED_STREAM_MAJORS
+        : {
+            ...actual.CLIENT_SERVED_STREAM_MAJORS,
+            "epic.state.subscribe": served.majors,
+          };
+    },
+  };
+});
 
 const STATE = "epic.state.subscribe";
 const INDEX = "epic.index.subscribe";
 const V1_LATEST = hostStreamRpcRegistry[STATE][1].latestMinor;
-
-function serveMajors(majors: readonly number[] | null): void {
-  for (const key of Object.keys(served.majors)) delete served.majors[key];
-  if (majors !== null) served.majors[STATE] = majors;
-}
 
 class StubSocket implements StreamWebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;
@@ -194,11 +200,10 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
     vi.useRealTimers();
     resetNegotiatedStreamVersions();
     resetStreamMethodSupportMemo();
-    serveMajors(null);
+    served.majors = null;
   });
 
   it("opens on the lower line the minimum asks for, declaring and telling the provider the lesser maximum", () => {
-    serveMajors(null);
     const opened = open({ major: 1, minor: 0 }, STATE);
     opened.sockets[0].ack({
       ...DUAL_HOST,
@@ -218,10 +223,13 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
   });
 
   it("opens on the canonical line when the minimum asks for it", () => {
-    serveMajors(null);
     const opened = open({ major: 2, minor: 0 }, STATE);
     opened.sockets[0].ack(DUAL_HOST);
 
+    expect(opened.sockets[0].textSent[0]).toMatchObject({
+      kind: "open",
+      manifest: { [STATE]: DUAL_HOST },
+    });
     expect(opened.sockets[0].subscribes[0]).toMatchObject({
       schemaVersion: { major: 2, minor: 0 },
     });
@@ -255,7 +263,6 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
   });
 
   it("selects again on the reopened socket, and a host that lost its evidence is refused with no SUBSCRIBE", () => {
-    serveMajors(null);
     const opened = open({ major: 1, minor: 0 }, STATE);
     opened.sockets[0].ack(DUAL_HOST);
     opened.sockets[0].drop();
@@ -272,7 +279,6 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
   });
 
   it("reopens at the new socket's own lower maximum: provider, wire and session version agree", () => {
-    serveMajors(null);
     const opened = open({ major: 1, minor: 0 }, STATE);
     opened.sockets[0].ack(DUAL_HOST);
     expect(opened.negotiated()).toEqual({ major: 1, minor: V1_LATEST });
@@ -310,12 +316,16 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
       minimum: { major: 1, minor: 0 },
     },
     {
+      name: "the host offers a future major outside the app's offer",
+      host: { major: 3, minor: 0, supportedMajors: [3] },
+      minimum: { major: 2, minor: 0 },
+    },
+    {
       name: "the host's evidence names the canonical major again",
       host: { ...DUAL_HOST, nonCanonicalVersions: [{ major: 2, minor: 0 }] },
       minimum: { major: 1, minor: 0 },
     },
   ])("refuses an initial open with no SUBSCRIBE when $name", (scenario) => {
-    serveMajors(null);
     const opened = open(scenario.minimum, STATE);
     opened.sockets[0].ack(scenario.host);
 
@@ -326,7 +336,7 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
   });
 
   it("refuses a line the client's own offer lacks, and still serves the pinned one", () => {
-    serveMajors([1]);
+    served.majors = [1];
     const refused = open({ major: 2, minor: 0 }, STATE);
     refused.sockets[0].ack(DUAL_HOST);
     expect(refused.fatal.code).toBe(STATE_STREAM_VERSION_UNAVAILABLE);

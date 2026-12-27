@@ -321,7 +321,12 @@ describe("shared merged notification projection", () => {
       { wrapper },
     );
     expect(result.current).toEqual([
-      { epicId: "epic-1", chatId: "chat-1", reason: "approval" },
+      {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        reason: "approval",
+        workerBotId: null,
+      },
     ]);
     const firstItems = liveItems.result.current;
     expect(firstItems).toMatchObject([
@@ -341,7 +346,12 @@ describe("shared merged notification projection", () => {
     });
 
     expect(result.current).toEqual([
-      { epicId: "epic-1", chatId: "chat-1", reason: "approval" },
+      {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        reason: "approval",
+        workerBotId: null,
+      },
     ]);
     expect(renders.current).toBe(1);
     expect(liveItems.result.current).toBe(firstItems);

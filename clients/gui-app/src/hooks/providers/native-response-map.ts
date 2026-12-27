@@ -1,5 +1,4 @@
 import type {
-  NativeAuthResult,
   NativeListResultV1016,
   NativeMutationResultV15,
   ProviderMcpServer,
@@ -10,7 +9,6 @@ import type {
   ProviderPlugin,
   ProviderPluginIcon,
   ProviderSkill,
-  ProviderSkillInspectCandidate,
 } from "@traycer/protocol/host/provider-native-schemas";
 import { providerNativeMutateErrorCodeSchema } from "@traycer/protocol/host/provider-native-schemas";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -26,47 +24,26 @@ export type ProvidersNativeMutateWireResponse = ResponseOfMethod<
   HostRpcRegistry,
   "providers.nativeMutate"
 >;
-export type ProvidersMcpAuthWireResponse = ResponseOfMethod<
-  HostRpcRegistry,
-  "providers.mcpAuth"
->;
-
 /** Cached list shapes for tab consumers. */
 export type McpListData = {
+  /** A host predating native MCP lists answered providers.list without one. */
+  readonly missingNativeList?: true;
   readonly servers: readonly ProviderMcpServer[];
   readonly notices: readonly ProviderMcpNotice[];
   readonly coverage: ProviderMcpCoverage | null;
   /** A failed full-list refresh retained when other responses update rows. */
   readonly refreshError: HostRpcError | null;
+  /** The servers that were asked and answered after that failed refresh. */
+  readonly answeredSince?: readonly string[];
 };
 export type PluginsListData = { readonly plugins: readonly ProviderPlugin[] };
-export type SkillsListData = {
-  readonly skills: readonly ProviderSkill[];
-  readonly readOnly?: boolean;
-};
+export type SkillsListData = { readonly skills: readonly ProviderSkill[] };
 export type McpDiscoverData = { readonly server: ProviderMcpServer };
 export type PluginIconData = { readonly icon: ProviderPluginIcon };
 
 /** External mutate success shapes (response-equals-state). */
 export type McpMutateData = McpListData;
 export type PluginsMutateData = PluginsListData;
-
-export type SkillsInspectData = {
-  readonly kind: "inspect";
-  readonly token: string;
-  readonly candidates: readonly ProviderSkillInspectCandidate[];
-};
-
-export type SkillsListMutateData = {
-  readonly kind: "skills";
-  readonly skills: readonly ProviderSkill[];
-};
-
-/** Inspect does not rewrite the listed set; create/import/remove do. */
-export type SkillsMutateData = SkillsInspectData | SkillsListMutateData;
-
-/** External auth result shape (unwraps `providers.mcpAuth`'s result). */
-export type McpAuthData = { readonly result: NativeAuthResult };
 
 export class ProviderNativeRpcError extends HostRpcError {
   readonly nativeCode: ProviderNativeMutateErrorCode;
@@ -132,7 +109,9 @@ export function mapProvidersListToMcpServers(args: {
 }): McpListData {
   const native = args.response.native;
   throwIfNativeError(native, "providers.list");
-  if (native === null || native.kind !== "mcp") {
+  if (native === null)
+    return { ...completeMcpList([], [], null), missingNativeList: true };
+  if (native.kind !== "mcp") {
     return completeMcpList([], [], null);
   }
   return completeMcpList(
@@ -174,9 +153,7 @@ export function mapProvidersListToSkills(args: {
   if (native === null || native.kind !== "skills") {
     return { skills: [] };
   }
-  return native.readOnly === true
-    ? { skills: native.skills, readOnly: true }
-    : { skills: native.skills };
+  return { skills: native.skills };
 }
 
 export function mapProvidersListToMcpDiscover(args: {
@@ -248,60 +225,4 @@ export function mapNativeMutateToPluginsMutate(args: {
     });
   }
   return { plugins: result.plugins };
-}
-
-export function mapNativeMutateToSkillsMutate(args: {
-  readonly response: ProvidersNativeMutateWireResponse;
-}): SkillsMutateData {
-  const result = args.response.result;
-  throwIfNativeError(result, "providers.nativeMutate");
-  if (result.kind === "skillsInspect") {
-    return {
-      kind: "inspect",
-      token: result.token,
-      candidates: result.candidates,
-    };
-  }
-  if (result.kind !== "skills") {
-    throw new ProviderNativeRpcError({
-      code: "unsupported_action",
-      detail: "Skills mutation returned no skills payload.",
-      method: "providers.nativeMutate",
-    });
-  }
-  return { kind: "skills", skills: result.skills };
-}
-
-export function mapMcpAuthResponse(args: {
-  readonly response: ProvidersMcpAuthWireResponse;
-}): McpAuthData {
-  const result = args.response.result;
-  if (result.kind === "error") {
-    throw new ProviderNativeRpcError({
-      code: result.code,
-      detail: result.detail,
-      method: "providers.mcpAuth",
-    });
-  }
-  return { result };
-}
-
-/**
- * Feature detection for native tabs: `nativeCapabilities.mcp|plugins|skills`
- * is null when the host/provider does not support the surface (old hosts get
- * DEFAULT via `.catch`, which sets all three to null).
- */
-export function isNativeSurfaceSupported(
-  caps:
-    | {
-        readonly mcp: unknown;
-        readonly plugins: unknown;
-        readonly skills: unknown;
-      }
-    | null
-    | undefined,
-  surface: "mcp" | "plugins" | "skills",
-): boolean {
-  if (caps === null || caps === undefined) return false;
-  return caps[surface] !== null;
 }

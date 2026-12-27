@@ -1,11 +1,3 @@
-import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { useServingPeerHostId } from "@/lib/host/serving-decision";
-import {
-  historyRowEvidence,
-  historyRowPeerId,
-  type HistoryActionScope,
-} from "@/lib/history-composition/history-row-peer";
-import { useHostBinding } from "@/lib/host/runtime";
 import {
   type ReactNode,
   useCallback,
@@ -20,12 +12,7 @@ import { UnsyncedEpicMoveDialog } from "@/components/layout/dialogs/unsynced-epi
 import { DeleteTasksDialog } from "@/components/epics/delete-tasks-dialog";
 import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { resolveHistoryTitleRequester } from "@/lib/epic-title-requester";
 import { HistoryTitleRenameContext } from "@/components/epics/history-title-rename";
-import {
-  useEpicSetPinned,
-  usePendingSetPinnedEpicIds,
-} from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { cn } from "@/lib/utils";
 import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
 import type {
@@ -79,7 +66,7 @@ import {
   EpicsListBody,
   type EpicsListBodyProps,
 } from "@/components/epics/history-list-body";
-import { useHistorySelection } from "@/components/epics/use-history-selection";
+import { useHistoryRowActions } from "@/components/epics/use-history-row-actions";
 
 const EMPTY_REPOS: ReadonlyArray<string> = [];
 const EMPTY_WORKSPACES: ReadonlyArray<HistoryWorkspaceRef> = [];
@@ -315,10 +302,6 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   } = history;
   const onScreen = useOnScreen();
 
-  const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
-  const servingPeerId = useServingPeerHostId();
-  const deletePeerId = poolConfigured ? servingPeerId : null;
-
   // Read at gesture time so pull-to-refresh can install its listeners once,
   // rather than re-attaching a non-passive touch handler whenever the query
   // hands back a fresh `refetch`.
@@ -387,19 +370,20 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     requestDelete,
     requestSweep,
     abortSelectAll,
-    matchesHistoryScope,
     deleteDialog,
     sweepFlow,
-  } = useHistorySelection({
+    renameRoute,
+    setPinned,
+    pendingSetPinnedEpicIds,
+  } = useHistoryRowActions({
     selectionEnabled,
+    answersDeleteRetries: selectionEnabled,
     items,
     worktreesByEpicId,
     search,
     filterUnsupported,
     rowsWithheld,
     cloudPageUnavailable: view.completeness?.cloudPage === "unavailable",
-    poolConfigured,
-    deletePeerId,
     history,
   });
   // The split destination picker reads once, on open, for all it shows.
@@ -414,61 +398,6 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     abortSelectAll();
     return refetchRef.current();
   }, [abortSelectAll]);
-  const historyBinding = useHostBinding();
-  const historyRenameRoute = useMemo(
-    () => ({
-      scope: {
-        userId: currentUserId,
-        peerId: servingPeerId,
-        listPeerId: hostId,
-      },
-      resolveRequester: (scope: HistoryActionScope, item: HistoryItem) => {
-        if (!matchesHistoryScope(scope)) return null;
-        return resolveHistoryTitleRequester(
-          historyBinding,
-          scope,
-          historyRowEvidence(item),
-        );
-      },
-    }),
-    [currentUserId, historyBinding, hostId, matchesHistoryScope, servingPeerId],
-  );
-  const setPinnedMutation = useEpicSetPinned();
-  const setPinned = setPinnedMutation.mutate;
-  const pendingSetPinnedEpicIds = usePendingSetPinnedEpicIds();
-  const handleSetPinned = useCallback(
-    (epicId: string, pinned: boolean) => {
-      const item = items.find((row) => row.epicId === epicId);
-      if (
-        poolConfigured &&
-        (item === undefined ||
-          !matchesHistoryScope({
-            userId: currentUserId,
-            peerId: servingPeerId,
-            listPeerId: hostId,
-          }))
-      )
-        return;
-      const row = item === undefined ? undefined : historyRowEvidence(item);
-      const rowPeerId = historyRowPeerId(hostId, servingPeerId, row, false);
-      if (poolConfigured && rowPeerId === null) return;
-      setPinned({
-        epicId,
-        pinned,
-        isLocalHome: row?.home === "local",
-        hostId: poolConfigured ? rowPeerId : null,
-      });
-    },
-    [
-      currentUserId,
-      hostId,
-      items,
-      matchesHistoryScope,
-      poolConfigured,
-      servingPeerId,
-      setPinned,
-    ],
-  );
 
   const handleClear = () => {
     clearSearch();
@@ -528,7 +457,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
 
   return (
     <TooltipProvider>
-      <HistoryTitleRenameContext.Provider value={historyRenameRoute}>
+      <HistoryTitleRenameContext.Provider value={renameRoute}>
         <NotificationIndicatorsProvider indicators={notificationIndicators}>
           <HistoryListBody
             sort={sort}
@@ -553,7 +482,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
             onToggleSelection={toggleSelection}
             onRequestDelete={requestDelete}
             onRequestSweep={requestSweep}
-            onSetPinned={handleSetPinned}
+            onSetPinned={setPinned}
             pendingSetPinnedEpicIds={pendingSetPinnedEpicIds}
             hasNextPage={hasNextPage}
             isFetchingNextPage={isFetchingNextPage}

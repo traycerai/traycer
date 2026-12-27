@@ -51,7 +51,6 @@ import { ModelFooterDepiction } from "@/components/home/pickers/model-footer-dep
 import { PermissionsTrigger } from "@/components/home/pickers/permissions-picker";
 import { ComposerCallTrigger } from "@/components/layout/voice/composer-call";
 import { StatusBarUsageReadings } from "@/components/layout/status-bar/status-bar-usage-readings";
-import { TabStripHomeItemView } from "@/components/layout/tabs/tab-strip-home-item";
 import { TracyStripItemView } from "@/components/layout/tabs/tab-strip-tracy-item";
 import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import { MinimapRailTick } from "@/components/minimap/minimap-rail-tick";
@@ -106,7 +105,7 @@ import { LayoutOverrideProvider } from "@/providers/layout-override-provider";
  * **The real leaf wherever it takes its answer as a prop.** Most of the app's
  * chrome is already split into an interactive mount and a drawing view -
  * `StatusBarUsageReadings`, `HarnessModelTrigger`, `PermissionsTrigger`,
- * `TabStripHomeItemView`, `TracyStripItemView`, `MinimapRailTick`, `LeftPanelRailIcon`, the dock's
+ * `TracyStripItemView`, `MinimapRailTick`, `LeftPanelRailIcon`, the dock's
  * two headers, its changed-files and todo panels and its compact chip
  * all take what they draw from props - and
  * for those a depiction IS the shipping component under specimen data. The
@@ -183,7 +182,6 @@ function isChipSized(values: LayoutValues[RegionId]): boolean {
  * to draw it in the sidebar and say nothing.
  */
 const HOST_BY_REGION: Readonly<Record<RegionId, HostContextId>> = {
-  homeTab: "top-bar",
   tracyTab: "top-bar",
   // The two bar readings never reach this table - `hostContextFor` answers
   // them from their own placement above (L-156). The rows exist because the
@@ -1015,7 +1013,6 @@ const REGION_DEPICTIONS: {
     arrangement: LayoutArrangement,
   ) => ReactNode;
 } = {
-  homeTab: () => <TabStripHomeItemView isActive={false} onActivate={noop} />,
   tracyTab: () => (
     <TracyStripItemView
       isActive={false}

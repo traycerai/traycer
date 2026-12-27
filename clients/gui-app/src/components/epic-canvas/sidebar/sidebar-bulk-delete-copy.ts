@@ -1,5 +1,17 @@
 import type { OwnerHostBatchWriteCopy } from "@/lib/owner-host-write-error-toast";
 
+/** Asks about one item whose title is not known. */
+export const UNTITLED_DELETE_TITLE = "Delete selected item?";
+
+/** Why an indexed Delete is off. A summary still to come needs no reason. */
+export function indexedDeleteBlockedReason(
+  canConfirm: boolean,
+  summaryFailed: boolean,
+): string | null {
+  if (canConfirm) return null;
+  return summaryFailed ? "Couldn't load this selection." : "";
+}
+
 /** The notice names the selected rows, including rows covered by a cascade. */
 export function sidebarBulkDeleteCopy(
   targets: readonly { readonly kind: "chat" | "artifact" }[],

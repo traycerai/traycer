@@ -39,11 +39,7 @@ function sent(
     responseId: null,
     inReplyTo: null,
     expectReply: false,
-    messageText: "hi",
     noticeReason: null,
-    originKind: null,
-    originChatId: null,
-    originRefId: null,
     peerEpicId: peerEnd === null ? null : "epic-peer",
     peerEnd,
   };

@@ -75,13 +75,18 @@ function servingPlacement(layout: ArtifactIndexTreeLayout, rowKey: string) {
   return offset === null ? null : { level, offset };
 }
 
+/**
+ * A drawn row, held while it has focus or anything leases it: kept mounted,
+ * and its rows kept read. The session records the anchor even while its
+ * outbound plan is frozen.
+ */
 export function useArtifactIndexViewportRow({
   session,
   layout,
   rowKey,
   pinMount,
 }: {
-  readonly session: ArtifactIndexSession;
+  readonly session: ArtifactIndexSession | null;
   readonly layout: ArtifactIndexTreeLayout;
   readonly rowKey: string;
   readonly pinMount: (rowKey: string) => () => void;
@@ -94,8 +99,9 @@ export function useArtifactIndexViewportRow({
   const syncAnchor = useCallback(() => {
     const previous = anchor.current;
     const { session, layout } = placement.current;
-    const picked = leases.current > 0 ? servingPlacement(layout, rowKey) : null;
-    if (picked === null) {
+    const leased = leases.current > 0;
+    const picked = leased ? servingPlacement(layout, rowKey) : null;
+    if (session === null || picked === null) {
       previous?.hold.release();
       anchor.current = null;
       return;

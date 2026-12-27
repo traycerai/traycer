@@ -3,7 +3,9 @@ import type { EpicIndexLevelKey } from "@traycer/protocol/host/epic/index-subscr
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   canonicalIndexLevelKey,
+  indexCanAnswerLanding,
   indexLevelOf,
+  type ArtifactIndexState,
 } from "@/stores/epics/artifact-index/artifact-index-store";
 
 /** The task's root level, held for its total alone. */
@@ -40,5 +42,16 @@ export function useArtifactIndexRootTotal(
         ? null
         : (indexLevelOf(session.store.getState(), ROOT_LEVEL_CANONICAL_KEY)
             ?.total ?? null),
+  );
+}
+
+// The first acquisition or a covered root request can still answer now.
+export function awaitingLandingIndex(state: ArtifactIndexState) {
+  if (!indexCanAnswerLanding(state)) return false;
+  const root = indexLevelOf(state, ROOT_LEVEL_CANONICAL_KEY);
+  return (
+    !root ||
+    (root.total === null &&
+      (root.coverage.state === "covered" || root.coverage.acquiring === true))
   );
 }

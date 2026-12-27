@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, settledLayer } from "./support/fixtures.ts";
 
 // The sandbox link confirm with the longest URL the bridge allows (8 KiB), in
 // real Chrome: the dialog never outgrows the viewport, the URL scrolls inside
@@ -17,9 +17,7 @@ for (const viewport of [
   }) => {
     await page.setViewportSize(viewport.size);
     await page.goto(fixture("sandbox-link-confirm"));
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toBeVisible();
-    await nextFrames(page, 3);
+    const dialog = await settledLayer(page, page.getByRole("dialog"));
 
     const box = await dialog.boundingBox();
     if (box === null) throw new Error("no dialog box");

@@ -1,3 +1,4 @@
+import { useTaskDrawerUnavailable } from "./use-task-drawer-unavailable";
 import {
   memo,
   useCallback,
@@ -267,7 +268,12 @@ function TaskListTabItemRow(
     rowNode,
     tab,
   );
-  const agents = useSideTabLiveAgents(tab.kind === "epic" ? tab.epicId : null);
+  const epicId = tab.kind === "epic" ? tab.epicId : null;
+  const agents = useSideTabLiveAgents(epicId);
+  const drawerUnavailable = useTaskDrawerUnavailable(
+    epicId,
+    props.onTogglePanel === null ? null : tab.id,
+  );
   const tabFailed = hasUnreadNonTerminalFailure(item.indicatorState);
   const group = useStripTaskGroup(tab, props.isActive, null, "never");
   // Marks show on the bot rows alone: the task's row leaves out what they say.
@@ -299,6 +305,9 @@ function TaskListTabItemRow(
             frame={{
               ...presentation.dragListeners,
               ...item.rootProps,
+              ...(drawerUnavailable
+                ? { "aria-description": "Couldn’t load this task" }
+                : {}),
               ...(group === null ? {} : { id: stripTaskRowId(tab.id) }),
               "data-task-list-row-focus-id": row.itemId,
               className: "cursor-pointer [-webkit-app-region:no-drag]",
@@ -315,7 +324,7 @@ function TaskListTabItemRow(
             agents={says.working ? NO_LIVE_AGENTS : agents}
             withFailed={withFailed}
             panelExpanded={props.panelExpanded}
-            onTogglePanel={props.onTogglePanel}
+            onTogglePanel={drawerUnavailable ? null : props.onTogglePanel}
             idleLine={selectedIdleLineOf(tab, props.isActive, row.recentAt)}
             leaderBadge={leaderBadgeOf(item.leaderBadge)}
             close={close}

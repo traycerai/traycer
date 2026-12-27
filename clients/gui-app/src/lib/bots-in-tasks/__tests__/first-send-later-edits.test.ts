@@ -16,6 +16,7 @@ import {
   type Rig,
   THREAD_TARGET,
   USER,
+  SETTINGS,
   created,
   doc,
   held,
@@ -28,7 +29,211 @@ import {
 
 beforeEach(startFirstSendTest);
 
+async function prepareSentDraftQueue(draft: ChatDraft, text: string) {
+  // Load these from the same fresh module graph as `sendOf`: that is the
+  // renderer window whose durable handoff this first send is moving.
+  const handoffs = await import("@/stores/epics/initial-chat-handoff-store");
+  const scope = {
+    hostId: HOST,
+    userId: USER,
+    epicId: EPIC,
+    sentDraftId: draft.id,
+  };
+  handoffs.openSentDraft({
+    ...scope,
+    draftId: draft.id,
+    chatId: draft.chatId,
+    content: draft.content,
+    browserAnnotations: [],
+    settings: SETTINGS,
+    worktreeIntent: null,
+    messageId: draft.messageId,
+    clientActionId: draft.clientActionId,
+    createdAt: 1,
+  });
+  const key = handoffs.initialChatHandoffKey(scope);
+  const preview = handoffs.useInitialChatHandoffStore
+    .getState()
+    .sentDrafts.get(draft.id);
+  if (!preview) throw new Error("Missing opening");
+  expect(
+    handoffs.saveSentDraftQueue({
+      ...preview,
+      ...scope,
+      key,
+      status: "sending",
+      followUps: [
+        {
+          text,
+          content: doc(text),
+          messageId: "second",
+          clientActionId: "second-action",
+        },
+      ],
+    }),
+  ).toBe(true);
+  return { handoffs, scope, key };
+}
+
 describe("an edit made while the first Send is out", () => {
+  it("keeps the sent picture only for the confirmed thread, even after another edit", async () => {
+    const r = await rig();
+    const { chatPictureScope, withSentPictures, clearSentPictures } =
+      await import("@/lib/attachments/sent-chat-pictures");
+    const { sha256Hex } = await import("@/lib/composer/landing-image-store");
+    const { bytesToBase64 } = await import("@/lib/composer/image-base64");
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+    const hash = await sha256Hex(bytes);
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 3 },
+      },
+      null,
+    );
+    await r.store.editChatDraft(draft, {
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "one",
+                  fileName: "one.png",
+                  mimeType: "image/png",
+                  b64content: bytesToBase64(bytes),
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, await stored(r, draft), dispatch);
+    await started;
+    const read = (chatId: string) =>
+      withSentPictures({
+        scopeKey: chatPictureScope({ hostId: HOST, epicId: EPIC, chatId }),
+        fetch: () => Promise.reject(new Error("still missing")),
+      }).fetch(hash, new AbortController().signal);
+    await expect(read(draft.chatId)).rejects.toThrow("still missing");
+    await r.store.editChatDraft(await stored(r, draft), {
+      content: doc("the next message"),
+    });
+    answer({ chatId: "existing-thread", resolution: "appended" });
+    await sending;
+    await expect(read(draft.chatId)).rejects.toThrow("still missing");
+    await expect(read("existing-thread")).resolves.toEqual({
+      bytes,
+      mediaType: "image/png",
+    });
+    clearSentPictures();
+  });
+
+  it("keeps the queued text on its stable sent draft when an anchored thread redirects", async () => {
+    const r = await rig();
+    const anchor = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 3 },
+      },
+      null,
+    );
+    await r.store.editChatDraft(anchor, { content: doc("thread words") });
+    const draft = await stored(r, anchor);
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, draft, dispatch);
+    await started;
+    const submittedRevision = (await stored(r, draft)).submission?.revision;
+    const { handoffs, scope, key } = await prepareSentDraftQueue(
+      draft,
+      "follow the redirected thread",
+    );
+
+    answer({ chatId: "redirected-thread", resolution: "appended" });
+    await sending;
+
+    const after = await stored(r, draft);
+    expect(after.id).toBe(draft.id);
+    expect(after.destination).toBe("redirected-thread");
+    expect(after.submission?.request.chatId).toBe(draft.chatId);
+    expect(after.submission?.revision).toBe(submittedRevision);
+    expect(
+      handoffs.selectSentDraftQueue(
+        handoffs.useInitialChatHandoffStore.getState(),
+        scope,
+        "redirected-thread",
+      ),
+    ).toMatchObject({
+      key,
+      sentDraftId: draft.id,
+      chatId: "redirected-thread",
+      followUps: [{ text: "follow the redirected thread" }],
+    });
+  });
+
+  it("keeps a real follow-up queue through refused creation, reload and Retry", async () => {
+    const r = await rig();
+    const draft = await typed(r, THREAD_TARGET, "thread words");
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, draft, dispatch);
+    await started;
+    const { handoffs, scope, key } = await prepareSentDraftQueue(
+      draft,
+      "keep this behind the first message",
+    );
+
+    answer({
+      chatId: draft.chatId,
+      refusal: {
+        kind: "local-store-unavailable",
+        message: "The store is closed.",
+        remedy: "Reopen it.",
+      },
+    });
+    await sending;
+    const beforeRetry = handoffs.selectSentDraftQueue(
+      handoffs.useInitialChatHandoffStore.getState(),
+      scope,
+      draft.chatId,
+    );
+    expect(beforeRetry).toMatchObject({
+      key,
+      sentDraftId: draft.id,
+      status: "sending",
+      followUps: [{ text: "keep this behind the first message" }],
+    });
+
+    await handoffs.useInitialChatHandoffStore.persist.rehydrate();
+    const afterReload = handoffs.selectSentDraftQueue(
+      handoffs.useInitialChatHandoffStore.getState(),
+      scope,
+      draft.chatId,
+    );
+    expect(afterReload).toEqual(beforeRetry);
+
+    const retry = held();
+    const retrying = sendOf(r, await stored(r, draft), retry.dispatch);
+    await retry.started;
+    retry.answer({ chatId: draft.chatId, resolution: "created" });
+    await retrying;
+    expect(
+      handoffs.selectSentDraftQueue(
+        handoffs.useInitialChatHandoffStore.getState(),
+        scope,
+        draft.chatId,
+      ),
+    ).toMatchObject({
+      key,
+      sentDraftId: draft.id,
+      followUps: [{ text: "keep this behind the first message" }],
+    });
+  });
+
   it("is kept unsent, and the sent message stays the one that was frozen", async () => {
     const r = await rig();
     const draft = await typed(r, THREAD_TARGET, "sent words");

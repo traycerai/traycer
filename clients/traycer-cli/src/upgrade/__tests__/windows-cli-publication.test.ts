@@ -165,6 +165,19 @@ describe("admitWindowsCliPublication", () => {
           ),
         ).resolves.toMatchObject({ kind: "not-owned", reason: "other-owner" });
         expect(hiddenProbe.calls).toBe(1);
+        const { admitWindowsCliPublication } =
+          await import("../windows-cli-publication");
+        const { CLI_ERROR_CODES } = await import("../../runner/errors");
+        await expect(
+          admitWindowsCliPublication({
+            label: serviceLabelFor("production"),
+            stagedBinaryPath: join(workDir, "unpublished.exe"),
+            currentBinaryPath: null,
+            candidate: { kind: "anchor", runningSha256: null },
+          }),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.CLI_UPGRADE_BOOT_TASK_UNSUPPORTED,
+        });
       } finally {
         windows.setWindowsDefinitionDepsForTests(null);
         windows.setWindowsTaskUserSidReaderForTests(null);

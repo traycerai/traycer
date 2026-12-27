@@ -233,7 +233,7 @@ export function TabNavigationRouteBridge(): null {
       if (routersWithoutAuthAdmission.has(router)) return;
       const deferredLandingBootstrap =
         desktopLandingRoutePending() &&
-        ["/draft/new", "/home"].includes(router.state.location.pathname) &&
+        router.state.location.pathname === "/draft/new" &&
         !desktopStartupNavigationObserved() &&
         !isStartupNavigationIntent(router.state.location.state);
       // Subscribe before synchronizing so no committed entry can fall into the
@@ -260,7 +260,7 @@ export function TabNavigationRouteBridge(): null {
 /**
  * Pre-synchronization history events the bridge deliberately keeps out of the
  * controller: the persisted history's same-key bind rewrite (`resolveAccount`),
- * and automatic `/draft/new` or `/home` replaces while the landing route waits.
+ * and automatic `/draft/new` replaces while the landing route waits.
  */
 function ignoresPreSyncHistoryEvent(
   input: TabNavigationHistoryEvent,
@@ -272,7 +272,7 @@ function ignoresPreSyncHistoryEvent(
   return (
     desktopLandingRoutePending() &&
     input.action.type === "REPLACE" &&
-    ["/draft/new", "/home"].includes(input.location.pathname)
+    input.location.pathname === "/draft/new"
   );
 }
 
@@ -285,7 +285,7 @@ function countsAsStartupNavigation(
   if (rewroteInPlace) return false;
   return (
     input.action.type !== "REPLACE" ||
-    !["/", "/home", "/draft/new"].includes(input.location.pathname)
+    !["/", "/draft/new"].includes(input.location.pathname)
   );
 }
 

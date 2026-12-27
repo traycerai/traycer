@@ -1,4 +1,5 @@
 import { isBotGreetingMessage } from "@traycer/protocol/host/courier/constants";
+import { isOutsideRecord } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   focusedUserRowClass,
@@ -62,6 +63,11 @@ export interface FocusedCheckedTurn {
   readonly steeredUsers: ReadonlyMap<string, UserRecord>;
   /** The events given that decorate the turn. */
   readonly events: readonly OpenChatEvent[];
+  /**
+   * A message from outside started the turn or was steered into it, so its
+   * copy keeps more (`focused-outside`).
+   */
+  readonly outside: boolean;
   readonly models: ReadonlyMap<number, FocusedSliceModel>;
 }
 
@@ -226,6 +232,16 @@ function checkedTurn(
     const event = given.lookup.eventsById.get(id);
     return event === undefined ? [] : [event];
   });
+  const startedOn = events.flatMap(({ type, messageId }) => {
+    const user =
+      type === "turn.started" && messageId !== null
+        ? given.usersById.get(messageId)
+        : undefined;
+    return user === undefined ? [] : [user];
+  });
+  const outside = [...startedOn, ...steeredUsers.values()].some(
+    isOutsideRecord,
+  );
   const records = turn.messageIds.flatMap((id) => {
     const record = given.lookup.messagesById.get(id);
     return record !== undefined && record.role === "assistant" ? [record] : [];
@@ -247,6 +263,7 @@ function checkedTurn(
         : [],
   );
   const models = focusedTurnSlices({
+    outside,
     slices,
     blocksById,
     harnessId: records[0]?.sender.harnessId ?? null,
@@ -261,6 +278,7 @@ function checkedTurn(
     blocksById,
     steeredUsers,
     events,
+    outside,
     models,
   });
 }
@@ -368,7 +386,12 @@ function rowAnswer(
     case "imported-chat-marker":
       // Never drawn, but the composer reads from it which model to offer.
       return settled("full");
-    case "stopped-turn":
+    case "stopped-turn": {
+      const trigger = lookup.messagesById.get(source.triggeringMessageId);
+      return settled(
+        trigger?.role === "user" && isOutsideRecord(trigger) ? "full" : "none",
+      );
+    }
     case "forked-chat-link":
     case "auto-judge-unattended-denial":
     case "auto-judge-notice":

@@ -12,8 +12,7 @@ import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSessionReport } from "@/lib/sandboxes/sandbox-row-lines";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
-import { EMPTY_FOCUS_MODEL } from "@/lib/home-focus/build-focus-model";
-import type { FocusModel } from "@/lib/home-focus/focus-model";
+import type { RunningTask } from "@/hooks/host/use-running-agents";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -36,7 +35,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 const mocks = vi.hoisted(() => ({
   report: { kind: "unknown" } as SandboxSessionReport,
   configuration: { kind: "personal" } as SandboxPageConfiguration | null,
-  focusModel: null as FocusModel | null,
+  runningTasks: [] as ReadonlyArray<RunningTask>,
   wake: null as string | null,
   handles: [] as TerminalSessionStoreHandle[],
   handleHosts: new WeakMap<TerminalSessionStoreHandle, string>(),
@@ -94,8 +93,8 @@ vi.mock("@/hooks/sandboxes/use-sandbox-destroy-mutation", () => ({
 }));
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
-vi.mock("@/hooks/home-focus/use-focus-model", () => ({
-  useFocusModel: () => mocks.focusModel,
+vi.mock("@/hooks/host/use-running-agents", () => ({
+  useRunningAgents: () => mocks.runningTasks,
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
@@ -160,7 +159,7 @@ describe("sandbox confirm dialogs", () => {
   beforeEach(() => {
     mocks.report = { kind: "unknown" };
     mocks.configuration = { kind: "personal" };
-    mocks.focusModel = EMPTY_FOCUS_MODEL;
+    mocks.runningTasks = [];
     mocks.wake = null;
     mocks.handles = [];
     mocks.handleHosts = new WeakMap();
@@ -370,26 +369,7 @@ describe("sandbox confirm dialogs", () => {
         readonly hostId: string;
       }>,
     ): void {
-      mocks.focusModel = {
-        ...EMPTY_FOCUS_MODEL,
-        tasks: [
-          {
-            epicId: "epic-1",
-            taskTitle: null,
-            mountedHere: true,
-            needsYou: false,
-            stoppable: true,
-            agents: agents.map((agent) => ({
-              ...agent,
-              surface: "chat",
-              tier: "turn",
-              parentId: null,
-              hostUnattributed: false,
-              stoppable: true,
-            })),
-          },
-        ],
-      };
+      mocks.runningTasks = [{ epicId: "epic-1", agents }];
     }
 
     function openTerminal(title: string, hostId: string): void {

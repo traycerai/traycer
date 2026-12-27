@@ -1,3 +1,4 @@
+import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 import { describe, expect, it, vi } from "vitest";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { LegendListRef } from "@legendapp/list/react";
@@ -32,6 +33,8 @@ import {
   resolveReaderAnchorNode,
   savedCourierBodyInsetFor,
   savedReaderAnchorFields,
+  rememberClosedReading,
+  showsClosedReading,
 } from "@/components/chat/chat-reader-anchor";
 import type { ChatTimelineReaderAnchorCapture } from "@/components/chat/chat-timeline-follow-latch";
 import { makeMessageAt } from "./chat-message-fixtures";
@@ -621,6 +624,150 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
     }));
   }
 
+  it("keeps a clipped paragraph and prefers a surviving row below disappearing work to the prompt above", () => {
+    const shown = [user("prompt", 1), turn, user("below", 3)];
+    const drawn = rowsOf(shown);
+    const captured = captureIn("text-later", "nested-block");
+    if (!captured.reading) throw new Error("missing paragraph");
+    const input = {
+      ...captured,
+      reading: { ...captured.reading, screenOffset: -13 },
+      view: { index: buildRowKeyToIndex(drawn), focused: false, top: 42 },
+    };
+    function remap(messages: ChatMessageModel[]) {
+      const rows = rowsOf(messages);
+      return placeChatReaderAnchor(
+        input,
+        { rows, listIndex: buildRowKeyToIndex(rows), focused: true },
+        messages,
+        true,
+      )[0];
+    }
+    expect(remap(shown)).toMatchObject({
+      key: "assistant:t#text-later",
+      screenOffset: -13,
+    });
+    const reply = assistant("assistant:t:part:2", 2);
+    expect(remap([shown[0], reply, shown[2]])).toMatchObject({
+      key: reply.id,
+      screenOffset: 0,
+    });
+    expect(remap([shown[0], shown[2]])).toMatchObject({
+      key: "below",
+      screenOffset: 0,
+    });
+    expect(remap([shown[0]])).toMatchObject({ key: "prompt" });
+  });
+
+  it.each([0, 2])(
+    "places lost piece 17 at 18 instead of the earlier piece %i",
+    (first) => {
+      const all = Array.from({ length: 19 }, (_, i) =>
+        assistant("assistant:t:part:" + String(i), i + 1),
+      );
+      const row = {
+        rowId: "assistant:t:part:17",
+        segmentId: null,
+        screenTop: -10,
+      };
+      const messages = [all[first], all[18]];
+      const rows = rowsOf(messages);
+      const capture = captureIn("old", "missing");
+      if (!capture.reading) throw new Error("missing reading");
+      const result = placeChatReaderAnchor(
+        {
+          ...capture,
+          rows: [row],
+          reading: { ...capture.reading, row },
+          view: {
+            index: buildRowKeyToIndex(rowsOf(all)),
+            focused: false,
+            top: 0,
+          },
+        },
+        { rows, listIndex: buildRowKeyToIndex(rows), focused: true },
+        messages,
+        true,
+      );
+      expect(result[0]?.key).toBe("assistant:t:part:18");
+    },
+  );
+
+  it.each([
+    [0, 18, 18],
+    [16, 19, 16],
+    [2, 18, 18],
+  ])(
+    "finds the nearest surviving text part to 17 between %i and %i",
+    (first, last, expected) => {
+      const all = Array.from({ length: 20 }, (_, i) =>
+        textSegment("text" + String(i)),
+      );
+      const capture = captureIn("text17", "text17");
+      const messages = [{ ...turn, segments: [all[first], all[last]] }];
+      const rows = rowsOf(messages);
+      const result = placeChatReaderAnchor(
+        {
+          ...capture,
+          view: {
+            index: buildRowKeyToIndex(rowsOf([{ ...turn, segments: all }])),
+            focused: false,
+            top: 0,
+          },
+        },
+        { rows, listIndex: buildRowKeyToIndex(rows), focused: true },
+        messages,
+        true,
+      );
+      expect(result[0]).toMatchObject({
+        key:
+          expected === first ? turn.id : turn.id + "#text" + String(expected),
+        reading: null,
+        offsetInRow: 0,
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "does not send missing newer work to an unrelated fold (reply %s)",
+    (reply) => {
+      const past = user("old", 1);
+      const current = assistant("assistant:t:part:17", 30);
+      const later = assistant("assistant:t:part:18", 31);
+      const next = user("next", 32);
+      const shown = [past, user("prompt", 29), current, later, next];
+      const messages = shown.filter(
+        (m) => m !== current && (reply || m !== later),
+      );
+      const cut = { kind: "fold", before: 10 } as const;
+      const rows = transcriptListRows({
+        window: null,
+        rendered: messages,
+        splitLongTurns: true,
+        oldHistory: { cut, open: false },
+      });
+      expect(rows[0].kind).toBe("fold");
+      const row = { rowId: current.id, segmentId: null, screenTop: -10 };
+      const capture = {
+        generation: 1,
+        rows: [row],
+        reading: null,
+        view: {
+          index: buildRowKeyToIndex(rowsOf(shown)),
+          focused: false,
+          top: 0,
+        },
+      };
+      const result = placeChatReaderAnchor(
+        capture,
+        { rows, listIndex: buildRowKeyToIndex(rows), focused: true },
+        messages,
+        true,
+      );
+      expect(result[0]?.key).toBe(reply ? later.id : next.id);
+    },
+  );
+
   it("keeps the offset in the row while the part still has its key", () => {
     expect(placed(captureIn("text-later", "nested-block"))).toEqual([
       { key: "assistant:t#text-later", offsetInRow: 30, screenOffset: 18 },
@@ -825,6 +972,49 @@ describe("a saved reading's paragraph", () => {
       },
     });
   }
+
+  it("only recognizes the final close position in the same unchanged stream and layout", () => {
+    const layout = laidOut(38, 400);
+    const saved = {
+      mode: "free-scrolling" as const,
+      anchorMessageId: "row",
+      anchorIndex: 0,
+      offset: -12,
+      ...savedAt(layout, "row"),
+    };
+    const view = {
+      ...emptyTranscriptWindow(),
+      skeletonComplete: true,
+      rowCount: 10,
+    };
+    rememberClosedReading(saved, view, layout.list, 40);
+    const reopened = laidOut(38, 400);
+    expect(showsClosedReading(saved, view, reopened.list, 40)).toBe(true);
+    expect(showsClosedReading({ ...saved }, view, reopened.list, 40)).toBe(
+      false,
+    );
+    for (const changed of [
+      { screenStream: {} },
+      { rowCount: 11 },
+      { rowCount: 9 },
+      { indexRevision: 1 },
+      { records: { ...view.records, revision: 1 } },
+      { invalidated: true },
+      { skeletonComplete: false },
+    ])
+      expect(
+        showsClosedReading(saved, { ...view, ...changed }, reopened.list, 40),
+      ).toBe(false);
+    expect(showsClosedReading(saved, view, reopened.list, 60)).toBe(false);
+    expect(showsClosedReading(saved, view, laidOut(38, 300).list, 40)).toBe(
+      false,
+    );
+    expect(showsClosedReading(saved, view, laidOut(18, 400).list, 40)).toBe(
+      false,
+    );
+    placeAt(reopened.paragraph, 118, 400);
+    expect(showsClosedReading(saved, view, reopened.list, 40)).toBe(false);
+  });
 
   it("saves the reading while the paragraph stands where it was captured", () => {
     expect(savedAt(laidOut(38, 400), "row")).toEqual({

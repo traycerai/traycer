@@ -99,9 +99,12 @@ function inputFor(
     partition,
     occupancy: new Map<string, string>(),
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById,
     viewport,
     previous: null,
+    draft: null,
   };
 }
 
@@ -1634,9 +1637,12 @@ describe("planCampus", () => {
       partition,
       occupancy: new Map<string, string>(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       activityById,
       viewport: VIEWPORT_1280,
       previous: null,
+      draft: null,
     };
   }
 

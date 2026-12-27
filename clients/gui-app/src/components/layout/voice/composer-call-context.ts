@@ -7,3 +7,8 @@ import type { CallTarget } from "@/stores/voice/voice-session-store";
  * chat to load.
  */
 export const ComposerCallContext = createContext<CallTarget | null>(null);
+
+/** A new bot’s box reserves room for Call and the phone’s Stop before either can act. */
+export const OpeningBotBoxContext = createContext<"draft" | CallTarget | null>(
+  null,
+);

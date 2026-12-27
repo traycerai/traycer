@@ -56,6 +56,10 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   };
 });
 
+vi.mock("@/components/migration-lesson/use-migration-lesson-window", () => ({
+  useMigrationLessonWindow: () => null,
+}));
+
 function makeRouter(history: RouterHistory): AppRouter {
   return createRouter({
     routeTree,

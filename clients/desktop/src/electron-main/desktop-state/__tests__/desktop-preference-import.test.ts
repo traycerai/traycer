@@ -983,11 +983,12 @@ function completedAtOf(body: unknown): number | null {
   return typeof completedAt === "number" ? completedAt : null;
 }
 
+/** A write that leaves `completedAt` at the value the store holds. */
 async function writeOnboardingDefault(
   service: DesktopStateService,
 ): Promise<void> {
   const store = await import("@/stores/onboarding/onboarding-store");
-  store.useOnboardingStore.getState().restart();
+  store.useOnboardingStore.getState().dismissSetupReminder();
   await service.flush();
 }
 

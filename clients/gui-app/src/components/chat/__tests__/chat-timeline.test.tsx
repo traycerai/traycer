@@ -1760,6 +1760,10 @@ describe("SeededChatTimeline", () => {
     );
     const scroller = view.container.firstElementChild;
     if (scroller === null) throw new Error("expected the scroller");
+    const header = scroller.firstElementChild?.firstElementChild;
+    if (!header) throw new Error("expected the list header");
+    let headerHeight = 0;
+    header.getBoundingClientRect = () => rectOf(0, headerHeight);
     let height = 1000;
     let top = 0;
     Object.defineProperties(scroller, {
@@ -1779,6 +1783,11 @@ describe("SeededChatTimeline", () => {
     resize(1000);
     return {
       resize,
+      resizeHeader: (next: number): void => {
+        const delta = next - headerHeight;
+        headerHeight = next;
+        resize(height + delta);
+      },
       inset: (next: number, grownTo: number): void => {
         height = grownTo;
         view.rerender(
@@ -1793,6 +1802,20 @@ describe("SeededChatTimeline", () => {
       top: (): number => top,
     };
   }
+
+  it("keeps the same text in view when setup above it changes height", () => {
+    const list = mountScroller();
+    list.resizeHeader(30);
+    expect(list.top()).toBe(630);
+    list.scrollTo(100);
+    list.resizeHeader(150);
+    expect(list.top()).toBe(220);
+    list.resizeHeader(30);
+    expect(list.top()).toBe(100);
+    list.scrollTo(0);
+    list.resizeHeader(150);
+    expect(list.top()).toBe(0);
+  });
 
   it("leaves the position alone once the person scrolled up", () => {
     const list = mountScroller();

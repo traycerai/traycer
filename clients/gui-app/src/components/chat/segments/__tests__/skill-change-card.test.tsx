@@ -1,4 +1,8 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  startEnvironmentListClock,
+  advanceEnvironmentTime,
+} from "@/hooks/environment/__tests__/environment-list-test-clock";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -152,6 +156,35 @@ async function settled(harness: TeamPageHarness): Promise<void> {
 }
 
 describe("the card of a skill an agent changed", () => {
+  it("opens a skill after the failed environment list answers on the same mount", async () => {
+    startEnvironmentListClock();
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({
+        skillId: "recoverable-skill",
+        inUse: inUseNamed("recoverable-skill", "listed-name"),
+      }),
+    ];
+    const harness = prepareHarness(shell);
+    const reads = vi
+      .spyOn(harness.auth, "listEnvironments")
+      .mockRejectedValueOnce(new Error("offline"));
+    render(
+      <harness.Wrapper>
+        {card("recovering", change({ skillId: "recoverable-skill" }))}
+      </harness.Wrapper>,
+    );
+    await advanceEnvironmentTime(29_999);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    await advanceEnvironmentTime(1_000);
+    await vi.waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Open listed-name" }),
+      ).toBeTruthy(),
+    );
+  });
+
   it("draws only what the change did from the stamp before the store answers: the name, the badge and a plain Skill kind line with no Review, and a delete made at once as Removed", async () => {
     const shell = new SkillStoreShell();
     const releaseList = shell.hold("list");
@@ -1427,8 +1460,8 @@ describe("a card opens the change it stands for on the Skills page", () => {
     await waitFor(() =>
       expect(chosenEntry(dialog)).toContain("Tightened the steps"),
     );
-    // The worker's save, under its bot's name.
-    expect(chosenEntry(dialog)).toContain("Scribe");
+    // The worker's save, under its own name.
+    expect(chosenEntry(dialog)).toContain("Reword steps");
     expect(chosenEntry(dialog)).not.toContain("Current");
     await waitFor(() =>
       expect(diffLines()).toEqual({ removed: ["n1 text"], added: ["n2 text"] }),
@@ -1468,7 +1501,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
 
       expect(await within(review).findByText("Proposed")).toBeTruthy();
       expect(
-        within(review).getByRole("button", { name: "Accept" }),
+        within(review).getByRole("button", { name: "Approve" }),
       ).toBeTruthy();
       expect(
         within(review).getByRole("button", { name: "Decline" }),
@@ -1486,7 +1519,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
 
       expect(await within(review).findByText("Proposed")).toBeTruthy();
       expect(
-        within(review).queryByRole("button", { name: "Accept" }),
+        within(review).queryByRole("button", { name: "Approve" }),
       ).toBeNull();
       expect(
         within(review).queryByRole("button", { name: "Decline" }),
@@ -1568,7 +1601,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
     });
   });
 
-  it("opens a card's skill over the Skills tab, though the page was left on another", async () => {
+  it("opens a card's skill over Shared, though the page was left on another", async () => {
     const user = userEvent.setup();
     mountSkillsPageBesideChat(
       shellOfNotes(),
@@ -1581,7 +1614,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
         .getState()
         .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
     });
-    await user.click(await screen.findByRole("tab", { name: "Settings" }));
+    await user.click(await screen.findByRole("tab", { name: "Sources" }));
 
     await user.click(
       await within(region("edit")).findByRole("button", { name: /^Open / }),
@@ -1590,7 +1623,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
 
     expect(
       screen
-        .getByRole("tab", { name: "Skills", hidden: true })
+        .getByRole("tab", { name: "Shared", hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
   });
@@ -1629,7 +1662,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
   });
 
   describe("a card whose skill was removed since", () => {
-    /** Dana removed `notes` (n4-gone) after n3, and it sits under Deleted. */
+    /** Dana removed `notes` (n4-gone) after n3, which History lists. */
     function shellRemoved(): SkillStoreShell {
       const shell = shellOfNotes();
       shell.skills = [listedSkill({ skillId: "other-skill" })];
@@ -1675,14 +1708,12 @@ describe("a card opens the change it stands for on the Skills page", () => {
 
       expect(
         await within(dialog).findByText(
-          "Removed by Dana · 30m. Agents no longer use it.",
+          "Deleted by Dana · 30m. Agents no longer use it.",
         ),
       ).toBeTruthy();
-      await waitFor(() => expect(chosenEntry(dialog)).toContain("Removed"));
+      await waitFor(() => expect(chosenEntry(dialog)).toContain("Deleted"));
       expect(
-        within(dialog).getByText(
-          "Removed. Agents stopped using it, and it went under Deleted.",
-        ),
+        within(dialog).getByText("Deleted. Agents stopped using it."),
       ).toBeTruthy();
     });
 
@@ -1701,7 +1732,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
 
       expect(
         await within(dialog).findByText(
-          "Removed by Dana · 30m. Agents no longer use it.",
+          "Deleted by Dana · 30m. Agents no longer use it.",
         ),
       ).toBeTruthy();
       await waitFor(() => expect(chosenEntry(dialog)).toContain("First draft"));

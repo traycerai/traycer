@@ -1,3 +1,4 @@
+import { taskActivityAt } from "@/lib/history-composition/task-activity";
 import { taskOrganizationSchema } from "@traycer/protocol/host/organization/schemas";
 import type {
   AccessType,
@@ -377,7 +378,7 @@ function buildHistoryItem(args: {
     isPreservedOrphan,
   } = args;
   const ownership = light.createdBy === userId ? "mine" : "shared";
-  const recentAt = Math.max(light.updatedAt, task.recentAt ?? light.updatedAt);
+  const recentAt = taskActivityAt(light.updatedAt, task.recentAt);
   const isEpic = taskType === "epic";
   return {
     listedByPeerId: task.listedByPeerId,

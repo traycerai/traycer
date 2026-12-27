@@ -3017,6 +3017,7 @@ describe("remote text field mirror", () => {
     ] as const)(
       "keeps a refused tap after an earlier mirrored Go across redial with $order",
       ({ order }) => {
+        vi.useFakeTimers();
         const { controller, imeInput, overlay, sent, fieldConflicts } =
           readyMirroredField(undefined);
         const original = { text: "a", selectionStart: 1, selectionEnd: 1 };
@@ -3091,6 +3092,7 @@ describe("remote text field mirror", () => {
           orderedKinds(sent).filter((kind) => kind === "textRead"),
         ).toHaveLength(2);
         answerProbe(2);
+        vi.advanceTimersByTime(2_000);
         imeInput.value = text + "d";
         imeInput.setSelectionRange(text.length + 1, text.length + 1);
         fireEvent(imeInput, insert("d", undefined));
@@ -3151,6 +3153,7 @@ describe("remote text field mirror", () => {
     });
 
     it("drops typing and tells once when the reconnect snapshot names another field, until the next typing", () => {
+      vi.useFakeTimers();
       const mounted = readyMirroredField(undefined);
       const { controller, sent, fieldConflicts, fieldInputs } = mounted;
       controller.noteTextField(
@@ -3174,6 +3177,7 @@ describe("remote text field mirror", () => {
       expect(fieldConflicts.at(-1)).toBe(true);
       expect(fieldInputs.at(-1)).toMatchObject({ draft: null });
 
+      vi.advanceTimersByTime(2_000);
       typeInto(mounted, "Zy");
       expect(fieldConflicts.at(-1)).toBe(false);
       expect(textEdits(sent)).toMatchObject([{ text: "y", editSeq: 1 }]);
@@ -4532,6 +4536,188 @@ describe("remote text field mirror", () => {
         "keyUp KeyY",
       ]);
       expect(timesTold(mounted.fieldConflicts)).toBe(0);
+    });
+  });
+
+  describe("a sent edit when the page shows another field", () => {
+    function typeThenShow(next: Partial<TextField>) {
+      const mounted = readyMirroredField(undefined);
+      const { controller, imeInput, sent } = mounted;
+      imeInput.value = "b";
+      imeInput.setSelectionRange(1, 1);
+      fireEvent(imeInput, insert("b", undefined));
+      expect(sent.at(-1)).toMatchObject({ kind: "textEdit", editSeq: 1 });
+      controller.noteTextField(field(next));
+      return mounted;
+    }
+
+    it.each([
+      {
+        shown: "another document's field",
+        next: { documentToken: "document-2" },
+        told: 1,
+      },
+      {
+        shown: "another document with no field",
+        next: { documentToken: "document-2", targetToken: null },
+        told: 1,
+      },
+      {
+        shown: "another field of the same document",
+        next: { targetToken: "field-2" },
+        told: 0,
+      },
+      {
+        shown: "another document that had applied it",
+        next: { documentToken: "document-2", appliedSeq: 1 },
+        told: 0,
+      },
+    ])("for $shown, tells of it $told time(s)", ({ next, told }) => {
+      const { fieldConflicts } = typeThenShow(next);
+
+      expect(timesTold(fieldConflicts)).toBe(told);
+    });
+
+    it("keeps the notice through the refusal that follows, and tells of that letter once", () => {
+      vi.useFakeTimers();
+      const { controller, imeInput, fieldConflicts } = typeThenShow({
+        documentToken: "document-2",
+      });
+      controller.noteTextField(
+        field({ documentToken: "document-2", refusedSeq: 1, sampleSeq: 1 }),
+      );
+      vi.advanceTimersByTime(2_000);
+      expect(fieldConflicts.at(-1)).toBe(true);
+
+      imeInput.value = "c";
+      imeInput.setSelectionRange(1, 1);
+      fireEvent(imeInput, insert("c", undefined));
+      controller.noteTextField(
+        field({
+          documentToken: "document-2",
+          text: "c",
+          selectionStart: 1,
+          selectionEnd: 1,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
+
+      expect(fieldConflicts.at(-1)).toBe(false);
+      expect(timesTold(fieldConflicts)).toBe(1);
+    });
+
+    it("keeps a notice raised by a sample that names no field into the next sample", () => {
+      vi.useFakeTimers();
+      const { controller, fieldConflicts } = typeThenShow({
+        documentToken: "document-2",
+        targetToken: null,
+      });
+
+      controller.noteTextField(
+        field({ documentToken: "document-2", sampleSeq: 1 }),
+      );
+      vi.advanceTimersByTime(2_000);
+
+      expect(fieldConflicts.at(-1)).toBe(true);
+    });
+  });
+
+  describe("how long the notice of lost typing stays", () => {
+    function type(mounted: MountedController, letter: string): void {
+      const { imeInput } = mounted;
+      imeInput.value = letter;
+      imeInput.setSelectionRange(1, 1);
+      fireEvent(imeInput, insert(letter, undefined));
+    }
+
+    /** Types `letter` and has the page refuse it. */
+    function refuse(
+      mounted: MountedController,
+      letter: string,
+      sampleSeq: number,
+    ): void {
+      type(mounted, letter);
+      mounted.controller.noteTextField(
+        field({ refusedSeq: 1, appliedSeq: 0, sampleSeq }),
+      );
+    }
+
+    function refused(): MountedController {
+      vi.useFakeTimers();
+      const mounted = readyMirroredField(undefined);
+      refuse(mounted, "b", 1);
+      expect(mounted.fieldConflicts.at(-1)).toBe(true);
+      return mounted;
+    }
+
+    it("stays for 2 s through a letter typed at once, which goes to the page at once", () => {
+      const mounted = refused();
+      const { sent, fieldConflicts } = mounted;
+      vi.advanceTimersByTime(35);
+
+      type(mounted, "c");
+
+      expect(sent.at(-1)).toMatchObject({ kind: "textEdit", text: "c" });
+      vi.advanceTimersByTime(1_964);
+      expect(fieldConflicts.at(-1)).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(fieldConflicts.at(-1)).toBe(false);
+    });
+
+    it("stays for 2 s when the new page shows its field at once", () => {
+      const { controller, fieldConflicts } = refused();
+      vi.advanceTimersByTime(75);
+
+      controller.noteTextField(field({ documentToken: "document-2" }));
+
+      vi.advanceTimersByTime(1_924);
+      expect(fieldConflicts.at(-1)).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(fieldConflicts.at(-1)).toBe(false);
+    });
+
+    it("counts the 2 s from the last loss", () => {
+      const mounted = refused();
+      const { fieldConflicts } = mounted;
+      vi.advanceTimersByTime(1_500);
+      refuse(mounted, "c", 2);
+      type(mounted, "d");
+
+      vi.advanceTimersByTime(1_999);
+      expect(fieldConflicts.at(-1)).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(fieldConflicts.at(-1)).toBe(false);
+    });
+
+    it.each([
+      {
+        event: "the arm is lost",
+        end: ({ controller }: MountedController) =>
+          controller.noteArmDisplaced(),
+      },
+      {
+        event: "the stream ends for good",
+        end: ({ controller }: MountedController) =>
+          controller.noteStreamLost(false),
+      },
+    ])("goes at once when $event", ({ end }) => {
+      const mounted = refused();
+
+      end(mounted);
+
+      expect(mounted.fieldConflicts.at(-1)).toBe(false);
+    });
+
+    it("stays past 2 s with no typing, and the next letter takes it away", () => {
+      const mounted = refused();
+      const { fieldConflicts } = mounted;
+      vi.advanceTimersByTime(2_000);
+      expect(fieldConflicts.at(-1)).toBe(true);
+
+      type(mounted, "c");
+
+      expect(fieldConflicts.at(-1)).toBe(false);
     });
   });
 });

@@ -90,6 +90,26 @@ const confirmedObject = {
 } as const;
 
 describe("epic.index.subscribe@1.0 pins", () => {
+  it("accepts a bare held answer at either grade and rejects extra evidence", () => {
+    for (const grade of ["row", "content"] as const) {
+      const entry = { artifactId: "a", grade, answer: { state: "held" } };
+      const frame = pinsFrame([entry]);
+      expect(serverFrame.parse(frame)).toEqual(frame);
+      for (const extra of [
+        { row: pinnedRow("file", "a") },
+        { marker: {} },
+        { chain: ["a"] },
+        { content: confirmedObject },
+      ]) {
+        expect(
+          serverFrame.safeParse(
+            pinsFrame([{ ...entry, answer: { ...entry.answer, ...extra } }]),
+          ).success,
+        ).toBe(false);
+      }
+    }
+  });
+
   it("carries content on a live answer exactly when the pin is at the content grade", () => {
     const accepted = [
       liveEntry("file", "a", "content", confirmedObject),

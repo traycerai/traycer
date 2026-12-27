@@ -25,7 +25,10 @@
  */
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { HistoryItem } from "@/components/home/data/home-page.data";
+import {
+  historyRowTimeMs,
+  type HistoryItem,
+} from "@/components/home/data/home-page.data";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
@@ -167,6 +170,9 @@ function buildOpenItem(
     id: `epic:${epicId}`,
     label: displayTitle(name, "epic"),
     description: "Open",
+    ...(row === undefined
+      ? {}
+      : { taskActivityAtMs: historyRowTimeMs(row, "recent") }),
     keywords: [
       "task",
       "epic",
@@ -191,6 +197,7 @@ function buildRecentItem(row: HistoryItem): CommandItem {
       initialUserPrompt: row.initialUserPrompt,
     }),
     description: null,
+    taskActivityAtMs: historyRowTimeMs(row, "recent"),
     keywords: ["task", "epic", "recent", ...historyMatchKeywords(row)],
     group: "epics",
     scope: "epics",

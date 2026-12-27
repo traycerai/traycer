@@ -1,3 +1,4 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { use, type ReactNode } from "react";
 import { NeedsYouDot } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
@@ -18,7 +19,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
  */
 export function PanelListHeading(props: {
   readonly label: string;
-  readonly count: number;
+  readonly count: number | null;
   readonly add: ReactNode;
 }): ReactNode {
   if (use(ListNamedByPanelHeaderContext)) return null;
@@ -26,8 +27,8 @@ export function PanelListHeading(props: {
     <PanelGroupHeading
       label={props.label}
       count={props.count}
-      add={props.add}
-      end={null}
+      add={null}
+      end={props.add}
     />
   );
 }
@@ -75,6 +76,7 @@ export function PanelGroupHeading(props: {
  * one.
  */
 export function PanelIconButton(props: {
+  readonly disabled?: boolean;
   readonly label: string;
   /** Called with the button, for an action that returns focus to it later. */
   readonly onClick: (button: HTMLButtonElement) => void;
@@ -91,6 +93,7 @@ export function PanelIconButton(props: {
       <Button
         type="button"
         variant="ghost"
+        disabled={props.disabled}
         size={phone ? "icon-sm-touch" : "icon-xs"}
         aria-label={props.label}
         onClick={(event) => {
@@ -235,9 +238,33 @@ export function PanelEmpty(props: {
   );
 }
 
+// The shell owns the deadline and Retry. An attempt still running behind
+// a failed session keeps the loading rows until it too has an answer.
+export function OpeningList(props: {
+  readonly list: "bots" | "artifacts";
+  readonly children: ReactNode;
+}): ReactNode {
+  const session = use(EpicSessionPresentationContext);
+  if (session?.kind !== "failed" || session.successorPending)
+    return props.children;
+  return <PanelListFailure list={props.list} />;
+}
+
+export function PanelListFailure(props: {
+  readonly list: "bots" | "artifacts";
+}) {
+  return (
+    <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
+      {props.list === "bots"
+        ? "Couldn’t load all bots."
+        : "Couldn’t load artifacts."}
+    </p>
+  );
+}
+
 const LOADING_ROWS = ["first", "second", "third"] as const;
 
-function PanelLoadingRows(): ReactNode {
+export function PanelLoadingRows(): ReactNode {
   return (
     <div aria-busy="true" className="flex flex-col gap-1 px-2 py-1.5">
       <span className="sr-only">Loading</span>

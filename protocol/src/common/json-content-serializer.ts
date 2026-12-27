@@ -178,6 +178,7 @@ interface RenderableMark {
   close: string;
   // A link's destination, so the run's escaping can write its `](href)`.
   href: string | null;
+  title: string | null;
 }
 
 function markDelimiters(mark: {
@@ -202,7 +203,11 @@ function markDelimiters(mark: {
     }
     case "link": {
       const href = mark.attrs?.href;
-      if (typeof href === "string" && href.length > 0) {
+      const title = mark.attrs?.title;
+      if (
+        typeof href === "string" &&
+        (href.length > 0 || (typeof title === "string" && title.length > 0))
+      ) {
         return { open: "[", close: `](${href})` };
       }
       return null;
@@ -228,6 +233,10 @@ function renderableMarks(
         key: `${mark.type}:${JSON.stringify(mark.attrs ?? {})}`,
         type: mark.type,
         ...delimiters,
+        title:
+          mark.type === "link" && typeof mark.attrs?.title === "string"
+            ? mark.attrs.title
+            : null,
         href:
           mark.type === "link" && typeof mark.attrs?.href === "string"
             ? mark.attrs.href
@@ -248,7 +257,7 @@ interface TextRunEscaping {
   // contain nothing a cell escape touches, so this is a no-op for them.
   delimiter: (delimiter: string) => string;
   // A link's closing `](href)`, passed through `delimiter` by the caller.
-  linkClose: (href: string) => string;
+  linkClose: (href: string, title: string | null) => string;
   // Whether a code span's backticks are sized to its text. A fixed single
   // backtick closes early on a backtick in the text, and CommonMark strips a
   // space from each end of a span that has one at both.
@@ -361,70 +370,122 @@ function escapeArtifactText(
   inTableCell: boolean,
 ): string {
   let out = "";
+  let copied = 0;
   for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    out += escapesArtifactChar(text, i, inLink, inTableCell)
-      ? `\\${char}`
-      : char;
+    if (!escapesArtifactChar(text, i, inLink, inTableCell)) continue;
+    out += text.slice(copied, i) + "\\";
+    copied = i;
   }
-  return out;
+  return out + text.slice(copied);
 }
 
-// Characters that can open markup wherever they stand.
-const ALWAYS_ESCAPED_ARTIFACT_CHARS: ReadonlySet<string> = new Set([
-  "*",
-  "`",
-  "~",
-  "[",
+type ArtifactEscapeRule = (
+  text: string,
+  i: number,
+  inLink: boolean,
+  inTableCell: boolean,
+) => boolean;
+
+const always: ArtifactEscapeRule = () => true;
+
+// When each character that can form markup is escaped. A table rather than a
+// `switch`: the composer's recovery classification guard reads every
+// `case "..."` label in this file as a node or mark kind.
+const ARTIFACT_ESCAPES: ReadonlyMap<string, ArtifactEscapeRule> = new Map<
+  string,
+  ArtifactEscapeRule
+>([
+  ["*", always],
+  ["`", always],
+  ["~", always],
+  ["[", always],
+  [
+    "\\",
+    (text, i) => {
+      const next = text[i + 1];
+      // Before a newline a lone backslash is CommonMark's hard break.
+      return (
+        next === undefined || next === "\n" || ASCII_PUNCTUATION.test(next)
+      );
+    },
+  ],
+  ["]", (_text, _i, inLink) => inLink],
+  ["|", (_text, _i, _inLink, inTableCell) => inTableCell],
+  [
+    "_",
+    (text, i) => {
+      const previous = text[i - 1];
+      const next = text[i + 1];
+      return !(
+        previous !== undefined &&
+        next !== undefined &&
+        WORD_CHARACTER.test(previous) &&
+        WORD_CHARACTER.test(next)
+      );
+    },
+  ],
+  [
+    "<",
+    (text, i) => {
+      const next = text[i + 1];
+      return next !== undefined && HTML_OR_AUTOLINK_START.test(next);
+    },
+  ],
+  [
+    ":",
+    (text, i) =>
+      text.startsWith("//", i + 1) &&
+      EXTENDED_AUTOLINK_SCHEME.test(text.slice(Math.max(0, i - 5), i)),
+  ],
+  [".", (text, i) => text.slice(i - 3, i).toLowerCase() === "www"],
+  [
+    "@",
+    (text, i) => {
+      const previous = text[i - 1];
+      const next = text[i + 1];
+      return (
+        previous !== undefined &&
+        next !== undefined &&
+        EMAIL_LOCAL_CHARACTER.test(previous) &&
+        EMAIL_DOMAIN_START.test(next)
+      );
+    },
+  ],
+  ["&", (text, i) => ENTITY_REFERENCE.test(text.slice(i))],
 ]);
 
-// Lookups rather than a `switch`: the composer's recovery classification
-// guard reads every `case "..."` label in this file as a node or mark kind.
+// By character code, because every character of every text is looked up.
+const ARTIFACT_ESCAPES_BY_CODE = Array.from({ length: 128 }, (_, code) =>
+  ARTIFACT_ESCAPES.get(String.fromCharCode(code)),
+);
+
 function escapesArtifactChar(
   text: string,
   i: number,
   inLink: boolean,
   inTableCell: boolean,
 ): boolean {
-  const char = text[i];
-  const next = text[i + 1];
-  if (ALWAYS_ESCAPED_ARTIFACT_CHARS.has(char)) return true;
-  if (char === "\\") {
-    // Before a newline a lone backslash is CommonMark's hard break.
-    return next === undefined || next === "\n" || ASCII_PUNCTUATION.test(next);
-  }
-  if (char === "]") return inLink;
-  if (char === "|") return inTableCell;
-  if (char === "_") {
-    const previous = text[i - 1];
-    return !(
-      previous !== undefined &&
-      next !== undefined &&
-      WORD_CHARACTER.test(previous) &&
-      WORD_CHARACTER.test(next)
-    );
-  }
-  if (char === "<") {
-    return next !== undefined && HTML_OR_AUTOLINK_START.test(next);
-  }
-  if (char === ":") {
-    return (
-      text.startsWith("//", i + 1) &&
-      EXTENDED_AUTOLINK_SCHEME.test(text.slice(Math.max(0, i - 5), i))
-    );
-  }
-  if (char === ".") return text.slice(i - 3, i).toLowerCase() === "www";
-  if (char === "@") {
-    const previous = text[i - 1];
-    return (
-      previous !== undefined &&
-      next !== undefined &&
-      EMAIL_LOCAL_CHARACTER.test(previous) &&
-      EMAIL_DOMAIN_START.test(next)
-    );
-  }
-  if (char === "&") return ENTITY_REFERENCE.test(text.slice(i));
-  return false;
+  const code = text.charCodeAt(i);
+  if (!(code < ARTIFACT_ESCAPES_BY_CODE.length)) return false;
+  const rule = ARTIFACT_ESCAPES_BY_CODE[code];
+  return rule !== undefined && rule(text, i, inLink, inTableCell);
+}
+
+// A reference title can span lines. Inline, the next line could start a
+// block or end the table. Inside a link its label lexer runs before the image.
+function withTitle(
+  destination: string,
+  title: unknown,
+  insideLink: boolean,
+): string {
+  if (typeof title !== "string" || !title) return destination;
+  const escapes = insideLink ? /[\[\]`"\\]/g : /["\\]/g;
+  return (
+    (destination || "<>") +
+    ' "' +
+    title.replace(/\r\n?|\n/g, " ").replace(escapes, "\\$&") +
+    '"'
+  );
 }
 
 const artifactTextEscaping: TextRunEscaping = {
@@ -439,7 +500,8 @@ const artifactTextEscaping: TextRunEscaping = {
   delimiter: (delimiter) => delimiter,
   // Written like an image's destination: a bare `](a)b)` or `](a b)` would
   // end the destination early or not be a link at all.
-  linkClose: (href) => `](${markdownDestination(href)})`,
+  linkClose: (href, title) =>
+    `](${withTitle(markdownDestination(href) || "<>", title, false)})`,
   sizeCodeSpans: true,
 };
 
@@ -464,7 +526,8 @@ const artifactTableCellEscaping: TextRunEscaping = {
   // more makes it odd, and the splitter takes exactly that one off again.
   delimiter: (delimiter) =>
     delimiter.startsWith("](") ? delimiter : escapeTableCellText(delimiter),
-  linkClose: (href) => `](${markdownDestination(href).replace(/\|/g, "\\|")})`,
+  linkClose: (href, title) =>
+    artifactTextEscaping.linkClose(href, title).replace(/\|/g, "\\|"),
   sizeCodeSpans: true,
 };
 
@@ -521,6 +584,15 @@ function escapeParagraphLineStarts(
       out += "\\";
       insertAt = -1;
     }
+    if (insertAt === -1) {
+      LINE_BREAK_OR_CODE.lastIndex = i;
+      const end = LINE_BREAK_OR_CODE.exec(rendered)?.index ?? rendered.length;
+      if (end > i) {
+        out += rendered.slice(i, end);
+        i = end;
+        continue;
+      }
+    }
     const char = rendered[i];
     if (char === "\\" && codeRun === 0) {
       out += rendered.slice(i, i + 2);
@@ -542,6 +614,9 @@ function escapeParagraphLineStarts(
   return out;
 }
 
+// What `escapeParagraphLineStarts` can't copy as it stands: a backslash takes
+// the next character with it, so a "`" behind it opens no code.
+const LINE_BREAK_OR_CODE = /[\n\\`]/g;
 const INDENTED_CODE_START = /^(?: {4}| {0,3}\t)/;
 const LIST_CONTINUATION_DEDENT = "    ";
 const ATX_HEADING_START = /^#{1,6}(?=[ \t]|$)/;
@@ -769,7 +844,7 @@ function delimitedFor(
   escaping: TextRunEscaping,
 ): RenderableMark {
   if (mark.type === "link" && mark.href !== null) {
-    return { ...mark, close: escaping.linkClose(mark.href) };
+    return { ...mark, close: escaping.linkClose(mark.href, mark.title) };
   }
   if (mark.type !== "code" || !escaping.sizeCodeSpans) return mark;
   const runs = new Set<number>();
@@ -2034,7 +2109,11 @@ function serializeChildren(
       flushTextRun();
       const rendered = serializeNode(child, ctx);
       const escapesItsOwnText =
-        child.type !== undefined && TABLE_CELL_CONTAINER_TYPES.has(child.type);
+        (child.type !== undefined &&
+          TABLE_CELL_CONTAINER_TYPES.has(child.type)) ||
+        (child.type === "image" &&
+          (typeof child.attrs?.href === "string" ||
+            typeof child.attrs?.title === "string"));
       parts.push(
         ctx.inTableCell && !escapesItsOwnText
           ? escapeTableCellText(rendered)
@@ -2065,6 +2144,7 @@ function asAutolink(node: JsonContent): JsonContent {
     (mark) =>
       mark.type === "link" &&
       mark.attrs?.href === text &&
+      !mark.attrs?.title &&
       AUTOLINK_URI.test(text),
   );
   if (link === undefined) return node;
@@ -2079,14 +2159,44 @@ function asAutolink(node: JsonContent): JsonContent {
 function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const src = readStringAttr(node.attrs, "src");
   const alt = readStringAttr(node.attrs, "alt");
-  if (src.length === 0) return "";
-  if (!ctx.escapeText) {
+  const href = node.attrs?.href;
+  const title = node.attrs?.title;
+  if (typeof href !== "string" && typeof title !== "string") {
+    if (src.length === 0) return "";
+    if (ctx.escapeText) return artifactImageMarkdown(alt, src);
     const destination = /[\s()<>]/.test(src)
       ? `<${src.replace(/[<>\\]/g, "\\$&")}>`
       : src;
     return `![${alt.replace(/[\\[\]]/g, "\\$&")}](${destination})`;
   }
-  return artifactImageMarkdown(alt, src);
+
+  const linked = typeof href === "string";
+  const label = linked ? linkedImageLabel(alt) : alt;
+  const destination = markdownDestination(src);
+  const prefix = artifactImageMarkdown(label, src).slice(
+    0,
+    -destination.length - 1,
+  );
+  const inner = linked ? destination.replace(/[\[\]`]/g, "\\$&") : destination;
+  let image = `${prefix}${withTitle(inner, title, linked)})`;
+  if (linked) {
+    const outer = markdownDestination(href).replace(/[\[\]]/g, "\\$&");
+    image = `[${image}](${withTitle(outer, node.attrs?.linkTitle, false)})`;
+  }
+  return ctx.inTableCell ? image.replace(/\|/g, "\\|") : image;
+}
+
+function linkedImageLabel(alt: string): string {
+  // The outer link reader removes a layer of bracket escapes. Its image
+  // reader accepts flat pairs but no unmatched or further nested brackets.
+  let label = alt.replace(/\\+/g, (run, at: number) =>
+    /[\[\]]/.test(alt.charAt(at + run.length)) ? "" : run,
+  );
+  if (!/^(?:[^\[\]]|\[[^\[\]]*\])*$/.test(label)) {
+    label = label.replaceAll("[", "(").replaceAll("]", ")");
+  }
+  if (label.endsWith("\\")) label += " ";
+  return label;
 }
 
 /**
@@ -2203,9 +2313,12 @@ function serializeDocument(node: JsonContent, ctx: SerializerContext): string {
 // The trims below are scans: `/[ \t]+$/gm` and `/[ \t\n]+$/` retry a long
 // whitespace run from each of its positions when it is not at a line end.
 
+const SPACE_BEFORE_LINE_END = /[ \t](?:[\r\n\u2028\u2029]|$)/;
+
 // Drops the spaces and tabs before every line terminator and at the end, as
 // `/[ \t]+$/gm` did (its `$` also matches before `\r`, U+2028 and U+2029).
 function trimLineEnds(md: string): string {
+  if (!SPACE_BEFORE_LINE_END.test(md)) return md;
   return md
     .split(/(\r|\n|\u2028|\u2029)/)
     .map((part, index) => {
@@ -2421,7 +2534,8 @@ function markdownSerializer(
         !marks.some(
           (mark) =>
             mark.type === "autolink" ||
-            (mark.href && /[\r\n\u2028\u2029]/.test(mark.href)),
+            (mark.href && /[\r\n\u2028\u2029]/.test(mark.href)) ||
+            (mark.title && /[\r\n\u2028\u2029]/.test(mark.title)),
         )
       ) {
         textParagraph(only.text, marks);

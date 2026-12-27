@@ -18,6 +18,7 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -79,6 +80,27 @@ export function useActiveEpicProjection(
     [handle],
   );
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
+}
+
+/**
+ * Whether the active epic's artifacts come from its index, standing or not:
+ * `artifactsAwaitIndex` for its current session.
+ */
+export function useActiveEpicArtifactsAwaitIndex(
+  epicId: string | null,
+): boolean {
+  const handle = useActiveEpicHandle(epicId);
+  const subscribe = useCallback(
+    (onStoreChange: () => void): (() => void) =>
+      handle === null ? () => undefined : handle.store.subscribe(onStoreChange),
+    [handle],
+  );
+  const getSnapshot = useCallback(
+    (): boolean =>
+      handle !== null && artifactsAwaitIndex(handle.store.getState()),
+    [handle],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }
 
 /**

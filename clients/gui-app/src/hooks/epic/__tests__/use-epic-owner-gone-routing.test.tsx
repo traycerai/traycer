@@ -765,7 +765,14 @@ describe("a `requested` answer that names its owner", () => {
       SESSION.hostId,
     ]);
     expect(confirmedDeletionOwners()).toEqual([OTHER.hostId]);
-    expect(closeTiles.mock.calls).toEqual([[EPIC_ID, CHAT_ID, OTHER.hostId]]);
+    expect(closeTiles.mock.calls).toEqual([
+      [
+        EPIC_ID,
+        CHAT_ID,
+        OTHER.hostId,
+        { ownerUserId: VIEWER_ID, publicationChatId: CHAT_ID },
+      ],
+    ]);
     expect(isInvalidated(chatListKey(OTHER.hostId))).toBe(true);
     expect(successToasts()).toEqual([
       "Archived. Mock In-Process Host will finish when it is back",
@@ -789,7 +796,14 @@ describe("a `requested` answer that names its owner", () => {
     }
 
     expect(confirmedDeletionOwners()).toEqual([OWNER.hostId]);
-    expect(closeTiles.mock.calls).toEqual([[EPIC_ID, CHAT_ID, OWNER.hostId]]);
+    expect(closeTiles.mock.calls).toEqual([
+      [
+        EPIC_ID,
+        CHAT_ID,
+        OWNER.hostId,
+        { ownerUserId: VIEWER_ID, publicationChatId: CHAT_ID },
+      ],
+    ]);
     expect(successToasts()).toEqual([
       "Removed. Files on Mock Remote Host are untouched",
     ]);

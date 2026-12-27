@@ -101,8 +101,8 @@ export function FirstTaskChatGuide(props: {
 
 /**
  * The Start toast. The move's invitation is asked once on a computer that
- * runs its own settings, worded as the Getting started card is: on a fresh
- * install Home is hidden, so this is where a new person first meets the move.
+ * runs its own settings, worded as the Getting started card is.
+
  * Once answered, the card is the only place it waits. A computer that runs a
  * team's settings (`team`) or has moved is never asked.
  */

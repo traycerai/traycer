@@ -285,7 +285,7 @@ export function useHostOverviewUpdates(input: {
   } | null>(null);
   // NOT sticky: `cli-failed` and `invalid-output` say this attempt went wrong,
   // not that the mechanism is unavailable, so the controls stay.
-  const [installFailure, setInstallFailure] = useState<CliShellFailure | null>(
+  const [installFailure, setInstallFailure] = useState<InstallFailure | null>(
     null,
   );
   const [forceRefusal, setForceRefusal] = useState<ForceUpdateRefusal | null>(
@@ -406,7 +406,7 @@ export function useHostOverviewUpdates(input: {
               // fresh ok that clears the latch above.
               if (reason === "cli-unavailable") void checkQuery.refetch();
             },
-            onTransient: setInstallFailure,
+            onTransient: (failure) => setInstallFailure({ failure, version }),
             onAccepted: () => setInstallFailure(null),
           });
         },
@@ -466,16 +466,10 @@ export function useHostOverviewUpdates(input: {
     fallbackFailure: attemptFallbackFailure,
     inFlight: input.inFlight,
   });
-  const attemptFailureDescription = storeFloor.failureDescription;
-  const checkFailureDescription = describeUpdateFailure({
-    refusal: null,
-    manifest: actionableManifest,
-    platformKey: input.platformKey,
-    failure: check.transient,
+  const checkFailureDescription = describeCheckFailure(
+    check.transient,
     hostName,
-  });
-  const failureDescription =
-    attemptFailureDescription ?? checkFailureDescription;
+  );
   // The best STRICTLY NEWER version this catalog offers, before the yanked and
   // platform-asset gates - what the sentence is about, where
   // `updatableVersion` below is what the button can act on.
@@ -594,14 +588,14 @@ export function useHostOverviewUpdates(input: {
   // continuation too, or the page would offer a second dispatch beside one it
   // is already waiting on.
   const dispatching = installingVersion !== null || bound.pending;
-  const versionRows = visibleVersionRows({
+  const rowInput: VersionRowInput = {
     manifest: actionableManifest,
     installedVersion,
     platformKey: input.platformKey,
-    showAll: showAllVersions,
     supportsDowngrade,
     storeRestrictionForVersion: storeFloor.restrictionForVersion,
-  });
+  };
+  const versionRows = visibleVersionRows(rowInput, showAllVersions);
   const answer = describeCheckState({
     manifest,
     unreachable: checkUnreachable,
@@ -672,8 +666,10 @@ export function useHostOverviewUpdates(input: {
       hostName,
       description: answer.text,
       answerKind: answer.kind,
-      failureDescription,
-      attemptFailureDescription,
+      ...summarizeAttemptFailure(rowInput, storeFloor.failure, (version) =>
+        install(version, false, false, null),
+      ),
+      checkFailureDescription,
       remedy,
       checking,
       // Offered only for a latest that is BOTH known and not already installed,
@@ -727,7 +723,7 @@ export function useHostOverviewUpdates(input: {
       awaitingFirstCheck: actionableManifest === null,
       checking,
       onCheck: runCheck,
-      failureDescription,
+      failureDescription: checkFailureDescription,
     },
   };
 }
@@ -744,6 +740,17 @@ function catalogAnswerOutstanding(query: {
   return query.isPending || query.isFetching;
 }
 
+interface InstallFailure {
+  readonly failure: CliShellFailure;
+  readonly version: string;
+}
+
+/** A failed or refused install, with the version it was about. */
+interface UpdateAttemptFailure {
+  readonly message: string;
+  readonly version: string;
+}
+
 interface RetainedHostInstallRefusal {
   readonly hostId: string | null;
   readonly hostVersion: string | null;
@@ -756,12 +763,14 @@ interface RetainedHostInstallRefusal {
    * recorded here and is the only thing that says which row it belongs to.
    */
   readonly taskStoreFloorVersion: string | null;
+  /** The version whose install was refused, for the retry. */
+  readonly version: string;
   /** The host refused with `setup-not-finished`. */
   readonly setupNotFinished: boolean;
 }
 
 interface HostInstallStoreFloor {
-  readonly failureDescription: string | null;
+  readonly failure: UpdateAttemptFailure | null;
   readonly clear: () => void;
   readonly restrictionForVersion: (
     version: string,
@@ -800,7 +809,7 @@ function useHostInstallStoreFloor(input: {
   readonly storeFormats: HostStatusStoreFormats | null;
   readonly install: HostStatusInstall | null;
   readonly manifest: HostAvailableManifest | null;
-  readonly fallbackFailure: string | null;
+  readonly fallbackFailure: UpdateAttemptFailure | null;
   /** Whether the negotiated install method carries the store-format floor. */
   readonly installSupportsStoreFloor: boolean;
   readonly inFlight: boolean;
@@ -856,7 +865,7 @@ function useHostInstallStoreFloor(input: {
       taskStoreRefused: taskStoreFloorVersionFor(version) !== null,
     });
   return {
-    failureDescription: activeRefusal?.message ?? input.fallbackFailure,
+    failure: activeRefusal ?? input.fallbackFailure,
     clear: () => setRetained(null),
     restrictionForVersion,
     offerableVersion: (version) => {
@@ -928,6 +937,7 @@ function useHostInstallStoreFloor(input: {
           // answer so a cached safe catalog cannot erase Install anyway.
           storeFloor: storeFloorForVersion(version),
           taskStoreFloorVersion: taskStoreFloorVersionFor(version),
+          version,
           setupNotFinished: false,
         });
         return false;
@@ -956,6 +966,7 @@ function useHostInstallStoreFloor(input: {
         message,
         storeFloor: response.storeFloor,
         taskStoreFloorVersion: taskStoreRefused ? version : null,
+        version,
         // Read as `describeInstallRefusal` reads it: a typed store-floor
         // refusal wins over any reason beside it.
         setupNotFinished:
@@ -1117,21 +1128,23 @@ function useBoundUpdateDispatches(input: {
 
 export interface HostOverviewUpdatesSummary {
   readonly hostName: string;
-  /** The update answer. Never a failure: that is `failureDescription`. */
+  /** The update answer. Never a failure: those are below. */
   readonly description: string;
   /** Which answer `description` gives; the answer card's look reads it. */
   readonly answerKind: HostOverviewAnswerKind;
   /**
-   * A refused or failed attempt, or a catalog check failure, drawn as one line
-   * under a shown answer (`attemptFailureDescription ?? checkFailureDescription`).
-   */
-  readonly failureDescription: string | null;
-  /**
    * A refused or failed update attempt (a reasoned install refusal,
-   * `forceRefusal`, or `installFailure`), never a catalog check failure.
-   * Survives while an update is in flight or under a quiet answer.
+   * `forceRefusal`, or `installFailure`), which the notices strip draws on
+   * every tab, in flight or not.
    */
   readonly attemptFailureDescription: string | null;
+  /**
+   * Installs the version that attempt was for again, or `null` when this host
+   * can't install it as it is (withdrawn, restricted, no asset, a CLI floor).
+   */
+  readonly onRetryAttempt: (() => void) | null;
+  /** A catalog check failure, one line under a shown answer. */
+  readonly checkFailureDescription: string | null;
   readonly remedy: CliFloorRemedy | null;
   readonly checking: boolean;
   readonly updatableVersion: string | null;
@@ -1261,6 +1274,49 @@ export interface HostOverviewUpdatesState {
   readonly continueAttempt: ((input: BoundDispatchInput) => void) | null;
 }
 
+interface VersionRowInput {
+  /** `null` before the first check has answered — then there are no rows. */
+  readonly manifest: HostAvailableManifest | null;
+  readonly installedVersion: string | null;
+  readonly platformKey: string | null;
+  readonly supportsDowngrade: boolean;
+  readonly storeRestrictionForVersion: (
+    version: string,
+  ) => HostStoreFormatRestriction | null;
+}
+
+/**
+ * The failed attempt's sentence and its Try again, which repeats that attempt
+ * and never installs the summary's target: a person who picked 1.6.0 must not
+ * get 1.7.0 from it. Offered while the list offers that version's plain Install.
+ */
+function summarizeAttemptFailure(
+  input: VersionRowInput,
+  attempt: UpdateAttemptFailure | null,
+  onInstall: (version: string) => void,
+): Pick<
+  HostOverviewUpdatesSummary,
+  "attemptFailureDescription" | "onRetryAttempt"
+> {
+  if (attempt === null) {
+    return { attemptFailureDescription: null, onRetryAttempt: null };
+  }
+  const { message, version } = attempt;
+  const row = visibleVersionRows(input, true).find(
+    (entry) => entry.version === version,
+  );
+  const installable =
+    row !== undefined &&
+    !row.yanked &&
+    !row.isInstalled &&
+    row.unavailableReason === null &&
+    readCliFloorForVersion(input.manifest, input.platformKey, version) === null;
+  return {
+    attemptFailureDescription: message,
+    onRetryAttempt: installable ? () => onInstall(version) : null,
+  };
+}
+
 /**
  * The manifest, projected to rows and sliced to the preview.
  *
@@ -1269,20 +1325,13 @@ export interface HostOverviewUpdatesState {
  * having an opinion about (a staging build id is not semver, and the CLI's own
  * comparator treats non-numeric segments as zero).
  */
-function visibleVersionRows(input: {
-  /** `null` before the first check has answered — then there are no rows. */
-  readonly manifest: HostAvailableManifest | null;
-  readonly installedVersion: string | null;
-  readonly platformKey: string | null;
-  readonly showAll: boolean;
-  readonly supportsDowngrade: boolean;
-  readonly storeRestrictionForVersion: (
-    version: string,
-  ) => HostStoreFormatRestriction | null;
-}): readonly HostVersionRow[] {
+function visibleVersionRows(
+  input: VersionRowInput,
+  showAll: boolean,
+): readonly HostVersionRow[] {
   const { manifest } = input;
   if (manifest === null) return [];
-  const entries = input.showAll
+  const entries = showAll
     ? manifest.versions
     : manifest.versions.slice(0, VERSION_LIST_PREVIEW);
   return entries.map((entry) => {
@@ -1888,13 +1937,20 @@ function checkRefutesForceRefusal(input: ForceRefusalEvidence): boolean {
   );
 }
 
+function describeCheckFailure(
+  failure: CliShellFailure | null,
+  hostName: string,
+): string | null {
+  return failure === null ? null : describeCliShellFailure(failure, hostName);
+}
+
 function describeUpdateFailure(input: {
   readonly refusal: ForceUpdateRefusal | null;
   readonly manifest: HostAvailableManifest | null;
   readonly platformKey: string | null;
-  readonly failure: CliShellFailure | null;
+  readonly failure: InstallFailure | null;
   readonly hostName: string;
-}): string | null {
+}): UpdateAttemptFailure | null {
   // A successful poll can repair the exact version refused at confirmation.
   // Derive visibility from the current catalog so both failure surfaces clear
   // with that answer, without waiting for another click to reset local state.
@@ -1907,11 +1963,14 @@ function describeUpdateFailure(input: {
       hostName: input.hostName,
     }) !== null
   ) {
-    return input.refusal.text;
+    return { message: input.refusal.text, version: input.refusal.version };
   }
   return input.failure === null
     ? null
-    : describeCliShellFailure(input.failure, input.hostName);
+    : {
+        message: describeCliShellFailure(input.failure.failure, input.hostName),
+        version: input.failure.version,
+      };
 }
 
 function assetUnavailableReason(asset: PlatformAsset | null): string | null {
@@ -2390,9 +2449,9 @@ interface CheckStateAnswer {
  *
  * A failed or refused attempt is NOT one of its arms. It used to be the first,
  * and the region drew the same text again as the failed-attempt line under it,
- * so a failure read twice. The answer card now states the answer and puts the
- * failure on the one line under it (`failureDescription`), which clears on the
- * next try. The answer beside it is whatever is still true of the catalog.
+ * so a failure read twice. The answer card now states the answer, a check's
+ * failure is the one line under it (`checkFailureDescription`), and an
+ * attempt's is in the notices strip. The answer beside it is whatever is still true of the catalog.
  *
  * With no catalog at all, what is still true is only that the check settled
  * without one (`check-failed`): a short sentence that the failure line under

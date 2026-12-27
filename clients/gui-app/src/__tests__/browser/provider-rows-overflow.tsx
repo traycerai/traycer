@@ -11,8 +11,6 @@ import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -21,16 +19,13 @@ import type {
   ProviderMcpCapabilities,
   ProviderMcpServer,
   ProviderPlugin,
-  ProviderSkill,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { HostConnectorsSegment } from "@/components/settings/hosts/tabs/providers/host-connectors-segment";
 import { HostPluginsSegment } from "@/components/settings/hosts/tabs/providers/host-plugins-segment";
-import { HostSkillsSegment } from "@/components/settings/hosts/tabs/providers/host-skills-segment";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
 import { ProviderPluginsTab } from "@/components/settings/panels/provider-plugins-tab";
-import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
 import {
   PersonalPageContext,
   type PersonalPageContextValue,
@@ -54,10 +49,10 @@ import { ConnectorPageRunner } from "./connector-page-runner";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
- * Every provider list of plugins, skills and connectors, on the host page and
- * on the Providers page, over fake answers. Each sits in a scroll box like the
- * Settings tab body's, and every text a person or a tool can choose is far
- * wider than its row.
+ * Every provider list of plugins and connectors, on the host page and on the
+ * Providers page, over fake answers. Each sits in a scroll box like the Settings
+ * tab body's, and every text a person or a tool can choose is far wider than its
+ * row.
  */
 const ENVIRONMENT_ID = "env-a";
 const ENVIRONMENT_NAME =
@@ -67,7 +62,6 @@ const HOST_NAME =
 const LONG_NAME = "long-name-".repeat(11);
 const LONG_PATH = `/synthetic/home/.traycer/${"nested-folder/".repeat(12)}1.9.0`;
 const LONG_VERSION = "1.9.0-nightly.20261226+4616546c798c57216808444843b779ef";
-const LONG_TEXT = "A description that goes on. ".repeat(12);
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: "provider-rows-fixture",
@@ -89,7 +83,7 @@ const SERVED_TEAM = {
   effectiveRole: "editor",
 } as const;
 
-// What the marks beside a server and a skill read, and "Add to" beside them.
+// What the mark beside a server reads, and "Add to" beside it.
 recordNegotiatedHostManifest(LOCAL_HOST.hostId, {
   "environment.status": { major: 1, minor: 1 },
   "environment.host.read": { major: 1, minor: 1 },
@@ -105,11 +99,6 @@ const STATUS = environmentStatusFixture({
       key: LONG_NAME,
       appliedAs: { entryKind: "mcp", name: LONG_NAME },
     }),
-    itemStatusFixture({
-      kind: "skill",
-      key: LONG_NAME,
-      appliedAs: { entryKind: "skills", name: LONG_NAME },
-    }),
   ],
 });
 
@@ -122,13 +111,6 @@ const PERSONAL_PAGE: PersonalPageContextValue = {
   client: null,
   notices: [],
 };
-
-const TRAYCER_SKILLS = [LONG_NAME, "short-skill"].map((name) => ({
-  name,
-  description: LONG_TEXT,
-  files: [],
-  off: null,
-}));
 
 const EPOCH = new Date(0);
 const TEAM_MEMBER = createAuthenticatedUserFixture({
@@ -166,27 +148,6 @@ class RowsRunner extends ConnectorPageRunner {
   override validateAuthTokenIdentity(): Promise<AuthIdentityValidationResult> {
     return Promise.resolve({ kind: "valid", user: TEAM_MEMBER });
   }
-
-  override listEnvironments(): Promise<EnvironmentDirectoryResult> {
-    return Promise.resolve({
-      kind: "ok",
-      list: {
-        environments: [{ ...SERVED_TEAM, kind: "team", providerHandle: null }],
-      },
-    });
-  }
-
-  override skillsRequest(): Promise<SkillsRequestResult> {
-    return Promise.resolve({
-      kind: "answered",
-      status: 200,
-      text: JSON.stringify({
-        newSkillsMode: "self_evolving",
-        skills: [],
-        traycerSkills: TRAYCER_SKILLS,
-      }),
-    });
-  }
 }
 
 const SETTINGS_SUMMARY = {
@@ -220,6 +181,9 @@ const ENVIRONMENT_SERVERS = {
 
 const runner = new RowsRunner({
   localHost: LOCAL_HOST,
+  environments: [
+    { ...SERVED_TEAM, kind: "team", hostCount: 1, providerHandle: null },
+  ],
   onRequest: ({ url }) => {
     if (url.endsWith("/settings-summary")) {
       return { status: 200, text: JSON.stringify(SETTINGS_SUMMARY) };
@@ -255,14 +219,6 @@ const PLUGINS: ProviderPlugin[] = [
   plugin(LONG_NAME, LONG_PATH),
   plugin("short-source", "user"),
 ];
-
-const SKILLS: ProviderSkill[] = [LONG_NAME, "short-skill"].map((name) => ({
-  name,
-  description: LONG_TEXT,
-  path: `${LONG_PATH}/${name}`,
-  source: "provider",
-  conflict: true,
-}));
 
 function mcpServer(
   name: string,
@@ -329,13 +285,6 @@ const OVERRIDES: HostOverrideRow[] = [
     command: LONG_PATH,
     enabled: true,
   }),
-  override("skill_provider_toggle", "claude:builtin:short-skill", {
-    enabled: false,
-  }),
-  override("host_skill", `claude:${LONG_NAME}`, {
-    enabled: true,
-    origin: "added",
-  }),
 ];
 
 function withEveryAction(
@@ -359,7 +308,7 @@ const STATE: ProviderCliState = {
   ...MCP_STATE,
   nativeCapabilities: {
     ...MCP_STATE.nativeCapabilities,
-    supportedTabs: ["mcp", "plugins", "skills"],
+    supportedTabs: ["mcp", "plugins"],
     plugins: {
       addModes: ["cli-source"],
       marketplaceBrowse: false,
@@ -370,15 +319,6 @@ const STATE: ProviderCliState = {
         setEnabled: ["global"],
       },
       traycerSessionToolsNotice: false,
-    },
-    skills: {
-      actionScopes: {
-        list: ["global"],
-        add: ["global"],
-        create: ["global"],
-        import: ["global"],
-        remove: ["global"],
-      },
     },
   },
 };
@@ -429,11 +369,6 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             return {
               providers: [],
               native: { ok: true, kind: "plugins", plugins: PLUGINS },
-            };
-          case "skills":
-            return {
-              providers: [],
-              native: { ok: true, kind: "skills", skills: SKILLS },
             };
           case "mcp":
             return {
@@ -501,9 +436,6 @@ function Lists(props: {
           antigravitySelection={null}
         />
       </ScrollBox>
-      <ScrollBox testId="host-skills">
-        <HostSkillsSegment {...host} readiness={readiness} liveState={STATE} />
-      </ScrollBox>
       <ScrollBox testId="host-connectors">
         <HostConnectorsSegment {...host} />
       </ScrollBox>
@@ -511,9 +443,6 @@ function Lists(props: {
         <ProviderPluginsTab state={STATE} />
       </ScrollBox>
       <PersonalPageContext.Provider value={PERSONAL_PAGE}>
-        <ScrollBox testId="provider-skills">
-          <ProviderSkillsTab state={STATE} />
-        </ScrollBox>
         <ScrollBox testId="provider-connectors">
           {MCP_CAPABILITIES === null ? null : (
             <ProviderMcpTab

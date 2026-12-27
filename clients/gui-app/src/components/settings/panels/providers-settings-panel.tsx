@@ -1549,7 +1549,7 @@ function ProviderDetail({
 // API key is a different question (how the provider authenticates at all) and
 // moved to its own `account` tab. Bundled into one object rather than eight
 // individual props on `ProviderTabBody`, since the other tabs
-// (general/account/env/mcp/plugins/skills) are provider-level and never touch
+// (general/account/env/mcp/plugins) are provider-level and never touch
 // it.
 interface ProviderProfileTabProps {
   readonly profileRecordsEnvironmentId: string | undefined;

@@ -64,11 +64,9 @@ vi.mock("@/lib/host", async (importOriginal) => {
 // binding above (whose fixture carries no `hostClient`). Same boundary the
 // bridge test draws, for the identical reason: this suite is about the
 // dialog's own branching, not that stack.
-vi.mock("@/hooks/home-focus/use-focus-model", async () => {
-  const { EMPTY_FOCUS_MODEL } =
-    await import("@/lib/home-focus/build-focus-model");
-  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
-});
+vi.mock("@/hooks/host/use-running-agents", () => ({
+  useRunningAgents: () => [],
+}));
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";

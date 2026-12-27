@@ -10,6 +10,7 @@ import type {
 import { sendOnPress, type WritePress } from "@/hooks/use-write-press";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import { LABEL_COLORS } from "./label-colors";
 
 /** Names reserved for system labels. Factory is a system task type, not a label. */
@@ -101,7 +102,9 @@ export function sendLabelCommandOnPress(
   }).catch((error: unknown) => {
     // A command that started is toasted by the organization provider.
     if (!started && error instanceof SettingsSaveSignInEndedError)
-      toastFromHostError(error, "Couldn't save organization changes.");
+      overMenu(() =>
+        toastFromHostError(error, "Couldn't save organization changes."),
+      );
     throw error;
   });
 }

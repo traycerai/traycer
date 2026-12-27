@@ -815,7 +815,7 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
   });
 
   afterEach(() => {
-    publishEnvironmentArmScope(null, false, false);
+    publishEnvironmentArmScope(null, "ready", false, false);
     resetNegotiatedManifests();
     resetHostConnectionRegistryForTest();
     useSurfaceHostSelectionStore.getState().resetForTests();
@@ -1142,6 +1142,7 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
         environmentIdByTeamId: new Map([[TEAM_ID, TEAM_ENVIRONMENT_ID]]),
         supported: new Set(["environment.chats.subscribe"]),
       },
+      "ready",
       false,
       false,
     );
@@ -1190,6 +1191,7 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
         environmentIdByTeamId: new Map([[TEAM_ID, TEAM_ENVIRONMENT_ID]]),
         supported: new Set(["environment.chats.subscribe"]),
       },
+      "ready",
       false,
       false,
     );

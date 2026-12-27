@@ -22,7 +22,6 @@ import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   getLayoutSnapshot,
-  isHomeTabEnabled,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { migrateLayoutPersistedState } from "@/stores/layout/layout-persisted";
@@ -213,7 +212,7 @@ describe("useLayoutStore", () => {
       });
       const arrangementBefore = getLayoutSnapshot().arrangement;
       store.setRegionValues("mic", { shown: "hidden" });
-      store.setRegionValues("homeTab", { shown: "shown" });
+      store.setRegionValues("timestamps", { shown: "hidden" });
 
       useLayoutStore.getState().applyPreset("compact");
 
@@ -387,7 +386,7 @@ describe("useLayoutStore", () => {
           model: { style: "bars" },
           mic: { shown: "sideways" },
           nowhere: { shown: "hidden" },
-          homeTab: { shown: "shown" },
+          timestamps: { shown: "hidden" },
         },
         arrangement: DEFAULT_ARRANGEMENT,
       });
@@ -395,7 +394,7 @@ describe("useLayoutStore", () => {
       expect(getLayoutSnapshot().basePreset).toBe("compact");
       expect(getLayoutSnapshot().overrides).toEqual({
         model: { style: "bars" },
-        homeTab: { shown: "shown" },
+        timestamps: { shown: "hidden" },
       });
       expect(changeCount(getLayoutSnapshot())).toBe(1);
     });
@@ -728,7 +727,7 @@ describe("useLayoutStore", () => {
     it("takes another window's write through the storage event", async () => {
       writeLayoutRecord({
         basePreset: "detailed",
-        overrides: { homeTab: { shown: "shown" } },
+        overrides: { timestamps: { shown: "hidden" } },
         arrangement: DEFAULT_ARRANGEMENT,
       });
 
@@ -736,7 +735,7 @@ describe("useLayoutStore", () => {
       await Promise.resolve();
 
       expect(getLayoutSnapshot().basePreset).toBe("detailed");
-      expect(isHomeTabEnabled()).toBe(true);
+      expect(getLayoutSnapshot().overrides.timestamps?.shown).toBe("hidden");
     });
   });
 });
@@ -760,7 +759,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
     for (const order of ["layout-first", "owners-first"] as const) {
       reset();
       writeSettingsRecord({
-        homeTabEnabled: true,
         contextIndicatorStyle: "ring",
         taskTabLayout: "shrink",
         pinContextUsageBreakdown: true,
@@ -795,7 +793,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
       const state = module.useLayoutStore.getState();
 
       expect(state.overrides, order).toEqual({
-        homeTab: { shown: "shown" },
         contextUsage: {
           style: "ring",
           pinBreakdown: true,
@@ -958,7 +955,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
     writeSettingsRecord({
       chatTurnMinimapSide: "right",
       taskTabLayout: DEFAULT_ARRANGEMENT.taskTabLayout,
-      homeTabEnabled: false,
       contextIndicatorStyle: "text",
       pinContextUsageBreakdown: PRESET_VALUES.default.contextUsage.pinBreakdown,
       pinnedContextBreakdownFields: [...CONTEXT_USAGE_ROW_KEYS],
@@ -1104,7 +1100,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       1,
     );
     writeSettingsRecord({
-      homeTabEnabled: true,
       contextIndicatorStyle: "ring",
       taskTabLayout: "shrink",
       pinContextUsageBreakdown: true,
@@ -1139,7 +1134,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
   }
 
   const EXPECTED_OVERRIDES = {
-    homeTab: { shown: "shown" },
     // The bar is off, so the reading is the percent alone.
     usageLimits: { reset: false, amount: "remaining", readingStyle: "percent" },
     // Header placement: the sidebar chips (cpu) were the only metrics this
@@ -1378,7 +1372,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       1,
     );
     writeSettingsRecord({
-      homeTabEnabled: false,
       contextIndicatorStyle: "text",
       taskTabLayout: "scroll",
       pinContextUsageBreakdown: false,

@@ -2,14 +2,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
 import type { EntityMentionAttachment } from "@/lib/composer/types";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 
 import {
-  appendBlocks,
+  appendBlocksToChatDraft,
   appendBlocksToNewConversationDraft,
 } from "./append-quote-to-draft";
 
@@ -85,9 +81,7 @@ export function appendTerminalQuoteToDraft(
   address: ChatDraftAddress,
   quote: TerminalQuote,
 ): void {
-  const draft = readComposerDraftSnapshot(address);
-  const next = appendBlocks(draft.content, buildTerminalQuoteBlocks(quote));
-  useComposerDraftStore.getState().replaceDraft(address, next, null);
+  appendBlocksToChatDraft(address, buildTerminalQuoteBlocks(quote));
 }
 
 /**

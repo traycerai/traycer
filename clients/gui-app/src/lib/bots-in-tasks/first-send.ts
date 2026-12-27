@@ -1,3 +1,6 @@
+import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
+import { rememberSentPictures } from "@/lib/attachments/sent-chat-pictures";
+import { bindDraftFollowUps, returnDraftFollowUps } from "./draft-follow-ups";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatRunSettingsOverrideValues,
@@ -451,6 +454,50 @@ function withFoldedEdit(
       };
 }
 
+async function dispatchDraft(
+  pending: ChatDraft,
+  input: FirstSend,
+  signedIn: () => boolean,
+) {
+  if (!pending.submission) return null;
+  const imageGeneration = imageBlobCache.generation;
+  keepStartMessage(pending, pending.chatId);
+  let outcome: Outcome;
+  let mismatch: ChatDraftAddress | null = null;
+  try {
+    await bindDraftFollowUps(pending, pending.chatId);
+    if (!signedIn()) return null;
+    const result = await input.dispatch(pending.submission.request);
+    outcome = settle(pending, result);
+    if (outcome.destination !== null && signedIn()) {
+      const initial = pending.submission.request.initialMessage;
+      if (initial && imageGeneration === imageBlobCache.generation)
+        rememberSentPictures(
+          {
+            hostId: pending.hostId,
+            epicId: pending.epicId,
+            chatId: outcome.destination,
+          },
+          initial,
+          initial.content,
+          undefined,
+        );
+      if (outcome.destination !== pending.chatId)
+        await bindDraftFollowUps(pending, outcome.destination);
+      keepStartMessage(pending, outcome.destination);
+    }
+    if (result.refusal?.kind === "mismatch")
+      mismatch = result.refusal.destination;
+  } catch (error) {
+    outcome = failure(error);
+  }
+  const returned =
+    outcome.issue?.retryable === false && signedIn()
+      ? await returnDraftFollowUps(pending)
+      : null;
+  return { outcome, mismatch, returned };
+}
+
 /** The proposal remains the retry address, even after a claim redirects it. */
 export async function sendChatDraft(
   draft: ChatDraft,
@@ -461,19 +508,9 @@ export async function sendChatDraft(
   if (!signedIn()) return;
   const pending = await claim(draft, input);
   if (!pending?.submission || !signedIn()) return;
-  keepStartMessage(pending, pending.chatId);
-  let outcome: Outcome;
-  let mismatch: ChatDraftAddress | null = null;
-  try {
-    const result = await input.dispatch(pending.submission.request);
-    outcome = settle(pending, result);
-    if (outcome.destination !== null && signedIn())
-      keepStartMessage(pending, outcome.destination);
-    if (result.refusal?.kind === "mismatch")
-      mismatch = result.refusal.destination;
-  } catch (error) {
-    outcome = failure(error);
-  }
+  const result = await dispatchDraft(pending, input, signedIn);
+  if (!result) return;
+  const { outcome, mismatch, returned } = result;
   const flushFailed = await tryFlushLocalDraft(input.flushLocalDraft);
   const { readLaterText } = input;
   const folded: { edit: PendingLocalDraftEdit | null } = { edit: null };
@@ -505,6 +542,12 @@ export async function sendChatDraft(
   } else if (flushFailed) {
     input.onFlushError?.();
   }
+  if (
+    returned &&
+    saved?.token === pending.token &&
+    saved.content === folded.edit?.content
+  )
+    await returned();
   if (canAutoRecover(saved)) {
     await recoverChatDraft(saved, null);
   }

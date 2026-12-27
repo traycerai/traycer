@@ -36,7 +36,9 @@ const SYNC_STATUS_V15 = {
 describe("epic.status.subscribe@1.5", () => {
   it("installs epicStatusSubscribeV15 at EPIC_STATUS_CONVERSION_LOSS_MINOR", () => {
     const major = hostStreamRpcRegistry["epic.status.subscribe"][1];
-    expect(major.latestMinor).toBe(EPIC_STATUS_CONVERSION_LOSS_MINOR);
+    expect(major.latestMinor).toBeGreaterThanOrEqual(
+      EPIC_STATUS_CONVERSION_LOSS_MINOR,
+    );
     expect(major.versions[EPIC_STATUS_CONVERSION_LOSS_MINOR].contract).toBe(
       epicStatusSubscribeV15,
     );

@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import {
+  WEBHOOK_REQUEST,
+  webhookRow,
+} from "@/components/chat/__tests__/webhook-chat-fixtures";
 import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import { courierThreadSummary } from "@/components/courier/courier-thread-summary";
 import type { CourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
@@ -74,6 +78,40 @@ function summary(messages: ReadonlyArray<ChatMessage>): CourierThreadSummary {
   return courierThreadSummary(messages, new Set(), true);
 }
 
+describe("browser cards in thread summaries", () => {
+  const card: ChatMessage = {
+    ...makeMessage(4, "assistant"),
+    completedAt: 100,
+    segments: [
+      {
+        id: "browser",
+        kind: "text",
+        markdown: "Browser · Primary",
+        isStreaming: false,
+        browserSession: {
+          hostId: "studio",
+          sessionId: "trail",
+          tabId: "map",
+          profile: "primary",
+        },
+      },
+    ],
+  };
+
+  it("leaves the person's message count, preview and time intact when the bot only opened a browser", () => {
+    expect(summary([card])).toEqual({
+      count: 0,
+      newest: null,
+      hasHistory: true,
+    });
+    expect(summary([PERSON, card])).toEqual(summary([PERSON]));
+  });
+
+  it("keeps a real reply as the latest message after a browser card", () => {
+    expect(summary([PERSON, BOT, card])).toEqual(summary([PERSON, BOT]));
+  });
+});
+
 describe("courierThreadSummary and a person's reaction", () => {
   it("does not count a reaction", () => {
     expect(summary([PERSON, BOT]).count).toBe(2);
@@ -115,5 +153,17 @@ describe("courierThreadSummary and a failed worktree setup", () => {
 
     expect(withSetup.count).toBe(1);
     expect(withSetup.newest).toEqual(summary([PERSON]).newest);
+  });
+});
+
+describe("courierThreadSummary and a webhook's request", () => {
+  it("reads as the webhook's name and the request's title", () => {
+    const { newest } = summary([webhookRow(WEBHOOK_REQUEST, 50)]);
+
+    expect(newest).toMatchObject({
+      author: "external",
+      sender: { name: "Alerts" },
+      text: "Checkout errors",
+    });
   });
 });

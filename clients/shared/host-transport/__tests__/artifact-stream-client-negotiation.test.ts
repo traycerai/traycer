@@ -212,7 +212,12 @@ describe("ArtifactStreamClient negotiated minor", () => {
           });
           connectedPeer.fireText(docFrame);
           connectedPeer.fireBinary(new Uint8Array([4, 5, 6]));
-          artifact.applyUpdate(docFrame.docGuid, new Uint8Array([7]), null);
+          artifact.applyUpdate(
+            docFrame.docGuid,
+            new Uint8Array([7]),
+            null,
+            null,
+          );
           expect(parseText(connectedPeer.textSent.at(-1) ?? "null")).toEqual({
             kind: "applyUpdate",
             artifactId: "synthetic-artifact",

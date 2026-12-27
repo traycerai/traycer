@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  officePopulationNow,
   partitionOfficePopulation,
   type OfficePopulation,
 } from "@/lib/comm-graph/office/office-population";
@@ -660,5 +661,49 @@ describe("partitionOfficePopulation", () => {
       }
       expect(sets).toHaveLength(1_280);
     });
+  });
+});
+
+describe("officePopulationNow", () => {
+  const agents = [
+    officeAgent({ id: "hq", parentId: null, createdAt: 10 }),
+    officeAgent({ id: "a", parentId: "hq", createdAt: 11 }),
+    officeAgent({ id: "a1", parentId: "a", createdAt: 12 }),
+    officeAgent({ id: "a2", parentId: "a", createdAt: 13 }),
+    officeAgent({ id: "b", parentId: "hq", createdAt: 14 }),
+    officeAgent({ id: "b1", parentId: "b", createdAt: 15 }),
+    officeAgent({ id: "s", parentId: "hq", createdAt: 16 }),
+  ];
+  const everyone = new Set(agents.map((one) => one.id));
+
+  function populationShowing(shown: ReadonlyArray<string>): OfficePopulation {
+    return partitionOfficePopulation({
+      agents,
+      shownAgentIds: new Set(shown),
+      namedAgentIds: everyone,
+      aheadAgentIds: everyone,
+    });
+  }
+
+  it("leaves out everybody who is still to come", () => {
+    const now = officePopulationNow(populationShowing(["hq", "a", "a1"]));
+
+    expect([...now.members.keys()].sort()).toEqual(["a", "a1", "hq"]);
+    expect(
+      now.hosts.flatMap((host) => [
+        ...host.teams.flatMap((team) => team.memberAgentIds),
+        ...host.solos.map((solo) => solo.agentId),
+      ]),
+    ).toEqual(["a", "a1"]);
+    expect(now.classOf("a1")).toBe("team");
+    expect(now.classOf("a2")).toBeNull();
+    expect(now.teamOf("a1")?.memberAgentIds).toEqual(["a", "a1"]);
+    expect(now.teamOf("b1")).toBeNull();
+  });
+
+  it("is the very same office where nobody is still to come", () => {
+    const population = populationShowing([...everyone]);
+
+    expect(officePopulationNow(population)).toBe(population);
   });
 });

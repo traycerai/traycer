@@ -82,6 +82,16 @@ export function rowsAnswer(
   };
 }
 
+/** A whole answer to a read of the list. */
+export function listAnswer(chats: ChatRecordSummaryV116[]): LookupReply {
+  return {
+    kind: "snapshot",
+    listStamp: null,
+    chats,
+    publicationRedirectRevision: null,
+  };
+}
+
 /** An answer that shows the viewer no chat of any asked id. */
 export function allAbsent(ids: readonly string[]): LookupReply {
   return rowsAnswer({ absent: [...ids] });
@@ -128,6 +138,8 @@ export interface LookupComputer {
   readonly asked: () => string[][];
   /** How it answers a read by id. Replaced per case. */
   answer: (ids: readonly string[]) => LookupReply | Promise<LookupReply>;
+  /** How it answers a read of the list. Replaced per case. */
+  list: () => LookupReply | Promise<LookupReply>;
   /** Whether its directory row has an address to dial. */
   reachable: boolean;
 }
@@ -144,7 +156,9 @@ export function lookupComputer(viewer: string): LookupComputer {
       handlers: {
         "epic.listChatRecords": (params) => {
           requests.push(params);
-          return computer.answer(idsOf(params));
+          return params.select?.kind === "ids"
+            ? computer.answer(idsOf(params))
+            : computer.list();
         },
       },
     }),
@@ -161,6 +175,7 @@ export function lookupComputer(viewer: string): LookupComputer {
     requests,
     asked: () => requests.map(idsOf),
     answer: allAbsent,
+    list: () => listAnswer([]),
     reachable: true,
   };
   return computer;

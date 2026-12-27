@@ -28,6 +28,7 @@ import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-so
 import { useMarkDrawnDoorCover } from "@/stores/host/drawn-door-cover-store";
 import { useHoldNobodySignedInSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { isMobileApp } from "@/lib/mobile-app";
 import { appLogger } from "@/lib/logger";
 import {
@@ -89,9 +90,10 @@ export function WindowHostModalHost(props: {
   readonly bypassed: boolean;
 }): ReactNode {
   const { narration, doorCoverHostId } = useWindowNarration();
+  const inWhatsNew = useWhatsNewStore((state) => state.drawn);
 
   if (narration.kind === "silent") return null;
-  if (props.bypassed) return null;
+  if (props.bypassed || inWhatsNew) return null;
   return (
     <NarratingWindowHostModal
       narration={narration}

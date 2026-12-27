@@ -12,8 +12,6 @@ import {
   findListRow,
   listedSkill,
   minutesAgo,
-  mountSkillsPage,
-  openMoreMenu,
   waitingChange,
   type ListedSkill,
 } from "./skill-store-test-support";
@@ -75,15 +73,4 @@ export async function serverMovesOnTo(
       queryKey: skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID),
     });
   });
-}
-
-export async function openMenuOnWaitingNotes(user: UserEvent): Promise<{
-  readonly shell: SkillStoreShell;
-  readonly harness: TeamPageHarness;
-  readonly menu: HTMLElement;
-}> {
-  const shell = shellOf(notes("v2", { waiting: aChangeWaiting() }));
-  const { harness } = mountSkillsPage(shell, "team", "admin");
-  const dialog = await openNotes(user);
-  return { shell, harness, menu: await openMoreMenu(user, dialog) };
 }

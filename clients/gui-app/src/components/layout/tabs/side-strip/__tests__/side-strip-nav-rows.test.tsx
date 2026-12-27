@@ -158,7 +158,6 @@ function resetSharedState(): void {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useSideTabStripStore.setState({ widthPx: 240, collapsed: false });
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
   useTitleBarDragStore.setState({ suppressors: new Set() });
   useNotificationsPopoverStore.getState().setOpen(false);
   __resetHostNotificationsStoreForTests();
@@ -222,8 +221,7 @@ describe("the phone shell's top row", () => {
     resetSharedState();
   });
 
-  it("starts with the toggle and the bell, with no History button, over Home and New Task", async () => {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+  it("starts with the toggle and the bell, with no History button, over New Task", async () => {
     openEpicTabs(["Alpha", "Beta"]);
     renderStrip("expanded");
     const strip = await screen.findByTestId("side-tab-strip");
@@ -231,7 +229,6 @@ describe("the phone shell's top row", () => {
     const order = [
       "side-tab-strip-collapse",
       "notifications-bell",
-      "tab-home",
       "side-strip-new-task",
       "sidebar-task-history",
     ];

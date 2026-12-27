@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -20,7 +21,10 @@ import {
   type LaneStateChanges,
 } from "@/stores/epics/open-epic/test-support/lane-arm-rig";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -35,6 +39,7 @@ import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-ind
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { connectedIndexSession } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 
 /*
  * The Deleted tile against a host that answers from records (2.0). The real
@@ -75,6 +80,8 @@ const state = vi.hoisted(() => ({
   onPreviewRead: () => {},
   /** While set, a preview read is not answered until it settles. */
   holdPreview: null as Promise<void> | null,
+  canEdit: true,
+  selected: true,
   failPreview: false,
   answerRevive: (_params: unknown): Promise<unknown> =>
     Promise.reject(new Error("no revive answer set")),
@@ -135,6 +142,16 @@ const hostClient = vi.hoisted(() => {
     getRequestContextUserId: () => "user-a",
     request: send,
     requestWithSignal: send,
+    requestWithOptions: vi.fn(
+      (
+        method: string,
+        params: { readonly cursor?: string | null },
+        options: { readonly dispatchSignal?: AbortSignal },
+      ): Promise<unknown> =>
+        hostDispatchIsCurrent(options.dispatchSignal ?? null)
+          ? send(method, params)
+          : Promise.reject(new Error("the dispatch lost standing")),
+    ),
   };
 });
 
@@ -151,7 +168,7 @@ vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
 }));
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  useEpicPermissionRole: () => "owner",
+  useEpicPermissionRole: () => (state.canEdit ? "owner" : "viewer"),
 }));
 
 import { DeletedArtifactsTile } from "../deleted-artifacts-tile";
@@ -166,7 +183,7 @@ const entry = (title: string, minutesAgo: number, kind: string): Entry => ({
 
 const answer = (
   restored: Entry,
-  status: "queued" | "already-live" | "stale",
+  status: "queued" | "already-live" | "stale" | "waiting-for-text",
 ) => ({
   source: "records",
   status,
@@ -256,6 +273,21 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
   };
   rig.openLaneSockets();
   if (!deferSnapshot) await deliver(() => snapshot("cold"));
+  // The wire-facing hold suite exercises the provider's real mode selection.
+  // This pagination fixture supplies the mode and drives its rows directly.
+  const mode =
+    indexSession === null
+      ? WHOLE_LIST_MODE
+      : {
+          ...WHOLE_LIST_MODE,
+          pair: "state2Index1" as const,
+          authorityEpoch:
+            indexSession.store.getState().authorityEpoch ?? "epoch-1",
+        };
+  rig.handle.store.setState({
+    artifactRecordMode: mode,
+    artifactRecordDisplayMode: mode,
+  });
   return {
     handle: rig.handle,
     loadSnapshot: () => deliver(() => snapshot("cold")),
@@ -307,12 +339,15 @@ beforeEach(() => {
   state.holdFirstPage = null;
   state.answerAtCall = false;
   state.revives = [];
+  hostClient.requestWithOptions.mockClear();
   state.methods = [];
   state.previews = new Map();
   state.previewReads = [];
   state.onPreviewRead = () => {};
   state.holdPreview = null;
   state.failPreview = false;
+  state.canEdit = true;
+  state.selected = true;
   queryClient = createAppQueryClient();
   // The app's one retry of a failed read, without its wait.
   queryClient.setDefaultOptions({
@@ -355,7 +390,7 @@ function tileElement(): ReactNode {
       <EpicSessionContext value={task.handle}>
         <QueryClientProvider client={queryClient}>
           <PaneVisibilityContext value>
-            <TabBodySelectedContext value>
+            <TabBodySelectedContext value={state.selected}>
               <DeletedArtifactsTile
                 node={makeDeletedArtifactsTileRef("epic-a", "host-a")}
               />
@@ -382,6 +417,11 @@ async function row(title: string): Promise<HTMLElement> {
   if (parent === null) throw new Error(`no row for ${title}`);
   return parent;
 }
+
+const disabledRestoreIn = (element: HTMLElement): Promise<HTMLElement> =>
+  within(element).findByText("Restore artifact", {
+    selector: "button[disabled]",
+  });
 
 const restoreIn = (element: HTMLElement): HTMLElement =>
   within(element).getByRole("button", { name: "Restore artifact" });
@@ -549,7 +589,7 @@ describe("the Deleted tile on records", () => {
 
     fireEvent.click(button);
     await act(() => sent.promise);
-    expect(restoreIn(await row("Plan")).hasAttribute("disabled")).toBe(true);
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
 
     await act(async () => {
       reply.resolve(answer(plan, "queued"));
@@ -707,6 +747,171 @@ describe("the Deleted tile on records", () => {
         deleteId: "delete-Board",
       },
     ]);
+  });
+
+  it.each(["queued", "failed"] as const)(
+    "keeps the first 2.0 write pending across hiding until it answers %s",
+    async (outcome) => {
+      const plan = entry("Plan", 1, "spec");
+      state.pages.set(null, { entries: [plan], nextCursor: null });
+      const held = Promise.withResolvers<unknown>();
+      const sent = Promise.withResolvers<void>();
+      state.answerRevive = () => {
+        sent.resolve();
+        return held.promise;
+      };
+      const view = await renderTile([plan]);
+      fireEvent.click(restoreIn(await row("Plan")));
+      await act(() => sent.promise);
+      state.selected = false;
+      view.rerender(tileElement());
+      state.selected = true;
+      view.rerender(tileElement());
+      const button = await disabledRestoreIn(await row("Plan"));
+      if (outcome === "queued") {
+        held.resolve(answer(plan, "queued"));
+        expect(
+          (await within(await row("Plan")).findByRole("status")).textContent,
+        ).toMatch(/restoring…/i);
+      } else {
+        held.reject(new Error("restore failed"));
+        await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+      }
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+      expect(state.revives).toHaveLength(1);
+    },
+  );
+
+  it("stops a waiting continuation still in the FIFO when the tile closes", async () => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    const queued = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    state.answerRevive = () =>
+      Promise.resolve(answer(plan, "waiting-for-text"));
+    hostClient.requestWithOptions.mockImplementationOnce(
+      async (method, params, options) => {
+        queued.resolve();
+        await release.promise;
+        if (!hostDispatchIsCurrent(options.dispatchSignal ?? null))
+          throw new HostRequestAbortedError({
+            message: "Host write lifetime ended",
+            requestId: "",
+            method,
+            mayHaveDispatched: false,
+          });
+        return hostClient.request(method, params);
+      },
+    );
+    const view = await renderTile([plan]);
+    fireEvent.click(restoreIn(await row("Plan")));
+    await act(() => queued.promise);
+    view.unmount();
+    await act(() => {
+      release.resolve();
+      return release.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(state.revives).toHaveLength(1);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps one press pending through text waits and never repeats a lost submission", async () => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    const final = Promise.withResolvers<unknown>();
+    const sent = Promise.withResolvers<void>();
+    state.answerRevive = async () => {
+      if (state.revives.length < 3) return answer(plan, "waiting-for-text");
+      sent.resolve();
+      return final.promise;
+    };
+    await renderTile([plan]);
+    const button = restoreIn(await row("Plan"));
+    const before = state.listCursors.length;
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await act(() => sent.promise);
+    // The host can receive all three calls before React paints the pending mutation.
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
+    expect(state.listCursors).toHaveLength(before);
+    const request = {
+      epicId: "epic-a",
+      artifactId: plan.artifactId,
+      deleteId: plan.deleteId,
+    };
+    const continuation = { ...request, continueWaiting: true };
+    expect(state.revives).toEqual([request, continuation, continuation]);
+    expect(hostClient.requestWithOptions).toHaveBeenCalledTimes(2);
+    for (const [method, params, { dispatchSignal, ...options }] of hostClient
+      .requestWithOptions.mock.calls) {
+      expect(method).toBe("epic.deletedArtifacts.revive");
+      expect(params).toEqual(continuation);
+      if (!(dispatchSignal instanceof AbortSignal))
+        throw new Error("the continuation needs a dispatch signal");
+      expect(hostDispatchIsCurrent(dispatchSignal)).toBe(true);
+      expect(options).toEqual({
+        signal: undefined,
+        idempotencyKey: null,
+        responseTimeoutMs: null,
+        requiredHostMethodVersion: {
+          method: "epic.deletedArtifacts.revive",
+          version: { major: 2, minor: 1 },
+        },
+      });
+    }
+    await act(() => {
+      final.reject(new Error("lost reply"));
+      return final.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+    expect(state.revives).toHaveLength(3);
+  });
+
+  it.each([
+    "close",
+    "host change",
+    "access loss",
+    "different deletion",
+  ] as const)("stops a waiting restore on %s", async (stop) => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    const held = Promise.withResolvers<unknown>();
+    const sent = Promise.withResolvers<void>();
+    state.answerRevive = async () => {
+      if (state.revives.length === 1) return answer(plan, "waiting-for-text");
+      sent.resolve();
+      return held.promise;
+    };
+    const view = await renderTile([plan]);
+    fireEvent.click(restoreIn(await row("Plan")));
+    await act(() => sent.promise);
+    const signal =
+      hostClient.requestWithOptions.mock.calls[0][2].dispatchSignal;
+    if (signal === undefined)
+      throw new Error("the restore needs a dispatch signal");
+    expect(hostDispatchIsCurrent(signal)).toBe(true);
+    if (stop === "close") view.unmount();
+    else if (stop !== "different deletion") {
+      if (stop === "host change") host.current = "host-b";
+      else state.canEdit = false;
+      view.rerender(tileElement());
+    } else {
+      const replacement = {
+        ...plan,
+        deleteId: "new-delete",
+        deletedAt: plan.deletedAt + 1,
+      };
+      state.pages.set(null, { entries: [replacement], nextCursor: null });
+      await task.deleted(replacement);
+    }
+    await waitFor(() => expect(hostDispatchIsCurrent(signal)).toBe(false));
+    expect(signal.aborted).toBe(false);
+    await act(() => {
+      held.resolve(answer(plan, "waiting-for-text"));
+      return held.promise;
+    });
+    expect(state.revives).toHaveLength(2);
   });
 
   it("shows a queued restore as restoring, not done, and lets it be asked again", async () => {
@@ -913,14 +1118,18 @@ describe("the Deleted tile on records", () => {
     expect(await working("First")).toBe(false);
     expect(await working("Second")).toBe(false);
 
-    fireEvent.click(restoreIn(await row("First")));
+    const firstButton = restoreIn(await row("First"));
+    fireEvent.click(firstButton);
     await act(() => sent.get(first.artifactId)?.promise ?? Promise.resolve());
-    fireEvent.click(restoreIn(await row("Second")));
+    const secondButton = restoreIn(await row("Second"));
+    fireEvent.click(secondButton);
     await act(() => sent.get(second.artifactId)?.promise ?? Promise.resolve());
 
     // Starting the second did not release the first.
-    expect(await disabled("First")).toBe(true);
-    expect(await disabled("Second")).toBe(true);
+    await waitFor(() => {
+      expect(firstButton.hasAttribute("disabled")).toBe(true);
+      expect(secondButton.hasAttribute("disabled")).toBe(true);
+    });
     expect(await working("First")).toBe(true);
     expect(await working("Second")).toBe(true);
 
@@ -1129,6 +1338,89 @@ describe("the Deleted tile on a task whose deletions the index lane reports", ()
     indexSessions.push(open.session);
     return open;
   }
+
+  it.each([
+    { when: "standing is lost", end: "hold" },
+    { when: "the tile closes", end: "close" },
+  ] as const)(
+    "ends a first paged Restore dispatch when $when",
+    async ({ end }) => {
+      const { lane } = await openOnLane();
+      const plan = entry("Plan", 1, "spec");
+      state.pages.set(null, { entries: [plan], nextCursor: null });
+      const queued = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const view = await renderTile([]);
+      const button = restoreIn(await row("Plan"));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      hostClient.requestWithOptions.mockImplementationOnce(
+        async (method, params, options) => {
+          queued.resolve();
+          await release.promise;
+          if (!hostDispatchIsCurrent(options.dispatchSignal ?? null)) {
+            throw new HostRequestAbortedError({
+              message: "Host write lifetime ended",
+              requestId: "",
+              method,
+              mayHaveDispatched: false,
+            });
+          }
+          return hostClient.request(method, params);
+        },
+      );
+      fireEvent.click(button);
+      await act(() => queued.promise);
+      expect(queryClient.isMutating()).toBe(1);
+
+      if (end === "hold") act(() => lane.setIndexConfirmed(false));
+      else view.unmount();
+      act(() => release.resolve());
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(state.revives).toEqual([]);
+
+      if (end === "hold") {
+        act(() => lane.setIndexConfirmed(true));
+        await waitFor(() =>
+          expect(button.hasAttribute("disabled")).toBe(false),
+        );
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't restore this artifact",
+        );
+        expect(state.revives).toEqual([]);
+      } else {
+        expect(toast.error).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("reports a paged Restore stopped before its waiting-for-text continuation", async () => {
+    const { lane } = await openOnLane();
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    const first = Promise.withResolvers<unknown>();
+    const sent = Promise.withResolvers<void>();
+    state.answerRevive = () => {
+      sent.resolve();
+      return first.promise;
+    };
+    await renderTile([]);
+    fireEvent.click(restoreIn(await row("Plan")));
+    await act(() => sent.promise);
+    expect(queryClient.isMutating()).toBe(1);
+
+    act(() => lane.setIndexConfirmed(false));
+    act(() => first.resolve(answer(plan, "waiting-for-text")));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    act(() => lane.setIndexConfirmed(true));
+    await waitFor(async () =>
+      expect(restoreIn(await row("Plan")).hasAttribute("disabled")).toBe(false),
+    );
+    expect(state.revives).toHaveLength(1);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't restore this artifact",
+    );
+  });
 
   it("lists the first page again once for each deletions cue after mount, and the projection's deleted set does not change", async () => {
     const { lane } = await openOnLane();

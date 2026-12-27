@@ -1,3 +1,4 @@
+import { useFirstChatCover } from "../../first-chat-pending";
 import { StrictMode, use, type ReactNode } from "react";
 import {
   afterEach,
@@ -1595,6 +1596,17 @@ describe("StableTileSurfaceHost paint hold", () => {
     act(() => release());
     expect(record.hasAttribute("data-paint-held")).toBe(false);
 
+    expect(renders).toEqual(rendersBefore);
+    function Cover() {
+      useFirstChatCover("chat-1");
+      return null;
+    }
+    const cover = render(<Cover />);
+    expect(record.hasAttribute("inert")).toBe(true);
+    expect(record.getAttribute("aria-hidden")).toBe("true");
+    cover.unmount();
+    expect(record.hasAttribute("inert")).toBe(false);
+    expect(record.getAttribute("aria-hidden")).toBe("false");
     expect(renders).toEqual(rendersBefore);
   });
 });

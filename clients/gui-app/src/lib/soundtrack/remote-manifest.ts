@@ -3,11 +3,7 @@ import type { SoundtrackManifest } from "./manifest";
 import type { LayerRole } from "./variable-sound";
 
 /**
- * The published form of a track set, v1: the definitions travel with the stems,
- * so a set needs no app change. Both ways a manifest reaches the app read it
- * here, the development server's and the desktop's. Stem files are paths
- * relative to the manifest as published, and whatever a reader has made of them
- * by the time it parses.
+ * The desktop supplies signed links in place of the published stem paths.
  *
  * A manifest either plays or is refused whole, because the engine trusts what
  * it is given: it throws on a state that does not fit its track, and a zero grid

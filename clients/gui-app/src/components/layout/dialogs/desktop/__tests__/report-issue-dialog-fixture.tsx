@@ -231,10 +231,6 @@ function createBaseRunnerHost(): IRunnerHost {
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
     cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
-    getTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -269,6 +265,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listUserSessions: () => Promise.resolve({ kind: "network-error" as const }),
     revokeUserSession: () =>
       Promise.resolve({ kind: "network-error" as const }),
+    claimWhatsNew: () => Promise.resolve({ kind: "network-error" as const }),
     revokeAllSessions: () =>
       Promise.resolve({ kind: "network-error" as const }),
     mintHostCredential: () =>
@@ -285,6 +282,7 @@ function createBaseRunnerHost(): IRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     openExternalLink: () => Promise.resolve(),
     getRegisteredUrlSchemes: () => Promise.resolve([]),
     requestMicrophoneAccess: () => Promise.resolve("granted" as const),
@@ -295,6 +293,8 @@ function createBaseRunnerHost(): IRunnerHost {
     connectorReturnScheme: null,
     connectorReturnStore: null,
     onConnectorReturn: () => ({ dispose: () => undefined }),
+    onConnectorLink: () => ({ dispose: () => undefined }),
+    onConnectorAppLink: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),
@@ -355,6 +355,7 @@ function createBaseRunnerHost(): IRunnerHost {
         voiceSelection: null,
       }),
     mintVoiceSession: () => Promise.resolve({ kind: "dormant" as const }),
+    answerVoiceCard: () => Promise.resolve({ kind: "unavailable" as const }),
     endVoiceSession: () =>
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),

@@ -77,9 +77,12 @@ function membersPath(environmentId: string): string {
   return `${environmentPath(environmentId)}/members`;
 }
 
+/** What a member without a name is called. */
+export const NAMELESS_MEMBER = "Member";
+
 /** A member without a name still has display text, never an identifier. */
 function memberDisplayName(name: string | null | undefined): string {
-  return name?.trim() || "Member";
+  return name?.trim() || NAMELESS_MEMBER;
 }
 
 async function readTeamMembers(

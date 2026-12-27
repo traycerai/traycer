@@ -29,6 +29,7 @@ vi.mock("@/lib/host/stream-wake-reconnect", () => ({
   subscribeStreamWakeReconnect: mocks.subscribeStreamWakeReconnect,
 }));
 
+import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
 import { openDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 
 const RUNNER_HOST = new MockRunnerHost({
@@ -116,6 +117,35 @@ beforeEach(() => {
 });
 
 describe("openDurableStreamTransport", () => {
+  it("binds a direct removal to the dial account and checks the active account again at send", () => {
+    const { params } = buildParams(() => undefined);
+    mocks.subscribeStreamWakeReconnect.mockReturnValue(() => undefined);
+    let userId = params.userId;
+    const browserView = new FakeBrowserViewBridge({});
+    const register = vi.spyOn(browserView, "registerDirectLoginRemoval");
+    const runnerHost = new Proxy(RUNNER_HOST, {
+      get(target, key, receiver): unknown {
+        return key === "browserView"
+          ? browserView
+          : Reflect.get(target, key, receiver);
+      },
+    });
+    const transport = openDurableStreamTransport({
+      ...params,
+      runnerHost,
+      bearer: () => ({ identity: { userId }, getBearerToken: () => "unused" }),
+    });
+    const send = vi.fn(() => true);
+    transport.registerLoginRemoval?.(send);
+    const [bound, hostId, remove] = register.mock.calls[0];
+    expect([bound, hostId]).toEqual([params.userId, params.target.hostId]);
+    expect(remove()).toBe(true);
+    userId = "other";
+    expect(remove()).toBe(false);
+    expect(send).toHaveBeenCalledTimes(1);
+    transport.close();
+  });
+
   it("wires wake on the built socket and tears down wake BEFORE the socket on close", () => {
     const { order, params } = buildParams(() => undefined);
     const disposeWake = vi.fn(() => {

@@ -51,7 +51,7 @@ export function SandboxRowQuickLook(props: {
           itemRef={passing}
           unnamed
         >
-          {({ list, showAll }) => (
+          {({ list, toggle }) => (
             <>
               {need !== null ? (
                 <p className="max-w-160 text-ui-sm text-muted-foreground">
@@ -60,8 +60,8 @@ export function SandboxRowQuickLook(props: {
               ) : null}
               {need === null ? list : null}
               <div className="flex min-h-7 items-center gap-3">
-                {need === null && showAll !== null ? (
-                  <div ref={passing}>{showAll}</div>
+                {need === null && toggle !== null ? (
+                  <div ref={passing}>{toggle}</div>
                 ) : null}
                 {need !== null && fix !== null ? (
                   <div ref={passing}>

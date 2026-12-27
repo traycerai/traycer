@@ -1,8 +1,18 @@
 import { act } from "@testing-library/react";
 import { onTestFinished, vi } from "vitest";
 
-const VIEWPORT_HEIGHT_PX = 700;
-const VIEWPORT_WIDTH_PX = 800;
+const defaultViewport = { width: 800, height: 700 };
+let viewport = defaultViewport;
+
+export function setLegendListViewportSize(width: number, height: number): void {
+  viewport = { width, height };
+  vi.stubGlobal("innerHeight", height);
+  vi.stubGlobal("innerWidth", width);
+  onTestFinished(() => {
+    viewport = defaultViewport;
+    vi.unstubAllGlobals();
+  });
+}
 export const ITEM_HEIGHT_PX = 90;
 const SPACER_HEIGHT_PX = 40;
 const LARGE_CONTENT_ROW_COUNT = 400;
@@ -16,6 +26,8 @@ const BROWSER_FRAME_MS = 16;
  * under the 1.5-viewport animated split). Call with `null` to restore default.
  */
 let scrollContainerScrollHeightOverridePx: number | null = null;
+// Uniform rows have no internal layout unless the scene supplies one.
+let dayHeadingHeightPx = 0;
 let messageRowHeightOverrides = new Map<string, number>();
 let syntheticScrollEventsEnabled = true;
 let legendListTestClockInstalled = false;
@@ -59,6 +71,13 @@ export function setLegendListScrollContainerScrollHeightOverride(
       scrollContainerScrollHeightOverridePx = null;
     });
   }
+}
+
+export function setLegendListDayHeadingHeight(heightPx: number): void {
+  dayHeadingHeightPx = heightPx;
+  onTestFinished(() => {
+    dayHeadingHeightPx = 0;
+  });
 }
 
 export function setLegendListMessageRowHeightOverrides(
@@ -164,6 +183,8 @@ function isEmptyBlock(element: HTMLElement): boolean {
 }
 
 function heightFor(element: HTMLElement): number {
+  if (element.hasAttribute("data-courier-day-heading"))
+    return dayHeadingHeightPx;
   // An empty block anchor is display:none in the browser. Giving it a
   // viewport-sized box makes the reading line select a block from another part.
   if (element.classList.contains("empty:hidden") && !element.hasChildNodes()) {
@@ -180,7 +201,10 @@ function heightFor(element: HTMLElement): number {
       const override = messageRowHeightOverrides.get(messageId);
       if (override !== undefined) return override;
     }
-    return ITEM_HEIGHT_PX;
+    return dayHeadingHeightPx > 0 &&
+      itemShell.querySelector("[data-courier-day-heading]")
+      ? ITEM_HEIGHT_PX + dayHeadingHeightPx
+      : ITEM_HEIGHT_PX;
   }
   if (isSpacerShell(element)) {
     return SPACER_HEIGHT_PX;
@@ -188,7 +212,7 @@ function heightFor(element: HTMLElement): number {
   if (isEmptyBlock(element)) {
     return 0;
   }
-  return VIEWPORT_HEIGHT_PX;
+  return viewport.height;
 }
 
 /**
@@ -201,6 +225,15 @@ function topFor(element: HTMLElement): number {
   const rows = container?.parentElement;
   if (!container || !rows || listItemShellFor(container) === null) return 0;
   let top = Number.parseFloat(container.style.top) || 0;
+  // The message and its reading anchor start below the day label.
+  const row = dayHeadingHeightPx > 0 ? element.closest("[data-row-key]") : null;
+  if (
+    row &&
+    row !== element &&
+    !element.hasAttribute("data-courier-day-heading") &&
+    row.firstElementChild?.hasAttribute("data-courier-day-heading")
+  )
+    top += dayHeadingHeightPx;
   let above = rows.previousElementSibling;
   while (above instanceof HTMLElement) {
     if (isSpacerShell(above)) top += SPACER_HEIGHT_PX;
@@ -229,7 +262,7 @@ export function installLegendListViewportMetrics(): void {
   const getBoundingClientRectSpy = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockImplementation(function (this: HTMLElement) {
-      return rectOf(0, topFor(this), VIEWPORT_WIDTH_PX, heightFor(this));
+      return rectOf(0, topFor(this), viewport.width, heightFor(this));
     });
 
   const clientHeightSpy = vi
@@ -240,7 +273,7 @@ export function installLegendListViewportMetrics(): void {
   const clientWidthSpy = vi
     .spyOn(HTMLElement.prototype, "clientWidth", "get")
     .mockImplementation(function () {
-      return VIEWPORT_WIDTH_PX;
+      return viewport.width;
     });
   const offsetHeightSpy = vi
     .spyOn(HTMLElement.prototype, "offsetHeight", "get")
@@ -250,7 +283,7 @@ export function installLegendListViewportMetrics(): void {
   const offsetWidthSpy = vi
     .spyOn(HTMLElement.prototype, "offsetWidth", "get")
     .mockImplementation(function () {
-      return VIEWPORT_WIDTH_PX;
+      return viewport.width;
     });
   const scrollHeightSpy = vi
     .spyOn(HTMLElement.prototype, "scrollHeight", "get")
@@ -267,7 +300,7 @@ export function installLegendListViewportMetrics(): void {
   const scrollWidthSpy = vi
     .spyOn(HTMLElement.prototype, "scrollWidth", "get")
     .mockImplementation(function () {
-      return VIEWPORT_WIDTH_PX;
+      return viewport.width;
     });
 
   // jsdom's scrollTop setter is a no-op; LegendList's initialScrollAtEnd

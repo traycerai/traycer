@@ -5,7 +5,7 @@
  * status instead of captioning it onto every agent node.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import {
   deriveCommGraphFeedHealth,
   useCommGraphFeedHealth,
@@ -17,14 +17,51 @@ import type {
 import {
   __resetCommGraphCloudRegistryForTests,
   acquireCommGraphCloudSubscription,
-  getCommGraphCloudSubscriptionManager,
+  getCommGraphCloudFeeds,
   releaseCommGraphCloudSubscription,
+  useCommGraphCloudTask,
+  type CommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type {
   CommGraphCloudSubscriptionHandlers,
   CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import {
+  askedOf,
+  feedsUpdate,
+} from "@/lib/comm-graph/__tests__/cloud-feed-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+/** The task as whoever is signed in now reads it. */
+function taskOf(epicId: string): CommGraphCloudTask {
+  return renderHook(() => useCommGraphCloudTask(epicId)).result.current;
+}
+
+function signIn(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "U", email: `${userId}@example.com` },
+      { userId, username: "U" },
+      [],
+    );
+}
+
+/** A surface's acquire, with `hostId` the one computer of the person's feed. */
+function readThrough(
+  task: CommGraphCloudTask,
+  claim: object,
+  opener: CommGraphCloudSubscriptionOpener,
+  hostId: string,
+): void {
+  // As a surface does: the feeds are made as it renders, then claimed.
+  const feeds = getCommGraphCloudFeeds(task);
+  acquireCommGraphCloudSubscription(task, claim, opener);
+  feeds.reconcile(
+    feedsUpdate({ person: askedOf([hostId]) }, { [hostId]: "person" }),
+  );
+}
 
 function host(hostId: string, status: CommGraphHostStatus): CommGraphHostState {
   return { hostId, status, cursor: null, snapshotBoundary: null };
@@ -94,10 +131,10 @@ describe("deriveCommGraphFeedHealth", () => {
 /**
  * Integrated against the REAL cloud registry: only the relay boundary is
  * faked, exactly as `comm-graph-tile.test.tsx` does for the cloud
- * subscription manager itself.
+ * feeds themselves.
  *
  * The hook never acquires a claim of its own - it only observes - so every
- * case here drives the manager through a separately acquired claim, the same
+ * case here drives the feeds through a separately acquired claim, the same
  * way a mounted `useCommGraphSnapshot` caller would.
  */
 describe("useCommGraphFeedHealth", () => {
@@ -108,6 +145,8 @@ describe("useCommGraphFeedHealth", () => {
   });
 
   afterEach(() => {
+    cleanup();
+    useAuthStore.getState().setSignedOut();
     __resetCommGraphCloudRegistryForTests();
     __setCommGraphDataCommitWindowMsForTests(null);
   });
@@ -120,6 +159,7 @@ describe("useCommGraphFeedHealth", () => {
       return { close: () => undefined };
     };
     const claim = {};
+    const task = taskOf(epicId);
 
     const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
 
@@ -127,7 +167,7 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
 
     act(() => {
-      acquireCommGraphCloudSubscription(epicId, claim, opener, ["host-a"]);
+      readThrough(task, claim, opener, "host-a");
     });
     // Freshly attached and still dialing ("connecting") - nothing to report.
     expect(result.current).toBeNull();
@@ -147,33 +187,77 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
 
     // Degrade again, then release while still degraded: the detach gate must
-    // win over the retained (stale) status the manager still carries.
+    // win over the retained (stale) status the feeds still carry.
     act(() => {
       handlers?.onStatus("reconnecting");
     });
     expect(result.current).not.toBeNull();
 
     act(() => {
-      releaseCommGraphCloudSubscription(epicId, claim);
+      releaseCommGraphCloudSubscription(task, claim);
     });
     expect(result.current).toBeNull();
+  });
+
+  it("drops the warning about A's feed once B signs in, and warns about B's own", () => {
+    const epicId = "epic-feed-health-account";
+    let handlers: CommGraphCloudSubscriptionHandlers | null = null;
+    signIn("user-a");
+    const task = taskOf(epicId);
+    const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
+    act(() => {
+      readThrough(
+        task,
+        {},
+        (request) => {
+          handlers = request.handlers;
+          return { close: () => undefined };
+        },
+        "host-a",
+      );
+    });
+    act(() => {
+      handlers?.onStatus("reconnecting");
+    });
+    expect(result.current).not.toBeNull();
+
+    act(() => signIn("user-b"));
+
+    expect(result.current).toBeNull();
+
+    const taskOfB = taskOf(epicId);
+    act(() => {
+      readThrough(
+        taskOfB,
+        {},
+        (request) => {
+          handlers = request.handlers;
+          return { close: () => undefined };
+        },
+        "host-b",
+      );
+    });
+    act(() => {
+      handlers?.onStatus("reconnecting");
+    });
+    expect(result.current).not.toBeNull();
   });
 
   it("leaves no registry entry for an epic whose graph was never opened, once the hook unmounts", () => {
     // The hook is claim-free (see the module doc) - it registers as an
     // OBSERVER, not a claimant, so it must not strand a registry entry for
-    // every epic a header was ever rendered for. Proof by identity: a
-    // manager fetched after unmount for the same epic id must be a
+    // every epic a header was ever rendered for. Proof by identity:
+    // feeds fetched after unmount for the same epic id must be a
     // DIFFERENT instance, and the original must report itself disposed.
     const epicId = "epic-feed-health-unmount-only";
-    const before = getCommGraphCloudSubscriptionManager(epicId);
+    const before = getCommGraphCloudFeeds(taskOf(epicId));
 
     const { unmount } = renderHook(() => useCommGraphFeedHealth(epicId));
     act(() => {
       unmount();
     });
 
-    const after = getCommGraphCloudSubscriptionManager(epicId);
+    const after = getCommGraphCloudFeeds(taskOf(epicId));
     expect(after).not.toBe(before);
     expect(before.isDisposed()).toBe(true);
   });

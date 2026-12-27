@@ -187,6 +187,12 @@ const ALLOWED: readonly Allowed[] = [
     closedBy:
       "the owner approved the sidebar environment dropdown's empty search from the Settings prototype (2026-12-20, PR #6931)",
   },
+  {
+    file: "gui-app/src/components/whats-new/whats-new-words.ts",
+    text: "Environments",
+    closedBy:
+      "the What's new tour introduces Settings ▸ Environments, by the name Settings gives it",
+  },
 ];
 
 interface Hit {

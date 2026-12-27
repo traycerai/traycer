@@ -1,11 +1,12 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { ToolsUnavailableState } from "./mcp-tools-unavailable";
+import type { RemoteMcpLoginResult } from "@traycer/protocol/host/mcp-remote-login";
+import type { NativeAuthResult } from "@traycer/protocol/host/provider-native-schemas";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { isMobileApp } from "@/lib/mobile-app";
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -68,14 +69,16 @@ import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-dis
 import { useProvidersMcpAuth } from "@/hooks/providers/use-providers-mcp-auth-mutation";
 import { isProviderNativeRpcError } from "@/hooks/providers/native-response-map";
 import type { McpListData } from "@/hooks/providers/native-response-map";
-import { useOpenLink } from "@/lib/links/open-link";
+import { McpAuthPoll } from "./mcp-auth-poll";
 import { nativeErrorMessage } from "@/lib/providers/native-error-copy";
 import { mcpBinaryAbsentNotice } from "./provider-mcp-binary-gate";
 import { redactLogText } from "@/lib/logger";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { cn } from "@/lib/utils";
-import type { McpPendingAuthEntry } from "@/stores/settings/mcp-pending-auth-store";
-import { useMcpPendingAuthStore } from "@/stores/settings/mcp-pending-auth-store";
+import {
+  mcpPendingAuthKeyString,
+  useMcpPendingAuthStore,
+} from "@/stores/settings/mcp-pending-auth-store";
 import { ProviderMcpAddDialog } from "./provider-mcp-add-dialog";
 import { AntigravityAccountScopeBar } from "./antigravity-account-scope-bar";
 import {
@@ -168,6 +171,30 @@ function isCurrentMcpConfirmation(args: {
   return currentRow?.remedy?.id === target.remedy.id;
 }
 
+const REMOTE_SIGN_IN_FAILED = "Couldn't finish signing in. Try again.";
+
+function remoteResult(result: RemoteMcpLoginResult): NativeAuthResult {
+  if (result === "done" || result === "denied") return { kind: "done" };
+  const reasons = {
+    busy: "Another app is using the sign-in port. Close it and try again.",
+    oldHost: "Update Traycer on that computer to sign in.",
+    unsupported: "This server can't sign in from here.",
+    timeout: "Sign-in timed out. Try again.",
+    other: "Sign in from Traycer on that computer.",
+    failed: REMOTE_SIGN_IN_FAILED,
+  };
+  return { kind: "unsupported", reason: reasons[result] };
+}
+
+function mcpSignInUnavailable(hostId: string): string | null {
+  if (
+    readNegotiatedMethodVersion(hostId, "providers.mcpAuth") === false ||
+    readNegotiatedMethodVersion(hostId, "providers.awaitMcpAuth") === false
+  )
+    return "Update Traycer on this computer to sign in.";
+  return null;
+}
+
 function currentMcpConfirmationForRender(args: {
   readonly target: McpConfirmationTarget | null;
   readonly scope: McpConfirmationScope;
@@ -178,8 +205,7 @@ function currentMcpConfirmationForRender(args: {
   const { target, scope, listData, clearTarget, clearError } = args;
   if (target === null) return null;
   if (isCurrentMcpConfirmation({ target, scope, listData })) return target;
-  // This is the same-component render adjustment used for pending auth above.
-  // It prevents an old offer from reopening if a later list happens to restore its id.
+  // Prevent an old offer from reopening if a later list happens to restore its id.
   clearTarget();
   clearError();
   return null;
@@ -220,128 +246,6 @@ function canRemoveMcpServer(
       server.origin === undefined ||
       (server.origin.editable && !server.origin.inherited))
   );
-}
-
-/**
- * The one definition of "this server's auth has not settled yet". Both the
- * prune below and the pending-entry sweep effect decide settledness from the
- * same list, so they have to agree by construction — two copies of the status
- * set would silently diverge the moment a new pending-ish status appears.
- * A server missing from the list has settled by disappearing.
- */
-function isServerAuthPending(server: ProviderMcpServer | undefined): boolean {
-  return (
-    server !== undefined &&
-    (server.status === "connecting" || server.status === "needs_auth")
-  );
-}
-
-/**
- * Drop names that have settled (gone / not connecting|needs_auth).
- * Returns the same `awaiting` reference when nothing changed so render-time
- * state adjustment can compare by identity.
- */
-function pruneAuthAwaiting(
-  awaiting: ReadonlySet<string>,
-  servers: readonly ProviderMcpServer[],
-): ReadonlySet<string> {
-  if (awaiting.size === 0) return awaiting;
-  const byName = new Map(servers.map((s) => [s.name, s]));
-  const next = new Set<string>();
-  for (const name of awaiting) {
-    if (isServerAuthPending(byName.get(name))) {
-      next.add(name);
-    }
-  }
-  if (next.size === awaiting.size) {
-    let same = true;
-    for (const name of next) {
-      if (!awaiting.has(name)) {
-        same = false;
-        break;
-      }
-    }
-    if (same) return awaiting;
-  }
-  return next;
-}
-
-interface ResumeOauthPollingInputs {
-  readonly pendingAuthEntries: Readonly<Record<string, McpPendingAuthEntry>>;
-  readonly providerId: ProviderId;
-  readonly effectiveScope: ProviderNativeScope;
-  readonly listWorkspaceRoot: string | null;
-  readonly hostId: string | null;
-}
-
-function resumeOauthPollingInputsEqual(
-  a: ResumeOauthPollingInputs,
-  b: ResumeOauthPollingInputs,
-): boolean {
-  return (
-    a.pendingAuthEntries === b.pendingAuthEntries &&
-    a.providerId === b.providerId &&
-    a.effectiveScope === b.effectiveScope &&
-    a.listWorkspaceRoot === b.listWorkspaceRoot &&
-    a.hostId === b.hostId
-  );
-}
-
-/**
- * Resumes OAuth polling after a settings navigation, from the pending-auth
- * store. Adjusted during render (guarded by comparing against the
- * last-applied inputs) rather than in an effect - `pendingAuthEntries` is
- * already reactive via the Zustand selector hook, so no effect is needed to
- * detect changes; see `useResetFormOnReopen` in provider-mcp-add-dialog.tsx
- * for the same pattern.
- */
-function useResumeOauthPolling(
-  inputs: ResumeOauthPollingInputs,
-  setAuthInstruction: (instruction: string) => void,
-  setAuthAwaitingNames: (
-    updater: (prev: ReadonlySet<string>) => ReadonlySet<string>,
-  ) => void,
-): void {
-  const [seenInputs, setSeenInputs] = useState<ResumeOauthPollingInputs | null>(
-    null,
-  );
-  if (
-    seenInputs !== null &&
-    resumeOauthPollingInputsEqual(seenInputs, inputs)
-  ) {
-    return;
-  }
-  setSeenInputs(inputs);
-  const resumed = new Set<string>();
-  let resumedInstruction: string | null = null;
-  for (const entry of Object.values(inputs.pendingAuthEntries)) {
-    if (
-      entry.key.providerId === inputs.providerId &&
-      entry.key.scope === inputs.effectiveScope &&
-      entry.key.workspaceRoot === inputs.listWorkspaceRoot &&
-      (inputs.hostId === null || entry.hostId === inputs.hostId)
-    ) {
-      resumed.add(entry.key.serverName);
-      if (entry.instruction !== null) {
-        resumedInstruction = redactLogText(entry.instruction);
-      }
-    }
-  }
-  if (resumedInstruction !== null) {
-    setAuthInstruction(resumedInstruction);
-  }
-  if (resumed.size === 0) return;
-  setAuthAwaitingNames((prev) => {
-    let changed = false;
-    const next = new Set(prev);
-    for (const name of resumed) {
-      if (!next.has(name)) {
-        next.add(name);
-        changed = true;
-      }
-    }
-    return changed ? next : prev;
-  });
 }
 
 /**
@@ -460,16 +364,27 @@ function ProviderMcpTabBody(props: {
   const [rowErrors, setRowErrors] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   );
-  // After opening an authorizationUrl, poll mcpList until the row settles.
-  // Settled names are pruned during render (no sync effect).
-  const [authAwaitingNames, setAuthAwaitingNames] = useState<
-    ReadonlySet<string>
-  >(() => new Set());
-  const [authInstruction, setAuthInstruction] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const pendingAuthUpsert = useMcpPendingAuthStore((s) => s.upsert);
-  const pendingAuthRemove = useMcpPendingAuthStore((s) => s.remove);
   const pendingAuthEntries = useMcpPendingAuthStore((s) => s.entries);
+  const attempts = Object.entries(pendingAuthEntries).filter(
+    ([, entry]) =>
+      entry.hostId === hostId &&
+      entry.key.providerId === providerId &&
+      entry.key.scope === effectiveScope &&
+      entry.key.workspaceRoot === listWorkspaceRoot,
+  );
+  const rowKey = useCallback(
+    (name: string) =>
+      JSON.stringify([
+        hostId,
+        providerId,
+        effectiveScope,
+        listWorkspaceRoot,
+        activeAccount,
+        name,
+      ]),
+    [hostId, providerId, effectiveScope, listWorkspaceRoot, activeAccount],
+  );
 
   // Shadow badges: when viewing Global with a workspace, also read project
   // names so host-side project-overrides-global can be labeled.
@@ -483,18 +398,14 @@ function ProviderMcpTabBody(props: {
       multiScope &&
       effectiveScope === "global" &&
       workspaceRoot !== null,
-    pollWhilePending: false,
   });
 
-  // Primary list: poll while any auth-awaiting name is still unsettled.
-  // Settled names are pruned during render below so the next pass stops polling.
   const listQuery = useProvidersMcpList({
     providerId,
     scope: effectiveScope,
     workspaceRoot: listWorkspaceRoot,
     account: activeAccount,
     enabled: listEnabled && accountReady,
-    pollWhilePending: authAwaitingNames.size > 0,
   });
 
   const listData = listQuery.data;
@@ -505,67 +416,6 @@ function ProviderMcpTabBody(props: {
     [servers, searchQuery],
   );
   const serverSearchActive = isProviderListSearchActive(searchQuery);
-
-  // Adjust auth-awaiting set from latest list data during render (React
-  // "storing information from previous renders" pattern) — avoids setState
-  // inside an effect.
-  //
-  // Gated on having list data, for the same reason the store sweep below is:
-  // `servers` falls back to empty whenever a fetch is in flight, and an empty
-  // list reads as "everything awaited has settled".
-  //
-  // Reachable on a plain mount, not just in theory. `useResumeOauthPolling`
-  // runs during render, so a resumed entry lands in `authAwaitingNames` on the
-  // FIRST pass — and the second pass prunes it while the list request is still
-  // in flight. The set empties, `pollWhilePending` goes false, and nothing
-  // picks the finished OAuth up: `needs_auth` alone does not drive the poll
-  // cadence, only `discoveryPending`/`connecting` do. A scope or workspace
-  // switch mid-login hits the same window, since swapping the query key drops
-  // `data` back to undefined with no `placeholderData` covering the gap.
-  const prunedAuthAwaiting =
-    listData === undefined
-      ? authAwaitingNames
-      : pruneAuthAwaiting(authAwaitingNames, listData.servers);
-  if (prunedAuthAwaiting !== authAwaitingNames) {
-    setAuthAwaitingNames(prunedAuthAwaiting);
-  }
-
-  // The store cleanup that used to run in the render body above. It cannot
-  // stay there: the write notifies this very component (it subscribes to
-  // `entries`), and a render React discards would have mutated it anyway. It
-  // also cannot be handed down from the prune — `setAuthAwaitingNames` above
-  // re-renders immediately with nothing left to diff, so by the time effects
-  // run for the committed render the retired names are gone. So this reads the
-  // store directly and re-derives settledness from the list through the same
-  // `isServerAuthPending` rule the prune uses. Self-limiting: removing an entry is what
-  // changes `pendingAuthEntries`, and the next pass finds nothing to remove.
-  useEffect(() => {
-    // A list we have not received yet says nothing about what settled. Without
-    // this, first paint sees an empty `servers` and would wipe every pending
-    // entry the resume path just restored.
-    if (listData === undefined) return;
-    const byName = new Map(listData.servers.map((s) => [s.name, s]));
-    for (const entry of Object.values(pendingAuthEntries)) {
-      const key = entry.key;
-      if (
-        key.providerId !== providerId ||
-        key.scope !== effectiveScope ||
-        key.workspaceRoot !== listWorkspaceRoot
-      ) {
-        continue;
-      }
-      if (!isServerAuthPending(byName.get(key.serverName))) {
-        pendingAuthRemove(key);
-      }
-    }
-  }, [
-    listData,
-    pendingAuthEntries,
-    pendingAuthRemove,
-    providerId,
-    effectiveScope,
-    listWorkspaceRoot,
-  ]);
 
   const shadowedNames = useMemo(() => {
     if (effectiveScope !== "global") return new Set<string>();
@@ -582,7 +432,10 @@ function ProviderMcpTabBody(props: {
   const confirmationMutate = useProvidersMcpApplyRemedy();
   const discover = useProvidersMcpDiscover();
   const auth = useProvidersMcpAuth();
-  const openLink = useOpenLink();
+  const runner = useRunnerHostOrNull();
+  const [addedForLogin, setAddedForLogin] = useState(
+    () => new Map<string, string>(),
+  );
 
   const existingNames = useMemo(() => servers.map((s) => s.name), [servers]);
 
@@ -593,7 +446,6 @@ function ProviderMcpTabBody(props: {
   // One of the person's settings: the host forwards Remove as the item's
   // delete, so the confirmation names where it really goes.
   const deleteTargetPersonal = usePersonalEntryApplied(
-    "mcp",
     providerId === "antigravity" ? null : deleteTarget,
     effectiveScope,
   );
@@ -617,22 +469,28 @@ function ProviderMcpTabBody(props: {
     });
   }, []);
 
-  const clearRowError = useCallback((name: string) => {
-    setRowErrors((prev) => {
-      if (!prev.has(name)) return prev;
-      const next = new Map(prev);
-      next.delete(name);
-      return next;
-    });
-  }, []);
+  const clearRowError = useCallback(
+    (name: string) => {
+      setRowErrors((prev) => {
+        if (!prev.has(rowKey(name))) return prev;
+        const next = new Map(prev);
+        next.delete(rowKey(name));
+        return next;
+      });
+    },
+    [rowKey],
+  );
 
-  const setRowError = useCallback((name: string, message: string) => {
-    setRowErrors((prev) => {
-      const next = new Map(prev);
-      next.set(name, message);
-      return next;
-    });
-  }, []);
+  const setRowError = useCallback(
+    (name: string, message: string) => {
+      setRowErrors((prev) => {
+        const next = new Map(prev);
+        next.set(rowKey(name), message);
+        return next;
+      });
+    },
+    [rowKey],
+  );
 
   const scopeTuple = useMemo(
     () => ({
@@ -654,18 +512,6 @@ function ProviderMcpTabBody(props: {
     clearTarget: () => setConfirmationTarget(null),
     clearError: () => setConfirmationError(null),
   });
-
-  useResumeOauthPolling(
-    {
-      pendingAuthEntries,
-      providerId,
-      effectiveScope,
-      listWorkspaceRoot,
-      hostId,
-    },
-    setAuthInstruction,
-    setAuthAwaitingNames,
-  );
 
   const handleRefresh = useCallback(
     (serverName: string) => {
@@ -868,82 +714,74 @@ function ProviderMcpTabBody(props: {
 
   const handleAuth = useCallback(
     (serverName: string, action: "login" | "logout" | "forceReauth") => {
-      markPending(serverName, true);
-      setAuthInstruction(null);
+      if (hostId === null) return;
+      const context = {
+        scope: effectiveScope,
+        workspaceRoot: listWorkspaceRoot,
+        serverName,
+      };
+      const key = { providerId, ...context };
+      const id = mcpPendingAuthKeyString(hostId, key);
+      const store = useMcpPendingAuthStore.getState();
+      if (Object.hasOwn(store.entries, id)) return;
       clearRowError(serverName);
-      auth.mutate(
-        {
-          ...scopeTuple,
-          auth: { action, serverName, code: undefined },
-        },
-        {
-          onSuccess: (data) => {
-            const result = data.result;
-            const authKey = {
-              providerId: scopeTuple.providerId,
-              scope: scopeTuple.scope,
-              workspaceRoot: scopeTuple.workspaceRoot,
-              serverName,
-            };
-            if (result.kind === "authorizationUrl") {
-              setAuthAwaitingNames((prev) => new Set(prev).add(serverName));
-              if (hostId !== null) {
-                pendingAuthUpsert({
-                  key: authKey,
-                  hostId,
-                  startedAt: Date.now(),
-                  authorizationUrl: result.authorizationUrl,
-                  instruction: null,
-                });
-              }
-              void openLink(result.authorizationUrl, "auth", null);
-            } else if (result.kind === "pendingInstruction") {
-              setAuthAwaitingNames((prev) => new Set(prev).add(serverName));
-              const instruction = redactLogText(result.instruction);
-              setAuthInstruction(instruction);
-              if (hostId !== null) {
-                pendingAuthUpsert({
-                  key: authKey,
-                  hostId,
-                  startedAt: Date.now(),
-                  authorizationUrl: null,
-                  instruction: result.instruction,
-                });
-              }
-            } else if (result.kind === "pending") {
-              setAuthAwaitingNames((prev) => new Set(prev).add(serverName));
-              if (hostId !== null) {
-                pendingAuthUpsert({
-                  key: authKey,
-                  hostId,
-                  startedAt: Date.now(),
-                  authorizationUrl: null,
-                  instruction: null,
-                });
-              }
-            } else if (result.kind === "unsupported") {
-              setAuthInstruction(
-                redactLogText(
-                  result.reason ??
-                    "This provider does not support this auth action.",
-                ),
-              );
-            }
-          },
-          onSettled: () => {
-            markPending(serverName, false);
-          },
-        },
-      );
+      let start: Promise<NativeAuthResult>;
+      if (action !== "logout" && hostId !== readLocalHostIdSnapshot()) {
+        if (runner === null || isMobileApp())
+          return setRowError(
+            serverName,
+            isSandboxHostId(hostId)
+              ? "This sign-in isn't available on cloud computers."
+              : "Sign in from Traycer on that computer.",
+          );
+        if (!runner.remoteMcpLogin)
+          return setRowError(
+            serverName,
+            "Update Traycer on this computer to sign in.",
+          );
+        start = runner
+          .remoteMcpLogin({ hostId, providerId, context, action })
+          .then(remoteResult, () => remoteResult("failed"));
+      } else {
+        const reason =
+          action === "logout" ? null : mcpSignInUnavailable(hostId);
+        if (reason !== null) return setRowError(serverName, reason);
+        start = auth
+          .mutateAsync({
+            hostId,
+            providerId,
+            context,
+            action,
+          })
+          .then(
+            ({ result }) => result,
+            () => ({
+              kind: "unsupported" as const,
+              reason:
+                action === "logout"
+                  ? "Couldn't sign out."
+                  : "Couldn't start sign-in. Try again.",
+            }),
+          );
+      }
+      store.replace(id, undefined, {
+        hostId,
+        key,
+        start,
+        startedAt: Date.now(),
+        opened: false,
+        instruction: null,
+      });
     },
     [
       auth,
+      runner,
+      setRowError,
       clearRowError,
+      effectiveScope,
       hostId,
-      markPending,
-      openLink,
-      pendingAuthUpsert,
-      scopeTuple,
+      listWorkspaceRoot,
+      providerId,
     ],
   );
 
@@ -967,6 +805,12 @@ function ProviderMcpTabBody(props: {
             );
           }
         },
+        onSuccess: () =>
+          setAddedForLogin((previous) => {
+            const next = new Map(previous);
+            next.delete(rowKey(name));
+            return next;
+          }),
         onSettled: () => {
           markPending(name, false);
           setDeleteTarget(null);
@@ -976,6 +820,7 @@ function ProviderMcpTabBody(props: {
   }, [
     clearRowError,
     deleteTarget,
+    rowKey,
     markPending,
     mutate,
     scopeTuple,
@@ -1014,12 +859,24 @@ function ProviderMcpTabBody(props: {
   }, []);
 
   const handleAdded = useCallback(
-    (args: { name: string; requiresAuth: boolean }) => {
-      if (args.requiresAuth && canAuth) {
-        handleAuth(args.name, "login");
+    ({ name, oauthUrl }: { name: string; oauthUrl: string | null }) => {
+      if (!canAuth) return;
+      if (
+        isMobileApp() ||
+        runner === null ||
+        hostId === readLocalHostIdSnapshot()
+      ) {
+        if (oauthUrl !== null) handleAuth(name, "login");
+        return;
       }
+      setAddedForLogin((previous) => {
+        const next = new Map(previous);
+        if (oauthUrl === null) next.delete(rowKey(name));
+        else next.set(rowKey(name), oauthUrl);
+        return next;
+      });
     },
-    [canAuth, handleAuth],
+    [canAuth, handleAuth, hostId, rowKey, runner],
   );
 
   const canAddEffective = canAdd && accountReady && !blockingNoRows;
@@ -1052,9 +909,16 @@ function ProviderMcpTabBody(props: {
         }}
       />
 
+      {attempts.map(([id, entry]) => (
+        <McpAuthPoll
+          key={id}
+          id={id}
+          entry={entry}
+          onFailure={(message) => setRowError(entry.key.serverName, message)}
+        />
+      ))}
       <McpCapabilityNotices
         capabilities={capabilities}
-        authInstruction={authInstruction}
         binaryAbsentNotice={mcpBinaryAbsentNotice(
           capabilities,
           cliBinaryResolved,
@@ -1092,7 +956,7 @@ function ProviderMcpTabBody(props: {
       ) : null}
 
       <McpServerList
-        markTarget={{ entryKind: "mcp", providerId, scope: effectiveScope }}
+        markTarget={{ providerId, scope: effectiveScope }}
         canAdd={canAddEffective}
         onAdd={() => {
           setAddOpen(true);
@@ -1124,14 +988,36 @@ function ProviderMcpTabBody(props: {
         providerLabel={providerLabel}
         capabilities={capabilities}
         shadowedNames={shadowedNames}
-        pendingServerNames={pendingServerNames}
+        pendingServerNames={
+          new Set([
+            ...pendingServerNames,
+            ...attempts.map(([, entry]) => entry.key.serverName),
+          ])
+        }
         confirmationPending={confirmationMutate.isPending}
-        rowErrors={rowErrors}
+        rowError={(name) => rowErrors.get(rowKey(name)) ?? null}
+        authInstructions={
+          new Map(
+            attempts.map(([, entry]) => [
+              entry.key.serverName,
+              entry.instruction,
+            ]),
+          )
+        }
         canRemove={canRemove}
         canToggleServer={canToggleServer}
         canApplyRemedy={canApplyRemedy}
         canDiscover={canDiscover}
         canAuth={canAuth}
+        offerRemoteLogin={(server) =>
+          runner !== null &&
+          !isMobileApp() &&
+          hostId !== readLocalHostIdSnapshot() &&
+          server.status === "config_only" &&
+          server.transport.type !== "stdio" &&
+          (server.transport.auth?.type === "oauth" ||
+            addedForLogin.get(rowKey(server.name)) === server.transport.url)
+        }
         toolsReadOnly={toolsReadOnly}
         onRefresh={handleRefresh}
         onToggleServer={handleToggleServer}
@@ -1323,16 +1209,12 @@ function McpScopeHeader(props: {
 
 function McpCapabilityNotices(props: {
   readonly capabilities: ProviderMcpCapabilities;
-  readonly authInstruction: string | null;
   readonly binaryAbsentNotice: string | null;
 }): ReactNode {
   return (
     <>
       {/*
-        First, and the only one of these three painted as a warning rather than
-        a muted aside: the others describe a permanent property of the provider,
-        while this one describes controls that are missing RIGHT NOW from the
-        pane the user is looking at, and names the fix.
+        The warning explains which controls are missing and how to restore them.
       */}
       {props.binaryAbsentNotice !== null ? (
         <p
@@ -1349,14 +1231,6 @@ function McpCapabilityNotices(props: {
         >
           Stdio servers are config-only under this provider — live connect is
           unavailable in-session.
-        </p>
-      ) : null}
-      {props.authInstruction !== null ? (
-        <p
-          // muted-fill-ok: weak tint delimited by its own border-border/60
-          className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-ui-xs text-muted-foreground"
-        >
-          {props.authInstruction}
         </p>
       ) : null}
     </>
@@ -1452,11 +1326,13 @@ function McpServerList(props: {
   readonly shadowedNames: ReadonlySet<string>;
   readonly pendingServerNames: ReadonlySet<string>;
   readonly confirmationPending: boolean;
-  readonly rowErrors: ReadonlyMap<string, string>;
+  readonly rowError: (name: string) => string | null;
+  readonly authInstructions: ReadonlyMap<string, string | null>;
   readonly canRemove: boolean;
   readonly canToggleServer: boolean;
   readonly canApplyRemedy: boolean;
   readonly canDiscover: boolean;
+  readonly offerRemoteLogin: (server: ProviderMcpServer) => boolean;
   readonly canAuth: boolean;
   readonly toolsReadOnly: boolean;
   readonly onRefresh: (serverName: string) => void;
@@ -1582,12 +1458,16 @@ function McpServerList(props: {
                   server.status === "connecting"
                 }
                 confirmationPending={props.confirmationPending}
-                rowError={props.rowErrors.get(server.name) ?? null}
+                rowError={props.rowError(server.name)}
+                authInstruction={
+                  props.authInstructions.get(server.name) ?? null
+                }
                 canRemove={props.canRemove}
                 canToggleServer={props.canToggleServer}
                 canApplyRemedy={props.canApplyRemedy}
                 canDiscover={props.canDiscover}
                 canAuth={props.canAuth}
+                offerRemoteLogin={props.offerRemoteLogin(server)}
                 toolsReadOnly={props.toolsReadOnly}
                 markTarget={props.markTarget}
                 onRefresh={() => {
@@ -1720,13 +1600,16 @@ function serverRowFlags(
   server: ProviderMcpServer,
   capabilities: ProviderMcpCapabilities,
   canAuth: boolean,
+  offerRemoteLogin: boolean,
 ) {
   // Auth action buttons require both the action in authActions and the
   // selected scope advertising auth support (actionScopes.auth).
   const showLogin =
     canAuth &&
     capabilities.authActions.includes("login") &&
-    (server.status === "needs_auth" || server.status === "error");
+    (offerRemoteLogin ||
+      server.status === "needs_auth" ||
+      server.status === "error");
   const showLogout =
     canAuth &&
     capabilities.authActions.includes("logout") &&
@@ -1756,6 +1639,31 @@ function rowErrorBannerText(
   return null;
 }
 
+function McpServerMessage(props: {
+  readonly instruction: string | null;
+  readonly error: string | null;
+}): ReactNode {
+  if (props.instruction !== null) {
+    return (
+      <p
+        role="status"
+        className="border-t border-border/40 px-3 py-2 text-ui-xs text-muted-foreground"
+      >
+        {props.instruction}
+      </p>
+    );
+  }
+  if (props.error === null) return null;
+  return (
+    <p
+      role="alert"
+      className="border-t border-border/40 px-3 py-2 text-ui-xs text-destructive"
+    >
+      {props.error}
+    </p>
+  );
+}
+
 function McpServerRow(props: {
   readonly server: ProviderMcpServer;
   readonly capabilities: ProviderMcpCapabilities;
@@ -1763,10 +1671,12 @@ function McpServerRow(props: {
   readonly pending: boolean;
   readonly confirmationPending: boolean;
   readonly rowError: string | null;
+  readonly authInstruction: string | null;
   readonly canRemove: boolean;
   readonly canToggleServer: boolean;
   readonly canApplyRemedy: boolean;
   readonly canDiscover: boolean;
+  readonly offerRemoteLogin: boolean;
   readonly canAuth: boolean;
   readonly toolsReadOnly: boolean;
   /** Where the row's Personal mark reads from (`PersonalEntryMark`). */
@@ -1809,11 +1719,10 @@ function McpServerRow(props: {
 
   const statusLabel = statusLabelFor(server);
   const { showLogin, showLogout, showForceReauth, toolsListable } =
-    serverRowFlags(server, capabilities, canAuth);
+    serverRowFlags(server, capabilities, canAuth, props.offerRemoteLogin);
   // One of the person's settings: the host forwards only Remove and the
   // tool switches for it, so turning the server on or off is the dashboard's.
   const personal = usePersonalEntryApplied(
-    "mcp",
     props.markTarget.providerId === "antigravity" ? null : server.name,
     props.markTarget.scope,
   );
@@ -1890,17 +1799,17 @@ function McpServerRow(props: {
           />
         </div>
 
-        {rowErrorBannerText(rowError, server) !== null ? (
-          <p className="border-t border-border/40 px-3 py-2 text-ui-xs text-destructive">
-            {rowErrorBannerText(rowError, server)}
-          </p>
-        ) : null}
+        <McpServerMessage
+          instruction={props.authInstruction}
+          error={rowErrorBannerText(rowError, server)}
+        />
 
         <CollapsibleContent>
           <div className="border-t border-border/40 px-3 py-2">
             {!toolsListable ? (
               <ToolsUnavailableState
-                server={server}
+                message={toolsUnavailableMessage(server)}
+                status={server.status}
                 onLogin={
                   canAuth && capabilities.authActions.includes("login")
                     ? onLogin
@@ -2270,52 +2179,6 @@ function toolsUnavailableMessage(server: ProviderMcpServer): string {
   }
 
   return message;
-}
-
-function ToolsUnavailableState(props: {
-  readonly server: ProviderMcpServer;
-  readonly onLogin: (() => void) | null;
-  readonly onRefresh: (() => void) | null;
-  readonly pending: boolean;
-}): ReactNode {
-  const { server, onLogin, onRefresh, pending } = props;
-  const message = toolsUnavailableMessage(server);
-
-  const showRetry =
-    onRefresh !== null &&
-    (server.status === "error" ||
-      server.status === "disconnected" ||
-      server.status === "config_only");
-
-  return (
-    <div className="flex flex-col items-start gap-2 py-2">
-      <p className="text-ui-xs text-muted-foreground">{message}</p>
-      <div className="flex gap-2">
-        {server.status === "needs_auth" && onLogin !== null ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={pending}
-            onClick={onLogin}
-          >
-            Sign in
-          </Button>
-        ) : null}
-        {showRetry ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={pending}
-            onClick={onRefresh}
-          >
-            Retry
-          </Button>
-        ) : null}
-      </div>
-    </div>
-  );
 }
 
 function denySourceLabel(source: string): string {

@@ -5,7 +5,7 @@ import {
   hostCommunicationGraphFeedPageResponseSchemaV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 
-/** A position in a page's order: when a row was sent. */
+/** A position in a page's order: a row's stored time and id. */
 const position = {
   capturedAt: 123,
   eventId: "018f2e34-1234-7abc-8def-0123456789a4",
@@ -19,6 +19,11 @@ const arrival = {
 const startOfTime = {
   capturedAt: 123,
   eventId: "00000000-0000-7000-8000-000000000000",
+};
+/** The highest position of its millisecond, which a stored row can have too. */
+const endOfTime = {
+  capturedAt: 123,
+  eventId: "ffffffff-ffff-7fff-bfff-ffffffffffff",
 };
 const resumeSentinel = {
   ingestVersion: 9,
@@ -55,11 +60,7 @@ const event = {
   responseId: "thread-1",
   inReplyTo: null,
   expectReply: true,
-  messageText: "hello",
   noticeReason: null,
-  originKind: "gui_message",
-  originChatId: "chat-a",
-  originRefId: "message-1",
   historicalUpload: false,
   peerEpicId: null,
   peerEnd: null,
@@ -150,10 +151,11 @@ describe("communication graph feed page requests", () => {
     refusesRequest({ ...request, direction: "around" });
   });
 
-  it("accepts a read from the start of a time on, and one of all before it", () => {
+  it("accepts a read from a time on, of all before it, and of all up to its end", () => {
     for (const form of [
       { direction: "after", cursor: startOfTime, includeCursor: true },
       { direction: "before", cursor: startOfTime, includeCursor: false },
+      { direction: "before", cursor: endOfTime, includeCursor: true },
     ]) {
       expect(
         hostCommunicationGraphFeedPageRequestSchemaV10.parse({
@@ -276,13 +278,15 @@ describe("communication graph feed page responses", () => {
     ).toBe(false);
   });
 
-  it("parses a page that holds and ends at the lowest position of a time", () => {
-    const row = { ...event, ...startOfTime };
-    const atStart = { ...page, events: [row], next: startOfTime };
-    expect(
-      hostCommunicationGraphFeedPageResponseSchemaV10.parse(atStart),
-    ).toEqual(atStart);
-  });
+  it.each([startOfTime, endOfTime])(
+    "parses a page that holds and ends at $eventId of a time",
+    (edge) => {
+      const atEdge = { ...page, events: [{ ...event, ...edge }], next: edge };
+      expect(
+        hostCommunicationGraphFeedPageResponseSchemaV10.parse(atEdge),
+      ).toEqual(atEdge);
+    },
+  );
 
   it("parses a head page of an empty feed with a version 0 resume cursor", () => {
     const empty = {
@@ -325,19 +329,37 @@ describe("communication graph feed page responses", () => {
         ingestVersion: 6,
         kind: "agent_created",
       },
-      {
-        ...event,
-        eventId: eventId(7),
-        ingestVersion: 7,
-        kind: "host_agent_verb",
-        originKind: "remote_host",
-      },
     ];
     // An `after` page, so it continues from its last row.
-    const everyKind = { ...page, events, next: keyOf(events[3]) };
+    const everyKind = { ...page, events, next: keyOf(events[2]) };
     expect(
       hostCommunicationGraphFeedPageResponseSchemaV10.parse(everyKind),
     ).toEqual(everyKind);
+  });
+
+  it("drops a row's text and origin", () => {
+    const withText = {
+      ...event,
+      messageText: "hello",
+      originKind: "gui_message",
+      originChatId: "chat-a",
+      originRefId: "message-1",
+    };
+    expect(
+      hostCommunicationGraphFeedPageResponseSchemaV10.parse({
+        ...page,
+        events: [withText],
+      }),
+    ).toStrictEqual(page);
+  });
+
+  it("refuses a row for a host agent verb", () => {
+    expect(
+      acceptsResponse({
+        ...page,
+        events: [{ ...event, kind: "host_agent_verb" }],
+      }),
+    ).toBe(false);
   });
 
   it("accepts either end, or neither, as the peer end", () => {

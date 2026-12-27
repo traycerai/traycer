@@ -96,6 +96,30 @@ function savedBody(fake: FormAuthn): unknown {
 }
 
 describe("Editing a custom connector from its row", () => {
+  it("blocks Save and Enter when a team header cannot reach this address", async () => {
+    const plain = ADDRESS.replace(/^https:/u, "http:");
+    const fake = mountSaved({ url: plain }, WITH_KEY);
+    fake.render();
+    await openEdit();
+
+    const warning = dialog().getByText("Won’t work with this address");
+    const save = dialog().getByRole("button", { name: "Save" });
+    const warningId = warning.getAttribute("id");
+    expect(warningId).not.toBeNull();
+    expect(save.getAttribute("aria-describedby")?.split(/\s+/u)).toContain(
+      warningId,
+    );
+    expect(
+      save.matches(":disabled") ||
+        save.getAttribute("aria-disabled") === "true",
+    ).toBe(true);
+
+    press("Save");
+    fireEvent.keyDown(addressBox(), { key: "Enter" });
+    expect(fake.saves()).toEqual([]);
+    expect(fake.checks()).toEqual([]);
+  });
+
   it("waits for the read, keeps the saved key and header out of a rename, and keeps the item's tools and providers", async () => {
     const fake = mountSaved({}, WITH_KEY);
     const read = held();

@@ -1,7 +1,9 @@
 import { readFile, rm } from "node:fs/promises";
+import { dirname } from "node:path";
 import { vi } from "vitest";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import { config } from "../../config";
+import { waitForCredentialsDirectorySettled } from "../../internal/__tests__/credentials-reserve-test-support";
 import { cliCredentialsPath } from "../../store/paths";
 
 /**
@@ -37,6 +39,7 @@ export async function seedStoredSignIn(
 
 export async function removeStoredSignIn(): Promise<void> {
   const path = credentialsPath();
+  await waitForCredentialsDirectorySettled(dirname(path));
   for (const file of [path, `${path}.meta.json`, `${path}.lock`]) {
     await rm(file, { recursive: true, force: true });
   }

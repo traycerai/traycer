@@ -16,7 +16,8 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import {
-  useCourierViewEyeShown,
+  courierViewSwitchLabel,
+  useCourierViewSwitch,
   useIsUnwrittenBot,
 } from "@/components/courier/use-courier-chat";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
@@ -70,7 +71,7 @@ export function CourierViewEyeScope(props: {
 
 /**
  * The eye floating at the top right of the chat's conversation, where the
- * chat offers the switch (`useCourierViewEyeShown`): it takes no row and no
+ * chat shows the switch (`useCourierViewSwitch`): it takes no row and no
  * column, and stays the same button across a switch. It sits in the pane the
  * conversation fills, below anything drawn in flow above the conversation and
  * below the tile's find bar while that is open, and left of the minimap's
@@ -93,9 +94,14 @@ export function CourierFloatingEye(props: {
   const chatId = scope?.chatId ?? "";
   const loaded = scope?.loaded ?? false;
   const hasMessages = scope?.hasMessages ?? false;
-  const shown = useCourierViewEyeShown(chatId, loaded, hasMessages);
+  const viewSwitch = useCourierViewSwitch(chatId);
   const detailed = useCourierDetailedView(chatId);
   const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
+  // An empty thread keeps the way out of Detailed view.
+  const shown =
+    viewSwitch !== "hidden" &&
+    loaded &&
+    (hasMessages || detailed || unwrittenBot);
   const findOpen = useTileFindBarOpen();
   // A move of the minimap to the other side moves its rail with no resize.
   const minimapSide = useArrangementValue("minimapSide");
@@ -184,6 +190,7 @@ export function CourierFloatingEye(props: {
     >
       <ViewEye
         detailed={detailed}
+        disabled={viewSwitch === "disabled"}
         onSwitch={(next) => {
           if (unwrittenBot) setUnwrittenBotDetailedView(chatId, next);
           else setCourierDetailedView(chatId, next);
@@ -310,7 +317,13 @@ function floatingEyeSpot(input: {
  */
 export function DefaultViewToggle(): ReactNode {
   const detailed = useDefaultDetailedView();
-  return <ViewEye detailed={detailed} onSwitch={setDefaultDetailedView} />;
+  return (
+    <ViewEye
+      detailed={detailed}
+      disabled={false}
+      onSwitch={setDefaultDetailedView}
+    />
+  );
 }
 
 /**
@@ -324,13 +337,14 @@ export function DefaultViewToggle(): ReactNode {
  * one button in both views, so the focus stays on it across a switch.
  */
 function ViewEye(props: {
+  readonly disabled: boolean;
   readonly detailed: boolean;
   readonly onSwitch: (detailed: boolean) => void;
 }): ReactNode {
-  const { detailed, onSwitch } = props;
+  const { detailed, disabled, onSwitch } = props;
   const motion = useMotionEnabled();
   const focusIntent = usePaneActivationFocusIntent();
-  const roomy = use(ViewEyeRoomContext);
+  const roomy = use(ViewEyeRoomContext) && !disabled;
   // The tooltip's own open and close, held shut while the words have room.
   const [tooltipOpen, setTooltipOpen] = useState(false);
   // Counts taps on a touch screen; each one restarts the words' two seconds.
@@ -345,6 +359,7 @@ function ViewEye(props: {
       window.clearTimeout(timer);
     };
   }, [taps]);
+  const label = courierViewSwitchLabel({ disabled, detailed });
   const wordsText = detailed ? "Detailed view" : "Focused view";
   // The focus stays on the eye across a switch, and the card that takes the
   // composer's place does not take it on its next frame: the pane is told
@@ -368,7 +383,7 @@ function ViewEye(props: {
     // Finger-sized on touch: a 24px button has no slop of its own.
     <span data-mobile-shell-touch-scope="" className="contents">
       <TooltipWrapper
-        label={wordsText}
+        label={disabled ? label : wordsText}
         open={!roomy && (tooltipOpen || tapWords)}
         onOpenChange={setTooltipOpen}
         side="top"
@@ -380,24 +395,28 @@ function ViewEye(props: {
           type="button"
           variant="outline"
           size="icon-pill"
-          aria-label={detailed ? "Leave detailed view" : "Detailed view"}
+          aria-label={label}
+          aria-disabled={disabled}
+          className="aria-disabled:opacity-50"
           aria-pressed={detailed}
+          data-before-access=""
           data-testid="courier-detailed-view-toggle"
           onPointerDown={(event) => {
             pressedBy.current = event.pointerType;
           }}
           onClick={(event) => {
-            const from = event.currentTarget;
-            focusUntil.current =
-              from.ownerDocument.activeElement === from
-                ? Date.now() + VIEW_EYE_FOCUS_HOLD_MS
-                : 0;
             // A key press has no pointer down of its own: it shows no words.
             const tapped =
               event.detail > 0 &&
               (pressedBy.current === "touch" || pressedBy.current === "pen");
             pressedBy.current = "";
             if (tapped) setTaps((n) => n + 1);
+            if (disabled) return;
+            const from = event.currentTarget;
+            focusUntil.current =
+              from.ownerDocument.activeElement === from
+                ? Date.now() + VIEW_EYE_FOCUS_HOLD_MS
+                : 0;
             onSwitch(!detailed);
           }}
         >

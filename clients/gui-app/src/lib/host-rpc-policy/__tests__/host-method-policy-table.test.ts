@@ -305,6 +305,28 @@ describe("host method poll policy table", () => {
     ).toBe("fifo");
   });
 
+  it("schedules chat choice reads as latest and writes as fifo", () => {
+    expect(
+      HOST_METHOD_POLL_TABLE["epic.chatChoices"].mode({
+        kind: "read",
+        epicId: "epic-1",
+      }),
+    ).toBe("latest");
+    expect(
+      HOST_METHOD_POLL_TABLE["epic.chatChoices"].mode({
+        kind: "save",
+        epicId: "epic-1",
+        mark: "mark-1",
+        choices: [
+          {
+            chatId: "chat-1",
+            place: { kind: "bot" },
+          },
+        ],
+      }),
+    ).toBe("fifo");
+  });
+
   // fifo here is not the usual "it is a write, so serialize it". The
   // coordinator keys queues by [hostId, userId, method, params], so two
   // Delivers naming different subsets are already distinct jobs and `latest`
@@ -1131,17 +1153,48 @@ const FEED_PAGE_ANSWER: ResponseOfMethod<
   chats: [],
 };
 
+const EVENT_DETAILS_PARAMS: RequestOfMethod<
+  HostRpcRegistry,
+  "host.communicationGraph.readDetails"
+> = {
+  epicId: "epic-1",
+  eventIds: ["018f2e34-1234-7abc-8def-000000000001"],
+  maxBytes: 4096,
+};
+
+const EVENT_DETAILS_ANSWER: ResponseOfMethod<
+  HostRpcRegistry,
+  "host.communicationGraph.readDetails"
+> = { entries: [], settledCount: 1 };
+
 describe.each([
-  { method: "host.communicationGraph.readPage", params: FEED_PAGE_PARAMS },
+  {
+    method: "host.communicationGraph.readPage",
+    params: FEED_PAGE_PARAMS,
+    answer: FEED_PAGE_ANSWER,
+  },
   {
     method: "environment.communicationGraph.readPage",
     params: { ...FEED_PAGE_PARAMS, environmentId: "environment-1" },
+    answer: FEED_PAGE_ANSWER,
   },
-] as const)("$method declared budget", ({ method, params }) => {
-  it("reaches the messenger with the page's response timeout", async () => {
+  {
+    method: "host.communicationGraph.readDetails",
+    params: EVENT_DETAILS_PARAMS,
+    answer: EVENT_DETAILS_ANSWER,
+  },
+  {
+    method: "environment.communicationGraph.readDetails",
+    params: { ...EVENT_DETAILS_PARAMS, environmentId: "environment-1" },
+    answer: EVENT_DETAILS_ANSWER,
+  },
+] as const)("$method declared budget", ({ method, params, answer }) => {
+  it("reaches the messenger with its response timeout", async () => {
     const { requester, messenger } = buildHostClient({
       "host.communicationGraph.readPage": () => FEED_PAGE_ANSWER,
       "environment.communicationGraph.readPage": () => FEED_PAGE_ANSWER,
+      "host.communicationGraph.readDetails": () => EVENT_DETAILS_ANSWER,
+      "environment.communicationGraph.readDetails": () => EVENT_DETAILS_ANSWER,
     });
     const timeoutSpy = vi.spyOn(messenger, "requestWithResponseTimeout");
 
@@ -1152,7 +1205,7 @@ describe.each([
         requiredHostMethodVersion: null,
         signal: undefined,
       }),
-    ).resolves.toEqual(FEED_PAGE_ANSWER);
+    ).resolves.toEqual(answer);
 
     expect(timeoutSpy).toHaveBeenCalledTimes(1);
     expect(timeoutSpy).toHaveBeenCalledWith(
@@ -1162,6 +1215,19 @@ describe.each([
       expect.anything(),
     );
     expect(messenger.calls).toHaveLength(1);
+  });
+});
+
+describe.each([
+  "host.communicationGraph.readPairPage",
+  "environment.communicationGraph.readPairPage",
+] as const)("%s poll policy", (method) => {
+  it("reads the latest, and is never polled", () => {
+    expect(HOST_METHOD_POLL_TABLE[method]).toEqual({
+      mode: "latest",
+      joinResponseTimeoutMs: null,
+      poll: null,
+    });
   });
 });
 

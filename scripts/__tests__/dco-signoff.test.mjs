@@ -100,6 +100,8 @@ beforeEach(() => {
     GIT_COMMITTER_EMAIL: COMMITTER.email,
   };
   git(["init", "--quiet", "--template=", "--initial-branch=main"]);
+  git(["config", "maintenance.auto", "false"]);
+  git(["config", "gc.auto", "0"]);
 });
 
 afterEach(() => {

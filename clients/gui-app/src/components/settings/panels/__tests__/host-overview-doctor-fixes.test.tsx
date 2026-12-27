@@ -27,15 +27,6 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   };
 });
 
-// `HostRestartSessions` (mounted inside `RestartHostConfirmDialog` and
-// `HostBusyForceDeferDialog`, both reachable from this suite's restart
-// confirms) calls `useFocusModel()` -> `useConnectableHostIds()` ->
-// `useHostDirectoryList()`, which reads `binding.directory` unconditionally
-// at render time and subscribes via `directory.onChange` in an effect. A
-// binding mock with no `directory` throws ("Invalid value used as weak map
-// key" / "directory.onChange is not a function") the moment the confirm
-// dialog opens, so the fixture below needs one even though this suite never
-// reads its answer.
 interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {

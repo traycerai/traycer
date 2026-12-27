@@ -60,6 +60,10 @@ import {
 import { useEpicChatRetraction } from "@/lib/epic-selectors";
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  noteRecordStream,
+  recordStreamOpens,
+} from "@/lib/chats/record-stream-coverage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
@@ -334,6 +338,7 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
   observeOwnHistoryRecordChange.mockClear();
   cleanup();
+  noteRecordStream("host-A", false);
   posted.length = 0;
   vi.unstubAllGlobals();
   getOpenEpicRegistry().disposeAll();
@@ -1365,5 +1370,25 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
     );
 
     expect(observeOwnHistoryRecordChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("<ChatRecordsStreamMount /> which computer's record stream is open", () => {
+  it.each([
+    [
+      "the stream closes",
+      () => emitStatus("closed", fatalClose("CLIENT_CLOSED")),
+    ],
+    ["the viewer changes", () => act(() => signedInAs("user-b"))],
+    ["it is unmounted", (unmount: () => void) => unmount()],
+  ])("says so from its opening until %s", (_label, end) => {
+    const { unmount } = render(<MountUnderQueries />);
+    expect(recordStreamOpens("host-A")).toBeNull();
+
+    emitStatus("open", null);
+    expect(recordStreamOpens("host-A")).not.toBeNull();
+
+    end(unmount);
+    expect(recordStreamOpens("host-A")).toBeNull();
   });
 });

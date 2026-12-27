@@ -56,6 +56,7 @@ function TaskProposalTranscriptRow(
   const open = useOpenSandboxSetupDraft(
     gone ? stamp.environmentId : null,
     null,
+    false,
   );
   const offReason = useChatSendOffReason();
   let askFor: AskFor | undefined;

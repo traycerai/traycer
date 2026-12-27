@@ -25,6 +25,7 @@ export interface ChatSessionTestIdentity {
 }
 
 export interface LegacyChatSessionHarness {
+  closeCount(): number;
   readonly handle: ChatSessionStoreHandle;
   readonly sent: readonly ChatSubscribeClientFrame[];
   callbacks(): ChatStreamCallbacks;
@@ -48,6 +49,7 @@ export function createLegacyChatSessionHarness(
   identity: ChatSessionTestIdentity,
 ): LegacyChatSessionHarness {
   const sent: ChatSubscribeClientFrame[] = [];
+  let closeCount = 0;
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -71,13 +73,16 @@ export function createLegacyChatSessionHarness(
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
-        close: () => undefined,
+        close: () => {
+          closeCount += 1;
+        },
       };
     },
   });
   return {
     handle,
     sent,
+    closeCount: () => closeCount,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;

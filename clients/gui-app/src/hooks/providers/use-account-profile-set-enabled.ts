@@ -1,3 +1,4 @@
+import { useIdentityGeneration } from "./use-identity-generation";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProfileRecordEnablementResult } from "@traycer-clients/shared/host-client/provider-profile-enablement";
@@ -149,12 +150,13 @@ export function useAccountProfileSwitchesForClient(
   const press = useAuthSavePress(auth);
   const keep = useKeepSave(keptProviderSaves);
   const viewerId = useCloudChatViewerId();
+  const identityGeneration = useIdentityGeneration(auth);
   /** The computer pressed on: the page may move to another before a send. */
   const on = { client, hostId };
   const rowOf = (profileId: string): string => `${hostId}:${profileId}`;
   // Once saved, the row is drawn from the kept save.
   const switches = useRowSwitches<true, true>(
-    `${viewerId}:${auth?.getIdentityGeneration() ?? 0}`,
+    `${viewerId}:${identityGeneration}`,
     () => true,
   );
   const record = usePressCapturedMutation<

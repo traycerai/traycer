@@ -452,6 +452,7 @@ export function createHarness(): BrowserDebugSessionHarness {
 
 export function createHarnessWith(options: {
   readonly interceptFileChooser: () => boolean;
+  readonly isPageChanging: () => boolean;
 }): BrowserDebugSessionHarness {
   const webContents = new FakeWebContents();
   const detachReports: string[] = [];
@@ -461,7 +462,7 @@ export function createHarnessWith(options: {
       detachReports.push(reason);
     },
     interceptFileChooser: options.interceptFileChooser,
-    isPageChanging: () => false,
+    isPageChanging: options.isPageChanging,
   });
   return { session, webContents, detachReports };
 }

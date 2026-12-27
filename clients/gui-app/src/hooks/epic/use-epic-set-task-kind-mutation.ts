@@ -7,6 +7,7 @@ import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
   epicListPinnedQueryKeyMatchesScope,
@@ -114,14 +115,14 @@ export function useEpicSetTaskKind() {
       onError: (error, variables) => {
         const failed = setTaskKindFailed(variables.kind);
         if (error.code === "FORBIDDEN") {
-          toast.error(failed);
+          overMenu(() => toast.error(failed));
           return;
         }
         if (error.code === "E_WRITE_NOT_APPLIED") {
-          toast.error(`${failed} Try again.`);
+          overMenu(() => toast.error(`${failed} Try again.`));
           return;
         }
-        toastFromHostError(error, failed);
+        overMenu(() => toastFromHostError(error, failed));
       },
     },
   });

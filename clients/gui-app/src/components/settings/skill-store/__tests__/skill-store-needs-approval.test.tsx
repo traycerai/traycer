@@ -14,8 +14,11 @@ import {
 import {
   SkillStoreShell,
   byBot,
+  byBotChat,
+  botPictureIn,
   byPerson,
   bySource,
+  cellsOf,
   listedSkill,
   minutesAgo,
   labeledModeSelectOf,
@@ -25,12 +28,14 @@ import {
   needsApprovalRowButtons,
   needsApprovalRowOf,
   openPageTab,
-  pullRequestEvent,
+  logEntry,
+  rowAround,
   said,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
   openNeedsApproval,
+  REVIEW_ALL_NAME,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -61,8 +66,16 @@ function waitingOn(
   };
 }
 
-describe("the Needs approval strip", () => {
-  it("lists one row per skill, longest-waiting first, with who asked and how long ago", async () => {
+/** Each row's cells: the skill, what it is, whose, who gets it and how long it has waited. */
+function rowsIn(table: HTMLElement): string[][] {
+  return needsApprovalRowButtons(table, false).map((opener) => {
+    const [, , ...rest] = cellsOf(rowAround(opener));
+    return [said(opener), ...rest];
+  });
+}
+
+describe("the Needs approval table", () => {
+  it("lists one row per skill, the newest first, with who asked and how long ago", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       waitingOn("alpha", {
@@ -93,20 +106,22 @@ describe("the Needs approval strip", () => {
     // The tab carries the name and the number, so the panel says neither.
     expect(within(strip).queryByText("Needs approval")).toBeNull();
     expect(within(strip).queryByText(/^4( waiting)?$/)).toBeNull();
-    const rows = needsApprovalRowButtons(strip, false).map(said);
-    expect(rows).toHaveLength(4);
-    expect(rows[0]).toMatch(/^Change.*beta.*Dana · 3h$/);
-    expect(rows[1]).toMatch(/^Change.*gamma.*A bot · 1h$/);
-    expect(rows[2]).toMatch(/^Change.*alpha.*Scribe · 5m$/);
-    expect(rows[3]).toMatch(/^Change.*delta.*Someone · 2m$/);
+    expect(
+      rowsIn(strip).map(([name, , from, , when]) => [name, from, when]),
+    ).toEqual([
+      ["delta", "Someone", "2m"],
+      ["alpha", "Scribe", "5m"],
+      ["gamma", "A bot", "1h"],
+      ["beta", "Dana", "3h"],
+    ]);
   });
 
-  it("shows kind, reach chip, who asked (with bot mark for agents only) and age on each row", async () => {
+  it("says on each row what it is, whose, who gets the skill and how long it has waited", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       waitingOn("alpha", {
         version: "w-a",
-        by: byBot("Scribe"),
+        by: byBotChat("chat-scribe", "Scribe", null),
         places: [RELEASE_BOT],
         changes: { text: true, places: false },
         at: minutesAgo(5),
@@ -132,19 +147,16 @@ describe("the Needs approval strip", () => {
     const removal = needsApprovalRowOf(strip, "beta");
     const moved = needsApprovalRowOf(strip, "gamma");
 
-    expect(said(bot)).toMatch(/^Change.*alpha.*Only Release bot.*Scribe · 5m$/);
-    expect(said(removal)).toMatch(
-      /^Removal.*beta.*All of traycerai.*Dana · 15m$/,
-    );
-    expect(said(moved)).toMatch(
-      /^Where it applies.*gamma.*Only Release 2\.1.*Dana · 3m$/,
-    );
-    // The mark sits beside the name of an agent who asked, and a person has none.
-    expect(
-      bot.querySelector(".lucide-bot")?.nextElementSibling?.textContent,
-    ).toBe("Scribe");
-    expect(removal.querySelector(".lucide-bot")).toBeNull();
-    expect(moved.querySelector(".lucide-bot")).toBeNull();
+    expect(rowsIn(strip)).toEqual([
+      ["gamma", "Who gets it", "Dana", "Task · Release 2.1", "3m"],
+      ["alpha", "Change", "Scribe", "Bot · Release bot", "5m"],
+      ["beta", "Deletion", "Dana", "Every agent in traycerai.", "15m"],
+    ]);
+    // A bot who asked has its picture, and a person has no bot's sign.
+    const from = (row: HTMLElement) => within(row).getAllByRole("cell")[3];
+    expect(botPictureIn(from(bot), "chat-scribe")).not.toBeNull();
+    expect(from(removal).querySelector(".lucide-bot")).toBeNull();
+    expect(from(moved).querySelector(".lucide-bot")).toBeNull();
   });
 
   it("opens the review dialog when clicking a row body without toggling its checkbox", async () => {
@@ -216,18 +228,24 @@ describe("the Needs approval strip", () => {
     const user = userEvent.setup();
 
     const strip = await openNeedsApproval();
-    const rows = needsApprovalRowButtons(strip, false);
-    expect(rows).toHaveLength(1);
-    expect(within(rows[0]).getByText("2 changes")).toBeTruthy();
-    await user.click(rows[0]);
+    expect(rowsIn(strip)).toEqual([
+      [
+        "brand-new",
+        "2 changes",
+        "Scribe, Scribe",
+        "Every agent in traycerai.",
+        "10m",
+      ],
+    ]);
+    await user.click(needsApprovalRowButton(strip, "brand-new", false));
 
     const review = await screen.findByRole("dialog");
     expect(
       within(review).getByRole("heading", { name: "brand-new" }),
     ).toBeTruthy();
-    expect(within(review).getByText("2 changes waiting")).toBeTruthy();
+    expect(within(review).getByText("2 changes need approval")).toBeTruthy();
     expect(
-      within(review).getByText("Accepting one drops the other."),
+      within(review).getByText("Approving one drops the other."),
     ).toBeTruthy();
     const tabs = within(review).getAllByRole("tab");
     expect(tabs).toHaveLength(2);
@@ -240,16 +258,16 @@ describe("the Needs approval strip", () => {
     expect(within(review).queryByText("First proposal.")).toBeNull();
     expect(await within(review).findByText("second line")).toBeTruthy();
     expect(within(review).queryByText("first line")).toBeNull();
-    expect(within(review).getByText("Applies to")).toBeTruthy();
+    expect(within(review).getByText("Who gets it")).toBeTruthy();
     expect(within(review).getByText("All of traycerai")).toBeTruthy();
-    const choice = labeledModeSelectOf(review, "Once accepted");
+    const choice = labeledModeSelectOf(review, "Mode");
     expect(modeValue(choice)).toBe("Supervised");
     expect(choice.hasAttribute("disabled")).toBe(false);
     expect(
       within(review).getByRole("button", { name: "Decline both" }),
     ).toBeTruthy();
     expect(
-      within(review).getByRole("button", { name: "Accept Scribe's" }),
+      within(review).getByRole("button", { name: "Approve Scribe's" }),
     ).toBeTruthy();
 
     await user.click(tabs[1]);
@@ -259,7 +277,7 @@ describe("the Needs approval strip", () => {
     expect(await within(review).findByText("first line")).toBeTruthy();
   });
 
-  it("gives an admin row checkboxes and header actions, reads only a never-shared skill as a new skill, a removed one's as a restore, and a repository's update as Update · <repository>", async () => {
+  it("reads only a never-shared skill as a new skill, a deleted one's as a restore, and a repository's change as an update", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       waitingOn("style-guide", {
@@ -283,32 +301,17 @@ describe("the Needs approval strip", () => {
 
     const strip = await openNeedsApproval();
 
-    expect(needsApprovalRowButtons(strip, false)).toHaveLength(4);
-    expect(within(strip).queryByRole("button", { name: "Review" })).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "View" })).toBeNull();
     expect(
-      within(strip).getByRole("checkbox", {
-        name: "Select all waiting changes",
-      }),
-    ).toBeTruthy();
-    expect(within(strip).getByRole("button", { name: "Decline" })).toBeTruthy();
-    expect(within(strip).getByRole("button", { name: "Accept" })).toBeTruthy();
-    expect(
-      within(strip).getByRole("button", { name: "Review with an agent" }),
-    ).toBeTruthy();
-    expect(within(strip).queryByText("new")).toBeNull();
-    expect(said(needsApprovalRowOf(strip, "brand-new"))).toMatch(
-      /^New skill.*brand-new.*Scribe · 10m$/,
-    );
-    expect(said(needsApprovalRowOf(strip, "restoring-one"))).toMatch(
-      /^Restore.*restoring-one.*Scribe · 15m$/,
-    );
-    expect(said(needsApprovalRowOf(strip, "imported-one"))).toMatch(
-      /^Update · acme\/skills.*imported-one.*acme\/skills · 2h$/,
-    );
+      rowsIn(strip).map(([name, what, from]) => [name, what, from]),
+    ).toEqual([
+      ["brand-new", "New skill", "Scribe"],
+      ["restoring-one", "Restore", "Scribe"],
+      ["style-guide", "Change", "Scribe"],
+      ["imported-one", "Update", "acme/skills"],
+    ]);
   });
 
-  it("shows a member rows with no checkboxes or action buttons, and says an admin decides", async () => {
+  it("lets a member read what waits, and says an admin decides", async () => {
     const shell = new SkillStoreShell();
     shell.reviewer = false;
     shell.skills = [
@@ -322,46 +325,42 @@ describe("the Needs approval strip", () => {
 
     const strip = await openNeedsApproval();
 
+    expect(screen.getByText("An admin decides on these.")).toBeTruthy();
     expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
-    expect(within(strip).queryByRole("button", { name: "Decline" })).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "Accept" })).toBeNull();
-    expect(
-      within(strip).queryByRole("button", { name: "Review with an agent" }),
-    ).toBeNull();
-    // A line where the admin's header is, above the rows.
-    expect(said(strip)).toMatch(/^An admin decides\./);
-    expect(
-      within(strip).queryByRole("button", { name: "An admin decides." }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: REVIEW_ALL_NAME })).toBeNull();
 
     await user.click(needsApprovalRowButton(strip, "style-guide", false));
     const review = await screen.findByRole("dialog", { name: "style-guide" });
-    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+    expect(
+      within(review).getByText("Waiting for an admin of traycerai."),
+    ).toBeTruthy();
   });
 
-  it("does not list a pull request a bot raised, which shows in Activity and on the skill", async () => {
+  it("does not list a pull request a bot raised, which shows in History and on the skill", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillOn(TEAM_OWNER, "deploys", [WHOLE_ENVIRONMENT])];
-    shell.activityAnswer = () => ({
-      readAt: Date.now(),
-      seenUpTo: null,
-      skills: [],
-      pullRequests: [
-        pullRequestEvent({
-          at: minutesAgo(5),
-          kind: "raised",
-          number: 7,
-          skillId: "deploys",
-          name: "deploys",
-          by: byBot("Scribe"),
-        }),
-      ],
-    });
+    shell.log = [
+      logEntry({
+        at: minutesAgo(5),
+        by: byBot("Scribe"),
+        lines: [
+          {
+            about: "pull_request",
+            skillId: "deploys",
+            name: "deploys",
+            did: "raised",
+            repository: "acme/skills",
+            number: 7,
+            url: "https://github.com/acme/skills/pull/7",
+          },
+        ],
+      }),
+    ];
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
 
     await openPageTab("Needs approval");
 
-    expect(await screen.findByText("Nothing waits.")).toBeTruthy();
+    expect(await screen.findByText("Nothing to approve.")).toBeTruthy();
     expect(screen.queryByText(/Pull request/)).toBeNull();
   });
 });

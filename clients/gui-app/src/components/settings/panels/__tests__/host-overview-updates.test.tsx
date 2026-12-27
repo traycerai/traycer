@@ -1059,7 +1059,7 @@ describe("Overview updates — CLI floor remedy", () => {
         "First update Traycer's command-line tools on host-a.",
       );
       expect(
-        screen.getByTestId("host-overview-update-attempt-failed").textContent,
+        screen.getByTestId("host-overview-update-failure").textContent,
       ).toContain("v1.3.0 needs Traycer CLI 1.3.0 or newer on host-a.");
     });
     await act(async () => {
@@ -1082,9 +1082,7 @@ describe("Overview updates — CLI floor remedy", () => {
     // surfaces visible after repair; these negative recovery pins must RED.
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
-      expect(
-        screen.queryByTestId("host-overview-update-attempt-failed"),
-      ).toBeNull();
+      expect(screen.queryByTestId("host-overview-update-failure")).toBeNull();
     });
     // With no floor and no remedy on screen, the recheck lane has nothing to
     // watch for: `floorRecheckArmed` reads `false` and the interval clears.
@@ -1105,16 +1103,14 @@ describe("Overview updates — CLI floor remedy", () => {
     // retired `forceRefusal` on `checks=3`, `attemptFailureDescription` stays
     // null too — deleting that retirement block would keep every earlier repair
     // assertion green, then revive the old floor refusal into
-    // `attemptFailureDescription` (`host-overview-update-attempt-failed`) once
+    // `attemptFailureDescription` (`host-overview-update-failure`) once
     // this failed check loses the catalog.
     await waitFor(() => {
       expect(
         screen.queryByTestId("host-overview-operation-force-update"),
       ).toBeNull();
     });
-    expect(
-      screen.queryByTestId("host-overview-update-attempt-failed"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-update-failure")).toBeNull();
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
     expect(screen.queryByTestId("host-overview-updates")).toBeNull();
     expect(installCalls).toEqual([]);
@@ -1344,20 +1340,20 @@ describe("Overview updates — CLI floor remedy", () => {
       });
       expect(onSettled).toHaveBeenCalledTimes(1);
       expect(installCalls).toEqual([]);
-      expect(rendered.result.current.summary.failureDescription).toContain(
-        scenario.expected,
-      );
+      expect(
+        rendered.result.current.summary.attemptFailureDescription,
+      ).toContain(scenario.expected);
       // Missing required field/reason version must take the unknown branch,
       // never interpolate a fabricated null or undefined requirement. Removing
       // floor.requiredCliVersion's null guard would instead produce a rejected
       // `null` requirement; this negative text pin must turn RED under that
       // concrete ablation.
-      expect(rendered.result.current.summary.failureDescription).not.toContain(
-        "null",
-      );
-      expect(rendered.result.current.summary.failureDescription).not.toContain(
-        "undefined",
-      );
+      expect(
+        rendered.result.current.summary.attemptFailureDescription,
+      ).not.toContain("null");
+      expect(
+        rendered.result.current.summary.attemptFailureDescription,
+      ).not.toContain("undefined");
       rendered.unmount();
     }
   });
@@ -1462,9 +1458,9 @@ describe("Overview updates — CLI floor remedy", () => {
     expect(onSettled).toHaveBeenCalledTimes(1);
     expect(installCalls).toEqual([]);
     // The withdrawal text, not the floor text: yanked is checked first.
-    expect(yankedRendered.result.current.summary.failureDescription).toContain(
-      "v1.3.0 has been withdrawn and can't be installed on host-a.",
-    );
+    expect(
+      yankedRendered.result.current.summary.attemptFailureDescription,
+    ).toContain("v1.3.0 has been withdrawn and can't be installed on host-a.");
     yankedRendered.unmount();
   });
 
@@ -1655,13 +1651,13 @@ describe("Overview updates — a settled first check with no catalog (T2 fixup 1
       "Couldn't check for updates on host-a.",
     );
     const footer = within(card).getByTestId(
-      "host-overview-update-attempt-failed",
+      "host-overview-update-check-failed",
     );
     expect(footer.textContent).toBe(
       "host-a's Traycer CLI answered in a format this app doesn't understand. It's probably a different version than this app expects.",
     );
     expect(
-      screen.getAllByTestId("host-overview-update-attempt-failed"),
+      screen.getAllByTestId("host-overview-update-check-failed"),
     ).toHaveLength(1);
     const checkNow = screen.getByTestId("host-overview-update-check");
     expect(checkNow.hasAttribute("disabled")).toBe(false);
@@ -1693,13 +1689,13 @@ describe("Overview updates — a settled first check with no catalog (T2 fixup 1
       "Couldn't check for updates on host-a.",
     );
     const footer = within(card).getByTestId(
-      "host-overview-update-attempt-failed",
+      "host-overview-update-check-failed",
     );
     expect(footer.textContent).toBe(
       "host-a's Traycer CLI couldn't complete the request.",
     );
     expect(
-      screen.getAllByTestId("host-overview-update-attempt-failed"),
+      screen.getAllByTestId("host-overview-update-check-failed"),
     ).toHaveLength(1);
     const checkNow = screen.getByTestId("host-overview-update-check");
     expect(checkNow.hasAttribute("disabled")).toBe(false);
@@ -1731,9 +1727,7 @@ describe("Overview updates — a settled first check with no catalog (T2 fixup 1
       screen.getByTestId("host-overview-update-check").hasAttribute("disabled"),
     ).toBe(true);
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
-    expect(
-      screen.queryByTestId("host-overview-update-attempt-failed"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-update-failure")).toBeNull();
   });
 });
 
@@ -1798,9 +1792,7 @@ describe("Overview updates — catalog check failures withheld while an update i
         .hasAttribute("disabled"),
     ).toBe(false);
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
-    expect(
-      screen.queryByTestId("host-overview-update-attempt-failed"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-update-failure")).toBeNull();
     expect(screen.queryByTestId("host-overview-update-check")).toBeNull();
   });
 
@@ -1856,13 +1848,11 @@ describe("Overview updates — catalog check failures withheld while an update i
       within(card).getByTestId("host-overview-operation-phase").textContent,
     ).toContain("Verifying");
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
-    expect(
-      screen.queryByTestId("host-overview-update-attempt-failed"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-update-failure")).toBeNull();
     expect(screen.queryByTestId("host-overview-update-check")).toBeNull();
   });
 
-  it("control: still renders data-answer='failed-attempt' for a refused Force update… during a parked update after a cli-failed check", async () => {
+  it("control: still shows the notice for a refused Force update… during a parked update after a cli-failed check", async () => {
     let checks = 0;
     const installCalls: Array<{ version: string; force: boolean }> = [];
     const fixture = buildOverviewHostFixture({
@@ -1915,18 +1905,15 @@ describe("Overview updates — catalog check failures withheld while an update i
       ).toBeNull();
     });
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
-    expect(
-      screen.queryByTestId("host-overview-update-attempt-failed"),
-    ).toBeNull();
+    expect(screen.queryByTestId("host-overview-update-failure")).toBeNull();
 
     fireEvent.click(screen.getByTestId("host-busy-force"));
     await waitFor(() => {
       expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
-      const card = screen.getByTestId("host-overview-answer-card");
-      expect(card.getAttribute("data-answer")).toBe("failed-attempt");
       expect(
-        within(card).getByTestId("host-overview-update-attempt-failed")
-          .textContent,
+        within(screen.getByTestId("host-overview-notices")).getByTestId(
+          "host-overview-update-failure",
+        ).textContent,
       ).toBe(
         "Traycer couldn't verify that v1.6.0 can be installed on host-a. Select Check now and try again.",
       );
@@ -2180,7 +2167,7 @@ describe("Overview updates — stagedEntryOfferable", () => {
     });
     expect(onSettled).toHaveBeenCalledTimes(1);
     expect(installCalls).toEqual([]);
-    expect(rendered.result.current.summary.failureDescription).toContain(
+    expect(rendered.result.current.summary.attemptFailureDescription).toContain(
       "v1.3.0 has been withdrawn and can't be installed on host-a.",
     );
     rendered.unmount();
@@ -2368,7 +2355,7 @@ describe("Overview updates — stagedEntryOfferable", () => {
       returned = true;
     });
     expect(onSettled).toHaveBeenCalledTimes(1);
-    expect(rendered.result.current.summary.failureDescription).toContain(
+    expect(rendered.result.current.summary.attemptFailureDescription).toContain(
       "Traycer couldn't verify that v1.3.0 can be installed on host-a.",
     );
     rendered.unmount();
@@ -2446,7 +2433,9 @@ describe("Overview updates — stagedEntryOfferable", () => {
         rendered.result.current.installForce("1.3.0", false, () => {});
       });
       await waitFor(() =>
-        expect(rendered.result.current.summary.failureDescription).toContain(
+        expect(
+          rendered.result.current.summary.attemptFailureDescription,
+        ).toContain(
           "v1.3.0 has been withdrawn and can't be installed on host-a.",
         ),
       );
@@ -2458,7 +2447,9 @@ describe("Overview updates — stagedEntryOfferable", () => {
         await queryClient.invalidateQueries();
       });
       await waitFor(() =>
-        expect(rendered.result.current.summary.failureDescription).toContain(
+        expect(
+          rendered.result.current.summary.attemptFailureDescription,
+        ).toContain(
           "v1.3.0 has been withdrawn and can't be installed on host-a.",
         ),
       );
@@ -2474,7 +2465,9 @@ describe("Overview updates — stagedEntryOfferable", () => {
         await queryClient.invalidateQueries();
       });
       await waitFor(() =>
-        expect(rendered.result.current.summary.failureDescription).toBeNull(),
+        expect(
+          rendered.result.current.summary.attemptFailureDescription,
+        ).toBeNull(),
       );
       rendered.unmount();
     } finally {

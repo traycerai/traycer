@@ -298,7 +298,7 @@ describe("useChatFindController - chain-open on reveal", () => {
           visible: props.scope.visible,
           getFirstRowKey: () => null,
           revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
-          openFoldOverRow: () => undefined,
+          openFoldOverRow: () => false,
           getScroller,
           scrollToLocation,
           cancelManualNavigation,
@@ -839,7 +839,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           getFirstRowKey: () => sliceOptions?.thread?.firstRowKey ?? null,
           revealRowInSlice:
             sliceOptions?.revealRowInSlice ?? NOTHING_OUTSIDE_THE_LIST,
-          openFoldOverRow: () => undefined,
+          openFoldOverRow: () => false,
           getScroller,
           scrollToLocation,
           cancelManualNavigation,

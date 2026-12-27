@@ -5465,20 +5465,30 @@ export class HostController {
           err,
           "retry-with-force",
         );
-        if (classified.kind === "deferred") {
-          log.info(
-            "[host-controller] yielding ineligible-stage purge to host update authority",
-            { message: classified.message },
+        if (classified.kind !== "deferred") {
+          log.warn(
+            "[host-controller] could not purge an ineligible staged host",
+            { err: describeError(err) },
           );
           return;
         }
-        log.warn(
-          "[host-controller] could not purge an ineligible staged host",
-          {
-            err: describeError(err),
-          },
+        log.info(
+          "[host-controller] yielding ineligible-stage purge to host update authority",
+          { message: classified.message },
         );
-        return;
+        // A withdrawn version can still belong to a waiting attempt.
+        // Only the download executor can replace both together.
+        const candidate = downloadTarget ?? this.latestVersionCache;
+        if (
+          !(err instanceof TraycerCliError) ||
+          err.code !== HOST_UPDATE_ATTEMPT_ACTIVE_CODE ||
+          !isPlainObject(err.details) ||
+          err.details.phase !== "waiting-for-work" ||
+          candidate === null ||
+          !isStrictlyNewerHostVersion(candidate, staged.version)
+        ) {
+          return;
+        }
       }
       staged = null;
     }

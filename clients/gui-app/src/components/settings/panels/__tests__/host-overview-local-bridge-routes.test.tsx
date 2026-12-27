@@ -30,12 +30,6 @@ interface HostBindingMock {
   readonly directory: {
     readonly getLocalEntry: () => { readonly hostId: string } | null;
     readonly getLocalHostId: () => string | null;
-    // `HostRestartSessions` (mounted inside `RestartHostConfirmDialog` and
-    // `HostBusyForceDeferDialog`) calls `useFocusModel()` ->
-    // `useConnectableHostIds()` -> `useHostDirectoryList()`, which reads
-    // `directory.list()` for its query and subscribes via
-    // `directory.onChange()` in an effect the moment either dialog opens.
-    // Neither answer matters to this suite; they just need to exist.
     readonly list: () => Promise<readonly []>;
     readonly onChange: (listener: () => void) => {
       readonly dispose: () => void;

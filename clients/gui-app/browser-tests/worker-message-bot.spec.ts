@@ -26,6 +26,7 @@ declare global {
   interface Window {
     __workerBot?: {
       readonly ready: boolean;
+      readonly refuseReleaseHost: (refused: boolean) => void;
       readonly chips: (botId: string) => ReadonlyArray<string>;
       readonly draftText: (botId: string) => string;
       readonly front: () => string | null;
@@ -498,3 +499,17 @@ for (const [label, size] of NARROW_VIEWPORTS) {
     expect(reportBox.y).toBeLessThan(sentenceBox.y + sentenceBox.height);
   });
 }
+
+test("Message Bot follows a refusal and recovery without a change to the chats", async ({
+  page,
+}) => {
+  await open(page, BUILD_ID, { retained: false, query: "?remote=1" });
+  const primary = page.getByTestId("message-bot-primary");
+  await expect(primary).toHaveText("Message Release helper");
+  await page.evaluate(() => window.__workerBot?.refuseReleaseHost(true));
+  await expect(primary).toHaveText("Message Build runner");
+  await expect(page.getByTestId("message-bot-more")).toHaveCount(0);
+  await page.evaluate(() => window.__workerBot?.refuseReleaseHost(false));
+  await expect(primary).toHaveText("Message Release helper");
+  await expect(page.getByTestId("message-bot-more")).toBeVisible();
+});

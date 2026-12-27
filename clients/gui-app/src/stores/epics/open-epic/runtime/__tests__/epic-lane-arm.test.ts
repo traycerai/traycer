@@ -45,7 +45,10 @@ import type {
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import {
+  epicStatusSubscribeServerFrameSchemaV11,
+  epicStatusSubscribeServerFrameSchemaV14,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import type {
   EpicStateDeltaFrame,
@@ -90,14 +93,43 @@ function statusSnapshotFrame(): EpicStatusSnapshotFrame {
 // ── Counting factories - trivial and honest, per the shared adapters' own
 //    factory contracts ("(epicId, callbacks[, ...]) => { close(): void }") ──
 
+function statusSnapshotFrameV14(
+  authorityEpoch: string,
+  artifactPair: "state1" | "state2Index1",
+): EpicStatusSnapshotFrame {
+  const parsed = epicStatusSubscribeServerFrameSchemaV14.parse({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    authorityEpoch,
+    securityEpoch: 1,
+    permissionRole: "owner",
+    cloudSyncStatus: "connected",
+    dirty: false,
+    migration: null,
+    deletion: { state: "none" },
+    artifactPair,
+  });
+  if (parsed.kind !== "snapshot") {
+    throw new Error(`expected a snapshot frame, got ${parsed.kind}`);
+  }
+  return parsed;
+}
+
 interface CountingStatusFactory {
   readonly factory: EpicStatusStreamClientFactory;
   openCount(): number;
   closeCount(): number;
+  /** Deliver connection open on the status stream. */
+  deliverOpen(): void;
   /** Deliver the control lane's snapshot, the way a served subscription does. */
   deliverSnapshot(): void;
+  /** Deliver a `@1.4` status snapshot with an attested artifact pair. */
+  deliverV14Snapshot(
+    authorityEpoch: string,
+    artifactPair: "state1" | "state2Index1",
+  ): void;
   /** Resolve the subscribe as closed, carrying an arbitrary close reason. */
-  deliverClosed(reason: StreamCloseReason): void;
+  deliverClosed(reason: StreamCloseReason | null): void;
 }
 
 function createCountingStatusFactory(): CountingStatusFactory {
@@ -117,11 +149,25 @@ function createCountingStatusFactory(): CountingStatusFactory {
     factory,
     openCount: () => opens,
     closeCount: () => closes,
+    deliverOpen(): void {
+      if (live === null) throw new Error("no status client was constructed");
+      live.onConnectionStatus("open", null, null, null);
+    },
     deliverSnapshot(): void {
       if (live === null) throw new Error("no status client was constructed");
       live.onSnapshot(statusSnapshotFrame(), true);
     },
-    deliverClosed(reason: StreamCloseReason): void {
+    deliverV14Snapshot(
+      authorityEpoch: string,
+      artifactPair: "state1" | "state2Index1",
+    ): void {
+      if (live === null) throw new Error("no status client was constructed");
+      live.onSnapshot(
+        statusSnapshotFrameV14(authorityEpoch, artifactPair),
+        true,
+      );
+    },
+    deliverClosed(reason: StreamCloseReason | null): void {
       if (live === null) throw new Error("no status client was constructed");
       live.onConnectionStatus("closed", reason, null, null);
     },
@@ -132,6 +178,8 @@ interface CountingStateFactory {
   readonly factory: EpicStateStreamClientFactory;
   openCount(): number;
   closeCount(): number;
+  /** Deliver connection open and negotiated major on the state stream. */
+  deliverOpen(major: number): void;
   /** Deliver a snapshot, the way a served subscription does. */
   deliverSnapshot(frame: EpicStateSnapshotFrame): void;
   /** Deliver a delta on the live subscription. */
@@ -155,6 +203,11 @@ function createCountingStateFactory(): CountingStateFactory {
     factory,
     openCount: () => opens,
     closeCount: () => closes,
+    deliverOpen(major: number): void {
+      if (live === null) throw new Error("no state client was constructed");
+      live.onNegotiatedMajor?.(major);
+      live.onConnectionStatus("open", null, null, null);
+    },
     deliverSnapshot(frame): void {
       if (live === null) throw new Error("no state client was constructed");
       live.onSnapshot(frame);
@@ -582,5 +635,49 @@ describe("rebuildBodiesAfterReset", () => {
       intent: "fresh-snapshot-requested",
     });
     expect(rig.artifacts.openCount()).toBe(1);
+  });
+});
+
+// ── A refused records frame while status is dropped reopens once status returns
+
+describe("refused records frames during a status-stream drop (#7554)", () => {
+  it("reopens the state lane after a delta is refused while status is closed", async () => {
+    const rig = buildArmRig();
+    rig.arm.attach();
+    rig.status.deliverOpen();
+    rig.status.deliverV14Snapshot("epoch-1", "state1");
+    rig.state.deliverOpen(1);
+    rig.state.deliverSnapshot(stateSnapshotFrame("epoch-1"));
+    expect(rig.state.openCount()).toBe(1);
+
+    // Only the status stream drops; the records stream stays open.
+    rig.status.deliverClosed(null);
+    // A delta arrives in the gap and is refused because status is unattested.
+    rig.state.deliverDelta(stateDeltaFrame("epoch-1", 1));
+
+    // Status reconnects on the same epoch and pair: the state lane must reopen
+    // so the refused delta is recovered instead of staying missing.
+    rig.status.deliverOpen();
+    rig.status.deliverV14Snapshot("epoch-1", "state1");
+    await Promise.resolve();
+
+    expect(rig.state.openCount()).toBe(2);
+  });
+
+  it("does not reopen the state lane when no frame was refused during a status drop", async () => {
+    const rig = buildArmRig();
+    rig.arm.attach();
+    rig.status.deliverOpen();
+    rig.status.deliverV14Snapshot("epoch-1", "state1");
+    rig.state.deliverOpen(1);
+    rig.state.deliverSnapshot(stateSnapshotFrame("epoch-1"));
+    expect(rig.state.openCount()).toBe(1);
+
+    rig.status.deliverClosed(null);
+    rig.status.deliverOpen();
+    rig.status.deliverV14Snapshot("epoch-1", "state1");
+    await Promise.resolve();
+
+    expect(rig.state.openCount()).toBe(1);
   });
 });

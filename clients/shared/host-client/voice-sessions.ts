@@ -5,12 +5,13 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 /**
  * The raw calls to traycer-server's voice session routes with the user
  * bearer: `POST /api/voice/sessions` (the SDP exchange that opens a voice
- * session, billed to the person's own account) and
- * `POST /api/voice/sessions/:id/end`. Transport-only, a sibling of
- * `sandbox-control.ts`, and it runs where that runs: desktop calls it from
- * Electron main (traycer-server's CORS allow-list is the web dashboard
- * origin, not the app renderer), mobile through the native HTTP layer,
- * browser/dev shells directly.
+ * session, billed to the person's own account),
+ * `POST /api/voice/sessions/:id/answer` (which answer a person's words give
+ * to a card, billed the same way) and `POST /api/voice/sessions/:id/end`.
+ * Transport-only, a sibling of `sandbox-control.ts`, and it runs where that
+ * runs: desktop calls it from Electron main (traycer-server's CORS allow-list
+ * is the web dashboard origin, not the app renderer), mobile through the
+ * native HTTP layer, browser/dev shells directly.
  *
  * Never throws: transport failures, non-2xx answers and malformed bodies
  * collapse into discriminated, structured-clone-safe results so they cross
@@ -23,11 +24,14 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
  */
 const VOICE_MINT_FETCH_TIMEOUT_MS = 20_000;
 const VOICE_END_FETCH_TIMEOUT_MS = 10_000;
+/** Longer than the 12 seconds the server allows itself for an answer. */
+const VOICE_ANSWER_FETCH_TIMEOUT_MS = 15_000;
 const VOICE_AVAILABILITY_FETCH_TIMEOUT_MS = 10_000;
 
 const VOICE_CREDITS_EXHAUSTED = "VOICE_CREDITS_EXHAUSTED";
 const VOICE_UNAVAILABLE = "VOICE_UNAVAILABLE";
 const VOICE_SESSION_NOT_FOUND = "VOICE_SESSION_NOT_FOUND";
+const VOICE_SESSION_CLOSED = "VOICE_SESSION_CLOSED";
 const VOICE_SELECTION_UNAVAILABLE = "VOICE_SELECTION_UNAVAILABLE";
 
 /** The most voices an offered list may name; a longer one is not read. */
@@ -202,6 +206,185 @@ export type VoiceSessionMintFetchResult =
  */
 export type VoiceSessionEndFetchResult =
   | { readonly kind: "ok"; readonly closedAt: number | null }
+  | { readonly kind: "unauthorized" }
+  | { readonly kind: "network-error"; readonly detail: string };
+
+/** The most the answer route reads of each part of a card. */
+export const VOICE_ANSWER_LIMITS = {
+  title: 300,
+  summary: 2_000,
+  candidate: 1_000,
+  said: 2_000,
+  fields: 8,
+  fieldLabel: 1_000,
+  fieldDetails: 1_000,
+  options: 20,
+  optionLabel: 300,
+  optionDescription: 500,
+  pickText: 2_000,
+  /** A field's or an option's id: one longer is refused, never cut. */
+  id: 128,
+} as const;
+
+export interface VoiceAnswerOption {
+  readonly id: string;
+  readonly label: string;
+  readonly description: string | null;
+}
+
+export interface VoiceAnswerField {
+  readonly fieldId: string;
+  readonly label: string;
+  readonly details: string | null;
+  readonly type: "choice" | "multiChoice" | "text";
+  /** In the order they were read out: an option's number is its place here. */
+  readonly options: ReadonlyArray<VoiceAnswerOption>;
+  readonly allowsCustomAnswer: boolean;
+  /** The answer the bot recommends, as the card marks it. */
+  readonly pick: {
+    readonly optionIds: ReadonlyArray<string>;
+    readonly text: string | null;
+  } | null;
+}
+
+/** The card a person was answering, as it was read to them. */
+export interface VoiceAnswerCard {
+  /**
+   * `question` has `fields`; `approval` says what the bot wants to do in
+   * `title` and `summary`; `confirm` reads `candidate` back and asks whether
+   * it is right.
+   */
+  readonly kind: "question" | "approval" | "confirm";
+  readonly title: string | null;
+  readonly fields: ReadonlyArray<VoiceAnswerField>;
+  readonly summary: string | null;
+  readonly candidate: string | null;
+}
+
+export interface VoiceAnswerRequest {
+  readonly card: VoiceAnswerCard;
+  /** The transcript of what the person said. */
+  readonly said: string;
+}
+
+const voiceAnswerIdSchema = z.string().min(1).max(VOICE_ANSWER_LIMITS.id);
+
+const voiceAnswerFieldSchema = z.object({
+  fieldId: voiceAnswerIdSchema,
+  label: z.string().max(VOICE_ANSWER_LIMITS.fieldLabel),
+  details: z.string().max(VOICE_ANSWER_LIMITS.fieldDetails).nullable(),
+  type: z.enum(["choice", "multiChoice", "text"]),
+  options: z
+    .array(
+      z.object({
+        id: voiceAnswerIdSchema,
+        label: z.string().min(1).max(VOICE_ANSWER_LIMITS.optionLabel),
+        description: z
+          .string()
+          .max(VOICE_ANSWER_LIMITS.optionDescription)
+          .nullable(),
+      }),
+    )
+    .max(VOICE_ANSWER_LIMITS.options),
+  allowsCustomAnswer: z.boolean(),
+  pick: z
+    .object({
+      optionIds: z.array(voiceAnswerIdSchema).max(VOICE_ANSWER_LIMITS.options),
+      text: z.string().max(VOICE_ANSWER_LIMITS.pickText).nullable(),
+    })
+    .nullable(),
+});
+
+const voiceAnswerRequestSchema = z.object({
+  card: z
+    .object({
+      kind: z.enum(["question", "approval", "confirm"]),
+      title: z.string().max(VOICE_ANSWER_LIMITS.title).nullable(),
+      fields: z.array(voiceAnswerFieldSchema).max(VOICE_ANSWER_LIMITS.fields),
+      summary: z.string().max(VOICE_ANSWER_LIMITS.summary).nullable(),
+      candidate: z.string().max(VOICE_ANSWER_LIMITS.candidate).nullable(),
+    })
+    .refine((card) => card.kind !== "question" || card.fields.length > 0),
+  said: z.string().trim().min(1).max(VOICE_ANSWER_LIMITS.said),
+});
+
+/** `value` as a request the answer route takes, or `null` when it is none. */
+export function voiceAnswerRequestOf(
+  value: unknown,
+): VoiceAnswerRequest | null {
+  const parsed = voiceAnswerRequestSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+export type VoiceAnswerDecision =
+  | "allow"
+  | "allowInChat"
+  | "allowAlways"
+  | "deny";
+
+export interface VoiceAnsweredField {
+  readonly fieldId: string;
+  readonly optionIds: ReadonlyArray<string>;
+  readonly text: string | null;
+}
+
+/**
+ * What the words meant. `exact` is true only when every chosen option was
+ * named by its own label or number. `other` does not answer the card at all,
+ * and `unclear` is an answer that could not be placed.
+ */
+export type VoiceAnswerOutcome =
+  | {
+      readonly outcome: "answer";
+      readonly fields: ReadonlyArray<VoiceAnsweredField>;
+      readonly exact: boolean;
+    }
+  | { readonly outcome: "decision"; readonly decision: VoiceAnswerDecision }
+  | { readonly outcome: "confirm"; readonly yes: boolean }
+  | { readonly outcome: "other" }
+  | { readonly outcome: "unclear" }
+  | { readonly outcome: "skip" }
+  | { readonly outcome: "repeat" };
+
+const voiceAnswerOutcomeSchema = z.discriminatedUnion("outcome", [
+  z.object({
+    outcome: z.literal("answer"),
+    fields: z.array(
+      z.object({
+        fieldId: z.string(),
+        optionIds: z.array(z.string()),
+        text: z.string().nullable(),
+      }),
+    ),
+    exact: z.boolean(),
+  }),
+  z.object({
+    outcome: z.literal("decision"),
+    decision: z.enum(["allow", "allowInChat", "allowAlways", "deny"]),
+  }),
+  z.object({ outcome: z.literal("confirm"), yes: z.boolean() }),
+  z.object({ outcome: z.literal("other") }),
+  z.object({ outcome: z.literal("unclear") }),
+  z.object({ outcome: z.literal("skip") }),
+  z.object({ outcome: z.literal("repeat") }),
+]);
+
+/**
+ * The outcome of matching words to a card:
+ *  - `ok`                - what the words meant.
+ *  - `credits-exhausted` - 402: the person's account cannot pay for it.
+ *  - `session-closed`    - 409, or a 404 for an id the server does not know:
+ *                          the session is over there.
+ *  - `unavailable`       - 502: no answer in time, and nothing was charged.
+ *  - `unauthorized`      - the bearer was rejected (401/403).
+ *  - `network-error`     - transport/timeout, an unexpected status, or a body
+ *                          this build cannot parse.
+ */
+export type VoiceAnswerFetchResult =
+  | { readonly kind: "ok"; readonly answer: VoiceAnswerOutcome }
+  | { readonly kind: "credits-exhausted" }
+  | { readonly kind: "session-closed" }
+  | { readonly kind: "unavailable" }
   | { readonly kind: "unauthorized" }
   | { readonly kind: "network-error"; readonly detail: string };
 
@@ -503,4 +686,69 @@ export async function voiceSessionsEndViaHttp(
     kind: "ok",
     closedAt: parsed.success ? parsed.data.closedAt : null,
   };
+}
+
+/**
+ * `POST /api/voice/sessions/:id/answer`: which answer a person's words give
+ * to the card that was read to them on this session. A request the route
+ * would refuse ({@link VOICE_ANSWER_LIMITS}) is not sent.
+ */
+export async function voiceSessionsAnswerViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  voiceSessionId: string,
+  request: VoiceAnswerRequest,
+): Promise<VoiceAnswerFetchResult> {
+  if (!isPathSegmentId(voiceSessionId)) {
+    return {
+      kind: "network-error",
+      detail: "the voice session id is not one the server mints",
+    };
+  }
+  const body = voiceAnswerRequestOf(request);
+  if (body === null) {
+    return {
+      kind: "network-error",
+      detail: "the card is past what the voice answer route reads",
+    };
+  }
+  const raw = await call(
+    voiceSessionsUrl(
+      serverBaseUrl,
+      `/${encodeURIComponent(voiceSessionId)}/answer`,
+    ),
+    JSON.stringify(body),
+    VOICE_ANSWER_FETCH_TIMEOUT_MS,
+    bearerToken,
+    proxyToken,
+  );
+  if (!isRawResponse(raw)) return raw;
+  if (raw.status === 401 || raw.status === 403) return { kind: "unauthorized" };
+  const code = errorCodeOf(raw.body);
+  if (raw.status === 402 && code === VOICE_CREDITS_EXHAUSTED) {
+    return { kind: "credits-exhausted" };
+  }
+  if (
+    (raw.status === 409 && code === VOICE_SESSION_CLOSED) ||
+    (raw.status === 404 && code === VOICE_SESSION_NOT_FOUND)
+  ) {
+    return { kind: "session-closed" };
+  }
+  if (raw.status === 502 && code === VOICE_UNAVAILABLE) {
+    return { kind: "unavailable" };
+  }
+  if (raw.status < 200 || raw.status >= 300) {
+    return {
+      kind: "network-error",
+      detail: `the voice answer route answered HTTP ${raw.status}`,
+    };
+  }
+  const parsed = voiceAnswerOutcomeSchema.safeParse(raw.body);
+  return parsed.success
+    ? { kind: "ok", answer: parsed.data }
+    : {
+        kind: "network-error",
+        detail: "the voice answer did not match the contract",
+      };
 }

@@ -5,9 +5,20 @@ import {
   nextFrames,
   wheelsDelivered,
 } from "./support/fixtures";
+import {
+  DEVICES,
+  expectNoBlankFrame,
+  expectTextStays,
+  fontsLoaded,
+  framesOfOpening,
+  SAME_PLACE_PX,
+  TILE,
+  WATCHED_FRAMES,
+  type OpeningFrame,
+} from "./support/opening-frames";
 
 /**
- * A chat's text is seen in the first frame its rows are there, and it stands
+ * A chat's text is seen as soon as the waiting picture leaves, and it stands
  * in that frame where it stays. The list builds the rows, finds the place to
  * show and only then uncovers them, so a chat can be blank although its rows
  * are built, or show them at one place and move them in the next frame.
@@ -17,191 +28,12 @@ import {
  * press on a tab and takes a running reply.
  */
 
-/** What one painted frame showed of the chat's rows. */
-interface OpeningFrame {
-  /** There are rows, and they can be seen: no transparent or hidden element around them. */
-  readonly seen: boolean;
-  /** The top of every built row in the view's own coordinates, by the row's key. */
-  readonly tops: Readonly<Record<string, number>>;
-  /** The keys of the rows in view, from the first one down. */
-  readonly inView: readonly string[];
-  /** The tallest part of the view, above its last row, that no row covers. */
-  readonly uncovered: number;
-  /** How far the view is from the end of the transcript. */
-  readonly fromEnd: number;
-}
-
-declare global {
-  interface Window {
-    __firstOpen?: {
-      readonly frames: OpeningFrame[];
-      /** The keys of the rows the list built before the text was seen. */
-      readonly built: string[];
-      running: boolean;
-    };
-  }
-}
-
-/** Frames in which the text must stay where it was first seen. */
-const WATCHED_FRAMES = 20;
-/** Rounding of a scaled screen; a row that is moved is moved by more. */
-const SAME_PLACE_PX = 2;
 /** The room between two rows is less than this. */
 const ROOM_BETWEEN_ROWS_PX = 48;
 
 /** The key of a row the chat doesn't have. */
 const GONE_ROW = encodeURIComponent("assistant:gone#m1:text-99");
-const TILE = '[data-testid="chat-tile"] [data-testid="chat-messages-scroll"]';
 const LONG_THREAD = '[data-thread="long"] [data-testid="chat-messages-scroll"]';
-
-const DEVICES = [
-  { device: "desktop", query: "", size: { width: 1280, height: 800 } },
-  { device: "phone", query: "&phone", size: { width: 412, height: 860 } },
-] as const;
-
-/**
- * Reads the chat in a task posted from every animation frame: that runs after
- * the frame was painted, with the layout it was painted from. Runs in the page.
- */
-function watchOpening(selector: string): void {
-  const opening = {
-    frames: [] as OpeningFrame[],
-    built: [] as string[],
-    running: true,
-  };
-  window.__firstOpen = opening;
-  const empty: OpeningFrame = {
-    seen: false,
-    tops: {},
-    inView: [],
-    uncovered: Infinity,
-    fromEnd: Infinity,
-  };
-  const keyOf = new Map<Element, string>();
-  const building = new MutationObserver((changes) => {
-    for (const { type, target, addedNodes } of changes)
-      for (const node of type === "attributes" ? [target] : addedNodes) {
-        if (!(node instanceof HTMLElement)) continue;
-        const rows = node.matches("[data-row-key]")
-          ? [node]
-          : node.querySelectorAll<HTMLElement>("[data-row-key]");
-        for (const row of rows) {
-          const key = row.dataset.rowKey ?? "";
-          // One commit reports a row with each element around it that is new.
-          if (keyOf.get(row) === key) continue;
-          keyOf.set(row, key);
-          opening.built.push(key);
-        }
-      }
-  });
-  building.observe(document, {
-    subtree: true,
-    childList: true,
-    attributeFilter: ["data-row-key"],
-  });
-  const read = (): void => {
-    const scroller = document.querySelector<HTMLElement>(selector);
-    if (scroller === null) {
-      if (opening.frames.length > 0) opening.frames.push(empty);
-      return;
-    }
-    const view = scroller.getBoundingClientRect();
-    const built = Array.from(
-      scroller.querySelectorAll<HTMLElement>("[data-row-key]"),
-      (row) => ({
-        row,
-        key: row.dataset.rowKey ?? "",
-        box: row.getBoundingClientRect(),
-      }),
-    );
-    const rows = built
-      .filter(({ box }) => box.bottom > view.top && box.top < view.bottom)
-      .sort((a, b) => a.box.top - b.box.top);
-    // Before the first row is built there is nothing to show. From then on a
-    // frame with no row in the view is a blank one: the rows can stand outside
-    // it, or be gone again.
-    if (built.length === 0 && opening.frames.length === 0) return;
-    let covered = view.top;
-    let uncovered = 0;
-    for (const { box } of rows) {
-      uncovered = Math.max(uncovered, box.top - covered);
-      covered = Math.max(covered, box.bottom);
-    }
-    const seen =
-      rows.length > 0 &&
-      rows.every(({ row }) =>
-        row.checkVisibility({
-          opacityProperty: true,
-          visibilityProperty: true,
-        }),
-      );
-    if (seen) building.disconnect();
-    opening.frames.push({
-      seen,
-      tops: Object.fromEntries(
-        built.map(({ key, box }) => [key, box.top - view.top]),
-      ),
-      inView: rows.map(({ key }) => key),
-      uncovered,
-      fromEnd:
-        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
-    });
-  };
-  const channel = new MessageChannel();
-  channel.port1.onmessage = read;
-  const tick = (): void => {
-    channel.port2.postMessage(null);
-    if (opening.running) requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-}
-
-/** Every frame from the first one with rows on, until the text was seen long enough. */
-async function framesOfOpening(
-  page: Page,
-  selector: string,
-  open: () => Promise<void>,
-): Promise<readonly OpeningFrame[]> {
-  await page.evaluate(watchOpening, selector);
-  await open();
-  await page.waitForFunction(
-    (count) =>
-      (window.__firstOpen?.frames.filter((frame) => frame.seen).length ?? 0) >
-      count,
-    WATCHED_FRAMES,
-    { polling: "raf" },
-  );
-  return page.evaluate(() => {
-    if (window.__firstOpen === undefined)
-      throw new Error("nothing was watched");
-    window.__firstOpen.running = false;
-    return window.__firstOpen.frames;
-  });
-}
-
-/** From the first frame with rows on, no frame is without the text. */
-function expectNoBlankFrame(frames: readonly OpeningFrame[]): void {
-  expect(
-    frames.flatMap((frame, index) => (frame.seen ? [] : [index])),
-    "frames after the first rows in which no text could be seen",
-  ).toEqual([]);
-}
-
-/** Every row of the first picture stays where that picture showed it. */
-function expectTextStays(frames: readonly OpeningFrame[]): void {
-  const seen = frames.filter((frame) => frame.seen);
-  const moved = seen.flatMap((frame, index) =>
-    seen[0].inView
-      .map((key) => ({
-        frame: index,
-        key,
-        top: seen[0].tops[key],
-        now: frame.tops[key],
-      }))
-      .filter(({ top, now }) => !(Math.abs(now - top) < SAME_PLACE_PX)),
-  );
-  expect(moved, "rows that moved after they were first seen").toEqual([]);
-}
 
 /** The rows fill the view in the first picture. */
 function expectFillsTheView(frames: readonly OpeningFrame[]): void {
@@ -221,14 +53,6 @@ function expectShowsTheEnd(frames: readonly OpeningFrame[]): void {
   const last = frames.at(-1);
   expect(last?.fromEnd, "the view rests at the end").toBeLessThan(1);
   expect(first?.inView.at(-1), "the last row shown").toBe(last?.inView.at(-1));
-}
-
-/** The app has its fonts before a chat is opened; a font that arrives later moves text. */
-async function fontsLoaded(page: Page): Promise<void> {
-  await page.evaluate(() =>
-    Promise.all(Array.from(document.fonts, (font) => font.load())),
-  );
-  await nextFrames(page, 3);
 }
 
 /**

@@ -10,12 +10,28 @@ import {
   type QueuedInvite,
 } from "@/lib/epic-invites";
 
+/** Who a card invites: anyone by email or GitHub handle, or by email alone. */
+export type InviteIdentifiers = "email-or-handle" | "email";
+
+const IDENTIFIER_COPY: Record<
+  InviteIdentifiers,
+  { readonly label: string; readonly placeholder: string }
+> = {
+  "email-or-handle": {
+    label: "Email or GitHub handle",
+    placeholder: "Enter email or GitHub handle",
+  },
+  email: { label: "Email address", placeholder: "Enter email address" },
+};
+
 export interface InviteCardProps {
+  readonly identifiers: InviteIdentifiers;
   readonly inviteInput: string;
   readonly inputError: string | null;
   readonly queuedInvites: ReadonlyArray<QueuedInvite>;
   readonly isPending: boolean;
   readonly canAddInvite: boolean;
+  readonly canSendInvites: boolean;
   readonly onInputChange: (value: string) => void;
   readonly onAddToQueue: () => void;
   readonly onRemoveFromQueue: (invite: QueuedInvite) => void;
@@ -25,17 +41,20 @@ export interface InviteCardProps {
 export function InviteCard(props: InviteCardProps) {
   const errorId = useId();
   const {
+    identifiers,
     inviteInput,
     inputError,
     queuedInvites,
     isPending,
     canAddInvite,
+    canSendInvites,
     onInputChange,
     onAddToQueue,
     onRemoveFromQueue,
     onSendInvites,
   } = props;
 
+  const copy = IDENTIFIER_COPY[identifiers];
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
@@ -55,15 +74,16 @@ export function InviteCard(props: InviteCardProps) {
       <div className="relative">
         <Input
           type="text"
+          inputMode={identifiers === "email" ? "email" : undefined}
           value={inviteInput}
           onChange={(event) => {
             onInputChange(event.target.value);
           }}
           onKeyDown={handleKeyDown}
-          placeholder="Enter email or GitHub handle"
+          placeholder={copy.placeholder}
           className="h-9 w-full min-w-0 pr-14"
           aria-invalid={inputError !== null}
-          aria-label="Email or GitHub handle"
+          aria-label={copy.label}
           aria-describedby={inputError !== null ? errorId : undefined}
           disabled={isPending}
           data-testid="invite-identifier-input"
@@ -119,7 +139,7 @@ export function InviteCard(props: InviteCardProps) {
           onClick={() => {
             onSendInvites();
           }}
-          disabled={queuedInvites.length === 0 || isPending}
+          disabled={!canSendInvites}
           data-testid="invite-send-button"
           className="h-9 w-full justify-center"
         >

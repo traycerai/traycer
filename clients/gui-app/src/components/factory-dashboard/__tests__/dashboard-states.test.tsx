@@ -359,11 +359,9 @@ describe("ways into the dashboard", () => {
     const { user, viewTabId } = await openDashboard({});
     // The dialog stays up here, over the tile the canvas draws behind it.
     const dialog = within(screen.getByTestId("task-dashboard-dialog"));
-    const openAsTile = async (): Promise<void> => {
-      await user.click(dialog.getByTestId("dashboard-menu"));
-      await user.click(screen.getByRole("menuitem", { name: "Open as tile" }));
-    };
-    await openAsTile();
+    const openInPanel = (): Promise<void> =>
+      user.click(dialog.getByRole("button", { name: "Open in panel" }));
+    await openInPanel();
     // A chat opened since covers the tile.
     await user.click(
       within(dialog.getByTestId("dashboard-agent-row-agent-boot")).getByRole(
@@ -374,7 +372,7 @@ describe("ways into the dashboard", () => {
     expect(canvasTiles(viewTabId).active).toMatchObject([{ type: "chat" }]);
     await user.click(dialog.getByRole("tab", { name: "Usage" }));
 
-    await openAsTile();
+    await openInPanel();
 
     expect(canvasTiles(viewTabId).active).toMatchObject([
       { type: "dashboard", dashboardTabId: "usage" },

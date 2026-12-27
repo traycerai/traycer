@@ -77,13 +77,13 @@ describe("a removal and a restore in History", () => {
     expect(edit).toContain("Second draft");
     expect(edit).toContain("Current");
     expect(restored).toContain("Restored. Put it back");
-    expect(removed).toContain("Removed. Cleaning up");
+    expect(removed).toContain("Deleted. Cleaning up");
     expect(created).toContain("First draft");
     expect(created).toContain("Created");
     expect(within(dialog).getAllByText("Current")).toHaveLength(1);
   });
 
-  it("says only Removed or Restored where the saved reason says no more, and lets a reason that begins with the word stand alone", async () => {
+  it("says only Deleted or Restored where the saved reason says no more, and lets a reason that begins with the word stand alone", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillInUse("v7", { shared: "v7" })];
     shell.histories.set(
@@ -107,11 +107,11 @@ describe("a removal and a restore in History", () => {
 
     const newestFirst = [
       "Restored",
-      "Removed from acme/skills (4f2a9c1)",
+      "Deleted from acme/skills (4f2a9c1)",
       "Restored. Put it back",
-      "Removed. Stopped following acme/skills.",
+      "Deleted. Stopped following acme/skills.",
       "Restored",
-      "Removed",
+      "Deleted",
       "First draft",
     ];
     const entries = within(dialog).getAllByRole("listitem");
@@ -121,9 +121,8 @@ describe("a removal and a restore in History", () => {
     });
   });
 
-  const REMOVED_SAID =
-    "Removed. Agents stopped using it, and it went under Deleted.";
-  const BROUGHT_BACK_SAID = "Brought back from Deleted.";
+  const DELETED_SAID = "Deleted. Agents stopped using it.";
+  const BROUGHT_BACK_SAID = "Brought back after it was deleted.";
 
   /**
    * The skill was saved, removed, brought back as `back` and then edited. A
@@ -159,7 +158,7 @@ describe("a removal and a restore in History", () => {
     await user.click(within(dialog).getByRole("button", { name: reason }));
   }
 
-  it("shows under Removed the whole text as lost, as it was when it was removed, with no Restore this version", async () => {
+  it("shows under Deleted the whole text as lost, as it was when it was removed, with no Restore this version", async () => {
     mountSkillsPage(
       removedAndBroughtBack({
         first: "first line\n",
@@ -174,7 +173,7 @@ describe("a removal and a restore in History", () => {
 
     await chooseEntry(user, dialog, /Cleaning up/);
 
-    const said = await within(dialog).findByText(REMOVED_SAID);
+    const said = await within(dialog).findByText(DELETED_SAID);
     await waitFor(() => {
       expect(diffLines()).toEqual({ removed: ["reworded line"], added: [] });
     });
@@ -297,7 +296,7 @@ describe("a removal and a restore in History", () => {
       },
     },
   ])(
-    "says it couldn't read the skill, with Retry, where the $what under Removed cannot be read",
+    "says it couldn't read the skill, with Retry, where the $what under Deleted cannot be read",
     async ({ fail, mend }) => {
       // The newest entry, open first, does not read the removed text.
       const shell = removedAndBroughtBack({
@@ -349,7 +348,7 @@ describe("a version whose read says it removes the skill", () => {
       await within(dialog).findByRole("button", { name: /Cleaning up/ }),
     );
 
-    expect(await within(dialog).findByText("Removes this skill.")).toBeTruthy();
+    expect(await within(dialog).findByText("Deletes this skill.")).toBeTruthy();
     expect(
       within(dialog).queryByRole("button", { name: "Restore this version" }),
     ).toBeNull();

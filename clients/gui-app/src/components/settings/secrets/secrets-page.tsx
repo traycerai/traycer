@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
@@ -143,7 +144,7 @@ const SecretsReadState = memo(function SecretsReadState(props: {
   const { retry: retryEnvironment } = useSecretsEnvironment(props.client);
   const { refetch: refetchList } = list;
   const { open, accessFailed, refreshForm, refreshAccess } = props;
-  const servingHostId = props.client.getActiveHostId();
+  const servingHostId = useRequesterHostId(props.client);
   const refetch = useCallback(() => {
     if (servingHostId !== null) redialHostForRetry(servingHostId);
     retryEnvironment();

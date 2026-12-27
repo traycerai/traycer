@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyNotificationLifecycle,
-  compareAttentionOrder,
   type NotificationLifecycleInput,
 } from "@/lib/notifications/notification-lifecycle";
 
@@ -97,71 +96,5 @@ describe("classifyNotificationLifecycle", () => {
         input({ source: "host", severity: "needs_action", readAt: 10 }),
       ),
     ).toEqual({ section: "recent" });
-  });
-});
-
-describe("compareAttentionOrder", () => {
-  it("orders blocking before failure regardless of timestamps", () => {
-    const olderBlocking = {
-      tier: "blocking" as const,
-      createdAt: 10,
-      feedId: "host:old-prompt",
-    };
-    const newerFailure = {
-      tier: "failure" as const,
-      createdAt: 1_000,
-      feedId: "host:new-failure",
-    };
-    expect(compareAttentionOrder(olderBlocking, newerFailure)).toBeLessThan(0);
-    expect(compareAttentionOrder(newerFailure, olderBlocking)).toBeGreaterThan(
-      0,
-    );
-  });
-
-  it("orders blocking, then failure, then invitation, whatever the timestamps", () => {
-    const rows = [
-      {
-        tier: "invitation" as const,
-        createdAt: 4_000,
-        feedId: "cloud:invite",
-      },
-      { tier: "failure" as const, createdAt: 2_000, feedId: "host:failure" },
-      { tier: "blocking" as const, createdAt: 1_000, feedId: "host:prompt" },
-    ];
-
-    expect(
-      rows.toSorted(compareAttentionOrder).map((row) => row.feedId),
-    ).toEqual(["host:prompt", "host:failure", "cloud:invite"]);
-  });
-
-  it("orders newest createdAt first within the same tier", () => {
-    const older = {
-      tier: "failure" as const,
-      createdAt: 10,
-      feedId: "host:a",
-    };
-    const newer = {
-      tier: "failure" as const,
-      createdAt: 20,
-      feedId: "host:b",
-    };
-    expect(compareAttentionOrder(newer, older)).toBeLessThan(0);
-    expect(compareAttentionOrder(older, newer)).toBeGreaterThan(0);
-  });
-
-  it("breaks equal-timestamp ties by ascending feedId", () => {
-    const a = {
-      tier: "blocking" as const,
-      createdAt: 50,
-      feedId: "host:aaa",
-    };
-    const b = {
-      tier: "blocking" as const,
-      createdAt: 50,
-      feedId: "host:zzz",
-    };
-    expect(compareAttentionOrder(a, b)).toBeLessThan(0);
-    expect(compareAttentionOrder(b, a)).toBeGreaterThan(0);
-    expect(compareAttentionOrder(a, a)).toBe(0);
   });
 });

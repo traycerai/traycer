@@ -1,8 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
+import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../../ipc-contracts/guest-prompt-channel";
+import {
+  RunnerHostInvoke,
+  RunnerHostSync,
+} from "../../../ipc-contracts/ipc-channels";
 import type { FakeRenderer } from "./boot-fixtures";
 import {
   bootOneWindow,
+  bootTwoWindows,
   bootSandboxRoot,
   bootShell as shell,
   quitOutcome,
@@ -86,3 +92,50 @@ it.each(["cancelled at its question", "taken over before it commits"])(
   },
   30_000,
 );
+
+it("answers synchronous calls from both closing windows until will-quit", async () => {
+  const { a, b } = await bootTwoWindows([WORDS], []);
+  const owners = RunnerHostSync.connectorReturnOwners;
+  const channels = new Map(shell.syncListeners);
+  expect([...channels.keys()]).toEqual(
+    expect.arrayContaining([
+      owners,
+      RunnerHostInvoke.menuExecuteItem,
+      GUEST_PROMPT_RELAYED_CHANNEL,
+    ]),
+  );
+
+  await cancelQuestion(a);
+  expect(shell.syncListeners).toEqual(channels);
+  const unrelated = vi.fn();
+  shell.syncListeners.set("unrelated", unrelated);
+  shell.quit();
+  await vi.waitFor(() => expect(shell.quitCompleted).toBe(1), UNTIL_SETTLED);
+  // A repeated authorized quit must leave the same replies in place.
+  const replies = new Map(shell.syncListeners);
+  shell.quit();
+  expect(shell.syncListeners).toEqual(replies);
+  // Electron now closes the windows. Each preload publishes its last
+  // connector ownership change from pagehide, after the bridge is gone.
+  for (const renderer of [a, b]) {
+    for (const channel of new Set([owners, ...channels.keys()])) {
+      const answers: unknown[] = [];
+      const readSender = vi.fn(() => renderer.window.webContents);
+      shell.syncListeners.get(channel)?.({
+        get sender() {
+          return readSender();
+        },
+        senderFrame: { parent: null },
+        set returnValue(value: unknown) {
+          answers.push(value);
+        },
+      });
+      expect(answers, channel).toEqual([null]);
+      expect(readSender).not.toHaveBeenCalled();
+    }
+    renderer.window.destroy();
+  }
+  expect(shell.ipcHandlers.size).toBe(0);
+  for (const listener of shell.appListeners.get("will-quit") ?? []) listener();
+  expect(shell.syncListeners).toEqual(new Map([["unrelated", unrelated]]));
+}, 30_000);

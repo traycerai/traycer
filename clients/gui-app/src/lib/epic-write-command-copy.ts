@@ -8,10 +8,12 @@
  *
  * - `queued` is accepted locally and NOT sent. Nothing durable holds it, so the
  *   copy must not imply it is saved anywhere.
- * - `sending` is in flight.
+ * - `sending` is in flight, with no earlier attempt in doubt.
  * - `unknown-outcome` is sent with no answer. The queue NEVER auto-retries it
  *   (see `command-overlay.ts`), so it must not read as in-flight - and retry is
- *   the user's decision to take, never one this surface takes for them.
+ *   the user's decision to take, never one this surface takes for them. A write
+ *   stays in this stage while a retry of it waits or is under way, since the
+ *   earlier attempt may still have run, and no other retry is offered then.
  * - `rejected` is the authority refusing. Terminal.
  * - `superseded` is a remote merge winning. Terminal, and reachable FROM
  *   `committed`, so a record can be superseded after it was committed.
@@ -22,7 +24,10 @@
  * distinct host verdict - the epic cannot be written at all, so retrying is
  * futile rather than merely unlikely - and old hosts never emit it.
  */
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import {
+  commandOutcomeUnknown,
+  type CommandRecord,
+} from "@traycer-clients/shared/replica-runtime";
 import {
   isUnconfirmedWriteExpiry,
   type EpicWriteCommandIntent,
@@ -114,14 +119,15 @@ export function presentEpicWriteCommand(
   // stage exists to prevent - nothing is in flight and nothing will be
   // without the user.
   const expired = isUnconfirmedWriteExpiry(command.resolution);
-  if (command.delivery === "unknown-outcome" || expired) {
+  if (commandOutcomeUnknown(command) || expired) {
+    const awaitsPerson = command.delivery === "unknown-outcome";
     return {
       stage: "unknown-outcome",
       statusLabel: "Outcome unknown",
-      detail: expired
-        ? HOST_UNKNOWN_OUTCOME_NOTICE
-        : "This was sent, but its result never came back, so it may or may not have been applied. It is not retried automatically.",
-      canRetry: !expired,
+      detail: awaitsPerson
+        ? "This was sent, but its result never came back, so it may or may not have been applied. It is not retried automatically."
+        : HOST_UNKNOWN_OUTCOME_NOTICE,
+      canRetry: awaitsPerson,
       canDiscard: expired,
     };
   }

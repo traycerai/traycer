@@ -221,7 +221,7 @@ function turnOnVoiceInput(): void {
  *
  * The two halves are separate components because a menu over a CONTAINER of
  * regions offers one set of verbs per region it holds and exactly one way in
- * (the strip's, L-159): "Customize layout..." names a screen, and a menu that
+ * (the strip's, L-159): "Customize Layout" names a screen, and a menu that
  * listed it twice would be offering the same door under two labels.
  */
 export function LayoutRegionMenuItems(props: {
@@ -333,7 +333,7 @@ export function LayoutRegionContextMenu(props: {
 
 /**
  * A region's menu with items of the chrome's own between the region's verbs
- * and the way into the editor - Home's "Tabs" placement group. `extraItems`
+ * and the way into the editor - Tracy's "Tabs Placement" submenu. `extraItems`
  * draws its own trailing separator; the verbs already draw theirs.
  *
  * The same root and the same stand-down trigger as every other region menu,
@@ -352,7 +352,7 @@ export function LayoutRegionContextMenuWithItems(props: {
           somewhere for Radix to hang the trigger's handlers, which the real
           control's own contextmenu event bubbles up to. Wrapping here rather
           than at each call site means a site can hand this a COMPONENT - the
-          Home item, a toolbar picker - without that component having to
+          Tracy item, a toolbar picker - without that component having to
           forward the trigger's props to a DOM node. */}
       <ContextMenuTrigger asChild ref={REGION_TRIGGER_REF}>
         <span className="contents">{props.children}</span>

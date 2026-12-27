@@ -5,20 +5,27 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { retainKnownCloudChatPublicIds } from "@/lib/chats/compose-task-chat-list";
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   environmentChatsSubscribeServerFrameSchema,
+  environmentChatsSubscribeServerFrameV12Schema,
   environmentCommunicationGraphSubscribeServerFrameSchema,
   environmentPlainTerminalsSubscribeServerFrameSchema,
 } from "@traycer/protocol/host/environment/arm-streams";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { PlainTerminalRecord } from "@traycer/protocol/host/terminal/plain-schemas";
-import type { EnvironmentArmGraph } from "@/lib/comm-graph/compose-comm-graph-events";
+import { publishHeldEnvironmentArmChatReader } from "@/lib/environment-arm/held-environment-arm-chats";
+import type {
+  EnvironmentArmGraph,
+  EnvironmentArmGraphFeeds,
+} from "@/lib/comm-graph/compose-comm-graph-events";
 import {
   createEnvironmentArmLanes,
   type EnvironmentArmLaneSpec,
@@ -44,30 +51,83 @@ export interface EnvironmentArmScope {
   readonly environmentIds: readonly string[];
   /** Each of those environments by the team that owns it. */
   readonly environmentIdByTeamId: ReadonlyMap<string, string>;
-  /** The arm methods the pool's session serves. */
+  /**
+   * The arm methods the pool's session serves. The graph's is one until the pool
+   * says that it does not serve it: its stream waits for that answer, and tells
+   * a pool that is still to answer from one that cannot be reached.
+   */
   readonly supported: ReadonlySet<EnvironmentArmMethod>;
 }
 
-let publishedArmState: {
+// Only a supported directory request can still supply a first team chat.
+// Pending support keeps the total unknown without holding the first view.
+export type ChatDiscovery = "directory" | "pending" | "failed" | "ready";
+
+interface PublishedArmState {
   readonly scope: EnvironmentArmScope | null;
-  readonly chatsPending: boolean;
+  readonly discovery: ChatDiscovery;
   /** Which environments have a graph arm is not known yet, or no longer. */
   readonly graphPending: boolean;
-} = { scope: null, chatsPending: false, graphPending: false };
+  /** The viewer is in a team, and the list of environments is not in. */
+  readonly graphUnread: boolean;
+}
+
+/** What is read while no `EnvironmentArmScopeMount` has published anything. */
+const UNPUBLISHED: PublishedArmState = Object.freeze({
+  scope: null,
+  discovery: "ready",
+  graphPending: false,
+  graphUnread: false,
+});
+let publishedArmState = UNPUBLISHED;
 const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
   scope: EnvironmentArmScope | null,
-  chatsPending: boolean,
+  discovery: ChatDiscovery,
   graphPending: boolean,
+  graphUnread: boolean,
 ): void {
   if (
+    // Saying that there are none is news to whoever waits to hear which.
+    publishedArmState !== UNPUBLISHED &&
     publishedArmState.scope === scope &&
-    publishedArmState.chatsPending === chatsPending &&
-    publishedArmState.graphPending === graphPending
+    publishedArmState.discovery === discovery &&
+    publishedArmState.graphPending === graphPending &&
+    publishedArmState.graphUnread === graphUnread
   )
     return;
-  publishedArmState = { scope, chatsPending, graphPending };
+  publishArmState({ scope, discovery, graphPending, graphUnread });
+}
+
+/** For the mount as it goes: nothing says any longer which arms there are. */
+export function unpublishEnvironmentArmScope(): void {
+  publishArmState(UNPUBLISHED);
+}
+
+function publishArmState(next: PublishedArmState): void {
+  const { scope } = next;
+  if (publishedArmState.scope !== scope) {
+    publishHeldEnvironmentArmChatReader(
+      scope !== null && scope.supported.has("environment.chats.subscribe")
+        ? {
+            viewerId: scope.viewerId,
+            environmentIds: scope.environmentIds,
+            read: (taskId, environmentId) =>
+              chatLanes.read(
+                laneKey(
+                  "environment.chats.subscribe",
+                  scope,
+                  environmentId,
+                  taskId,
+                ),
+                NO_CHATS,
+              ).chats,
+          }
+        : null,
+    );
+  }
+  publishedArmState = next;
   for (const listener of [...scopeListeners]) listener();
 }
 
@@ -82,7 +142,7 @@ function readEnvironmentArmScope(): EnvironmentArmScope | null {
   return publishedArmState.scope;
 }
 
-function readEnvironmentArmState(): typeof publishedArmState {
+function readEnvironmentArmState(): PublishedArmState {
   return publishedArmState;
 }
 
@@ -121,6 +181,19 @@ function useEnvironmentArmStates<State, Frame>(
       for (const release of releases) release();
     };
   }, [lanes, specs]);
+  const read = useCallback(
+    (key: string) => lanes.read(key, initial),
+    [initial, lanes],
+  );
+  return useEnvironmentArmValues(lanes, specs, read);
+}
+
+/** What `read` says of every lane in `specs`, as a stable array. */
+function useEnvironmentArmValues<State, Frame, Value>(
+  lanes: EnvironmentArmLanes<State, Frame>,
+  specs: readonly EnvironmentArmLaneSpec<State, Frame>[],
+  read: (key: string) => Value,
+): readonly Value[] {
   const subscribe = useCallback(
     (listener: () => void) => {
       const unsubscribes = specs.map((spec) =>
@@ -132,9 +205,9 @@ function useEnvironmentArmStates<State, Frame>(
     },
     [lanes, specs],
   );
-  const snapshotRef = useRef<readonly State[]>([]);
-  const getSnapshot = useCallback((): readonly State[] => {
-    const next = specs.map((spec) => lanes.read(spec.key, initial));
+  const snapshotRef = useRef<readonly Value[]>([]);
+  const getSnapshot = useCallback((): readonly Value[] => {
+    const next = specs.map((spec) => read(spec.key));
     const previous = snapshotRef.current;
     if (
       previous.length === next.length &&
@@ -144,13 +217,13 @@ function useEnvironmentArmStates<State, Frame>(
     }
     snapshotRef.current = next;
     return next;
-  }, [initial, lanes, specs]);
+  }, [read, specs]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 function laneKey(
   method: EnvironmentArmMethod,
-  scope: EnvironmentArmScope,
+  scope: Pick<EnvironmentArmScope, "poolHostId" | "viewerId">,
   environmentId: string,
   scopeId: string,
 ): string {
@@ -198,11 +271,12 @@ export function reopenEnvironmentArms(teamId: string, taskId: string): void {
 
 // ---- chats ---------------------------------------------------------------- //
 
-type ChatsFrame = readonly CloudChatSummary[];
+type ChatsFrame = readonly CloudChatSummaryV17[];
 interface ChatsState {
+  readonly interrupted?: boolean;
   /** The arm has answered: a snapshot arrived, or the arm ended. */
   readonly settled: boolean;
-  readonly chats: readonly CloudChatSummary[];
+  readonly chats: readonly CloudChatSummaryV17[];
 }
 const NO_CHATS: ChatsState = Object.freeze({
   settled: false,
@@ -221,12 +295,14 @@ const chatLanes = createEnvironmentArmLanes<ChatsState, ChatsFrame>();
  */
 export function useEnvironmentArmChats(
   taskId: string,
-): readonly CloudChatSummary[] {
+): readonly CloudChatSummaryV17[] {
   return useEnvironmentArmChatState(taskId).chats;
 }
 
-export function useEnvironmentArmChatState(taskId: string): ChatsState {
-  const { scope: publishedScope, chatsPending } = useSyncExternalStore(
+export function useEnvironmentArmChatState(
+  taskId: string,
+): ChatsState & { readonly discoveryFailed: boolean } {
+  const { scope: publishedScope, discovery } = useSyncExternalStore(
     subscribeEnvironmentArmScope,
     readEnvironmentArmState,
     readEnvironmentArmState,
@@ -251,6 +327,7 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
               poolHostId: scope.poolHostId,
               client: scope.client,
               initial: NO_CHATS,
+              interrupted: { ...NO_CHATS, interrupted: true },
               ended: ENDED_CHATS,
               reopenedFromEnd: ENDED_CHATS,
               open: (client) =>
@@ -258,21 +335,34 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
                   environmentId,
                   taskId,
                 }),
-              parse: (envelope) => {
-                const parsed =
-                  environmentChatsSubscribeServerFrameSchema.safeParse(
-                    envelope,
-                  );
+              parse: (envelope, session) => {
+                const version = session.getNegotiatedSchemaVersion();
+                const schema =
+                  version?.major === 1 && version.minor >= 2
+                    ? environmentChatsSubscribeServerFrameV12Schema
+                    : environmentChatsSubscribeServerFrameSchema;
+                const parsed = schema.safeParse(envelope);
                 if (!parsed.success) return null;
                 return parsed.data.kind === "pong"
                   ? { kind: "pong" }
                   : {
                       kind: "frame",
                       generation: parsed.data.generation,
-                      frame: parsed.data.chats,
+                      frame: parsed.data.chats.map((chat) => ({
+                        ...chat,
+                        publicId:
+                          "publicId" in chat &&
+                          typeof chat.publicId === "string"
+                            ? chat.publicId
+                            : null,
+                      })),
                     };
               },
-              reduce: (_state, chats) => ({ settled: true, chats }),
+              reduce: (state, chats) => ({
+                settled: true,
+                chats: retainKnownCloudChatPublicIds(chats, state.chats),
+              }),
+              reachesHead: () => true,
             }),
           ),
     [scope, taskId],
@@ -280,12 +370,18 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
   const states = useEnvironmentArmStates(chatLanes, specs, NO_CHATS);
   return useMemo(
     () => ({
+      discoveryFailed: taskId.length > 0 && discovery === "failed",
       settled:
         taskId.length === 0 ||
-        (!chatsPending && states.every((state) => state.settled)),
+        (discovery !== "pending" &&
+          discovery !== "directory" &&
+          states.every((state) => state.settled)),
       chats: states.flatMap((state) => state.chats),
+      interrupted:
+        (discovery === "pending" && states.length === 0) ||
+        states.some((state) => state.interrupted),
     }),
-    [chatsPending, states, taskId],
+    [discovery, states, taskId],
   );
 }
 
@@ -357,6 +453,7 @@ export function useEnvironmentArmTerminals(
               // frame, not a rollback.
               reduce: (state, next) =>
                 next.catalogVersion < state.catalogVersion ? state : next,
+              reachesHead: () => true,
             }),
           ),
     [scope, epicId],
@@ -370,12 +467,8 @@ export function useEnvironmentArmTerminals(
 interface GraphState {
   readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
   readonly cursor: HostCommunicationGraphCloudFeedCursor | null;
-  /**
-   * `complete` once a frame of a stream that started from scratch, or resumed
-   * from a cursor this state holds, reached the head the server read;
-   * `ended` once the arm ended and holds nothing.
-   */
-  readonly history: "pending" | "complete" | "ended";
+  /** The rows held run to the head that some frame of theirs has reached. */
+  readonly historyRead: boolean;
 }
 interface GraphFrame {
   readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
@@ -385,15 +478,7 @@ interface GraphFrame {
 const NO_GRAPH: GraphState = Object.freeze({
   events: Object.freeze([]),
   cursor: null,
-  history: "pending",
-});
-// An ended arm has nothing to hand over: it holds no one's history, and waits
-// for none. Reopened, it starts over from `NO_GRAPH`, since its stream then
-// reads the whole graph again.
-const ENDED_GRAPH: GraphState = Object.freeze({
-  events: Object.freeze([]),
-  cursor: null,
-  history: "ended",
+  historyRead: false,
 });
 const graphLanes = createEnvironmentArmLanes<GraphState, GraphFrame>();
 
@@ -402,101 +487,144 @@ const graphLanes = createEnvironmentArmLanes<GraphState, GraphFrame>();
  * the pool's environment arm serves them, each exactly once: a stream that
  * redials continues after the last applied cursor.
  */
-export function useEnvironmentArmGraphEvents(
+export function useEnvironmentArmGraphFeeds(
   epicId: string,
-): EnvironmentArmGraph {
-  const pending = useSyncExternalStore(
+): EnvironmentArmGraphFeeds {
+  const published = useSyncExternalStore(
     subscribeEnvironmentArmScope,
     readEnvironmentArmState,
     readEnvironmentArmState,
-  ).graphPending;
+  );
+  // A build with a pool has a mount that is still to publish.
+  const pending =
+    published === UNPUBLISHED
+      ? readProcessHostRpcTierPlan().pool !== null
+      : published.graphPending;
+  const unread = published.graphUnread;
   const scope = useEnvironmentArmScope(
     "environment.communicationGraph.subscribe",
   );
-  const specs = useMemo(
+  // Not the scope itself, which is another one each time the pool's connection
+  // drops and what it serves is unknown: the lanes keep their rows and their
+  // cursor through that, and redial by themselves.
+  const poolHostId = scope?.poolHostId;
+  const client = scope?.client;
+  const viewerId = scope?.viewerId;
+  const environmentIdByTeamId = scope?.environmentIdByTeamId;
+  const environments = useMemo(
     () =>
-      scope === null || epicId.length === 0
+      poolHostId === undefined ||
+      client === undefined ||
+      viewerId === undefined ||
+      environmentIdByTeamId === undefined ||
+      epicId.length === 0
         ? []
-        : scope.environmentIds.map(
-            (
+        : Array.from(environmentIdByTeamId, ([teamId, environmentId]) => ({
+            teamId,
+            spec: graphLaneSpec(
+              { poolHostId, client, viewerId },
               environmentId,
-            ): EnvironmentArmLaneSpec<GraphState, GraphFrame> => ({
-              key: laneKey(
-                "environment.communicationGraph.subscribe",
-                scope,
-                environmentId,
-                epicId,
-              ),
-              poolHostId: scope.poolHostId,
-              client: scope.client,
-              initial: NO_GRAPH,
-              ended: ENDED_GRAPH,
-              reopenedFromEnd: NO_GRAPH,
-              open: (client, readState) =>
-                client.subscribeWithParamsProvider(
-                  "environment.communicationGraph.subscribe",
-                  () => ({
-                    environmentId,
-                    epicId,
-                    sinceCursor: readState().cursor,
-                  }),
-                ),
-              parse: (envelope) => {
-                const parsed =
-                  environmentCommunicationGraphSubscribeServerFrameSchema.safeParse(
-                    envelope,
-                  );
-                if (!parsed.success) return null;
-                return parsed.data.kind === "pong"
-                  ? { kind: "pong" }
-                  : {
-                      kind: "frame",
-                      generation: parsed.data.generation,
-                      frame: {
-                        events: parsed.data.events,
-                        cursor: parsed.data.cursor,
-                        caughtUp: parsed.data.caughtUp,
-                      },
-                    };
-              },
-              reduce: (state, frame) => {
-                const seen = new Set(
-                  state.events.map((event) => event.eventId),
-                );
-                const fresh = frame.events.filter(
-                  (event) => !seen.has(event.eventId),
-                );
-                const cursor = frame.cursor ?? state.cursor;
-                // A complete history resumes from its own cursor, so a
-                // redial's backlog is only the gap since then: still complete.
-                const history =
-                  state.history === "complete" || frame.caughtUp
-                    ? "complete"
-                    : "pending";
-                if (
-                  fresh.length === 0 &&
-                  cursor === state.cursor &&
-                  history === state.history
-                ) {
-                  return state;
-                }
-                return {
-                  events: [...state.events, ...fresh],
-                  cursor,
-                  history,
-                };
-              },
-            }),
-          ),
-    [scope, epicId],
+              epicId,
+            ),
+          })),
+    [client, environmentIdByTeamId, epicId, poolHostId, viewerId],
+  );
+  const specs = useMemo(
+    () => environments.map(({ spec }) => spec),
+    [environments],
   );
   const states = useEnvironmentArmStates(graphLanes, specs, NO_GRAPH);
+  const answers = useEnvironmentArmValues(
+    graphLanes,
+    specs,
+    graphLanes.readAnswer,
+  );
   return useMemo(
     () => ({
-      events: states.flatMap((state) => state.events),
-      historySettled: states.every((state) => state.history !== "pending"),
+      arms: environments.map(({ teamId }, index) => ({
+        teamId,
+        events: states[index].events,
+        historyRead: states[index].historyRead,
+        answer: answers[index],
+      })),
       pending,
+      unread,
     }),
-    [pending, states],
+    [answers, environments, pending, states, unread],
   );
+}
+
+/** {@link useEnvironmentArmGraphFeeds}, for a reader of the rows alone. */
+export function useEnvironmentArmGraphEvents(
+  epicId: string,
+): EnvironmentArmGraph {
+  const { arms } = useEnvironmentArmGraphFeeds(epicId);
+  return useMemo(
+    () => ({
+      events: arms.flatMap((arm) => arm.events),
+      historySettled: arms.every((arm) => arm.answer !== "pending"),
+    }),
+    [arms],
+  );
+}
+
+function graphLaneSpec(
+  scope: Pick<EnvironmentArmScope, "poolHostId" | "client" | "viewerId">,
+  environmentId: string,
+  epicId: string,
+): EnvironmentArmLaneSpec<GraphState, GraphFrame> {
+  return {
+    key: laneKey(
+      "environment.communicationGraph.subscribe",
+      scope,
+      environmentId,
+      epicId,
+    ),
+    poolHostId: scope.poolHostId,
+    client: scope.client,
+    initial: NO_GRAPH,
+    // An ended arm holds no one's history, and one that is reopened reads the
+    // whole graph again.
+    ended: NO_GRAPH,
+    reopenedFromEnd: NO_GRAPH,
+    open: (client, readState) =>
+      client.subscribeWithParamsProvider(
+        "environment.communicationGraph.subscribe",
+        () => ({
+          environmentId,
+          epicId,
+          sinceCursor: readState().cursor,
+        }),
+      ),
+    parse: (envelope) => {
+      const parsed =
+        environmentCommunicationGraphSubscribeServerFrameSchema.safeParse(
+          envelope,
+        );
+      if (!parsed.success) return null;
+      return parsed.data.kind === "pong"
+        ? { kind: "pong" }
+        : {
+            kind: "frame",
+            generation: parsed.data.generation,
+            frame: {
+              events: parsed.data.events,
+              cursor: parsed.data.cursor,
+              caughtUp: parsed.data.caughtUp,
+            },
+          };
+    },
+    reduce: (state, frame) => {
+      const seen = new Set(state.events.map((event) => event.eventId));
+      const fresh = frame.events.filter((event) => !seen.has(event.eventId));
+      const cursor = frame.cursor ?? state.cursor;
+      const historyRead = state.historyRead || frame.caughtUp;
+      return fresh.length === 0 &&
+        cursor === state.cursor &&
+        historyRead === state.historyRead
+        ? state
+        : { events: [...state.events, ...fresh], cursor, historyRead };
+    },
+    reachesHead: (frame) => frame.caughtUp,
+  };
 }

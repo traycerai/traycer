@@ -29,6 +29,7 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { serveWholeList } from "@/lib/host/test-support/serve-whole-list";
 import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
@@ -343,12 +344,15 @@ describe("the Artifacts page of a task read through the index lane", () => {
       await settle(0);
       expect(labels(view.result.current)).toEqual(["Hit for al"]);
 
-      // The new confirmation asks "al" again, and that answer is still on its way.
+      // Serving the new epoch may confirm the index more than once; no answer
+      // to any of its asks arrives yet.
+      rig.questions.holdNext("searchTitles");
       rig.questions.holdNext("searchTitles");
       await act(async () => {
         rig.lane.setIndexConfirmed(false);
         await vi.advanceTimersByTimeAsync(0);
         rig.lane.changeAuthorityEpoch("epoch-2");
+        rig.serveCurrentEpoch();
         rig.lane.setIndexConfirmed(true);
         await vi.advanceTimersByTimeAsync(0);
       });
@@ -481,6 +485,7 @@ describe("the Artifacts page of a task read through the index lane", () => {
     });
 
     const view = mount();
+    serveWholeList(EPIC_ID);
     await settle(0);
     await settle(10_000);
 

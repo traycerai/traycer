@@ -1735,12 +1735,9 @@ function pathSearchRows(
 function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
   const action = suggestionAction(entry);
   if (action === null) return [];
-  // Agent rows are the only ones whose `updatedAt` approximates activity (it
-  // bumps on streaming ticks); a terminal's is its start time, so terminals
-  // keep a null clock and no badge semantics apply outside Agents. Archived
-  // Agents get no time either: the record clock is bumped by the archive
-  // write itself (and other metadata writes), so it would always claim the
-  // archive action as "activity" - the badge alone tells their story.
+  // Task suggestions carry the listing's activity clock. Only live Agents
+  // have a comparable clock: archiving bumps the timestamp, and a terminal's
+  // timestamp is its start time.
   const isAgent = entry.kind === "epic-chat";
   return [
     {
@@ -1753,7 +1750,10 @@ function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
       disabledReason: null,
       icon: iconForSuggestion(entry),
       action,
-      updatedAt: isAgent && !entry.archived ? entry.updatedAt : null,
+      updatedAt:
+        entry.kind === "epic" || (isAgent && !entry.archived)
+          ? entry.updatedAt
+          : null,
       archived: isAgent ? entry.archived : false,
       dormant: entry.kind === "browser-tab" && entry.dormant,
       preview: previewForSuggestion(entry),

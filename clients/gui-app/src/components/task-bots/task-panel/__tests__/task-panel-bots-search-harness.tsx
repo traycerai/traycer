@@ -1,5 +1,4 @@
 import {
-  client,
   panel,
   queryClient,
   tabId,
@@ -45,7 +44,7 @@ export function Providers(props: { readonly children: ReactNode }): ReactNode {
       <TooltipProvider>
         <TooltipsSuppressedProvider value={panel.tooltipsSuppressed}>
           <EpicSessionContext.Provider value={handle}>
-            <EpicSessionHostClientContext.Provider value={client}>
+            <EpicSessionHostClientContext.Provider value={panel.sessionClient}>
               <EpicViewTabContext.Provider value={tabId}>
                 {props.children}
               </EpicViewTabContext.Provider>

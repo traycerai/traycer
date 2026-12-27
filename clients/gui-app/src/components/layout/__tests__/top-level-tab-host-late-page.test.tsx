@@ -69,6 +69,10 @@ function loadingScreenIn(ref: TabRef): HTMLElement | null {
   ).queryByTestId("route-pending-screen");
 }
 
+function statuses(): readonly (string | null)[] {
+  return screen.queryAllByRole("status").map((status) => status.textContent);
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -106,6 +110,17 @@ describe("a tab whose page's code is late", () => {
     expect(loadingScreenIn(TASK)).not.toBeNull();
   });
 
+  it("says at once that the task in front is loading, and only that one", async () => {
+    await renderTabs();
+    expect(statuses()).toEqual(["Loading task…"]);
+    act(() => select(OTHER_TASK));
+    expect(statuses()).toEqual(["Loading task…"]);
+    await pass(ROUTE_PENDING_MS);
+    expect(statuses()).toEqual(["Loading task…"]);
+    act(() => select(DRAFT));
+    expect(statuses()).toEqual([]);
+  });
+
   // Last: once the code is here it stays for the rest of the file.
   it("shows the loading screen until the page replaces it", async () => {
     await renderTabs();
@@ -122,5 +137,6 @@ describe("a tab whose page's code is late", () => {
     });
     expect(screen.getAllByText("The page")).toHaveLength(2);
     expect(screen.queryByTestId("route-pending-screen")).toBeNull();
+    expect(statuses()).toEqual([]);
   });
 });

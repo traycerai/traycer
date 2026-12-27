@@ -61,6 +61,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -83,6 +84,7 @@ import {
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import {
   buildOverviewManagement,
+  openHostHeaderMenu,
   selectHostOverviewTab,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
@@ -255,10 +257,15 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
       updateRequired: false,
     });
 
-    expect(await screen.findByTestId("settings-remove-traycer")).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Run doctor" })).toBeNull();
+    const menu = await openHostHeaderMenu();
+    expect(
+      within(menu).getByRole("menuitem", {
+        name: "Remove Traycer from This Mac…",
+      }),
+    ).not.toBeNull();
+    expect(within(menu).queryByText("Run doctor")).toBeNull();
+    expect(within(menu).queryByText(/restart/i)).toBeNull();
     expect(screen.queryByTestId("host-overview-reinstall-local")).toBeNull();
-    expect(screen.queryByRole("button", { name: /restart/i })).toBeNull();
   });
 
   it("this computer shown from its account row with an incompatible lease offers Update host and no down actions", async () => {
@@ -287,20 +294,19 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
     });
 
     expect(await screen.findByTestId("host-scope-update-host")).not.toBeNull();
-    expect(await screen.findByTestId("settings-remove-traycer")).not.toBeNull();
     // Every control that opens the restart confirm or the Doctor sheet is
     // absent, so neither bridge route can be reached from this view.
-    expect(
-      screen.queryByRole("button", { name: "More actions for This Mac" }),
-    ).toBeNull();
     expect(screen.queryByRole("button", { name: /restart/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Run doctor" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Reinstall Traycer" }),
     ).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Show installation help" }),
     ).toBeNull();
+    const menu = await openHostHeaderMenu();
+    expect(within(menu).getByTestId("settings-remove-traycer")).not.toBeNull();
+    expect(within(menu).queryByText("Run doctor")).toBeNull();
+    expect(within(menu).queryByText(/restart/i)).toBeNull();
   });
 
   it("this computer shown from its account row keeps its Command-line tools hint", async () => {
@@ -351,10 +357,12 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
       updateRequired: false,
     });
 
-    const doctorButton = await screen.findByRole<HTMLButtonElement>("button", {
-      name: "Run doctor",
-    });
-    expect(doctorButton.disabled).toBe(false);
+    const menu = await openHostHeaderMenu();
+    expect(
+      within(menu)
+        .getByRole("menuitem", { name: "Run doctor" })
+        .hasAttribute("data-disabled"),
+    ).toBe(false);
     expect(screen.queryByTestId("host-overview-start-local")).toBeNull();
     expect(screen.queryByTestId("host-overview-reinstall-local")).toBeNull();
     // No Start verb anywhere on the page — not merely absent under its old
@@ -374,10 +382,12 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
       updateRequired: false,
     });
 
-    const doctorButton = await screen.findByRole<HTMLButtonElement>("button", {
-      name: "Run doctor",
-    });
-    expect(doctorButton.disabled).toBe(true);
+    const menu = await openHostHeaderMenu();
+    expect(
+      within(menu)
+        .getByRole("menuitem", { name: "Run doctor" })
+        .hasAttribute("data-disabled"),
+    ).toBe(true);
   });
 
   it("keeps Run doctor available to a viewer while Reinstall stays blocked", async () => {
@@ -393,17 +403,16 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
       role: "viewer",
     });
 
-    const doctorButton = await screen.findByRole<HTMLButtonElement>("button", {
-      name: "Run doctor",
-    });
-    expect(doctorButton.disabled).toBe(false);
     const reinstallButton = await screen.findByRole<HTMLButtonElement>(
       "button",
       { name: "Reinstall Traycer" },
     );
     expect(reinstallButton.disabled).toBe(true);
     fireEvent.click(reinstallButton);
-    fireEvent.click(doctorButton);
+    const menu = await openHostHeaderMenu();
+    // The way back to a removal that left its service registered.
+    expect(within(menu).getByTestId("settings-remove-traycer")).not.toBeNull();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Run doctor" }));
     await waitFor(() => {
       expect(management.runDoctor).toHaveBeenCalledWith({
         expectedHostId: "host-local-down",
@@ -477,7 +486,8 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
       updateRequired: false,
     });
 
-    await screen.findByRole("button", { name: "Run doctor" });
+    await openHostHeaderMenu();
+    expect(screen.getByRole("menuitem", { name: "Run doctor" })).not.toBeNull();
     // Let the removal-state query actually settle before trusting the
     // absence below — otherwise a still-pending query would pass this
     // assertion for the wrong reason.

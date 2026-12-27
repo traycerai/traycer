@@ -196,7 +196,6 @@ describe("agent.activity.subscribe@1.1", () => {
       working: ["agent-1"],
       turn: ["agent-1"],
       awaitingReplies: ["agent-1"],
-      doing: { "agent-1": "Running tests" },
     };
     const frame = {
       kind: "state",

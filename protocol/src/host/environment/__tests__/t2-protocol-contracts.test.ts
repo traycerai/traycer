@@ -46,6 +46,8 @@ import {
 import {
   downgradeProviderCliStateToV10,
   providerCliStateSchemaV10,
+  providersListRequestSchemaV1023,
+  providersListRequestSchemaV1024,
   providersListResponseSchema,
   providersListResponseSchemaV1020Preimage,
   type ProviderCliState,
@@ -56,6 +58,8 @@ import {
   providersListModelProvidersV11,
   providersListV1020,
   providersListV1021,
+  providersListV1023,
+  providersListV1024,
 } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 
@@ -699,7 +703,7 @@ describe("environment.move.execute@1.0 and legacy move RPCs", () => {
 describe("providers.list@10.21 provenance", () => {
   it("parses scalar and per-option provenance on @10.21 while preserving enabled, autoJudge, and hiddenModelProviders types", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(22);
+    expect(line.latestMinor).toBe(24);
     expect(line.versions[21].contract).toBe(providersListV1021);
     expect(line.versions[21].upgradeFromPreviousVersion?.from).toEqual({
       major: 10,
@@ -807,6 +811,39 @@ describe("providers.list@10.21 provenance", () => {
       expect(downgradedMajor9.value.providers).toHaveLength(1);
       expect("provenance" in downgradedMajor9.value.providers[0]).toBe(false);
     }
+  });
+});
+
+describe("providers.list@10.24 waiting profile request", () => {
+  it("accepts a nonempty waitingProfileId beside onlyProvider only on 10.24", () => {
+    const line = hostRpcRegistry["providers.list"][10];
+    expect(line.latestMinor).toBe(24);
+    expect(line.versions[23].contract).toBe(providersListV1023);
+    expect(line.versions[24].contract).toBe(providersListV1024);
+    expect(providersListV1024.requestSchema).toBe(
+      providersListRequestSchemaV1024,
+    );
+
+    const request = {
+      native: null,
+      onlyProvider: "codex",
+      waitingProfileId: "profile-1",
+    };
+    expect(providersListRequestSchemaV1024.parse(request)).toEqual(request);
+    expect(
+      providersListRequestSchemaV1024.safeParse({
+        ...request,
+        waitingProfileId: "",
+      }).success,
+    ).toBe(false);
+
+    expect(providersListRequestSchemaV1023.parse(request)).toEqual({
+      native: null,
+      onlyProvider: "codex",
+    });
+    expect(providersListRequestSchemaV1024.parse({ native: null })).toEqual({
+      native: null,
+    });
   });
 });
 

@@ -55,7 +55,10 @@ import {
   createRegisteredHostsPublisher,
   registerRegisteredHostsBroadcast,
 } from "./registered-hosts-broadcast";
-import { onHostControllerStatusBroadcast } from "./host-controller-status-broadcast";
+import {
+  hasMutationStatus,
+  onHostControllerStatusBroadcast,
+} from "./host-controller-status-broadcast";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
 
@@ -102,17 +105,21 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     now: () => Date.now(),
     log: authorityLog,
   });
+  const { hostController } = bridge.options;
   const localOutage = new DesktopLocalHostOutageSignal({
-    subscribe: (listener) => onHostControllerStatusBroadcast(bridge, listener),
-    readStatus: () => bridge.options.hostController.getStatus(),
+    // The full broadcast awaits disk reads. An ensure can finish first,
+    // making a brief disconnect look like a restart until the read returns.
+    subscribe: (listener) =>
+      hasMutationStatus(hostController)
+        ? hostController.onMutationStatus((mutation) => listener({ mutation }))
+        : onHostControllerStatusBroadcast(bridge, listener),
+    readStatus: () => hostController.getStatus(),
     log: authorityLog,
   });
   const engine = new SelectionAuthorityEngineImpl({
     fleet,
     identity,
-    localHostEnsure: createDesktopLocalHostEnsurePort(
-      bridge.options.hostController,
-    ),
+    localHostEnsure: createDesktopLocalHostEnsurePort(hostController),
     localOutage,
     clock: systemAuthorityClock,
     newIncarnationId: createIncrementingIncarnationIds(),

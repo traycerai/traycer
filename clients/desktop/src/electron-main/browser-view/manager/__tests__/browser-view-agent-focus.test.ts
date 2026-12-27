@@ -2,7 +2,7 @@ import {
   recordTabReloadKey,
   tabForReloadKey,
 } from "../../../menu/tab-reload-key";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import type { Input, InputEvent, MouseInputEvent } from "electron";
 import type {
@@ -1490,22 +1490,118 @@ describe("BrowserViewAgentFocus", () => {
     ]);
   });
 
-  it("asks the page nothing about its focus for a touch while it loads, and does for a key", async () => {
-    const h = new FocusHarness();
-    Object.defineProperty(h.entryContents, "mainFrame", {
-      value: {
-        processId: 1,
-        isDestroyed: () => false,
-        framesInSubtree: [{ processId: 1, isDestroyed: () => false }],
-      },
+  it.each([
+    { what: "a touch", command: TOUCH_START },
+    { what: "a native key", command: NATIVE_KEY },
+    { what: "native text", command: NATIVE_TEXT },
+    { what: "a text edit", command: FIELD_EDIT },
+  ])(
+    "asks the page nothing about its focus for $what while it loads, and does for a key",
+    async ({ command }) => {
+      const h = new FocusHarness();
+      Object.defineProperty(h.entryContents, "mainFrame", {
+        value: {
+          processId: 1,
+          isDestroyed: () => false,
+          framesInSubtree: [{ processId: 1, isDestroyed: () => false }],
+        },
+      });
+      setFocusedFieldEdit(h.session, () =>
+        Promise.resolve({ outcome: "applied", sample: null }),
+      );
+      h.isPageChanging = true;
+
+      await expect(h.dispatch(command)).resolves.toMatchObject({
+        kind: command.kind,
+        ok: true,
+      });
+
+      expect(h.matching("agent", "Runtime.evaluate")).toEqual([]);
+      await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+      expect(h.matching("agent", "Runtime.evaluate")).not.toEqual([]);
+    },
+  );
+
+  describe("a load that starts while input waits for the page", () => {
+    afterEach(() => {
+      vi.useRealTimers();
     });
-    h.isPageChanging = true;
 
-    await expect(h.dispatch(TOUCH_START)).resolves.toEqual(TOUCH_OK);
+    /** Sends `command` and leaves it waiting on the page's answer to `question`. */
+    async function waitingOnPage(
+      question: "focused frame" | "frame tree",
+      command: BrowserCdpInputCommand,
+    ) {
+      const h = new FocusHarness();
+      // Only a page asked before has a world to put the question in.
+      if (question === "focused frame") await h.dispatch(NATIVE_KEY);
+      const asked =
+        question === "focused frame"
+          ? h.deferNextCommand("agent", "Runtime.evaluate", {})
+          : h.deferNextFrameTree("agent");
+      const sentBefore = h.keyCommands("agent").length;
+      vi.useFakeTimers({
+        toFake: [
+          "Date",
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+          "setImmediate",
+          "performance",
+        ],
+      });
+      let settled = false;
+      const pending = h.dispatch(command).then((result) => {
+        settled = true;
+        return result;
+      });
+      await asked.started;
+      h.isPageChanging = true;
+      return {
+        asked,
+        pending,
+        isSettled: () => settled,
+        keysSent: () => h.keyCommands("agent").length - sentBefore,
+      };
+    }
 
-    expect(h.matching("agent", "Runtime.evaluate")).toEqual([]);
-    await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
-    expect(h.matching("agent", "Runtime.evaluate")).not.toEqual([]);
+    it.each([
+      { question: "focused frame" as const },
+      { question: "frame tree" as const },
+    ])(
+      "sends a native key 50 ms later, without the $question",
+      async ({ question }) => {
+        const input = await waitingOnPage(question, NATIVE_KEY);
+
+        await vi.advanceTimersByTimeAsync(49);
+        expect(input.isSettled()).toBe(false);
+        expect(input.keysSent()).toBe(0);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(input.isSettled()).toBe(true);
+        await expect(input.pending).resolves.toMatchObject({ ok: true });
+        expect(input.keysSent()).toBe(1);
+      },
+    );
+
+    it.each([
+      { question: "focused frame" as const },
+      { question: "frame tree" as const },
+    ])(
+      "keeps the agent's key waiting for the $question",
+      async ({ question }) => {
+        const input = await waitingOnPage(question, KEY);
+
+        await vi.advanceTimersByTimeAsync(500);
+        expect(input.isSettled()).toBe(false);
+        expect(input.keysSent()).toBe(0);
+
+        input.asked.release();
+        await expect(input.pending).resolves.toEqual(KEY_OK);
+        expect(input.keysSent()).toBe(1);
+      },
+    );
   });
 
   it.each([
@@ -1791,6 +1887,10 @@ describe("BrowserViewAgentFocus", () => {
       const ownerHandBacksBefore = h.buttonless("owner").length;
       const pending = h.dispatch({ kind: "cdpApplyTextEdit", operation });
       await started;
+      expect(h.signals[0]).toMatchObject({
+        kind: "begin",
+        holdsGuestFocus: true,
+      });
       expect(h.buttonless("owner")).toHaveLength(ownerHandBacksBefore);
 
       if (outcome === "applied") resolveEdit({ outcome, sample: null });
@@ -2978,9 +3078,68 @@ describe("BrowserViewAgentFocus", () => {
     await pending;
   });
 
+  it.each(["answered", "replaced", "crashed"] as const)(
+    "keeps a key bracket open until the app renderer has answered or been replaced (%s)",
+    async (outcome) => {
+      const h = new FocusHarness();
+      const renderer = h.deferNextFrameTree("app");
+      const pending = h.dispatch(KEY);
+      const first = await Promise.race([
+        renderer.started.then(() => "renderer"),
+        pending.then(() => "closed"),
+      ]);
+      expect(first).toBe("renderer");
+      expect(h.signals.map((signal) => signal.kind)).toEqual(["begin"]);
+      if (outcome === "replaced") {
+        emitAppFrameCommit(h, APP_FRAME.processId, APP_FRAME.routingId);
+      } else if (outcome === "crashed") {
+        h.window.emit("render-process-gone");
+      } else {
+        renderer.release();
+      }
+      await expect(pending).resolves.toEqual(KEY_OK);
+      expect(h.signals.map((signal) => signal.kind)).toEqual(["begin", "end"]);
+      renderer.release();
+    },
+  );
+
+  it("releases the debugger at the input deadline if the app stops answering after a key", async () => {
+    vi.useFakeTimers();
+    const h = new FocusHarness();
+    const renderer = h.deferNextFrameTree("app");
+    try {
+      const pending = h.dispatch(KEY);
+      await renderer.started;
+      h.focus.forget(h.entry);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(pending).resolves.toEqual(KEY_OK);
+      expect(h.signals.map((signal) => signal.kind)).toEqual(["begin", "end"]);
+      expect(h.detachCalls()).toBe(1);
+    } finally {
+      renderer.release();
+      vi.useRealTimers();
+    }
+  });
+
+  it("marks a touch menu action as holding guest focus", async () => {
+    const h = new FocusHarness();
+    vi.spyOn(h.session, "isTouchApplied").mockReturnValue(true);
+    await h.dispatch({
+      kind: "cdpTouchMenuAction",
+      frameDocument: null,
+      action: "copy",
+      text: null,
+    });
+    expect(h.signals[0]).toMatchObject({
+      kind: "begin",
+      holdsGuestFocus: true,
+    });
+  });
+
   it("sends a key after the move-in press when that press is delivered inside the call", async () => {
     const h = new FocusHarness();
     await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+    expect(h.signals[0]).not.toHaveProperty("holdsGuestFocus");
     expect(h.inputTrace()).toEqual([
       "agent:mousePressed:none:",
       "agent:mouseReleased:none:",

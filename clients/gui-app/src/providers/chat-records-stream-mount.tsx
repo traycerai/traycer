@@ -26,6 +26,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import { invalidateCloudChatListOnRecordDelta } from "@/lib/chats/cloud-chat-list-cache";
+import { noteRecordStream } from "@/lib/chats/record-stream-coverage";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 
 /**
@@ -149,6 +150,8 @@ export function ChatRecordsStreamMount(): ReactNode {
     // Narrowed capture: the guard above does not narrow `wsStreamClient`
     // inside the nested `openClient` function declaration.
     const streamClient = wsStreamClient;
+    const noteOpen = (isOpen: boolean): void =>
+      noteRecordStream(hostId, isOpen);
     /** Frames delivered and not yet applied, in stream order. */
     const arrived: ArrivedFrame[] = [];
     // The identity the stream session subscribes as: whom its frames answer
@@ -283,6 +286,7 @@ export function ChatRecordsStreamMount(): ReactNode {
           },
           onConnectionStatus: (status, reason) => {
             if (currentClient !== client) return;
+            noteOpen(status === "open");
             if (status === "open") {
               openedAtMs = Date.now();
               return;
@@ -318,6 +322,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       const client = currentClient;
       currentClient = null;
       client?.close();
+      noteOpen(false);
     });
     openClient();
     return () => {
@@ -329,6 +334,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       const client = currentClient;
       currentClient = null;
       client?.close();
+      noteOpen(false);
       hostConnection.release();
     };
   }, [hostId, queryClient, support, wsStreamClient]);

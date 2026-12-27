@@ -272,6 +272,24 @@ describe("useEpicIndexSelectionSummary", () => {
     expect(cursors()).toEqual([null, "cursor-1"]);
   });
 
+  it("starts a selection pass when the same requester's directory row arrives and the index confirms", async () => {
+    rig.questions.setEndpoint("missing");
+    rig.questions.answer("summarizeSubtrees", () =>
+      page([root("a-1", 1, "late")], null, NONE),
+    );
+    const view = await mount(rig.questions.hostClient);
+    expect(view.result.current.result.kind).toBe("pending");
+
+    act(() => rig.questions.setEndpoint(true));
+    act(() => {
+      rig.lane.setIndexConfirmed(false);
+      rig.lane.setIndexConfirmed(true);
+    });
+
+    await waitFor(() => expect(view.result.current.result.kind).toBe("answer"));
+    expect(cursors()).toEqual([null]);
+  });
+
   it("does not let the first computer's late page, or its cursor, answer for the second", async () => {
     const first = rig.questions.holdNext("summarizeSubtrees");
     const lateFromFirstComputer = rig.questions.holdNext("summarizeSubtrees");

@@ -14,6 +14,7 @@ import {
   resetSettingsOpenIntentForTests,
 } from "@/stores/tabs/settings-open-intent-store";
 import {
+  binOf,
   ENVIRONMENT_ID,
   SkillStoreShell,
   deletedSkill,
@@ -24,17 +25,15 @@ import {
   minutesAgo,
   mountSkillsPage,
   mountSkillsPageWithHandlers,
-  openMoreMenu,
-  openSettingsTab,
-  rowUnderDeleted,
   tooltipOf,
   traycerSkill,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  PICKER_NAME,
+  whoGetsItButtonName,
 } from "./skill-store-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
-import { importedRepository } from "./skill-repository-world";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -56,6 +55,8 @@ afterEach(() => {
 });
 
 const VIEWER_LOCK = "Only admins and editors change this.";
+/** On what no editor may change either. */
+const ADMINS_ONLY = "Only admins change this.";
 
 /** A skill made here, in use at `v2` after `v1`, with `fields` overriding what a case is about. */
 function notes(fields: Partial<ListedSkill>): ListedSkill {
@@ -121,7 +122,7 @@ async function addSkillComesOn(): Promise<void> {
 }
 
 function appliesToOf(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByRole("button", { name: /^Applies to/ });
+  return within(dialog).getByRole("button", { name: whoGetsItButtonName() });
 }
 
 async function restoreThisVersionOf(
@@ -145,28 +146,24 @@ function isOpen(control: HTMLElement): boolean {
   return !isOff(control) && !control.hasAttribute("disabled");
 }
 
-/** Opens the ⋯ menu on its Remove, which is off and says why, and presses it. */
-async function expectRemoveLocked(
-  user: UserEvent,
-  dialog: HTMLElement,
-): Promise<void> {
-  const menu = await openMoreMenu(user, dialog);
-  expect(isOff(within(menu).getByRole("menuitem", { name: "Remove" }))).toBe(
-    true,
-  );
-  await user.keyboard("{ArrowDown}");
-  expect((await screen.findByRole("tooltip")).textContent).toBe(VIEWER_LOCK);
-  await user.keyboard("{Enter}");
-  expect(screen.queryByRole("dialog", { name: /^Remove .+\?$/ })).toBeNull();
-}
-
 async function expectLocked(
   user: UserEvent,
   control: HTMLElement,
+  reason: string,
 ): Promise<void> {
   expect(isOff(control)).toBe(true);
-  expect(await tooltipOf(control)).toBe(VIEWER_LOCK);
+  expect(await tooltipOf(control)).toBe(reason);
   await user.click(control);
+}
+
+/** The bin over the opened skill is off, says why, and a press asks nothing. */
+async function expectBinLocked(
+  user: UserEvent,
+  dialog: HTMLElement,
+  name: string,
+): Promise<void> {
+  await expectLocked(user, binOf(dialog, name), VIEWER_LOCK);
+  expect(screen.queryByRole("dialog", { name: `Delete ${name}?` })).toBeNull();
 }
 
 describe("the Skills page for a viewer of the team", () => {
@@ -175,7 +172,7 @@ describe("the Skills page for a viewer of the team", () => {
     const user = userEvent.setup();
     await findListRow("notes");
 
-    await expectLocked(user, addSkillButton());
+    await expectLocked(user, addSkillButton(), VIEWER_LOCK);
 
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -190,23 +187,27 @@ describe("the Skills page for a viewer of the team", () => {
     },
     { state: "that is Frozen", fields: { mode: "frozen" as const } },
   ])(
-    "has Applies to, Restore this version and Remove off on a skill $state, each saying the viewer's reason",
+    "has Who gets it, Restore this version and Delete off on a skill $state, each saying who may",
     async ({ fields }) => {
       const shell = shellOf(notes(fields));
       mountSkillsPage(shell, "team", "viewer");
       const user = userEvent.setup();
       const dialog = await openSkill(user, "notes");
 
-      await expectLocked(user, appliesToOf(dialog));
-      expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
-      await expectLocked(user, await restoreThisVersionOf(user, dialog));
-      await expectRemoveLocked(user, dialog);
+      await expectLocked(user, appliesToOf(dialog), ADMINS_ONLY);
+      expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
+      await expectLocked(
+        user,
+        await restoreThisVersionOf(user, dialog),
+        ADMINS_ONLY,
+      );
+      await expectBinLocked(user, dialog, "notes");
 
       expect(shell.writes()).toEqual([]);
     },
   );
 
-  it("leaves Applies to on a followed skill an admin's", async () => {
+  it("leaves Who gets it on a followed skill an admin's", async () => {
     mountSkillsPage(
       shellOf(
         notes({
@@ -233,65 +234,34 @@ describe("the Skills page for a viewer of the team", () => {
     );
   });
 
-  it("has Remove off on one of Traycer's skills", async () => {
+  it("has the switch of one of Traycer's skills off, and its bin, which nobody uses", async () => {
     const shell = shellOf(notes({}));
     shell.traycerSkills = [traycerSkill({ name: "traycer-notes" })];
     mountSkillsPage(shell, "team", "viewer");
     const user = userEvent.setup();
     const dialog = await openSkill(user, "traycer-notes");
 
-    await expectRemoveLocked(user, dialog);
-
-    expect(shell.callsTo("traycer-skill")).toEqual([]);
-  });
-
-  it("draws Restore off on every removed skill, Traycer's too, and keeps the dot where a restore already waits", async () => {
-    // The store offers a viewer no restore, so the off button comes from the seat.
-    const shell = shellOf(
-      notes({
-        skillId: "restoring",
-        mode: "supervised",
-        // Listed with nothing in use, its removal shared: it is under Deleted.
-        shared: "restoring-gone",
-        inUse: null,
-        waiting: [waitingChange({ version: "w1", reason: "Restored" })],
-      }),
+    await expectLocked(
+      user,
+      within(dialog).getByRole("switch", { name: "traycer-notes" }),
+      VIEWER_LOCK,
     );
-    shell.deleted = [
-      deletedSkill({ skillId: "removed", restore: null }),
-      deletedSkill({ skillId: "restoring", restore: null }),
-    ];
-    shell.traycerSkills = [
-      traycerSkill({ name: "traycer-notes", off: { by: "Dana", at: 1 } }),
-    ];
-    mountSkillsPage(shell, "team", "viewer");
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-    await screen.findByText("removed");
+    expect(await tooltipOf(binOf(dialog, "traycer-notes"))).toBe(
+      "Comes with Traycer. Turn it off instead.",
+    );
 
-    for (const name of ["removed", "traycer-notes"]) {
-      await expectLocked(
-        user,
-        within(rowUnderDeleted(name)).getByRole("button", { name: "Restore" }),
-      );
-    }
-
-    const waiting = rowUnderDeleted("restoring");
-    expect(within(waiting).getByText("A restore is waiting.")).toBeTruthy();
-    expect(within(waiting).queryByRole("button")).toBeNull();
-    expect(shell.writes()).toEqual([]);
     expect(shell.callsTo("traycer-skill")).toEqual([]);
   });
 
-  it("draws Restore off in a removed skill opened from a chat's card", async () => {
+  it("draws Restore off in a deleted skill opened from a chat's card", async () => {
     const shell = shellOf(notes({ skillId: "other-skill" }));
     shell.deleted = [deletedSkill({ skillId: "notes", restore: null })];
     shell.histories.set("notes", [
-      historyVersion({ version: "notes-gone", reason: "Removed", gone: true }),
+      historyVersion({ version: "notes-gone", reason: "Deleted", gone: true }),
     ]);
     shell.addVersion(
       "notes-gone",
-      { "SKILL.md": "what the removal kept\n" },
+      { "SKILL.md": "what the deletion kept\n" },
       { name: "notes", gone: true },
     );
     mountSkillsPage(shell, "team", "viewer");
@@ -309,81 +279,45 @@ describe("the Skills page for a viewer of the team", () => {
     await expectLocked(
       user,
       within(dialog).getByRole("button", { name: "Restore" }),
+      VIEWER_LOCK,
     );
 
     expect(shell.writes()).toEqual([]);
   });
 });
 
-describe("the count of a partly imported repository, for a viewer", () => {
-  it("is plain words, and no way into Add skill", async () => {
-    const shell = shellOf(notes({}));
-    shell.repositories = [importedRepository()];
-    mountSkillsPage(shell, "team", "viewer");
-
-    await openSettingsTab();
-
-    expect(await screen.findByText("12 of 40 skills")).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: "12 of 40 skills" }),
-    ).toBeNull();
-  });
-});
-
-describe("where a viewer's seat locks nothing", () => {
-  it("leaves a team's skill open in the viewer's Personal", async () => {
-    mountSkillsPage(shellOf(notes({})), "personal", "viewer");
-    const user = userEvent.setup();
-    await addSkillComesOn();
-    const dialog = await openSkill(user, "notes");
-
-    expect(isOpen(appliesToOf(dialog))).toBe(true);
-    expect(isOpen(await restoreThisVersionOf(user, dialog))).toBe(true);
-    const menu = await openMoreMenu(user, dialog);
-    expect(isOpen(within(menu).getByRole("menuitem", { name: "Remove" }))).toBe(
-      true,
-    );
-  });
-
-  it.each([
-    { state: "Supervised", fields: { mode: "supervised" as const } },
-    {
-      state: "for everybody",
-      fields: {
+describe("a viewer's Personal", () => {
+  it("has a team's skill as the team's page has it, and Add skill on", async () => {
+    const shell = shellOf(
+      notes({
+        owner: { kind: "team", name: "Acme", environmentId: ENVIRONMENT_ID },
         inUse: {
           version: "v2",
           name: "notes",
           description: null,
-          places: [{ kind: "all_users" as const }],
+          places: [{ kind: "all_users" }],
           changedAt: minutesAgo(10),
         },
-      },
-    },
-  ])(
-    "asks there before removing a team's skill that is $state, without saying what the store will refuse",
-    async ({ fields }) => {
-      const shell = shellOf(
-        notes({
-          owner: { kind: "team", name: "Acme", environmentId: ENVIRONMENT_ID },
-          ...fields,
-        }),
-      );
-      mountSkillsPage(shell, "personal", "viewer");
-      const user = userEvent.setup();
-      await addSkillComesOn();
-      const dialog = await openSkill(user, "notes");
-      const menu = await openMoreMenu(user, dialog);
+      }),
+    );
+    mountSkillsPage(shell, "personal", "viewer");
+    const user = userEvent.setup();
+    await addSkillComesOn();
+    const dialog = await openSkill(user, "notes");
 
-      await user.click(within(menu).getByRole("menuitem", { name: "Remove" }));
+    await expectLocked(user, appliesToOf(dialog), ADMINS_ONLY);
+    await expectLocked(
+      user,
+      await restoreThisVersionOf(user, dialog),
+      ADMINS_ONLY,
+    );
+    await expectBinLocked(user, dialog, "notes");
+    expect(shell.writes()).toEqual([]);
+  });
+});
 
-      const question = await screen.findByRole("dialog", {
-        name: "Remove notes?",
-      });
-      expect(within(question).queryByText(/admin|Agents/)).toBeNull();
-    },
-  );
-
-  it("leaves a person's own Personal open while the window's computer is a team's, though the page says View only", async () => {
+describe("where a viewer's seat locks nothing", () => {
+  it("leaves a person's own Personal open while the window's computer is a team's", async () => {
     vi.spyOn(AuthService.prototype, "fetchRegisteredHosts").mockResolvedValue({
       hosts: [
         {
@@ -401,24 +335,20 @@ describe("where a viewer's seat locks nothing", () => {
       "environment.host.list": () => ({ hosts: [] }),
     });
     const user = userEvent.setup();
-    expect(
-      (await screen.findAllByText(/^in Personal\b.*· View only$/)).length,
-    ).toBeGreaterThan(0);
     await addSkillComesOn();
     const dialog = await openSkill(user, "notes");
     expect(isOpen(appliesToOf(dialog))).toBe(true);
 
-    const menu = await openMoreMenu(user, dialog);
-    await user.click(within(menu).getByRole("menuitem", { name: "Remove" }));
+    await user.click(binOf(dialog, "notes"));
     await user.click(
       within(
-        await screen.findByRole("dialog", { name: "Remove notes?" }),
-      ).getByRole("button", { name: "Remove" }),
+        await screen.findByRole("dialog", { name: "Delete notes?" }),
+      ).getByRole("button", { name: "Delete" }),
     );
 
-    await findNotice("Removed");
+    await findNotice("Deleted");
     expect(shell.writes()).toEqual([
-      { kind: "delete", skillId: "notes", base: "v2", reason: "Removed" },
+      { kind: "delete", skillId: "notes", base: "v2", reason: "Deleted" },
     ]);
   });
 
@@ -434,7 +364,7 @@ describe("where a viewer's seat locks nothing", () => {
 
     await addSkillComesOn();
 
-    expect(isOpen(appliesToOf(await openSkill(user, "notes")))).toBe(true);
+    expect(isOpen(binOf(await openSkill(user, "notes"), "notes"))).toBe(true);
   });
 
   it("lifts the lock once the list of environments cannot be read again", async () => {
@@ -490,28 +420,38 @@ describe("someone made a viewer while the page is open", () => {
     expect(isOff(addSkillButton())).toBe(true);
   });
 
-  it.each(["notes", "traycer-notes"])(
-    "has the open question to remove %s closed and Remove turned off",
-    async (name) => {
-      const shell = shellOf(notes({}));
-      shell.traycerSkills = [traycerSkill({ name: "traycer-notes" })];
-      const { becomeViewer } = mountAsEditor(shell);
-      const user = userEvent.setup();
-      const dialog = await openSkill(user, name);
-      const menu = await openMoreMenu(user, dialog);
-      await user.click(within(menu).getByRole("menuitem", { name: "Remove" }));
-      await screen.findByRole("dialog", { name: `Remove ${name}?` });
+  it("has the open question to delete a skill closed and Delete turned off", async () => {
+    const shell = shellOf(notes({}));
+    const { becomeViewer } = mountAsEditor(shell);
+    const user = userEvent.setup();
+    const dialog = await openSkill(user, "notes");
+    await user.click(binOf(dialog, "notes"));
+    await screen.findByRole("dialog", { name: "Delete notes?" });
 
-      await becomeViewer();
+    await becomeViewer();
 
-      await waitFor(() => {
-        expect(
-          screen.queryByRole("dialog", { name: `Remove ${name}?` }),
-        ).toBeNull();
-      });
-      await expectRemoveLocked(user, dialog);
-      expect(shell.writes()).toEqual([]);
-      expect(shell.callsTo("traycer-skill")).toEqual([]);
-    },
-  );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Delete notes?" }),
+      ).toBeNull();
+    });
+    await expectBinLocked(user, dialog, "notes");
+    expect(shell.writes()).toEqual([]);
+  });
+
+  it("has the switch of one of Traycer's skills turned off", async () => {
+    const shell = shellOf(notes({}));
+    shell.traycerSkills = [traycerSkill({ name: "traycer-notes" })];
+    const { becomeViewer } = mountAsEditor(shell);
+    const user = userEvent.setup();
+    const dialog = await openSkill(user, "traycer-notes");
+    const onOff = within(dialog).getByRole("switch", { name: "traycer-notes" });
+    expect(isOpen(onOff)).toBe(true);
+
+    await becomeViewer();
+
+    await waitFor(() => expect(isOff(onOff)).toBe(true));
+    await expectLocked(user, onOff, VIEWER_LOCK);
+    expect(shell.callsTo("traycer-skill")).toEqual([]);
+  });
 });

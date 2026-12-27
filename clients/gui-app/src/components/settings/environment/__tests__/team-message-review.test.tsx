@@ -552,6 +552,36 @@ describe("TeamMessageReview", () => {
       expect((await instructions()).value).toBe("");
     });
 
+    it.each([
+      ["empty", ""],
+      ["only spaces", "  "],
+    ])(
+      "saves an emptied field (%s) as a reset, through the confirm dialog",
+      async (_, text) => {
+        const { authn } = mountReview(teamSource("admin"), SAVED);
+        await userEvent.clear(await instructions());
+        if (text !== "") await userEvent.type(await instructions(), text);
+
+        await userEvent.click(save());
+        const dialog = await screen.findByTestId("confirm-destructive-dialog");
+        expect(authn.puts).toEqual([]);
+        await userEvent.click(
+          within(dialog).getByRole("button", { name: "Reset" }),
+        );
+
+        await waitFor(() => {
+          expect(authn.policy.guide).toBeNull();
+        });
+        expect(authn.puts).toEqual([
+          { revision: "3", change: { kind: "reset_guide" } },
+        ]);
+        await waitFor(() => {
+          expect(instructionsValue()).toBe("");
+        });
+        expect(save().hasAttribute("disabled")).toBe(true);
+      },
+    );
+
     it("leaves Reset disabled while no instructions are saved, even with a draft", async () => {
       mountReview(teamSource("admin"), { ...SAVED, guide: null });
       await replaceInstructions("A draft.");
@@ -990,6 +1020,27 @@ describe("TeamMessageReview", () => {
       ]);
       expect(authn.policy.guide).toBe("Theirs.");
       expect(instructionsValue()).toBe("My draft.");
+      expect(screen.queryByTestId("team-message-review-unsaved")).toBeNull();
+    });
+
+    it("shows another Admin's instructions when they refuse the save of an emptied field", async () => {
+      const { harness, authn } = mountReview(teamSource("admin"), SAVED);
+      await userEvent.clear(await instructions());
+      authn.policy = { ...SAVED, guide: "Theirs.", revision: "4" };
+      await refetchPolicy(harness);
+
+      await userEvent.click(save());
+      await screen.findByTestId("confirm-destructive-dialog");
+      await confirmReset();
+
+      expect(
+        await screen.findByText(/Changed by another member/u),
+      ).toBeTruthy();
+      expect(authn.puts).toEqual([
+        { revision: "3", change: { kind: "reset_guide" } },
+      ]);
+      expect(authn.policy.guide).toBe("Theirs.");
+      expect(instructionsValue()).toBe("Theirs.");
       expect(screen.queryByTestId("team-message-review-unsaved")).toBeNull();
     });
 

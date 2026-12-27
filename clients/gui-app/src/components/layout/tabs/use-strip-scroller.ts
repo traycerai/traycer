@@ -100,21 +100,8 @@ export function useStripScroller(input: {
     },
     [],
   );
-  // The other way a whole tab becomes a clipped one, with no activation to key
-  // on: the strip shrinks under it - a window resize, a panel opening beside
-  // it, a collapse. Writing the scroll offset changes no box, so this cannot
-  // re-enter.
-  useEffect(() => {
-    const scroller = scrollerRef.current;
-    if (scroller === null) return;
-    const observer = new ResizeObserver(() => {
-      revealActiveMember();
-    });
-    observer.observe(scroller);
-    return () => {
-      observer.disconnect();
-    };
-  }, [revealActiveMember]);
+  // An empty strip can mount its scroller later without changing the axis.
+  const resizeObserver = useRef<ResizeObserver | null>(null);
   // Trailing slot: the strip's empty space after the last item accepts drops
   // at index `itemCount` (both reorder and tear-off).
   const trailingSlotData = useMemo<HeaderTabSlotDropData>(
@@ -136,10 +123,14 @@ export function useStripScroller(input: {
   return useCallback(
     (node: HTMLDivElement | null): void => {
       trailingSlotRef(node);
+      resizeObserver.current?.disconnect();
       scrollerRef.current = node;
+      resizeObserver.current =
+        node === null ? null : new ResizeObserver(revealActiveMember);
+      if (node !== null) resizeObserver.current?.observe(node);
       if (extraRef !== null) extraRef(node);
     },
-    [trailingSlotRef, extraRef],
+    [trailingSlotRef, extraRef, revealActiveMember],
   );
 }
 
@@ -148,7 +139,7 @@ export function useStripScroller(input: {
  * second reading of `activeItemId` that could disagree with the tab that drew
  * itself active. Exactly one node inside the scroller carries it: a split
  * group's halves are selected only while the group itself holds the
- * selection, and Home is drawn outside the scroller. A member is a child of
+ * selection. A member is a child of
  * the scroller, or of a section the strip draws a run of members in
  * (`data-strip-section`), so a tall section never stands in for the row
  * selected in it. `null` mid-drag: the

@@ -1,3 +1,4 @@
+import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   hostOsOfPlatform,
@@ -28,7 +29,10 @@ import {
 } from "@/hooks/auth/use-host-policy-write-route";
 import { answeredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
 import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
-import type { HostsListSegment } from "@/stores/settings/hosts-page-store";
+import type {
+  HostsListFold,
+  HostsListSegment,
+} from "@/stores/settings/hosts-page-store";
 
 export type HostSandboxBucket = "awake" | "suspended" | "offline" | "excluded";
 
@@ -101,7 +105,7 @@ export interface HostListRowItem {
   readonly displayLabel: string;
   readonly kind: "computer" | "sandbox";
   readonly isStillLocal: boolean;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
   readonly platformLabel: string | null;
   readonly dotTone: "online" | "idle" | "offline";
   readonly isOnline: boolean;
@@ -548,16 +552,32 @@ function resolveSandboxDisplayStatus(
 function resolveComputerDisplayStatus(
   scopeHost: HostScopeOption | undefined,
   record: EnvironmentHostSummary | undefined,
-  isThisMac: boolean,
+  localLabel: string | null,
 ): {
-  readonly dotTone: "online" | "offline";
+  readonly dotTone: HostListRowItem["dotTone"];
   readonly isOnline: boolean;
   readonly statusWord: string | null;
 } {
   const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
+  if (scopeHost?.settingUp) {
+    return { dotTone: "idle", isOnline, statusWord: "Setting up" };
+  }
+  if (scopeHost?.health.state === "update-required") {
+    // Version is independent of liveness. Only a positive report can put
+    // this remote computer in the batch update.
+    const status = scopeHost.item?.status;
+    return {
+      dotTone: "idle",
+      isOnline:
+        !scopeHost.isLocalMachine &&
+        status?.connectivity === "connectable" &&
+        status.clientCloud !== "down",
+      statusWord: scopeHost.health.label,
+    };
+  }
   let statusWord: string | null = null;
-  if (isThisMac) {
-    statusWord = "This Mac";
+  if (localLabel !== null) {
+    statusWord = localLabel;
   } else if (!isOnline) {
     statusWord = "Offline";
   }
@@ -626,7 +646,7 @@ function resolveRowIdentity(input: {
   readonly shortId: string;
   readonly isDuplicateName: boolean;
   readonly displayLabel: string;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
 } {
   const { ctx, hostId, explicitLocalName, scopeHost, sbSummary, record } =
     input;
@@ -645,14 +665,18 @@ function resolveRowIdentity(input: {
   const displayLabel = idInfo.isDuplicateName
     ? `${name} · ${idInfo.shortId}`
     : name;
-  const isThisMac =
+  const isLocal =
     scopeHost?.isLocalMachine === true || ctx.fallbackThisMacIds.has(hostId);
   return {
     name,
     shortId: idInfo.shortId,
     isDuplicateName: idInfo.isDuplicateName,
     displayLabel,
-    isThisMac,
+    localLabel: isLocal
+      ? thisComputerLabel(
+          hostOsOfPlatform(scopeHost?.platform ?? record?.hostPlatform ?? null),
+        )
+      : null,
   };
 }
 
@@ -737,7 +761,7 @@ function resolveRowDisplayStatus(input: {
   readonly isAutomationSandbox: boolean;
   readonly scopeHost: HostScopeOption | undefined;
   readonly record: EnvironmentHostSummary | undefined;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
 }): {
   readonly dotTone: "online" | "idle" | "offline";
   readonly isOnline: boolean;
@@ -753,7 +777,7 @@ function resolveRowDisplayStatus(input: {
   return resolveComputerDisplayStatus(
     input.scopeHost,
     input.record,
-    input.isThisMac,
+    input.localLabel,
   );
 }
 
@@ -816,7 +840,7 @@ function buildSingleHostRow(
     isAutomationSandbox,
     scopeHost,
     record,
-    isThisMac: identity.isThisMac,
+    localLabel: identity.localLabel,
   });
   const versions = resolveRowVersions(scopeHost, record);
   const policyRoute = resolveRowPolicyRoute(ctx, hostId, isSandbox, scopeHost);
@@ -896,7 +920,7 @@ function withFailedRead(
   row: HostListRowItem,
   statusUnavailable: boolean,
 ): HostListRowItem {
-  return statusUnavailable && row.isOnline
+  return statusUnavailable && row.dotTone === "online"
     ? { ...row, dotTone: "idle", statusWord: "Can't reach", canUpdate: false }
     : row;
 }
@@ -950,7 +974,8 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
       envHosts.push(withFailedRead(row, unavailableMemberIds.has(hostId)));
   }
   envHosts.sort(
-    (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
+    (left, right) =>
+      Number(right.localLabel !== null) - Number(left.localLabel !== null),
   );
 
   const stillLocalHosts: HostListRowItem[] = [];
@@ -969,7 +994,8 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
     );
   }
   stillLocalHosts.sort(
-    (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
+    (left, right) =>
+      Number(right.localLabel !== null) - Number(left.localLabel !== null),
   );
 
   return { envHosts, stillLocalHosts, latestVersion: highestLatest };
@@ -1011,6 +1037,13 @@ export type HostsVirtualItem =
       readonly kind: "more-local-offline";
       readonly key: string;
       readonly hiddenCount: number;
+    }
+  | {
+      /** Folds an opened group back to what it showed at first. */
+      readonly kind: "fold-group";
+      readonly key: string;
+      readonly group: HostsListFold;
+      readonly label: string;
     }
   | {
       readonly kind: "empty";
@@ -1272,15 +1305,22 @@ function buildSandboxesSegmentItems(input: {
     ? suspended
     : suspended.slice(0, SUSPENDED_SANDBOXES_INITIAL_LIMIT);
   appendPlainHostItems(virtualItems, shownSuspended);
-  if (
-    !input.suspendedExpanded &&
-    suspended.length > SUSPENDED_SANDBOXES_INITIAL_LIMIT
-  ) {
-    virtualItems.push({
-      kind: "more-suspended",
-      key: "more-suspended",
-      hiddenCount: suspended.length - SUSPENDED_SANDBOXES_INITIAL_LIMIT,
-    });
+  if (suspended.length > SUSPENDED_SANDBOXES_INITIAL_LIMIT) {
+    // One key for both, so the row pressed keeps the focus.
+    virtualItems.push(
+      input.suspendedExpanded
+        ? {
+            kind: "fold-group",
+            key: "more-suspended",
+            group: "suspended",
+            label: "Show less",
+          }
+        : {
+            kind: "more-suspended",
+            key: "more-suspended",
+            hiddenCount: suspended.length - SUSPENDED_SANDBOXES_INITIAL_LIMIT,
+          },
+    );
   }
 
   if (input.offlineSandboxes.length > 0) {
@@ -1301,6 +1341,19 @@ function buildSandboxesSegmentItems(input: {
         kind: "more-offline-sandboxes",
         key: "more-offline-sandboxes",
         label: input.offlineShown > 0 ? `${remaining} more` : "Show",
+      });
+    }
+    if (input.offlineShown > 0) {
+      virtualItems.push({
+        kind: "fold-group",
+        // With none left to show, it stands where Show will: one key, so the
+        // row pressed keeps the focus.
+        key:
+          input.offlineSandboxes.length > input.offlineShown
+            ? "fold-offline-sandboxes"
+            : "more-offline-sandboxes",
+        group: "offline-sandboxes",
+        label: "Hide",
       });
     }
     if (input.removableCount > 0) {
@@ -1356,12 +1409,21 @@ function buildComputersSegmentItems(input: {
     appendPlainHostItems(virtualItems, shownLocal);
     const hiddenOfflineLocal =
       input.stillLocalHosts.length - onlineLocal.length;
-    if (!input.localOfflineShown && hiddenOfflineLocal > 0) {
-      virtualItems.push({
-        kind: "more-local-offline",
-        key: "more-local-offline",
-        hiddenCount: hiddenOfflineLocal,
-      });
+    if (hiddenOfflineLocal > 0) {
+      virtualItems.push(
+        input.localOfflineShown
+          ? {
+              kind: "fold-group",
+              key: "more-local-offline",
+              group: "local-offline",
+              label: `Hide ${hiddenOfflineLocal} offline`,
+            }
+          : {
+              kind: "more-local-offline",
+              key: "more-local-offline",
+              hiddenCount: hiddenOfflineLocal,
+            },
+      );
     }
   }
   return virtualItems;

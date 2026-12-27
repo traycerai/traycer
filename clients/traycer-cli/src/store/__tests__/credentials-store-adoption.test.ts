@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import {
   SIGN_OUT_ARMS,
   standSignOutArm,
 } from "../../internal/__tests__/sign-out-arms-test-support";
+import { disposeAndRemoveCredentialsDirectory } from "../../internal/__tests__/credentials-reserve-test-support";
 import type { Environment } from "../../runner/environment";
 import {
   createCliCredentialsStore,
@@ -34,6 +35,20 @@ const authn = vi.hoisted(() => ({
     | { readonly kind: "rejected" }
   >,
 }));
+
+const createdStores = vi.hoisted(() => [] as CredentialsMutationStore[]);
+
+vi.mock("../credentials-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../credentials-store")>();
+  return {
+    ...actual,
+    createCliCredentialsStore: () => {
+      const real = actual.createCliCredentialsStore();
+      createdStores.push(real);
+      return real;
+    },
+  };
+});
 
 vi.mock("../paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../paths")>();
@@ -134,13 +149,13 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  authn.path = "";
-  await rm(workDir, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 50,
-  });
+  const dir = workDir;
+  workDir = "";
+  try {
+    await disposeAndRemoveCredentialsDirectory(dir, createdStores.splice(0));
+  } finally {
+    authn.path = "";
+  }
 });
 
 describe("the lease follows the credentials file through one serialised path", () => {

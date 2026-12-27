@@ -17,8 +17,6 @@ import {
 import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
 import { mayChangeConfiguration } from "@/components/settings/environment/configuration-source";
 import { SettingsGroup } from "@/components/settings/settings-group";
-import { TeamChatAutoArchiveRow } from "@/components/settings/environment/team-chat-auto-archive-row";
-import type { SandboxDefaultsEnvironment } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { useSettingsRowDescriptionId } from "@/components/settings/settings-row-description";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -92,30 +90,16 @@ function afterHours(hours: number): string {
  * whole value.
  *
  * Read and written by the app itself on the viewer's sign-in
- * (`useConfigurationItemMutations`). Keyed by the viewer, as the
- * auto-archive row is: the save in flight and its outcome belong to the
- * person using the page, so an account switch with Settings open starts the
- * page over instead of showing the outgoing account's save.
+ * (`useConfigurationItemMutations`). Keyed by the viewer: the save in flight
+ * and its outcome belong to the person using the page, so an account switch
+ * with Settings open starts the page over instead of showing the outgoing
+ * account's save.
  */
 export function StoragePolicySection(props: {
   readonly pick: Exclude<EnvironmentPick, { readonly kind: "local" }>;
 }): ReactNode {
   const viewerUserId = useCloudChatViewerId();
   return <StoragePolicySectionBody key={viewerUserId} pick={props.pick} />;
-}
-
-/** A team's own auto-archive row; Personal has none. */
-function TeamAutoArchive(props: {
-  readonly pick: Exclude<EnvironmentPick, { readonly kind: "local" }>;
-  readonly environment: SandboxDefaultsEnvironment | null;
-}): ReactNode {
-  if (props.pick.kind !== "team") return null;
-  return (
-    <TeamChatAutoArchiveRow
-      environmentId={props.pick.environmentId}
-      role={props.environment?.role ?? null}
-    />
-  );
 }
 
 function StoragePolicySectionBody(props: {
@@ -307,7 +291,6 @@ function StoragePolicySectionBody(props: {
         dataTestId={undefined}
         fill={false}
       >
-        <TeamAutoArchive pick={props.pick} environment={environment} />
         <SettingsRow
           row={STORAGE.definitions.fileEditSnapshotWindow}
           control={

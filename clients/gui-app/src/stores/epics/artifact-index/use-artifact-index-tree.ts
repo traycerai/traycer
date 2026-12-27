@@ -90,6 +90,8 @@ function applyLevelWindows(
  * Readers: the sidebar's artifact tree on the index lane and the phone
  * switcher's artifact list, each from the task root with its own expansion,
  * and the child index under an artifact's body, from that artifact.
+ *
+ * The session records these holds while its outbound plan is frozen.
  */
 export function useArtifactIndexTree(
   session: ArtifactIndexSession | null,

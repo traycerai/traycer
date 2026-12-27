@@ -120,7 +120,13 @@ test("tabs at the top, under the mobile header of a narrow window, draw no sound
   page,
 }) => {
   await page.setViewportSize({ width: 700, height: 800 });
-  // This fixture is a development build, which offers a soundtrack.
+  // A staging desktop's source bridge, so the build offers a soundtrack.
+  await page.addInitScript(() => {
+    Reflect.set(window, "runnerHost", {
+      soundtrackSourceAvailable: true,
+      readSoundtrackSet: () => Promise.resolve({ kind: "unavailable" }),
+    });
+  });
   await open(page, "placement=top");
 
   await expect(page.getByTestId("mobile-nav-trigger")).toBeVisible();
@@ -537,11 +543,11 @@ test("side tabs in a browser window start the content at the top, and nothing co
   expect(drags).toBe(0);
 });
 
-// The task list's controls: back, forward, the bell, History and "Hide the
-// task list" last, at the end of one row; at the largest type size in the
-// narrowest list the arrows take a line of their own. Under a macOS title band
-// the band keeps its height and is never narrower than 314px, with 24px left
-// to drag by.
+// The task list's controls in one row: back and forward at its start, then the
+// bell, History and "Hide the task list" last, at its end; at the largest type
+// size in the narrowest list the arrows take a line of their own, above. Under
+// a macOS title band the band keeps its height and is never narrower than
+// 314px, with 24px left to drag by.
 //
 // Pictures: each case attaches the task list's top.
 // TASK_LIST_TOP_SHOTS_DIR=<dir> also writes them into <dir>.
@@ -625,6 +631,24 @@ async function listControlBoxes(page: Page): Promise<{
     bell: await boxOf(controls.bell),
     history: await boxOf(controls.history),
     toggle: await boxOf(controls.toggle),
+  };
+}
+
+/** Where a row's content starts and ends on screen: its box less its padding. */
+async function contentEdges(
+  row: Locator,
+): Promise<{ readonly start: number; readonly end: number }> {
+  const box = await boxOf(row);
+  const padding = await row.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return {
+      left: Number.parseFloat(style.paddingLeft) || 0,
+      right: Number.parseFloat(style.paddingRight) || 0,
+    };
+  });
+  return {
+    start: box.x + padding.left,
+    end: box.x + box.width - padding.right,
   };
 }
 
@@ -758,7 +782,7 @@ const NEEDS_YOU_BADGE = '[data-testid="notifications-needs-you-badge"]';
 
 for (const topCase of TOP_CASES) {
   test.describe(`task list top, ${topCase.name}`, () => {
-    test("bell and History sit directly before the collapse toggle in one row, in screen order and in tab order", async ({
+    test("back and forward start the row, and bell, History and the collapse toggle end it, in screen order and in tab order", async ({
       page,
     }) => {
       await openTop(page, topCase);
@@ -772,6 +796,15 @@ for (const topCase of TOP_CASES) {
       expect(forward.x + forward.width).toBeLessThanOrEqual(bell.x);
       expect(bell.x + bell.width).toBeLessThanOrEqual(history.x);
       expect(history.x + history.width).toBeLessThanOrEqual(toggle.x);
+      // The arrows meet the row's start and the toggle its end, so the row's
+      // spare room is between the two groups.
+      const content = await contentEdges(
+        page.getByTestId(
+          topCase.band ? "side-strip-title-row" : "side-strip-list-controls",
+        ),
+      );
+      expect(Math.abs(back.x - content.start)).toBeLessThan(1);
+      expect(Math.abs(toggle.x + toggle.width - content.end)).toBeLessThan(1);
 
       // Back and forward are disabled while the fixture has nothing to go
       // back or forward to, so they take no Tab stop: their place in the tab
@@ -883,7 +916,7 @@ for (const topCase of TOP_CASES) {
     });
 
     if (topCase.band) {
-      test("the title band is 40px, a drag area with the bell, History and toggle inside it, clear of the traffic lights, no-drag, and 24px or more to drag by", async ({
+      test("the title band is 40px, a drag area with the five controls inside it, clear of the traffic lights, no-drag, and 24px or more to drag by", async ({
         page,
       }) => {
         await openTop(page, topCase);
@@ -895,15 +928,28 @@ for (const topCase of TOP_CASES) {
         const leadingInset = await bandLocator.evaluate(
           (node) => Number.parseFloat(getComputedStyle(node).paddingLeft) || 0,
         );
-        const { bell, history, toggle } = await listControlBoxes(page);
-        for (const box of [bell, history, toggle]) {
+        const { back, forward, bell, history, toggle } =
+          await listControlBoxes(page);
+        for (const box of [back, forward, bell, history, toggle]) {
           expect(box.x).toBeGreaterThanOrEqual(band.x + leadingInset);
           expect(box.x + box.width).toBeLessThanOrEqual(band.x + band.width);
           expect(box.y).toBeGreaterThanOrEqual(band.y);
           expect(box.y + box.height).toBeLessThanOrEqual(band.y + band.height);
         }
-        expect(await effectiveAppRegionOf(controls.bell)).toBe("no-drag");
-        expect(await effectiveAppRegionOf(controls.history)).toBe("no-drag");
+        for (const control of [
+          controls.back,
+          controls.forward,
+          controls.bell,
+          controls.history,
+          controls.toggle,
+        ]) {
+          expect(await effectiveAppRegionOf(control)).toBe("no-drag");
+        }
+        expect(
+          await effectiveAppRegionOf(
+            page.getByTestId("side-strip-title-band-gap"),
+          ),
+        ).toBe("drag");
         expect(
           (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
         ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX);
@@ -976,7 +1022,7 @@ test("the bell's mark stays clear of History beside it, a dot or a count", async
   }
 });
 
-test("at the narrowest width without a band the controls share one row at its end, Hide the task list still last", async ({
+test("at the narrowest width without a band the controls share one row, back at its start and Hide the task list last at its end", async ({
   page,
 }, testInfo) => {
   await open(page, "placement=left&account=1&history=1");
@@ -987,15 +1033,11 @@ test("at the narrowest width without a band the controls share one row at its en
   }
   expect(forward.x + forward.width).toBeLessThanOrEqual(bell.x);
   expect(history.x + history.width).toBeLessThanOrEqual(toggle.x);
-  // At the end: the toggle's right edge meets the row's content edge.
-  const rowLocator = page.getByTestId("side-strip-list-controls");
-  const row = await boxOf(rowLocator);
-  const inset = await rowLocator.evaluate(
-    (node) => Number.parseFloat(getComputedStyle(node).paddingRight) || 0,
+  const content = await contentEdges(
+    page.getByTestId("side-strip-list-controls"),
   );
-  expect(
-    Math.abs(row.x + row.width - inset - (toggle.x + toggle.width)),
-  ).toBeLessThan(1);
+  expect(Math.abs(back.x - content.start)).toBeLessThan(1);
+  expect(Math.abs(toggle.x + toggle.width - content.end)).toBeLessThan(1);
   await pictureTop(page, testInfo, "task-list-top-narrow");
 });
 
@@ -1086,8 +1128,8 @@ for (const fontPx of [16, 20] as const) {
 }
 
 // With no band, at the largest interface size and the narrowest strip, the
-// five end controls may not fit one line: the arrows take one line and the
-// bell, History and toggle the line below, at the end, inside the strip.
+// five controls may not fit one line: the arrows take one line, at its start,
+// and the bell, History and toggle the line below, at its end, inside the strip.
 for (const placement of ["left", "right"]) {
   test(`with no title band, a 20px root font and a stored 192, the controls stay inside the ${placement} strip, the toggle last at the end of its line, with the bell and History on its row`, async ({
     page,
@@ -1115,11 +1157,16 @@ for (const placement of ["left", "right"]) {
         true,
       );
     }
-    // At the end of its line: the end group's right edge meets the row's.
-    const end = await boxOf(page.getByTestId("side-strip-list-controls-end"));
-    expect(
-      Math.abs(end.x + end.width - (toggle.x + toggle.width)),
-    ).toBeLessThan(1.5);
+    // The arrows' own line is above the others and starts the row; the toggle
+    // ends the line below.
+    const content = await contentEdges(
+      page.getByTestId("side-strip-list-controls"),
+    );
+    expect(overlapVertically(back, forward)).toBe(true);
+    expect(back.x + back.width).toBeLessThanOrEqual(forward.x);
+    expect(forward.y + forward.height).toBeLessThanOrEqual(toggle.y);
+    expect(Math.abs(back.x - content.start)).toBeLessThan(1);
+    expect(Math.abs(toggle.x + toggle.width - content.end)).toBeLessThan(1);
   });
 }
 

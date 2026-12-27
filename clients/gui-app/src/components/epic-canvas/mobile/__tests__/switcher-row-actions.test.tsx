@@ -56,6 +56,13 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  serveArtifactShare,
+  SHARE_METHODS,
+  type ShareHost,
+} from "@/components/epic-canvas/artifact-share/__tests__/artifact-share-rig";
+import { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
+import { createArtifactShareServer } from "@/components/epic-canvas/artifact-share/test-support/artifact-share-server";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -73,7 +80,7 @@ const {
     deleteChatMutate: vi.fn(),
     deleteArtifactMutate: vi.fn(),
     exportMutate,
-    renameArtifactMutate: vi.fn(),
+    renameArtifactMutate: vi.fn(() => Promise.resolve({ updated: true })),
     // A hook the row's menu body calls on mount, so its call count says
     // whether the body is mounted.
     useEpicExportArtifacts: vi.fn(() => ({
@@ -129,7 +136,7 @@ vi.mock("@/hooks/epic/use-epic-node-mutations", async (importOriginal) => {
         : { mutate: deleteArtifactMutate, isPending: false };
     },
     useEpicRenameArtifact: () => ({
-      mutate: renameArtifactMutate,
+      mutateAsync: renameArtifactMutate,
       isPending: false,
     }),
   };
@@ -266,6 +273,7 @@ describe("SwitcherRowActions chat delete", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        artifactType={null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -284,6 +292,56 @@ describe("SwitcherRowActions chat delete", () => {
       hostId: HOST_B,
     });
   });
+
+  it.each([
+    {
+      kind: "worker",
+      chatKind: "agent",
+      parentId: null,
+      noun: "worker",
+    },
+    {
+      kind: "unclassified chat",
+      chatKind: undefined,
+      parentId: "unresolved-parent",
+      noun: "agent",
+    },
+  ] as const)(
+    "names the $kind in its delete dialog",
+    ({ chatKind, parentId, noun }) => {
+      handle.store.setState({
+        chats: {
+          byId: {
+            [NODE_ID]: { ...ownedChat(HOST_B), chatKind, parentId },
+          },
+          allIds: [NODE_ID],
+        },
+      });
+
+      render(
+        <SwitcherRowActions
+          epicId={EPIC_ID}
+          tabId={tabId}
+          kind="chat"
+          nodeId={NODE_ID}
+          name="Shared agent"
+          artifactType={null}
+          pressHandle={null}
+        />,
+        { wrapper: Wrapper },
+      );
+      fireEvent.pointerDown(screen.getByTestId(`switcher-more-${NODE_ID}`), {
+        button: 0,
+      });
+      fireEvent.click(screen.getByTestId(`switcher-delete-${NODE_ID}`));
+
+      expect(
+        within(screen.getByRole("dialog")).getByRole("heading", {
+          name: `Delete ${noun} "Shared agent"?`,
+        }),
+      ).not.toBeNull();
+    },
+  );
 });
 
 describe("SwitcherRowActions chat controls when the owner's computer cannot take them", () => {
@@ -297,6 +355,7 @@ describe("SwitcherRowActions chat controls when the owner's computer cannot take
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        artifactType={null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -456,6 +515,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -529,6 +589,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -562,6 +623,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -591,6 +653,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -613,6 +676,7 @@ describe("artifact export", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        artifactType={null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -644,6 +708,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -677,6 +742,7 @@ describe("artifact export", () => {
           kind="artifact"
           nodeId={ARTIFACT_NODE_ID}
           name="Artifact One"
+          artifactType={kind}
           pressHandle={null}
         />,
         { wrapper: Wrapper },
@@ -695,6 +761,78 @@ describe("artifact export", () => {
       ).toBeNull();
     },
   );
+});
+
+describe("artifact share", () => {
+  afterEach(() => {
+    resetNegotiatedManifests();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  function openMenu(
+    kind: "artifact" | "chat",
+    nodeId: string,
+    environment: "staging" | "production",
+  ): ShareHost {
+    seedArtifact(artifactProjection({ id: ARTIFACT_NODE_ID, kind: "spec" }));
+    const server = createArtifactShareServer({});
+    const host = serveArtifactShare({
+      handle,
+      methods: SHARE_METHODS,
+      read: server.read,
+      update: server.update,
+    });
+    setArtifactSharingDogfoodEnvironment(environment);
+    render(
+      <SwitcherRowActions
+        epicId={EPIC_ID}
+        tabId={tabId}
+        kind={kind}
+        nodeId={nodeId}
+        name="Row"
+        artifactType={kind === "artifact" ? "spec" : null}
+        pressHandle={null}
+      />,
+      { wrapper: host.Wrapper },
+    );
+    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${nodeId}`), {
+      button: 0,
+    });
+    return host;
+  }
+
+  it("opens the share dialog from an artifact row's menu", async () => {
+    openMenu("artifact", ARTIFACT_NODE_ID, "staging");
+    const share = screen.getByRole("menuitem", { name: "Share" });
+    await waitFor(() =>
+      expect(share.hasAttribute("data-disabled")).toBe(false),
+    );
+
+    fireEvent.click(share);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Share artifact",
+    });
+    expect(
+      await within(dialog).findByRole("switch", { name: "Public link" }),
+    ).toBeTruthy();
+  });
+
+  it("has no Share on an artifact row in a production install", () => {
+    const host = openMenu("artifact", ARTIFACT_NODE_ID, "production");
+
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
+    expect(host.queryClient.isFetching()).toBe(0);
+    expect(host.reads).toEqual([]);
+  });
+
+  it("has no Share on an agent row", () => {
+    openMenu("chat", NODE_ID, "staging");
+
+    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
+  });
 });
 
 describe("artifact rename while the field becomes busy", () => {
@@ -717,6 +855,7 @@ describe("artifact rename while the field becomes busy", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -850,6 +989,7 @@ describe("delete disclosure", () => {
         kind={kind}
         nodeId={nodeId}
         name="Row"
+        artifactType={kind === "artifact" ? "spec" : null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -1062,6 +1202,7 @@ it("submits the switcher delete witness for a pool parent with a moved child", a
             kind="artifact"
             nodeId={ARTIFACT_NODE_ID}
             name="Original artifact title"
+            artifactType="spec"
             pressHandle={null}
           />
         </EpicSessionContext.Provider>

@@ -10,25 +10,6 @@ import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 // (`src/__tests__/browser/chat-unlabelled-closed.tsx`) is the real chat tile
 // with fake transports, which record every frame the app sends.
 
-type Answer = {
-  readonly kindlessAreUpdating?: boolean;
-};
-
-declare global {
-  interface Window {
-    __unlabelledClosed?: {
-      readonly ready: boolean;
-      readonly answer: (result: Answer) => void;
-      readonly clearAnswer: () => void;
-      readonly stateKind: (kind: "bot" | "thread") => void;
-      readonly madeHere: () => void;
-      readonly runsOlder: () => void;
-      readonly runsCurrent: () => void;
-      readonly sent: () => ReadonlyArray<string>;
-    };
-  }
-}
-
 // Each names the chat by its kind ("This bot …"), as the task panel reads it.
 const NEUTRAL =
   /^We couldn't load access details for this (bot|thread|agent)\. It's read-only for now\.$/;

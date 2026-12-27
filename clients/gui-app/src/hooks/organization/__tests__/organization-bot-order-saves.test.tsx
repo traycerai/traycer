@@ -9,6 +9,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -41,10 +42,15 @@ import {
   heldBotOrder,
   type BotOrderSave,
 } from "@/hooks/organization/organization-bot-order-edits";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  rememberBotOrders,
+  useRememberedBotOrder,
+} from "@/stores/task-bots/bot-order-memory-store";
 import { toast } from "sonner";
 
 const TASK_ID = "task-a";
@@ -603,6 +609,20 @@ async function renderTaskWithSecondTask(
   await waitFor(() => expect(orderSession()).toBeDefined());
 }
 
+/** The task's order as a window draws it that has only what was saved here. */
+function orderAfterRestart(): ReadonlyArray<string> | null {
+  const key = persistKey(STORE_KEYS.botOrderMemory);
+  act(() => {
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key,
+        newValue: localStorage.getItem(key),
+      }),
+    );
+  });
+  return renderHook(() => useTaskBotOrder(TASK_ID)).result.current;
+}
+
 const originalClient = state.client;
 
 function resetFixture(): void {
@@ -611,6 +631,11 @@ function resetFixture(): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   queryClient.clear();
+  rememberBotOrders(
+    "user-1",
+    [TASK_ID, TASK_B_ID].map((taskId) => ({ taskId, entries: [] })),
+    undefined,
+  );
   state.sessions.length = 0;
   state.refreshes.length = 0;
   state.deferredRefreshes.length = 0;
@@ -830,7 +855,7 @@ describe("organization bot-order provider saves", () => {
       orders,
       view(
         [
-          order(NEW_ENTRIES, "3"),
+          order(SERVED_ENTRIES, "3"),
           orderFor(TASK_B_ID, TASK_B_STREAM_ENTRIES, "2"),
         ],
         {},
@@ -854,6 +879,9 @@ describe("organization bot-order provider saves", () => {
       ),
     );
     expect(botOrderRefreshes()).toHaveLength(refreshCount + 1);
+    expect(
+      renderHook(() => useRememberedBotOrder(TASK_ID)).result.current,
+    ).toEqual(NEW_ENTRIES);
   });
 
   it("keeps an omitted task omitted after the one pool read", async () => {
@@ -983,6 +1011,7 @@ describe("organization bot-order provider saves", () => {
     await waitFor(() =>
       expect(screen.getByTestId("edit").textContent).toBe("disabled"),
     );
+    expect(orderAfterRestart()).toEqual(NEW_ENTRIES);
 
     const label = taskLabel("Failure frame received");
     const message = BOT_ORDER_CONFLICT_MESSAGE;
@@ -999,6 +1028,7 @@ describe("organization bot-order provider saves", () => {
     expect(screen.getByTestId("order").textContent).toBe(
       SERVED_ENTRIES.join(","),
     );
+    expect(orderAfterRestart()).toEqual(SERVED_ENTRIES);
     expect(screen.getByTestId("edit").textContent).toBe("disabled");
     conflictToast(message);
     expect(botOrderRefreshes()).toHaveLength(refreshCount);

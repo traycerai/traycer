@@ -33,6 +33,7 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import { publicIdOfHeldChat } from "@/lib/chats/held-chat-public-id";
 import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -153,14 +154,18 @@ export function useCommGraphJump(
       agent: CommGraphAgentNode,
       place: ChatTranscriptJumpTarget | null,
     ): void => {
-      const records = session?.store.getState().chats.byId ?? {};
-      const ownerUserId = chatRow(records, agent.id)?.userId ?? null;
-      const node = taskChatTileRef({
+      const state = session?.store.getState();
+      const ownerUserId = chatRow(state?.chats.byId ?? {}, agent.id)?.userId ?? null;
+      const address = {
         taskId: epicId,
         chatId: agent.id,
-        name: agent.name,
         ownerHostId: agent.hostId,
         ownerUserId,
+      };
+      const node = taskChatTileRef({
+        ...address,
+        publicId: publicIdOfHeldChat(address, state?.chatRecordRefs),
+        name: agent.name,
         sessionHostId,
       });
       // Every open here is a deliberate action, never a raw click gesture.

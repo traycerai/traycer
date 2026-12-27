@@ -152,7 +152,11 @@ describe.skipIf(process.platform === "win32" || !gitSupportsRepair())(
       gitHome = await realpath(
         await mkdtemp(join(tmpdir(), "traycer-engine-githome-")),
       );
-      await writeFile(join(gitHome, "gitconfig"), "");
+      // A commit's background maintenance can race removal of the fixture.
+      await writeFile(
+        join(gitHome, "gitconfig"),
+        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+      );
     });
 
     afterAll(async () => {

@@ -10,7 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import {
@@ -28,10 +28,14 @@ import {
   courierSegmentKey,
   type CourierThreadMarks,
 } from "@/components/courier/courier-thread-marks";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierBubbleTimeLabel,
+  courierClockLabel,
+} from "@/components/courier/courier-time-label";
 import {
   usedReplyNextSteps,
   UsedReplyNextStepsContext,
+  type UnsentPersonMessage,
 } from "@/components/chat/segments/used-reply-next-steps";
 import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
@@ -1330,7 +1334,7 @@ describe("AssistantMessageBody proposal cards in a bot conversation", () => {
     ).toBeNull();
   });
 
-  it("keeps dismissed proposals visible as settled request bubbles only in Focused", () => {
+  it("keeps dismissed proposals visible as settled requests in both views", () => {
     const segments: ReadonlyArray<MessageSegment> = [
       proposalTool("connector-proposal", {
         connectorProposal: DISMISSED_CONNECTOR_PROPOSAL,
@@ -1361,9 +1365,9 @@ describe("AssistantMessageBody proposal cards in a bot conversation", () => {
         <AssistantMessageBody turnId={null} {...bodyProps({ segments })} />
       </CourierSkinContext>,
     );
-    expect(screen.queryByTestId("connector-proposal")).toBeNull();
-    expect(screen.queryByTestId("trigger-proposal")).toBeNull();
-    expect(screen.queryByText("Dismissed")).toBeNull();
+    expect(screen.getByTestId("connector-proposal")).toBeTruthy();
+    expect(screen.getByTestId("trigger-proposal")).toBeTruthy();
+    expect(screen.getAllByText("Dismissed")).toHaveLength(2);
   });
 });
 
@@ -1575,6 +1579,7 @@ function courierMarksFor(segmentId: string): CourierThreadMarks {
     otherPersonRows: new Map(),
     cardRunTime: new Map(),
     unreadFrom: null,
+    unreadReply: null,
     unreadCount: 0,
     unreadMore: false,
   };
@@ -1618,7 +1623,9 @@ describe("external reply status across Detailed and Courier surfaces", () => {
       const { rerender } = render(externalReplyView(source, surface, "queued"));
       const readVisibleTime = (): string =>
         surface === "Courier"
-          ? screen.getByText(courierClockLabel(COURIER_BUBBLE_AT)).textContent
+          ? screen.getByText(
+              courierBubbleTimeLabel(COURIER_BUBBLE_AT, Date.now()),
+            ).textContent
           : screen.getByTestId("assistant-elapsed-footer").textContent;
       const initialTime = readVisibleTime();
       expect(initialTime).not.toBe("");
@@ -1654,6 +1661,7 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
+    unreadReply: null,
     unreadCount: 0,
     unreadMore: false,
   };
@@ -1683,7 +1691,7 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
   it("is a <time> naming the instant, read after the bubble's text", () => {
     render(<Bubble skin hidden={false} />);
 
-    const time = screen.getByText(courierClockLabel(SENT_AT));
+    const time = screen.getByText(courierBubbleTimeLabel(SENT_AT, Date.now()));
     expect(time.tagName).toBe("TIME");
     expect(time.getAttribute("datetime")).toBe(new Date(SENT_AT).toISOString());
     expect(
@@ -1711,7 +1719,7 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     );
     expect(frame?.style.getPropertyValue("--courier-stamp-min")).toBe("0");
     expect(frame?.style.getPropertyValue("--courier-stamp")).toBe(
-      JSON.stringify(courierClockLabel(SENT_AT)),
+      JSON.stringify(courierBubbleTimeLabel(SENT_AT, Date.now())),
     );
   });
 
@@ -1730,6 +1738,45 @@ describe("the next steps a bot's reply offers", () => {
   const SOURCE = stampedReplySegment("person send", "posted");
   const REPLY_WITH_STEPS: MessageSegment =
     SOURCE.kind === "tool" ? { ...SOURCE, nextSteps: STEPS } : SOURCE;
+  const REPLY_AT_100: MessageSegment =
+    REPLY_WITH_STEPS.kind === "tool"
+      ? { ...REPLY_WITH_STEPS, startedAt: 100 }
+      : REPLY_WITH_STEPS;
+
+  /** The reply in the chat of a busy bot, which queues what is sent. */
+  function BusyChat(props: {
+    readonly surface: ExternalReplySurface;
+    readonly onSend: (option: { id: string; prompt: string }) => boolean;
+  }): ReactNode {
+    const [queued, setQueued] = useState<ReadonlyArray<UnsentPersonMessage>>(
+      [],
+    );
+    const used = usedReplyNextSteps(
+      [{ ...makeMessage(0, "assistant"), segments: [REPLY_AT_100] }],
+      queued,
+    );
+    return (
+      <>
+        <button type="button" onClick={() => setQueued([])}>
+          Cancel queued
+        </button>
+        <UsedReplyNextStepsContext value={used}>
+          {replyView(props.surface, REPLY_AT_100, {
+            canSend: true,
+            onSend: (step) => {
+              const sent = props.onSend(step);
+              if (sent) setQueued([{ text: step.prompt, sentAt: 200 }]);
+              return sent;
+            },
+          })}
+        </UsedReplyNextStepsContext>
+      </>
+    );
+  }
+
+  function isOff(name: string): boolean {
+    return screen.getByRole("button", { name }).hasAttribute("disabled");
+  }
 
   function replyView(
     surface: ExternalReplySurface,
@@ -1758,28 +1805,38 @@ describe("the next steps a bot's reply offers", () => {
   }
 
   it.each(["Courier", "Detailed"] as const)(
-    "send a step as the person's message when clicked in the %s view, then show it used while the others stay usable",
+    "send a step as the person's message when clicked in the %s view, once, then show it used while the others stay usable",
     (surface) => {
       const onSend = vi.fn(() => true);
-      render(replyView(surface, REPLY_WITH_STEPS, { canSend: true, onSend }));
+      render(<BusyChat surface={surface} onSend={onSend} />);
 
+      fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
       fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
 
       expect(onSend).toHaveBeenCalledExactlyOnceWith({
         id: "0",
         prompt: "Go ahead",
       });
-      expect(
-        screen.getByRole<HTMLButtonElement>("button", { name: "Go ahead" })
-          .disabled,
-      ).toBe(true);
-      expect(
-        screen.getByRole<HTMLButtonElement>("button", { name: "Hold off" })
-          .disabled,
-      ).toBe(false);
+      expect(STEPS.map(isOff)).toEqual([true, false]);
       expect(
         screen.getByRole("button", { name: "Copy next step: Hold off" }),
       ).toBeTruthy();
+    },
+  );
+
+  it.each(["Courier", "Detailed"] as const)(
+    "can be pressed again in the %s view once the queued message is cancelled",
+    (surface) => {
+      const onSend = vi.fn(() => true);
+      render(<BusyChat surface={surface} onSend={onSend} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
+      expect(STEPS.map(isOff)).toEqual([true, false]);
+      fireEvent.click(screen.getByRole("button", { name: "Cancel queued" }));
+
+      expect(STEPS.map(isOff)).toEqual([false, false]);
+      fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
+      expect(onSend).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -1838,17 +1895,19 @@ describe("the next steps a bot's reply offers", () => {
   it.each(["Courier", "Detailed"] as const)(
     "show a step the person already sent as used in the %s view, with no click",
     (surface) => {
-      const reply =
-        REPLY_WITH_STEPS.kind === "tool"
-          ? { ...REPLY_WITH_STEPS, startedAt: 100 }
-          : REPLY_WITH_STEPS;
-      const used = usedReplyNextSteps([
-        { ...makeMessage(0, "assistant"), segments: [reply] },
-        { ...makeMessage(1, "user"), content: "Go ahead", createdAt: 200 },
-      ]);
+      const used = usedReplyNextSteps(
+        [
+          { ...makeMessage(0, "assistant"), segments: [REPLY_AT_100] },
+          { ...makeMessage(1, "user"), content: "Go ahead", createdAt: 200 },
+        ],
+        [],
+      );
       render(
         <UsedReplyNextStepsContext value={used}>
-          {replyView(surface, reply, { canSend: true, onSend: () => true })}
+          {replyView(surface, REPLY_AT_100, {
+            canSend: true,
+            onSend: () => true,
+          })}
         </UsedReplyNextStepsContext>,
       );
 

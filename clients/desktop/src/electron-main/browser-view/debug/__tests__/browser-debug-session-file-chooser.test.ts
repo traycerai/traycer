@@ -89,6 +89,7 @@ describe("BrowserDebugSession file chooser interception", () => {
   it("intercepts once on enable when the tab is not on screen", async () => {
     const reading = { value: true };
     const harness = createHarnessWith({
+      isPageChanging: () => false,
       interceptFileChooser: () => reading.value,
     });
 
@@ -100,7 +101,10 @@ describe("BrowserDebugSession file chooser interception", () => {
   });
 
   it("sends nothing on enable when the tab is on screen", async () => {
-    const harness = createHarnessWith({ interceptFileChooser: () => false });
+    const harness = createHarnessWith({
+      isPageChanging: () => false,
+      interceptFileChooser: () => false,
+    });
 
     await harness.session.acquire().ready();
 
@@ -112,6 +116,7 @@ describe("BrowserDebugSession file chooser interception", () => {
   it("sends only the edges of the reading", async () => {
     const reading = { value: true };
     const harness = createHarnessWith({
+      isPageChanging: () => false,
       interceptFileChooser: () => reading.value,
     });
     await harness.session.acquire().ready();
@@ -140,7 +145,10 @@ describe("BrowserDebugSession file chooser interception", () => {
   });
 
   it("sends nothing before a lease is ready", () => {
-    const harness = createHarnessWith({ interceptFileChooser: () => true });
+    const harness = createHarnessWith({
+      isPageChanging: () => false,
+      interceptFileChooser: () => true,
+    });
 
     harness.session.syncFileChooserInterception();
 
@@ -148,7 +156,10 @@ describe("BrowserDebugSession file chooser interception", () => {
   });
 
   it("sends the command again after a detach and a fresh enable", async () => {
-    const harness = createHarnessWith({ interceptFileChooser: () => true });
+    const harness = createHarnessWith({
+      isPageChanging: () => false,
+      interceptFileChooser: () => true,
+    });
     const first = harness.session.acquire();
     await first.ready();
     expect(interceptCommands(harness)).toHaveLength(1);
@@ -164,7 +175,10 @@ describe("BrowserDebugSession file chooser interception", () => {
     ]);
   });
   it("intercepts in a child target's own session when the reading is true", async () => {
-    const harness = createHarnessWith({ interceptFileChooser: () => true });
+    const harness = createHarnessWith({
+      isPageChanging: () => false,
+      interceptFileChooser: () => true,
+    });
     await harness.session.acquire().ready();
     await recordRootFrame(harness);
 
@@ -177,7 +191,10 @@ describe("BrowserDebugSession file chooser interception", () => {
   });
 
   it("sends a child session nothing when the reading is false", async () => {
-    const harness = createHarnessWith({ interceptFileChooser: () => false });
+    const harness = createHarnessWith({
+      isPageChanging: () => false,
+      interceptFileChooser: () => false,
+    });
     await harness.session.acquire().ready();
     await recordRootFrame(harness);
 
@@ -193,6 +210,7 @@ describe("BrowserDebugSession file chooser interception", () => {
   it("applies each edge of the reading to the root and the ready child once", async () => {
     const reading = { value: true };
     const harness = createHarnessWith({
+      isPageChanging: () => false,
       interceptFileChooser: () => reading.value,
     });
     await harness.session.acquire().ready();
@@ -216,6 +234,7 @@ describe("BrowserDebugSession file chooser interception", () => {
   it("gives a child attached after a flip the then-current reading", async () => {
     const reading = { value: true };
     const harness = createHarnessWith({
+      isPageChanging: () => false,
       interceptFileChooser: () => reading.value,
     });
     await harness.session.acquire().ready();
@@ -237,6 +256,7 @@ describe("BrowserDebugSession file chooser interception", () => {
   it("gives a child attached after the root was enabled the reading it has by then", async () => {
     const reading = { value: false };
     const harness = createHarnessWith({
+      isPageChanging: () => false,
       interceptFileChooser: () => reading.value,
     });
     await harness.session.acquire().ready();
@@ -253,6 +273,7 @@ describe("BrowserDebugSession file chooser interception", () => {
   it("keeps one command in flight per child session and ends on the latest reading", async () => {
     const reading = { value: true };
     const harness = createHarnessWith({
+      isPageChanging: () => false,
       interceptFileChooser: () => reading.value,
     });
     const browserDebugger = harness.webContents.debugger;
@@ -290,6 +311,7 @@ describe("BrowserDebugSession file chooser interception", () => {
   it("hands a debugger it did not attach back with interception off, and does not detach it", async () => {
     const reading = { value: true };
     const harness = createHarnessWith({
+      isPageChanging: () => false,
       interceptFileChooser: () => reading.value,
     });
     const browserDebugger = harness.webContents.debugger;
@@ -329,7 +351,10 @@ describe("BrowserDebugSession file chooser interception", () => {
   });
 
   it("turns root interception off when a bare lease keeps the attachment after enable fails", async () => {
-    const harness = createHarnessWith({ interceptFileChooser: () => true });
+    const harness = createHarnessWith({
+      isPageChanging: () => false,
+      interceptFileChooser: () => true,
+    });
     const browserDebugger = harness.webContents.debugger;
     const bare = harness.session.acquireBare();
     await bare.ready();

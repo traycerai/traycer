@@ -282,6 +282,7 @@ function openDirectSession(
   try {
     stream = new BrowserSessionsStreamClient({
       wsStreamClient: transport.wsStreamClient,
+      registerLoginRemoval: transport.registerLoginRemoval,
       scope: args.key.scope,
       callbacks: {
         onServerFrame: (frame) => {

@@ -186,10 +186,16 @@ export function parkedHostStatus(
  * `getByTestId` safe.
  */
 export async function openHostOverviewMenu(): Promise<void> {
+  await openHostHeaderMenu();
+  await screen.findByTestId("host-overview-restart");
+}
+
+/** The same menu on a host that can't be asked: it has no Restart to await. */
+export async function openHostHeaderMenu(): Promise<HTMLElement> {
   fireEvent.pointerDown(await screen.findByTestId("host-overview-menu"), {
     button: 0,
   });
-  await screen.findByTestId("host-overview-restart");
+  return screen.findByRole("menu");
 }
 
 /**

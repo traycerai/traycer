@@ -514,7 +514,7 @@ describe("<AppShell />", () => {
   beforeEach(() => {
     windowHost.runnerHost = {};
     setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
-    // Home hidden and the resource monitor shown are SHIPPED_DEFAULT_VALUES,
+    // The resource monitor is shown by default,
     // and usageHost "status-bar" (the footer) is DEFAULT_ARRANGEMENT. The tabs
     // go across the top here, the header these cases are written about; the
     // shipped left strip has its own cases below (`selectTabStripPlacement`).
@@ -1078,105 +1078,6 @@ describe("<AppShell />", () => {
       });
 
       expect(screen.getByTestId("app-status-bar")).not.toBeNull();
-    });
-  });
-
-  // `TopLevelTabHost` mounts the whole time - `AppShell` renders it directly,
-  // not through the routed `children` this suite otherwise stubs out - so the
-  // Home surface's mount/visibility contract can be exercised through a real
-  // signed-in shell render exactly like every other assertion in this file.
-  describe("Home tab surface", () => {
-    function homeSurface(): HTMLElement {
-      return screen.getByTestId("top-level-surface-home-home");
-    }
-
-    it("mounts the Home surface when the flag is on and Home holds the selection", async () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-
-      queryClient = renderAppShell();
-      await screen.findByTestId("app-shell-child");
-
-      expect(homeSurface()).not.toBeNull();
-    });
-
-    it("shows the Home surface as visible when Home is the active tab", async () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      // `activeItemId: null` is the tabs store's own default (no tabs open
-      // yet), which is exactly what "Home is active" means while the flag is
-      // on - see `layoutHomeIsActive` in `stores/tabs/store.ts`. Set it
-      // explicitly so the test does not depend on that default staying
-      // unchanged.
-      useTabsStore.setState((state) => ({ ...state, activeItemId: null }));
-
-      queryClient = renderAppShell();
-      await screen.findByTestId("app-shell-child");
-
-      const surface = await screen.findByTestId("home-focus-view");
-      expect(surface).not.toBeNull();
-      expect(homeSurface().dataset.visible).toBe("true");
-      expect(homeSurface().getAttribute("aria-hidden")).toBe("false");
-    });
-
-    it("keeps the Home surface mounted but hidden once it has been opened and a real other tab takes over", async () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      // A real, non-Home strip tab - seeded the way `top-level-tab-host.test.tsx`
-      // seeds a History tab (its own surface stubbed above, since this
-      // provider-light shell has no router for the real one to run under).
-      // Home holds the selection first, because the surface latches its mount
-      // on that first activation: this is a window that HAS opened Home.
-      useTabsStore.setState((state) => ({
-        ...state,
-        items: [
-          {
-            kind: "tab",
-            id: "tab:history:history",
-            ref: { kind: "history", id: "history" },
-          },
-        ],
-        activeItemId: null,
-        stripOrder: [{ kind: "history", id: "history" }],
-        systemTabs: {
-          history: {
-            id: "history",
-            kind: "history",
-            name: "History",
-            lastPath: null,
-          },
-          settings: null,
-        },
-      }));
-
-      queryClient = renderAppShell();
-      await screen.findByTestId("app-shell-child");
-      expect(homeSurface()).not.toBeNull();
-
-      act(() => {
-        useTabsStore.setState((state) => ({
-          ...state,
-          activeItemId: "tab:history:history",
-        }));
-      });
-
-      // The other tab is the one actually visible...
-      const historySurface = await screen.findByTestId(
-        "top-level-surface-history-history",
-      );
-      expect(historySurface.dataset.visible).toBe("true");
-
-      // ...but Home stays in the DOM rather than unmounting - the whole point
-      // of hosting it outside the MRU cap - it is just hidden.
-      expect(homeSurface()).not.toBeNull();
-      expect(homeSurface().dataset.visible).toBe("false");
-      expect(homeSurface().getAttribute("aria-hidden")).toBe("true");
-    });
-
-    it("does not mount the Home surface when the flag is off", async () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
-
-      queryClient = renderAppShell();
-      await screen.findByTestId("app-shell-child");
-
-      expect(screen.queryByTestId("top-level-surface-home-home")).toBeNull();
     });
   });
 });

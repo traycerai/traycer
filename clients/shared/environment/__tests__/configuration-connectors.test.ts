@@ -8,14 +8,19 @@ import {
   listConfigurationConnectors,
   listConfigurationConnectorInstalls,
   listConfigurationConnectorProviders,
-  readGithubPersonLink,
+  readConfigurationSlackService,
+  readDiscordAccount,
+  cancelSentryAdminRequest,
+  renewSentryAdminRequest,
   startConfigurationConnectorInstall,
-  unlinkGithubPerson,
+  PagerDutyWebhookRefusal,
+  startTelegramPersonLink,
+  switchOnPagerDutyWebhook,
+  unlinkDiscordAccount,
 } from "../configuration-connectors";
 import type { GithubConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
-  SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
   type EnvironmentTransportRequest,
 } from "../environment-cloud";
@@ -301,7 +306,7 @@ describe("listConfigurationConnectors", () => {
       `/api/v3/environments/${ENVIRONMENT_ID}/connector-services`,
     );
     expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
-      "github-connect,connector-return",
+      "github-connect,github-account-list,connector-return",
     );
     expect(requests[0]?.body).toBeNull();
   });
@@ -326,7 +331,7 @@ describe("listConfigurationConnectors", () => {
       listConfigurationConnectors(cloud, ENVIRONMENT_ID),
     ).resolves.toEqual({ connectors: [githubConnector] });
     expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
-      "github-connect,connector-return",
+      "github-connect,github-account-list,connector-return",
     );
   });
 
@@ -482,6 +487,45 @@ describe("listConfigurationConnectors", () => {
   );
 });
 
+describe("readConfigurationSlackService", () => {
+  const answer = {
+    waiting: { requestText: "Please approve Traycer in Slack." },
+    connectAgain: true,
+    stillInSlack: ["Relay"],
+  };
+
+  it("reads Slack's row from the scoped route and drops keys it doesn't know", async () => {
+    const { cloud, requests } = cloudAnswering(200, {
+      ...answer,
+      waiting: { ...answer.waiting, sinceAt: UPDATED_AT },
+      workspaceName: "Acme",
+    });
+
+    expect(await readConfigurationSlackService(cloud, ENVIRONMENT_ID)).toEqual(
+      answer,
+    );
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-services/slack`,
+    );
+  });
+
+  it("reads a server without the route as no answer", async () => {
+    const { cloud } = cloudAnswering(404, {});
+
+    expect(
+      await readConfigurationSlackService(cloud, ENVIRONMENT_ID),
+    ).toBeNull();
+  });
+
+  it("throws when the read fails", async () => {
+    const { cloud } = cloudAnswering(503, {});
+
+    await expect(
+      readConfigurationSlackService(cloud, ENVIRONMENT_ID),
+    ).rejects.toBeInstanceOf(EnvironmentCloudError);
+  });
+});
+
 describe("GitHub account actions", () => {
   it("disconnects one account with its link id, generation, and revision", async () => {
     const { cloud, requests } = cloudReturning({ status: "disconnected" });
@@ -528,7 +572,11 @@ describe("GitHub account actions", () => {
   });
 });
 
-const PERSON_LINK_PATH = "/api/v3/user/github/link";
+const slackStartUrl = "https://slack.com/oauth/v2/authorize?scope=commands";
+const serviceSnapshot = {
+  tools: toolsSnapshot,
+  install: installSnapshot,
+} as const;
 
 async function thrownBy(operation: Promise<unknown>): Promise<unknown> {
   return operation.then(
@@ -537,109 +585,63 @@ async function thrownBy(operation: Promise<unknown>): Promise<unknown> {
   );
 }
 
-describe("the person's own GitHub link", () => {
-  it.each([
-    {
-      answer: "a linked login",
-      link: { login: "octocat", version: SELECTION_VERSION },
-    },
-    {
-      answer: "a link with no login",
-      link: { login: null, version: SELECTION_VERSION },
-    },
-    { answer: "no link", link: null },
-  ])(
-    "reads $answer with one GET that names no environment",
-    async ({ link }) => {
-      const { cloud, requests } = cloudReturning({ link });
+describe("the person's own Discord account", () => {
+  const url = "/api/user/discord/account?environmentId=team%2Fa";
 
-      await expect(
-        readGithubPersonLink(cloud, new AbortController().signal),
-      ).resolves.toEqual(link);
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.method).toBe("GET");
-      expect(requestPath(requests[0]?.url)).toBe(PERSON_LINK_PATH);
-    },
-  );
+  it("reads and unlinks in the environment that the query names", async () => {
+    const read = cloudReturning({ linked: true, name: "Sam Rivera", later: 1 });
+    await expect(
+      readDiscordAccount(read.cloud, "team/a", new AbortController().signal),
+    ).resolves.toEqual({ linked: true, name: "Sam Rivera" });
+    const unlink = cloudReturning({ linked: false, name: null });
+    await expect(unlinkDiscordAccount(unlink.cloud, "team/a")).resolves.toEqual(
+      { linked: false, name: null },
+    );
 
-  it("reads a server without the route as no link", async () => {
+    const [asked] = read.requests;
+    const [unlinked] = unlink.requests;
+    expect(asked.method).toBe("GET");
+    expect(unlinked.method).toBe("DELETE");
+    for (const request of [asked, unlinked]) {
+      const { pathname, search } = new URL(request.url);
+      expect(`${pathname}${search}`).toBe(url);
+    }
+  });
+
+  it("reads a server without the route as none linked, which can't unlink", async () => {
     const { cloud } = cloudAnswering(404, { code: "not_found" });
 
     await expect(
-      readGithubPersonLink(cloud, new AbortController().signal),
-    ).resolves.toBeNull();
-  });
-
-  it("throws when the read fails", async () => {
-    const { cloud } = cloudAnswering(500, {});
-
-    const failure = await thrownBy(
-      readGithubPersonLink(cloud, new AbortController().signal),
-    );
-
-    expect(failure).toBeInstanceOf(EnvironmentCloudError);
-    expect(failure).toMatchObject({ kind: "unavailable" });
-  });
-
-  it("unlinks with one DELETE carrying the version", async () => {
-    const { cloud, requests } = cloudReturning({ unlinked: true });
-
+      readDiscordAccount(cloud, ENVIRONMENT_ID, new AbortController().signal),
+    ).resolves.toEqual({ linked: false, name: null });
     await expect(
-      unlinkGithubPerson(cloud, SELECTION_VERSION),
-    ).resolves.toBeUndefined();
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.method).toBe("DELETE");
-    expect(requestPath(requests[0]?.url)).toBe(PERSON_LINK_PATH);
-    expect(requests[0]?.body).toEqual({ version: SELECTION_VERSION });
-  });
-
-  it("reports a link changed since the read as a revision conflict", async () => {
-    const { cloud, requests } = cloudAnswering(409, {
-      code: "revision_conflict",
-    });
-
-    const failure = await thrownBy(
-      unlinkGithubPerson(cloud, SELECTION_VERSION),
-    );
-
-    expect(failure).toBeInstanceOf(ConnectorRevisionConflictError);
-    expect(failure).toMatchObject({ message: SETTINGS_REFUSED_MESSAGE });
-    expect(requests).toHaveLength(1);
-  });
-
-  it("uses the settings refusal message when sign-in changes during unlink", async () => {
-    let signedIn = true;
-    const origin = createEnvironmentCloud("fixture bearer");
-    const cloud: EnvironmentCloud = {
-      ...origin,
-      onOriginSignIn: () => signedIn,
-      transport: async () => {
-        signedIn = false;
-        return { status: 200, text: JSON.stringify({ unlinked: true }) };
-      },
-    };
-
-    const failure = await thrownBy(
-      unlinkGithubPerson(cloud, SELECTION_VERSION),
-    );
-
-    expect(failure).toBeInstanceOf(EnvironmentCloudError);
-    expect(failure).toMatchObject({
-      kind: "no_response",
-      message: SETTINGS_REFUSED_MESSAGE,
-    });
+      unlinkDiscordAccount(cloud, ENVIRONMENT_ID),
+    ).rejects.toBeInstanceOf(EnvironmentCloudError);
   });
 });
-
-const slackStartUrl = "https://slack.com/oauth/v2/authorize?scope=commands";
-const serviceSnapshot = {
-  tools: toolsSnapshot,
-  install: installSnapshot,
-} as const;
 
 function requestPath(url: string | undefined): string {
   return new URL(url ?? "https://invalid").pathname;
 }
+
+describe("startTelegramPersonLink", () => {
+  it("posts the install's key and returns the link into the bot's chat", async () => {
+    const { cloud, requests } = cloudReturning({
+      url: "https://t.me/triage_bot?start=me",
+    });
+
+    await expect(startTelegramPersonLink(cloud, INSTALL_KEY)).resolves.toBe(
+      "https://t.me/triage_bot?start=me",
+    );
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      "/api/connector-installs/telegram/person-link/start",
+    );
+    expect(requests[0]?.body).toEqual({ installKey: INSTALL_KEY });
+  });
+});
 
 describe("connector service actions", () => {
   it("posts the combined snapshot on Slack start and returns only the page", async () => {
@@ -1022,4 +1024,128 @@ describe("direct connector starts", () => {
       });
     },
   );
+});
+
+describe("a new link for the Sentry admin", () => {
+  const approval = {
+    url: "https://sentry.io/settings/acme/approve/",
+    endsAt: "2026-12-19T08:30:00.000Z",
+    yours: true,
+  };
+
+  it("is asked for with one POST and returned", async () => {
+    const { cloud, requests } = cloudReturning({
+      approval: { ...approval, later: true },
+      later: true,
+    });
+
+    await expect(
+      renewSentryAdminRequest(cloud, ENVIRONMENT_ID),
+    ).resolves.toEqual(approval);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/sentry/request/renew`,
+    );
+    expect(requests[0]?.body).toEqual({});
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [409, "invalid"],
+    [500, "unavailable"],
+  ])("reports a %i as %s", async (status, kind) => {
+    const { cloud } = cloudAnswering(status, { code: "not_waiting" });
+
+    const failure = await thrownBy(
+      renewSentryAdminRequest(cloud, ENVIRONMENT_ID),
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({ kind });
+  });
+});
+
+describe("cancelling the request to a Sentry admin", () => {
+  it.each([
+    [200, {}],
+    [204, null],
+  ])("sends one POST and takes a %i", async (status, body) => {
+    const { cloud, requests } = cloudAnswering(status, body);
+
+    await cancelSentryAdminRequest(cloud, ENVIRONMENT_ID);
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/sentry/request/cancel`,
+    );
+    expect(requests[0]?.body).toEqual({});
+  });
+
+  it.each([
+    [403, { kind: "forbidden" }],
+    [404, { kind: "invalid", message: "Couldn't cancel. Try again." }],
+    [500, { kind: "unavailable" }],
+  ])("reports a %i and sends nothing else", async (status, expected) => {
+    const { cloud, requests } = cloudAnswering(status, {});
+
+    const failure = await thrownBy(
+      cancelSentryAdminRequest(cloud, ENVIRONMENT_ID),
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject(expected);
+    expect(requests).toHaveLength(1);
+  });
+});
+
+describe("switching PagerDuty's webhook on", () => {
+  it("names the connection it was pressed on, and nothing else", async () => {
+    const { cloud, requests } = cloudReturning({ state: "on" });
+
+    await switchOnPagerDutyWebhook(cloud, ENVIRONMENT_ID, installSnapshot);
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      `/api/v3/environments/${ENVIRONMENT_ID}/connector-services/pagerduty/webhook/switch-on`,
+    );
+    expect(requests[0]?.body).toEqual({
+      installKey: INSTALL_KEY,
+      ownershipGeneration: OWNERSHIP_GENERATION,
+    });
+  });
+
+  it.each([
+    [409, "connector_install_changed", true],
+    [404, "connector_install_not_found", false],
+    [403, "connector_provider_refused", false],
+  ])(
+    "tells a changed connection from a %i %s",
+    async (status, code, changed) => {
+      const { cloud } = cloudAnswering(status, { code });
+
+      const failure = await thrownBy(
+        switchOnPagerDutyWebhook(cloud, ENVIRONMENT_ID, installSnapshot),
+      );
+
+      expect(failure).toBeInstanceOf(EnvironmentCloudError);
+      expect(failure instanceof ConnectorRevisionConflictError).toBe(changed);
+    },
+  );
+
+  it("keeps the reason PagerDuty's refusal gives", async () => {
+    const { cloud } = cloudAnswering(403, {
+      code: "connector_provider_refused",
+      reason: "webhook_limit",
+    });
+
+    const failure = await thrownBy(
+      switchOnPagerDutyWebhook(cloud, ENVIRONMENT_ID, installSnapshot),
+    );
+
+    expect(failure).toBeInstanceOf(PagerDutyWebhookRefusal);
+    expect(failure).toMatchObject({ reason: "webhook_limit" });
+  });
 });

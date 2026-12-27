@@ -16,6 +16,12 @@ const mockState = vi.hoisted((): MockState => ({
   userId: "user-1",
 }));
 
+const lessonMock = vi.hoisted(() => ({ open: false }));
+
+vi.mock("@/components/migration-lesson/lesson-visits", () => ({
+  useLessonComesFirst: () => lessonMock.open,
+}));
+
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (
     selector: (state: {
@@ -49,6 +55,7 @@ describe("<EpicConversionLossDialog />", () => {
     mockState.migrationStatus = "idle";
     mockState.conversionLoss = null;
     mockState.userId = "user-1";
+    lessonMock.open = false;
   });
 
   afterEach(() => {
@@ -216,5 +223,20 @@ describe("<EpicConversionLossDialog />", () => {
     };
     render(<EpicConversionLossDialog epicId="epic-1" />);
     expect(screen.queryByTestId("epic-conversion-loss-dialog")).toBeNull();
+  });
+
+  it("waits while the lesson is open, and opens after it", () => {
+    mockState.conversionLoss = {
+      items: [{ name: "Checkout spec", kind: "document", why: "older" }],
+      more: 0,
+    };
+    lessonMock.open = true;
+
+    const { rerender } = render(<EpicConversionLossDialog epicId="epic-1" />);
+    expect(screen.queryByTestId("epic-conversion-loss-dialog")).toBeNull();
+
+    lessonMock.open = false;
+    rerender(<EpicConversionLossDialog epicId="epic-1" />);
+    expect(screen.getByTestId("epic-conversion-loss-dialog")).not.toBeNull();
   });
 });

@@ -487,7 +487,7 @@ function renderStackedStaging(surfaceKey: string): void {
           sandboxStaging={{
             surfaceKey,
             task: null,
-            openTerminalInstead: null,
+            stageAction: null,
           }}
           disabled={false}
           stagingKey={{

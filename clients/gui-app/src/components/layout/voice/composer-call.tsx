@@ -17,10 +17,13 @@ import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { SWIPE_NAV_EXCLUDE_PROPS } from "@/components/layout/shell/screen-snapshot";
 import { CallLevelDot } from "@/components/layout/voice/call-level-dot";
 import { CallVoiceNotice } from "@/components/layout/voice/call-voice-notice";
-import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
+import {
+  ComposerCallContext,
+  OpeningBotBoxContext,
+} from "@/components/layout/voice/composer-call-context";
 import {
   useCalledBotName,
-  useCallOffered,
+  useCallAvailability,
 } from "@/components/layout/voice/use-composer-call";
 import { VoiceOutcomeLine } from "@/components/layout/voice/voice-ended-line";
 import { Button } from "@/components/ui/button";
@@ -77,37 +80,67 @@ export function SampleCallButton(): ReactNode {
   return drawn ? <ComposerCallTrigger ref={ref} /> : null;
 }
 
-/**
- * Call, beside Send by default; nothing in a box that cannot place one now, or
- * that a phone draws on one row.
- */
+/** A new box holds the same place beside Send while its chat opens. */
 export function ComposerCallButton(): ReactNode {
   const target = use(ComposerCallContext);
+  const opening = use(OpeningBotBoxContext);
   const oneRow = use(ComposerFocusLayoutContext);
-  return target === null || oneRow ? null : (
-    <TargetCallButton target={target} />
+  const voice = useVoiceSessionStore(
+    (state) => state.availability === "live" && state.driver !== null,
+  );
+  const candidate = target ?? opening;
+  if (oneRow || !voice || candidate === null) return null;
+  return candidate === "draft" ? (
+    <CallButton call={null} />
+  ) : (
+    <TargetCallButton target={candidate} />
   );
 }
 
 function TargetCallButton(props: { readonly target: CallTarget }): ReactNode {
-  const { target } = props;
-  const offered = useCallOffered(target);
-  const botName = useCalledBotName(target.chatId);
+  const target = use(ComposerCallContext);
+  const opening = use(OpeningBotBoxContext);
+  const availability = useCallAvailability(props.target);
+  const botName = useCalledBotName(props.target.chatId);
+  if (target !== null && availability === "ready")
+    return <CallButton call={{ target, botName }} />;
+  return opening !== null && availability !== "hidden" ? (
+    <CallButton call={null} />
+  ) : null;
+}
+
+function CallButton({
+  call,
+}: {
+  readonly call: {
+    readonly target: CallTarget;
+    readonly botName: string;
+  } | null;
+}): ReactNode {
   const { ref, drawn } = useCallRegion();
-  if (!offered || !drawn) return null;
+  if (!drawn) return null;
   return (
     <TooltipWrapper
-      label={`Call ${botName}. Costs credits while on.`}
+      label={
+        call === null ? "Call" : `Call ${call.botName}. Costs credits while on.`
+      }
       side="top"
       sideOffset={undefined}
       align={undefined}
     >
       <ComposerCallTrigger
         ref={ref}
-        aria-label={`Call ${botName}`}
+        aria-label={call === null ? "Call" : `Call ${call.botName}`}
         data-testid="composer-call"
-        onClick={() =>
-          useVoiceSessionStore.getState().driver?.start(target, botName)
+        className="disabled:pointer-events-none"
+        disabled={call === null}
+        onClick={
+          call === null
+            ? undefined
+            : () =>
+                useVoiceSessionStore
+                  .getState()
+                  .driver?.start(call.target, call.botName)
         }
       />
     </TooltipWrapper>

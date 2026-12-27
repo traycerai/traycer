@@ -40,10 +40,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   bot,
   botRow,
+  chatAhead,
   cleanupBotsListAfterEach,
   EPIC_ID,
   HOST,
   mountBotsList,
+  mountBotsListAhead,
   OWNER,
   resetBotsListBeforeEach,
   thread,
@@ -91,7 +93,7 @@ vi.mock(
       typeof import("@/hooks/epic/use-epic-chat-visibility-mutations")
     >()),
     useEpicSetCloudChatVisibility: () => ({
-      mutate: privacy.setVisibility,
+      mutateAsync: privacy.setVisibility,
       isPending: false,
     }),
   }),
@@ -246,7 +248,7 @@ beforeEach(() => {
   startFreshThreadSpy.mockReset();
   resetNegotiatedManifests();
   recordNegotiatedHostManifest(HOST, FULL_MANIFEST);
-  privacy.setVisibility.mockReset();
+  privacy.setVisibility.mockReset().mockResolvedValue({});
   privacy.toast.mockReset();
   privacy.collaborators = 1;
   useAuthStore.setState({ status: "signed-in" });
@@ -272,6 +274,14 @@ describe("a bot row's three-dot and right-click menu", () => {
       within(row).queryByRole("button", { name: "New thread" }),
     ).toBeNull();
     expect(within(row).getAllByRole("button")).toHaveLength(2);
+  });
+
+  it("offers neither Archive nor Delete for the assistant's bot", async () => {
+    assistant.task = true;
+    mountBotsList([bot("a", 20)]);
+    await openMore("a");
+    expect(entryLabels()).not.toContain("Archive");
+    expect(entryLabels()).not.toContain("Delete");
   });
 
   it("lists Edit bot, Skills, New thread, Archive and Delete in order for the owner, in both the three-dot and right-click menus", async () => {
@@ -311,6 +321,104 @@ describe("a bot row's three-dot and right-click menu", () => {
     expect(
       screen.getByTestId("task-panel-bot-context-delete-a"),
     ).not.toBeNull();
+  });
+
+  describe("opened before the task's own list of chats is in", () => {
+    const CLOSED = "Checking access…";
+    const items = () => screen.getAllByRole("menuitem");
+    const names = (): string[] =>
+      items().map((item) => item.textContent.replace(CLOSED, "").trim());
+
+    it.each([
+      ["three-dot", openMore],
+      ["right-click", (id: string) => Promise.resolve(openContext(id))],
+    ])(
+      "says so on every item of the %s menu, and opens each in its place when the list is in",
+      async (_, open) => {
+        const { answer } = mountBotsListAhead([
+          chatAhead("a", {}),
+          chatAhead("b", {}),
+        ]);
+        await open("a");
+        const before = items();
+        expect(names()).toEqual([
+          "Edit bot",
+          "Skills",
+          "New thread",
+          "Archive",
+          "Delete",
+        ]);
+        for (const item of before) {
+          expect(isDisabled(item)).toBe(true);
+          const reason = item.getAttribute("aria-describedby") ?? "";
+          expect(document.getElementById(reason)?.textContent).toBe(CLOSED);
+          fireEvent.click(item);
+        }
+        expect(startFreshThreadSpy).not.toHaveBeenCalled();
+        expect(useBotSettingsDialogStore.getState().target).toBeNull();
+        before[3].focus();
+
+        answer();
+
+        expect(items()).toEqual(before);
+        expect(document.activeElement).toBe(before[3]);
+        expect(before.map(isDisabled)).toEqual(before.map(() => false));
+        fireEvent.click(before[2]);
+        expect(startFreshThreadSpy).toHaveBeenCalledWith(EPIC_ID, "a");
+      },
+    );
+
+    it("does the same on a thread's menu", async () => {
+      recordNegotiatedHostManifest(HOST, {
+        ...FULL_MANIFEST,
+        "epic.reparentChat": { major: 1, minor: 1 },
+      });
+      const { answer } = mountBotsListAhead([
+        chatAhead("a", {}),
+        chatAhead("th1", {
+          title: "Thread th1",
+          chatKind: "thread",
+          threadOf: "a",
+          parentChatId: "a",
+          parentKind: "chat",
+          starterUserId: OWNER,
+        }),
+      ]);
+      await openMore("th1");
+      const before = items();
+      expect(names()).toEqual(["Rename", "Archive", "Make bot…", "Delete"]);
+      expect(before.map(isDisabled)).toEqual(before.map(() => true));
+      fireEvent.click(before[0]);
+      const input = "task-panel-thread-rename-input-th1";
+      expect(screen.queryByTestId(input)).toBeNull();
+
+      answer();
+
+      expect(items()).toEqual(before);
+      expect(before.map(isDisabled)).toEqual(before.map(() => false));
+      fireEvent.click(before[0]);
+      expect(await screen.findByTestId(input)).not.toBeNull();
+    });
+
+    it("takes what the task offers besides at the next opening", async () => {
+      useHierarchyHost();
+      setHierarchyList([botCloud("task", {})]);
+      const { answer } = mountBotsListAhead([chatAhead("a", {})]);
+      await openMore("a");
+      answer();
+      expect(names()).not.toContain("Make private");
+
+      await userEvent.setup().keyboard("{Escape}");
+      await openMore("a");
+      expect(names()).toEqual([
+        "Edit bot",
+        "Skills",
+        "New thread",
+        "Archive",
+        "Make private",
+        "Delete",
+      ]);
+    });
   });
 
   it("lists Edit bot, Skills and New thread only for a bot owned by someone else", async () => {
@@ -771,11 +879,6 @@ describe("a bot row's privacy entry", () => {
 
   it("shares at once and says how many chats you made private stay private, counting a 1.x private worker", async () => {
     useHierarchyHost();
-    privacy.setVisibility.mockImplementation(
-      (_vars: unknown, options: { onSuccess?: () => void } | undefined) => {
-        options?.onSuccess?.();
-      },
-    );
     setHierarchyList([
       botCloud("private", {}),
       threadCloud("th-own-private", {
@@ -808,11 +911,6 @@ describe("a bot row's privacy entry", () => {
 
   it("shares with no toast when nothing under the bot stays private", async () => {
     useHierarchyHost();
-    privacy.setVisibility.mockImplementation(
-      (_vars: unknown, options: { onSuccess?: () => void } | undefined) => {
-        options?.onSuccess?.();
-      },
-    );
     setHierarchyList([
       botCloud("private", {}),
       threadCloud("th1", { visibility: "private", ownVisibility: "task" }),

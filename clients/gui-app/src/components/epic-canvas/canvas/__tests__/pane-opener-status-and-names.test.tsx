@@ -12,10 +12,8 @@ type StatusKind = "loading" | "error" | "empty";
 
 const state = vi.hoisted<{
   threadsStatus: StatusKind | null;
-  workersStatus: StatusKind | null;
 }>(() => ({
   threadsStatus: null,
-  workersStatus: null,
 }));
 
 function statusNoticeItem(
@@ -85,20 +83,6 @@ function threadsNotice(kind: StatusKind): CommandItem {
     );
   }
   return statusNoticeItem("open:threads:empty", "No threads yet.", kind);
-}
-
-function workersNotice(kind: StatusKind): CommandItem {
-  if (kind === "loading") {
-    return statusNoticeItem("open:workers:loading", "Loading workers…", kind);
-  }
-  if (kind === "error") {
-    return statusNoticeItem(
-      "open:workers:error",
-      "Couldn’t load workers.",
-      kind,
-    );
-  }
-  return statusNoticeItem("open:workers:empty", "No workers yet.", kind);
 }
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
@@ -173,12 +157,6 @@ vi.mock("@/lib/commands/registry", async () => {
             }),
           ];
         },
-        "open:agents": () => {
-          if (state.workersStatus !== null) {
-            return [workersNotice(state.workersStatus)];
-          }
-          return [];
-        },
       });
     },
   };
@@ -192,7 +170,6 @@ afterEach(() => {
   resetPaneOpenerFocusForTests();
   resetOpenerFixture();
   state.threadsStatus = null;
-  state.workersStatus = null;
 });
 
 function renderOpener(tabId: string) {
@@ -241,41 +218,6 @@ describe("PaneOpener loading and error notices while filtering", () => {
     expect(screen.queryByText("Loading threads…")).toBeNull();
     expect(screen.queryByText("Couldn’t load threads.")).toBeNull();
   });
-
-  it("keeps loading and error notices visible on Workers while filtering until settled empty", () => {
-    state.workersStatus = "loading";
-    const { rerender } = renderOpener("tab-workers-notices");
-    fireEvent.click(screen.getByRole("option", { name: "Workers" }));
-
-    fireEvent.change(searchInput(), { target: { value: "maple" } });
-    expect(screen.getByText("Loading workers…")).not.toBeNull();
-    expect(screen.queryByText("No matches")).toBeNull();
-
-    state.workersStatus = "error";
-    rerender(
-      <PaneOpener
-        epicId="epic-1"
-        tabId="tab-workers-notices"
-        groupId="group-tab-workers-notices"
-        active
-      />,
-    );
-    expect(screen.getByText("Couldn’t load workers.")).not.toBeNull();
-    expect(screen.queryByText("No matches")).toBeNull();
-
-    state.workersStatus = "empty";
-    rerender(
-      <PaneOpener
-        epicId="epic-1"
-        tabId="tab-workers-notices"
-        groupId="group-tab-workers-notices"
-        active
-      />,
-    );
-    expect(screen.getByText("No matches")).not.toBeNull();
-    expect(screen.queryByText("Loading workers…")).toBeNull();
-    expect(screen.queryByText("Couldn’t load workers.")).toBeNull();
-  });
 });
 
 describe("PaneOpener working chat accessible names", () => {
@@ -298,6 +240,11 @@ describe("PaneOpener working chat accessible names", () => {
         name: "Nightly sync · Release helper · Working in background",
       }),
     ).not.toBeNull();
+    expect(
+      screen
+        .getAllByRole("status")
+        .map((status) => status.getAttribute("aria-label")),
+    ).toEqual(["Working", "Working in background"]);
   });
 
   it("names turn and background threads with their activity in root deep search", () => {

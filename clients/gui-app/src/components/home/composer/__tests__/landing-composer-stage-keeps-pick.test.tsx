@@ -79,6 +79,7 @@ import type { ComposerControls } from "@/lib/commands/composer-controls-registry
 /** The record hook's binding, plus what the composer reads beside it. */
 interface RecordBinding extends SetupOriginBinding {
   readonly directory: SetupOriginBinding["directory"] & {
+    awaitsFirstListing(): boolean;
     getLocalHostId(): string | null;
     onChange(listener: () => void): { readonly dispose: () => void };
   };
@@ -2616,6 +2617,7 @@ describe("a setup draft holding its own sandbox stays on this device", () => {
       ...binding,
       directory: {
         ...binding.directory,
+        awaitsFirstListing: () => false,
         getLocalHostId: () => null,
         onChange: () => ({ dispose: () => undefined }),
       },

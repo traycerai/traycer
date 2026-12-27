@@ -78,13 +78,22 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
+  const { emptyHostDirectory } =
+    await import("@/lib/host/__tests__/empty-host-directory-fixture");
+  const directory = {
+    ...emptyHostDirectory(),
+    selectById: vi.fn(),
+    findById: (hostId: string) =>
+      dialogMocks.directoryHosts.find((entry) => entry.hostId === hostId) ??
+      null,
+  };
   return {
     ...actual,
     useHostClient: () => dialogMocks.clientsByHostId.get(TAB_HOST_ID) ?? null,
     useHostBinding: () => ({
       hostId: TAB_HOST_ID,
       hostClient: dialogMocks.clientsByHostId.get(TAB_HOST_ID),
-      directory: { selectById: vi.fn() },
+      directory,
     }),
   };
 });

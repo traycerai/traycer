@@ -1,7 +1,9 @@
-import { useMatch } from "@tanstack/react-router";
+import { epicPathname } from "@/lib/routes";
+import { useMatch, useRouterState } from "@tanstack/react-router";
 import { useEffect, type ReactNode } from "react";
 import {
   EpicSurfaceActiveContext,
+  EpicSurfaceArrivingContext,
   EpicSurfaceAddressContext,
   useEpicSurfaceActive,
 } from "@/components/epic-tabs/epic-surface-route-context";
@@ -36,6 +38,13 @@ export function EpicSurfaceRoute(props: {
       structuralSharing: true,
     }) ?? null;
   const onOwnRoute = address !== null;
+  const arriving = useRouterState({
+    select: (state) =>
+      focused &&
+      !onOwnRoute &&
+      state.status === "pending" &&
+      state.location.pathname === epicPathname({ epicId, tabId }),
+  });
   // From its Send until the route moves to the task, the draft's route shows
   // this tab, and the surface takes focus as it would on its own route.
   const reservedDraftId = useTaskReservationForTab(tabId)?.draftId ?? null;
@@ -53,7 +62,9 @@ export function EpicSurfaceRoute(props: {
   return (
     <EpicSurfaceAddressContext value={address}>
       <EpicSurfaceActiveContext value={active}>
-        {props.children}
+        <EpicSurfaceArrivingContext value={arriving}>
+          {props.children}
+        </EpicSurfaceArrivingContext>
       </EpicSurfaceActiveContext>
     </EpicSurfaceAddressContext>
   );

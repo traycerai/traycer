@@ -52,9 +52,14 @@ import {
   __setChatStreamClientFactoryForTests,
   disposeAllChatSessions,
 } from "@/lib/registries/chat-session-registry";
+import { SPEAKING_HANGOVER_MS } from "@/lib/voice/audio-level";
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
 import type { GptLivePeer } from "@/lib/voice/gpt-live-engine";
-import { OUTPUT_HANGOVER_WITHOUT_LEVEL_MS } from "@/lib/voice/scheduler";
+import {
+  OUTPUT_HANGOVER_WITHOUT_LEVEL_MS,
+  estimateSpeechMs,
+} from "@/lib/voice/scheduler";
+import { spokenLength } from "@/lib/voice/spoken-length";
 import { LATE_WORD_WAIT_MS } from "@/lib/voice/utterance-boundary";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
@@ -96,6 +101,8 @@ export interface FakeEngine {
   readonly appendCommentary: Mock<(text: string, id: string | null) => string>;
   readonly connect: Mock<(input: ConnectInput) => Promise<void>>;
   readonly close: Mock<() => Promise<void>>;
+  /** When its session's clock, on which its words are stamped, began. */
+  readonly clockFrom: number;
 }
 
 interface ConnectInput {
@@ -118,6 +125,12 @@ const fake = vi.hoisted(() => {
     track,
     stream,
     engines: [] as FakeEngine[],
+    /** The elements the voice's sound was played through, oldest first. */
+    audios: [] as Array<{
+      muted: boolean;
+      paused: boolean;
+      srcObject: unknown;
+    }>,
     /** Set for a case that runs the real engine, over this peer. */
     peer: null as GptLivePeer | null,
     /** Whether a chat first served from now on is served the Focused view. */
@@ -132,6 +145,8 @@ const fake = vi.hoisted(() => {
       readonly speaking: (speaking: boolean) => void;
       readonly healthy: (healthy: boolean) => void;
     } | null,
+    /** The engine whose sound that watch is on. */
+    watched: null as FakeEngine | null,
   };
 });
 
@@ -183,6 +198,7 @@ vi.mock("@/lib/voice/gpt-live-engine", async (importOriginal) => {
       const engine: FakeEngine = {
         events: null,
         onRemoteAudio: null,
+        clockFrom: Date.now(),
         appendCommentary: vi.fn<(text: string, id: string | null) => string>(
           () => `append-${engine.appendCommentary.mock.calls.length}`,
         ),
@@ -205,6 +221,7 @@ export const track = fake.track;
 export const stream = fake.stream;
 export const engines = fake.engines;
 export const order = fake.order;
+export const audios = fake.audios;
 
 /** Every dial from here to the case's end runs the real engine over `peer`. */
 export function runRealEngine(peer: GptLivePeer): void {
@@ -246,6 +263,9 @@ export interface ChatServer {
   events: Snapshot["chat"]["events"];
   queue: ReadonlyArray<ChatQueuedItem>;
   activeTurn: ChatActiveTurn | null;
+  pendingApprovals: Snapshot["pendingApprovals"];
+  pendingFileEditApprovals: Snapshot["pendingFileEditApprovals"];
+  pendingInterviews: Snapshot["pendingInterviews"];
   /** The host's word on whether a turn runs; unsaid, `activeTurn` tells. */
   turnInProgress: boolean | undefined;
   /** A command left running, which keeps the chat running with no turn. */
@@ -271,6 +291,9 @@ export function chat(chatId: string): ChatServer {
     events: [],
     queue: [],
     activeTurn: null,
+    pendingApprovals: [],
+    pendingFileEditApprovals: [],
+    pendingInterviews: [],
     turnInProgress: undefined,
     backgroundRunning: false,
     settings: SETTINGS,
@@ -326,12 +349,12 @@ function snapshotOf(server: ChatServer): SnapshotFrame {
           : "idle",
       activeTurn: server.activeTurn,
       turnInProgress: server.turnInProgress,
-      pendingApprovals: [],
-      pendingInterviews: [],
+      pendingApprovals: [...server.pendingApprovals],
+      pendingInterviews: [...server.pendingInterviews],
       pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
-      pendingFileEditApprovals: [],
+      pendingFileEditApprovals: [...server.pendingFileEditApprovals],
       accumulatedFileChanges: [],
       managedCommands: [],
       heldUpdates: [],
@@ -358,7 +381,7 @@ function focusedRows(messages: ReadonlyArray<ChatRow>): ChatRow[] {
  * {@link snapshotOf} as the Focused view's index serves it: the rows and
  * events cut to what that view draws.
  */
-function focusedSnapshotOf(
+export function focusedSnapshotOf(
   server: ChatServer,
 ): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
   const { chat: record, ...live } = snapshotOf(server).snapshot;
@@ -384,6 +407,9 @@ function focusedSnapshotOf(
       queue: live.queue,
       runStatus: live.runStatus,
       activeTurn: live.activeTurn,
+      pendingApprovals: live.pendingApprovals,
+      pendingFileEditApprovals: live.pendingFileEditApprovals,
+      pendingInterviews: live.pendingInterviews,
       turnInProgress: live.turnInProgress,
       focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
       tail: {
@@ -473,6 +499,27 @@ export function answerRange(server: ChatServer, row: ChatRow): void {
         reachedEnd: false,
       },
     }),
+  );
+}
+
+/** The chat's stream closes, and it can never be read again. */
+export function closeForGood(server: ChatServer): void {
+  act(() =>
+    callbacksOf(server).onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CHAT_INVALID",
+          reason: "The chat could not be read.",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    ),
   );
 }
 
@@ -738,6 +785,39 @@ export function rejectSend(server: ChatServer, frame: SendFrame): void {
   );
 }
 
+/** Every frame the chat sent that settles a card. */
+export function cardActions(
+  server: ChatServer,
+): ReadonlyArray<ChatSubscribeClientFrame> {
+  return server.frames.filter((frame) => frame.kind !== "send");
+}
+
+/** The host's answer to the last card action. */
+export function answerCardAction(
+  server: ChatServer,
+  status: "accepted" | "rejected",
+): void {
+  const frame = cardActions(server).at(-1);
+  if (frame === undefined || !("clientActionId" in frame)) {
+    throw new Error("the chat sent no card action");
+  }
+  act(() =>
+    callbacksOf(server).onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: CALL.epicId,
+      chatId: server.chatId,
+      clientActionId: frame.clientActionId,
+      action: frame.kind,
+      status,
+      reason: status === "accepted" ? null : "Refused",
+      code: status === "accepted" ? null : "REFUSED",
+      backgroundStopTaskIds: [],
+      token: null,
+    }),
+  );
+}
+
 /** The stream a chat session subscribes to: `chat(chatId)` is its host. */
 export function chatStreamClient(
   _epicId: string,
@@ -754,10 +834,13 @@ export function chatStreamClient(
   }
   const client: ChatStreamClientHandle = {
     sendAction: (frame) => {
+      // Whether someone is looking at the chat: no suite here is about it.
+      if (frame.kind === "attention") return;
       if (frame.kind === "send") order.push("send");
       server.frames.push(frame);
     },
     sameTurnSteeringProtocolSupported: () => true,
+    requestsProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
     focusedIndexProtocolSupported: () => server.focused,
@@ -832,11 +915,37 @@ export interface CallWorld {
   readonly mint: Mock<MockRunnerHost["mintVoiceSession"]>;
   readonly endRoute: Mock<MockRunnerHost["endVoiceSession"]>;
   readonly availability: Mock<MockRunnerHost["getVoiceAvailability"]>;
+  /** The answer route; it does not answer until a test says what it returns. */
+  readonly answer: Mock<MockRunnerHost["answerVoiceCard"]>;
   /** The cache the controller reads, for a surface drawn beside it. */
   readonly queryClient: QueryClient;
 }
 
 let current: CallWorld | null = null;
+let restoreTimers = (): void => undefined;
+
+/**
+ * A browser's timers answer with a number, which is all the speech scheduler
+ * cancels; the fake ones here answer with an object, so none of its timers
+ * would ever be cancelled.
+ */
+function numberTimers(): void {
+  const faked = window.setTimeout;
+  const numbered = (run: () => void, ms: number): number =>
+    Number(faked(run, ms));
+  Object.defineProperty(window, "setTimeout", {
+    configurable: true,
+    writable: true,
+    value: numbered,
+  });
+  restoreTimers = () => {
+    Object.defineProperty(window, "setTimeout", {
+      configurable: true,
+      writable: true,
+      value: faked,
+    });
+  };
+}
 
 export function world(): CallWorld {
   if (current === null) throw new Error("setUpCall did not run");
@@ -854,11 +963,14 @@ export async function signInAs(userId: string, token: string): Promise<void> {
 /** Signs the window in and mounts the controller, on fake timers. */
 export async function setUpCall(): Promise<void> {
   vi.useFakeTimers();
+  numberTimers();
   chats.clear();
   fake.engines.length = 0;
+  fake.audios.length = 0;
   fake.peer = null;
   fake.focused = false;
   fake.level = null;
+  fake.watched = null;
   fake.order.length = 0;
   track.enabled = true;
   track.stop.mockReset();
@@ -872,9 +984,19 @@ export async function setUpCall(): Promise<void> {
     "Audio",
     class {
       autoplay = false;
+      muted = false;
+      paused = false;
       srcObject: unknown = null;
-      play = () => Promise.resolve();
-      pause = () => undefined;
+      constructor() {
+        fake.audios.push(this);
+      }
+      play = () => {
+        this.paused = false;
+        return Promise.resolve();
+      };
+      pause = () => {
+        this.paused = true;
+      };
     },
   );
   Object.defineProperty(navigator, "mediaDevices", {
@@ -906,10 +1028,21 @@ export async function setUpCall(): Promise<void> {
     .mockImplementation(() =>
       Promise.resolve({ kind: "ok", available: true, voiceSelection: null }),
     );
+  const answer = vi
+    .spyOn(runner, "answerVoiceCard")
+    .mockImplementation(() => Promise.resolve({ kind: "unavailable" }));
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  current = { runner, auth, mint, endRoute, availability, queryClient };
+  current = {
+    runner,
+    auth,
+    mint,
+    endRoute,
+    availability,
+    answer,
+    queryClient,
+  };
 
   const entry = chatHostEntry("this computer", HOST_ID, true);
   publishChatHostLease(entry, true);
@@ -962,6 +1095,7 @@ export function tearDownCall(): void {
   world().auth.dispose();
   current = null;
   useAuthStore.getState().setSignedOut();
+  restoreTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -1006,10 +1140,15 @@ export async function dialLiveExpiringIn(
   target: CallTarget,
   ms: number,
 ): Promise<void> {
+  nextSessionExpiresIn(ms);
+  await dialLive(target);
+}
+
+/** The session minted next expires `ms` after it is minted. */
+export function nextSessionExpiresIn(ms: number): void {
   world().mint.mockImplementationOnce(() =>
     Promise.resolve(mintExpiringIn("vs-expiring", ms)),
   );
-  await dialLive(target);
 }
 
 export async function endCall(): Promise<void> {
@@ -1029,16 +1168,28 @@ export function events(): VoiceEngineEvents {
   return found;
 }
 
+/** Where the current session's clock stands. */
+export function sessionNow(): number {
+  return Date.now() - engine().clockFrom;
+}
+
 /** The person says `deltas`; nothing closes the utterance yet. */
 export function speak(...deltas: ReadonlyArray<string>): void {
   act(() => {
-    for (const delta of deltas) events().onInputTranscriptDelta(delta);
+    for (const delta of deltas) {
+      events().onInputTranscriptDelta(delta, sessionNow());
+    }
   });
 }
 
 /** The voice says `words` aloud. */
 export function voiceSays(words: string): void {
-  act(() => events().onOutputTranscriptDelta(words));
+  act(() => events().onOutputTranscriptDelta(words, sessionNow()));
+}
+
+/** The wait for the last word of what the voice acknowledged is over. */
+export async function utteranceCloses(): Promise<void> {
+  await advance(LATE_WORD_WAIT_MS);
 }
 
 /**
@@ -1048,7 +1199,7 @@ export function voiceSays(words: string): void {
 export async function say(...deltas: ReadonlyArray<string>): Promise<void> {
   speak(...deltas);
   voiceSays("Okay.");
-  await advance(LATE_WORD_WAIT_MS);
+  await utteranceCloses();
 }
 
 /** Every line the current engine was given to say. */
@@ -1070,9 +1221,12 @@ export function refuseLastLine(): void {
  */
 export function hearVoiceWithLevelDetection(): void {
   act(() => {
-    const onRemoteAudio = engine().onRemoteAudio;
-    if (onRemoteAudio === null) throw new Error("the engine never connected");
-    onRemoteAudio({});
+    if (fake.watched !== engine()) {
+      const onRemoteAudio = engine().onRemoteAudio;
+      if (onRemoteAudio === null) throw new Error("the engine never connected");
+      onRemoteAudio({});
+      fake.watched = engine();
+    }
     if (fake.level === null) throw new Error("no level watch was started");
     fake.level.healthy(true);
   });
@@ -1083,6 +1237,37 @@ export function remoteSpeaking(speaking: boolean): void {
   const level = fake.level;
   if (level === null) throw new Error("no level watch was started");
   act(() => level.speaking(speaking));
+}
+
+/** The sound the probe's voice usually took for a letter of what it said. */
+const USUAL_SOUND_MS_PER_LETTER = 67.5;
+
+/** The time the voice takes to say `line` to its end. */
+export function readingMs(line: string): number {
+  return Math.max(
+    estimateSpeechMs(line),
+    spokenLength(line, line).letters * USUAL_SOUND_MS_PER_LETTER +
+      SPEAKING_HANGOVER_MS,
+  );
+}
+
+/**
+ * The voice says `line` aloud to its end: it sounds for as long as a line of
+ * that length takes, and its words come as the sound begins.
+ */
+export async function voiceReads(line: string): Promise<void> {
+  hearVoiceWithLevelDetection();
+  remoteSpeaking(true);
+  act(() => events().onOutputTranscriptDelta(line, sessionNow()));
+  await advance(readingMs(line));
+  remoteSpeaking(false);
+}
+
+/** Whether the person hears the voice's track. */
+export function voiceIsAudible(): boolean {
+  const audio = fake.audios.at(-1);
+  if (audio === undefined) throw new Error("the voice's sound never came up");
+  return !audio.muted;
 }
 
 /** Settles on the store's first change that `matches`. */

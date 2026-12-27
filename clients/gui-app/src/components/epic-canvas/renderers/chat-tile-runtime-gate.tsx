@@ -1,3 +1,4 @@
+import { CalmChatWait, ChatRecovery, WaitHeadline } from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useContext, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
@@ -182,6 +183,7 @@ export function ChatTilePreContent(props: {
   );
   return (
     <PreContentLayer overTranscript={overTranscript}>
+      <CalmChatWait active={calmWait(input, view)} />
       <ChatTilePreContentBody
         testId={props.testId}
         view={view}
@@ -190,6 +192,17 @@ export function ChatTilePreContent(props: {
         actions={actions}
       />
     </PreContentLayer>
+  );
+}
+
+function calmWait(
+  input: ChatPreContentInput,
+  view: ChatPreContentView,
+): boolean {
+  return (
+    input.reachabilityStatus !== "unreachable" &&
+    (view.kind === "loading" || view.kind === "waiting-for-host") &&
+    !view.offersTryAgain
   );
 }
 
@@ -405,14 +418,15 @@ function ChatTilePreContentBody(props: {
   readonly actions: ReactNode;
 }): ReactNode {
   const { view, actions } = props;
-  const spinner = view.spinner ? (
-    <AgentSpinningDots
-      className="shrink-0"
-      testId={`${props.testId}-spinner`}
-      variant={undefined}
-      tone="muted"
-    />
-  ) : null;
+  const spinner =
+    view.spinner && view.layout === "card" ? (
+      <AgentSpinningDots
+        className="shrink-0"
+        testId={`${props.testId}-spinner`}
+        variant={undefined}
+        tone="muted"
+      />
+    ) : null;
   const detail =
     view.detail === null ? null : (
       <p className="max-w-md text-ui-sm text-muted-foreground">{view.detail}</p>
@@ -448,10 +462,18 @@ function ChatTilePreContentBody(props: {
         </div>
       ) : (
         <>
-          {spinner}
-          <p className="max-w-md text-ui-sm text-muted-foreground">
-            {view.headline}
-          </p>
+          {view.spinner ? (
+            <WaitHeadline
+              spinnerId={`${props.testId}-spinner`}
+              shimmer={view.kind === "loading"}
+            >
+              {view.headline}
+            </WaitHeadline>
+          ) : (
+            <p className="max-w-md text-ui-sm text-muted-foreground">
+              {view.headline}
+            </p>
+          )}
           {detail}
           {actions}
         </>
@@ -564,6 +586,7 @@ export function ChatOriginalComputerRetryButton(props: {
       onClick={retry}
       disabled={pending}
     >
+      <ChatRecovery />
       {pending ? (
         <AgentSpinningDots
           className={undefined}

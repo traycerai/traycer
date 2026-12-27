@@ -32,18 +32,40 @@ function savedToCloud(hostId: string): boolean {
   }
 }
 
+// A storage event covers changes made in another window. The window that
+// completed the listing hears its own change directly.
+const listeners = new Set<(key: string | null) => void>();
+
+export function subscribeDraftPlace(
+  hostId: string,
+  notify: () => void,
+): () => void {
+  const changed = (key: string | null) => {
+    if (key === null || key === recordKey(hostId)) notify();
+  };
+  const onStorage = (event: StorageEvent) => changed(event.key);
+  listeners.add(changed);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    listeners.delete(changed);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
 export function rememberDraftPlace(
   hostId: string,
   place: "host" | "cloud",
 ): void {
   if (savedToCloud(hostId) === (place === "cloud")) return;
+  const key = recordKey(hostId);
   try {
-    if (place === "cloud")
-      window.localStorage.setItem(recordKey(hostId), place);
-    else window.localStorage.removeItem(recordKey(hostId));
+    if (place === "cloud") window.localStorage.setItem(key, place);
+    else window.localStorage.removeItem(key);
   } catch {
     // Without storage the owner alone decides, once it is known.
+    return;
   }
+  for (const notify of listeners) notify(key);
 }
 
 function recordKey(hostId: string): string {

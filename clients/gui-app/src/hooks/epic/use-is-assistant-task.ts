@@ -1,3 +1,4 @@
+import { useStoreWhen } from "@/hooks/use-store-when";
 import { useMemo } from "react";
 import {
   assistantTaskIdFor,
@@ -22,7 +23,15 @@ export function readAssistantTaskId(): string | null {
 
 /** Whether `epicId` is the signed-in person's assistant task. */
 export function useIsAssistantTask(epicId: string | null): boolean {
-  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const userId = useStoreWhen(
+    epicId !== null,
+    {
+      subscribe: useAuthStore.subscribe,
+      getState: useAuthStore.getState,
+      getInitialState: useAuthStore.getInitialState,
+    },
+    (state) => state.contextMetadata?.userId ?? null,
+  );
   return useMemo(
     () =>
       epicId !== null && userId !== null && isAssistantTaskId(epicId, userId),

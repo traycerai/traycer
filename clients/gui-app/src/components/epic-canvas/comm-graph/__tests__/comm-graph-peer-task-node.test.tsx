@@ -192,6 +192,7 @@ function canvasElement(
           playing={false}
           pulse={null}
           pulseKey={null}
+          position={null}
           modeToggle={null}
           notice={null}
           position={position}

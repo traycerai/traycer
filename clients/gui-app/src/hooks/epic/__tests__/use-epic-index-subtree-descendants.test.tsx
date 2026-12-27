@@ -3,7 +3,7 @@
  * the hook answers only from an answer that names exactly the artifact asked
  * about, under a real task session served by the fake index lane.
  */
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
 import { useEpicIndexSubtreeDescendants } from "@/hooks/epic/use-epic-index-subtree-descendants";
@@ -111,6 +111,35 @@ describe("useEpicIndexSubtreeDescendants", () => {
   afterEach(() => {
     cleanup();
     disposeIndexLaneRig();
+  });
+
+  it("shows counts when the same requester's directory row arrives", async () => {
+    rig.questions.setEndpoint("missing");
+    rig.questions.answer(
+      "summarizeSubtrees",
+      answerOf([ARTIFACT_ID], [], TWO_SPECS),
+    );
+    const view = renderHook(
+      () => {
+        const client = useEpicSessionHostClient();
+        const counts = useEpicIndexSubtreeDescendants({
+          session: useArtifactIndexSession(),
+          client,
+          epicId: EPIC_ID,
+          artifactId: ARTIFACT_ID,
+        });
+        return { client, counts };
+      },
+      { wrapper: rig.Wrapper },
+    );
+    await waitFor(() =>
+      expect(view.result.current.client).toBe(rig.questions.hostClient),
+    );
+    expect(view.result.current.counts).toBeNull();
+
+    act(() => rig.questions.setEndpoint(true));
+
+    await waitFor(() => expect(view.result.current.counts).toEqual(TWO_SPECS));
   });
 
   it("gives the counts of an answer that names the artifact", async () => {

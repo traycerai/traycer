@@ -56,11 +56,9 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
   ChatLowerDock as RestoredChatLowerDock,
-  RestoredChatComposerOwner,
-  RestoredChatComposerSnapshot,
-} from "@/components/chat/composer/restored-chat-composer";
+  OpeningChatComposerOwner,
+} from "@/components/chat/composer/opening-chat-composer";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
@@ -198,12 +196,9 @@ const RESTORED_TILE: StartupChatTile = {
   viewTabId: "view-tab",
   tileInstanceId: "lower-dock-restored-tile",
 };
-const RESTORED_BINDING: BoundRestoredChatDraft = {
+const RESTORED_BINDING = {
   tile: RESTORED_TILE,
   hostId: HOST_ID,
-  canRetain: () => true,
-  mayConfirm: () => true,
-  mayEdit: () => true,
 };
 const ATTACHMENT_SCOPE: ChatAttachmentScopeValue = {
   epicId: EPIC_ID,
@@ -1162,19 +1157,16 @@ export function LowerDockRowFixture(): ReactElement {
         <CourierSkinContext value={skin}>
           <CourierWorkingContext value={botWorks(state)}>
             <CourierBotDoingContext value={state.doing}>
-              <RestoredChatComposerOwner
-                binding={RESTORED_BINDING}
-                showPending
-                liveRouteMatches
-                livePresented
-                maySettle
+              <OpeningChatComposerOwner
+                tile={RESTORED_BINDING.tile}
+                hostId={RESTORED_BINDING.hostId}
+                preLive={null}
+                topJoin={null}
+                routeMatches
+                presented
                 liveReadOnly={false}
                 composing={false}
               >
-                <RestoredChatComposerSnapshot
-                  tile={RESTORED_TILE}
-                  verdict="writable"
-                />
                 <ComposerStartupTileContext value={RESTORED_TILE}>
                   <RestoredChatLowerDock
                     tile={RESTORED_TILE}
@@ -1183,7 +1175,7 @@ export function LowerDockRowFixture(): ReactElement {
                     <div className="pointer-events-none">{surfaces}</div>
                   </RestoredChatLowerDock>
                 </ComposerStartupTileContext>
-              </RestoredChatComposerOwner>
+              </OpeningChatComposerOwner>
             </CourierBotDoingContext>
           </CourierWorkingContext>
         </CourierSkinContext>

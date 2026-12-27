@@ -12,12 +12,25 @@ import type {
   OnlySelectedArtifact,
 } from "@/stores/epics/artifact-index/artifact-index-selection";
 
-interface LaneSelection {
+export interface LaneSelection {
   readonly selection: EpicIndexSelection;
   readonly selectedCount: number;
   readonly onlySelected: OnlySelectedArtifact | null;
   readonly cancelSelection: () => void;
   readonly readSelectionRevision: () => number;
+  /**
+   * Drops the picks of artifacts that have ended. Nothing when the person has
+   * changed the selection since `revision`, or its session was replaced.
+   */
+  readonly dropEndedPicks: (
+    ended: ReadonlySet<string>,
+    revision: number,
+  ) => void;
+  /** Drops deleted roots and everything selected under them, on the same terms. */
+  readonly dropDeletedRoots: (
+    roots: ReadonlySet<string>,
+    revision: number,
+  ) => void;
 }
 
 export interface SidebarIndexTree {
@@ -52,3 +65,8 @@ export function useArtifactIndexSelection(): LaneSelection | null {
 export function useSidebarArtifactIndexTree(): SidebarIndexTree | null {
   return useContext(SidebarIndexTreeContext);
 }
+
+/** A total can precede the first visible page. Keep measuring the covered list. */
+export const FirstArtifactPageContext = createContext<
+  ((session: ArtifactIndexSession) => void) | null
+>(null);

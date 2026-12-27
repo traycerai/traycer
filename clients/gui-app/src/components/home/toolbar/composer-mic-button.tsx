@@ -93,6 +93,7 @@ export function ComposerMicButton({
       <ToolbarIconButton
         aria-label={label}
         aria-pressed={isRecording}
+        data-before-access=""
         disabled={onCall}
         onClick={onToggle}
         className={cn(

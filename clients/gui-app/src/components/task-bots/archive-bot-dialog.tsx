@@ -1,8 +1,28 @@
 import type { ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { toast } from "sonner";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import {
+  BotGroupLine,
+  BotRulesList,
+  DontAskAgain,
+} from "@/components/task-bots/bot-rules-list";
+import { ConfirmUnasked } from "@/components/task-bots/confirm-unasked";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { DialogDescription } from "@/components/ui/dialog";
+import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import {
+  awaitsBotRules,
+  useBotInUseQuery,
+  useBotRulesRemoval,
+} from "@/hooks/bot-connectors/use-bot-in-use";
+import { useBotRulesListChoice } from "@/hooks/bot-connectors/use-bot-rules-list-choice";
 import {
   botHasBotBelow,
   NESTED_BOT_REASON,
@@ -26,6 +46,7 @@ import {
   type ArchiveNotices,
 } from "@/lib/epics/record-write-outcome-toast";
 import { epicMutationKeys } from "@/lib/query-keys";
+import { staysInTelegram } from "@/lib/task-bots/bot-rules-copy";
 import { isSandboxEnded } from "@/lib/sandboxes/sandbox-host-away";
 import {
   getEpicAgentActivity,
@@ -35,6 +56,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { UnaskedBotLeave } from "@/stores/task-bots/unasked-bot-leave-store";
 import { useEndedSandboxesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
 
 /**
@@ -43,27 +65,45 @@ import { useEndedSandboxesStore } from "@/stores/sandboxes/listed-sandbox-states
  */
 const STOPPED_IDLE_WAIT_MS = 10_000;
 
+const UNCHECKED_TRIGGERS = "Couldn't check its triggers.";
+
 /** A member of the bot's group, as the dialog names it. */
 interface GroupEntry extends BotGroupMember {
   readonly name: string;
-  readonly isAgent: boolean;
 }
 
-type ArchiveBotResult =
-  | { readonly kind: "archived" }
-  | { readonly kind: "failed"; readonly reason: string };
+interface ArchiveBotFailure {
+  readonly kind: "failed";
+  readonly reason: string;
+}
+
+/** What the person had read as they confirmed. */
+interface ArchivePress {
+  /** Removes the rules listed then. */
+  readonly removeListed: () => void;
+  /** Whether nothing was known of its rules then. */
+  readonly unchecked: boolean;
+  /** What stays in Telegram, a line each. */
+  readonly stays: readonly string[];
+}
+
+type ArchiveBotResult = { readonly kind: "archived" } | ArchiveBotFailure;
 
 /**
  * Archive bot's confirm: what goes with the bot (its threads, and every agent
  * started under it or one of its threads), and what of that is still working.
  * The action stops what is working, archives the agents, then the threads,
  * then the bot, each step only once the one before it succeeded, so a failure
- * leaves the bot in place and says which step failed.
+ * leaves the bot in place and says which step failed. What the window listed as
+ * removed goes last, once the bot is archived. With `unasked` it draws no
+ * window and confirms itself; what the window would have said of a failure, or
+ * of a bot that stays in Telegram, is then a toast.
  */
 export function ArchiveBotDialog(props: {
   readonly epicId: string;
   readonly bot: ChatProjection;
   readonly hostId: string;
+  readonly unasked: UnaskedBotLeave | null;
   readonly onOpenChange: (open: boolean) => void;
   readonly onArchived: () => void;
   /** The button that opened the confirmation, which closing returns focus to. */
@@ -73,26 +113,23 @@ export function ArchiveBotDialog(props: {
   /** Called when the confirm is presented on screen. */
   readonly onPresent: (() => void) | undefined;
 }): ReactNode {
-  const { epicId, bot, hostId } = props;
+  const { epicId, bot, hostId, unasked } = props;
   const botName = displayTitle(bot.title, "bot");
   const group = useActiveBotGroup(bot.id);
   const { working } = useEpicAgentActivity(epicId);
   const threads: ReadonlyArray<GroupEntry> = group.threads.map((thread) => ({
     ...thread,
     name: displayTitle(thread.title, "thread"),
-    isAgent: false,
   }));
   const agents: ReadonlyArray<GroupEntry> = group.agents.map((agent) => ({
     ...agent,
     name: displayTitle(agent.title, "agent"),
-    isAgent: true,
   }));
   const self: GroupEntry = {
     id: bot.id,
     title: bot.title,
     hostId,
     name: botName,
-    isAgent: false,
   };
   // Reads which of the task's sandboxes are destroyed while the dialog is open.
   useTaskHostsView(epicId);
@@ -101,13 +138,21 @@ export function ArchiveBotDialog(props: {
   const busy = [self, ...threads, ...agents].filter(
     (entry) => working.has(entry.id) && !endedHostIds.has(hostOf(entry)),
   );
+  const botKey = connectorBotKeyOf(epicId, bot);
+  const inUse = useBotInUseQuery(botKey, true);
+  const removed = inUse.data ?? [];
+  const listChoice = useBotRulesListChoice("archive");
+  const prepareRemoval = useBotRulesRemoval();
   const handle = useOpenEpicHandle();
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
+  const press = useWritePress();
   const binding = useHostBinding();
   // Stops what is working, then archives the workers, the threads and the
   // bot, each step only once the one before it succeeded.
-  const archiveBotAndGroup = async (): Promise<ArchiveBotResult> => {
+  const archiveBotAndGroup = async (
+    write: WritePress,
+  ): Promise<ArchiveBotResult> => {
     // What a destroyed sandbox ran has stopped, whatever was last heard of it.
     const mayRun = (entry: GroupEntry): boolean =>
       !isSandboxEnded(hostOf(entry));
@@ -145,6 +190,8 @@ export function ArchiveBotDialog(props: {
       entries: ReadonlyArray<GroupEntry>,
     ): Promise<number> => {
       if (entries.length === 0) return 0;
+      // A later phase must still belong to the sign-in that confirmed the bot.
+      if (writePressEnded(write)) return entries.length;
       const results = await archiveChats.mutateAsync({
         epicId,
         notices,
@@ -203,9 +250,21 @@ export function ArchiveBotDialog(props: {
       );
     }
   };
-  const archive = useMutation<ArchiveBotResult>({
+  const notArchived = failed(`Couldn't archive ${botName}.`, botName);
+  const tellFailed = ({ reason }: ArchiveBotFailure): void => {
+    toast.error(reason);
+    props.onOpenChange(false);
+  };
+  const archive = usePressCapturedMutation<
+    ArchiveBotResult,
+    Error,
+    ArchivePress,
+    WritePress
+  >(press, {
     mutationKey: epicMutationKeys.removeBot(),
-    mutationFn: async () => {
+    retry: false,
+    mutationFn: async ({ removeListed }, write) => {
+      if (writePressEnded(write)) return notArchived;
       // Another bot that came to sit under this one since the confirm
       // opened would go with it: nothing is stopped or archived then.
       if (botHasBotBelow(handle.store.getState(), bot.id)) {
@@ -224,11 +283,12 @@ export function ArchiveBotDialog(props: {
       }
       let result: ArchiveBotResult | null = null;
       try {
-        result = await archiveBotAndGroup();
+        result = await archiveBotAndGroup(write);
         return result;
       } finally {
         // Only an archived result archived the bot itself.
         if (result?.kind === "archived") {
+          if (!writePressEnded(write)) removeListed();
           // Still leaving until the task shows it archived, or gone.
           endBotLeavingWhenShown(epicId, bot.id, handle.store, (state) =>
             Object.hasOwn(state.chats.byId, bot.id)
@@ -240,10 +300,40 @@ export function ArchiveBotDialog(props: {
         }
       }
     },
-    onSuccess: (result) => {
+    onSuccess: (result, { unchecked, stays }) => {
       if (result.kind === "archived") props.onArchived();
+      if (unasked === null) return;
+      if (result.kind === "failed") {
+        tellFailed(result);
+        return;
+      }
+      if (unchecked) toast.error(UNCHECKED_TRIGGERS);
+      stays.forEach((line) => toast(line));
+    },
+    onError: () => {
+      if (unasked !== null) tellFailed(notArchived);
     },
   });
+  const confirm = (): void => {
+    listChoice.keep();
+    archive.mutate({
+      removeListed:
+        botKey === null
+          ? () => undefined
+          : prepareRemoval({ bot: botKey, botName, rules: removed }),
+      unchecked: botKey !== null && inUse.data === undefined,
+      stays: staysInTelegram(removed),
+    });
+  };
+  if (unasked !== null)
+    return (
+      <ConfirmUnasked
+        leave={unasked}
+        ready={botKey === null || inUse.isSuccess || inUse.isError}
+        onConfirm={confirm}
+        onExpired={() => tellFailed(notArchived)}
+      />
+    );
   const outcome = archive.data;
   return (
     <ConfirmDestructiveDialog
@@ -253,60 +343,62 @@ export function ArchiveBotDialog(props: {
       onFocusReturnComplete={props.onFocusReturnComplete}
       onPresent={props.onPresent}
       title={`Archive ${botName}?`}
-      description={groupSentence(busy, threads.length + agents.length)}
+      description={null}
+      asksInLists
       cascadeSummary={null}
       actionLabel={busy.length > 0 ? "Stop & archive" : "Archive"}
+      actionVariant="default"
       isPending={archive.isPending}
-      blockedReason={null}
-      onConfirm={() => {
-        archive.mutate();
-      }}
+      // No sentence: the list is a moment away, and confirming before it is
+      // there would remove nothing.
+      blockedReason={awaitsBotRules(inUse) ? "" : null}
+      onConfirm={confirm}
     >
-      <div className="flex flex-col gap-3 px-5 pb-5 text-ui-sm text-muted-foreground">
+      <div className="flex min-w-0 flex-col gap-2.5 px-5 pt-1.5 pb-5 text-ui-sm">
         {busy.length > 0 ? (
-          <>
-            <ul
-              className="flex flex-col gap-1"
-              aria-label="Still working"
-              data-testid="archive-bot-working"
-            >
-              {busy.map((entry) => (
-                <li key={entry.id} className="flex min-w-0 items-center gap-2">
-                  <AgentSpinningDots
-                    className={undefined}
-                    testId={undefined}
-                    variant="typing"
-                  />
-                  <TaskChatMark
-                    chat={{
-                      chatId: entry.id,
-                      ownerUserId: null,
-                      hostId: entry.hostId,
-                    }}
-                    className="size-3.5"
-                    mascotSize={14}
-                    fallback={null}
-                  />
-                  <span className="min-w-0 truncate text-foreground">
-                    {entry.name}
-                  </span>
-                  <span className="shrink-0">working</span>
-                </li>
-              ))}
-            </ul>
-            <AlsoArchived
-              threads={threads.filter((entry) => !busy.includes(entry)).length}
-              agents={agents.filter((entry) => !busy.includes(entry)).length}
-            />
-          </>
-        ) : (
-          <GroupCounts threads={threads.length} agents={agents.length} />
-        )}
-        <p>
-          {threads.length > 0
-            ? "Nothing is deleted. You can bring back the bot and each thread from the Bots filter, Show archived."
-            : "Nothing is deleted. You can bring it back from the Bots filter, Show archived."}
-        </p>
+          <ul
+            className="flex min-w-0 flex-col gap-1 text-muted-foreground"
+            aria-label="Still working"
+            data-testid="archive-bot-working"
+          >
+            {busy.map((entry) => (
+              <li key={entry.id} className="flex min-w-0 items-center gap-2">
+                <AgentSpinningDots
+                  className={undefined}
+                  testId={undefined}
+                  variant="typing"
+                />
+                <TaskChatMark
+                  chat={{
+                    chatId: entry.id,
+                    ownerUserId: null,
+                    hostId: entry.hostId,
+                  }}
+                  className="size-3.5"
+                  mascotSize={14}
+                  fallback={null}
+                />
+                <span className="flex min-w-0 gap-1">
+                  <span className="min-w-0 truncate">{entry.name}</span>
+                  <span className="shrink-0">is working</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <BotGroupLine
+          label="Archived with it"
+          threads={threads.length}
+          workers={agents.length}
+        />
+        <BotRulesList bot={botKey} rules={removed} />
+        {inUse.isError ? (
+          <p className="text-muted-foreground">{UNCHECKED_TRIGGERS}</p>
+        ) : null}
+        <DialogDescription>
+          {bringBackSentence(threads.length, agents.length)}
+        </DialogDescription>
+        <DontAskAgain choice={listChoice} disabled={archive.isPending} />
         {outcome?.kind === "failed" ? (
           <p
             role="alert"
@@ -321,56 +413,20 @@ export function ArchiveBotDialog(props: {
   );
 }
 
-function GroupCounts(props: {
-  readonly threads: number;
-  readonly agents: number;
-}): ReactNode {
-  if (props.threads + props.agents === 0) return null;
-  return (
-    <ul className="flex list-disc flex-col gap-1 pl-5 text-foreground">
-      {props.threads > 0 ? <li>{countOf(props.threads, "thread")}</li> : null}
-      {props.agents > 0 ? (
-        <li>{`${countOf(props.agents, "worker")} it started`}</li>
-      ) : null}
-    </ul>
-  );
-}
-
-function AlsoArchived(props: {
-  readonly threads: number;
-  readonly agents: number;
-}): ReactNode {
-  const parts = [
-    ...(props.threads > 0 ? [countOf(props.threads, "thread")] : []),
-    ...(props.agents > 0 ? [countOf(props.agents, "more worker")] : []),
+/** What an archive can be undone for, with the bot's own first. */
+function bringBackSentence(threads: number, workers: number): string {
+  const back = [
+    "the bot",
+    ...(threads > 0 ? [`its thread${threads === 1 ? "" : "s"}`] : []),
+    ...(workers > 0 ? [`its worker${workers === 1 ? "" : "s"}`] : []),
   ];
-  if (parts.length === 0) return null;
-  return <p>{`Also archived with it: ${parts.join(", ")}.`}</p>;
+  return `You can bring back ${backNames.format(back)}.`;
 }
 
-/** The dialog's first sentence: what is still working, else what goes with the bot. */
-function groupSentence(
-  busy: ReadonlyArray<GroupEntry>,
-  members: number,
-): string {
-  const n = busy.length;
-  if (n === 0) {
-    return members > 0
-      ? "Everything that belongs to it is archived with it:"
-      : "It has no threads or workers.";
-  }
-  const verb = n === 1 ? "is" : "are";
-  const subject = busy.every((entry) => entry.isAgent)
-    ? `${String(n)} of its workers ${verb}`
-    : `${String(n)} ${verb}`;
-  return `${subject} still working. Archiving stops ${n === 1 ? "it" : "them"}.`;
-}
+// British lists have no comma before "and".
+const backNames = new Intl.ListFormat("en-GB", { type: "conjunction" });
 
-function countOf(n: number, noun: string): string {
-  return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
-}
-
-function failed(what: string, botName: string): ArchiveBotResult {
+function failed(what: string, botName: string): ArchiveBotFailure {
   return { kind: "failed", reason: `${what} ${botName} stays. Try again.` };
 }
 

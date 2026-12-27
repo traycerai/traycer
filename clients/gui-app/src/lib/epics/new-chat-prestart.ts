@@ -99,13 +99,11 @@ function identityOf(
 }
 
 /**
- * The intent an early start launches with. A new task's draft that carries
- * none in a folder has its chat bound, at the chat's first open, to one Local
- * row per folder with the first as primary; the start names those rows, so
- * the agent it starts is the one that chat's first turn adopts. The create
- * itself still carries none.
+ * Bind a new task's Local folders at creation. The host's task view can
+ * omit the person's workspace rows, so the chat cannot rely on inheriting
+ * them at first open. An early start must use the same folders and primary.
  */
-function startIntentOf(launch: NewChatLaunch): WorktreeIntent | null {
+export function startIntentOf(launch: NewChatLaunch): WorktreeIntent | null {
   if (
     launch.worktreeIntent !== null ||
     launch.target.kind !== "new_task" ||

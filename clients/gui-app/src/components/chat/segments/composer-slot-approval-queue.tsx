@@ -1,3 +1,10 @@
+import { browserApproval, type BrowserApproval } from "./browser-approval";
+import {
+  connectorApproval,
+  denial,
+  hasJudgeReason,
+} from "./connector-approval";
+import { ConnectorApprovalBody } from "./connector-approval-body";
 import { useRef } from "react";
 import { Check, ChevronRight, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -6,6 +13,13 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { RequestAsker } from "@/components/chat/segments/request-asker";
+import { REQUEST_TARGET } from "./request-look";
+import {
+  RequestAsk,
+  RequestCommand,
+} from "@/components/chat/segments/request-shell";
+import { useRunningTurnMessage } from "@/components/chat/segments/use-request-session";
 import { ToolInputPanel } from "@/components/chat/segments/tool-input-panel";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -15,7 +29,9 @@ import {
 import { deriveToolInputSummary } from "@/lib/segment-summary";
 import {
   approvalCardText,
+  askedPost,
   type ApprovalCardText,
+  type AskedPost,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import {
   approvalIdsLeftOutOfApproveAll,
@@ -49,6 +65,7 @@ import type {
   ChatApprovalReason,
   ChatApprovalState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { codexTraycerCommand } from "@traycer/protocol/host/agent/gui/codex-traycer-command";
 import {
   deriveToolInputDetail,
   type ToolInputDetail,
@@ -145,7 +162,7 @@ export function ComposerSlotApprovalQueue(
       className={cn(
         // A request the agent is blocked on is a bot bubble, as every
         // request is (`RequestShell`).
-        "flex flex-col gap-2 text-ui-sm",
+        "@container flex min-w-0 flex-col gap-2 text-ui-sm",
         COURIER_BOT_BUBBLE,
       )}
       data-testid="approval-prompt"
@@ -189,10 +206,11 @@ export function ComposerSlotApprovalQueue(
                   </span>
                 </>
               ) : null}
-              <div className="ml-auto flex items-center gap-2">
+              <div className="ml-auto flex flex-wrap items-center gap-2 @max-md:w-full">
                 <Button
                   type="button"
                   size="sm"
+                  className={REQUEST_TARGET}
                   variant="outline"
                   disabled={!canAct}
                   onClick={() => {
@@ -207,6 +225,7 @@ export function ComposerSlotApprovalQueue(
                 <Button
                   type="button"
                   size="sm"
+                  className={REQUEST_TARGET}
                   variant="default"
                   disabled={!canAct || bulkApprovable.length === 0}
                   onClick={() => {
@@ -265,6 +284,69 @@ interface ApprovalRowProps {
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }
 
+function approvalContext(
+  props: ApprovalRowProps,
+  derivedSummary: string | null,
+  browser: BrowserApproval | null,
+) {
+  const { approval } = props;
+  const displayFacts = browser?.facts ?? approval.displayFacts;
+  const facts =
+    displayFacts !== undefined && displayFacts.length > 0 ? (
+      <ApprovalDisplayFacts facts={displayFacts} />
+    ) : null;
+  const judge =
+    approval.reason !== null ? (
+      <JudgeReason
+        reason={approval.reason}
+        hideDefaultRule={browser?.hideDefaultRule === true}
+        ruleDraftAction={autoModeRuleDraftAction({
+          inputSummary: derivedSummary,
+          toolName: approval.toolName,
+        })}
+        ruleDraftWorkspace={props.ruleDraftWorkspace}
+        canDraftRule={props.canDraftRule}
+        canOpenJudge={props.canOpenJudge}
+        onOpenSettings={props.onOpenSettings}
+      />
+    ) : null;
+  return { facts, judge, defaultAction: browser ? "Allow" : "Approve" };
+}
+
+/**
+ * The call as its card shows it. Codex's own question about a Traycer tool
+ * reads like one the host asks (`askedPost`), so a command in it goes first:
+ * the card shows what will run. `derivedSummary` is the action a rule draft
+ * narrows to; what the card SHOWS is a display choice (`approvalCardText` drops
+ * the cut summary when the headline is the whole command), so the two are kept
+ * apart.
+ */
+function shownCall(approval: ChatApprovalState, input: ToolInputDetail | null) {
+  const { toolName, description } = approval;
+  const traycer = codexTraycerCommand(toolName, description, approval.input);
+  if (traycer !== null) {
+    return {
+      toolName: traycer.toolName,
+      derivedSummary: deriveToolInputSummary(traycer.toolName, {
+        command: traycer.command,
+      }),
+      text: {
+        inputSummary: traycer.command,
+        headline: null,
+        inputDetail: traycer.detail,
+      },
+      post: null,
+    };
+  }
+  const derivedSummary = deriveToolInputSummary(toolName, approval.input);
+  return {
+    toolName,
+    derivedSummary,
+    text: approvalCardText(toolName, derivedSummary, description, input),
+    post: askedPost(toolName, description),
+  };
+}
+
 function ApprovalRow(props: ApprovalRowProps) {
   const { approval, canAct, onDecision } = props;
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -273,23 +355,39 @@ function ApprovalRow(props: ApprovalRowProps) {
     props.highlightGeneration,
     rowRef,
   );
-  // The derived summary is the action a rule draft narrows to; what the card
-  // SHOWS is a display choice made below it (`approvalCardText` drops the cut
-  // summary when the headline is the whole command), so the two are kept apart.
-  const derivedSummary = deriveToolInputSummary(
-    approval.toolName,
-    approval.input,
-  );
-  const text = approvalCardText(
-    approval.toolName,
-    derivedSummary,
-    approval.description,
-    deriveToolInputDetail(approval.toolName, approval.input),
-  );
+  const input = deriveToolInputDetail(approval.toolName, approval.input);
+  const call = shownCall(approval, input);
+  const { post } = call;
+  const connector = connectorApproval(approval);
   const reviewing = approval.reviewing;
+  const askedIn = useRunningTurnMessage(approval.approvalId);
   // The stage line this row shows itself: none while the card's header is
   // already showing it, and none once the judge has handed the row over.
   const rowStage = props.stageInHeader ? null : reviewing;
+  const browser = browserApproval(approval);
+  const { facts, judge, defaultAction } = approvalContext(
+    props,
+    call.derivedSummary,
+    browser,
+  );
+  const ordinary =
+    browser === null ? (
+      regularCall()
+    ) : (
+      <BrowserApprovalBody browser={browser} detail={input} />
+    );
+  function regularCall() {
+    return post === null ? (
+      <ApprovalCallDetails toolName={call.toolName} text={call.text} />
+    ) : (
+      <>
+        <p className="m-0 min-w-0 break-words text-foreground/85">
+          {post.question}
+        </p>
+        <PostApprovalDetails post={post} input={input} />
+      </>
+    );
+  }
   return (
     <div
       ref={rowRef}
@@ -311,11 +409,20 @@ function ApprovalRow(props: ApprovalRowProps) {
       {reviewing === null ? (
         <ApprovalWaitLine requestedAt={approval.requestedAt} />
       ) : null}
-      <ApprovalCallDetails toolName={approval.toolName} text={text} />
-      {approval.displayFacts !== undefined &&
-      approval.displayFacts.length > 0 ? (
-        <ApprovalDisplayFacts facts={approval.displayFacts} />
-      ) : null}
+      {connector !== null ? (
+        <ConnectorApprovalBody
+          key={approval.approvalId}
+          card={approval}
+          call={connector}
+        >
+          {facts}
+          {judge}
+        </ConnectorApprovalBody>
+      ) : (
+        ordinary
+      )}
+      {connector === null ? facts : null}
+      <RequestAsker messageId={askedIn} />
       {props.leftOutOfApproveAll ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"
@@ -324,19 +431,7 @@ function ApprovalRow(props: ApprovalRowProps) {
           {INDIVIDUAL_APPROVAL_MARKER}
         </p>
       ) : null}
-      {approval.reason !== null ? (
-        <JudgeReason
-          reason={approval.reason}
-          ruleDraftAction={autoModeRuleDraftAction({
-            inputSummary: derivedSummary,
-            toolName: approval.toolName,
-          })}
-          ruleDraftWorkspace={props.ruleDraftWorkspace}
-          canDraftRule={props.canDraftRule}
-          canOpenJudge={props.canOpenJudge}
-          onOpenSettings={props.onOpenSettings}
-        />
-      ) : null}
+      {connector === null ? judge : null}
       {rowStage !== null ? (
         // No buttons and no override while a judge is deciding (plan decision
         // 19). The state rides the subscribe frame only, and the host retires
@@ -350,10 +445,11 @@ function ApprovalRow(props: ApprovalRowProps) {
         />
       ) : null}
       {reviewing === null ? (
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <Button
             type="button"
             size="sm"
+            className={REQUEST_TARGET}
             variant="outline"
             disabled={!canAct}
             onClick={() => {
@@ -361,11 +457,12 @@ function ApprovalRow(props: ApprovalRowProps) {
             }}
           >
             <X className="size-3.5" aria-hidden />
-            Deny
+            {connector === null ? "Deny" : denial(connector.action)}
           </Button>
           <Button
             type="button"
             size="sm"
+            className={REQUEST_TARGET}
             variant="default"
             disabled={!canAct}
             onClick={() => {
@@ -373,11 +470,43 @@ function ApprovalRow(props: ApprovalRowProps) {
             }}
           >
             <Check className="size-3.5" aria-hidden />
-            Approve
+            {connector?.action ?? defaultAction}
           </Button>
         </div>
       ) : null}
     </div>
+  );
+}
+
+export function BrowserApprovalBody(props: {
+  readonly browser: BrowserApproval;
+  readonly detail: ToolInputDetail | null;
+}) {
+  const { browser, detail } = props;
+  return (
+    <>
+      <RequestAsk>{browser.question}</RequestAsk>
+      {browser.title || browser.message ? (
+        <div className="flex min-w-0 flex-col gap-1 border-l-2 border-border pl-3 whitespace-pre-wrap wrap-anywhere">
+          {browser.bot ? (
+            <span className="text-ui-xs text-muted-foreground">
+              From the bot
+            </span>
+          ) : null}
+          {browser.title ? (
+            <p className="m-0" dir="auto">
+              {browser.title}
+            </p>
+          ) : null}
+          {browser.message ? (
+            <p className="m-0" dir="auto">
+              {browser.message}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {detail ? <ApprovalInput detail={detail} /> : null}
+    </>
   );
 }
 
@@ -424,6 +553,20 @@ export function ApprovalCallDetails(props: {
         </p>
       )}
       {inputDetail === null ? null : <ApprovalInput detail={inputDetail} />}
+    </>
+  );
+}
+
+/** What a post would send, whole, under its question. */
+export function PostApprovalDetails(props: {
+  readonly post: AskedPost;
+  readonly input: ToolInputDetail | null;
+}) {
+  const { post, input } = props;
+  return (
+    <>
+      {post.sends === null ? null : <RequestCommand command={post.sends} />}
+      {input === null ? null : <ApprovalInput detail={input} />}
     </>
   );
 }
@@ -623,6 +766,7 @@ function JudgeReviewingLine(props: {
  */
 export function JudgeReason(props: {
   readonly reason: ChatApprovalReason;
+  readonly hideDefaultRule?: boolean;
   /**
    * What a drafted "allow" rule is narrowed to, or `null` when the approval
    * names no action at all - and then no rule is offered, since one naming
@@ -638,11 +782,15 @@ export function JudgeReason(props: {
   const unavailable = isJudgeUnavailableReason(reason.text);
   const ruleName = autoModeRuleDisplayName(reason.rule);
   const tierLine = autoJudgeTierLine(reason.tier);
+  const showRule = ruleName.length > 0 && !props.hideDefaultRule;
+  if (!showRule && !tierLine && !hasJudgeReason(reason.text)) return null;
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <span className="inline-flex w-fit max-w-full items-center rounded-full border border-border/60 bg-foreground/5 px-2 py-0.5 text-ui-xs text-foreground/85">
-        <span className="min-w-0 truncate">{ruleName}</span>
-      </span>
+      {showRule ? (
+        <span className="inline-flex w-fit max-w-full items-center rounded-full border border-border/60 bg-foreground/5 px-2 py-0.5 text-ui-xs text-foreground/85">
+          <span className="min-w-0 truncate">{ruleName}</span>
+        </span>
+      ) : null}
       {/* A judge that did not decide is said in plain words, never by the
           host's `auto: …` string. */}
       {unavailable ? (
@@ -651,11 +799,12 @@ export function JudgeReason(props: {
           canOpenJudge={props.canOpenJudge}
           onOpenSettings={onOpenSettings}
         />
-      ) : (
+      ) : null}
+      {!unavailable && hasJudgeReason(reason.text) ? (
         <p className="m-0 whitespace-pre-wrap text-ui-xs text-muted-foreground">
           {reason.text}
         </p>
-      )}
+      ) : null}
       {tierLine !== null ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"

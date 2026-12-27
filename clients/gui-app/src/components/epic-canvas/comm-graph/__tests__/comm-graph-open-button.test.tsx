@@ -33,7 +33,7 @@ describe("CommGraphOpenAction", () => {
       </DropdownMenu>,
     );
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Worker office" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Office" }));
 
     expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
       expect.objectContaining({

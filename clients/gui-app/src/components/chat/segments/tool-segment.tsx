@@ -48,6 +48,7 @@ import { AgentMessageBody } from "./agent-message-body";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
 import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { ReplyExpectedIcon, ReplyExpectedNote } from "./reply-expected";
+import { ProposalRequestShell } from "./request-shell";
 import { SegmentCard } from "./segment-card";
 import { SegmentPanel } from "./segment-panel";
 import { SegmentRow } from "./segment-row";
@@ -77,14 +78,17 @@ import { McpAppRow } from "./mcp-app-row";
 import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { DashboardPreviewCard } from "./dashboard-preview-card";
 import { FeedbackDraftCard } from "./feedback-draft-card";
+import { ChannelRequest } from "./channel-request";
 import { ConnectorProposalLive } from "./connector-proposal-live";
 import { DeferredTriggerProposal } from "./deferred-trigger-proposal";
 import { TriggerProposalLive } from "./trigger-proposal-live";
+import { WebhookCardLive } from "./webhook/webhook-card-live";
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { genericToolRowName } from "./tool-row-display";
@@ -146,6 +150,8 @@ interface ToolSegmentProps {
   connectorProposal?: ConnectorProposalStamp;
   triggerProposal?: TriggerProposalStamp;
   deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // One of the bot's webhooks, as its card. Absent for every other call.
+  webhook?: WebhookStamp;
   // The skill change of a block the host wrote for one (null otherwise).
   // Routes the block to the skill card.
   skillChange: ToolCallSkillChange | null;
@@ -313,6 +319,15 @@ function renderToolStreamingFooter(props: {
 }
 
 function renderTriggerProposal(props: ToolSegmentProps) {
+  if (props.webhook !== undefined) {
+    return (
+      <WebhookCardLive
+        blockId={props.id}
+        stamp={props.webhook}
+        startedAt={props.startedAt}
+      />
+    );
+  }
   if (props.deferredTriggerProposal !== undefined) {
     return (
       <DeferredTriggerProposal
@@ -332,20 +347,54 @@ function renderTriggerProposal(props: ToolSegmentProps) {
   return null;
 }
 
+function renderConnectorProposal(
+  props: ToolSegmentProps,
+  {
+    catalogueId,
+    channel,
+    dismissed,
+    place,
+    purpose,
+    repository,
+  }: ConnectorProposalStamp,
+) {
+  if (channel !== undefined) {
+    return (
+      <ChannelRequest
+        blockId={props.id}
+        catalogueId={catalogueId}
+        channel={channel}
+        dismissed={dismissed}
+        renderRequest={(request) => (
+          <ProposalRequestShell
+            blockId={props.id}
+            request={request}
+            askedAt={props.startedAt}
+          />
+        )}
+      />
+    );
+  }
+  return (
+    <ConnectorProposalLive
+      blockId={props.id}
+      catalogueId={catalogueId}
+      purpose={purpose}
+      dismissed={dismissed}
+      repository={repository}
+      place={place}
+      environmentResolver={undefined}
+      connect={undefined}
+      dismiss={undefined}
+    />
+  );
+}
+
 export function ToolSegment(props: ToolSegmentProps) {
   const proposal = renderTriggerProposal(props);
   if (proposal !== null) return proposal;
   if (props.connectorProposal !== undefined) {
-    return (
-      <ConnectorProposalLive
-        blockId={props.id}
-        catalogueId={props.connectorProposal.catalogueId}
-        dismissed={props.connectorProposal.dismissed}
-        environmentResolver={undefined}
-        connect={undefined}
-        dismiss={undefined}
-      />
-    );
+    return renderConnectorProposal(props, props.connectorProposal);
   }
   if (props.toolName === "image_generation" && props.variant === "card") {
     return (
@@ -949,6 +998,7 @@ function A2ASendToolSegment(
     refusal === null ? null : <A2ASendRefusalLine sentence={refusal} />;
   const delivery = useA2ASendDeliveryPresentation(
     props.agentMessageDelivery,
+    refusal !== null,
     showsFault,
   );
   const destructive = sendSegmentIsDestructive(
@@ -956,6 +1006,7 @@ function A2ASendToolSegment(
     delivery.undelivered,
     props.externalReply,
   );
+  const awaitsReply = sendAwaitsReply(send, refusal !== null, destructive);
 
   // The header is one row and the receiver name is the only element allowed
   // to shrink, so every fixed-width neighbour costs name characters on a
@@ -981,7 +1032,7 @@ function A2ASendToolSegment(
             />
           </>
         )}
-        {send.expectReply ? <ReplyExpectedIcon /> : null}
+        {awaitsReply ? <ReplyExpectedIcon /> : null}
       </span>
       {externalReplyBadge(props.externalReply, delivery.badge, showsFault)}
       <ToolBadge state={badgeState} endState={endState} />
@@ -1016,7 +1067,7 @@ function A2ASendToolSegment(
     <div className="flex flex-col gap-2">
       {delivery.note}
       {variant === "row" ? null : refusalLine}
-      {send.expectReply ? <ReplyExpectedNote /> : null}
+      {awaitsReply ? <ReplyExpectedNote /> : null}
       <AgentMessageBody
         value={send.message}
         bodyFindUnitId={bodyFindUnitId}
@@ -1103,7 +1154,13 @@ function PersonMessageSegment(
   });
   const delivery = useA2ASendDeliveryPresentation(
     props.agentMessageDelivery,
+    refusal !== null,
     showsFault,
+  );
+  const destructive = sendSegmentIsDestructive(
+    showsFault,
+    delivery.undelivered,
+    props.externalReply,
   );
   const settled = badgeState === "end-state" && endState === null;
   const reactions = useCourierSendReactions(id);
@@ -1112,7 +1169,7 @@ function PersonMessageSegment(
       message={send.message}
       bodyFindUnitId={chatFindA2ASendBodyUnitId(id)}
       isStreaming={isStreaming}
-      expectReply={send.expectReply}
+      awaitsReply={sendAwaitsReply(send, refusal !== null, destructive)}
       srLabel={externalReplySrLabel(props.externalReply, delivery.srLabel)}
       status={
         settled ? null : <ToolBadge state={badgeState} endState={endState} />
@@ -1152,6 +1209,15 @@ function sendSegmentIsDestructive(
   return showsFault || undelivered || isRefusedExternalReply(stamp);
 }
 
+/** A send that didn't go through promises no reply, whatever it asked for. */
+function sendAwaitsReply(
+  send: AgentMessageSend,
+  refused: boolean,
+  destructive: boolean,
+): boolean {
+  return send.expectReply && !refused && !destructive;
+}
+
 function externalReplySrLabel(
   stamp: ExternalReplyStamp | undefined,
   deliveryLabel: string,
@@ -1180,7 +1246,7 @@ function PersonMessageText(props: {
   readonly message: string;
   readonly bodyFindUnitId: string;
   readonly isStreaming: boolean;
-  readonly expectReply: boolean;
+  readonly awaitsReply: boolean;
   /** What the card told a screen reader: that this text was sent, and how it fared. */
   readonly srLabel: string;
   readonly status: ReactNode;
@@ -1228,7 +1294,7 @@ function PersonMessageText(props: {
           {props.fault}
         </p>
       )}
-      {props.expectReply ? <ReplyExpectedNote /> : null}
+      {props.awaitsReply ? <ReplyExpectedNote /> : null}
       {props.reactions}
     </div>
   );
@@ -1245,6 +1311,7 @@ interface A2ASendDeliveryPresentation {
 
 function useA2ASendDeliveryPresentation(
   delivery: AgentMessageDelivery | null,
+  refused: boolean,
   showsFault: boolean,
 ): A2ASendDeliveryPresentation {
   const hostEntry = useHostDirectoryEntry(delivery?.targetHostId ?? null);
@@ -1256,7 +1323,7 @@ function useA2ASendDeliveryPresentation(
     return {
       undelivered: false,
       iconClassName: showsFault ? "text-destructive" : "text-primary",
-      srLabel: "Sent message",
+      srLabel: sendSrLabel("Sent message", refused, showsFault),
       badge: null,
       note: null,
     };
@@ -1265,7 +1332,9 @@ function useA2ASendDeliveryPresentation(
   return {
     undelivered,
     iconClassName: deliveryIconClassName(view, showsFault),
-    srLabel: view.srLabel,
+    srLabel: undelivered
+      ? view.srLabel
+      : sendSrLabel(view.srLabel, refused, showsFault),
     // A fault already carries the error badge; a second tag would only repeat
     // it. A refusal is not a fault (see `a2aSendRefusalSentence`).
     badge:
@@ -1274,6 +1343,19 @@ function useA2ASendDeliveryPresentation(
       ),
     note: <A2ADeliveryNote view={view} />,
   };
+}
+
+/**
+ * The spoken label of a send no delivery failure is recorded for. A fault can
+ * follow a message that arrived, so its label says only that the send failed.
+ */
+function sendSrLabel(
+  sentLabel: string,
+  refused: boolean,
+  showsFault: boolean,
+): string {
+  if (showsFault) return "Failed message";
+  return refused ? "Undelivered message" : sentLabel;
 }
 
 function deliveryIconClassName(

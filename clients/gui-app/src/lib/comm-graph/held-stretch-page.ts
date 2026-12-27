@@ -66,5 +66,16 @@ export async function readStretchPage(
 
 function pageRow(event: HostCommunicationGraphFeedPageEventV10): StretchRow {
   const { eventId, ingestVersion, peerEnd } = event;
-  return { ...normalizeCloudEvent(event), eventId, ingestVersion, peerEnd };
+  return {
+    ...normalizeCloudEvent({
+      ...event,
+      messageText: null,
+      originKind: null,
+      originChatId: null,
+      originRefId: null,
+    }),
+    eventId,
+    ingestVersion,
+    peerEnd,
+  };
 }

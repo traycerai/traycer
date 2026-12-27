@@ -1,4 +1,10 @@
-import type { PendingSubmittedDraftDelete } from "@/stores/composer/composer-draft-store";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
+import {
+  composerDraftIsDirty,
+  findComposerDraftAddressByDraftId,
+  type PendingSubmittedDraftDelete,
+} from "@/stores/composer/composer-draft-store";
 import type { DraftsListResponseV22 } from "@traycer/protocol/host/drafts/schemas";
 import type { DraftTarget } from "@traycer/protocol/persistence/draft/schemas";
 import {
@@ -66,8 +72,9 @@ import {
 } from "./draft-numbering";
 import {
   CLOUD_DRAFT_STORE_ID,
-  cloudSaveRefusal,
-  type CloudSaveRefusal,
+  draftSaveRefusal,
+  supportsCheckedDraftSave,
+  type DraftSaveRefusal,
   type HeldCloudDrafts,
 } from "./draft-place";
 import {
@@ -82,6 +89,16 @@ export interface DraftDirtyWrite {
   readonly supersedesRevision?: number | undefined;
   /** The draft's chat or dialog is not open on this device. */
   readonly notOpenHere?: boolean;
+  readonly composerGeneration?: () => number | null;
+  readonly composerEditId?: string | undefined;
+  readonly claimComposerSave?: (
+    revision: number,
+    cloud: boolean,
+  ) =>
+    | "busy"
+    | "stale"
+    | ((acceptedRevision: number | null) => void)
+    | undefined;
 }
 
 /** A draft held here for one computer, as a change of its place sees it. */
@@ -112,6 +129,8 @@ export interface QueuedDraftUpsert {
 
 /** One acknowledgement, as `DraftMirrorSink.rememberSynced` takes it. */
 export interface DraftSync extends DraftNumbering {
+  readonly savedEditId?: string | undefined;
+  readonly savedContent?: JsonContent;
   readonly draftId: string;
   readonly hostRevision: number;
   readonly collectedGeneration: number;
@@ -166,6 +185,16 @@ interface ListingGuards {
 
 export interface DraftMirrorSink {
   rememberOwnComposer?(sync: DraftSync): void;
+  reconcileComposer?(
+    draftId: string,
+    document: DraftDocument | null,
+    hostId: string,
+    install: {
+      readonly deletedRevision?: number;
+      readonly stillCurrent: () => boolean;
+      readonly settled: () => void;
+    },
+  ): Promise<void | "rejected">;
   heldDraftIds(): ReadonlySet<string>;
   /** The drafts held for `hostId`. */
   heldDraftsForHost(hostId: string): readonly HeldMirroredDraft[];
@@ -177,6 +206,7 @@ export interface DraftMirrorSink {
    */
   copySpentDraft(draftId: string): string | null;
   isDirty(draftId: string): boolean;
+  shareComposerEdits?(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
   pendingDeletesForHost(hostId: string): readonly PendingHostDelete[];
   composerReceipt?(draftId: string): PendingSubmittedDraftDelete | null;
@@ -267,6 +297,7 @@ export interface DraftsHostRpc {
     write: DraftWrite,
     signal: AbortSignal,
     supersedesRevision: number | null,
+    checkedStoreId: string | null,
   ): Promise<DraftsUpsertResponse>;
   deleteChecked?: (
     command: CheckedDraftCommand,
@@ -479,6 +510,49 @@ export class DraftMirrorSession {
   private readonly savedHere = new Map<string, number>();
   /** The revision the stream last named for a draft while it had unsaved edits. */
   private readonly seenWhileUnsaved = new Map<string, number>();
+  // A revision alone never authorizes writing over a document we haven't shown.
+  private readonly waitingComposers = new Map<
+    string,
+    DraftDocument | DraftListTombstone
+  >();
+  private readonly checkedComposers = new Set<string>();
+  private readingComputer = false;
+  private readonly unavailableComposers = new Set<string>();
+  /** An unanswered save may be the next row we read back from this store. */
+  private readonly unansweredComposers = new Map<
+    string,
+    {
+      readonly generation: number;
+      readonly write: Extract<DraftWrite, { kind: "chat-composer" }>;
+    }
+  >();
+
+  private readonly composerSaves = new Map<
+    string,
+    (acceptedRevision: number | null) => void
+  >();
+
+  composerClosed(draftId: string): void {
+    this.composerSaves.get(draftId)?.(null);
+    this.composerSaves.delete(draftId);
+  }
+
+  composerOpened(draftId: string): void {
+    this.checkedComposers.delete(draftId);
+    if (
+      (this.waitingComposers.has(draftId) ||
+        this.sink.shareComposerEdits?.(draftId)) &&
+      this.sink.isDirty(draftId)
+    )
+      this.noteDirty(draftId);
+  }
+
+  private keepComposer(row: DraftDocument | DraftListTombstone): void {
+    if ("kind" in row && row.kind !== "chat-composer") return;
+    if (row.revision > (this.waitingComposers.get(row.draftId)?.revision ?? 0))
+      this.waitingComposers.set(row.draftId, row);
+  }
+
   /** Highest revision installed or saved here, never an unseen listed row. */
   private readonly installedRevisions = new Map<string, number>();
   /** Drafts whose `hostRevision` was bumped on a conflict without installing. */
@@ -515,6 +589,10 @@ export class DraftMirrorSession {
 
   private readonly unsubscribeClear = subscribeDraftsClear(() => {
     this.clearAllTimers();
+    this.waitingComposers.clear();
+    this.checkedComposers.clear();
+    this.unansweredComposers.clear();
+    this.unavailableComposers.clear();
     for (const pending of this.sendChain.values()) pending.next = null;
     if (this.streamSession !== null) {
       this.sawSubscribeOpen = false;
@@ -585,6 +663,7 @@ export class DraftMirrorSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    for (const id of this.composerSaves.keys()) this.composerClosed(id);
     this.unsubscribeClear();
     this.resumeOnClear?.();
     // Fence the blob memo too, not just the bootstrap generation. An upload
@@ -709,7 +788,7 @@ export class DraftMirrorSession {
     try {
       const prepared = await this.sink.prepareWrite(this.hostId, write, signal);
       if (!draftMirrorWriteIsCurrent(signal)) return;
-      const response = await this.rpc.upsert(prepared, signal, null);
+      const response = await this.rpc.upsert(prepared, signal, null, null);
       signal.throwIfAborted();
       this.held.set(response.draft.draftId, {
         kind: "row",
@@ -1233,9 +1312,27 @@ export class DraftMirrorSession {
 
   /** Another physical store numbers its rows anew. */
   private forgetStore(): void {
+    // The replacement store may have reused the same revision number.
+    // Only a fresh listing or a create check can give this edit a new base.
+    if (this.listedStoreId !== null && !this.keptInCloud()) {
+      for (const { draftId, replica } of this.sink.heldDraftsForHost(
+        this.hostId,
+      )) {
+        if (!replica && composerDraftIsDirty(draftId))
+          this.unavailableComposers.add(draftId);
+      }
+    }
+    this.unansweredComposers.clear();
+    for (const draftId of this.unavailableComposers) {
+      if (this.sink.isDirty(draftId) && !this.writeIsRetired(draftId))
+        this.countFrom(draftId, 0);
+    }
+    this.unavailableComposers.clear();
     this.held.clear();
     this.savedHere.clear();
     this.seenWhileUnsaved.clear();
+    this.waitingComposers.clear();
+    this.checkedComposers.clear();
     this.installedRevisions.clear();
     this.rebasedDraftIds.clear();
   }
@@ -1318,7 +1415,15 @@ export class DraftMirrorSession {
     try {
       if (this.keptInCloud())
         await this.runCloudListing(guards, bootOwner, signal);
-      else await this.runComputerListing(guards, bootOwner, signal);
+      else {
+        this.checkedComposers.clear();
+        this.readingComputer = true;
+        try {
+          await this.runComputerListing(guards, bootOwner, signal);
+        } finally {
+          this.readingComputer = false;
+        }
+      }
     } catch (error: unknown) {
       if (!stillCurrent()) return;
       if (isDraftsCapabilityMissing(error)) {
@@ -1394,6 +1499,7 @@ export class DraftMirrorSession {
     // An identical local row can acquire or lose a deletion witness without a store edit.
     this.onListed?.();
     if (!stillCurrent()) return;
+    this.readingComputer = false;
     this.listingEnded(settled);
     if (this.streamSession === null) {
       this.stopped = false;
@@ -1820,17 +1926,24 @@ export class DraftMirrorSession {
       held,
       frame: { revision: frame.revision, storeSeq: frame.storeSeq },
       snapshotSeq: this.snapshotSeq,
-      localDirty,
+      localDirty: false,
     });
+    if (localDirty) {
+      if (!applies) return;
+      await this.receiveWhileDirty(
+        frame.kind === "upsert"
+          ? frame.draft
+          : { draftId: frame.draftId, revision: frame.revision },
+        signal,
+      );
+      return;
+    }
     const replay =
       frame.kind === "upsert" &&
       held.kind === "row" &&
       held.revision === frame.revision &&
       held.uninstalled !== undefined &&
-      held.uninstalled !== signal &&
-      !localDirty;
-    if (localDirty && frame.kind === "upsert")
-      this.seenWhileUnsaved.set(frame.draftId, frame.revision);
+      held.uninstalled !== signal;
     if (!applies && !replay) return;
     if (frame.kind === "upsert") {
       await this.applyStreamUpsert(frame.draft, frame.storeSeq, signal);
@@ -1839,14 +1952,51 @@ export class DraftMirrorSession {
     this.applyTombstone(frame, frame.storeSeq);
   }
 
+  private async receiveWhileDirty(
+    draft: DraftDocument | DraftListTombstone,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { draftId } = draft;
+    if ("kind" in draft) this.seenWhileUnsaved.set(draftId, draft.revision);
+    this.keepComposer(draft);
+    // Show a change or deletion before a sibling can send the old text.
+    // An in-flight save handles its own echo on acknowledgement.
+    if (
+      ("kind" in draft && draft.kind !== "chat-composer") ||
+      this.sendChain.has(draftId) ||
+      !this.sink.shareComposerEdits?.(draftId)
+    )
+      return;
+    try {
+      await this.reconcileWaiting(draftId, signal);
+    } catch (error) {
+      appLogger.warn(
+        "[draft-mirror] could not install shared composer update",
+        {
+          error: describeLogError(error),
+        },
+      );
+      if (this.isCurrentWrite(signal) && this.sink.isDirty(draftId))
+        this.scheduleRetry(draftId);
+    }
+  }
+
   private applyTombstone(
     { draftId, revision }: DraftListTombstone,
     storeSeq: number,
   ): void {
     this.flushEditBeforeDelete(draftId);
     this.forgetDraftRevisionState(draftId);
+    // Only a chat composer can still be choosing a word. A closed dialog
+    // still needs the tombstone to keep its older edit from being sent.
+    const dirty = this.sink.isDirty(draftId);
+    if (dirty && findComposerDraftAddressByDraftId(draftId) !== null) {
+      this.checkedComposers.add(draftId);
+      this.keepComposer({ draftId, revision });
+      return;
+    }
     this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
-    if (this.sink.isDirty(draftId)) return;
+    if (dirty) return;
     this.sink.applyDelete(draftId, revision, this.hostId);
     this.sink.rememberSynced(draftId, revision, Number.POSITIVE_INFINITY, null);
   }
@@ -1996,6 +2146,15 @@ export class DraftMirrorSession {
   ): Promise<void> {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return Promise.resolve();
+    if (
+      entry.composerGeneration &&
+      entry.write.revision > 0 &&
+      (this.readingComputer || this.touchedSinceListing !== null)
+    ) {
+      // The listing drains dirty drafts after installing its rows.
+      this.scheduleRetry(draftId);
+      return Promise.resolve();
+    }
     this.touchedSinceListing?.add(draftId);
     const outstanding = this.sendChain.get(draftId);
     if (
@@ -2040,11 +2199,166 @@ export class DraftMirrorSession {
     return pending.promise;
   }
 
+  /** The first edit of an open chat may predate the stream catching up. */
+  private async checkComposer(
+    draftId: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const listed = await this.rpc.list(new Set([draftId]));
+    if (!this.isCurrentWrite(signal)) return;
+    if ((listed.storeId ?? null) !== this.listedStoreId) {
+      void this.refresh();
+      return;
+    }
+    const row =
+      this.listedOwnComposer(listed, draftId) ??
+      listed.tombstones.find((draft) => draft.draftId === draftId);
+    if (row) this.keepComposer(row);
+    else if (listed.drafts.some((draft) => draft.draftId === draftId)) return;
+    this.unavailableComposers.delete(draftId);
+    this.checkedComposers.add(draftId);
+  }
+
+  // Convergence and a recovered reply both install a version without a new
+  // upsert. Send and Clear need the same revision proof as after a normal ACK.
+  private rememberComposerRow(document: DraftDocument): void {
+    const { draftId, revision } = document;
+    this.rememberInstalledRevision(draftId, revision);
+    if (this.revisionOfHeld(draftId) > revision) return;
+    const held = this.holdRow(document, this.snapshotSeq);
+    if (this.listedStoreId) held.unlistedStoreId = this.listedStoreId;
+    this.onListed?.();
+  }
+
+  private acknowledgeUnansweredSave(
+    draftId: string,
+    waiting: DraftDocument | DraftListTombstone,
+    current: () => boolean,
+  ): boolean {
+    const attempt = this.unansweredComposers.get(draftId);
+    if (attempt && waiting.revision > attempt.write.revision) {
+      this.unansweredComposers.delete(draftId);
+      // The person may have removed text since this save. Acknowledge only
+      // its generation so the retry sends the later edit without rejoining it.
+      if (
+        "kind" in waiting &&
+        waiting.kind === "chat-composer" &&
+        waiting.origin === "own" &&
+        waiting.ownerHostId === this.hostId &&
+        waiting.revision === attempt.write.revision + 1 &&
+        waiting.target.epicId === attempt.write.target.epicId &&
+        waiting.target.chatId === attempt.write.target.chatId &&
+        sameDraftHostContent(
+          waiting.portable.content,
+          attempt.write.portable.content,
+        ) &&
+        this.sink.rememberOwnComposer &&
+        current()
+      ) {
+        this.sink.rememberOwnComposer({
+          draftId,
+          savedContent: waiting.portable.content,
+          hostRevision: waiting.revision,
+          ownerHostId: waiting.ownerHostId,
+          collectedGeneration: attempt.generation,
+        });
+        this.savedHere.set(draftId, waiting.revision);
+        this.waitingComposers.delete(draftId);
+        this.rememberComposerRow(waiting);
+        if (this.sink.isDirty(draftId)) this.scheduleRetry(draftId);
+        else this.checkedComposers.delete(draftId);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async reconcileWaiting(
+    draftId: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const waiting = this.waitingComposers.get(draftId);
+    if (!waiting) return;
+    const current = () =>
+      this.isCurrentWrite(signal) && !this.writeIsRetired(draftId);
+    if (this.acknowledgeUnansweredSave(draftId, waiting, current)) return;
+    const result = await this.sink.reconcileComposer?.(
+      draftId,
+      "kind" in waiting ? waiting : null,
+      this.hostId,
+      {
+        ...(!("kind" in waiting) && { deletedRevision: waiting.revision }),
+        stillCurrent: () =>
+          current() && this.waitingComposers.get(draftId) === waiting,
+        settled: () => {
+          if (!current()) return;
+          if (this.waitingComposers.get(draftId) !== waiting) {
+            if (this.sink.isDirty(draftId)) this.noteDirty(draftId);
+            return;
+          }
+          if (this.sink.isDirty(draftId)) return;
+          // Identical edits converge without an upsert acknowledgement.
+          // The next edit needs a fresh read just as it would after a save.
+          this.checkedComposers.delete(draftId);
+          this.waitingComposers.delete(draftId);
+          if ("kind" in waiting) this.rememberComposerRow(waiting);
+        },
+      },
+    );
+    if (
+      result === "rejected" &&
+      current() &&
+      this.waitingComposers.get(draftId) === waiting
+    ) {
+      // Never count the rejected version as seen. A corrected listing may
+      // have exactly the same revision, so discard the candidate itself.
+      this.waitingComposers.delete(draftId);
+      this.retryComposerRead(draftId);
+    }
+  }
+
+  private retryComposerRead(draftId: string): void {
+    this.checkedComposers.delete(draftId);
+    this.unavailableComposers.add(draftId);
+    this.scheduleRetry(draftId);
+  }
+
   private async prepareAndSend(entry: CollectedWrite, signal: AbortSignal) {
+    const checkedStoreId =
+      entry.composerGeneration &&
+      !this.keptInCloud() &&
+      supportsCheckedDraftSave(this.hostId)
+        ? this.listedStoreId
+        : null;
     const draftId = entry.write.draftId;
     if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
       return null;
     if (entry.changed.has(draftId)) return "refresh";
+    if (
+      entry.composerGeneration &&
+      (this.unavailableComposers.has(draftId) ||
+        (!this.keptInCloud() &&
+          entry.write.revision > 0 &&
+          checkedStoreId === null &&
+          !this.checkedComposers.has(draftId)))
+    ) {
+      await this.checkComposer(draftId, signal);
+      if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+        return null;
+      if (!this.checkedComposers.has(draftId)) {
+        this.scheduleRetry(draftId);
+        return null;
+      }
+    }
+    return this.dispatchWrite(entry, signal, checkedStoreId);
+  }
+
+  private async dispatchWrite(
+    entry: CollectedWrite,
+    signal: AbortSignal,
+    checkedStoreId: string | null,
+  ) {
+    const draftId = entry.write.draftId;
     const prepared = await this.sink.prepareWrite(
       this.hostId,
       entry.write,
@@ -2067,7 +2381,130 @@ export class DraftMirrorSession {
       this.noteDirty(draftId);
       return null;
     }
-    return this.rpc.upsert(prepared, signal, entry.supersedesRevision ?? null);
+    if (entry.composerGeneration) {
+      if (entry.composerGeneration() !== entry.generation) {
+        entry.changed.add(draftId);
+        return "refresh";
+      }
+      const waiting = this.composerSaveBlocked(entry, signal);
+      if (waiting) {
+        await waiting;
+        return null;
+      }
+    }
+    if (checkedStoreId && checkedStoreId !== this.listedStoreId) {
+      this.noteDirty(draftId);
+      return null;
+    }
+    return this.saveOnce(entry, prepared, signal, checkedStoreId);
+  }
+
+  private async saveOnce(
+    entry: CollectedWrite,
+    prepared: DraftWrite,
+    signal: AbortSignal,
+    checkedStoreId: string | null,
+  ) {
+    const { draftId } = prepared;
+    const claim = entry.claimComposerSave?.(
+      prepared.revision,
+      this.keptInCloud(),
+    );
+    if (claim === "stale") return null;
+    if (claim === "busy") {
+      this.scheduleRetry(draftId);
+      return null;
+    }
+    if (claim) this.composerSaves.set(draftId, claim);
+    const store = this.listedStoreId;
+    let accepted: number | null = null;
+    try {
+      const response = await this.savePrepared(
+        entry,
+        prepared,
+        signal,
+        checkedStoreId,
+      );
+      const saved = response.draft;
+      if (
+        claim &&
+        this.isCurrentWrite(signal) &&
+        store === this.listedStoreId &&
+        saved.kind === "chat-composer" &&
+        saved.draftId === draftId &&
+        saved.ownerHostId === this.hostId &&
+        saved.origin === "own"
+      )
+        accepted = saved.revision;
+      return response;
+    } finally {
+      if (claim && this.composerSaves.get(draftId) === claim) {
+        this.composerSaves.delete(draftId);
+        claim(accepted);
+      }
+    }
+  }
+
+  private async savePrepared(
+    entry: CollectedWrite,
+    prepared: DraftWrite,
+    signal: AbortSignal,
+    checkedStoreId: string | null,
+  ): Promise<DraftsUpsertResponse> {
+    const { draftId } = prepared;
+    const storeId = this.listedStoreId;
+    try {
+      const response = await this.rpc.upsert(
+        prepared,
+        signal,
+        entry.supersedesRevision ?? null,
+        checkedStoreId,
+      );
+      if (storeId === this.listedStoreId)
+        this.unansweredComposers.delete(draftId);
+      return response;
+    } catch (error: unknown) {
+      if (
+        prepared.kind === "chat-composer" &&
+        (checkedStoreId !== null || this.keptInCloud()) &&
+        storeId === this.listedStoreId &&
+        this.isCurrentWrite(signal) &&
+        !this.writeIsRetired(draftId) &&
+        draftSaveRefusal(error, this.keptInCloud()) === null
+      ) {
+        this.unansweredComposers.set(draftId, {
+          write: prepared,
+          generation: entry.generation,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /** No suspension between this check and dispatch of an allowed save. */
+  private composerSaveBlocked(
+    entry: CollectedWrite,
+    signal: AbortSignal,
+  ): Promise<void> | null {
+    const { draftId, revision } = entry.write;
+    const basedOn = Math.max(revision, this.savedHere.get(draftId) ?? 0);
+    const waiting = this.waitingComposers.get(draftId);
+    if (waiting && waiting.revision > basedOn) {
+      return entry.notOpenHere
+        ? Promise.resolve()
+        : this.reconcileWaiting(draftId, signal);
+    }
+    if (
+      this.readingComputer ||
+      (this.held.get(draftId)?.kind === "row" &&
+        this.revisionOfHeld(draftId) > basedOn) ||
+      (this.seenWhileUnsaved.get(draftId) ?? 0) > basedOn
+    ) {
+      this.checkedComposers.delete(draftId);
+      this.scheduleRetry(draftId);
+      return Promise.resolve();
+    }
+    return null;
   }
 
   private async latestWrite(
@@ -2142,8 +2579,8 @@ export class DraftMirrorSession {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return;
     let latest = entry;
+    const storeId = this.listedStoreId;
     try {
-      const storeId = this.listedStoreId;
       const sent = await this.sendCurrent(entry, signal, (ready) => {
         latest = ready;
       });
@@ -2155,15 +2592,32 @@ export class DraftMirrorSession {
         this.markUnsupported();
         return;
       }
-      const refusal = this.keptInCloud() ? cloudSaveRefusal(error) : null;
+      const refusal = draftSaveRefusal(error, this.keptInCloud());
       if (refusal !== null) {
+        if (storeId !== this.listedStoreId) {
+          if (this.isCurrentWrite(signal)) this.noteDirty(draftId);
+          return;
+        }
         if (this.isCurrentWrite(signal))
-          await this.acceptCloudRefusal(latest, refusal, signal);
+          await this.acceptSaveRefusal(latest, refusal, signal).catch(
+            (failure: unknown) => {
+              if (!this.isCurrentWrite(signal)) return;
+              appLogger.warn(
+                "[draft-mirror] could not reconcile refused save",
+                {
+                  error: describeLogError(failure),
+                },
+              );
+              if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId))
+                this.scheduleRetry(draftId);
+            },
+          );
         return;
       }
       appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {
         error: describeLogError(error),
       });
+      if (latest.composerGeneration) this.checkedComposers.delete(draftId);
       // Dirty gate is correct (keep suppressing host frames) but it must
       // have a live retry behind it — re-arm with bounded backoff.
       if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId)) {
@@ -2172,38 +2626,84 @@ export class DraftMirrorSession {
     }
   }
 
-  private async acceptCloudRefusal(
+  private async acceptConflict(
+    draftId: string,
+    stored: DraftDocument,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (stored.draftId !== draftId) return;
+    // Read again: the chat or dialog may have closed since it was sent.
+    const writes = await this.sink.collectDirtyWrites(this.hostId);
+    const live = writes.find((item) => item.write.draftId === draftId);
+    if (
+      !this.isCurrentWrite(signal) ||
+      this.writeIsRetired(draftId) ||
+      live === undefined ||
+      !this.sink.isDirty(draftId)
+    )
+      return;
+    if (live.composerGeneration) this.keepComposer(stored);
+    if (this.waitsForOpening(live, stored.revision)) {
+      this.clearTimer(draftId);
+      return;
+    }
+    if (
+      live.composerGeneration &&
+      this.savedHere.get(draftId) !== stored.revision
+    ) {
+      if (this.waitingComposers.has(draftId))
+        await this.reconcileWaiting(draftId, signal);
+      else this.retryComposerRead(draftId);
+      return;
+    }
+    this.countFrom(draftId, stored.revision);
+    this.scheduleRetry(draftId);
+  }
+
+  private async acceptSpentSave(
     entry: CollectedWrite,
-    refusal: CloudSaveRefusal,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { draftId } = entry.write;
+    this.clearTimer(draftId);
+    if (entry.composerGeneration) {
+      await this.sink.reconcileComposer?.(draftId, null, this.hostId, {
+        stillCurrent: () =>
+          this.isCurrentWrite(signal) && !this.writeIsRetired(draftId),
+        settled: () => this.checkedComposers.delete(draftId),
+      });
+      return;
+    }
+    const copy = this.sink.copySpentDraft(draftId);
+    if (copy !== null) this.noteDirty(copy);
+  }
+
+  private async acceptSaveRefusal(
+    entry: CollectedWrite,
+    refusal: DraftSaveRefusal,
     signal: AbortSignal,
   ): Promise<void> {
     const { draftId } = entry.write;
     if (this.writeIsRetired(draftId) || !this.sink.isDirty(draftId)) return;
     switch (refusal.kind) {
       case "conflict": {
-        // Read again: the chat or dialog may have closed since it was sent.
-        const writes = await this.sink.collectDirtyWrites(this.hostId);
-        const live = writes.find((item) => item.write.draftId === draftId);
-        if (
-          !this.isCurrentWrite(signal) ||
-          this.writeIsRetired(draftId) ||
-          live === undefined ||
-          !this.sink.isDirty(draftId)
-        )
-          return;
-        if (this.waitsForOpening(live, refusal.storedRevision)) {
-          this.clearTimer(draftId);
-          return;
-        }
-        this.countFrom(draftId, refusal.storedRevision);
-        break;
-      }
-      case "spent": {
-        this.clearTimer(draftId);
-        const copy = this.sink.copySpentDraft(draftId);
-        if (copy !== null) this.noteDirty(copy);
+        await this.acceptConflict(draftId, refusal.stored, signal);
         return;
       }
+      case "missing":
+        // A missing positive revision proves deletion only on the store
+        // that supplied it. A restored store may never have held this id.
+        if (this.installedRevisions.get(draftId) !== entry.write.revision) {
+          this.countFrom(draftId, 0);
+          this.scheduleRetry(draftId);
+          return;
+        }
+        return this.acceptSpentSave(entry, signal);
+      case "spent":
+        return this.acceptSpentSave(entry, signal);
+      case "unavailable":
+        this.retryComposerRead(draftId);
+        return;
       case "invalid":
         this.clearTimer(draftId);
         this.invalidGenerations.set(draftId, entry.generation);
@@ -2227,7 +2727,16 @@ export class DraftMirrorSession {
       if (this.sink.isDirty(draftId)) this.noteDirty(draftId);
       return;
     }
+    // The next clean-to-dirty transition starts another edit. An open
+    // stream alone cannot tell us that another device hasn't just saved.
+    if (ready.composerGeneration?.() === ready.generation)
+      this.checkedComposers.delete(draftId);
     this.savedHere.set(draftId, response.draft.revision);
+    if (
+      (this.waitingComposers.get(draftId)?.revision ?? 0) <=
+      response.draft.revision
+    )
+      this.waitingComposers.delete(draftId);
     this.rememberInstalledRevision(draftId, response.draft.revision);
     // A committed write still advances the host frontier after retirement.
     // Deletion derives its tombstone from this frontier, and another stream
@@ -2239,28 +2748,57 @@ export class DraftMirrorSession {
       });
     }
     if (this.writeIsRetired(draftId)) return;
-    if (this.keptInCloud())
+    if (
+      this.keptInCloud() ||
+      (ready.composerGeneration &&
+        storeId &&
+        supportsCheckedDraftSave(this.hostId))
+    )
       this.countWaitingSaveFrom(draftId, response.draft.revision);
     if (ready.changed.has(draftId)) {
-      const same = await this.sameCommittedEdit(ready);
-      if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
-      if (
-        storeId !== this.listedStoreId ||
-        !same ||
-        ready.changed.has(draftId)
-      ) {
-        this.noteDirty(draftId);
-        return;
-      }
+      await this.acknowledgeChanged(ready, response, signal, storeId);
+      return;
     }
-    this.rememberUpsert(ready, response.draft, storeId);
+    this.finishSave(ready, response.draft, storeId);
+  }
+
+  private async acknowledgeChanged(
+    ready: CollectedWrite,
+    response: DraftsUpsertResponse,
+    signal: AbortSignal,
+    storeId: string | null,
+  ) {
+    const draftId = ready.write.draftId;
+    const same = await this.sameCommittedEdit(ready);
+    if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
+    if (storeId !== this.listedStoreId || !same || ready.changed.has(draftId)) {
+      // The saved document is now the base of any typing that followed
+      // it. Acknowledging its generation leaves that later edit dirty.
+      if (
+        storeId === this.listedStoreId &&
+        (ready.composerGeneration?.() ?? 0) > ready.generation
+      )
+        this.rememberUpsert(ready, response.draft, storeId);
+      this.noteDirty(draftId);
+      return;
+    }
+    this.finishSave(ready, response.draft, storeId);
+  }
+
+  private finishSave(
+    ready: CollectedWrite,
+    document: DraftDocument,
+    storeId: string | null,
+  ): void {
+    const draftId = ready.write.draftId;
+    this.rememberUpsert(ready, document, storeId);
     // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
     // this draft while the upsert was in flight, and a bare map delete
     // leaves that handle out of `clearAllTimers()`'s reach - it would then
     // fire after `close()`.
     this.clearTimer(draftId);
-    if (this.sink.isDirty(response.draft.draftId)) {
-      this.schedule(response.draft.draftId);
+    if (this.sink.isDirty(draftId)) {
+      this.schedule(draftId);
     }
   }
 
@@ -2284,8 +2822,6 @@ export class DraftMirrorSession {
     const held = this.held.get(draftId);
 
     if (
-      held?.kind === "row" &&
-      held.revision === document.revision &&
       document.kind === "chat-composer" &&
       document.origin === "own" &&
       document.ownerHostId === this.hostId &&
@@ -2293,15 +2829,19 @@ export class DraftMirrorSession {
       document.revision > 0 &&
       this.sink.rememberOwnComposer
     ) {
-      if (storeId && storeId === this.listedStoreId)
+      const matches =
+        held?.kind === "row" && held.revision === document.revision;
+      if (matches && storeId && storeId === this.listedStoreId)
         held.unlistedStoreId = storeId;
       this.sink.rememberOwnComposer({
         draftId,
+        savedContent: document.portable.content,
+        savedEditId: ready.composerEditId,
         hostRevision: document.revision,
         ownerHostId: document.ownerHostId,
         collectedGeneration: ready.generation,
       });
-      if (held.unlistedStoreId) this.onListed?.();
+      if (matches && held.unlistedStoreId) this.onListed?.();
     } else
       this.sink.rememberSynced(
         document.draftId,
@@ -2495,7 +3035,12 @@ export class DraftMirrorSession {
         )
           continue;
         const row = this.holdRow(document, this.snapshotSeq);
-        if (this.sink.isDirty(document.draftId)) continue;
+        if (this.sink.isDirty(document.draftId)) {
+          this.keepComposer(document);
+          if (document.kind === "chat-composer")
+            this.checkedComposers.add(document.draftId);
+          continue;
+        }
         if (failure.first !== null) break;
         const { installed } = await listing.queueUpsert(
           document,

@@ -29,6 +29,7 @@ import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useOpenLink } from "@/lib/links/open-link";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
+import { cn } from "@/lib/utils";
 
 /** The same lasting outcome and remedies on every sandbox action surface. */
 export interface SandboxOperationFailureProps {
@@ -42,6 +43,8 @@ export interface SandboxOperationFailureProps {
   readonly onRetry: ((verb: SandboxRowVerb) => void) | null;
   /** `null` on the sandbox's own page, where Details would lead back to it. */
   readonly onDetails: (() => void) | null;
+  /** The surface draws the failure's box, mark and Retry; this is its words. */
+  readonly boxed?: boolean;
 }
 
 /** The refusal of an action over credits, whoever has to act on it. */
@@ -147,9 +150,14 @@ export function useSandboxOperationFailure(
   return (
     <div
       role="alert"
-      className="flex w-full flex-wrap items-baseline gap-2 text-ui-xs"
+      className={cn(
+        "flex w-full flex-wrap items-baseline gap-2",
+        props.boxed !== true && "text-ui-xs",
+      )}
     >
-      <span className="text-destructive">{message}</span>
+      <span className={props.boxed === true ? undefined : "text-destructive"}>
+        {message}
+      </span>
       <span className="text-muted-foreground">
         {`Support reference: ${operation.reference}`}
       </span>

@@ -8,18 +8,13 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
-import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
-import {
-  letGoOfStagedNewBotHost,
-  releaseNewBotHost,
-} from "@/lib/composer/new-bot-pick";
+import { releaseNewBotHost } from "@/lib/composer/new-bot-pick";
 import { newBotTaskOfStage } from "@/stores/host/surface-host-selection-store";
 import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
 import type {
   SandboxCatalogue,
@@ -74,7 +69,6 @@ import {
   restingTargetFor,
   restingVerb,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
-import { stageFallbackHostLineIn } from "@/hooks/sandboxes/use-stage-fallback-host-line";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useSampledNowForDisplay } from "@/lib/relative-time";
@@ -91,19 +85,13 @@ import {
   sandboxTodayCost,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
-  stageBalanceMc,
   stageConfigurationCopy,
   stageConfigurationKey,
-  stageCreditShortfallMc,
   stageGrowth,
-  stageNeedsCredits,
   stagePrice,
   stageProviderForShape,
-  type ConsequencesInput,
-  type TeamBalanceMc,
   type StageAudience,
   type StageConfiguration,
-  type StagePrice,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   AGENT_SANDBOX,
@@ -261,13 +249,7 @@ export function closeHostList(surfaceKey: string): void {
 export interface SandboxStagingSurface {
   readonly surfaceKey: string;
   readonly task: SandboxStagingTask | null;
-  /**
-   * The staged block's `Open terminal instead`, beside Send: a terminal on
-   * the same staged sandbox, with the same credit checks and no agent
-   * sign-in. Terminal and fork surfaces have no such alternative.
-   */
-  readonly openTerminalInstead: (() => void) | null;
-  readonly stageAction?: "terminal" | "fork";
+  readonly stageAction: "send" | "terminal" | "fork" | null;
 }
 
 function stageWakeHint(surface: SandboxStagingSurface | null): string | null {
@@ -275,7 +257,7 @@ function stageWakeHint(surface: SandboxStagingSurface | null): string | null {
     return "Choosing Fork wakes this sandbox.";
   if (surface?.stageAction === "terminal")
     return "Opening the terminal wakes this sandbox.";
-  if (surface?.openTerminalInstead)
+  if (surface?.stageAction === "send")
     return "Sending the draft wakes this sandbox.";
   return null;
 }
@@ -289,13 +271,12 @@ export function useInTaskSandboxStagingSurface(
   epicId: string,
   surfaceKey: string,
   namedHostId: string | null,
-  openTerminalInstead: (() => void) | null,
+  stageAction: "send" | "fork" | null,
 ): SandboxStagingSurface | null {
   const task = useSandboxStagingTask(epicId);
   return useMemo(
-    () =>
-      namedHostId !== null ? null : { surfaceKey, task, openTerminalInstead },
-    [namedHostId, openTerminalInstead, surfaceKey, task],
+    () => (namedHostId !== null ? null : { surfaceKey, task, stageAction }),
+    [namedHostId, stageAction, surfaceKey, task],
   );
 }
 
@@ -306,16 +287,10 @@ export function stagingSurfaceKey(
   return surface === null ? null : surface.surfaceKey;
 }
 
-/** A composer surface's staging, as the picker, the block and the sheet read it. */
+/** Staging shared by the host picker and shape sheet. */
 export interface SandboxStaging {
   readonly composer: HostSwitcherComposerMode;
   readonly stage: StagedSandbox | null;
-  /** The block under the staged host; `null` when nothing is staged. */
-  readonly consequences: ConsequencesInput | null;
-  /** The block's `Open terminal instead`; `null` when nothing is staged. */
-  readonly openTerminalInstead: (() => void) | null;
-  readonly chooseAnotherHost?: () => void;
-  readonly chooseAnotherHostLabel: string;
   /** The shape sheet, mounted beside the picker. */
   readonly sheet: ReactNode;
 }
@@ -328,8 +303,8 @@ export type NewStagedSandboxTarget = Extract<
 
 /**
  * The composer and new-terminal pickers' staging (the sandboxes redesign): the
- * New rows, what a pick stages, the staged chip's label, the consequences
- * block's input and the shape sheet. A pick only stages; the surface's first
+ * New rows, what a pick stages, the staged chip's label and the shape
+ * sheet. A pick only stages; the surface's first
  * action runs the create or wake.
  *
  * A New row stages its configuration's defaults (Settings › Sandboxes); the
@@ -348,10 +323,6 @@ export function useSandboxStaging(input: {
 }): SandboxStaging | null {
   const transfer = input.transfer === true;
   const { memoryHostId } = input;
-  const chooseAnotherHostLabel = stageFallbackHostLineIn(
-    input.hosts,
-    memoryHostId,
-  );
   const poolUnavailable = usePoolComputerUnavailable(memoryHostId);
   const { surface } = input;
   const surfaceKey = surface === null ? "" : surface.surfaceKey;
@@ -413,58 +384,9 @@ export function useSandboxStaging(input: {
     () =>
       stage === null || stage.target.kind !== "new" || catalogue === null
         ? null
-        : stagedNewFacts(user, teamBalanceMc, catalogue, stage.target),
-    [catalogue, stage, teamBalanceMc, user],
+        : stagedNewFacts(catalogue, stage.target),
+    [catalogue, stage],
   );
-  const consequences = useMemo<ConsequencesInput | null>(() => {
-    if (stage === null) return null;
-    const stagedConfiguration = stage.target.configuration;
-    const principal = configurationPrincipal(stagedConfiguration, viewerUserId);
-    const price = stagedTargetPrice(stage.target, input.hosts, stagedFacts);
-    const balance = stageBalanceMc(user, stagedConfiguration, teamBalanceMc);
-    const existingHostId =
-      stage.target.kind === "existing" ? stage.target.hostId : null;
-    const existingHost = input.hosts.find(
-      (host) => host.hostId === existingHostId,
-    );
-    const stagedHost = input.hosts.find(
-      (host) => host.hostId === (stage.createdHostId ?? existingHostId),
-    );
-    const existingSummary = existingHost?.sandbox?.summary;
-    return {
-      configuration: stagedConfiguration,
-      os:
-        stage.target.kind === "new"
-          ? stage.target.shape.os
-          : existingSummary?.os,
-      price,
-      needsCredits: stagedFacts !== null && stagedFacts.needsCredits,
-      billingStarted: stagedSandboxBillingStarted(
-        stage,
-        stagedHost === undefined ? null : stagedHost.sandbox,
-      ),
-      shortfallMc: stageCreditShortfallMc(balance, price),
-      // Waking a team's sandbox uses the team's credits whoever woke it last.
-      wakingName: stage.target.kind === "existing" ? stage.target.name : null,
-      audience: audienceFor(stagedConfiguration),
-      reachHost: reachFor(
-        stage.target.kind === "existing" ? stage.target.hostId : "",
-        principal,
-      ),
-      // No source carries a computer's unmoved settings yet.
-      unmovedComputer: null,
-    };
-  }, [
-    audienceFor,
-    input.hosts,
-    reachFor,
-    stage,
-    stagedFacts,
-    teamBalanceMc,
-    user,
-    viewerUserId,
-  ]);
-
   const placeNew = useCallback(
     (target: NewStagedSandboxTarget): void => {
       const namedTarget = { ...target, name: stagedSandboxName(target.name) };
@@ -586,10 +508,7 @@ export function useSandboxStaging(input: {
       return title.length === 0 ? null : title;
     };
     return {
-      showConnectComputer:
-        poolUnavailable &&
-        surface !== null &&
-        surface.openTerminalInstead !== null,
+      showConnectComputer: poolUnavailable && surface?.stageAction === "send",
       inThisTask,
       refusalFor: restingStageRefusal,
       isInTaskAtDispatch: (host) => {
@@ -757,7 +676,6 @@ export function useSandboxStaging(input: {
             "",
             configurationPrincipal(sheetFacts.configuration, viewerUserId),
           ),
-          unmovedComputer: null,
         }}
         onUseShape={(shape, name, wake) => {
           placeNew({
@@ -777,26 +695,7 @@ export function useSandboxStaging(input: {
     );
 
   if (surface === null) return null;
-  const openTerminalInstead =
-    stage === null || stage.phase === "handoff"
-      ? null
-      : surface.openTerminalInstead;
-  return {
-    composer,
-    stage,
-    consequences,
-    openTerminalInstead,
-    sheet,
-    chooseAnotherHost: () => {
-      supersedeReturnedSandbox(surfaceKey);
-      letGoOfPickedSandbox(surfaceKey, null);
-      letGoOfStagedNewBotHost(surfaceKey);
-      void useStagedSandboxStore
-        .getState()
-        .pick(surfaceKey, null, memoryHostId);
-    },
-    chooseAnotherHostLabel,
-  };
+  return { composer, stage, sheet };
 }
 
 /** A new sandbox takes the place of any host chosen for the task's next bot. */
@@ -837,22 +736,13 @@ function computerSettingsLine(
 }
 
 function stagedNewFacts(
-  user: AuthenticatedUser | null,
-  teamBalanceMc: TeamBalanceMc,
   catalogue: SandboxCatalogue,
   target: Extract<StagedSandboxTarget, { kind: "new" }>,
-): NewRowFacts {
+): Pick<NewRowFacts, "price" | "grows"> {
   const price = stagePrice(catalogue, target.shape);
   return {
-    configuration: target.configuration,
-    shape: target.shape,
     grows: stageGrowth(catalogue, target.shape),
-    uncreatable: false,
     price,
-    needsCredits: stageNeedsCredits(
-      stageBalanceMc(user, target.configuration, teamBalanceMc),
-      price,
-    ),
   };
 }
 
@@ -881,7 +771,7 @@ export function listedCreatedSandbox(
 function stagedPickerSelection(
   stage: StagedSandbox | null,
   created: HostScopeOption | null,
-  facts: NewRowFacts | null,
+  facts: Pick<NewRowFacts, "price" | "grows"> | null,
   hosts: readonly HostScopeOption[],
 ) {
   if (created !== null)
@@ -903,7 +793,7 @@ function stagedPickerSelection(
 
 function stagedLabel(
   stage: StagedSandbox,
-  facts: NewRowFacts | null,
+  facts: Pick<NewRowFacts, "price" | "grows"> | null,
   hosts: readonly HostScopeOption[],
 ): string {
   const { target } = stage;
@@ -1140,49 +1030,6 @@ function sandboxRowLines(
   return terms === null ? [todayLine] : [terms, todayLine];
 }
 
-/**
- * The staged target's price: an existing sandbox's from its row, a New
- * one's from the catalogue (`null` until it answers).
- */
-function stagedTargetPrice(
-  target: StagedSandboxTarget,
-  hosts: readonly HostScopeOption[],
-  stagedFacts: NewRowFacts | null,
-): StagePrice | null {
-  if (target.kind === "existing") {
-    return existingTargetPrice(hosts, target.hostId);
-  }
-  return stagedFacts === null ? null : stagedFacts.price;
-}
-
-/** Current lifecycle facts override a stage's last proof that it was awake. */
-function stagedSandboxBillingStarted(
-  stage: StagedSandbox,
-  sandbox: HostScopeSandbox | null,
-): boolean {
-  if (sandbox !== null) {
-    if (sandbox.frozen) return false;
-    if (sandbox.state !== null) return sandbox.state === "awake";
-  }
-  switch (stage.failure?.kind) {
-    case "settings":
-    case "no-provider":
-    case "traycer-off":
-    case "agent-setup-failed":
-    case "not-sent":
-      return true;
-    case undefined:
-    case "timed-out":
-      return (
-        stage.phase === "handoff" ||
-        stage.step === "applying" ||
-        stage.step === "delivering"
-      );
-    default:
-      return false;
-  }
-}
-
 /** The New row of `configurationKey`; `null` for none, or no key. */
 function newRowOf(
   rows: readonly NewRowFacts[],
@@ -1205,21 +1052,4 @@ function stagedNewTargetOf(
   return stageConfigurationKey(stage.target.configuration) === configurationKey
     ? stage.target
     : null;
-}
-
-function existingTargetPrice(
-  hosts: readonly HostScopeOption[],
-  hostId: string,
-): StagePrice | null {
-  const host = hosts.find((option) => option.hostId === hostId);
-  const summary =
-    host === undefined || host.sandbox === null ? null : host.sandbox.summary;
-  if (summary === null || summary.priceMcPerHour === null) return null;
-  return {
-    awakeMcPerHour: summary.priceMcPerHour.awakeMc,
-    suspendedMcPerHour: summary.priceMcPerHour.suspendedMc,
-    stoppedMcPerHour: summary.priceMcPerHour.stoppedMc,
-    exact: true,
-    offer: summary.priceMcPerHour.offer ?? null,
-  };
 }

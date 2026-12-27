@@ -102,7 +102,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 // the real query is covered by files-artifacts-index-lane.test.tsx.
 vi.mock("@/hooks/epic/use-epic-index-resolve-paths-query", () => ({
   useEpicIndexResolvePaths: () => ({
-    paths: new Map(),
+    drawnPaths: new Map(),
     pending: false,
     readCurrent: () => null,
   }),
@@ -112,6 +112,7 @@ vi.mock("@/hooks/ui/use-debounced-value", () => ({
 }));
 vi.mock("@/lib/commands/sources/open/use-active-epic-projection", () => ({
   useActiveEpicProjection: () => state.projection,
+  useActiveEpicArtifactsAwaitIndex: () => false,
   useActiveEpicHostId: () => state.defaultHostId,
 }));
 vi.mock("@/hooks/workspace/use-workspace-search-paths-query", async () => {

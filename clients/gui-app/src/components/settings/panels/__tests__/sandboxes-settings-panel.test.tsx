@@ -1,3 +1,8 @@
+import { useSandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
+import {
+  startEnvironmentListClock,
+  advanceEnvironmentTime,
+} from "@/hooks/environment/__tests__/environment-list-test-clock";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import {
   nextListRead,
@@ -8,6 +13,7 @@ import {
   SandboxHeaderActions,
   SandboxHeaderNotices,
 } from "@/components/hosts/sandbox-card";
+import { sandboxHeaderMenu } from "@/components/hosts/__tests__/sandbox-header-menu";
 import {
   recordSandboxRowAnswer,
   useSandboxList,
@@ -299,7 +305,7 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/sandboxes/use-sandbox-configurations")
     >()),
-    useSandboxConfigurations: () => ({
+    useSandboxConfigurations: vi.fn(() => ({
       configurations: mocks.configurations,
       teamEnvironmentIds: new Set(
         mocks.configurations.flatMap((configuration) =>
@@ -310,7 +316,7 @@ vi.mock(
       ),
       complete: true,
       personalEnvironmentId: mocks.personalEnvironmentId,
-    }),
+    })),
     useSandboxWakeString: () => null,
   }),
 );
@@ -827,12 +833,15 @@ function ConnectedOverview() {
   };
   return (
     <>
-      <SandboxHeaderNotices sandbox={sandbox} teamName={null} />
+      <SandboxHeaderNotices
+        sandbox={sandbox}
+        teamName={null}
+        onDestroyed={null}
+      />
       <SandboxHeaderActions
         sandbox={sandbox}
-        hostName={summary.displayName}
         onDestroyed={null}
-        renderActions={null}
+        renderActions={sandboxHeaderMenu(summary.displayName, undefined)}
       />
     </>
   );
@@ -996,6 +1005,7 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.authUser = null;
     mocks.realActions = false;
     mocks.configurations = [{ kind: "personal" }];
+    vi.mocked(useSandboxConfigurations).mockReset();
     mocks.personalEnvironmentId = null;
     mocks.catalogue = null;
     mocks.setupDataByOs.clear();
@@ -1682,7 +1692,6 @@ describe("<SandboxesSettingsPanel />", () => {
         screen.queryByTestId("sandbox-card-guest-config-failure") !== null,
         screen.queryByTestId("sandbox-card-repair") !== null,
       ]).toEqual([false, false]);
-      expect(screen.getByTestId("sandbox-card-suspend")).toBeTruthy();
     }
 
     await waitFor(expectSetupVisible);
@@ -2834,7 +2843,39 @@ describe("<SandboxesSettingsPanel />", () => {
     expect(mocks.close).toHaveBeenCalledOnce();
   });
 
-  it("shows Set up with an agent once while several sandboxes are awake", async () => {
+  it("opens Personal Setup when the failed list finally names the environment", async () => {
+    const real = await vi.importActual<
+      typeof import("@/hooks/sandboxes/use-sandbox-configurations")
+    >("@/hooks/sandboxes/use-sandbox-configurations");
+    vi.mocked(useSandboxConfigurations).mockImplementation(
+      real.useSandboxConfigurations,
+    );
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "me" },
+    });
+    mocks.catalogue = CATALOGUE;
+    mocks.setupDataByOs.set("linux", { settings: setupSettings, builds: [] });
+    host.environments = [descriptor(PERSONAL_ENV, "user", "user-me", "owner")];
+    await withSettingsTabSelected();
+    const reads = vi
+      .spyOn(hostPage().auth, "listEnvironments")
+      .mockResolvedValueOnce({ kind: "no_response" });
+    startEnvironmentListClock();
+    renderPanel([]);
+    openTab("Setup");
+    await advanceEnvironmentTime(29_999);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("button", { name: "Set up with an agent" }),
+    ).toBeNull();
+    await advanceEnvironmentTime(1_000);
+    expect(
+      screen.getByRole("button", { name: "Set up with an agent" }),
+    ).toBeTruthy();
+  });
+
+  it("restores one Set up with an agent action when the list recovers on the open Setup tab", async () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "user-me", username: "me" },
@@ -2862,15 +2903,23 @@ describe("<SandboxesSettingsPanel />", () => {
         .getState()
         .setPick({ kind: "team", environmentId: TEAM_ENV });
     });
+    const reads = vi
+      .spyOn(hostPage().auth, "listEnvironments")
+      .mockResolvedValueOnce({ kind: "no_response" });
+    startEnvironmentListClock();
     renderPanel([
       row("a", { state: "awake", environmentId: TEAM_ENV }),
       row("b", { state: "awake", environmentId: TEAM_ENV }),
       row("c", { state: "awake", environmentId: TEAM_ENV }),
     ]);
+    // The inactive tab stays mounted to preserve edits.
+    await advanceEnvironmentTime(30_000);
+    expect(reads).toHaveBeenCalledTimes(1);
     openTab("Setup");
+    await advanceEnvironmentTime(1_000);
 
     expect(
-      await screen.findAllByRole("button", { name: "Set up with an agent" }),
+      screen.getAllByRole("button", { name: "Set up with an agent" }),
     ).toHaveLength(1);
     for (const id of ["a", "b", "c"]) {
       expect(

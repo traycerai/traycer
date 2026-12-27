@@ -42,6 +42,7 @@ export interface EpicTeamCollaboratorView {
   readonly teamName: string;
   readonly role: PermissionRole;
   readonly members: ReadonlyArray<EpicCollaboratorView>;
+  readonly teamMembersAvailable?: boolean;
 }
 
 export interface EpicCollaboratorsView {
@@ -226,6 +227,7 @@ export function projectCollaborators(
         teamName: team.teamName,
         role: entry.role,
         members,
+        teamMembersAvailable: team.teamMembersAvailable,
       };
       // The read says which row is the owning environment's; nothing here
       // infers it from a name or a role.
@@ -238,10 +240,16 @@ export function projectCollaborators(
   return { directUsers, teams, ownerTeam, flatRows };
 }
 
+// A pending or refused query and an empty answer display the same senders.
+// Keep the chat's display context stable across that transition.
+const NO_COLLABORATORS: readonly EpicCollaboratorView[] = [];
+
 export function flattenCollaborators(
   entries: ReadonlyArray<CollaboratorEntry>,
 ): ReadonlyArray<EpicCollaboratorView> {
-  return projectCollaborators(entries).flatRows;
+  return entries.length === 0
+    ? NO_COLLABORATORS
+    : projectCollaborators(entries).flatRows;
 }
 
 interface BuildUserViewArgs {

@@ -52,9 +52,9 @@ function agent(
 }
 
 function testView(
-  plan: (agents: ReadonlyArray<OfficeAgentInput>) => OfficeLayout,
+  plan: (agents: ReadonlyArray<OfficeAgentInput>, before: null) => OfficeLayout,
 ): OfficeView {
-  return { ...OFFICE_VIEWS.floor, plan: (input) => plan(input.agents) };
+  return { ...OFFICE_VIEWS.floor, plan: (input) => plan(input.agents, null) };
 }
 
 const WHOLE_WORLD: OfficeRect = { x: 0, y: 0, width: 4000, height: 4000 };

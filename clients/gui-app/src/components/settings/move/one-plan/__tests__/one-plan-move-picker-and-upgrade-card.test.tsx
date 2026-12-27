@@ -22,9 +22,10 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type {
-  OnePlanMovePlan,
-  OnePlanMoveTarget,
+import {
+  onePlanMovePlanSchema,
+  type OnePlanMovePlan,
+  type OnePlanMoveTarget,
 } from "@traycer-clients/shared/environment/one-plan-move";
 import type { MoveCloudEnvironmentSnapshot } from "@traycer/protocol/environment/move-plan";
 import type {
@@ -43,6 +44,7 @@ import { LocalUpgradeCard } from "@/components/settings/move/one-plan/local-upgr
 import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
 import {
   buildMoveReview,
+  plannedMoveCount,
   type MoveReviewGroup,
 } from "@/components/settings/move/one-plan/move-review-model";
 import { OnePlanMoveReviewView } from "@/components/settings/move/one-plan/one-plan-move-review";
@@ -405,6 +407,7 @@ function handlePickerMovePlanRequest(
     storedSourceTeamSnapshot: null,
     isThisHost: body.isThisHost,
     sourceOnline: true,
+    skills: { before: [], after: [] },
   });
   ctx.plans.push({ requestedTeamId: body.targetTeamId, plan: built.response });
   return jsonEnvironmentAnswer(built.response);
@@ -644,6 +647,62 @@ afterEach(() => {
   });
 });
 
+function planOfRows(
+  direction: OnePlanMovePlan["direction"],
+  rows: OnePlanMovePlan["rows"],
+): OnePlanMovePlan {
+  return {
+    planId: "00000000-0000-4000-8000-000000000004",
+    planHash: "3".repeat(64),
+    direction,
+    targetEnvironmentId: null,
+    targetTeamId: null,
+    firstMoveToPersonal: false,
+    sourceSnapshotHash: null,
+    destRevision: null,
+    overrideRevision: "1",
+    sharingGeneration: 1,
+    rows,
+    summary: {
+      replacedCount: 0,
+      gainCount: 0,
+      stayCount: 0,
+      moveCount: 0,
+      keepCount: 0,
+      departCount: 0,
+      sameCount: 0,
+      hasRemoteAccessChange: false,
+      offlineWipePending: false,
+      requiresExecutableWrite: false,
+      footerNote: "Review carefully.",
+    },
+  };
+}
+
+function makeMoveRow(input: {
+  readonly id: string;
+  readonly category: OnePlanMovePlan["rows"][number]["category"];
+  readonly settingKind: OnePlanMovePlan["rows"][number]["settingKind"];
+  readonly harnessId: string | null;
+  readonly label: string;
+  readonly before: string | null;
+}): OnePlanMovePlan["rows"][number] {
+  return {
+    id: input.id,
+    category: input.category,
+    settingKind: input.settingKind,
+    key: input.id,
+    keys: [input.id],
+    harnessId: input.harnessId,
+    os: null,
+    label: input.label,
+    before: input.before,
+    after: null,
+    beforeDetail: null,
+    afterDetail: null,
+  };
+}
+
 describe("Move review", () => {
   it("preserves spaces in both replacement values and blocks Confirm during submission", () => {
     const before = 'shell "a b"';
@@ -760,31 +819,439 @@ describe("Move review", () => {
     },
   );
 
-  it("dedupes shared skill/connector copies across providers, computes details and section counts, and never merges non-copy rows", () => {
-    function makeMoveRow(input: {
-      readonly id: string;
-      readonly category: OnePlanMovePlan["rows"][number]["category"];
-      readonly settingKind: OnePlanMovePlan["rows"][number]["settingKind"];
-      readonly harnessId: string | null;
-      readonly label: string;
-      readonly before: string | null;
-    }): OnePlanMovePlan["rows"][number] {
-      return {
-        id: input.id,
-        category: input.category,
-        settingKind: input.settingKind,
-        key: input.id,
-        keys: [input.id],
-        harnessId: input.harnessId,
-        os: null,
-        label: input.label,
-        before: input.before,
-        after: null,
-        beforeDetail: null,
-        afterDetail: null,
-      };
-    }
+  it("counts and lists only the rows it knows from a store's answer", () => {
+    const stays = makeMoveRow({
+      id: "stay-mcp",
+      category: "stay",
+      settingKind: "machine_connector",
+      harnessId: "claude",
+      label: "local-mcp",
+      before: "On",
+    });
+    const moves = makeMoveRow({
+      id: "move-var",
+      category: "move",
+      settingKind: "variable",
+      harnessId: null,
+      label: "MOVED_VAR",
+      before: "m",
+    });
+    const plan = onePlanMovePlanSchema.parse({
+      planId: "00000000-0000-4000-8000-000000000003",
+      planHash: "2".repeat(64),
+      direction: "local_to_personal",
+      targetEnvironmentId: "env-personal",
+      targetTeamId: null,
+      firstMoveToPersonal: false,
+      sourceSnapshotHash: null,
+      destRevision: "1",
+      overrideRevision: "1",
+      sharingGeneration: 1,
+      rows: [
+        stays,
+        { ...stays, id: "stay-unknown", settingKind: "machine_skill" },
+        moves,
+        { ...moves, id: "move-unknown", settingKind: "machine_skill" },
+      ],
+      summary: {
+        replacedCount: 0,
+        gainCount: 0,
+        stayCount: 2,
+        moveCount: 2,
+        keepCount: 0,
+        departCount: 0,
+        sameCount: 0,
+        hasRemoteAccessChange: false,
+        offlineWipePending: false,
+        requiresExecutableWrite: false,
+        footerNote: "Review carefully.",
+      },
+    });
 
+    const review = buildMoveReview({
+      plan,
+      hostName: TEST_HOST_NAME,
+      sourceLabel: "Personal",
+      destination: { kind: "personal" },
+    });
+
+    expect(review.subtitle).toBe("1 setting moves · 1 item stays host-only");
+    expect(
+      review.sections.map((section) =>
+        section.kind === "stay" || section.kind === "move"
+          ? [section.kind, section.groups.map((group) => group.title)]
+          : [section.kind],
+      ),
+    ).toEqual([
+      ["stay", ["1 connector"]],
+      ["move", ["1 variable"]],
+    ]);
+  });
+
+  it("shows the skills gained from Personal when a computer leaves a team for Local", () => {
+    const lost = makeMoveRow({
+      id: "lost",
+      category: "depart",
+      settingKind: "skill",
+      harnessId: null,
+      label: "team-review",
+      before: "On",
+    });
+    const gained = makeMoveRow({
+      id: "gained",
+      category: "gain",
+      settingKind: "skill",
+      harnessId: null,
+      label: "my-review",
+      before: null,
+    });
+    const sectionsFor = (rows: OnePlanMovePlan["rows"]) =>
+      buildMoveReview({
+        plan: planOfRows("team_to_local", rows),
+        hostName: TEST_HOST_NAME,
+        sourceLabel: "Personal",
+        destination: { kind: "local" },
+      }).sections;
+
+    expect(sectionsFor([lost, gained])).toMatchObject([
+      {
+        kind: "depart",
+        groups: [
+          {
+            title: "1 skill",
+            names: [{ name: "team-review", detail: null }],
+          },
+        ],
+      },
+      {
+        kind: "gain",
+        title: "From Personal · 1",
+        names: [{ name: "my-review", detail: null }],
+      },
+    ]);
+    expect(sectionsFor([lost]).map((section) => section.kind)).toEqual([
+      "depart",
+    ]);
+  });
+
+  const skillMove = makeMoveRow({
+    id: "move-skill",
+    category: "move",
+    settingKind: "skill",
+    harnessId: null,
+    label: "review",
+    before: "On",
+  });
+  const variableMove = makeMoveRow({
+    id: "move-var",
+    category: "move",
+    settingKind: "variable",
+    harnessId: null,
+    label: "MOVED_VAR",
+    before: "m",
+  });
+
+  it.each([
+    {
+      case: "alone",
+      rows: [skillMove],
+      subtitle: null,
+      groups: [],
+      count: 0,
+    },
+    {
+      case: "beside a variable",
+      rows: [skillMove, variableMove],
+      subtitle: "1 setting moves",
+      groups: [["1 variable"]],
+      count: 1,
+    },
+  ])(
+    "leaves an older store's skill move $case out of the list and the counts",
+    ({ rows, subtitle, groups, count }) => {
+      const plan = planOfRows("local_to_personal", rows);
+      const review = buildMoveReview({
+        plan,
+        hostName: TEST_HOST_NAME,
+        sourceLabel: "Personal",
+        destination: { kind: "personal" },
+      });
+
+      expect(
+        review.sections.flatMap((section) =>
+          section.kind === "move"
+            ? [section.groups.map((group) => group.title)]
+            : [],
+        ),
+      ).toEqual(groups);
+      expect(review.subtitle).toBe(subtitle);
+      expect(plannedMoveCount(plan)).toBe(count);
+    },
+  );
+
+  function renderCloudReview(
+    rows: OnePlanMovePlan["rows"],
+    destination: { readonly kind: "team"; readonly label: string },
+  ) {
+    const review = buildMoveReview({
+      plan: planOfRows("local_to_team", rows),
+      hostName: TEST_HOST_NAME,
+      sourceLabel: "Personal",
+      destination,
+    });
+    render(
+      <Dialog open>
+        <DialogContent>
+          <OnePlanMoveReviewView
+            review={review}
+            destination={destination}
+            staleNotice={false}
+            confirmPending={false}
+            confirmDisabled={false}
+            confirmError={null}
+            extraContent={null}
+            footerWarning={null}
+            onBack={null}
+            onClose={vi.fn()}
+            onConfirm={vi.fn()}
+          />
+        </DialogContent>
+      </Dialog>,
+    );
+    return {
+      review,
+      sectionIds: screen
+        .getAllByTestId(/^one-plan-move-section-/u)
+        .map((section) => section.dataset.testid),
+    };
+  }
+
+  function replacedRow(
+    settingKind: OnePlanMovePlan["rows"][number]["settingKind"],
+    label: string,
+  ): OnePlanMovePlan["rows"][number] {
+    return {
+      ...makeMoveRow({
+        id: label,
+        category: "replaced",
+        settingKind,
+        harnessId: null,
+        label,
+        before: "On",
+      }),
+      after: "Not in Acme",
+    };
+  }
+
+  it("lists the skills a computer loses on a card of their own, apart from the replaced settings", () => {
+    const { review, sectionIds } = renderCloudReview(
+      [
+        replacedRow("variable", "API_KEY"),
+        replacedRow("skill", "zeta-review"),
+        replacedRow("connector", "docs"),
+        replacedRow("skill", "alpha-review"),
+        makeMoveRow({
+          id: "gained",
+          category: "gain",
+          settingKind: "skill",
+          harnessId: null,
+          label: "team-skill",
+          before: null,
+        }),
+      ],
+      { kind: "team", label: "Acme" },
+    );
+
+    expect(sectionIds).toEqual([
+      "one-plan-move-section-replaced",
+      "one-plan-move-section-lost-skills",
+      "one-plan-move-section-gain",
+    ]);
+    expect(
+      review.sections.flatMap((section) =>
+        section.kind === "replaced" ? section.rows.map((row) => row.label) : [],
+      ),
+    ).toEqual(["API_KEY", "docs"]);
+    const card = screen.getByTestId("one-plan-move-section-lost-skills");
+    expect(within(card).getByText("Skills not in Acme · 2")).toBeTruthy();
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["zeta-review", "alpha-review"]);
+    expect(review.subtitle).toBe("2 settings replaced");
+  });
+
+  it("shows no table and counts nothing as replaced when only skills are lost", () => {
+    const { review, sectionIds } = renderCloudReview(
+      [replacedRow("skill", "review")],
+      { kind: "team", label: "Acme" },
+    );
+
+    expect(sectionIds).toEqual(["one-plan-move-section-lost-skills"]);
+    expect(review.subtitle).toBeNull();
+  });
+
+  it("folds a long list of lost skills until Show all", async () => {
+    const names = Array.from(
+      { length: 80 },
+      (_, index) => `skill-${String(index + 1).padStart(2, "0")}`,
+    );
+    renderCloudReview(
+      names.map((name) => replacedRow("skill", name)),
+      { kind: "team", label: "Acme" },
+    );
+    const card = screen.getByTestId("one-plan-move-section-lost-skills");
+
+    expect(
+      within(card).getByText(
+        "skill-01, skill-02, skill-03, skill-04, skill-05 and 75 more",
+      ),
+    ).toBeTruthy();
+    expect(within(card).queryAllByRole("listitem")).toEqual([]);
+
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Show all 80" }),
+    );
+
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(names);
+  });
+
+  it.each([
+    {
+      direction: "local_to_team",
+      destination: { kind: "team", label: "Acme" },
+      sourceLabel: "Personal",
+    },
+    {
+      direction: "personal_to_team",
+      destination: { kind: "team", label: "Acme" },
+      sourceLabel: "Personal",
+    },
+    {
+      direction: "team_to_team",
+      destination: { kind: "team", label: "Acme" },
+      sourceLabel: "Globex",
+    },
+    {
+      direction: "team_to_personal",
+      destination: { kind: "personal" },
+      sourceLabel: "Globex",
+    },
+    {
+      direction: "team_to_local",
+      destination: { kind: "local" },
+      sourceLabel: "Acme",
+    },
+  ] as const)(
+    "names a skill both sides have only under what the computer gets, on $direction",
+    ({ direction, destination, sourceLabel }) => {
+      const lostAs = direction === "team_to_local" ? "depart" : "replaced";
+      const row = (
+        category: "gain" | "lost",
+        label: string,
+      ): OnePlanMovePlan["rows"][number] =>
+        makeMoveRow({
+          id: `${category}-${label}`,
+          category: category === "gain" ? "gain" : lostAs,
+          settingKind: "skill",
+          harnessId: null,
+          label,
+          before: category === "gain" ? null : "On",
+        });
+      // The lost card, or the departing group on the way to Local, and "From …".
+      const skillLists = (rows: OnePlanMovePlan["rows"]) =>
+        buildMoveReview({
+          plan: planOfRows(direction, rows),
+          hostName: TEST_HOST_NAME,
+          sourceLabel,
+          destination,
+        }).sections.flatMap((section) => {
+          if (section.kind === "depart")
+            return section.groups.map((group) => [
+              group.title,
+              group.names.map((entry) => entry.name),
+            ]);
+          return section.kind === "lost_skills" || section.kind === "gain"
+            ? [[section.title, section.names.map((entry) => entry.name)]]
+            : [];
+        });
+      const lostTitle = {
+        local_to_team: "Skills not in Acme · 1",
+        personal_to_team: "Skills not in Acme · 1",
+        team_to_team: "Skills not in Acme · 1",
+        team_to_personal: "Skills not in Personal · 1",
+        team_to_local: "1 skill",
+      }[direction];
+      const gainFrom = {
+        local_to_team: "From Acme",
+        personal_to_team: "From Acme",
+        team_to_team: "From Acme",
+        team_to_personal: "From Personal",
+        team_to_local: "From Personal",
+      }[direction];
+      const replacedByName = `triage-bugs · instead of ${sourceLabel}'s`;
+
+      expect(
+        skillLists([
+          row("lost", "triage-bugs"),
+          row("lost", "only-lost"),
+          row("gain", "triage-bugs"),
+          row("gain", "only-gained"),
+        ]),
+      ).toEqual([
+        [lostTitle, ["only-lost"]],
+        [`${gainFrom} · 2`, [replacedByName, "only-gained"]],
+      ]);
+      expect(
+        skillLists([row("lost", "triage-bugs"), row("gain", "triage-bugs")]),
+      ).toEqual([[`${gainFrom} · 1`, [replacedByName]]]);
+    },
+  );
+
+  it("leaves a lost connector and a gained account of a shared name as they are", () => {
+    const review = buildMoveReview({
+      plan: planOfRows("local_to_team", [
+        replacedRow("skill", "work"),
+        replacedRow("connector", "docs"),
+        makeMoveRow({
+          id: "gained-account",
+          category: "gain",
+          settingKind: "provider_account",
+          harnessId: "claude",
+          label: "work",
+          before: null,
+        }),
+        makeMoveRow({
+          id: "gained-skill",
+          category: "gain",
+          settingKind: "skill",
+          harnessId: null,
+          label: "docs",
+          before: null,
+        }),
+      ]),
+      hostName: TEST_HOST_NAME,
+      sourceLabel: "Personal",
+      destination: { kind: "team", label: "Acme" },
+    });
+
+    expect(
+      review.sections.map((section) => {
+        if (section.kind === "replaced")
+          return section.rows.map((row) => row.label);
+        return section.kind === "lost_skills" || section.kind === "gain"
+          ? section.names.map((entry) => entry.name)
+          : [];
+      }),
+    ).toEqual([["docs"], ["work"], ["work", "docs"]]);
+  });
+
+  it("dedupes connector copies across providers, computes details and section counts, and never merges non-copy rows", () => {
     const baseSummary = {
       replacedCount: 0,
       gainCount: 1,
@@ -811,75 +1278,75 @@ describe("Move review", () => {
       overrideRevision: "1",
       sharingGeneration: 1,
       rows: [
-        // 3 providers sharing 3 skills -> 3 entries (not 9), with distinct Off details
+        // 3 providers sharing 3 connectors -> 3 entries (not 9), with distinct Off details
         makeMoveRow({
-          id: "sk-1-c",
+          id: "own-1-c",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "claude",
           label: "shared-all-off · Off",
           before: "Off",
         }),
         makeMoveRow({
-          id: "sk-1-x",
+          id: "own-1-x",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "codex",
           label: "shared-all-off · Off",
           before: "Off",
         }),
         makeMoveRow({
-          id: "sk-1-o",
+          id: "own-1-o",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "opencode",
           label: "shared-all-off · Off",
           before: "Off",
         }),
         makeMoveRow({
-          id: "sk-2-c",
+          id: "own-2-c",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "claude",
           label: "shared-codex-off",
           before: null,
         }),
         makeMoveRow({
-          id: "sk-2-x",
+          id: "own-2-x",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "codex",
           label: "shared-codex-off · Off",
           before: "Off",
         }),
         makeMoveRow({
-          id: "sk-2-o",
+          id: "own-2-o",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "opencode",
           label: "shared-codex-off",
           before: null,
         }),
         makeMoveRow({
-          id: "sk-3-c",
+          id: "own-3-c",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "claude",
           label: "shared-all-on",
           before: null,
         }),
         makeMoveRow({
-          id: "sk-3-x",
+          id: "own-3-x",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "codex",
           label: "shared-all-on",
           before: null,
         }),
         makeMoveRow({
-          id: "sk-3-o",
+          id: "own-3-o",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "opencode",
           label: "shared-all-on",
           before: null,
@@ -984,6 +1451,7 @@ describe("Move review", () => {
         direction: "local_to_personal",
       },
       hostName: TEST_HOST_NAME,
+      sourceLabel: "Personal",
       destination: { kind: "personal" },
     });
 
@@ -994,6 +1462,7 @@ describe("Move review", () => {
     const review = buildMoveReview({
       plan: cloudPlan,
       hostName: TEST_HOST_NAME,
+      sourceLabel: "Personal",
       destination: { kind: "team", label: "Alpha" },
     });
 
@@ -1030,13 +1499,13 @@ describe("Move review", () => {
             { name: "API_KEY", detail: null },
           ],
         ],
-        ["1 connector", [{ name: "shared-mcp", detail: null }]],
         [
-          "3 skills",
+          "4 connectors",
           [
             { name: "shared-all-off", detail: "Off" },
             { name: "shared-codex-off", detail: "Off in Codex" },
             { name: "shared-all-on", detail: null },
+            { name: "shared-mcp", detail: null },
           ],
         ],
         [
@@ -1073,7 +1542,7 @@ describe("Move review", () => {
     expect(
       within(stayEl).getByText("Stays on this host only · 10 items"),
     ).toBeTruthy();
-    expect(within(stayEl).getByText("3 skills")).toBeTruthy();
+    expect(within(stayEl).getByText("4 connectors")).toBeTruthy();
     expect(
       within(stayEl)
         .getAllByRole("listitem")
@@ -1083,10 +1552,10 @@ describe("Move review", () => {
       "Work",
       "API_KEY",
       "API_KEY",
-      "shared-mcp",
       "shared-all-offOff",
       "shared-codex-offOff in Codex",
       "shared-all-on",
+      "shared-mcp",
       "TOKEN",
       "TOKEN",
     ]);
@@ -1105,19 +1574,19 @@ describe("Move review", () => {
         targetTeamId: null,
         rows: [
           makeMoveRow({
-            id: "k-sk-c",
+            id: "k-cn-c",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
-            label: "keep-skill · Off",
+            label: "keep-mcp · Off",
             before: "Off",
           }),
           makeMoveRow({
-            id: "k-sk-x",
+            id: "k-cn-x",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "codex",
-            label: "keep-skill · Off",
+            label: "keep-mcp · Off",
             before: "Off",
           }),
           makeMoveRow({
@@ -1147,6 +1616,7 @@ describe("Move review", () => {
         },
       },
       hostName: TEST_HOST_NAME,
+      sourceLabel: "Personal",
       destination: { kind: "local" },
     });
     const keepSection = localReview.sections.find((s) => s.kind === "keep");
@@ -1161,35 +1631,11 @@ describe("Move review", () => {
           { name: "Personal", detail: null },
         ],
       ],
-      ["1 skill", [{ name: "keep-skill", detail: "Off" }]],
+      ["1 connector", [{ name: "keep-mcp", detail: "Off" }]],
     ]);
   });
 
   it("dedupes multiple copies on the same provider and marks own host keep entries that share a name", async () => {
-    function makeMoveRow(input: {
-      readonly id: string;
-      readonly category: OnePlanMovePlan["rows"][number]["category"];
-      readonly settingKind: OnePlanMovePlan["rows"][number]["settingKind"];
-      readonly harnessId: string | null;
-      readonly label: string;
-      readonly before: string | null;
-    }): OnePlanMovePlan["rows"][number] {
-      return {
-        id: input.id,
-        category: input.category,
-        settingKind: input.settingKind,
-        key: input.id,
-        keys: [input.id],
-        harnessId: input.harnessId,
-        os: null,
-        label: input.label,
-        before: input.before,
-        after: null,
-        beforeDetail: null,
-        afterDetail: null,
-      };
-    }
-
     const baseSummary = {
       replacedCount: 0,
       gainCount: 0,
@@ -1221,7 +1667,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-both-off-1",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-both-off · Off",
             before: "Off",
@@ -1229,7 +1675,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-both-off-2",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-both-off · Off",
             before: "Off",
@@ -1237,7 +1683,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-both-off-codex",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "codex",
             label: "dup-both-off",
             before: null,
@@ -1245,7 +1691,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-all-off-1",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-all-off · Off",
             before: "Off",
@@ -1253,7 +1699,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-all-off-2",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-all-off · Off",
             before: "Off",
@@ -1261,7 +1707,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-one-on-1",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-one-on · Off",
             before: "Off",
@@ -1269,16 +1715,16 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-one-on-2",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-one-on",
             before: null,
           }),
-          // Shared keep rows vs own machine_skill / machine_connector copies of the same name
+          // Shared keep rows vs own machine_connector copies of the same name
           makeMoveRow({
             id: "shared-review",
             category: "keep",
-            settingKind: "skill",
+            settingKind: "connector",
             harnessId: null,
             label: "review",
             before: null,
@@ -1286,7 +1732,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "own-review",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "review",
             before: null,
@@ -1294,7 +1740,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "shared-lint",
             category: "keep",
-            settingKind: "skill",
+            settingKind: "connector",
             harnessId: null,
             label: "lint",
             before: null,
@@ -1302,7 +1748,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "own-lint",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "lint · Off",
             before: "Off",
@@ -1335,6 +1781,7 @@ describe("Move review", () => {
         summary: baseSummary,
       },
       hostName: TEST_HOST_NAME,
+      sourceLabel: "Personal",
       destination: { kind: "local" },
     });
 
@@ -1343,14 +1790,7 @@ describe("Move review", () => {
     expect(keep.groups.map((g: MoveReviewGroup) => [g.title, g.names])).toEqual(
       [
         [
-          "2 connectors",
-          [
-            { name: "docs", detail: null },
-            { name: "docs", detail: "Installed on this host · Off in Codex" },
-          ],
-        ],
-        [
-          "7 skills",
+          "9 connectors",
           [
             { name: "dup-both-off", detail: "Off in Claude Code" },
             { name: "dup-all-off", detail: "Off" },
@@ -1359,6 +1799,8 @@ describe("Move review", () => {
             { name: "review", detail: "Installed on this host" },
             { name: "lint", detail: null },
             { name: "lint", detail: "Installed on this host · Off" },
+            { name: "docs", detail: null },
+            { name: "docs", detail: "Installed on this host · Off in Codex" },
           ],
         ],
       ],
@@ -1385,23 +1827,15 @@ describe("Move review", () => {
     );
 
     const keepEl = screen.getByTestId("one-plan-move-section-keep");
-    expect(within(keepEl).getByText("2 connectors")).toBeTruthy();
-    expect(within(keepEl).getByText("7 skills")).toBeTruthy();
-    expect(
-      within(keepEl)
-        .getAllByRole("listitem")
-        .map((el) => el.textContent),
-    ).toContain("docsInstalled on this host · Off in Codex");
+    expect(within(keepEl).getByText("9 connectors")).toBeTruthy();
     await userEvent.click(
-      within(keepEl).getByRole("button", { name: "Show all 7" }),
+      within(keepEl).getByRole("button", { name: "Show all 9" }),
     );
     expect(
       within(keepEl)
         .getAllByRole("listitem")
         .map((el) => el.textContent),
     ).toEqual([
-      "docs",
-      "docsInstalled on this host · Off in Codex",
       "dup-both-offOff in Claude Code",
       "dup-all-offOff",
       "dup-one-on",
@@ -1409,6 +1843,8 @@ describe("Move review", () => {
       "reviewInstalled on this host",
       "lint",
       "lintInstalled on this host · Off",
+      "docs",
+      "docsInstalled on this host · Off in Codex",
     ]);
   });
 });

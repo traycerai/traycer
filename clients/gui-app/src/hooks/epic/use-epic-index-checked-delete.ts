@@ -32,12 +32,20 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
+import { isEditableRole } from "@/lib/epic-permissions";
+import { useEpicPermissionRole } from "@/lib/epic-selectors";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { epicIndexConfirmationOf } from "./use-epic-index-question";
 import type { EpicIndexSummaryAuthority } from "./use-epic-index-selection-summary";
 import { useEpicSessionHostClient } from "./use-epic-session-host-client";
+import {
+  confirmedPinRow,
+  pinRefusesDelete,
+  type KnownDeleteRows,
+} from "./use-index-delete-refusal";
 
 const DELETE_SUBTREE = "epic.index.deleteSubtree";
 const DELETE_ARTIFACT = "epic.deleteArtifact";
@@ -60,13 +68,22 @@ interface CheckedDelete {
   readonly request: EpicIndexDeleteSubtreeRequest;
   readonly requester: HostClient<HostRpcRegistry>;
   readonly isCurrent: () => boolean;
+  readonly mayEdit: () => boolean;
+  readonly identityIsCurrent: (() => boolean) | undefined;
   firstSend: ReceiptStart | null;
+  /** Set once the computer may have the action, so a send asks for its receipt. */
+  awaitingReceipt: boolean;
 }
 
-type CheckedTarget = Pick<
-  EpicIndexDeleteSubtreeRequest,
-  "artifactId" | "subtreeToken"
->;
+interface CheckedTarget {
+  readonly artifactId: EpicIndexDeleteSubtreeRequest["artifactId"];
+  readonly subtreeToken: EpicIndexDeleteSubtreeRequest["subtreeToken"];
+  /**
+   * Read as a checked delete first leaves. Its own effect can end the row, so
+   * an ask for its receipt does not read it.
+   */
+  readonly identityIsCurrent?: () => boolean;
+}
 
 interface DeleteBatch {
   readonly route: DeleteRoute;
@@ -74,6 +91,8 @@ interface DeleteBatch {
   readonly hostId: string;
   readonly requester: HostClient<HostRpcRegistry>;
   readonly isCurrent: () => boolean;
+  /** Read at each dispatch. A reply to a request already sent stands. */
+  readonly mayEdit: () => boolean;
   readonly press: WritePress;
   readonly targets: readonly {
     readonly target: CheckedTarget;
@@ -115,11 +134,41 @@ const dispatchOptions: Omit<
   mapVariables: ({ request }) => request,
   dispatchSignalFor: (attempt) =>
     guardHostDispatch(AbortSignal.any([]), () => {
-      if (!canSend(attempt)) return false;
+      if (
+        !canSend(attempt) ||
+        !attempt.mayEdit() ||
+        (!attempt.awaitingReceipt && attempt.identityIsCurrent?.() === false)
+      )
+        return false;
       startReceiptWindow(attempt);
       return true;
     }),
 };
+
+/** The first failure may end the action. A lost reply keeps its receipt open. */
+function checkedDeleteFailure(
+  cause: unknown,
+  hostId: string,
+  attempt: CheckedDelete,
+): EpicIndexCheckedDeleteResult | null {
+  if (!canSend(attempt)) return PENDING;
+  const error = toHostRpcError(cause, DELETE_SUBTREE);
+  const outcome = hostWriteFailureOutcome(error, hostId);
+  const unknown = outcome === "unknown";
+  if (!attempt.awaitingReceipt && !unknown) {
+    return outcome === "not-sent" && !attempt.mayEdit()
+      ? { outcome: "changed" }
+      : { outcome: "refused", error };
+  }
+  if (
+    isTransientHostRpcFailure(error) ||
+    mayHaveReachedHost(error) ||
+    (unknown && isTargetAnswer(error))
+  ) {
+    return null;
+  }
+  return PENDING;
+}
 
 async function sendCheckedDelete(
   batch: DeleteBatch,
@@ -135,10 +184,14 @@ async function sendCheckedDelete(
     },
     requester: batch.requester,
     isCurrent: batch.isCurrent,
+    mayEdit: batch.mayEdit,
+    identityIsCurrent: target.identityIsCurrent,
     firstSend: null,
+    awaitingReceipt: false,
   };
-  let awaitingReceipt = false;
   while (canSend(attempt)) {
+    // A refused dispatch would otherwise be asked again until the receipt ends.
+    if (attempt.awaitingReceipt && !attempt.mayEdit()) return PENDING;
     try {
       const response = await dispatchHostMutation(dispatchOptions, attempt, {
         write: batch.press,
@@ -147,21 +200,10 @@ async function sendCheckedDelete(
       if (!attempt.isCurrent()) return PENDING;
       if (response.outcome !== "pending") return response;
     } catch (cause: unknown) {
-      if (!canSend(attempt)) return PENDING;
-      const error = toHostRpcError(cause, DELETE_SUBTREE);
-      const unknown =
-        hostWriteFailureOutcome(error, batch.hostId) === "unknown";
-      if (!awaitingReceipt && !unknown) return { outcome: "refused", error };
-      // A lost first reply and a transient failure while asking for a known
-      // receipt both leave the original action open.
-      if (
-        !isTransientHostRpcFailure(error) &&
-        !mayHaveReachedHost(error) &&
-        !(unknown && isTargetAnswer(error))
-      )
-        return PENDING;
+      const terminal = checkedDeleteFailure(cause, batch.hostId, attempt);
+      if (terminal !== null) return terminal;
     }
-    awaitingReceipt = true;
+    attempt.awaitingReceipt = true;
     startReceiptWindow(attempt);
     await DEFAULT_TRANSPORT_RETRY_POLICY.sleep(
       DEFAULT_TRANSPORT_RETRY_POLICY.maxDelayMs,
@@ -226,32 +268,19 @@ async function sendLegacyDelete(
   }
 }
 
-/** A summary supplies a root ID. A held pin can also withdraw that evidence. */
+/**
+ * A summary supplies a root ID. An answered pin can withdraw that evidence
+ * when it contradicts the picked row, and one still unanswered in the present
+ * confirmation cannot. A root that was not picked by its row is held to what
+ * its pin answers at the press.
+ */
 function legacyPinGuard(
   session: ArtifactIndexSession,
   artifactId: string,
+  picked: KnownDeleteRows,
 ): () => boolean {
-  const read = () => indexPinOf(session.store.getState(), artifactId);
-  const pin = read();
-  return () => {
-    const current = read();
-    if (current === null) return pin === null;
-    if (
-      !session.pinAnswerConfirmed(artifactId) ||
-      current.answer?.state !== "live"
-    )
-      return false;
-    if (pin === null) return true;
-    const original = pin.answer;
-    if (original?.state !== "live") return false;
-    const left = original.row.artifact;
-    const right = current.answer.row.artifact;
-    return (
-      left.createdAt === right.createdAt &&
-      left.kind === right.kind &&
-      left.parentId === right.parentId
-    );
-  };
+  const row = picked.get(artifactId) ?? confirmedPinRow(session, artifactId);
+  return () => !pinRefusesDelete(session, artifactId, row);
 }
 
 /**
@@ -260,6 +289,11 @@ function legacyPinGuard(
  */
 export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
   const client = useEpicSessionHostClient();
+  const handle = useMaybeOpenEpicHandle();
+  const canEdit = isEditableRole(useEpicPermissionRole());
+  const mayEdit = (): boolean =>
+    handle !== null &&
+    isEditableRole(actingPermissionRole(handle.store.getState()));
   const takePress = useWritePress();
   const negotiatedRoute = useSyncExternalStore(
     subscribeNegotiatedManifests,
@@ -309,13 +343,17 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
   const deleteSubtrees = (
     authority: EpicIndexSummaryAuthority,
     targets: readonly CheckedTarget[],
+    /** The rows the person picked, for a delete that carries no token. */
+    picked: KnownDeleteRows,
     legacySelectionIsCurrent: () => boolean,
   ): {
     readonly results: Promise<EpicIndexCheckedDeleteResult[]>;
+    /** Only a checked delete's `notLive` proves the artifact is gone. */
+    readonly checked: boolean;
     readonly isCurrent: () => boolean;
     readonly mayReport: () => boolean;
   } | null => {
-    if (client === null || !isCurrent(authority)) return null;
+    if (client === null || !mayEdit() || !isCurrent(authority)) return null;
     const route = deleteRoute(authority.hostId);
     if (route === null) return null;
     // The checked write validates the confirmed snapshot's subtree tokens.
@@ -330,6 +368,7 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
       selectionAllowsDispatch() &&
       deleteRoute(authority.hostId) === route;
     return {
+      checked: route === "checked",
       isCurrent: current,
       mayReport: () => writePressTold(press),
       results: mutation.mutateAsync({
@@ -338,18 +377,23 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
         hostId: authority.hostId,
         requester: client.createRequesterForHostId(authority.hostId),
         isCurrent: current,
+        mayEdit,
         press,
-        targets: targets.map((target) => ({
-          target,
-          pinIsCurrent: legacyPinGuard(session, target.artifactId),
-        })),
+        targets: targets.map((target) => {
+          const pinIsCurrent = legacyPinGuard(
+            session,
+            target.artifactId,
+            picked,
+          );
+          return { target, pinIsCurrent: () => mayEdit() && pinIsCurrent() };
+        }),
       }),
     };
   };
 
   return {
     deleteSubtrees,
-    canDelete: negotiatedRoute !== null,
+    canDelete: canEdit && negotiatedRoute !== null,
     requiresCurrentSelection: negotiatedRoute === "legacy",
     isPending: mutation.isPending,
   };

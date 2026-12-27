@@ -5,6 +5,7 @@ import { CommGraphSubscriptionManager } from "@/lib/comm-graph/comm-graph-subscr
 import { createCommGraphSubscriptionOpener } from "@/lib/comm-graph/comm-graph-stream-opener";
 import { CommGraphCloudSubscriptionManager } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
+import { personComputer, relaysThrough } from "./listed-computers";
 
 // The real opener over a drivable session, under the real manager: the status
 // handler the opener registers is the one that receives each four-argument
@@ -153,10 +154,12 @@ describe("cloud relay failover while the host holds the stream", () => {
         return { wsStreamClient: fake, close: vi.fn() };
       }),
       () => undefined,
-      0,
+      { dataCommitWindowMs: 0, refusedForAll: false },
     );
     try {
-      manager.setRelayHostIds(["relay-a", "relay-b"]);
+      manager.reconcileRelays(
+        relaysThrough([personComputer("relay-a"), personComputer("relay-b")]),
+      );
       manager.attach();
       const session = clients.get("relay-a")?.sessions[0];
       if (session === undefined) throw new Error("relay-a was not opened");

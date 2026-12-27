@@ -16,15 +16,15 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import {
-  isSkillActivityOf,
   isSkillListOf,
+  isSkillLogOf,
   skillStoreQueryKeys,
 } from "@/lib/query-keys";
 import {
   PERSONAL_CONFIGURATION_ID,
   type ConfigurationId,
 } from "@/lib/settings-environment-pages";
-import { changedWithoutApproval } from "@/lib/skill-store/skill-activity";
+import { changedWithoutApproval } from "@/lib/skill-store/unapproved-changes";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import {
   useSkillChangeLinesStore,
@@ -36,11 +36,11 @@ import {
 } from "@/stores/notifications/skill-review-requests-store";
 import {
   SKILL_STORE_ROUND_MS,
-  skillActivitySeenQueryOptions,
   skillListQueryOptions,
+  skillLogUnseenQueryOptions,
   useSkillStoreViewer,
-  type SkillActivityAnswer,
   type SkillListAnswer,
+  type SkillLogAnswer,
 } from "./use-skill-store-reads";
 
 /** Configurations read at once in a round, so a person in many teams does not ask for every one together. */
@@ -55,8 +55,8 @@ type RoundReach = "every" | "some";
  * `useSkillChangeLines`), with each environment's seen moment, which marks a
  * waiting row read (`useBellSkillReviewRows`).
  *
- * A round reads every configuration's list, and what changed there after the
- * person's seen moment, into the entries the Skills page reads, so a read by
+ * A round reads every configuration's list, and what nobody approved there
+ * after the person's seen moment, into the entries the Skills page reads, so a read by
  * either is the other's. A round runs at each verified
  * sign-in, when the person comes back to the window and the last round is
  * three minutes old, and every three minutes while they stay. Nothing is
@@ -74,7 +74,7 @@ export function useSkillReviewReader(): void {
   const [signIn, setSignIn] = useState({ userId, count: 0 });
   if (signIn.userId !== userId) setSignIn({ userId, count: signIn.count + 1 });
   const queryClient = useQueryClient();
-  // A list or activity read still out from before this sign-in belongs to the
+  // A list or log read still out from before this sign-in belongs to the
   // session that sent it: it is dropped before this sign-in's first round,
   // which would otherwise join it. Within a sign-in, reads still join each
   // other. Declared before the round so it runs first.
@@ -83,7 +83,7 @@ export function useSkillReviewReader(): void {
     if (signIn.userId === null || signIn.count === 0) return;
     const isRoundRead = (query: Query): boolean =>
       isSkillListOf(signIn.userId, query.queryKey) ||
-      isSkillActivityOf(signIn.userId, query.queryKey);
+      isSkillLogOf(signIn.userId, query.queryKey);
     void queryClient
       .cancelQueries({ predicate: isRoundRead })
       // A read a screen shows was waiting on one of them: it reads again,
@@ -143,7 +143,7 @@ export function useSkillReviewReader(): void {
                   retry: false,
                 }),
                 queryClient.prefetchQuery({
-                  ...skillActivitySeenQueryOptions(auth, userId, environmentId),
+                  ...skillLogUnseenQueryOptions(auth, userId, environmentId),
                   staleTime: 0,
                   retry: false,
                 }),
@@ -179,27 +179,23 @@ export function useSkillReviewReader(): void {
     () => reviewRequests(configurations, lists),
     [configurations, lists],
   );
-  const activities = useQueries({
+  const logs = useQueries({
     queries: configurations.map((configuration) => ({
-      ...skillActivitySeenQueryOptions(
-        auth,
-        userId,
-        configuration.environmentId,
-      ),
+      ...skillLogUnseenQueryOptions(auth, userId, configuration.environmentId),
       enabled: false,
     })),
-    combine: activitiesHeld,
+    combine: logsHeld,
   });
   const seenUpTo = useMemo(
-    () => seenMoments(configurations, activities),
-    [configurations, activities],
+    () => seenMoments(configurations, logs),
+    [configurations, logs],
   );
   useEffect(() => {
     useSkillReviewRequestsStore.setState({ userId, requests, seenUpTo });
   }, [userId, requests, seenUpTo]);
   const lines = useMemo(
-    () => changeLines(configurations, activities),
-    [configurations, activities],
+    () => changeLines(configurations, logs),
+    [configurations, logs],
   );
   useEffect(() => {
     useSkillChangeLinesStore.setState({ userId, lines });
@@ -267,22 +263,21 @@ function listsHeld(
   return results.map((result) => result.data ?? null);
 }
 
-function activitiesHeld(
-  results: Array<UseQueryResult<SkillActivityAnswer>>,
-): ReadonlyArray<SkillActivityAnswer> {
+function logsHeld(
+  results: Array<UseQueryResult<SkillLogAnswer>>,
+): ReadonlyArray<SkillLogAnswer> {
   return results.map((result) => result.data ?? null);
 }
 
 /** Each read configuration's seen moment, which the bell's waiting rows are read against too. */
 function seenMoments(
   configurations: readonly ReviewConfiguration[],
-  activities: ReadonlyArray<SkillActivityAnswer>,
+  logs: ReadonlyArray<SkillLogAnswer>,
 ): ReadonlyMap<string, number | null> {
   const seen = new Map<string, number | null>();
   configurations.forEach((configuration, index) => {
-    const activity = activities[index];
-    if (activity !== null)
-      seen.set(configuration.environmentId, activity.seenUpTo);
+    const log = logs[index];
+    if (log !== null) seen.set(configuration.environmentId, log.seenUpTo);
   });
   return seen;
 }
@@ -290,11 +285,11 @@ function seenMoments(
 /** One line for each configuration where a change counts for the person since they last looked. */
 function changeLines(
   configurations: readonly ReviewConfiguration[],
-  activities: ReadonlyArray<SkillActivityAnswer>,
+  logs: ReadonlyArray<SkillLogAnswer>,
 ): readonly SkillChangeLine[] {
   return configurations.flatMap((configuration, index) => {
     const line = changedWithoutApproval(
-      activities[index]?.skills ?? [],
+      logs[index]?.entries ?? [],
       configuration.environmentName,
     );
     return line === null ? [] : [{ ...configuration, ...line }];

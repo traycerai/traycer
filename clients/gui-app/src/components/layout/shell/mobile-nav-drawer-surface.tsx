@@ -119,8 +119,8 @@ export function MobileNavDrawerSurface(
     animationDurationRef.current = animationDuration;
   });
 
-  // The toaster lives under the app root, outside this portal, so the document
-  // carries the fact `index.css` hides toasts on.
+  // Settling mounts and removes nothing, so the document carries the fact: the
+  // phone shell recolours the system bars on it (`mobile/src/window-background.ts`).
   useEffect(() => {
     if (!settledOpen) return undefined;
     const root = document.documentElement;

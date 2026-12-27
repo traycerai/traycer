@@ -131,6 +131,12 @@ export interface CommandRecord<TIntent> {
   readonly expectedEntityVersion: number | null;
   /** Non-null exactly when {@link state} is not `"pending"`. */
   readonly resolution: CommandResolution | null;
+  /**
+   * Present once an attempt of it may have run at the authority, whatever the
+   * attempts after it did. Until the command settles its outcome is unknown,
+   * also while a retry of it is queued or under way.
+   */
+  readonly mayHaveRun?: true;
 }
 
 /**
@@ -154,6 +160,18 @@ export function commandOwesWork(record: CommandRecord<unknown>): boolean {
     case "abandoned":
       return false;
   }
+}
+
+/**
+ * Whether nobody knows if a pending command was applied: it waits for the
+ * person to decide on it, or an attempt of it may have run and a retry is
+ * queued or under way.
+ */
+export function commandOutcomeUnknown(record: CommandRecord<unknown>): boolean {
+  return (
+    record.state === "pending" &&
+    (record.delivery === "unknown-outcome" || record.mayHaveRun === true)
+  );
 }
 
 export interface CommandEnqueueRequest<TIntent> {
@@ -194,6 +212,13 @@ export interface CommandQueue<TIntent> {
 
   /** Explicit user retry, including an `unknown-outcome` command. */
   retry(commandId: CommandId): void;
+
+  /**
+   * Notes on a pending command that the attempt now ending may have run
+   * ({@link CommandRecord.mayHaveRun}). It publishes nothing: the attempt's
+   * end, which follows, does.
+   */
+  noteMayHaveRun(commandId: CommandId): void;
 
   /** Record the authority's answer. Idempotent per command id. */
   resolve(commandId: CommandId, resolution: CommandResolution): void;
@@ -664,6 +689,14 @@ export function createCommandQueue<TIntent>(
       retryDeadlineByCommandId.delete(commandId);
       cancelSelfRetry(commandId);
       pump();
+    },
+
+    noteMayHaveRun(commandId): void {
+      const index = records.findIndex(
+        (record) => record.commandId === commandId,
+      );
+      if (index < 0 || records[index].state !== "pending") return;
+      records[index] = { ...records[index], mayHaveRun: true };
     },
 
     resolve,

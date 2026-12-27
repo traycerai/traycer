@@ -1061,9 +1061,7 @@ interface StripTopRead {
   readonly bell: Box | null;
   readonly bellMark: Box | null;
   readonly history: Box | null;
-  /** The rail's divider and Home's tile, drawn while Home is; `null` otherwise. */
   readonly divider: Box | null;
-  readonly home: Box | null;
   readonly tracy: Box | null;
   /** The expanded list's controls: each one in the row (or the band) that holds it. */
   readonly controls: ReadonlyArray<{
@@ -1145,7 +1143,6 @@ const STRIP_TOP_PROBE = `(() => {
     bellMark: box(q('[data-testid="notifications-needs-you-badge"]') ?? q('[data-testid="notifications-attention-badge"]') ?? q('[data-testid="notifications-unknown-indicator"]')),
     history: box(q('[data-testid="history-button"]')),
     divider: box(q('[data-testid="side-strip-rail-divider"]')),
-    home: box(q('[data-testid="tab-home"]')),
     tracy: box(q('[data-testid="tab-tracy"]')),
     controls,
     holders,
@@ -1282,11 +1279,6 @@ function apartProblems(name: string, gaps: readonly number[]): string[] {
     : [];
 }
 
-/**
- * The rail's controls are evenly apart. While Home is drawn, the divider is
- * midway between History and Home's tile, and Home and the list's items keep
- * one rhythm; otherwise there is no divider, and History and the items do.
- */
 function rhythmProblems(read: StripTopRead): string[] {
   const problems: string[] = [];
   const navGaps = [
@@ -1295,36 +1287,15 @@ function rhythmProblems(read: StripTopRead): string[] {
   ].filter((value): value is number => value !== null);
   problems.push(...apartProblems("the rail's controls", navGaps));
   if (read.items.length === 0) problems.push("the rail draws no items");
-  if (read.home === null) {
-    if (read.divider !== null)
-      problems.push("the rail draws a divider without Home");
-  } else {
-    const aboveDivider = gapBetween(read.history, read.divider);
-    const belowDivider = gapBetween(read.divider, read.home);
-    if (aboveDivider === null || belowDivider === null) {
-      problems.push("the rail draws Home with no divider above it");
-    } else if (Math.abs(aboveDivider - belowDivider) > 0.5) {
-      problems.push(
-        `the divider is ${aboveDivider.toFixed(1)}px below History and ${belowDivider.toFixed(1)}px above Home, not midway`,
-      );
-    }
-  }
-  const rhythm = [
-    read.home === null ? read.history : read.home,
-    read.tracy,
-    ...read.items,
-  ].filter((rect): rect is Box => rect !== null);
+  if (read.tracy !== null && read.divider === null)
+    problems.push("the rail draws Tracy without a divider above it");
+  const rhythm = [read.history, read.divider, read.tracy, ...read.items].filter(
+    (rect): rect is Box => rect !== null,
+  );
   const itemGaps = rhythm
     .slice(1)
     .map((rect, index) => rect.y - (rhythm[index].y + rhythm[index].height));
-  problems.push(
-    ...apartProblems(
-      read.home === null
-        ? "History and the list's items"
-        : "Home and the list's items",
-      itemGaps,
-    ),
-  );
+  problems.push(...apartProblems("History and the list's items", itemGaps));
   return problems;
 }
 

@@ -47,6 +47,12 @@ export const authSignInFailureToast =
 export const linkLoginAlreadySignedInToast =
   scopedToastChannel("link-login")("already-signed-in");
 
+/** An "Open in Traycer" link to a chat this person can't open. */
+export const chatLinkRefusedToast = scopedToastChannel("chat-link")("refused");
+
+/** An "Open in Traycer" link to a chat its task's lists do not hold. */
+export const chatLinkMissingToast = scopedToastChannel("chat-link")("missing");
+
 /**
  * A host this client refused because its published Noise static key no longer
  * matches the one pinned on first sight (browser-security-hardening H11).

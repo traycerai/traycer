@@ -66,6 +66,13 @@ import {
   embeddedFrameIds,
   hasForeignFrame,
 } from "./guest-embed-question";
+import { FieldReports } from "./field-reports";
+import {
+  TEXT_NOT_TYPED_MESSAGE,
+  TypedWord,
+  type TypedKey,
+  caretAfterKeys,
+} from "./typed-word";
 import { isViewerWheel } from "./viewer-wheel";
 import { RefusedTap, type RefusedTapClick } from "./refused-tap";
 import { windowTouchOf } from "./window-touch";
@@ -194,6 +201,8 @@ export class BrowserDebugSession {
    * question: one sent earlier still gets its answer.
    */
   readonly isPageChanging: () => boolean;
+  readonly typedWord = new TypedWord();
+  readonly fieldReports = new FieldReports();
   private readonly fileChooser: FileChooserInterception;
   private readonly frameRoutes: BrowserFrameRoutes;
   private readonly pointerFrames: BrowserPointerFrames;
@@ -484,6 +493,7 @@ export class BrowserDebugSession {
 
   /** The tab shows another document, and none of its embedded pages is left. */
   notifyDocumentCommitted(): void {
+    this.typedWord.pageGone();
     this.touchGestures.documentCommitted();
     this.refusedTap.forget();
     for (const sessionId of Array.from(this.documentEnds.keys()))
@@ -826,6 +836,7 @@ export class BrowserDebugSession {
     // Counted even with nothing to detach: an input still being prepared was
     // issued before the fault, and must not be sent after it.
     this.inputResets += 1;
+    this.typedWord.touched();
     if (!this.attachedBySession || !this.isAttached()) return;
     if (this.renewalWait !== null) return;
     // What the tab's touch and layout were last asked for is put back later.
@@ -1015,6 +1026,25 @@ export class BrowserDebugSession {
     }
   }
 
+  /** Sends every key before it returns: a busy page then takes them together. */
+  async pressKeys(
+    keys: readonly TypedKey[],
+    sessionId: string | undefined,
+  ): Promise<void> {
+    if (!this.isReady()) throw new Error("Browser debugger is not ready.");
+    const browserDebugger = this.webContents.debugger;
+    const answers = keys.map((key) =>
+      browserDebugger.sendCommand("Input.dispatchKeyEvent", key, sessionId),
+    );
+    await this.untilDocumentEnds(
+      this.raceWithAttachmentEnd(
+        Promise.all(answers),
+        "Browser debugger detached during command",
+      ),
+      sessionId,
+    );
+  }
+
   /** A mutator remains live until its raw answer or physical attachment end. */
   async sendMutatingCommand(
     method: string,
@@ -1094,6 +1124,14 @@ export class BrowserDebugSession {
   /** Whether a finger is on the page, or its tap may still be on the way. */
   isTouchBusy(): boolean {
     return this.touchFrames.isBusy();
+  }
+
+  /** The old finger's next step would use a different compositor transform. */
+  cancelTouchForFitChange(): Promise<void> {
+    return this.raceWithDebugSessionEnd(
+      this.touchFrames.cancelBeforeFitShrink(),
+      "Browser debugger detached during Fit change",
+    ).catch(() => undefined);
   }
 
   /**
@@ -1267,7 +1305,7 @@ export class BrowserDebugSession {
             throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
           }
           if (held === "kept") return {};
-          const start = await this.awaitTouchStart(command, issuedAt);
+          const start = await this.awaitTouchStart(command, issuedAt, refusal);
           if (start === "held") return {};
           try {
             outcome = await this.touchFrames.inTurn(
@@ -1326,6 +1364,35 @@ export class BrowserDebugSession {
           }
           const refused = refusal();
           if (refused !== null) throw new Error(refused);
+          if (command.kind === "cdpInsertNativeText") {
+            // Read in the step that sends: once a load runs, only keys may go.
+            const loading = this.isPageChanging();
+            const place = this.typedWord.placeForPlainText();
+            const keys = this.typedWord.replace(
+              command.text,
+              place,
+              false,
+              loading,
+            );
+            if (keys === null) throw new Error(TEXT_NOT_TYPED_MESSAGE);
+            if (keys === "command" || keys.length > 0)
+              this.fieldReports.typing(command.text, (field) => {
+                if (keys !== "command") return caretAfterKeys(keys, field);
+                return place === "caret"
+                  ? field.selectionStart + command.text.length
+                  : null;
+              });
+            if (keys !== "command") {
+              await this.pressKeys(keys, route.sessionId ?? undefined);
+              return {};
+            }
+          }
+          if (mayEndWord(command)) this.typedWord.touched();
+          const typed = typedText(command);
+          if (typed !== null)
+            this.fieldReports.typing(typed.text, ({ selectionStart }) =>
+              typed.text === null ? null : selectionStart + typed.text.length,
+            );
           // Never `Page.reload`: Chromium reloads the outermost page around
           // the target, which for a `<webview>` guest is the app window. The
           // guest's own contents reload it, from whichever frame route the
@@ -1414,6 +1481,7 @@ export class BrowserDebugSession {
   private async awaitTouchStart(
     command: DispatchTouchCommand,
     issuedAt: number,
+    refusal: () => string | null,
   ): Promise<"first" | "held" | "other"> {
     if (command.type !== "touchStart" || this.touchFrames.hasFinger())
       return "other";
@@ -1426,7 +1494,8 @@ export class BrowserDebugSession {
     const end = performance.now() + OTHER_TAB_WAIT_MS;
     while (!this.touchFrames.takeWindow()) {
       const remaining = end - performance.now();
-      if (remaining <= 0) return this.holdRefusedStart(command, issuedAt);
+      if (remaining <= 0)
+        return this.holdRefusedStart(command, issuedAt, refusal);
       const stop = AbortSignal.any([
         this.attachmentEnd.signal,
         this.sessionEnd.signal,
@@ -1435,7 +1504,7 @@ export class BrowserDebugSession {
         windowTouchOf(this.webContents).whenLeft(remaining, stop),
         "Browser debugger detached during command",
       );
-      if (!hasLeft) return this.holdRefusedStart(command, issuedAt);
+      if (!hasLeft) return this.holdRefusedStart(command, issuedAt, refusal);
       await this.touchStartHeld();
     }
     if (this.touchFrames.hasLeft()) void this.settleTouch();
@@ -1446,8 +1515,11 @@ export class BrowserDebugSession {
   private holdRefusedStart(
     command: DispatchTouchCommand,
     issuedAt: number,
+    refusal: () => string | null,
   ): "held" {
-    if (this.refusedTap.hold(command, command.timestamp, issuedAt))
+    const refused = refusal();
+    if (refused !== null) throw new Error(refused);
+    if (this.refusedTap.hold(command, command.timestamp, issuedAt, refusal))
       return "held";
     this.touchFrames.noteRefused(command.touchPoints);
     throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
@@ -1607,6 +1679,7 @@ export class BrowserDebugSession {
     await around((guestScale) => {
       try {
         ensureSendable();
+        if (mayEndWord(command)) this.typedWord.touched();
         if (
           plan.recipient.kind === "oopif" &&
           !plan.recipient.session.isLive()
@@ -1862,6 +1935,7 @@ export class BrowserDebugSession {
             if (plan.inputSession !== null && !plan.inputSession.isLive()) {
               throw new StalePointerSessionError();
             }
+            if (mayEndWord(command)) this.typedWord.touched();
             const dispatchParams =
               (command.kind === "cdpDispatchPointerEvent" ||
                 command.kind === "cdpDispatchMouseEvent") &&
@@ -2220,6 +2294,7 @@ export class BrowserDebugSession {
     }
     switch (command.kind) {
       case "cdpTouchSelectionHandle":
+        this.typedWord.touched();
         await this.touchGestures.moveHandle(
           command.which,
           command.phase,
@@ -2240,6 +2315,7 @@ export class BrowserDebugSession {
       case "cdpTouchMenuAction": {
         const outcome = await around(() => {
           ensureAllowed();
+          this.typedWord.touched();
           return this.touchGestures.menuAction(
             command.action,
             command.text,
@@ -3243,6 +3319,62 @@ function isDocumentChanged(error: unknown): boolean {
     error instanceof Error &&
     error.message === NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE
   );
+}
+
+/** What this input types at the page's caret, `text` as `FieldReports.typing`. */
+function typedText(
+  command: BrowserCdpCommand,
+): { readonly text: string | null } | null {
+  switch (command.kind) {
+    case "cdpDispatchKeyEvent":
+    case "cdpDispatchNativeKeyEvent":
+      if (command.type === "char") return { text: command.text };
+      return command.type === "keyUp" || onlyAnnouncesLetter(command)
+        ? null
+        : { text: null };
+    case "cdpInsertText":
+      return { text: command.text };
+    default:
+      return null;
+  }
+}
+
+/** Whether this is the key down of a letter that its `char` types after it. */
+function onlyAnnouncesLetter({
+  key,
+  text,
+  modifiers,
+  commands,
+}: Extract<
+  BrowserCdpCommand,
+  { readonly kind: "cdpDispatchKeyEvent" | "cdpDispatchNativeKeyEvent" }
+>): boolean {
+  return (
+    key !== null &&
+    [...key].length === 1 &&
+    !text &&
+    // Shift alone makes no shortcut.
+    ((modifiers ?? 0) & ~8) === 0 &&
+    (commands ?? []).length === 0
+  );
+}
+
+/** Whether this input may end a word half typed on the page. */
+function mayEndWord(command: BrowserCdpCommand): boolean {
+  switch (command.kind) {
+    case "cdpDispatchKeyEvent":
+    case "cdpDispatchNativeKeyEvent":
+      return command.type !== "keyUp";
+    case "cdpDispatchMouseEvent":
+    case "cdpDispatchPointerEvent":
+      return command.type === "mousePressed";
+    case "cdpDispatchTouchEvent":
+      return command.type === "touchStart";
+    case "cdpInsertText":
+      return true;
+    default:
+      return false;
+  }
 }
 
 /**

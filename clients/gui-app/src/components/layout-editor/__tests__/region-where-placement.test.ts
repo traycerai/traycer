@@ -44,9 +44,8 @@ function labels(
 }
 
 describe("regionWhere at the top", () => {
-  it("names the tab strip for a header-hosted reading, and no strip for Home", () => {
+  it("names the tab strip for a header-hosted reading", () => {
     const header = arrangementWith("top", "header", "left");
-    expect(regionWhere("homeTab", header)).toBe("When no task is open");
     expect(regionWhere("usageLimits", header)).toBe("Tab strip - left side");
     expect(
       regionWhere("resourceMonitor", arrangementWith("top", "header", "right")),
@@ -60,12 +59,6 @@ describe("regionWhere at the top", () => {
 describe.each<TabStripPlacement>(["left", "right"])(
   "regionWhere with the tabs at the %s",
   (placement) => {
-    it("says Home shows with no task open", () => {
-      expect(
-        regionWhere("homeTab", arrangementWith(placement, "header", "left")),
-      ).toBe("When no task is open");
-    });
-
     it("puts a header-hosted reading in the strip's foot, start or end", () => {
       expect(
         regionWhere(

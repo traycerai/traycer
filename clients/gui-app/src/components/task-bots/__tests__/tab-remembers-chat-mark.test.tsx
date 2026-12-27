@@ -44,7 +44,12 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { chatsAheadOf } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  chatRowAhead,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
@@ -408,6 +413,48 @@ describe("a remembered chat tab once the lists answer", () => {
 
     expect(container.innerHTML).toBe(before);
     expect(writes.count()).toBe(0);
+  });
+
+  it("wears what came ahead of the list at once, and remembers only what the list says", () => {
+    openSavedTabs([[BOT_ID, undefined]]);
+    const handle = warmTask(EPIC_ID, []);
+    const { container } = drawTab(handle, new QueryClient(), BOT_ID);
+    const ahead = chatsAheadOf(
+      [
+        chatRowAhead(
+          listedChatRecord({
+            chatId: BOT_ID,
+            title: "Release helper",
+            parentChatId: null,
+            ownerUserId: VIEWER_ID,
+            originHostId: MARK_HOST_ID,
+            docResident: false,
+          }),
+          { appearance: OWN_LOOK },
+        ),
+      ],
+      true,
+      VIEWER_ID,
+      MARK_HOST_ID,
+    );
+    if (ahead === null) throw new Error("the row is the viewer's own");
+
+    act(() => {
+      handle.store.getState().showChatsAhead(ahead, {
+        word: () => "open",
+        subscribe: () => () => undefined,
+      });
+    });
+    idle();
+    expectSavedLook(container, "xs");
+    expect(savedMarkOf(storedTile(BOT_ID))).toBeUndefined();
+
+    landChats(handle, botRowWearing(OWN_LOOK));
+    idle();
+    expect(savedMarkOf(storedTile(BOT_ID))).toMatchObject({
+      kind: "bot",
+      appearance: OWN_LOOK,
+    });
   });
 
   it("does not draw a remembered bot again when its row comes to state the same look", () => {

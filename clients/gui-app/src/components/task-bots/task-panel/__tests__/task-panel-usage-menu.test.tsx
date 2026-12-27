@@ -677,8 +677,7 @@ describe("the task panel's More menu, its groups", () => {
     await openDashboard();
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Work" }));
-    await user.click(screen.getByTestId("dashboard-menu"));
-    await user.click(screen.getByRole("menuitem", { name: "Open as tile" }));
+    await user.click(screen.getByRole("button", { name: "Open in panel" }));
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
     if (!canvas) throw new Error("Missing canvas");
@@ -708,8 +707,13 @@ describe("the task panel's More menu, its groups", () => {
     await user.click(tool);
     expect(within(tile).queryByRole("textbox", field)).toBeNull();
 
+    expect(
+      within(tile).queryByRole("button", { name: "Open in panel" }),
+    ).toBeNull();
     await user.click(within(tile).getByTestId("dashboard-menu"));
-    expect(screen.queryByRole("menuitem", { name: "Open as tile" })).toBeNull();
+    expect(
+      screen.queryByRole("menuitem", { name: "Open in panel" }),
+    ).toBeNull();
   });
 
   it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {

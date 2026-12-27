@@ -24,6 +24,7 @@
  * explicitly avoid (see chat-composer-submit-gate.test.tsx's docstring). The
  * ORDER of those two calls mirrors chat-composer.tsx and is load-bearing.
  */
+import type { ImageJob } from "@/lib/composer/composer-image-jobs";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { useCallback, useState } from "react";
@@ -75,10 +76,8 @@ function docWithInlinePng(id: string, b64content: string): JsonContent {
 }
 
 /** Runs the job immediately, with a signal that never aborts. */
-function immediateRunPendingImageJob(
-  job: (signal: AbortSignal) => Promise<void>,
-): void {
-  void job(new AbortController().signal);
+function immediateRunPendingImageJob(job: ImageJob): void {
+  void job(new AbortController().signal, (insert) => insert());
 }
 
 interface HarnessProps {

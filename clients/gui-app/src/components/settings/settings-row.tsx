@@ -14,6 +14,8 @@ interface SettingsRowProps {
    * into one that is (see `lib/settings-search/settings-definitions.ts`).
    */
   readonly row: SettingsRowDefinition;
+  /** Drawn before the name, where the rows around it have one too. */
+  readonly icon?: ReactNode;
   /**
    * Live copy shown INSTEAD of the definition's static description, in the
    * same described-by region. Selected by `!== undefined`: omitted (or
@@ -53,11 +55,16 @@ interface SettingsRowProps {
    * line. Below `md` every row has the same floor (`SETTINGS_ROW_STACK`).
    */
   readonly wideControl?: boolean | undefined;
+  /** A short note right after the name, e.g. that one host overrides the row. */
+  readonly labelStatus?: ReactNode;
+  /** Indents a row whose setting only matters under the row above it. */
+  readonly nested?: boolean | undefined;
+  readonly dataTestId?: string | undefined;
 }
 
 export function SettingsRow(props: SettingsRowProps) {
   const { row, status, hint, control, controlSpansLine } = props;
-  const { details, onRevert, wideControl } = props;
+  const { details, onRevert, wideControl, labelStatus, nested } = props;
   const compact = useSettingsDensity() === "compact";
   const descriptionId = useId();
   const showsStatus = status !== undefined;
@@ -70,10 +77,11 @@ export function SettingsRow(props: SettingsRowProps) {
     <div
       data-settings-anchor={row.anchor ?? undefined}
       data-settings-row
+      data-testid={props.dataTestId}
       className={cn(
         "flex flex-wrap items-start justify-between gap-x-6 gap-y-2 border-b border-border/40 last:border-b-0",
         SETTINGS_ROW_STACK.container,
-        compact ? "px-4 py-2.5" : "px-5 py-4",
+        rowPadding(compact, nested === true),
       )}
     >
       <div
@@ -83,7 +91,22 @@ export function SettingsRow(props: SettingsRowProps) {
           SETTINGS_ROW_STACK.label,
         )}
       >
-        <SettingsRowName label={row.label} onRevert={onRevert} />
+        {props.icon === undefined ? (
+          <SettingsRowName
+            label={row.label}
+            labelStatus={labelStatus}
+            onRevert={onRevert}
+          />
+        ) : (
+          <div className="flex min-w-0 items-center gap-3">
+            {props.icon}
+            <SettingsRowName
+              label={row.label}
+              labelStatus={labelStatus}
+              onRevert={onRevert}
+            />
+          </div>
+        )}
         {described && showsStatus ? (
           // A `div`, not a `p`: a status is arbitrary content.
           <div id={descriptionId} className={descriptionClassName}>
@@ -123,12 +146,18 @@ export function SettingsRow(props: SettingsRowProps) {
   );
 }
 
-/** The label line: the name, then the arrow, if any. */
+function rowPadding(compact: boolean, nested: boolean): string {
+  if (compact) return nested ? "py-2.5 pr-4 pl-9" : "px-4 py-2.5";
+  return nested ? "py-4 pr-5 pl-10" : "px-5 py-4";
+}
+
+/** The label line: the name, then the arrow and the note, if any. */
 function SettingsRowName(props: {
   readonly label: string;
+  readonly labelStatus: ReactNode;
   readonly onRevert: (() => void) | undefined;
 }): ReactNode {
-  const { label, onRevert } = props;
+  const { label, labelStatus, onRevert } = props;
   return (
     <div className="font-medium break-words text-foreground">
       {onRevert === undefined ? (
@@ -144,6 +173,9 @@ function SettingsRowName(props: {
           </span>
         </>
       )}
+      {rendersContent(labelStatus) ? (
+        <span className="ml-2 inline-flex align-middle">{labelStatus}</span>
+      ) : null}
     </div>
   );
 }

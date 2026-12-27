@@ -56,7 +56,7 @@ interface PoolProviderHarness {
   messenger: MockHostMessenger<HostRpcRegistry> | null;
   addressableHostId: string | null;
   noComputer: boolean;
-  teamServing: boolean;
+  teamServing: boolean | null;
   localCloudFeedMinor: number;
   cloudFeedUnavailable: boolean;
   readonly cloudArrivalCompletions: Array<Promise<void>>;
@@ -83,10 +83,28 @@ const toastMock = vi.hoisted(() => {
   Object.assign(toast, { error: vi.fn(), success: vi.fn() });
   return toast;
 });
-const directory = vi.hoisted(() => ({
-  list: vi.fn(() => Promise.resolve([])),
-  onChange: vi.fn(() => ({ dispose: vi.fn() })),
-}));
+let restarting = false;
+let localHostId = mockLocalHostEntry.hostId;
+const directoryListeners = new Set<() => void>();
+const directory = {
+  list: () =>
+    Promise.resolve(
+      harness.noComputer && harness.addressableHostId === null
+        ? []
+        : [computerEntry(), remotePersonalEntry],
+    ),
+  awaitsFirstListing: () => false,
+  getLocalHostId: () => (harness.noComputer ? null : localHostId),
+  getLocalEntry: () => {
+    if (harness.noComputer || restarting) return null;
+    return { ...computerEntry(), hostId: localHostId };
+  },
+  findById: (id: string) => harness.client?.resolveHostById(id) ?? null,
+  onChange: (listener: () => void) => {
+    directoryListeners.add(listener);
+    return { dispose: () => directoryListeners.delete(listener) };
+  },
+};
 
 const mockAuth = {
   onChange: vi.fn((_handler: (status: string) => void) => ({
@@ -95,21 +113,13 @@ const mockAuth = {
   revalidateCurrentContext: vi.fn(() => Promise.resolve(null)),
 };
 
-vi.mock("@/hooks/notifications/use-notification-host", () => ({
-  useNotificationResolveHostId: () =>
-    harness.noComputer ? null : mockLocalHostEntry.hostId,
-  useNotificationResolveHost: () => ({
-    hostId: harness.noComputer ? null : mockLocalHostEntry.hostId,
-    client:
-      harness.noComputer || harness.client === null
-        ? null
-        : harness.client.createRequesterForHostId(mockLocalHostEntry.hostId),
-  }),
-}));
+let binding: {
+  hostClient: HostClient<HostRpcRegistry>;
+  directory: typeof directory;
+} | null = null;
 
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () =>
-    harness.client === null ? null : { hostClient: harness.client, directory },
+  useHostBinding: () => binding,
   useHostClient: () => harness.client,
   useHostRuntimeClient: () => harness.client,
   useAuthService: () => mockAuth,
@@ -119,10 +129,7 @@ vi.mock("@/lib/host/runtime", async (importActual) => {
   const actual = await importActual<typeof import("@/lib/host/runtime")>();
   return {
     ...actual,
-    useHostBinding: () =>
-      harness.client === null
-        ? null
-        : { hostClient: harness.client, directory },
+    useHostBinding: () => binding,
   };
 });
 
@@ -156,13 +163,6 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
       return { major: 1, minor: harness.localCloudFeedMinor };
     }
     return harness.cloudFeedUnavailable ? null : { major: 1, minor: 2 };
-  },
-}));
-
-vi.mock("@/hooks/host/use-reactive-local-host-entry", () => ({
-  useReactiveLocalHostEntry: () => {
-    if (harness.noComputer) return null;
-    return harness.teamServing ? teamComputerEntry : mockLocalHostEntry;
   },
 }));
 
@@ -213,26 +213,11 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => harness.addressableHostId,
 }));
 
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    harness.client === null || hostId === null
-      ? null
-      : harness.client.createRequesterForHostId(hostId),
-}));
-
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: (target: HostDirectoryEntry | null) =>
     target === null || harness.client === null
       ? null
       : harness.client.createRequester(target),
-}));
-
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: (hostId: string) => {
-    if (hostId.length === 0) return null;
-    if (hostId === poolEntry.hostId) return poolEntry;
-    return harness.teamServing ? teamComputerEntry : mockLocalHostEntry;
-  },
 }));
 
 vi.mock("@/hooks/notifications/use-notifications", () => ({
@@ -274,7 +259,15 @@ vi.mock("@/lib/notifications/notification-display", async (importActual) => {
   };
 });
 
+import {
+  __resetAgentActivityStoreForTests,
+  getEpicAgentActivity,
+  useAgentActivityStore,
+} from "@/stores/agent-activity-store";
 import { NotificationsSessionProvider } from "@/providers/notifications-session-provider";
+import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
+import { useChatIndicatorHostScopes } from "@/components/notifications/use-chat-indicator-host-scopes";
+import { useMergedNotificationUnreadCount } from "@/stores/notifications/merged-notifications";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -285,7 +278,10 @@ import {
 } from "@/lib/view-replica/notification-feed-replica";
 import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
 import {
   cloudNotificationFeedId,
   useCloudNotificationsStore,
@@ -307,6 +303,51 @@ const teamComputerEntry: HostDirectoryEntry = {
   ...mockLocalHostEntry,
   owner: { kind: "team", id: "team-1", name: "Team" },
 };
+
+const personalComputerEntry: HostDirectoryEntry = {
+  ...mockLocalHostEntry,
+  owner: { kind: "user", id: "user-a" },
+};
+
+function computerEntry(): HostDirectoryEntry {
+  if (harness.teamServing === null)
+    return { ...mockLocalHostEntry, owner: null };
+  return harness.teamServing ? teamComputerEntry : personalComputerEntry;
+}
+
+const chatScopes = [
+  { hostId: mockLocalHostEntry.hostId, chatIds: ["chat-cloud"] },
+];
+function BellAndDots() {
+  const unread = useMergedNotificationUnreadCount();
+  const tasks = useNotificationIndicators({
+    hostId: null,
+    epicIds: ["epic-cloud"],
+    chatIds: [],
+    enabled: true,
+  });
+  const direct = useNotificationIndicators({
+    hostId: mockLocalHostEntry.hostId,
+    epicIds: [],
+    chatIds: ["chat-cloud"],
+    enabled: true,
+  });
+  const { indicators } = useChatIndicatorHostScopes({
+    scopes: chatScopes,
+    freshnessMode: "base",
+  });
+  const chat =
+    indicators.byOriginHostId?.[mockLocalHostEntry.hostId]?.chats["chat-cloud"];
+  return (
+    <>
+      <NotificationsBell />
+      <output aria-label="Unread">{unread}</output>
+      {tasks.epics["epic-cloud"]?.unreadDone ? <span>Task dot</span> : null}
+      {direct.chats["chat-cloud"]?.unreadDone ? <span>Chat dot</span> : null}
+      {chat?.unreadDone ? <span>History dot</span> : null}
+    </>
+  );
+}
 
 function createHostClient(): HostClient<HostRpcRegistry> {
   const messenger = new MockHostMessenger<HostRpcRegistry>({
@@ -335,7 +376,7 @@ function createHostClient(): HostClient<HostRpcRegistry> {
       if (hostId === poolEntry.hostId) return poolEntry;
       if (hostId === REMOTE_PERSONAL_HOST_ID) return remotePersonalEntry;
       if (hostId === mockLocalHostEntry.hostId) {
-        return harness.teamServing ? teamComputerEntry : mockLocalHostEntry;
+        return computerEntry();
       }
       return null;
     },
@@ -348,7 +389,7 @@ function createHostClient(): HostClient<HostRpcRegistry> {
         let entry: HostDirectoryEntry | null = null;
         if (peer.kind === "pool") entry = poolEntry;
         else if (peer.hostId === mockLocalHostEntry.hostId) {
-          entry = harness.teamServing ? teamComputerEntry : mockLocalHostEntry;
+          entry = computerEntry();
         } else if (peer.hostId === REMOTE_PERSONAL_HOST_ID) {
           entry = remotePersonalEntry;
         }
@@ -477,12 +518,12 @@ function recordTeamComputerManifest(): void {
   );
 }
 
-function fatalUnauthorized(): StreamCloseReason {
+function fatalClose(code: "UNAUTHORIZED" | "INCOMPATIBLE"): StreamCloseReason {
   return {
     kind: "fatalError",
     signInVerdict: null,
     details: {
-      code: "UNAUTHORIZED",
+      code,
       reason: "test host refusal",
       incompatibleMethods: null,
       upgradeGuidance: null,
@@ -494,13 +535,37 @@ function sessionFor(
   client: FakeStreamClient,
   method: string,
 ): FakeStreamClient["sessions"][number] {
-  const index = client.subscribes.findIndex(
+  const index = client.subscribes.findLastIndex(
     (subscription) => subscription.method === method,
   );
   if (index < 0) {
     throw new Error(`No stream session opened for ${method}`);
   }
   return client.sessions[index];
+}
+
+function openMethods(client: FakeStreamClient) {
+  return client.subscribes
+    .filter((_, index) => !client.sessions[index].closed)
+    .map(({ method }) => method);
+}
+
+function emitWorking(client: FakeStreamClient, chatId: string) {
+  act(() =>
+    sessionFor(client, "agent.activity.subscribe").emit(
+      {
+        kind: "state",
+        servedBy: "local",
+        byEpic: { "epic-cloud": { working: [chatId], turn: [chatId] } },
+        hasBinaryPayload: false,
+      },
+      null,
+    ),
+  );
+  expect([...getEpicAgentActivity("epic-cloud").working]).toEqual([chatId]);
+  expect(
+    useAgentActivityStore.getState().byHost.has(mockLocalHostEntry.hostId),
+  ).toBe(true);
 }
 
 function emitCloudSnapshot(
@@ -541,7 +606,7 @@ async function renderPoolNotificationsProvider(options: {
   readonly addressableHostId?: string | null;
   readonly noComputer: boolean;
   readonly servingPeer: "pool" | "computer" | "remote" | null;
-  readonly teamServing: boolean;
+  readonly teamServing: boolean | null;
   readonly localCloudFeedMinor?: number;
   readonly cloudFeedUnavailable?: boolean;
   readonly legacyLocalFloors?: boolean;
@@ -559,6 +624,7 @@ async function renderPoolNotificationsProvider(options: {
   const remote = new FakeStreamClient(true);
   const queryClient = new QueryClient();
   harness.client = createHostClient();
+  binding = { hostClient: harness.client, directory };
   harness.addressableHostId = options.addressableHostId ?? null;
   harness.noComputer = options.noComputer;
   harness.teamServing = options.teamServing;
@@ -605,7 +671,7 @@ async function renderPoolNotificationsProvider(options: {
 
   if (options.waitForInitialOpen !== false) {
     await waitFor(() => {
-      const opensCloudOnly = options.noComputer;
+      const opensCloudOnly = options.noComputer || options.teamServing === true;
       const openedClient = opensCloudOnly ? pool : serving;
       const openedMethod = opensCloudOnly
         ? "host.notifications.cloudFeed.subscribe"
@@ -628,6 +694,8 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     resetNegotiatedStreamVersions();
     useSelectionAuthorityStore.getState().reset();
     useNotificationsPopoverStore.getState().setOpen(false);
+    restarting = false;
+    localHostId = mockLocalHostEntry.hostId;
     harness.noComputer = false;
     harness.addressableHostId = null;
     harness.teamServing = false;
@@ -638,6 +706,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     stageNotificationPartitionFloors([mockLocalHostEntry.hostId]);
     mockAuth.onChange.mockClear();
     mockAuth.revalidateCurrentContext.mockClear();
+    __resetAgentActivityStoreForTests();
     __resetHostNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().resetForTests();
@@ -645,6 +714,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
 
   afterEach(async () => {
     cleanup();
+    binding = null;
     harness.client = null;
     harness.messenger = null;
     harness.addressableHostId = null;
@@ -653,6 +723,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     harness.localCloudFeedMinor = 2;
     harness.cloudFeedUnavailable = false;
     harness.streams.clear();
+    __resetAgentActivityStoreForTests();
     __resetHostNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().resetForTests();
@@ -677,7 +748,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     });
     act(() => {
       sessionFor(pool, "host.notifications.cloudFeed.subscribe").emitClosed(
-        fatalUnauthorized(),
+        fatalClose("UNAUTHORIZED"),
       );
     });
     expect(mockAuth.revalidateCurrentContext).toHaveBeenCalledTimes(1);
@@ -1081,6 +1152,354 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     );
   });
 
+  it.each(["same", "different"])(
+    "keeps the pool bell across a restart with the %s computer id",
+    async (computer) => {
+      const { serving, pool } = await renderPoolNotificationsProvider({
+        noComputer: false,
+        teamServing: true,
+        servingPeer: "computer",
+        child: <BellAndDots />,
+      });
+      const bell = sessionFor(pool, "host.notifications.cloudFeed.subscribe");
+      act(() => emitCloudSnapshot(bell, 1, [cloudRow("answer", 1)]));
+      emitWorking(serving, "first");
+      act(() => {
+        restarting = true;
+        for (const listener of directoryListeners) listener();
+      });
+      expect(openMethods(serving)).toEqual([]);
+      expect(bell.closed).toBe(false);
+      expect(
+        screen.getByTestId("notifications-bell").getAttribute("aria-label"),
+      ).toBe("Notifications, unread activity");
+      expect([...getEpicAgentActivity("epic-cloud").working]).toEqual([
+        "first",
+      ]);
+      expect(
+        useAgentActivityStore.getState().byHost.get(localHostId)
+          ?.connectionStatus,
+      ).toBe("reconnecting");
+      const replacement = new FakeStreamClient(true);
+      act(() => {
+        if (computer === "different") localHostId = "another-computer";
+        harness.streams.set(localHostId, replacement);
+        restarting = false;
+        for (const listener of directoryListeners) listener();
+      });
+      expect([...getEpicAgentActivity("epic-cloud").working]).toEqual(
+        computer === "same" ? ["first"] : [],
+      );
+      expect(serving.subscribes.map(({ method }) => method)).toEqual([
+        "agent.activity.subscribe",
+      ]);
+      expect(replacement.subscribes.map(({ method }) => method)).toEqual([
+        "agent.activity.subscribe",
+      ]);
+      if (computer === "same") emitWorking(replacement, "second");
+      expect(pool.subscribes).toHaveLength(1);
+      expect(bell.closed).toBe(false);
+      expect(screen.getByLabelText("Unread").textContent).toBe("1");
+    },
+  );
+
+  it("keeps the pool bell live while the team activity connection is replaced", async () => {
+    const { serving, pool } = await renderPoolNotificationsProvider({
+      noComputer: false,
+      teamServing: true,
+      servingPeer: "computer",
+      child: <BellAndDots />,
+    });
+    const bell = sessionFor(pool, "host.notifications.cloudFeed.subscribe");
+    act(() => emitCloudSnapshot(bell, 1, [cloudRow("answer", 1)]));
+    expect(openMethods(serving)).toEqual(["agent.activity.subscribe"]);
+    emitWorking(serving, "first");
+    act(() => {
+      harness.streams.delete(mockLocalHostEntry.hostId);
+      publishServingPeer("pool", 2);
+    });
+    expect(openMethods(serving)).toEqual([]);
+    expect(bell.closed).toBe(false);
+    expect(screen.getByLabelText("Unread").textContent).toBe("1");
+    const replacement = new FakeStreamClient(true);
+    act(() => {
+      harness.streams.set(mockLocalHostEntry.hostId, replacement);
+      publishServingPeer("computer", 3);
+    });
+    expect(openMethods(replacement)).toEqual(["agent.activity.subscribe"]);
+    emitWorking(replacement, "second");
+    expect(pool.subscribes).toHaveLength(1);
+    expect(bell.closed).toBe(false);
+    expect(screen.getByLabelText("Unread").textContent).toBe("1");
+  });
+
+  it.each([
+    { from: "team", to: "personal" },
+    { from: "personal", to: "team" },
+  ])(
+    "keeps activity when switching from $from to $to while unverified",
+    async ({ from, to }) => {
+      const { serving, pool } = await renderPoolNotificationsProvider({
+        noComputer: false,
+        teamServing: from === "team",
+        servingPeer: "computer",
+        child: <BellAndDots />,
+      });
+      const activity = "agent.activity.subscribe";
+      const feed = "host.notifications.feed.subscribe";
+      const cloud = "host.notifications.cloudFeed.subscribe";
+      act(() => useAuthStore.setState({ status: "unverified" }));
+      expect(openMethods(serving).sort()).toEqual(
+        from === "team" ? [activity] : [activity, feed],
+      );
+      act(() => {
+        harness.teamServing = to === "team";
+        for (const listener of directoryListeners) listener();
+      });
+      expect(openMethods(pool)).toEqual([]);
+      expect(openMethods(serving).sort()).toEqual(
+        to === "team" ? [activity] : [activity, feed],
+      );
+      expect(
+        serving.subscribes.findLast(({ method }) => method === activity)
+          ?.params,
+      ).toEqual({ plane: "local-only" });
+      act(() => useAuthStore.setState({ status: "signed-in" }));
+      expect(openMethods(pool)).toEqual(to === "team" ? [cloud] : []);
+      expect(openMethods(serving).sort()).toEqual(
+        to === "team" ? [activity] : [activity, cloud, feed],
+      );
+      expect(
+        serving.subscribes.findLast(({ method }) => method === activity)
+          ?.params,
+      ).toEqual({});
+    },
+  );
+
+  it("keeps team activity local during sign-in loss and resumes both streams on regain", async () => {
+    const { serving, pool } = await renderPoolNotificationsProvider({
+      noComputer: false,
+      teamServing: true,
+      servingPeer: "computer",
+      child: <NotificationsBell />,
+    });
+    emitWorking(serving, "first");
+    act(() => useAuthStore.setState({ status: "unverified" }));
+    expect(openMethods(pool)).toEqual([]);
+    expect(getEpicAgentActivity("epic-cloud").working.size).toBe(0);
+    expect(openMethods(serving)).toEqual(["agent.activity.subscribe"]);
+    expect(serving.subscribes.at(-1)?.params).toEqual({ plane: "local-only" });
+    act(() => useAuthStore.setState({ status: "signed-in" }));
+    expect(openMethods(pool)).toEqual([
+      "host.notifications.cloudFeed.subscribe",
+    ]);
+    expect(openMethods(serving)).toEqual(["agent.activity.subscribe"]);
+    expect(serving.subscribes.at(-1)?.params).toEqual({});
+  });
+
+  it("does not ask the team computer for indicators while the cloud feed is unavailable", async () => {
+    const { messenger, serving } = await renderPoolNotificationsProvider({
+      noComputer: false,
+      servingPeer: "computer",
+      teamServing: true,
+      cloudFeedUnavailable: true,
+      waitForInitialOpen: false,
+      child: <BellAndDots />,
+    });
+    expect(
+      screen.getByTestId("notifications-bell").getAttribute("aria-label"),
+    ).toBe("Notifications, status unavailable");
+    expect(
+      messenger.calls.filter((call) =>
+        call.method.startsWith("host.notifications."),
+      ),
+    ).toEqual([]);
+    expect(serving.subscribes.map(({ method }) => method)).toEqual([
+      "agent.activity.subscribe",
+    ]);
+  });
+
+  it("keeps the personal bell working offline without a registry owner", async () => {
+    const { serving, pool } = await renderPoolNotificationsProvider({
+      noComputer: false,
+      teamServing: null,
+      servingPeer: "computer",
+      legacyLocalFloors: true,
+      cloudFeedUnavailable: true,
+      waitForInitialOpen: false,
+      child: <NotificationsBell />,
+    });
+    const feed = sessionFor(serving, "host.notifications.feed.subscribe");
+    act(() =>
+      feed.emit(
+        {
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [cloudRow("offline", 1).entry], nextCursor: null },
+          summary: { unreadCount: 1, attentionCount: 0 },
+        },
+        null,
+      ),
+    );
+    expect(pool.subscribes).toEqual([]);
+    expect(
+      screen.getByTestId("notifications-bell").getAttribute("aria-label"),
+    ).toBe("Notifications, unread activity");
+  });
+
+  it("recovers on the pool when a refused computer's owner resolves to a team", async () => {
+    const { serving, pool } = await renderPoolNotificationsProvider({
+      noComputer: false,
+      teamServing: null,
+      servingPeer: "computer",
+      legacyLocalFloors: true,
+      waitForInitialOpen: false,
+      child: <BellAndDots />,
+    });
+    const feed = sessionFor(serving, "host.notifications.feed.subscribe");
+    act(() => feed.emitClosed(fatalClose("INCOMPATIBLE")));
+    expect(useHostNotificationsStore.getState().refusedFeedClientId).toBe(
+      serving.instanceId,
+    );
+    expect(pool.subscribes).toEqual([]);
+    act(() => {
+      harness.teamServing = true;
+      for (const listener of directoryListeners) listener();
+    });
+    const session = sessionFor(pool, "host.notifications.cloudFeed.subscribe");
+    act(() => emitCloudSnapshot(session, 1, [cloudRow("answer", 1)]));
+    expect(
+      screen.getByTestId("notifications-bell").getAttribute("aria-label"),
+    ).toBe("Notifications, unread activity");
+    expect(screen.getByLabelText("Unread").textContent).toBe("1");
+    expect(screen.getByText("History dot")).toBeDefined();
+  });
+
+  it("counts team and personal notifications once when both computers are open", async () => {
+    const { serving, pool, remote, messenger } =
+      await renderPoolNotificationsProvider({
+        noComputer: false,
+        teamServing: true,
+        servingPeer: "remote",
+        child: <BellAndDots />,
+      });
+    expect(serving.subscribes.map(({ method }) => method)).toEqual([
+      "agent.activity.subscribe",
+    ]);
+    expect(remote.subscribes).toEqual([]);
+    expect(pool.subscribes).toHaveLength(1);
+    const session = sessionFor(pool, "host.notifications.cloudFeed.subscribe");
+    act(() =>
+      emitCloudSnapshot(session, 1, [
+        cloudRow("team", 1),
+        { ...cloudRow("personal", 2), originHostId: REMOTE_PERSONAL_HOST_ID },
+      ]),
+    );
+    expect(screen.getByLabelText("Unread").textContent).toBe("2");
+    expect(screen.getByText("History dot")).toBeDefined();
+    fireEvent.click(screen.getByTestId("notifications-bell"));
+    expect(await screen.findAllByTestId("notification-title")).toHaveLength(2);
+    expect(
+      messenger.calls.filter((call) =>
+        call.method.startsWith("host.notifications."),
+      ),
+    ).toEqual([]);
+  });
+
+  it("replaces the bell feeds when the same computer moves to a team and back", async () => {
+    const { serving, pool } = await renderPoolNotificationsProvider({
+      noComputer: false,
+      servingPeer: "computer",
+      teamServing: false,
+      child: <BellAndDots />,
+    });
+    const method = "host.notifications.cloudFeed.subscribe";
+    const original = sessionFor(serving, method);
+    expect(
+      openMethods(serving).filter(
+        (method) => method === "agent.activity.subscribe",
+      ),
+    ).toHaveLength(1);
+    act(() => emitCloudSnapshot(original, 1, [cloudRow("first", 1)]));
+    expect(screen.getByLabelText("Unread").textContent).toBe("1");
+    act(() => {
+      harness.teamServing = true;
+      for (const listener of directoryListeners) listener();
+    });
+    expect(openMethods(serving)).toEqual(["agent.activity.subscribe"]);
+    const pooled = sessionFor(pool, method);
+    act(() => emitCloudSnapshot(pooled, 2, [cloudRow("second", 2)]));
+    expect(screen.getByLabelText("Unread").textContent).toBe("1");
+    expect(Object.keys(useCloudNotificationsStore.getState().rows)).toEqual([
+      cloudNotificationFeedId("second"),
+    ]);
+    emitWorking(serving, "team-chat");
+    act(() => {
+      harness.teamServing = false;
+      for (const listener of directoryListeners) listener();
+    });
+    expect(getEpicAgentActivity("epic-cloud").working.size).toBe(0);
+    expect(pooled.closed).toBe(true);
+    expect(
+      openMethods(serving).filter(
+        (method) => method === "agent.activity.subscribe",
+      ),
+    ).toHaveLength(1);
+    const reopened = serving.subscribes.findLastIndex(
+      (subscription) => subscription.method === method,
+    );
+    expect(serving.sessions[reopened]).not.toBe(original);
+    act(() =>
+      emitCloudSnapshot(serving.sessions[reopened], 3, [cloudRow("third", 3)]),
+    );
+    expect(screen.getByLabelText("Unread").textContent).toBe("1");
+    expect(Object.keys(useCloudNotificationsStore.getState().rows)).toEqual([
+      cloudNotificationFeedId("third"),
+    ]);
+  });
+
+  it.each([false, true])(
+    "opens only the pool feed for a team computer (relay only %s)",
+    async (relayOnly) => {
+      const { messenger, pool, serving } =
+        await renderPoolNotificationsProvider({
+          noComputer: relayOnly,
+          addressableHostId: mockLocalHostEntry.hostId,
+          servingPeer: "computer",
+          teamServing: true,
+          legacyLocalFloors: true,
+          waitForInitialOpen: false,
+          child: <BellAndDots />,
+        });
+      expect(serving.subscribes.map(({ method }) => method)).toEqual([
+        "agent.activity.subscribe",
+      ]);
+      expect(pool.subscribes.map(({ method }) => method)).toEqual([
+        "host.notifications.cloudFeed.subscribe",
+      ]);
+      act(() =>
+        emitCloudSnapshot(
+          sessionFor(pool, "host.notifications.cloudFeed.subscribe"),
+          1,
+          [cloudRow("answer", 1)],
+        ),
+      );
+      expect(screen.getByLabelText("Unread").textContent).toBe("1");
+      expect(
+        screen.getByTestId("notifications-bell").getAttribute("aria-label"),
+      ).toBe("Notifications, unread activity");
+      expect(screen.getByText("Task dot")).toBeDefined();
+      expect(screen.getByText("Chat dot")).toBeDefined();
+      expect(screen.getByText("History dot")).toBeDefined();
+      expect(
+        messenger.calls.filter((call) =>
+          call.method.startsWith("host.notifications."),
+        ),
+      ).toEqual([]);
+    },
+  );
+
   it("keeps the team-serving peer's cloud bell feed and mark-read on the pool", async () => {
     const { messenger, pool, serving } = await renderPoolNotificationsProvider({
       noComputer: false,
@@ -1147,7 +1566,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
         child: <div />,
       });
       act(() => {
-        sessionFor(serving, method).emitClosed(fatalUnauthorized());
+        sessionFor(serving, method).emitClosed(fatalClose("UNAUTHORIZED"));
       });
       expect(mockAuth.revalidateCurrentContext).not.toHaveBeenCalled();
     },

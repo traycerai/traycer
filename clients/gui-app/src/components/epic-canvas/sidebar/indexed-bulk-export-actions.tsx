@@ -1,3 +1,5 @@
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import type { ArtifactIndexSelectionState } from "@/stores/epics/artifact-index/artifact-index-selection";
 import { useState } from "react";
 import { Download } from "lucide-react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
@@ -18,6 +20,28 @@ import type { ArtifactExportFormat } from "@/lib/artifacts/artifact-export";
 import { useEpicSnapshotMeta } from "@/lib/epic-selectors";
 import type { SidebarIndexTree } from "./artifact-index-selection-context";
 
+interface ExportMenuOpening {
+  readonly passId: string;
+  readonly selection: ArtifactIndexSelectionState["selection"];
+  readonly held: boolean;
+}
+
+function currentOpening(
+  opening: ExportMenuOpening | null,
+  selection: ExportMenuOpening["selection"],
+  active: boolean,
+  eligiblePass: string | null,
+): ExportMenuOpening | null {
+  if (opening === null || opening.selection !== selection) return null;
+  if (!active) return opening.held ? opening : { ...opening, held: true };
+  if (opening.held) {
+    return eligiblePass === null
+      ? opening
+      : { ...opening, passId: eligiblePass, held: false };
+  }
+  return opening.passId === eligiblePass ? opening : null;
+}
+
 export function IndexedBulkExportActions({
   index,
 }: {
@@ -25,7 +49,9 @@ export function IndexedBulkExportActions({
 }) {
   const { session, sort, tree, state } = index;
   const meta = useEpicSnapshotMeta();
-  const enabled = useIndexArtifactExportAvailable(session);
+  const active = useArtifactIndexSession() === session;
+  const supported = useIndexArtifactExportAvailable(session);
+  const enabled = active && supported;
   const exporter = useIndexArtifactExport(session);
   const eligibility = useIndexExportEligibility({
     session,
@@ -35,12 +61,16 @@ export function IndexedBulkExportActions({
     enabled,
   });
   const placement = useColumnOverlayPlacement("row");
-  const [openPass, setOpenPass] = useState<string | null>(null);
+  const [opening, setOpening] = useState<ExportMenuOpening | null>(null);
   const canExport = eligibility.eligible && !exporter.isPending;
-  const menuIsCurrent = openPass === eligibility.passId && canExport;
-  if (openPass !== null && !menuIsCurrent) {
-    setOpenPass(null);
-  }
+  const menu = currentOpening(
+    opening,
+    state.selection,
+    active,
+    canExport ? eligibility.passId : null,
+  );
+  if (menu !== opening) setOpening(menu);
+  const menuIsCurrent = menu !== null && !menu.held;
 
   const select = (format: ArtifactExportFormat): void => {
     if (!menuIsCurrent) return;
@@ -65,10 +95,18 @@ export function IndexedBulkExportActions({
 
   return (
     <DropdownMenu
-      open={menuIsCurrent}
+      open={menu !== null}
       onOpenChange={(next) => {
         if (next && !canExport) eligibility.renew();
-        setOpenPass(next && canExport ? eligibility.passId : null);
+        setOpening(
+          next && canExport
+            ? {
+                passId: eligibility.passId,
+                selection: state.selection,
+                held: false,
+              }
+            : null,
+        );
       }}
     >
       <DropdownMenuTrigger asChild>

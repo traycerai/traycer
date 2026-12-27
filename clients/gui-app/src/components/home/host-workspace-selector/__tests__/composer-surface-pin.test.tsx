@@ -57,6 +57,7 @@ const mocks = vi.hoisted(() => ({
   selectById: vi.fn(),
   effectiveHostId: { current: "host-home" },
   hostsLoading: false,
+  hostsFailed: false,
 }));
 
 const HOST_ENTRIES = [
@@ -169,6 +170,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
       hostOptionsFixture({
         isLoading: mocks.hostsLoading,
         listsResolved: !mocks.hostsLoading,
+        listsFailed: mocks.hostsFailed,
         directoryResolved: !mocks.hostsLoading,
         hosts: mocks.hostsLoading
           ? []
@@ -237,6 +239,7 @@ beforeEach(() => {
   mocks.selectById.mockClear();
   mocks.effectiveHostId.current = "host-home";
   mocks.hostsLoading = false;
+  mocks.hostsFailed = false;
 });
 
 afterEach(cleanup);
@@ -461,6 +464,31 @@ describe("composer host picker writes a surface pin", () => {
 
     expect(
       screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
+  });
+
+  it("keeps a draft's pinned computer connecting in the open picker too", () => {
+    mocks.hostsLoading = true;
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    useSurfaceHostSelectionStore
+      .getState()
+      .setSelection(COMPOSER_KEY, "host-build");
+    renderComposerPicker({ kind: "active" }, draftId);
+    fireEvent.click(screen.getByRole("button", { name: "Host: Connecting…" }));
+    const row = screen.getByRole("option", { name: /Connecting…/ });
+    expect(row.textContent).not.toContain("offline");
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(pinnedHostId()).toBe("host-build");
+  });
+
+  it("does not claim a missing pin is offline when a list failed", () => {
+    mocks.hostsFailed = true;
+    useSurfaceHostSelectionStore
+      .getState()
+      .setSelection(COMPOSER_KEY, "host-missing");
+    renderComposerPicker({ kind: "active" }, null);
+    expect(
+      screen.getByRole("button", { name: "Host: Unavailable" }),
     ).toBeTruthy();
   });
 

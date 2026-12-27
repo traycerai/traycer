@@ -344,7 +344,6 @@ describe("GettingStartedSettingsPanel", () => {
       screen.queryByRole("button", { name: /Browser sign-ins/ }),
     ).toBeNull();
     expect(screen.queryByRole("button", { name: /Add credits/ })).toBeNull();
-    expect(screen.queryByTestId("set-up-team-group")).toBeNull();
   });
 
   it("completes Install on another computer from two Personal computers, not a computer and a sandbox", () => {
@@ -406,18 +405,20 @@ describe("GettingStartedSettingsPanel", () => {
     ).toBeTruthy();
   });
 
-  it("hides the cards once every visible step is done", () => {
+  it("keeps every step, ticked, once all are done", () => {
     mocks.providers = [storedKeyProvider()];
     mocks.tasks = [{ id: "task-1" }];
     mocks.secrets = [secret()];
     mocks.hosts = [personalHost("a"), personalHost("b")];
     renderPanel();
 
-    expect(screen.queryByTestId("getting-started-card-provider")).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("4 of 4 complete");
+    expect(screen.getAllByRole("button", { name: /, Complete$/ })).toHaveLength(
+      4,
+    );
   });
 
-  it("keeps the group open when a staged sandbox still needs credits", () => {
+  it("counts the credits step while a staged sandbox still needs credits", () => {
     mocks.providers = [storedKeyProvider()];
     mocks.tasks = [{ id: "task-1" }];
     mocks.secrets = [secret()];
