@@ -252,6 +252,7 @@ async function openTask(options: WindowTaskOptions) {
 
   function Task(props: TaskProps): ReactNode {
     const whatsNewPhase = useWhatsNewStore((state) => state.phase);
+    const tourIsShown = props.tourOpen && whatsNewPhase === "over-app";
     useEpicSyncChatRecords(epicId);
     useDictationInTask(props.dictationEpicId, props.dictationPending);
     return (
@@ -293,7 +294,7 @@ async function openTask(options: WindowTaskOptions) {
             </DialogContent>
           </Dialog>
           <Dialog
-            open={props.tourOpen && whatsNewPhase === "over-app"}
+            open={tourIsShown}
             onOpenChange={(open) => {
               if (!open) useWhatsNewStore.getState().close();
             }}
