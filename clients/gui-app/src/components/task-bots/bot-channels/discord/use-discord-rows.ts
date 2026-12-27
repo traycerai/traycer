@@ -20,8 +20,8 @@ import { useDiscordPage } from "@/hooks/bot-connectors/use-discord-page";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
+  useBotRenameStore,
   useRecentBotRename,
-  type BotRename,
 } from "@/stores/task-bots/bot-rename-store";
 import {
   botInServer,
@@ -175,6 +175,8 @@ export function useDiscordRows(args: {
   const { bot, botName, canEdit } = args;
   const query = useBotDiscordQuery(bot);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
+  const namedSince = useBotRenameStore((state) => state.namedSince);
+  const noteRowName = useBotRenameStore((state) => state.noteRowName);
   const read = query.data ?? null;
   const environmentId = read?.environmentId ?? null;
   const services = useConnectorServices(environmentId);
@@ -183,10 +185,6 @@ export function useDiscordRows(args: {
   const openLink = useOpenLink();
   const [picking, setPicking] = useState(false);
   const [opener, setOpener] = useState<HTMLElement | null>(null);
-  /** The rows that were given another name than that of a rename. */
-  const [named, setNamed] = useState<
-    readonly { readonly id: string; readonly over: BotRename }[]
-  >([]);
   const { attempt, busy, work } = connect;
   const trip = tripOf(attempt, bot);
   const listed = listedIn(read);
@@ -220,8 +218,7 @@ export function useDiscordRows(args: {
     onAnswered: null,
   });
   const newName = (entry: BotInDiscord): string | null =>
-    rename === null ||
-    named.some(({ id, over }) => id === entry.id && over === rename)
+    rename === null || namedSince.get(entry.id) === rename
       ? null
       : normalizeConnectorMentionName(rename.title);
   /** A bot keeps the name it was given in a server. */
@@ -332,8 +329,7 @@ export function useDiscordRows(args: {
         busy,
         press: (pressed) => press(entry, pressed),
         addAs: (name) => {
-          if (rename !== null)
-            setNamed((now) => [...now, { id: entry.id, over: rename }]);
+          if (rename !== null) noteRowName(entry.id, rename);
           connect.add(request(entry, name));
         },
         leave: () => leave(entry),
