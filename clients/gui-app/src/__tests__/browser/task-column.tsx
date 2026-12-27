@@ -24,7 +24,7 @@ import {
 import { useEffect, useState, type ReactNode } from "react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { HostRpcRegistry } from "@/lib/host";
+import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
@@ -56,7 +56,7 @@ import {
   dispatchAction,
   type KeybindingRouter,
 } from "@/lib/keybindings/dispatch";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import type { RailPanelId } from "@/lib/left-panel-ids";
 import {
   RAIL_REGION_IDS,
@@ -594,6 +594,7 @@ function Drawer() {
 
 export function Column(): ReactNode {
   const [session, setSession] = useState(held ? null : SESSION);
+  const binding = useHostBinding();
   useEffect(() => {
     installHostConnectionRegistrySource({
       directory: {
@@ -602,7 +603,13 @@ export function Column(): ReactNode {
       },
       leases: null,
     });
-  }, []);
+    if (PAGE_PARAMS.has("ownedHost")) {
+      queryClient.setQueryData(
+        authQueryKeys.hostOwnership(binding.auth, OWNER_ID, HOST_ID),
+        { hostId: HOST_ID, owner: { kind: "user", id: OWNER_ID } },
+      );
+    }
+  }, [binding.auth]);
   useEffect(() => {
     window.__taskColumnProbe = {
       ready: true,
