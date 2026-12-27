@@ -27,10 +27,10 @@ interface CloudRegistryEntry {
 const entriesByEpicId = new Map<string, CloudRegistryEntry>();
 const detachedEpicIds: string[] = [];
 const pendingEvictionsByEpicId = new Map<string, object>();
-/** Whom to tell when a task's manager is made - `commGraphCloudFeedWatch`. */
+/** Who follows a task's manager from the first surface to read it on. */
 const watchersByEpicId = new Map<
   string,
-  Set<(made: CommGraphCloudSubscriptionManager) => void>
+  Set<(manager: CommGraphCloudSubscriptionManager) => void>
 >();
 
 function newestLiveClaim(
@@ -76,9 +76,6 @@ export function getCommGraphCloudSubscriptionManager(
     observers: new Set(),
   };
   entriesByEpicId.set(epicId, entry);
-  for (const onMade of watchersByEpicId.get(epicId) ?? []) {
-    onMade(entry.manager);
-  }
   return entry.manager;
 }
 
@@ -90,8 +87,11 @@ export interface CommGraphCloudFeedWatch {
 
 /**
  * Follows the task's manager without being a reason for there to be one: it
- * makes none, claims none and keeps none alive. One made later is followed from
- * then on, and what the last one held can still be read once that is gone.
+ * makes none, claims none and keeps none alive. What the last one held can
+ * still be read once that is gone, until a surface reads another.
+ *
+ * What `getSnapshot` answers changes only as the listener is told, or as it
+ * subscribes, after which `useSyncExternalStore` reads it again.
  */
 export function commGraphCloudFeedWatch(
   epicId: string,
@@ -102,18 +102,18 @@ export function commGraphCloudFeedWatch(
       // One can be made between the render that made this watch and here.
       manager = entriesByEpicId.get(epicId)?.manager ?? manager;
       let unfollow = manager?.subscribe(listener) ?? noFollow;
-      // Told while a surface renders, so nothing is drawn from here: a manager
-      // just made holds no rows, and says so itself once it does.
-      const onMade = (made: CommGraphCloudSubscriptionManager): void => {
+      const follow = (next: CommGraphCloudSubscriptionManager): void => {
+        if (next === manager) return;
         unfollow();
-        manager = made;
-        unfollow = made.subscribe(listener);
+        manager = next;
+        unfollow = next.subscribe(listener);
+        listener();
       };
       const watchers = watchersByEpicId.get(epicId) ?? new Set();
-      watchersByEpicId.set(epicId, watchers.add(onMade));
+      watchersByEpicId.set(epicId, watchers.add(follow));
       return () => {
         unfollow();
-        watchers.delete(onMade);
+        watchers.delete(follow);
         if (watchers.size === 0) watchersByEpicId.delete(epicId);
       };
     },
@@ -123,13 +123,19 @@ export function commGraphCloudFeedWatch(
 
 function noFollow(): void {}
 
-/** Registers a claim-free reader. See the local registry's equivalent. */
+/**
+ * Registers a claim-free reader. See the local registry's equivalent. It is
+ * also where those who watch the task learn of a manager they do not follow
+ * yet: a surface makes one as it renders, when nobody may be told, and reads it
+ * from here once it is on screen.
+ */
 export function observeCommGraphCloudSubscription(
   epicId: string,
   observer: object,
 ): CommGraphCloudSubscriptionManager {
   const manager = getCommGraphCloudSubscriptionManager(epicId);
   entriesByEpicId.get(epicId)?.observers.add(observer);
+  for (const follow of watchersByEpicId.get(epicId) ?? []) follow(manager);
   return manager;
 }
 

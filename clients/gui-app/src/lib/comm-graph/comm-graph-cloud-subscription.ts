@@ -23,7 +23,7 @@ export type CommGraphCloudAvailability =
 
 /**
  * What a cloud stream reports: its host's status, or `denied`, the cloud's
- * answer that this person may not read the task, whichever host asks.
+ * refusal of the task to whom the host asks for (`isPersonCommGraphFeed`).
  */
 export type CommGraphCloudStreamStatus = CommGraphHostStatus | "denied";
 
@@ -54,9 +54,27 @@ export interface CommGraphCloudSubscriptionHandle {
   readonly close: () => void;
 }
 
+/** Rows as one frame brings them, and what else a snapshot frame says. */
+interface CloudRowsFrame {
+  readonly events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>;
+  readonly headVersion: number | null;
+  readonly frontier: number | null;
+}
+
 export type CommGraphCloudSubscriptionOpener = (
   request: CommGraphCloudSubscriptionRequest,
 ) => CommGraphCloudSubscriptionHandle;
+
+/** How far a retained feed has come. */
+export interface CommGraphSettled {
+  /** Every row up to this ingest version is held or has been deleted. */
+  readonly version: number;
+  /**
+   * The hosts whose frames brought it there. They need not all read one feed
+   * (`commGraphFeedOf`), and `version` counts in one feed only when they do.
+   */
+  readonly hostIds: ReadonlySet<string>;
+}
 
 /**
  * One retained cloud-authoritative feed per epic. Relay hosts are transport
@@ -77,8 +95,8 @@ export class CommGraphCloudSubscriptionManager {
   private historyBoundary: number | null = null;
   private historyBoundaryInitialized = false;
   private historyCaughtUp = false;
-  private settledVersion = 0;
-  private publishedSettledVersion = 0;
+  private settled: CommGraphSettled = { version: 0, hostIds: new Set() };
+  private publishedSettled = this.settled;
   private availability: CommGraphCloudAvailability = "pending";
   private events: CommGraphEvent[] = [];
   private lastArrival: CommGraphEvent | null = null;
@@ -191,11 +209,11 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   /**
-   * Every row up to this ingest version is in the snapshot or has been
-   * deleted, as last published. It never goes back.
+   * How far the snapshot has come, as last published. It never goes back, and
+   * is the same object until it moves.
    */
-  getSettledVersion(): number {
-    return this.publishedSettledVersion;
+  getSettled(): CommGraphSettled {
+    return this.publishedSettled;
   }
 
   subscribe(listener: () => void): () => void {
@@ -234,15 +252,19 @@ export class CommGraphCloudSubscriptionManager {
         },
         onSnapshot: (events, headVersion, frontier) => {
           if (!turn.isCurrent()) return;
-          this.apply(events, headVersion, frontier);
+          this.apply(turn.hostId, { events, headVersion, frontier });
         },
         onEvent: (event) => {
           if (!turn.isCurrent()) return;
-          this.apply([event], null, null);
+          this.apply(turn.hostId, {
+            events: [event],
+            headVersion: null,
+            frontier: null,
+          });
         },
         onCaughtUp: (cursor, headVersion) => {
           if (!turn.isCurrent()) return;
-          this.applyCaughtUp(cursor, headVersion);
+          this.applyCaughtUp(turn.hostId, cursor, headVersion);
         },
         onStatus: (status) => {
           // The graph draws a denied feed as it draws any that ended.
@@ -264,14 +286,11 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   /** Snapshot and incremental frames share this cursor-aware apply path. */
-  private apply(
-    wireEvents: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
-    headVersion: number | null,
-    frontier: number | null,
-  ): void {
+  private apply(hostId: string, frame: CloudRowsFrame): void {
+    const { events: wireEvents, headVersion, frontier } = frame;
     const prunedRowKeys = new Set<string>();
     if (frontier !== null) {
-      this.settledVersion = Math.max(this.settledVersion, frontier - 1);
+      this.advance(hostId, null, frontier - 1);
       this.events = this.events.filter((event) => {
         if ((event.ingestVersion ?? 0) >= frontier) return true;
         prunedRowKeys.add(commGraphEventKey(event));
@@ -287,7 +306,11 @@ export class CommGraphCloudSubscriptionManager {
     }
     const accepted: CommGraphEvent[] = [];
     for (const wireEvent of wireEvents) {
-      if (!this.accept(wireEvent)) continue;
+      if (!isCursorAfter(wireEvent, this.cursor)) continue;
+      // Rows come in order, so whatever is older than this one has come. More
+      // rows of its own version may still follow.
+      const { ingestVersion, eventId } = wireEvent;
+      this.advance(hostId, { ingestVersion, eventId }, ingestVersion - 1);
       const row = normalizeCloudEvent(wireEvent);
       this.noteArrival(row);
       accepted.push(row);
@@ -315,37 +338,31 @@ export class CommGraphCloudSubscriptionManager {
     }
   }
 
-  private accept(event: HostCommunicationGraphCloudFeedEvent): boolean {
-    if (this.cursor !== null) {
-      if (event.ingestVersion < this.cursor.ingestVersion) return false;
-      if (
-        event.ingestVersion === this.cursor.ingestVersion &&
-        event.eventId <= this.cursor.eventId
-      ) {
-        return false;
-      }
-    }
-    this.cursor = {
-      ingestVersion: event.ingestVersion,
-      eventId: event.eventId,
+  /**
+   * What a frame of `hostId` brings the feed to: the one place its cursor and
+   * its settled version move, and the host that moved either is noted.
+   */
+  private advance(
+    hostId: string,
+    cursor: HostCommunicationGraphCloudFeedCursor | null,
+    settledVersion: number,
+  ): void {
+    const movesCursor = cursor !== null && isCursorAfter(cursor, this.cursor);
+    if (movesCursor) this.cursor = cursor;
+    const { version, hostIds } = this.settled;
+    if (!movesCursor && settledVersion <= version) return;
+    this.settled = {
+      version: Math.max(version, settledVersion),
+      hostIds: hostIds.has(hostId) ? hostIds : new Set([...hostIds, hostId]),
     };
-    // Rows come in order, so whatever is older than this one has come. More
-    // rows of its own version may still follow.
-    this.settledVersion = Math.max(
-      this.settledVersion,
-      event.ingestVersion - 1,
-    );
-    return true;
   }
 
   private applyCaughtUp(
+    hostId: string,
     cursor: HostCommunicationGraphCloudFeedCursor | null,
     headVersion: number,
   ): void {
-    if (cursor !== null && isCursorAfter(cursor, this.cursor)) {
-      this.cursor = cursor;
-    }
-    this.settledVersion = Math.max(this.settledVersion, headVersion);
+    this.advance(hostId, cursor, headVersion);
     const boundary = this.historyBoundary;
     if (this.historyBoundaryInitialized && headVersion >= (boundary ?? 0)) {
       this.historyCaughtUp = true;
@@ -474,7 +491,7 @@ export class CommGraphCloudSubscriptionManager {
     this.clearDataCommitTimer();
     this.lastCommitAt = Date.now();
     this.publishedRelayStatus = this.relay.getRelayStatus();
-    this.publishedSettledVersion = this.settledVersion;
+    this.publishedSettled = this.settled;
     this.snapshot = {
       events: this.events,
       hosts: this.statusHostIds().map((hostId) => ({

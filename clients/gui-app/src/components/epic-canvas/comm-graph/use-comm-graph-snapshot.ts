@@ -25,6 +25,8 @@ import {
   type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
+import type { CommGraphSettled } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { commGraphFeedOf } from "@/lib/comm-graph/comm-graph-feed";
 import {
   acquireCommGraphCloudSubscription,
   commGraphCloudFeedWatch,
@@ -83,10 +85,8 @@ export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
  * tries them: the task session's host first, then every other dialable host,
  * the pool ahead of all when the session is the pool's.
  *
- * They do not all serve the same history. A person's computer and the pool
- * relay the person's own feed, a team's computer its environment's, and each
- * feed numbers its rows for itself. A cursor is good only with the host that
- * gave it.
+ * They do not all serve the same history: which feed each one reads is
+ * `commGraphFeedOf`'s to say.
  */
 export function useCommGraphRelayHostIds(
   hostIds: ReadonlyArray<string>,
@@ -210,10 +210,11 @@ export function useCommGraphComposition(
   readonly snapshot: CommGraphSnapshot;
   readonly history: CommGraphHistoryState;
   /**
-   * Every row of the viewer feed up to this ingest version is in the snapshot
-   * or has been deleted.
+   * By feed (`commGraphFeedOf`), the ingest version up to which every row is in
+   * the snapshot or has been deleted. A feed that is not in it says nothing of
+   * its rows.
    */
-  readonly settledVersion: number;
+  readonly settled: ReadonlyMap<string, number>;
 } {
   // Stable for this component's lifetime, and reads every host dependency live
   // on each dial - but only while this component is mounted to keep refreshing
@@ -315,10 +316,10 @@ export function useCommGraphComposition(
     () => cloudManager.getPublishedRelayStatus(),
     (): CommGraphHostStatus => "connecting",
   );
-  const settledVersion = useSyncExternalStore(
+  const cloudSettled = useSyncExternalStore(
     (listener) => cloudManager.subscribe(listener),
-    () => cloudManager.getSettledVersion(),
-    () => 0,
+    () => cloudManager.getSettled(),
+    () => NOTHING_SETTLED,
   );
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
@@ -346,10 +347,34 @@ export function useCommGraphComposition(
     snapshot.initialHistoryCaughtUp && arm.historySettled,
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
-  return useMemo(
-    () => ({ snapshot, history, settledVersion }),
-    [history, settledVersion, snapshot],
+  const settled = useMemo(
+    () => settledByFeed(cloudSettled, directory),
+    [cloudSettled, directory],
   );
+  return useMemo(
+    () => ({ snapshot, history, settled }),
+    [history, settled, snapshot],
+  );
+}
+
+const NOTHING_SETTLED: CommGraphSettled = { version: 0, hostIds: new Set() };
+
+/**
+ * The feed the shared one has settled, and how far. It keeps one cursor whoever
+ * relays it, so its version counts in a feed only while every host that moved
+ * it is known to read that one.
+ */
+function settledByFeed(
+  { version, hostIds }: CommGraphSettled,
+  directory: ReadonlyArray<HostDirectoryEntry> | undefined,
+): ReadonlyMap<string, number> {
+  const feeds = new Set(
+    Array.from(hostIds, (hostId) => commGraphFeedOf(hostId, directory)),
+  );
+  const [feed] = feeds;
+  return feeds.size === 1 && feed !== null
+    ? new Map([[feed, version]])
+    : new Map();
 }
 
 /**

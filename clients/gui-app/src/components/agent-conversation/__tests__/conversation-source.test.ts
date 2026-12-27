@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   conversationSource,
+  messagesOf,
   openedConversation,
   type ConversationAction,
   type ConversationSource,
@@ -18,19 +19,10 @@ const OTHER_SIDES: AgentConversationSides = {
   b: new Set(["bot-b", "thread-b"]),
 };
 
-function row(id: number) {
-  return pairEvent({
-    id,
-    from: "bot-a",
-    to: "bot-b",
-    messageText: `Row ${String(id)}`,
-    originRefId: `receipt-${String(id)}`,
-  });
-}
-
 const PAGE: PairStep = {
   type: "newest",
-  from: "host-a",
+  feed: "person",
+  hostId: "host-a",
   pages: [
     {
       result: "page",
@@ -49,7 +41,7 @@ const PAGE: PairStep = {
   ],
 };
 
-const PAIR = openedConversation(SIDES, "sides");
+const PAIR = openedConversation(SIDES, "sides", new Map());
 const FEED = conversationSource(PAIR, { type: "leave", key: "sides" });
 const DENIED = conversationSource(PAIR, { type: "denied" });
 
@@ -57,14 +49,14 @@ const ACTIONS: ReadonlyArray<ConversationAction> = [
   { type: "sides", key: "others", sides: OTHER_SIDES },
   { type: "read", key: "sides", step: PAGE },
   { type: "leave", key: "sides" },
-  { type: "waiting", key: "sides", waiting: true },
+  { type: "reach", key: "sides", reach: "none" },
   { type: "denied" },
 ];
 
 describe("conversationSource", () => {
   it("starts on the pair read, and on the feed once that one has left it", () => {
     expect(PAIR.kind).toBe("pair");
-    expect(FEED).toEqual({ kind: "feed", held: [] });
+    expect(FEED).toEqual({ kind: "feed", held: new Map() });
   });
 
   it.each<ConversationSource>([PAIR, FEED, DENIED])(
@@ -82,9 +74,9 @@ describe("conversationSource", () => {
 
   it.each<ConversationAction>([
     { type: "read", key: "others", step: PAGE },
-    { type: "read", key: "others", step: { type: "askOlder" } },
+    { type: "read", key: "others", step: { type: "askOlder", of: {} } },
     { type: "leave", key: "others" },
-    { type: "waiting", key: "others", waiting: true },
+    { type: "reach", key: "others", reach: "failed" },
   ])("changes nothing on a $type for other sides", (action) => {
     expect(conversationSource(PAIR, action)).toBe(PAIR);
   });
@@ -101,9 +93,14 @@ describe("conversationSource", () => {
       sides: OTHER_SIDES,
     };
 
-    expect(conversationSource(read, change)).toEqual(
-      openedConversation(OTHER_SIDES, "others"),
-    );
+    const changed = conversationSource(read, change);
+
+    if (changed.kind !== "pair") throw new Error("expected the pair read");
+    expect(changed).toMatchObject({ key: "others", sides: OTHER_SIDES });
+    expect(changed.read.feeds.size).toBe(0);
+    expect(messagesOf(changed.read.earlier).map((event) => event.id)).toEqual([
+      9,
+    ]);
     expect(conversationSource(FEED, change)).toBe(FEED);
   });
 
@@ -117,39 +114,10 @@ describe("conversationSource", () => {
     const left = conversationSource(read, { type: "leave", key: "sides" });
 
     expect(
-      left.kind === "feed" ? left.held.map((event) => event.id) : null,
+      left.kind === "feed"
+        ? messagesOf(left.held).map((event) => event.id)
+        : null,
     ).toEqual([9]);
-  });
-
-  it("keeps the older messages when a newest page holds only some rows already in", () => {
-    const newestFrom = (
-      from: string,
-      ids: ReadonlyArray<number>,
-      before: number,
-    ): ConversationAction => ({
-      type: "read",
-      key: "sides",
-      step: {
-        type: "newest",
-        from,
-        pages: [
-          {
-            result: "page",
-            events: ids.map(row),
-            before: pairCursor(before),
-            resumeCursor: pairCursor(ids[ids.length - 1]),
-          },
-        ],
-      },
-    });
-    const first = conversationSource(PAIR, newestFrom("host-a", [4, 9], 3));
-    const next = conversationSource(first, newestFrom("host-b", [9, 11], 8));
-
-    const left = conversationSource(next, { type: "leave", key: "sides" });
-
-    expect(
-      left.kind === "feed" ? left.held.map((event) => event.id) : null,
-    ).toEqual([4, 9, 11]);
   });
 
   it("reads 32 chats against one in a single read", () => {
@@ -158,32 +126,46 @@ describe("conversationSource", () => {
     const opened = openedConversation(
       { a: new Set(a), b: new Set(["bot-b"]) },
       "wide",
+      new Map(),
     );
 
-    expect(opened.kind === "pair" ? opened.read.reads : null).toEqual([
+    expect(opened.kind === "pair" ? opened.read.newest : null).toEqual([
       { sides: { a, b: ["bot-b"] }, before: null },
     ]);
   });
 
-  it("marks a tab as waiting, which still leaves and is still denied", () => {
-    const waiting = conversationSource(PAIR, {
-      type: "waiting",
-      key: "sides",
-      waiting: true,
-    });
-
-    expect(PAIR).toMatchObject({ waiting: false });
-    expect(waiting).toMatchObject({ kind: "pair", waiting: true });
-    expect(
-      conversationSource(waiting, {
-        type: "waiting",
+  it.each(["none", "failed"] as const)(
+    "holds the %s reach, keeping what was read, and still leaves and is denied",
+    (reach) => {
+      const read = conversationSource(PAIR, {
+        type: "read",
         key: "sides",
-        waiting: false,
-      }),
-    ).toMatchObject({ waiting: false });
-    expect(
-      conversationSource(waiting, { type: "leave", key: "sides" }),
-    ).toEqual(FEED);
-    expect(conversationSource(waiting, { type: "denied" })).toEqual(DENIED);
-  });
+        step: PAGE,
+      });
+
+      const reached = conversationSource(read, {
+        type: "reach",
+        key: "sides",
+        reach,
+      });
+
+      if (read.kind !== "pair" || reached.kind !== "pair") {
+        throw new Error("expected the pair read");
+      }
+      expect(read.reach).toBe("some");
+      expect(reached.reach).toBe(reach);
+      expect(reached.read).toBe(read.read);
+      expect(
+        conversationSource(reached, {
+          type: "reach",
+          key: "sides",
+          reach: "some",
+        }),
+      ).toEqual(read);
+      expect(
+        conversationSource(reached, { type: "leave", key: "sides" }),
+      ).toEqual(conversationSource(read, { type: "leave", key: "sides" }));
+      expect(conversationSource(reached, { type: "denied" })).toEqual(DENIED);
+    },
+  );
 });

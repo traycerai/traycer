@@ -570,21 +570,21 @@ describe("CommGraphCloudSubscriptionManager", () => {
     manager.setRelayHostIds(["relay-a"]);
     manager.attach();
     const { handlers } = recorded.requests[0];
-    expect(manager.getSettledVersion()).toBe(0);
+    expect(manager.getSettled().version).toBe(0);
 
     handlers.onSnapshot([], 9, 7);
-    expect(manager.getSettledVersion()).toBe(6);
+    expect(manager.getSettled().version).toBe(6);
     handlers.onCaughtUp(null, 12);
-    expect(manager.getSettledVersion()).toBe(12);
+    expect(manager.getSettled().version).toBe(12);
 
     handlers.onSnapshot([], 12, 3);
-    expect(manager.getSettledVersion()).toBe(12);
+    expect(manager.getSettled().version).toBe(12);
     handlers.onCaughtUp(null, 5);
-    expect(manager.getSettledVersion()).toBe(12);
+    expect(manager.getSettled().version).toBe(12);
     manager.detach();
-    expect(manager.getSettledVersion()).toBe(12);
+    expect(manager.getSettled().version).toBe(12);
     manager.attach();
-    expect(manager.getSettledVersion()).toBe(12);
+    expect(manager.getSettled().version).toBe(12);
   });
 
   it("reports a settled version once it is published with its rows", () => {
@@ -601,10 +601,10 @@ describe("CommGraphCloudSubscriptionManager", () => {
       manager.attach();
 
       recorded.requests[0].handlers.onSnapshot([], 9, 7);
-      expect(manager.getSettledVersion()).toBe(0);
+      expect(manager.getSettled().version).toBe(0);
       vi.advanceTimersByTime(1_000);
 
-      expect(manager.getSettledVersion()).toBe(6);
+      expect(manager.getSettled().version).toBe(6);
     } finally {
       manager.dispose();
       vi.useRealTimers();
@@ -623,13 +623,102 @@ describe("CommGraphCloudSubscriptionManager", () => {
     const { handlers } = recorded.requests[0];
 
     handlers.onSnapshot([cloudEvent({ ingestVersion: 9 })], 9, null);
-    expect(manager.getSettledVersion()).toBe(8);
+    expect(manager.getSettled().version).toBe(8);
     handlers.onEvent(cloudEvent({ eventId: "event-2", ingestVersion: 14 }));
-    expect(manager.getSettledVersion()).toBe(13);
+    expect(manager.getSettled().version).toBe(13);
 
     handlers.onCaughtUp(null, 14);
     handlers.onEvent(cloudEvent({ eventId: "event-3", ingestVersion: 14 }));
-    expect(manager.getSettledVersion()).toBe(14);
+    expect(manager.getSettled().version).toBe(14);
+  });
+
+  it.each([
+    {
+      frame: "a deletion boundary",
+      bring: (handlers: CommGraphCloudSubscriptionHandlers) => {
+        handlers.onSnapshot([], 9, 7);
+      },
+    },
+    {
+      frame: "a row",
+      bring: (handlers: CommGraphCloudSubscriptionHandlers) => {
+        handlers.onEvent(cloudEvent({ ingestVersion: 9 }));
+      },
+    },
+    {
+      frame: "a caught-up",
+      bring: (handlers: CommGraphCloudSubscriptionHandlers) => {
+        handlers.onCaughtUp(null, 9);
+      },
+    },
+  ])("names the host of $frame that moved the feed", ({ bring }) => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+    );
+    manager.setRelayHostIds(["relay-a"]);
+    manager.attach();
+
+    bring(recorded.requests[0].handlers);
+
+    expect([...manager.getSettled().hostIds]).toEqual(["relay-a"]);
+  });
+
+  it("names a later host only once its frame moves the cursor or the version", () => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+    );
+    manager.setRelayHostIds(["relay-a", "relay-b"]);
+    manager.attach();
+    recorded.requests[0].handlers.onEvent(cloudEvent({ ingestVersion: 9 }));
+    recorded.requests[0].handlers.onCaughtUp(null, 12);
+    const settled = manager.getSettled();
+    recorded.requests[0].handlers.onStatus("unreachable");
+    const { handlers } = recorded.requests[1];
+
+    handlers.onSnapshot([cloudEvent({ ingestVersion: 9 })], 9, 3);
+    handlers.onCaughtUp(null, 12);
+    expect(manager.getSettled()).toBe(settled);
+    handlers.onCaughtUp(null, 13);
+
+    expect([...manager.getSettled().hostIds]).toEqual(["relay-a", "relay-b"]);
+    expect(manager.getSettled().version).toBe(13);
+    // What was handed out before does not change under its holder.
+    expect([...settled.hostIds]).toEqual(["relay-a"]);
+  });
+
+  it("publishes the version and its hosts together, with the rows", () => {
+    vi.useFakeTimers();
+    const recorded = recordedOpener();
+    const manager = new CommGraphCloudSubscriptionManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+      1_000,
+    );
+    try {
+      manager.setRelayHostIds(["relay-a"]);
+      manager.attach();
+      const before = manager.getSettled();
+
+      recorded.requests[0].handlers.onSnapshot([], 9, 7);
+      expect(manager.getSettled()).toBe(before);
+      expect([...before.hostIds]).toEqual([]);
+      vi.advanceTimersByTime(1_000);
+
+      expect(manager.getSettled()).toEqual({
+        version: 6,
+        hostIds: new Set(["relay-a"]),
+      });
+    } finally {
+      manager.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("keeps duplicate cloud origin sequences independently addressable in playback", () => {

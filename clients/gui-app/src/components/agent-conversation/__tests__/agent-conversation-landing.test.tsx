@@ -130,7 +130,7 @@ vi.mock(
         return {
           snapshot,
           history: graph.pending ? "loading" : "complete",
-          settledVersion: 0,
+          settled: new Map(),
         };
       },
     };

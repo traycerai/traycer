@@ -4,9 +4,14 @@ import {
   acquireCommGraphCloudSubscription,
   commGraphCloudFeedWatch,
   getCommGraphCloudSubscriptionManager,
+  observeCommGraphCloudSubscription,
+  releaseCommGraphCloudObserver,
   releaseCommGraphCloudSubscription,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
-import type { CommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import type {
+  CommGraphCloudSubscriptionOpener,
+  CommGraphCloudSubscriptionRequest,
+} from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { pairEvent } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
 
@@ -91,28 +96,30 @@ describe("comm-graph cloud subscription registry", () => {
     expect(getCommGraphCloudSubscriptionManager("epic-1")).not.toBe(evicted);
   });
 
+  function sharedRow() {
+    return pairEvent({
+      id: 1,
+      from: "agent-a",
+      to: "agent-b",
+      messageText: "Shared row",
+      originRefId: "receipt-shared",
+    });
+  }
+
   /** Makes the task's manager and feeds it one row. Returns its release. */
   function fillSharedFeed(epicId: string): () => void {
     const opener: CommGraphCloudSubscriptionOpener = (request) => {
-      request.handlers.onSnapshot(
-        [
-          pairEvent({
-            id: 1,
-            from: "agent-a",
-            to: "agent-b",
-            messageText: "Shared row",
-            originRefId: "receipt-shared",
-          }),
-        ],
-        1,
-        null,
-      );
+      request.handlers.onSnapshot([sharedRow()], 1, null);
       return { close: () => undefined };
     };
+    // As a surface does: made as it renders, observed once it is on screen.
     getCommGraphCloudSubscriptionManager(epicId);
+    const observer = {};
+    observeCommGraphCloudSubscription(epicId, observer);
     const claim = {};
     acquireCommGraphCloudSubscription(epicId, claim, opener, ["relay-a"]);
     return () => {
+      releaseCommGraphCloudObserver(epicId, observer);
       releaseCommGraphCloudSubscription(epicId, claim);
     };
   }
@@ -142,17 +149,59 @@ describe("comm-graph cloud subscription registry", () => {
     expect(watch.getSnapshot().events).toHaveLength(1);
   });
 
-  it("tells of a manager made after it, and no longer once unsubscribed", () => {
+  it("tells the listener no longer once unsubscribed, of a manager that still publishes", () => {
+    const opened: CommGraphCloudSubscriptionRequest[] = [];
+    getCommGraphCloudSubscriptionManager("epic-1");
+    acquireCommGraphCloudSubscription(
+      "epic-1",
+      {},
+      (request) => {
+        opened.push(request);
+        return { close: () => undefined };
+      },
+      ["relay-a"],
+    );
     const watch = commGraphCloudFeedWatch("epic-1");
     const listener = vi.fn();
-    const unsubscribe = watch.subscribe(listener);
+    watch.subscribe(listener)();
 
-    fillSharedFeed("epic-1");
+    opened[0].handlers.onEvent(sharedRow());
+
     expect(watch.getSnapshot().events).toHaveLength(1);
-    unsubscribe();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  /** Releases the task's manager and has it evicted. */
+  async function evict(release: () => void): Promise<void> {
+    release();
+    await evictOlderFeeds();
+  }
+
+  it("says nothing of a manager made in a render until it is observed", async () => {
+    const release = fillSharedFeed("epic-1");
+    const watch = commGraphCloudFeedWatch("epic-1");
+    const listener = vi.fn();
+    watch.subscribe(listener);
+    await evict(release);
     listener.mockClear();
-    __resetCommGraphCloudRegistryForTests();
+    const held = watch.getSnapshot();
+
+    const made = getCommGraphCloudSubscriptionManager("epic-1");
+    expect(listener).not.toHaveBeenCalled();
+    expect(watch.getSnapshot()).toBe(held);
+    observeCommGraphCloudSubscription("epic-1", {});
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(watch.getSnapshot()).toBe(made.getSnapshot());
+    expect(watch.getSnapshot()).not.toBe(held);
+  });
+
+  it("tells nobody when the manager it follows is observed again", () => {
     fillSharedFeed("epic-1");
+    const listener = vi.fn();
+    commGraphCloudFeedWatch("epic-1").subscribe(listener);
+
+    observeCommGraphCloudSubscription("epic-1", {});
 
     expect(listener).not.toHaveBeenCalled();
   });

@@ -356,17 +356,22 @@ function fixtureContent(): ReactNode {
 }
 
 /** One turn for the life of the page: a new object would be a new turn. */
-const PAIR_TURN = {
-  hostId: HOST_ID,
-  isCurrent: () => true,
-  report: () => undefined,
+const PAIR_RELAY = {
+  turn: {
+    hostId: HOST_ID,
+    isCurrent: () => true,
+    report: () => undefined,
+    ended: new AbortController().signal,
+  },
+  feed: "person",
+  client: pairBrowserClient,
 };
 const PAIR_FEED = () => ({ close: () => undefined });
 const SIDES_KEY = "browser-sides";
 
 function PairConversationBrowserFixture(): ReactNode {
   const [source, dispatch] = useReducer(conversationSource, null, () =>
-    openedConversation(SIDES, SIDES_KEY),
+    openedConversation(SIDES, SIDES_KEY, new Map()),
   );
   if (source.kind !== "pair") return null;
   return <PairBrowserBody read={source.read} dispatch={dispatch} />;
@@ -397,8 +402,7 @@ function PairBrowserBody(props: {
     epicId: EPIC_ID,
     sides: SIDES,
     read,
-    turn: PAIR_TURN,
-    client: pairBrowserClient,
+    relay: PAIR_RELAY,
     opener: PAIR_FEED,
     visible: selected,
     readers,
@@ -433,7 +437,7 @@ function PairBrowserBody(props: {
           active={selected}
           visible={selected}
           conversation={conversation}
-          history={read.from !== null ? "complete" : "loading"}
+          history={read.feeds.size > 0 ? "complete" : "loading"}
           landing={LANDING}
           older={{
             loading: pair.loadingOlder,
