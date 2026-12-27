@@ -8,7 +8,6 @@ import {
 } from "./skill-repository-world";
 import {
   NEW_FROM_AGENTS,
-  NO_ANSWER,
   TRAYCER_SOURCE,
   changesAsked,
   followedSkill,
