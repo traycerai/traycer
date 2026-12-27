@@ -69,6 +69,8 @@ import {
   type ConnectorTone,
 } from "./connector-list-row";
 import { connectorShownAccount, jiraBotsOf } from "./connector-selection";
+import { serverReach, type ServerReach } from "./connector-reach";
+import { McpToolReads } from "./connector-tool-reads";
 import { ConnectorToolsPanel } from "./connector-tools-panel";
 import { DiffersOnLink } from "./environment-host-controls";
 import type {
@@ -81,11 +83,13 @@ import { GitlabUnlinkDialog } from "./gitlab-unlink-dialog";
 import { LinearActions } from "./linear-row-actions";
 import { LinearMenu } from "./linear-unnamed-bot";
 import {
+  providersUsing,
   useConfigurationName,
   useKnownConfigurationName,
 } from "./mcp-servers-model";
 import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { useJiraBotsMenu } from "./use-jira-bots-menu";
 import { useRowBots } from "./use-row-bots";
 import { onlySharedTeams } from "./teams-connection-model";
@@ -971,6 +975,49 @@ function rowLine(
   return standingLine(listing, slack, usedBy);
 }
 
+/**
+ * Nothing in the environment tells whether somebody's own server answers, so
+ * its row takes that from this computer's agents.
+ */
+function ReachedStanding(
+  props: ListingProps & {
+    readonly standing: StandingLine;
+    readonly children: (standing: StandingLine) => ReactNode;
+  },
+): ReactNode {
+  const { listing, page, standing, children } = props;
+  const { server } = listing;
+  const key = server?.item?.key;
+  if (
+    listing.standing !== "plain" ||
+    standing.tone !== "plain" ||
+    server === undefined ||
+    key === undefined
+  )
+    return children(standing);
+  return (
+    <TeamViewingHostBinding unavailable={children(standing)}>
+      <McpToolReads
+        providers={providersUsing(server, page.providers)}
+        lists={[]}
+      >
+        {(lists) => children(reachedLine(serverReach(key, lists), standing))}
+      </McpToolReads>
+    </TeamViewingHostBinding>
+  );
+}
+
+function reachedLine(reach: ServerReach, standing: StandingLine): StandingLine {
+  switch (reach.kind) {
+    case "connected":
+      return { tone: "done", line: COPY.connected(standing.line) };
+    case "failed":
+      return { tone: "failed", line: `${reach.reason} · ${standing.line}` };
+    case "unknown":
+      return standing;
+  }
+}
+
 function Standing(
   props: ListingProps & {
     /** What Switch on was just refused for, which says more than the standing. */
@@ -990,9 +1037,13 @@ function Standing(
   return (
     <>
       {standing === null ? null : (
-        <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
-          {null}
-        </ConnectorStatus>
+        <ReachedStanding listing={listing} page={page} standing={standing}>
+          {({ tone, line }) => (
+            <ConnectorStatus name={name} tone={tone} line={line}>
+              {null}
+            </ConnectorStatus>
+          )}
+        </ReachedStanding>
       )}
       {standing !== null && ended ? (
         <ConnectorLine tone="waiting">

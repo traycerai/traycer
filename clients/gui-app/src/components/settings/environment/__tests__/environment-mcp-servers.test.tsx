@@ -11,6 +11,7 @@ import {
 } from "./environment-mcp-servers-test-support";
 import { Profiler } from "react";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import type {
   BotConnectorSettingsClient,
@@ -963,6 +964,108 @@ describe("The MCP servers page", () => {
 
     await waitFor(() =>
       expect(standingOf(connectorNamed("local"))).toBe('"npx serve"'),
+    );
+  });
+
+  interface OwnServer {
+    readonly state: string;
+    readonly command: string | null;
+    readonly enabled: boolean;
+    readonly byAgent: Partial<Record<ProviderId, readonly ProviderMcpServer[]>>;
+    readonly line: string;
+  }
+  const mountOwnServer = (input: OwnServer): void => {
+    negotiateMethods(ALL_METHODS);
+    const { command, byAgent } = input;
+    const declared = declaredServer({
+      serverId: "srv-1",
+      name: "docs",
+      ...(command === null
+        ? { url: "http://localhost:4321/mcp" }
+        : { transport: "stdio" as const, command, url: null }),
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [input.enabled ? declared : { ...declared, item: null }],
+        hostServers: [],
+        hostServersByProvider: byAgent,
+        providers: ["codex", "opencode"],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+  };
+  const LOCAL = "localhost:4321";
+  const answering = hostMcpServer("docs", ["search"]);
+  const refused: ProviderMcpServer = {
+    ...hostMcpServer("docs", []),
+    status: "error",
+    statusDetail: "connect ECONNREFUSED 127.0.0.1:4321",
+  };
+  const missing: ProviderMcpServer = {
+    ...hostMcpServer("docs", []),
+    transport: { type: "stdio", command: "npx-qa-missing", env: null },
+    status: "disconnected",
+    statusDetail: "spawn npx-qa-missing ENOENT",
+  };
+
+  it.each<OwnServer>([
+    {
+      state: "a server no agent reaches",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [refused], opencode: [refused] },
+      line: `Couldn’t reach this address · ${LOCAL}`,
+    },
+    {
+      state: "a command that can't start",
+      command: "npx-qa-missing",
+      enabled: true,
+      byAgent: { codex: [missing], opencode: [] },
+      line: "Not connected · npx-qa-missing",
+    },
+    {
+      state: "a login one agent asks for",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [{ ...refused, status: "needs_auth" }] },
+      line: `Not connected · ${LOCAL}`,
+    },
+    {
+      state: "a server one agent of two reaches",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [refused], opencode: [answering] },
+      line: `Connected · ${LOCAL}`,
+    },
+    {
+      state: "a server one agent still checks",
+      command: null,
+      enabled: true,
+      byAgent: {
+        codex: [refused],
+        opencode: [{ ...refused, discoveryPending: true }],
+      },
+      line: LOCAL,
+    },
+    {
+      state: "a server the agents can't tell about",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [{ ...answering, configOnly: true }], opencode: [] },
+      line: LOCAL,
+    },
+    {
+      state: "a server that is switched off",
+      command: null,
+      enabled: false,
+      byAgent: { codex: [refused], opencode: [refused] },
+      line: `Off · ${LOCAL}`,
+    },
+  ])("says how $state stands in its row", async (input) => {
+    mountOwnServer(input);
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(input.line),
     );
   });
 
