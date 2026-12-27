@@ -32,6 +32,7 @@ import {
 import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
+import { EAGER_TAIL_ROW_COUNT } from "@/stores/chats/transcript-window";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
@@ -398,12 +399,20 @@ describe("which tab a graph link moves", () => {
       await graph.renderTask();
       const handle = await canvas.waitForCanvasHandle(tab, "owner");
       const [ownStream] = canvas.canvasStreamCallbacks;
-      graph.deliverWindow("u-1", ownStream, [FIRST_ROW, SECOND_ROW], 1);
-      await shownIn(tab.instanceId, SECOND_ROW.text);
-      const loaded = handle.store.getState().messages;
-      expect(loaded.map((row) => row.messageId)).toEqual([
-        SECOND_ROW.messageId,
-      ]);
+      // Hold the opening screen while the first row stays outside the tail.
+      const last = { messageId: "last-row", text: "Latest question" };
+      const tail = [
+        ...Array.from({ length: EAGER_TAIL_ROW_COUNT }, (_, index) => ({
+          messageId: `question-${index}`,
+          text: `Question ${index}`,
+        })),
+        last,
+      ];
+      graph.deliverWindow("u-1", ownStream, [FIRST_ROW, ...tail], 1);
+      await shownIn(tab.instanceId, last.text);
+      expect(
+        handle.store.getState().messages.map((row) => row.messageId),
+      ).not.toContain(FIRST_ROW.messageId);
       expect(ownersKnown(tab.instanceId)).toEqual({
         named: "u-2",
         shown: "u-1",

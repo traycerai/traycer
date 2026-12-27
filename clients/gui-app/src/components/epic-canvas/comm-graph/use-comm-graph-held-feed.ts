@@ -23,6 +23,7 @@ export function useCommGraphHeldFeed(
     tabHostId,
   );
   const asked = useCommGraphCursor(epicId);
+  const opened = snapshot.initialHistoryCaughtUp || isWhole;
   const first = snapshot.events.at(0);
   const position = useMemo(
     () =>
@@ -38,15 +39,15 @@ export function useCommGraphHeldFeed(
       older: "end",
       newer: "end",
       wholeSnapshot: { isComplete, isWhole },
-      state: heldState(snapshot.initialHistoryCaughtUp, history),
-      opened: snapshot.initialHistoryCaughtUp,
+      state: heldState(opened, history),
+      opened,
       lastArrival: snapshot.lastArrival,
       hosts: snapshot.hosts,
       retry,
       endOf,
       chatOf,
     }),
-    [history, isComplete, isWhole, position, snapshot],
+    [history, isComplete, isWhole, opened, position, snapshot],
   );
 }
 

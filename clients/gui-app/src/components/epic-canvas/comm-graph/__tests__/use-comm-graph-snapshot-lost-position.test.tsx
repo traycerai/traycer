@@ -137,17 +137,27 @@ async function openFeedOf(
 ) {
   const closes: Array<Mock<() => void>> = [];
   const requests = captureSubscriptions(closes);
-  const view = renderHook(() => {
-    const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
-    const { asOfEvents } = useCommGraphPictureRows(held);
-    useCommGraphPlayback(EPIC, held);
-    const transport = useCommGraphTransport(EPIC, held);
-    return {
-      ...transport,
-      position: held.position,
-      shown: held.position === null ? undefined : asOfEvents.at(-1),
-    };
-  });
+  const queryClient = new QueryClient();
+  const view = renderHook(
+    () => {
+      const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
+      const { asOfEvents } = useCommGraphPictureRows(held);
+      useCommGraphPlayback(EPIC, held);
+      const transport = useCommGraphTransport(EPIC, held);
+      return {
+        ...transport,
+        position: held.position,
+        shown: held.position === null ? undefined : asOfEvents.at(-1),
+      };
+    },
+    {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    },
+  );
   await waitFor(() => expect(requests).toHaveLength(1));
   const { handlers } = requests[0];
   act(() => {

@@ -10,6 +10,7 @@ import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { useCommGraphPictureRows } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import {
@@ -232,6 +233,7 @@ function openApp(mountFirst: boolean) {
     const { isWhole } = useCommGraphComposition(EPIC, ["origin-a"], null);
     const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
     const { asOfEvents } = useCommGraphPictureRows(held);
+    useCommGraphPlayback(EPIC, held);
     const { arms, pending, unread } = useEnvironmentArmGraphFeeds(EPIC);
     publish({
       positionId:

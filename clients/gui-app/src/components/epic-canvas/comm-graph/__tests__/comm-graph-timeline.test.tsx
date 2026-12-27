@@ -30,6 +30,7 @@ const hostDirectoryMock = vi.hoisted(() => ({
 
 const directory = vi.hoisted(() => ({
   current: [] as ReadonlyArray<HostDirectoryEntry>,
+  listed: null as ReadonlyArray<HostDirectoryEntry> | null,
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: directory.current }),
@@ -69,7 +70,7 @@ vi.mock("@/hooks/host/use-listed-hosts", async () => {
     websocketUrl: null,
     transportDialability: "not-dialable" as const,
   }));
-  return { useListedHosts: () => listed };
+  return { useListedHosts: () => directory.listed ?? listed };
 });
 
 vi.mock("@/providers/use-resolved-theme", () => ({
@@ -159,7 +160,6 @@ import type {
   CommGraphCloudSubscriptionHandlers,
   CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import { uiQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   chatTranscriptJumpKey,
@@ -524,6 +524,7 @@ beforeEach(() => {
   __setCommGraphDataCommitWindowMsForTests(0);
   relayHandlers.current = null;
   nextIngestVersion = 0;
+  directory.listed = null;
   useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
   __resetCommGraphCloudRegistryForTests();
   useCommGraphTimelineStore.setState({ stateByEpicId: {} });
@@ -1680,9 +1681,7 @@ describe("comm-graph transport", () => {
     // A task with neither agents nor messages has no bar. No agent's computer
     // can relay its messages then, only one the directory lists.
     harness.install({ ...SEED, chats: [] }, "owner");
-    queryClient.setQueryData(uiQueryKeys.hostPickerMissing(), [
-      hostDirectoryMock.findById(HOST_A),
-    ]);
+    directory.listed = [computer(HOST_A, PERSON_OWNER)];
     const store = useCommGraphTimelineStore.getState();
     store.takeSteps(EPIC_ID, COMM_GRAPH_FIRST_POSITION, [1]);
     store.setPlaying(EPIC_ID, true);

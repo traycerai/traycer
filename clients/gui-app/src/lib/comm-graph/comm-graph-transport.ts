@@ -454,7 +454,7 @@ export function commGraphStep(
   if (from === null && step === 1) return TO_LIVE;
   const place = commGraphKnownPlace(rows, from);
   if (place === COMM_GRAPH_FIRST_POSITION) return step === 1 ? "unheld" : "end";
-  if (!opened) return "unheld";
+  if (!opened && wholeSnapshot === undefined) return "unheld";
   const { after, before } =
     place === null
       ? { after: events.length, before: events.length }
@@ -498,7 +498,8 @@ export function commGraphCanPlayOn(
   asked: CommGraphTimeCursor | null,
 ): boolean {
   return (
-    commGraphIsShown(held, asked) && commGraphStep(held, asked, 1) !== "unheld"
+    (held.wholeSnapshot !== undefined || commGraphIsShown(held, asked)) &&
+    commGraphStep(held, asked, 1) !== "unheld"
   );
 }
 

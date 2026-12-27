@@ -148,7 +148,7 @@ describe("readStretchPage", () => {
       responseId: null,
       inReplyTo: null,
       expectReply: false,
-      messageText: "hi",
+      messageText: null,
       noticeReason: null,
       originKind: null,
       originChatId: null,

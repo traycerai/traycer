@@ -163,6 +163,7 @@ import {
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   computer,
+  offlineComputer,
   PERSON_OWNER,
 } from "@/components/epic-canvas/comm-graph/__tests__/comm-graph-computers-test-support";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -389,6 +390,7 @@ const SEED: EpicHarnessSeed = {
         originHostId: HOST_A,
         docResident: true,
       }),
+      chatKind: "bot",
       createdAt: 2,
       updatedAt: 2,
       archived: true,
@@ -415,6 +417,7 @@ const SEED: EpicHarnessSeed = {
         originHostId: HOST_B,
         docResident: true,
       }),
+      chatKind: "bot",
       createdAt: 3,
       updatedAt: 3,
     },
@@ -3492,7 +3495,7 @@ describe("CommGraphTile where nobody has a place", () => {
   it("says messages can't be loaded while no computer can be reached, until one can", async () => {
     await openWorkersTile();
 
-    answerDirectory([{ ...REACHABLE, transportDialability: "not-dialable" }]);
+    answerDirectory([offlineComputer(HOST_A, PERSON_OWNER)]);
 
     await waitFor(() =>
       expect(screen.getByText(UNAVAILABLE_NOTICE)).toBeDefined(),
