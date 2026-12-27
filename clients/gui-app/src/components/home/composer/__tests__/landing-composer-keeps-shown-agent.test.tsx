@@ -4,32 +4,85 @@
  * the app keeps a draft's run settings.
  */
 import {
+  clickComposerSend,
+  payloadAt,
+  setCodexProviderQuery,
   sharedComposerMocks,
+  toolbar,
+  typeComposerContent,
+  updateProvidersQuery,
   HOST_ID,
   TYPED,
 } from "./landing-composer-real-actions-harness";
-import { act, render } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installNewTaskHostReader } from "@/lib/composer/new-task-host-reader";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
-import { commitSelection } from "@/stores/composer/commit-selection";
+import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
+import { parseLandingRunSelections } from "@/stores/composer/composer-run-settings-persisted";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  commitProfileSelection,
+  commitSelection,
+} from "@/stores/composer/commit-selection";
 import {
   selectLandingDraftRunSelection,
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  setLandingDraftDesktopProjectionBridge,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { ComposerWithDraftShell } from "./composer-with-draft-shell.fixture";
 
+vi.mock(
+  "@/lib/sandboxes/__tests__/pending-send-fixtures",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/lib/sandboxes/__tests__/pending-send-fixtures")
+      >();
+    return {
+      ...actual,
+      harnessRow: (...args: Parameters<typeof actual.harnessRow>) => ({
+        ...actual.harnessRow(...args),
+        supportedPermissionModes: ["auto", "full_access"],
+      }),
+    };
+  },
+);
+
 const desktop = vi.hoisted(() => ({ served: false }));
+
+vi.mock("@/lib/persist/landing-sends-port", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/persist/landing-sends-port")
+  >()),
+  desktopLandingSends: () => desktop.served,
+}));
 
 vi.mock("@/lib/persist/preference-storage", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/persist/preference-storage")>();
   return {
     ...actual,
+    desktopWriteAdmission: () => ({
+      accountId: "user-a",
+      admissionId: 1,
+      clearRevision: 0,
+    }),
+    currentDesktopClearRevision: () => 0,
     accountPreferencesServedByMainProcess: () => desktop.served,
+    installedAccountPreferences: () =>
+      desktop.served ? "user-a" : actual.installedAccountPreferences(),
     boundAccountPreferences: () =>
       desktop.served
         ? { accountId: "user-a" }
@@ -37,7 +90,7 @@ vi.mock("@/lib/persist/preference-storage", async (importOriginal) => {
   };
 });
 
-const { host } = sharedComposerMocks();
+const { host, createEpic } = sharedComposerMocks();
 
 /** `HOST_ID` remembers Claude. */
 const BLANK_HOST = "host-remembers-nothing";
@@ -84,6 +137,7 @@ function mountStartPage(): (hostId: string) => void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  host.composerQueryClient = queryClient;
   const tree = () => (
     <QueryClientProvider client={queryClient}>
       <StartPage />
@@ -142,10 +196,18 @@ function draftSettings(served: boolean): ChatRunSettings | null {
 }
 
 afterEach(() => {
+  setLandingDraftDesktopProjectionBridge(null);
+  resetNegotiatedManifests();
   bindAccountPreferences(null);
 });
 
 beforeEach(() => {
+  draftRuntimeRegistry.resetForTesting();
+  for (const id of [HOST_ID, BLANK_HOST, CODEX_HOST]) {
+    recordNegotiatedHostManifest(id, {
+      "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+    });
+  }
   desktop.served = false;
   // A new draft takes the settings of the computer the page shows.
   installNewTaskHostReader(() => ({
@@ -337,5 +399,239 @@ describe("the Start page's New bot box after its computer changes", () => {
     moveTo(HOST_ID);
 
     expect(shownAgent()).toEqual(CODEX);
+  });
+});
+
+const AUTOMATIC: ChatRunSettings = {
+  ...CODEX_RUN,
+  permissionMode: "auto",
+  profileId: "codex-one",
+};
+
+const WIDER: ChatRunSettings = {
+  ...CODEX_RUN,
+  harnessId: "claude",
+  model: "sonnet-5.5",
+  permissionMode: "full_access",
+  reasoningEffort: "high",
+};
+
+async function expectSent(expected: ChatRunSettings) {
+  act(() => host.installEditor?.());
+  await clickComposerSend();
+  await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+  expect(
+    payloadAt(createEpic.mock.calls[0]?.[0], [
+      "chat",
+      "initialMessage",
+      "settings",
+    ]),
+  ).toMatchObject(expected);
+}
+
+function restartOn(hostId: string) {
+  cleanup();
+  draftRuntimeRegistry.resetForTesting();
+  const { drafts, activeDraftId } = useLandingDraftStore.getState();
+  const { landingRunSettingsByDraftId } =
+    useComposerRunSettingsStore.getState();
+  useLandingDraftStore.setState({
+    drafts: structuredClone(drafts),
+    activeDraftId,
+  });
+  useComposerRunSettingsStore.getState().resetForTests();
+  useComposerRunSettingsStore.setState({
+    landingRunSettingsByDraftId: parseLandingRunSelections(
+      structuredClone(landingRunSettingsByDraftId),
+    ),
+  });
+  host.placementHostId = hostId;
+}
+
+describe("settings of a desktop draft with text", () => {
+  beforeEach(() => {
+    bindAccountPreferences({
+      accountId: "user-a",
+      legacyEmail: "user-a@example.com",
+    });
+    setLandingDraftDesktopProjectionBridge({
+      update: () => Promise.resolve(),
+      flush: () => Promise.resolve(),
+      dispose: () => undefined,
+    });
+
+    desktop.served = true;
+    setCodexProviderQuery("success", false);
+  });
+
+  it.each([
+    { computer: "local", hostId: HOST_ID },
+    { computer: "remote", hostId: CODEX_HOST },
+  ])(
+    "shows and sends the saved $computer settings after another run",
+    async ({ hostId }) => {
+      remember(hostId, CODEX_RUN);
+      if (hostId === HOST_ID) openDraft();
+      const moveTo = mountStartPage();
+      moveTo(hostId);
+      expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
+      typeComposerContent();
+
+      restartOn(hostId);
+      remember(hostId, WIDER);
+      mountStartPage();
+      expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
+      expect(toolbar().getState().accountChosen).toBe(false);
+      expect(draftSettings(true)).toEqual(AUTOMATIC);
+      await expectSent(AUTOMATIC);
+    },
+  );
+
+  it("waits for the automatic account after an early edit", () => {
+    remember(HOST_ID, CODEX_RUN);
+    setCodexProviderQuery("pending", true);
+    mountStartPage();
+    typeComposerContent();
+    expect(draftSettings(true)).toBeNull();
+    act(() => setCodexProviderQuery("success", false));
+    expect(draftSettings(true)).toEqual(AUTOMATIC);
+    expect(toolbar().getState().accountChosen).toBe(false);
+  });
+
+  it.each([false, true])(
+    "keeps the draft on a different computer with its own automatic account (restart: %s)",
+    async (restart) => {
+      remember(HOST_ID, CODEX_RUN);
+      remember(CODEX_HOST, WIDER);
+      const moveTo = mountStartPage();
+      typeComposerContent();
+      expect(draftSettings(true)).toEqual(AUTOMATIC);
+      const providers = host.providers?.map((provider) => ({
+        ...provider,
+        profiles: provider.profiles.filter(
+          (profile) => profile.profileId !== "codex-one",
+        ),
+      }));
+      act(() => updateProvidersQuery({ providers }));
+      moveTo(CODEX_HOST);
+      const expected = { ...AUTOMATIC, profileId: "codex-two" };
+      expect(buildChatRunSettings(toolbar().getState())).toEqual(expected);
+      if (restart) {
+        restartOn(CODEX_HOST);
+        remember(CODEX_HOST, WIDER);
+        mountStartPage();
+      }
+      expect(toolbar().getState().accountChosen).toBe(false);
+      expect(buildChatRunSettings(toolbar().getState())).toEqual(expected);
+      await expectSent(expected);
+    },
+  );
+
+  it("waits for the new computer when moved before the first account list", () => {
+    remember(HOST_ID, WIDER);
+    remember(CODEX_HOST, CODEX_RUN);
+    setCodexProviderQuery("pending", true);
+    const moveTo = mountStartPage();
+    typeComposerContent();
+    moveTo(CODEX_HOST);
+    expect(draftSettings(true)).toBeNull();
+    act(() => setCodexProviderQuery("success", false));
+    expect(draftSettings(true)).toEqual(AUTOMATIC);
+  });
+
+  it("remembers what was shown on a computer with no last run", () => {
+    remember(HOST_ID, CODEX_RUN);
+    const moveTo = mountStartPage();
+    moveTo(BLANK_HOST);
+    expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
+    typeComposerContent();
+    restartOn(BLANK_HOST);
+    keepOldRecord(WIDER);
+    mountStartPage();
+    expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
+    expect(
+      useComposerRunSettingsStore.getState().globalLastRunSettingsByHostId,
+    ).toEqual({});
+  });
+
+  it("leaves an empty page and an older draft alone on open", () => {
+    openDraft();
+    mountStartPage();
+    expect(draftSettings(true)).toBeNull();
+    cleanup();
+    useLandingDraftStore.getState().setDraftContent(DRAFT_ID, TYPED, null);
+    remember(HOST_ID, WIDER);
+    mountStartPage();
+    expect(draftSettings(true)).toBeNull();
+    expect(shownAgent()).toEqual(CLAUDE);
+    typeComposerContent();
+    expect(draftSettings(true)?.model).toBe("sonnet-5.5");
+  });
+});
+
+describe("who owns a desktop draft's selection", () => {
+  beforeEach(() => {
+    desktop.served = true;
+    setCodexProviderQuery("success", false);
+  });
+
+  it("does not remember a substitute while the chosen agent is unavailable", () => {
+    remember(HOST_ID, CODEX_RUN);
+    host.codexAvailable = false;
+    const moveTo = mountStartPage();
+    expect(shownAgent()).toEqual(CLAUDE);
+    typeComposerContent();
+    expect(draftSettings(true)).toBeNull();
+    host.codexAvailable = true;
+    moveTo(HOST_ID);
+    expect(draftSettings(true)).toEqual(AUTOMATIC);
+  });
+
+  it("keeps an explicit Local pick when a draft is restored", () => {
+    remember(HOST_ID, CODEX_RUN);
+    mountStartPage();
+    expect(toolbar().getState().selection.profileId).toBe("codex-one");
+    act(() => commitProfileSelection(toolbar(), null));
+    typeComposerContent();
+    restartOn(HOST_ID);
+    remember(HOST_ID, WIDER);
+    mountStartPage();
+    expect(toolbar().getState().accountChosen).toBe(true);
+    expect(toolbar().getState().selection.profileId).toBeNull();
+    expect(shownAgent()).toEqual(CODEX);
+  });
+
+  it("drops a pending snapshot on sign-out", () => {
+    remember(HOST_ID, CODEX_RUN);
+    setCodexProviderQuery("pending", true);
+    mountStartPage();
+    typeComposerContent();
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-out",
+        profile: null,
+        contextMetadata: null,
+      });
+      setCodexProviderQuery("success", false);
+    });
+    expect(
+      useComposerRunSettingsStore.getState().landingRunSettingsByDraftId,
+    ).toEqual({});
+  });
+
+  it("does not replace a second window's selection while the list loads", () => {
+    openDraft();
+    remember(HOST_ID, CODEX_RUN);
+    setCodexProviderQuery("pending", true);
+    mountStartPage();
+    typeComposerContent();
+    act(() => {
+      useLandingDraftStore
+        .getState()
+        .setDraftRunSelection(DRAFT_ID, WIDER, false);
+      setCodexProviderQuery("success", false);
+    });
+    expect(draftSettings(true)).toEqual(WIDER);
+    expect(toolbar().getState().accountChosen).toBe(true);
   });
 });
