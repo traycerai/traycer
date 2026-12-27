@@ -158,6 +158,9 @@ export const chatDraftRestoreClaimSchema = z.strictObject({
 });
 export type ChatDraftRestoreClaim = z.infer<typeof chatDraftRestoreClaimSchema>;
 
+/** A restore with this prefix consumes the matching chat send in the same write. */
+export const UNSENT_EDIT_PREFIX = "unsent:";
+
 export function sameChatDraftRestoreClaim(
   left: ChatDraftRestoreClaim,
   right: ChatDraftRestoreClaim,

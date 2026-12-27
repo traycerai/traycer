@@ -1219,6 +1219,46 @@ describe("artifact image node: written as the fallback text", () => {
   const image = (alt: string, src: string): JsonContent =>
     doc([{ type: "image", attrs: { src, alt } }]);
 
+  const linkedImage = (alt: string, src: string, href: string): JsonContent =>
+    doc([{ type: "image", attrs: { src, alt, href } }]);
+
+  it("keeps ordinary image bytes unchanged when href is absent or null", () => {
+    expect(artifact(image("a", "x"))).toBe("![a](x)");
+    expect(
+      artifact(
+        doc([{ type: "image", attrs: { src: "x", alt: "a", href: null } }]),
+      ),
+    ).toBe("![a](x)");
+  });
+
+  it.each([
+    ["ordinary", "x", "address", "[![ordinary](x)](address)"],
+    ["", "", "u", "[![]()](u)"],
+    ["a", "s", "", "[![a](s)]()"],
+    ["a", "s", "a (b)", "[![a](s)](<a (b)>)"],
+    ["A", "s]", "a", "[![A](s\\])](a)"],
+    ["A", "s[", "a", "[![A](s\\[)](a)"],
+    ["A", "s", "br a", "[![A](s)](<br a>)"],
+    ["A", "s", "a\\b", "[![A](s)](<a\\\\b>)"],
+  ])(
+    "writes a linked image with alt=%j, src=%j and href=%j",
+    (alt, src, href, expected) => {
+      expect(artifact(linkedImage(alt, src, href))).toBe(expected);
+    },
+  );
+
+  it("escapes only table-cell pipes on an already escaped linked image", () => {
+    const markdown = artifact(
+      tableDoc([
+        {
+          type: "image",
+          attrs: { src: "s|x", alt: "a[b]", href: "br a|u" },
+        },
+      ]),
+    );
+    expect(markdown).toContain("[![a\\[b\\]](s\\|x)](<br a\\|u>)");
+  });
+
   it.each([
     ["a", "images/x.png", "![a](images/x.png)"],
     ["", "x", "![](x)"],
@@ -1447,6 +1487,36 @@ describe("artifact link destinations", () => {
     expect(artifact(inCell([link("t", "https://example.test/a\\|b")]))).toBe(
       "| h |\n| --- |\n| [t](<https://example.test/a\\\\\\|b>) |",
     );
+  });
+
+  it("preserves a link title when the label would otherwise become an autolink", () => {
+    const href = "https://a.example/";
+    expect(
+      artifact(
+        paragraphDoc([
+          text(href, [{ type: "link", attrs: { href, title: "A title" } }]),
+        ]),
+      ),
+    ).toBe('[https\\://a.example/](https://a.example/ "A title")');
+  });
+
+  it("escapes a link title and its destination once in a table cell", () => {
+    const label = text("Map", [
+      { type: "link", attrs: { href: "a|b", title: 'A "map" | C:\\Maps' } },
+    ]);
+    expect(artifact(inCell([label]))).toBe(
+      '| h |\n| --- |\n| [Map](a\\|b "A \\"map\\" \\| C:\\\\Maps") |',
+    );
+  });
+
+  it("writes an empty destination explicitly before a link title", () => {
+    expect(
+      artifact(
+        paragraphDoc([
+          text("A", [{ type: "link", attrs: { href: "", title: "A title" } }]),
+        ]),
+      ),
+    ).toBe('[A](<> "A title")');
   });
 
   it("still writes a link whose text is its own URL as an autolink", () => {

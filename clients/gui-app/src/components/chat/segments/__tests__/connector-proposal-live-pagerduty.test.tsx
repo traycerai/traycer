@@ -12,17 +12,11 @@ import {
   unconnected,
   type Member,
 } from "./connector-proposal-live-pagerduty-test-support";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
-import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
-  ENVIRONMENT_ID,
   harness,
   installLiveHarness,
 } from "./connector-proposal-live-test-support";
@@ -134,47 +128,6 @@ describe("PagerDuty's card for a person who can't connect it", () => {
 });
 
 describe("a connected PagerDuty card", () => {
-  it("keeps the name and its usage answer when GitHub is refused", async () => {
-    const card = mountMemberCard({
-      role: "viewer",
-      row: connectedPagerDuty(true),
-      members: [DANA],
-      connectedBy: DANA.userId,
-    });
-    await card.settled();
-    await statusReads("Connected by Dana Reed");
-    const { runtime } = harness;
-    if (runtime === null) throw new Error("auth runtime was not started");
-    const { queryClient } = card.live;
-    const { result } = renderHook(
-      () => ({
-        viewer: useBotConnectorViewer(),
-        github: useConnectorUsageQuery(ENVIRONMENT_ID, false, "github"),
-      }),
-      {
-        wrapper: ({ children }) => (
-          <QueryClientProvider client={queryClient}>
-            <OwnEnvironmentAuthProvider binding={runtime.binding}>
-              {children}
-            </OwnEnvironmentAuthProvider>
-          </QueryClientProvider>
-        ),
-      },
-    );
-    await waitFor(() => expect(result.current.github).toBeNull());
-    expect(card.usageParts()).toEqual(["others", "github"]);
-    expect(
-      queryClient.getQueryData(
-        botConnectorQueryKeys.usagePart(
-          result.current.viewer,
-          ENVIRONMENT_ID,
-          "others",
-        ),
-      ),
-    ).toMatchObject({ installs: [{ connectedBy: DANA.userId }] });
-    await statusReads("Connected by Dana Reed");
-  });
-
   it.each([
     {
       reader: "somebody else than the person who connected it",
@@ -221,7 +174,6 @@ describe("a connected PagerDuty card", () => {
 
     await card.settled();
 
-    expect(card.usageParts()).toEqual(["others"]);
     await statusReads(line);
     expect(buttonNames()).toEqual([]);
   });

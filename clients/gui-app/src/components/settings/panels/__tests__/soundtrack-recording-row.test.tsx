@@ -17,6 +17,7 @@ import {
   openedFakePorts,
   resetFakePorts,
 } from "@/lib/soundtrack/__tests__/fake-ports";
+import { sourceBridge } from "@/lib/soundtrack/__tests__/source-bridge";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSoundtrackStore } from "@/stores/soundtrack/soundtrack-store";
 
@@ -31,7 +32,7 @@ vi.mock("@/lib/soundtrack/web-audio-ports", async () => {
   };
 });
 
-const DEV_MANIFEST = {
+const TEAM_MANIFEST = {
   version: 1,
   tracks: [AQUILO_1],
   views: { home: ["aquilo-1"], task: [], bot: [], settings: [] },
@@ -86,7 +87,6 @@ async function settleRecordingTeardown(): Promise<void> {
     const restoreDigest = restoreHeldDigest;
     restoreHeldDigest = null;
     restoreDigest?.();
-    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   }
 }
@@ -105,12 +105,10 @@ beforeEach(() => {
   window.localStorage.clear();
   useSettingsStore.setState(useSettingsStore.getInitialState(), true);
   useSoundtrackStore.setState({ recording: { kind: "off" }, paused: false });
-  vi.stubEnv("MODE", "development");
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.resolve(Response.json(DEV_MANIFEST))),
-  );
-  vi.stubGlobal("runnerHost", { soundtrackRecording: channel });
+  vi.stubGlobal("runnerHost", {
+    ...sourceBridge(TEAM_MANIFEST),
+    soundtrackRecording: channel,
+  });
 });
 
 afterEach(async () => {
@@ -147,11 +145,10 @@ const SAVED = {
 
 describe("the Record session row", () => {
   it.each([
-    ["no bridge at all", undefined],
     ["an older bridge without the member", {}],
     ["a bridge whose build cannot record", { soundtrackRecording: null }],
   ])("is not drawn with %s", (_name, host) => {
-    vi.stubGlobal("runnerHost", host);
+    vi.stubGlobal("runnerHost", { ...sourceBridge(TEAM_MANIFEST), ...host });
     renderSection();
 
     expect(screen.getByRole("switch", { name: "Music" })).toBeTruthy();

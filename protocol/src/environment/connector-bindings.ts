@@ -14,6 +14,7 @@ export const CONNECTOR_PROVIDER_IDS = [
   "gitlab",
   "jira",
   "webhook",
+  "traycer",
 ] as const;
 
 export const connectorProviderIdSchema = lazySchema(() =>
@@ -259,16 +260,6 @@ export const connectorTriggerLineSchema = lazySchema(() =>
 );
 export type ConnectorTriggerLine = z.infer<typeof connectorTriggerLineSchema>;
 
-/**
- * Sent on the usage read by a caller that reads GitHub apart from the other
- * services, whose bots are counted sooner. An older server ignores both names
- * and answers for every service, so the caller takes only what it asked for.
- */
-export const CONNECTOR_USAGE_ONLY_GITHUB_CAPABILITY =
-  "connector-usage-only-github";
-export const CONNECTOR_USAGE_WITHOUT_GITHUB_CAPABILITY =
-  "connector-usage-without-github";
-
 /** Readers also understand the directory of bots reachable by name alone. */
 export const CONNECTOR_USAGE_GITHUB_BOTS_CAPABILITY =
   "connector-usage-github-bots";
@@ -368,7 +359,11 @@ function countsItsBots(row: {
 /** GET /api/connector-bindings/usage. A missing install has no known count. */
 const usageInstall = lazySchema(() => {
   const identity = {
-    provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
+    provider: connectorProviderIdSchema.exclude([
+      "telegram",
+      "webhook",
+      "traycer",
+    ]),
     installKey: identifier,
     // A new account can reuse the same direct install key. Managed GitHub
     // accounts and older replies do not carry an ownership generation.

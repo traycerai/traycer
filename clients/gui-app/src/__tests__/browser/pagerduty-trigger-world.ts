@@ -1,4 +1,3 @@
-import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -215,8 +214,6 @@ export function pagerDutyTriggerAnswers(input: {
           },
         });
       case "usage.list":
-        if (request.part === "github")
-          return emptyConnectorUsage(request.environmentId);
         return Promise.resolve({
           kind: "ok",
           answer: {

@@ -65,9 +65,9 @@ function useIncidentsSoFar(input: {
   const { bot, installKey, hostId, read } = input;
   const client = useHostClientForHostId(hostId);
   const { environmentId } = useHostOwnEnvironment(client, hostId, read);
-  const usage = useConnectorUsageQuery(environmentId, false, "others");
+  const usage = useConnectorUsageQuery(environmentId, false);
   const answered =
-    usage === undefined || usage === "loading" || usage === null
+    usage === undefined || usage === "loading"
       ? undefined
       : usingBot(usage, bot, installKey);
   // What was read stays where it is while it is read again.

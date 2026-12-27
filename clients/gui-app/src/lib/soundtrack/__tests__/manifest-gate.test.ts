@@ -81,6 +81,8 @@ afterEach(() => {
   Reflect.deleteProperty(globalThis, "runnerHost");
   if (hadHost) Reflect.set(globalThis, "runnerHost", originalHost);
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 describe("soundtrackOffered", () => {
@@ -98,6 +100,18 @@ describe("soundtrackOffered", () => {
     installBridge(true);
 
     expect(soundtrackOffered()).toBe(true);
+  });
+
+  it("offers and reads nothing in a development build with no source", () => {
+    vi.stubEnv("MODE", "development");
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    installBridge(false);
+
+    expect(soundtrackOffered()).toBe(false);
+    expect(readSoundtrackManifest()).toBe(SOUNDTRACK_MANIFEST);
+    expect(readSoundtrackSet).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

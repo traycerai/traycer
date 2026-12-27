@@ -5,35 +5,43 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import {
   floorOf,
+  isSetupStep,
   type FloorIndex,
+  type SetupStep,
   type TourScene,
   type TourStep,
   type WhatsNewOpening,
 } from "@/components/whats-new/building/scene";
+import { escapeOwnedElsewhere } from "@/components/onboarding/guide-overlays";
 import { WhatsNewMaker } from "@/components/whats-new/whats-new-maker";
 import { MascotFace } from "@/components/whats-new/mascot-face";
 import { openChats, type OpenChat } from "@/components/whats-new/open-chats";
 import { WhatsNewScene } from "@/components/whats-new/whats-new-scenes";
+import { WhatsNewSetup } from "@/components/whats-new/whats-new-setup";
 import { WhatsNewStage } from "@/components/whats-new/whats-new-stage";
+import type { TourSetup } from "@/components/whats-new/tour-setup";
 import {
+  COMING_IN,
   END,
   FLOORS,
   FLOORS_UP,
   INTRO,
   MAKING,
+  SETUP,
   type FloorWords,
   type Words,
 } from "@/components/whats-new/whats-new-words";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
 import {
-  DEFAULT_BOT_NAME,
   changeWhatsNewBot,
   leaveWhatsNew,
   takeWhatsNewBot,
@@ -58,8 +66,7 @@ const LIGHTING_MS = 3_000;
 const DARK_MS = 1_300;
 
 const ownsArrows = (target: EventTarget | null): boolean =>
-  target instanceof Element &&
-  target.closest("input, textarea, [data-owns-arrows]") !== null;
+  target instanceof Element && target.closest("[data-owns-arrows]") !== null;
 
 /**
  * Something over the tour has the keys. The dialog the tour was opened from is
@@ -75,54 +82,68 @@ function focusIsOutside(tour: HTMLElement | null): boolean {
   );
 }
 
-/**
- * The What's new tour: a building the person rides up, a floor per subject.
- * A floor is dark at first, with what version 1 already did for somebody who
- * used it, and its light turns that into 2.0.
- */
-export function WhatsNewPage(): ReactNode {
-  const navigate = useNavigate();
-  const userId = useAuthStore(accountUserId);
-  const saved = useWhatsNewProgressStore((state) => state.progress);
-  const progress = whatsNewProgressFor(saved, userId);
-  /** As it is when the tour opens: a late answer never changes one in view. */
-  const [opening] = useState(progress.opening ?? "new");
-  const { bot } = progress;
-  const setTourOpen = useOnboardingTourOpenStore((state) => state.setOpen);
-  const setDrawn = useWhatsNewStore((state) => state.setDrawn);
-  const [calm] = useState(
-    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-  );
+interface TourInput {
+  /** What is to be set up on the ground floor first; null when nothing is. */
+  readonly setup: TourSetup | null;
+  /** Whether the lift goes up afterwards, for somebody who hasn't been. */
+  readonly rides: boolean;
+}
+
+/** Where the person is in the building, and the ways on from there. */
+interface Visit {
   /** The way up. The lit building is on the way to the end, not a stop. */
-  const stops: readonly TourStep[] = ["intro", ...FLOORS_UP[opening], "end"];
-  const [step, setStep] = useState<TourStep>(progress.stop ?? "intro");
-  /** -1 off the way up. */
-  const at = stops.indexOf(step);
+  readonly stops: readonly TourStep[];
+  readonly step: TourStep;
+  /** Where the step is on the way up; -1 off it. */
+  readonly at: number;
+  readonly floor: FloorIndex | null;
   /**
    * The light of the floor in view. Somebody upgrading turns each one on
    * themselves: only they know when they have read what version 1 did.
    */
-  const [lamp, setLamp] = useState(false);
-  const [own] = useState(() => (opening === "from-v1" ? openChats() : []));
-  /** The last screen's bot maker: all of it for somebody new, else on request. */
-  const [making, setMaking] = useState(opening === "new");
-  const dressed = useRef(false);
-  const rootRef = useRef<HTMLElement | null>(null);
-  const floor = floorOf(step);
+  readonly lamp: boolean;
   /** The floor in view still shows version 1. */
+  readonly inVersion1: boolean;
+  readonly setLamp: (lamp: boolean) => void;
+  readonly goTo: (step: TourStep) => void;
+  readonly goOn: () => void;
+  readonly goBack: () => void;
+  readonly leave: () => void;
+}
+
+function stopsOf(
+  { setup, rides }: TourInput,
+  opening: WhatsNewOpening,
+): readonly TourStep[] {
+  const toSetUp = setup === null ? [] : setup.steps;
+  const floors = rides ? [...FLOORS_UP[opening], "end" as const] : [];
+  return ["intro", ...toSetUp, ...floors];
+}
+
+function useVisit(
+  input: TourInput,
+  opening: WhatsNewOpening,
+  calm: boolean,
+): Visit {
+  const { setup, rides } = input;
+  const userId = useAuthStore(accountUserId);
+  const stops = stopsOf(input, opening);
+  const [step, setStep] = useState<TourStep>(() => {
+    const { progress } = useWhatsNewProgressStore.getState();
+    const { stop } = whatsNewProgressFor(progress, userId);
+    return setup === null && stop !== null ? stop : "intro";
+  });
+  const [lamp, setLamp] = useState(false);
+  const at = stops.indexOf(step);
+  const floor = floorOf(step);
   const inVersion1 = floor !== null && opening === "from-v1" && !lamp;
 
-  // Holds the notices that would float over the tour, and the cards about a
-  // missing computer, which the tour doesn't need.
-  useEffect(() => {
-    setTourOpen(true);
-    setDrawn(true);
-    return () => {
-      setTourOpen(false);
-      setDrawn(false);
-    };
-  }, [setTourOpen, setDrawn]);
-
+  const close = (): void => {
+    // Whoever only set up a computer has been on the tour before.
+    if (!rides) return;
+    leaveWhatsNew(userId);
+    useWhatsNewStore.getState().close();
+  };
   const goTo = (next: TourStep): void => {
     // The floor in view keeps its light.
     if (next === step) return;
@@ -131,7 +152,10 @@ export function WhatsNewPage(): ReactNode {
       setStep("lighting");
       return;
     }
-    if (next !== "intro" && next !== "lighting") {
+    if (isSetupStep(next)) setup?.onStep(next);
+    else if (next !== "intro" && next !== "lighting") {
+      // The setup is behind whoever rides up, also if the app quits on the way.
+      setup?.onDone();
       visitWhatsNewStop(userId, next);
     }
     setStep(next);
@@ -141,11 +165,12 @@ export function WhatsNewPage(): ReactNode {
       setLamp(true);
       return;
     }
-    goTo(at < 0 ? "end" : stops[at + 1]);
-  };
-  const leave = (): void => {
-    leaveWhatsNew(userId);
-    useWhatsNewStore.getState().close();
+    if (at < stops.length - 1) {
+      goTo(at < 0 ? "end" : stops[at + 1]);
+      return;
+    }
+    setup?.onDone();
+    close();
   };
 
   const arrive = useEffectEvent(() => goTo("end"));
@@ -160,42 +185,115 @@ export function WhatsNewPage(): ReactNode {
     return () => window.clearTimeout(timer);
   }, [floor, opening, calm]);
 
-  const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing) return;
-    if (focusIsOutside(rootRef.current)) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      leave();
-      return;
-    }
+  return {
+    stops,
+    step,
+    at,
+    floor,
+    lamp,
+    inVersion1,
+    setLamp,
+    goTo,
+    goOn,
+    goBack: () => goTo(at < 0 ? "end" : stops[at - 1]),
+    leave: () => {
+      if (step === "intro" || isSetupStep(step)) setup?.onSkip(step);
+      close();
+    },
+  };
+}
+
+/**
+ * Holds the notices that would float over the tour, and the cards about a
+ * missing computer, which the tour doesn't need.
+ */
+function useTourOnScreen(): void {
+  const setTourOpen = useOnboardingTourOpenStore((state) => state.setOpen);
+  const setDrawn = useWhatsNewStore((state) => state.setDrawn);
+  useEffect(() => {
+    setTourOpen(true);
+    setDrawn(true);
+    return () => {
+      setTourOpen(false);
+      setDrawn(false);
+    };
+  }, [setTourOpen, setDrawn]);
+}
+
+function useVisitKeys(
+  rootRef: RefObject<HTMLElement | null>,
+  { step, goOn, goBack, leave }: Visit,
+): void {
+  const onArrow = (event: KeyboardEvent): void => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
       return;
-    if (ownsArrows(event.target)) return;
-    if (step === "lighting") return;
+    if (ownsArrows(event.target) || step === "lighting") return;
     if (event.key === "ArrowRight" && step !== "end") {
       event.preventDefault();
       goOn();
     }
     if (event.key === "ArrowLeft" && step !== "intro") {
       event.preventDefault();
-      goTo(at < 0 ? "end" : stops[at - 1]);
+      goBack();
     }
+  };
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing) return;
+    if (focusIsOutside(rootRef.current)) return;
+    if (event.key !== "Escape") {
+      onArrow(event);
+      return;
+    }
+    // A list or a menu that is open over the setup closes first.
+    if (isSetupStep(step) && escapeOwnedElsewhere([rootRef.current])) return;
+    event.preventDefault();
+    leave();
   });
   useEffect(() => {
     const listener = (event: KeyboardEvent): void => onKey(event);
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
   }, []);
+}
+
+/**
+ * The What's new tour: a building the person rides up, a floor per subject.
+ * A floor is dark at first, with what version 1 already did for somebody who
+ * used it, and its light turns that into 2.0.
+ */
+export function WhatsNewPage(props: TourInput): ReactNode {
+  const { setup } = props;
+  const userId = useAuthStore(accountUserId);
+  const saved = useWhatsNewProgressStore((state) => state.progress);
+  const progress = whatsNewProgressFor(saved, userId);
+  /** As it is when the tour opens: a late answer never changes one in view. */
+  const [opening] = useState(progress.opening ?? "new");
+  const { bot } = progress;
+  const [calm] = useState(
+    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  const [own] = useState(() => (opening === "from-v1" ? openChats() : []));
+  /** The last screen's bot maker: all of it for somebody new, else on request. */
+  const [making, setMaking] = useState(opening === "new");
+  const rootRef = useRef<HTMLElement | null>(null);
+  const visit = useVisit(props, opening, calm);
+  useTourOnScreen();
+  useVisitKeys(rootRef, visit);
+  const { step, floor, lamp } = visit;
+  const settingUp =
+    setup !== null && isSetupStep(step) ? { setup, step } : null;
 
   const scene: TourScene = {
     opening,
     step,
-    lamp,
+    // The agents that are on light the ground floor.
+    lamp: settingUp === null ? lamp : settingUp.setup.crew.length > 0,
+    crew: setup?.crew ?? [],
+    boxes: setup?.boxes ?? 0,
     look: bot.look,
     friends: making ? [] : own.map(({ look }) => look),
     making,
   };
-  const screen = step === "end" && making ? "making" : step;
   return (
     <main
       ref={rootRef}
@@ -208,6 +306,16 @@ export function WhatsNewPage(): ReactNode {
       <WhatsNewStage scene={scene} calm={calm} />
       <DragEdge />
       <div className="whats-new-content">
+        {settingUp === null ? null : (
+          <WhatsNewSetup
+            key={`setup-${settingUp.step}`}
+            setup={settingUp.setup}
+            step={settingUp.step}
+            goLabel={goLabelInSetup(visit.stops[visit.at + 1])}
+            onGo={visit.goOn}
+            nav={<Ways visit={visit} />}
+          />
+        )}
         {floor === null ? null : (
           <WhatsNewScene
             key={`scene-${String(floor)}`}
@@ -215,63 +323,94 @@ export function WhatsNewPage(): ReactNode {
             lamp={lamp}
             bot={bot}
             own={own}
-            onLamp={opening === "from-v1" ? setLamp : null}
+            onLamp={opening === "from-v1" ? visit.setLamp : null}
           />
         )}
-        {screen === "lighting" ? null : (
-          <Copy
-            key={`words-${String(screen)}`}
-            screen={screen}
-            opening={opening}
-            inVersion1={inVersion1}
-          >
-            {step === "end" ? (
-              <End
-                opening={opening}
-                making={making}
-                bot={bot}
-                own={own}
-                onBot={(next) => {
-                  dressed.current = true;
-                  changeWhatsNewBot(userId, named(next));
-                }}
-                onMake={() => setMaking(true)}
-                onFloor={goTo}
-                onChat={(chat) => {
-                  leave();
-                  openChat(navigate, chat);
-                }}
-                onLeave={() => {
-                  // A bot the person made is kept for their next task.
-                  if (dressed.current) takeWhatsNewBot(userId);
-                  leave();
-                }}
-                onStart={() => {
-                  takeWhatsNewBot(userId);
-                  leave();
-                  startNewTask({ replace: false });
-                }}
-              />
-            ) : (
-              <WayUp
-                opening={opening}
-                step={step}
-                inVersion1={inVersion1}
-                botName={bot.name}
-                onGo={goOn}
-                onStep={goTo}
-              />
-            )}
-          </Copy>
-        )}
-        {screen === "end" ? <MovedBoard /> : null}
-        {step === "end" ? null : (
-          <button type="button" className="whats-new-leave" onClick={leave}>
-            Start working <kbd>esc</kbd>
-          </button>
-        )}
+        <Telling
+          visit={visit}
+          opening={opening}
+          bot={bot}
+          own={own}
+          making={making}
+          onMake={() => setMaking(true)}
+        />
+        <Leave visit={visit} />
       </div>
     </main>
+  );
+}
+
+/** The words of any screen that isn't the setup's, and its controls. */
+function Telling(props: {
+  readonly visit: Visit;
+  readonly opening: WhatsNewOpening;
+  readonly bot: WhatsNewBot;
+  readonly own: readonly OpenChat[];
+  readonly making: boolean;
+  readonly onMake: () => void;
+}): ReactNode {
+  const { visit, opening, bot, own, making } = props;
+  const { step, leave } = visit;
+  const navigate = useNavigate();
+  const userId = useAuthStore(accountUserId);
+  const dressed = useRef(false);
+  const screen = step === "end" && making ? "making" : step;
+  if (screen === "lighting" || isSetupStep(screen)) return null;
+  const setsUp = visit.stops.some(isSetupStep);
+  return (
+    <>
+      <Copy
+        key={`words-${String(screen)}`}
+        screen={screen}
+        opening={opening}
+        inVersion1={visit.inVersion1}
+        setsUp={setsUp}
+      >
+        {step === "end" ? (
+          <End
+            opening={opening}
+            making={making}
+            bot={bot}
+            own={own}
+            onBot={(next) => {
+              dressed.current = true;
+              changeWhatsNewBot(userId, next);
+            }}
+            onMake={props.onMake}
+            onFloor={visit.goTo}
+            onChat={(chat) => {
+              leave();
+              openChat(navigate, chat);
+            }}
+            onLeave={() => {
+              // A bot the person made is kept for their next task.
+              if (dressed.current) takeWhatsNewBot(userId);
+              leave();
+            }}
+            onStart={() => {
+              takeWhatsNewBot(userId);
+              leave();
+              startNewTask({ replace: false });
+            }}
+          />
+        ) : (
+          <WayUp visit={visit} opening={opening} setsUp={setsUp} />
+        )}
+      </Copy>
+      {screen === "end" ? <MovedBoard /> : null}
+    </>
+  );
+}
+
+/** The way out, on every screen without one of its own. */
+function Leave(props: { readonly visit: Visit }): ReactNode {
+  const { stops, step, at, leave } = props.visit;
+  const goLeaves = isSetupStep(step) && at === stops.length - 1;
+  if (step === "end" || goLeaves) return null;
+  return (
+    <button type="button" className="whats-new-leave" onClick={leave}>
+      Start working <kbd>esc</kbd>
+    </button>
   );
 }
 
@@ -304,21 +443,22 @@ function DragEdge(): ReactNode {
   return <div className="whats-new-drag" aria-hidden="true" />;
 }
 
-/** A bot always has a name: an emptied field is the first one again. */
-function named(bot: WhatsNewBot): WhatsNewBot {
-  return { ...bot, name: bot.name.trim() || DEFAULT_BOT_NAME };
-}
-
 function floorWords(floor: FloorIndex, opening: WhatsNewOpening): FloorWords {
   const { upgraded, fresh } = FLOORS[floor];
   return opening === "new" ? fresh : upgraded;
 }
 
 /** Nothing is said while the whole building is in view. */
-type Screen = Exclude<TourStep, "lighting"> | "making";
+type Screen = Exclude<TourStep, "lighting" | SetupStep> | "making";
 
-function wordsOf(screen: Screen, opening: WhatsNewOpening): Words {
-  if (screen === "intro") return INTRO[opening];
+function wordsOf(
+  screen: Screen,
+  opening: WhatsNewOpening,
+  setsUp: boolean,
+): Words {
+  if (screen === "intro") {
+    return setsUp && opening === "new" ? COMING_IN : INTRO[opening];
+  }
   if (screen === "end") return END;
   if (screen === "making") return MAKING;
   return floorWords(screen, opening);
@@ -329,6 +469,7 @@ function Copy(props: {
   readonly screen: Screen;
   readonly opening: WhatsNewOpening;
   readonly inVersion1: boolean;
+  readonly setsUp: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { screen, opening } = props;
@@ -337,9 +478,10 @@ function Copy(props: {
     headingRef.current?.focus({ preventScroll: true });
   }, []);
   const floor = typeof screen === "number" ? screen : null;
-  const words = wordsOf(screen, opening);
+  const words = wordsOf(screen, opening, props.setsUp);
   return (
     <section
+      ref={keepNoticesAbove}
       className={cn(
         "whats-new-copy",
         screen === "intro" && "whats-new-copy-big",
@@ -377,33 +519,28 @@ function Copy(props: {
 
 /** The next button, beside the way to any floor. */
 function WayUp(props: {
+  readonly visit: Visit;
   readonly opening: WhatsNewOpening;
-  readonly step: TourStep;
-  readonly inVersion1: boolean;
-  readonly botName: string;
-  readonly onGo: () => void;
-  readonly onStep: (step: TourStep) => void;
+  /** Whether the setup comes next. */
+  readonly setsUp: boolean;
 }): ReactNode {
-  const { opening, step, onStep } = props;
-  const floors = FLOORS_UP[opening];
-  const floor = floorOf(step);
+  const { visit, opening, setsUp } = props;
+  const { step, floor, at } = visit;
   /** A floor off the way up is seen from the last screen, and goes back there. */
-  const aside = floor !== null && !floors.includes(floor);
+  const aside = at < 0;
   return (
     <div className="whats-new-way">
-      <button type="button" className="whats-new-go" onClick={props.onGo}>
+      <button type="button" className="whats-new-go" onClick={visit.goOn}>
         {aside
-          ? `Back to ${props.botName}`
-          : goLabel(step, opening, props.inVersion1)}
+          ? "Back to your bot"
+          : goLabel(step, { opening, inVersion1: visit.inVersion1, setsUp })}
       </button>
-      {floor === null || aside ? null : (
-        <Floors floors={floors} floor={floor} onFloor={onStep} />
-      )}
-      {step === "intro" && opening === "from-v1" ? (
+      {floor === null || aside ? null : <Ways visit={visit} />}
+      {step === "intro" && opening === "from-v1" && !setsUp ? (
         <button
           type="button"
           className="whats-new-quiet"
-          onClick={() => onStep("end")}
+          onClick={() => visit.goTo("end")}
         >
           See what moved
         </button>
@@ -412,33 +549,48 @@ function WayUp(props: {
   );
 }
 
+function goLabelInSetup(next: TourStep | undefined): string {
+  if (next === undefined) return "Start working";
+  return isSetupStep(next) ? "Next" : "See what bots do";
+}
+
 function goLabel(
   step: TourStep,
-  opening: WhatsNewOpening,
-  inVersion1: boolean,
+  way: {
+    readonly opening: WhatsNewOpening;
+    readonly inVersion1: boolean;
+    readonly setsUp: boolean;
+  },
 ): string {
+  const { opening, inVersion1, setsUp } = way;
   if (inVersion1) return "Turn on the light";
-  if (step === "intro") return "Show me around";
+  if (step === "intro") return setsUp ? "Come in" : "Show me around";
   if (step === 5) return "Light it all up";
   // The lift is about to pass two floors.
   return opening === "new" && step === 2 ? "Up to the roof" : "Next floor";
 }
 
-/** Where the person is in the building, and a way to any other floor. */
-function Floors(props: {
-  readonly floors: readonly FloorIndex[];
-  readonly floor: FloorIndex | null;
-  readonly onFloor: (floor: FloorIndex) => void;
-}): ReactNode {
+/** Where the person is on the way up, and a way to any other screen on it. */
+function Ways(props: { readonly visit: Visit }): ReactNode {
+  const { stops, step, goTo } = props.visit;
+  const setups = stops.filter(isSetupStep);
+  const floors = stops.filter((stop) => typeof stop === "number");
+  const ways: ReadonlyArray<readonly [to: TourStep, label: string]> = [
+    ...setups.map((stop) => [stop, SETUP[stop].label] as const),
+    ...floors.map(
+      (stop, i) =>
+        [stop, `Floor ${String(i + 1)}, ${FLOORS[stop].label}`] as const,
+    ),
+  ];
   return (
     <nav className="whats-new-floors" aria-label="Floors">
-      {props.floors.map((each, i) => (
+      {ways.map(([to, label]) => (
         <button
-          key={each}
+          key={to}
           type="button"
-          aria-label={`Floor ${String(i + 1)}, ${FLOORS[each].label}`}
-          aria-current={each === props.floor ? "step" : undefined}
-          onClick={() => props.onFloor(each)}
+          aria-label={label}
+          aria-current={to === step ? "step" : undefined}
+          onClick={() => goTo(to)}
         />
       ))}
     </nav>
@@ -552,7 +704,7 @@ function Making(props: {
       <WhatsNewMaker bot={props.bot} onBot={props.onBot} />
       <div className="whats-new-way">
         <button type="button" className="whats-new-go" onClick={props.onStart}>
-          New task with {props.bot.name}
+          Start its first task
         </button>
         <button
           type="button"

@@ -1,4 +1,3 @@
-import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import type { ReactNode } from "react";
 import { withRouter } from "@/__tests__/connector-router";
 import { render, waitFor } from "@testing-library/react";
@@ -110,8 +109,6 @@ class JiraClient implements BotConnectorSettingsClient {
     this.requests.push(request);
     if (this.botsFail && request.op === "jira-apps.list")
       return Promise.resolve({ kind: "unavailable" });
-    if (request.op === "usage.list" && request.part === "github")
-      return emptyConnectorUsage(request.environmentId);
     if (this.jiraUsage !== null && request.op === "usage.list")
       return Promise.resolve({
         kind: "ok",

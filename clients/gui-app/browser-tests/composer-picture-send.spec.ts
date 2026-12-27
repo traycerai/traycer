@@ -214,11 +214,12 @@ for (const stage of ["decode", "encode"] as const) {
   test(`A stalled ${stage} reports the timeout and releases the box`, async ({
     page,
   }) => {
+    await page.clock.install();
     const editor = await pastePreparingChip(page, stage);
     await page.keyboard.press("Enter");
-    await expect(page.getByText("Couldn't attach the image.")).toBeVisible({
-      timeout: 20000,
-    });
+    await expect(page.getByTestId("composer-attachment-pending")).toBeVisible();
+    await page.clock.fastForward(15_000);
+    await expect(page.getByText("Couldn't attach the image.")).toBeVisible();
     await expect(page.getByTestId("composer-attachment-pending")).toHaveCount(
       0,
     );

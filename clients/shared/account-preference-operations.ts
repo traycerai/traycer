@@ -57,6 +57,12 @@ export const accountPreferenceOperationSchema = z.discriminatedUnion("kind", [
     draftKey: z.string().min(1),
     settings: chatRunSettingsSchema,
     followsDefault: z.boolean(),
+    // A first edit may arrive before an earlier pick is visible in this window.
+    onlyIfMissing: z.literal(true).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("run-release-draft-profile"),
+    draftKey: z.string().min(1),
   }),
   z.strictObject({
     kind: z.literal("run-clear"),

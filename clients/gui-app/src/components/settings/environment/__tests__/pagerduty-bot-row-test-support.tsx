@@ -1,4 +1,3 @@
-import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import "../../../../../__tests__/test-browser-apis";
 import {
@@ -235,8 +234,6 @@ function botClient(cloud: Cloud) {
     signIn: () => signIn,
     subscribe: () => () => undefined,
     send: async (request) => {
-      if (request.op === "usage.list" && request.part === "github")
-        return emptyConnectorUsage(request.environmentId);
       requests.push(request);
       switch (request.op) {
         case "usage.list":
@@ -290,9 +287,13 @@ function botClient(cloud: Cloud) {
         case "bindings.list":
           return ok({
             op: "bindings.list",
-            bindings: [added, cloud.externalBinding, ...paused.values()].filter(
-              (binding) => binding !== null,
-            ),
+            bindings: [
+              ...(added === null ? [] : [added]),
+              ...(cloud.externalBinding === null
+                ? []
+                : [cloud.externalBinding]),
+              ...paused.values(),
+            ],
             supportsPause: true,
           });
         case "bindings.state": {

@@ -22,6 +22,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { use, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -124,6 +125,7 @@ const mocks = vi.hoisted(() => ({
   frameMounts: 0,
   // The file's version history on the tile's host: which version is current.
   fileVersionsPage: null as EpicListFileArtifactVersionsResponse | null,
+  htmlVersionsPage: null as EpicListHtmlArtifactVersionsResponse | null,
   toast: vi.fn<(message: string) => void>(),
   downloadBlobToDevice: vi.fn<(blob: Blob, name: string) => Promise<void>>(),
   // The tile's own reader: a different requester from the task session's.
@@ -163,7 +165,8 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/host/use-host-query")>();
   const versionPageOf = (method: string): unknown => {
-    if (method === "epic.listHtmlArtifactVersions") return EMPTY_VERSION_PAGE;
+    if (method === "epic.listHtmlArtifactVersions")
+      return mocks.htmlVersionsPage ?? EMPTY_VERSION_PAGE;
     if (method === "epic.listFileArtifactVersions")
       return mocks.fileVersionsPage ?? NO_FILE_VERSIONS;
     return undefined;
@@ -510,6 +513,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     window.localStorage.clear();
     mocks.tabHostReads = [];
     mocks.fileVersionsPage = null;
+    mocks.htmlVersionsPage = null;
     mocks.frameMounts = 0;
     mocks.sandboxProps = [];
     mocks.openPageLink = null;
@@ -1481,6 +1485,44 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       expect(screen.queryByTestId("sandbox-frame")).toBeNull();
     },
   );
+
+  it("matches a local page with no capture time to the history's current version", async () => {
+    mocks.htmlVersionsPage = {
+      versions: [
+        {
+          id: "1".repeat(64),
+          versionNumber: 1,
+          entryPath: "index.html",
+          manifest: {
+            files: {
+              "index.html": {
+                sha256: PAGE_SHA,
+                byteLength: PAGE_BYTES.length,
+                mediaType: "text/html",
+              },
+            },
+            capturedAt: 1,
+          },
+        },
+      ],
+      nextCursor: null,
+      currentVersionNumber: 1,
+    };
+    rig.lane.upsert([pageEntry(null, {})]);
+    rig.lane.setLocalContent("page", localHead({ "index.html": PAGE_SHA }));
+    mountTileInViewTab(NODE);
+    await screen.findByTestId("sandbox-frame");
+
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: "HTML version history: Latest" }),
+      );
+
+    const rows = screen.getAllByRole("menuitemradio");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("Version 1 · Latest");
+  });
 
   it("reads a tab's stored capture through the tile's host once the live head is kept rather than answered", async () => {
     rig.lane.upsert([
