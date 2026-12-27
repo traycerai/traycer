@@ -234,7 +234,6 @@ test("a press elsewhere, body blur, dialog, or real tile-tab switch cancels focu
 
   await page.getByRole("textbox").click();
   await establishReturn(page, "peer-d");
-  await interrupt.click();
   await page.evaluate(() => window.__chatReturn?.blurWindow());
   await finishReturn(page, "peer-d");
   await expect(page.getByRole("textbox")).not.toBeFocused();
@@ -254,9 +253,14 @@ test("a press elsewhere, body blur, dialog, or real tile-tab switch cancels focu
   await establishReturn(page, "peer-f");
   await page.evaluate(() => window.__chatReturn?.switchAway());
   await expect(page.getByText("The previous conversation")).toBeVisible();
-  await expect(page.getByText("An earlier message")).toBeHidden();
+  // The surface host keeps the inactive tab mounted for a later return.
+  const inactiveChat = page
+    .locator('[aria-hidden="true"]')
+    .getByText("An earlier message");
+  await expect(inactiveChat).toBeAttached();
   await nextFrames(page, 2);
   await page.evaluate(() => window.__chatReturn?.switchBack());
+  await expect(inactiveChat).not.toBeAttached();
   await expect(page.getByText("An earlier message")).toBeVisible();
   await finishReturn(page, "peer-f");
   await expect(page.getByRole("textbox")).not.toBeFocused();
