@@ -395,7 +395,11 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         items: entry.items,
         updatedAtMs: entry.updatedAtMs,
       }));
-    this.presenceState = { cursors, drags };
+    // The editor subscribes to drags, so cursor moves need a stable empty list.
+    this.presenceState = {
+      cursors,
+      drags: drags.length === 0 ? EMPTY_PRESENCE.drags : drags,
+    };
     this.notifyPresence();
   }
 

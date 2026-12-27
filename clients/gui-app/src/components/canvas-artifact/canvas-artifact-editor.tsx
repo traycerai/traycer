@@ -701,15 +701,9 @@ function useRemoteCanvasPresence(
   presence: CanvasLayoutStorePort["presence"],
   page: string,
 ): RemoteDrags {
-  const remotePresence = useSyncExternalStore(
-    presence.subscribe,
-    presence.getSnapshot,
-    presence.getSnapshot,
-  );
-  return useMemo(
-    () => remoteDragsOn(page, remotePresence.drags),
-    [remotePresence.drags, page],
-  );
+  const getDrags = () => presence.getSnapshot().drags;
+  const drags = useSyncExternalStore(presence.subscribe, getDrags, getDrags);
+  return useMemo(() => remoteDragsOn(page, drags), [drags, page]);
 }
 
 function resolveBoardNodePosition(

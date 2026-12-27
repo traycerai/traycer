@@ -46,6 +46,7 @@ import {
   type FixtureCanvasStore,
 } from "./canvas-fixtures";
 
+const drawFlow = vi.hoisted(() => vi.fn());
 const drawn = vi.hoisted((): string[] => []);
 /** Each board's page by the board's name, to play its part. */
 const pages = vi.hoisted(() => new Map<string, SandboxFrameProps>());
@@ -83,12 +84,15 @@ vi.mock("@xyflow/react", async (importOriginal) => {
   });
   return {
     ...actual,
-    ReactFlow: ({ children, ...props }: ReactFlowProps<CanvasFlowNode>) => (
-      <actual.ReactFlow {...props}>
-        {children}
-        <EdgeReader />
-      </actual.ReactFlow>
-    ),
+    ReactFlow: ({ children, ...props }: ReactFlowProps<CanvasFlowNode>) => {
+      drawFlow();
+      return (
+        <actual.ReactFlow {...props}>
+          {children}
+          <EdgeReader />
+        </actual.ReactFlow>
+      );
+    },
   };
 });
 // Counted inside the components: a Profiler does not report a draw that only a
@@ -464,21 +468,33 @@ describe("a change to one item", () => {
     expect(shownNotes()).toEqual(["note:second", "note:first"]);
   });
 
-  it("moves a note along with someone else's drag, and draws no other", () => {
+  it("redraws the editor for a remote drag and its end, but only the cursor for pointer moves", () => {
     const { store } = mountEditor({
       boards: BOARDS,
       liveSlotBudget: BOARDS.length,
     });
+    const user = { name: "Grace", color: "#445566" };
+    const pointAt = (x: number): void =>
+      act(() => store.peer.last.cursor({ page: "page-1", user, x, y: 600 }));
     const dragTo = (x: number, y: number): void =>
       act(() =>
         store.peer.last.drag({
           page: "page-1",
-          user: { name: "Grace", color: "#445566" },
+          user,
           items: [{ kind: "note", id: "first", x, y }],
         }),
       );
     const first = element('.react-flow__node[data-id="note:first"]');
     drawn.length = 0;
+
+    drawFlow.mockClear();
+    pointAt(10);
+    const cursorPosition = () =>
+      screen.getByText("Grace").parentElement?.style.transform;
+    const start = cursorPosition();
+    pointAt(20);
+    expect(cursorPosition()).not.toBe(start);
+    expect(drawFlow).not.toHaveBeenCalled();
 
     dragTo(40, 620);
     expect(first.style.transform).toBe("translate(40px,620px)");
@@ -486,6 +502,14 @@ describe("a change to one item", () => {
     dragTo(90, 670);
     expect(first.style.transform).toBe("translate(90px,670px)");
     expect(partsDrawn()).toEqual(["note:first"]);
+
+    pointAt(100);
+    expect(first.style.transform).toBe("translate(0px,600px)");
+
+    dragTo(110, 680);
+    expect(first.style.transform).toBe("translate(110px,680px)");
+    act(() => store.peer.last.status("reconnecting", null, null, null));
+    expect(first.style.transform).toBe("translate(0px,600px)");
   });
 
   it("draws only the note that is picked", () => {
