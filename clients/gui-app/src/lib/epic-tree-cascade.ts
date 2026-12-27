@@ -192,7 +192,8 @@ export interface TreeDeleteDisclosure {
 export type TreeDeleteDisclosureInput =
   | {
       readonly tree: TreeSlice;
-      readonly kind: "agent";
+      /** A single thread whose nested rows are known workers. */
+      readonly kind: "agent" | "thread";
       /** False preserves the single-agent delete and promotion behavior. */
       readonly includeNestedAgents: boolean;
       /** Read as a set, so a repeated id cannot count a child twice. */
@@ -264,7 +265,7 @@ export function describeTreeDeleteDisclosure(
       : new Set(input.nodeIds).size;
   const nestedUnder = selectedCount === 1 ? "it" : "them";
   if (
-    input.kind === "agent" &&
+    input.kind !== "artifact" &&
     input.includeNestedAgents &&
     input.nestedAgentsKnown
   ) {
@@ -274,7 +275,10 @@ export function describeTreeDeleteDisclosure(
     );
     const nestedCount = [...allIds].filter((id) => !nodeIds.has(id)).length;
     return {
-      description: `This will delete ${nodeIds.size} ${nodeIds.size === 1 ? "agent" : "agents"} and ${nestedCount} nested ${nestedCount === 1 ? "agent" : "agents"}. ${DELETE_UNDONE}`,
+      description:
+        input.kind === "thread"
+          ? `This will delete 1 thread and ${nestedCount} ${nestedCount === 1 ? "worker" : "workers"}. ${DELETE_UNDONE}`
+          : `This will delete ${nodeIds.size} ${nodeIds.size === 1 ? "agent" : "agents"} and ${nestedCount} nested ${nestedCount === 1 ? "agent" : "agents"}. ${DELETE_UNDONE}`,
       cascadeSummary: null,
       cascadeNestedUnder: nestedUnder,
     };
@@ -303,7 +307,8 @@ function describeDeleteCost(
   input: TreeDeleteDisclosureInput,
   selectedCount: number,
 ): string {
-  if (input.kind === "agent" || !input.restoreAvailable) return DELETE_UNDONE;
+  if (input.kind !== "artifact" || !input.restoreAvailable)
+    return DELETE_UNDONE;
   if (selectedCount === 0) return DELETE_UNDONE;
   return selectedCount === 1
     ? "You can bring it back from Deleted artifacts."
@@ -361,6 +366,12 @@ function describeNestedRows(
   }
   const promoted = countPromotedAgentChildren(input.tree, input.nodeIds);
   if (promoted === 0) return NOTHING_NESTED;
+  if (input.kind === "thread") {
+    return {
+      sentence: `${promoted} ${promoted === 1 ? "worker" : "workers"} will be kept and moved to the top level.`,
+      cascadeSummary: null,
+    };
+  }
   const agents = promoted === 1 ? "agent" : "agents";
   return {
     sentence: `${promoted} ${agents} nested under ${nestedUnder} will be kept and moved to the top level.`,

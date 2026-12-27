@@ -48,6 +48,7 @@ export const HOST_ARTIFACT_DOCUMENT_NODES: Readonly<
       alt: null,
       attachmentHash: null,
       mediaType: null,
+      href: null,
     },
   },
   heading: { inline: false, atom: false, attributes: { level: null } },
@@ -99,6 +100,6 @@ export const HOST_ARTIFACT_DOCUMENT_MARKS: Readonly<
   strike: {},
   code: {},
   underline: {},
-  link: { href: null, target: null },
+  link: { href: null, target: null, title: null },
   threadAnchor: { threadId: null },
 };

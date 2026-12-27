@@ -8,6 +8,7 @@ import {
   type SetStateAction,
 } from "react";
 import {
+  useQuery,
   useQueryClient,
   type QueryClient,
   type UseQueryResult,
@@ -49,7 +50,7 @@ import {
   type BindingsWrite,
 } from "@/hooks/bot-triggers/bindings-cache";
 import {
-  useBotConnectorBindings,
+  botBindingsQueryOptions,
   type BotBindingsList,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import {
@@ -301,7 +302,12 @@ export function useBotTriggers(input: {
     serviceUnread(descriptors.data, provider);
   const partial = hasFailedTriggers(descriptors.data);
   useConnectionRefresh(offered.services, descriptors.data, bot, viewer);
-  const bindingsQuery = useBotConnectorBindings(bot);
+  // The bot can have changed its triggers since the list was read, so the
+  // settings read it as they open. The rows it has stay until the answer.
+  const bindingsQuery = useQuery({
+    ...botBindingsQueryOptions(viewer, queryBot, keyed),
+    staleTime: 0,
+  });
   const read = triggerRead({
     bot,
     viewerReady: viewer.ready,
@@ -954,13 +960,14 @@ function triggerRead(input: {
     return idleRead();
   const { bindings } = input;
   if (input.descriptorOutage || bindings.isError) {
-    const refused = bindings.isError && !isBotConnectorOutage(bindings.error);
+    const refused = listRefused(bindings);
     const loadFailed = input.partial || input.descriptorOutage || !refused;
     return {
       ...idleRead(),
       loadFailed,
       loadFetching:
         loadFailed && (input.descriptorFetching || bindings.isFetching),
+      ...rowsReadBefore(bindings, visible, input.unread),
     };
   }
   if (bindings.isPending) return { ...idleRead(), phase: "loading" };
@@ -971,6 +978,21 @@ function triggerRead(input: {
     visible,
     owned: ownedBindings(bindings.data.bindings, visible, input.unread),
   };
+}
+
+function listRefused(bindings: UseQueryResult<BotBindingsList>): boolean {
+  return bindings.isError && !isBotConnectorOutage(bindings.error);
+}
+
+/** Rows read before an outage: they can be looked at, not changed. */
+function rowsReadBefore(
+  bindings: UseQueryResult<BotBindingsList>,
+  visible: readonly BotTriggerServiceAdvertisement[],
+  unread: (provider: string) => boolean,
+): Partial<Pick<TriggerRead, "visible" | "owned">> {
+  const list = bindings.data;
+  if (list === undefined || listRefused(bindings)) return {};
+  return { visible, owned: ownedBindings(list.bindings, visible, unread) };
 }
 
 function ownedBindings(

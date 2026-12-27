@@ -285,7 +285,7 @@ const testState = vi.hoisted(() => ({
   realPlacementResults: [] as Array<{
     readonly resolvedHostId: string | null;
     readonly resolvedFrom: SurfaceHostPinWithDefault["resolvedFrom"] | null;
-    readonly namedHostDead: boolean;
+    readonly namedHostDead: ComposerPlacement["target"]["namedHostDead"];
     readonly hasClient: boolean;
     readonly pinSelection: string | null;
     readonly pinResolvedHostId: string | null;
