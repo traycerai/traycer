@@ -1,3 +1,4 @@
+import type { ArtifactIndexLaneSource } from "@/lib/registries/artifact-index-seam";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -20,6 +21,28 @@ export function attachFixtureTab(
   hostId: string,
   client: HostClient<HostRpcRegistry>,
 ): void {
+  attachFixtureSession({
+    epicId,
+    tabId,
+    hostId,
+    client,
+    artifactIndexLane: null,
+  });
+}
+
+export function attachFixtureSession({
+  epicId,
+  tabId,
+  hostId,
+  client,
+  artifactIndexLane,
+}: {
+  epicId: string;
+  tabId: string;
+  hostId: string;
+  client: HostClient<HostRpcRegistry>;
+  artifactIndexLane: ArtifactIndexLaneSource | null;
+}): void {
   installEpicSessionControllerEnvironment({
     openTransport: () => {
       throw new Error("The fixture session is already open");
@@ -29,7 +52,7 @@ export function attachFixtureTab(
     revalidateAuth: () => undefined,
     queryClient: null,
     attemptSharedSession: null,
-    artifactIndexLane: null,
+    artifactIndexLane,
   });
   const controller = getEpicSessionController();
   // A standalone page has no host picker. Supply the task's original host

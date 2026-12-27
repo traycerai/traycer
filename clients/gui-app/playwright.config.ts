@@ -110,7 +110,9 @@ export default defineConfig({
     },
     url: `${BASE_URL}/src/__tests__/browser/quit-intercept-cancel.html`,
     reuseExistingServer: !isCi,
-    timeout: 120_000,
+    // The bundled server compiles all fixture entries before listening.
+    // Leave test, assertion and browser budget limits unchanged.
+    timeout: bundled ? 300_000 : 120_000,
     stdout: "ignore",
     stderr: "pipe",
   },

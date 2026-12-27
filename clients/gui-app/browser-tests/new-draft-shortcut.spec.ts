@@ -502,3 +502,60 @@ test("a warm window: the shortcut on a new task with text opens a fresh empty dr
     ),
   ).toBe("task");
 });
+
+test("typing after immediate draft return", async ({page})=>{
+  const {cdp,first}=await open(page,"cached");
+  await queue(cdp,CTRL_N);
+  const surface=await newSurface(page,first),id=surface.slice(6);
+  const report=()=>page.evaluate(id=>window.stateAfter(id),id);
+  const ed=page.locator(FOCUSED_EDITOR);
+  await expect(ed).toBeFocused();
+  await page.keyboard.type("before");
+  await expect.poll(async()=>(await report()).store).toBe("before");
+  console.log("initial",await report());
+  await page.evaluate(id=>window.rollBack(id),id);
+  await nextFrames(page,3);
+  console.log("returned",await report());
+  await ed.click();await page.keyboard.press("End");await page.keyboard.type("after");
+  await expect(ed).toHaveText("beforeafter");
+  await expect.poll(async()=>(await report()).store).toBe("beforeafter").catch(()=>console.log("store mismatch"));
+  const typed=await report();console.log("typed",typed);
+  await page.evaluate(()=>window.remountTabs());
+  await nextFrames(page,5);
+  console.log("remount",await report());
+  expect(typed.store).toBe("beforeafter");
+  await expect(ed).toHaveText("beforeafter");
+});
+
+test("typing after different-body draft return", async ({page})=>{
+  const {cdp,first}=await open(page,"cached");
+  await queue(cdp,CTRL_N);
+  const surface=await newSurface(page,first),id=surface.slice(6);
+  const report=()=>page.evaluate(id=>window.stateAfter(id),id);
+  const ed=page.locator(FOCUSED_EDITOR);
+  await expect(ed).toBeFocused();
+  await page.keyboard.type("before");
+  await expect.poll(async()=>(await report()).store).toBe("before");
+  console.log("initial",await report());
+  await page.evaluate(id=>window.capture(id),id);
+  await page.keyboard.type(" late");
+  console.log("late",await report());
+  await page.evaluate(id=>window.rollBack(id),id);
+  await nextFrames(page,3);
+  const returned=await report(); console.log("returned",returned);
+  expect.soft(returned.editor).toBe("before");
+  await ed.click();await page.keyboard.press("End");await page.keyboard.type("after");
+  expect.soft(await ed.textContent()).toBe("beforeafter");
+  await expect.poll(async()=>(await report()).store).toBe("beforeafter").catch(()=>console.log("store mismatch"));
+  const typed=await report();console.log("typed",typed);
+  await page.evaluate(()=>window.remountTabs());
+  await nextFrames(page,5);
+  const remounted=await report();
+  console.log("remount",remounted);
+  expect.soft(typed.store).toBe("beforeafter");
+  expect.soft(remounted.editor).toBe("beforeafter");
+  await page.reload();
+  await expect(page.locator(FOCUSED_EDITOR)).toBeVisible();
+  await nextFrames(page,5);
+  console.log("reload same ID",await page.evaluate(surface=>window.__newDraftShortcut?.storedText(surface),surface));
+});

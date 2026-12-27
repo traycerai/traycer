@@ -1,3 +1,7 @@
+import { freshTask } from "./first-artifact-task";
+import { FirstArtifact } from "./first-artifact";
+import { attachFixtureSession } from "./attach-fixture-tab";
+import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -200,7 +204,7 @@ const ARTIFACTS: readonly ArtifactProjection[] = [
   ),
 ];
 
-const canvasStore = openProofCanvas("canvas", {
+const layout: CanvasLayoutSnapshot = {
   v: 1,
   title: "What's New — design",
   pages: [
@@ -259,7 +263,10 @@ const canvasStore = openProofCanvas("canvas", {
   },
   order: Object.keys(BOARDS),
   extra: {},
-});
+};
+const canvasStore = PARAMS.has("first")
+  ? null
+  : openProofCanvas("canvas", layout);
 
 function paragraph(text: string): JsonContent {
   return {
@@ -295,45 +302,51 @@ useAuthStore.setState({
   profile: { userId: USER_ID, userName: USER_ID, email: `${USER_ID}@test.dev` },
   contextMetadata: { userId: USER_ID, username: USER_ID },
 });
-const session = openStoreForTest({
-  epicId: EPIC_ID,
-  userId: USER_ID,
-  factories: silentLaneFactories(),
-  writeCommand: null,
-});
+const fresh = PARAMS.has("first")
+  ? freshTask(EPIC_ID, USER_ID, ARTIFACTS, layout)
+  : null;
+const session =
+  fresh?.session ??
+  openStoreForTest({
+    epicId: EPIC_ID,
+    userId: USER_ID,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
 handleHostIds.set(session, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => session);
-session.store.setState({
-  durabilityStatus: "local",
-  recordsTransportStatus: "open",
-  artifactRecordMode: WHOLE_LIST_MODE,
-  artifactRecordDisplayMode: WHOLE_LIST_MODE,
-  statusAuthorityEpoch: WHOLE_LIST_MODE.authorityEpoch,
-  artifacts: {
-    allIds: ARTIFACTS.map(({ id }) => id),
-    byId: Object.fromEntries(ARTIFACTS.map((row) => [row.id, row])),
-  },
-  commentThreads: {
-    byArtifactId: {
-      canvas: [
-        commentOn("thread-heading", paragraph("Say what changed here"), {
-          createdByUserId: USER_ID,
-          anchorKind: "element",
-          artboard: "boards/update-ready.html",
-          elementId: "heading",
-          label: "h1",
-        }),
-        commentOn("thread-point", paragraph("Room for one more board"), {
-          createdByUserId: USER_ID,
-          anchorKind: "canvas-point",
-          page: "flow",
-          x: 1340,
-          y: 900,
-        }),
-      ],
+if (!fresh)
+  session.store.setState({
+    durabilityStatus: "local",
+    recordsTransportStatus: "open",
+    artifactRecordMode: WHOLE_LIST_MODE,
+    artifactRecordDisplayMode: WHOLE_LIST_MODE,
+    statusAuthorityEpoch: WHOLE_LIST_MODE.authorityEpoch,
+    artifacts: {
+      allIds: ARTIFACTS.map(({ id }) => id),
+      byId: Object.fromEntries(ARTIFACTS.map((row) => [row.id, row])),
     },
-  },
-});
+    commentThreads: {
+      byArtifactId: {
+        canvas: [
+          commentOn("thread-heading", paragraph("Say what changed here"), {
+            createdByUserId: USER_ID,
+            anchorKind: "element",
+            artboard: "boards/update-ready.html",
+            elementId: "heading",
+            label: "h1",
+          }),
+          commentOn("thread-point", paragraph("Room for one more board"), {
+            createdByUserId: USER_ID,
+            anchorKind: "canvas-point",
+            page: "flow",
+            x: 1340,
+            y: 900,
+          }),
+        ],
+      },
+    },
+  });
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createCommentThread": { major: 1, minor: 3 },
   "epic.listHtmlArtifactVersions": { major: 1, minor: 0 },
@@ -364,22 +377,24 @@ useEpicCanvasStore.setState({
       root: {
         kind: "pane",
         id: PANE_ID,
-        tabInstanceIds: TILE_INSTANCE_IDS,
-        activeTabId: `${SHOWN}-instance`,
+        tabInstanceIds: fresh ? [] : TILE_INSTANCE_IDS,
+        activeTabId: fresh ? null : `${SHOWN}-instance`,
         previewTabId: null,
-        activationHistory: TILE_INSTANCE_IDS,
+        activationHistory: fresh ? [] : TILE_INSTANCE_IDS,
       },
       activePaneId: PANE_ID,
-      tilesByInstanceId: Object.fromEntries(
-        TILES.map((ref) => [ref.instanceId, ref]),
-      ),
+      tilesByInstanceId: fresh
+        ? {}
+        : Object.fromEntries(TILES.map((ref) => [ref.instanceId, ref])),
       sizesByGroupId: {},
     },
   },
 });
 setMobileApp(true);
-setMobileAppPlatform("ios");
-setPhoneLayoutOnly(true);
+if (!fresh) {
+  setMobileAppPlatform("ios");
+  setPhoneLayoutOnly(true);
+}
 
 function base64Of(bytes: Uint8Array): string {
   let binary = "";
@@ -493,7 +508,7 @@ window.__phoneArtifactProbe = {
       .getState()
       .setActiveTileTab(TAB_ID, PANE_ID, `${artifact}-instance`),
   addNote: ({ x, y }) =>
-    canvasStore.addNote("theirs", { type: "title", x, y, text: "Their note" }),
+    canvasStore?.addNote("theirs", { type: "title", x, y, text: "Their note" }),
   showBeside: (artifact) =>
     useEpicCanvasStore.getState().setMobileSecondaryTile(TAB_ID, {
       instanceId: `${artifact}-instance`,
@@ -626,6 +641,20 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
     );
     return unsubscribe;
   }, [binding, ready]);
+  useEffect(() => {
+    if (fresh && ready && sessionHostClient)
+      attachFixtureSession({
+        epicId: EPIC_ID,
+        tabId: TAB_ID,
+        hostId: HOST_ID,
+        client: sessionHostClient,
+        artifactIndexLane: {
+          serves: (_client, state) =>
+            state?.artifactRecordMode?.pair === "state2Index1" ? true : null,
+          streamClientFor: () => fresh.lane,
+        },
+      });
+  }, [ready, sessionHostClient]);
   return ready ? (
     <EpicSessionHostClientContext value={sessionHostClient}>
       {props.children}
@@ -659,24 +688,28 @@ export function PhoneArtifactTileFixture(): ReactNode {
           <EpicSessionContext value={session}>
             <EpicViewTabContext value={TAB_ID}>
               <CanvasArtifactFixtureProvider
-                value={{
-                  store: canvasStore,
-                  treePath: "canvas",
-                  user: { name: "You", color: "#4488cc" },
-                  readSpan: (sha256, offset, length) => {
-                    const bytes = bytesBySha.get(sha256);
-                    return Promise.resolve(
-                      bytes === undefined
-                        ? { unavailable: "missing" }
-                        : {
-                            bytes: bytes.slice(offset, offset + length),
-                            totalBytes: bytes.length,
-                            mediaType: "text/html",
-                          },
-                    );
-                  },
-                  resolveOutsideReference: NO_OUTSIDE_REFERENCE,
-                }}
+                value={
+                  canvasStore
+                    ? {
+                        store: canvasStore,
+                        treePath: "canvas",
+                        user: { name: "You", color: "#4488cc" },
+                        readSpan: (sha256, offset, length) => {
+                          const bytes = bytesBySha.get(sha256);
+                          return Promise.resolve(
+                            bytes === undefined
+                              ? { unavailable: "missing" }
+                              : {
+                                  bytes: bytes.slice(offset, offset + length),
+                                  totalBytes: bytes.length,
+                                  mediaType: "text/html",
+                                },
+                          );
+                        },
+                        resolveOutsideReference: NO_OUTSIDE_REFERENCE,
+                      }
+                    : null
+                }
               >
                 <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
                   <AppHeaderStandIn />
@@ -685,7 +718,16 @@ export function PhoneArtifactTileFixture(): ReactNode {
                       value={{ snapshotLoaded: true, snapshotFetchError: null }}
                     >
                       <div className="min-h-0 flex-1">
-                        <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+                        {fresh ? (
+                          <FirstArtifact
+                            epicId={EPIC_ID}
+                            tabId={TAB_ID}
+                            paneId={PANE_ID}
+                            hostId={HOST_ID}
+                          />
+                        ) : (
+                          <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+                        )}
                       </div>
                     </SnapshotLoadingProvider>
                   </TabHostProvider>
