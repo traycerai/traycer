@@ -159,14 +159,12 @@ describe("outside activity intervals", () => {
       ]),
     ];
     const closed = draw(messages);
-    const activity = lines(closed)[0];
-    if (!activity) throw new Error("expected an activity line");
-    const conversation = activity.conversations[0];
-    if (!conversation) throw new Error("expected an activity conversation");
-    const drawn = drawOpened(messages, [
-      activity.id,
-      conversationId(activity.id, conversation.id),
-    ]);
+    const opened: string[] = [];
+    for (const activity of lines(closed)) {
+      const conversation = activity.conversations[0];
+      opened.push(activity.id, conversationId(activity.id, conversation.id));
+    }
+    const drawn = drawOpened(messages, opened);
 
     expect(lines(drawn)).toHaveLength(2);
     const segments = drawn.rows.flatMap((row) =>
@@ -176,7 +174,8 @@ describe("outside activity intervals", () => {
     expect(
       segments.filter(
         (segment) =>
-          segment.kind === "tool" && segment.connectorPost !== undefined,
+          (segment.kind === "tool" || segment.kind === "text") &&
+          segment.connectorPost !== undefined,
       ),
     ).toHaveLength(2);
   });
@@ -289,7 +288,6 @@ describe("outside activity intervals", () => {
       ),
     ];
     const line = lines(draw(messages))[0];
-    if (!line) throw new Error("expected an activity line");
 
     expect(line.conversations).toHaveLength(6);
     expect(previewConversations(line, new Set())).toHaveLength(4);
@@ -307,7 +305,6 @@ describe("outside activity intervals", () => {
       for (let index = 0; index < 100; index += 1) {
         const id = `arrival-${String(batch * 100 + index)}`;
         const service = services[index % services.length];
-        if (!service) throw new Error("missing service fixture");
         const batchAt = DAY_ONE + batch * 1_000;
         messages.push(
           outsideRow(

@@ -179,6 +179,7 @@ export interface OutsideBlock {
   readonly error?: unknown;
   readonly request?: unknown;
   readonly webhook?: unknown;
+  readonly feedbackDraft?: unknown;
   readonly connectorProposal?: unknown;
   readonly triggerProposal?: unknown;
   readonly deferredTriggerProposal?: unknown;
@@ -210,6 +211,7 @@ export function outsideBlockDisposition(
     case "tool_call":
       if (
         block.webhook != null ||
+        block.feedbackDraft != null ||
         block.connectorProposal != null ||
         block.triggerProposal != null ||
         block.deferredTriggerProposal != null ||

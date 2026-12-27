@@ -121,11 +121,7 @@ function noun(
   return `${String(count)} ${kind ?? "event"}${count === 1 ? "" : "s"}`;
 }
 
-function conversationFor(
-  part: OutsidePart,
-  index: Delivery,
-  groups: Map<string, Conversation>,
-): Conversation {
+function partSource(part: OutsidePart, index: Delivery) {
   const target =
     part.answers === undefined ? undefined : index.arrivals.get(part.answers);
   const samePlace =
@@ -133,7 +129,15 @@ function conversationFor(
     part.post &&
     part.post.provider === target.provider &&
     part.post.placeId === target.placeId;
-  const source = part.arrival ?? (samePlace ? target : part.post) ?? target;
+  return part.arrival ?? (samePlace ? target : part.post) ?? target;
+}
+
+function conversationFor(
+  part: OutsidePart,
+  index: Delivery,
+  groups: Map<string, Conversation>,
+): Conversation {
+  const source = partSource(part, index);
   const provider = source?.provider ?? "";
   const place = JSON.stringify([provider, source?.placeId]);
   const id = JSON.stringify([
@@ -215,6 +219,16 @@ function countIncidents(
   return known.length >= arrival.count;
 }
 
+function countPost(group: Conversation, part: OutsidePart, index: Delivery) {
+  const { post } = part;
+  if (post?.status === "failed") group.failed++;
+  if (
+    post?.status === "checking" &&
+    (part.answers === undefined || !index.arrivals.has(part.answers))
+  )
+    group.active++;
+}
+
 function collect(parts: readonly OutsidePart[], index: Delivery) {
   const groups = new Map<string, Conversation>();
   const places = new Map<string, Conversation>();
@@ -232,12 +246,7 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     const { arrival, post } = part;
     if (post?.status === "posted") posted++;
     else postsOnly = false;
-    if (post?.status === "failed") group.failed++;
-    if (
-      post?.status === "checking" &&
-      (part.answers === undefined || !index.arrivals.has(part.answers))
-    )
-      group.active++;
+    countPost(group, part, index);
     if (!arrival || counted.has(arrival.messageId)) continue;
     counted.add(arrival.messageId);
     if (arrival.count > 0) kinds.add(arrival.category);
