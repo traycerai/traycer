@@ -1,10 +1,9 @@
-import { expandCompactIndexSuffix } from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
 import {
   chatSubscribeFullSnapshotSchemaVersion,
   chatSubscribeServerFrameSchema,
   chatSubscribeSnapshotServerFrameShallowSchema,
   chatSubscribeSnapshotServerFrameShallowSchemaV16,
-  openChatSubscribeWindowedServerFrameSchema,
+  decodedChatSubscribeWindowedServerFrameSchema,
   type ChatSubscribeClientFrame,
   type ChatSubscribeServerFrame,
   type OpenChatSubscribeWindowedServerFrame,
@@ -986,7 +985,7 @@ export class ChatStreamClient {
    */
   private handleWindowedFrame(envelope: StreamFrameEnvelope): void {
     const parsed =
-      openChatSubscribeWindowedServerFrameSchema.safeParse(envelope);
+      decodedChatSubscribeWindowedServerFrameSchema.safeParse(envelope);
     if (!parsed.success) {
       // Every other parse failure in this file is announced, and this one is
       // the least self-evident of them: a dropped `snapshot` or `skeletonChunk`
@@ -1004,16 +1003,7 @@ export class ChatStreamClient {
     const frame: OpenChatSubscribeWindowedServerFrame = parsed.data;
     switch (frame.kind) {
       case "snapshot": {
-        if (frame.snapshot.compactIndexSuffix) {
-          const { compactIndexSuffix, ...snapshot } = frame.snapshot;
-          this.callbacks.onWindowedSnapshot({
-            ...frame,
-            snapshot: {
-              ...snapshot,
-              indexSuffix: expandCompactIndexSuffix(compactIndexSuffix),
-            },
-          });
-        } else this.callbacks.onWindowedSnapshot(frame);
+        this.callbacks.onWindowedSnapshot(frame);
         return;
       }
       case "openingTranscript": {

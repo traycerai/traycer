@@ -1,5 +1,6 @@
 import {
   compactIndexSuffixSchema,
+  decodedCompactIndexSuffixSchema,
   type CompactIndexSuffix,
 } from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
 import {
@@ -9646,13 +9647,18 @@ const indexSuffixFields = {
 function validOpeningSuffix(snapshot: {
   readonly rowCount: number;
   readonly indexSuffix?: unknown;
-  readonly compactIndexSuffix?: CompactIndexSuffix | undefined;
+  readonly compactIndexSuffix?:
+    | CompactIndexSuffix
+    | { readonly fromOrdinal: number; readonly entries: readonly unknown[] }
+    | undefined;
 }): boolean {
   const compact = snapshot.compactIndexSuffix;
   return (
     !compact ||
     (snapshot.indexSuffix === undefined &&
-      compact.fromOrdinal + compact.rows.length === snapshot.rowCount)
+      compact.fromOrdinal +
+        ("rows" in compact ? compact.rows.length : compact.entries.length) ===
+        snapshot.rowCount)
   );
 }
 
@@ -9878,29 +9884,30 @@ const openChatWindowedSnapshotSchemaPreAccessPublication = lazySchema(() =>
     ...retirementHoldFieldsV155,
   }),
 );
+const openWindowedSnapshotFields = lazySchema(() =>
+  openChatWindowedSnapshotSchemaPreAccessPublication.extend({
+    queue: openChatQueueStateSchema,
+    ...deliverySenderFieldsV169,
+    ...accessPublicationFieldsOptionalV163,
+    ...historyFieldsV164,
+    ...activeTurnFieldsV165,
+    ...portForwardsFieldsV166,
+    ...codexGoalFieldsV167,
+    ...environmentSecretsFieldsV170,
+    ...focusedIndexFieldsV172,
+    ...indexSuffixFields,
+    openingRows: lazySchema(() =>
+      z
+        .array(openChatTranscriptWindowSchema)
+        .min(1)
+        .max(MAX_OPENING_ROWS)
+        .refine(orderedOpeningRows)
+        .optional(),
+    ),
+  }),
+);
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
-  openChatWindowedSnapshotSchemaPreAccessPublication
-    .extend({
-      queue: openChatQueueStateSchema,
-      ...deliverySenderFieldsV169,
-      ...accessPublicationFieldsOptionalV163,
-      ...historyFieldsV164,
-      ...activeTurnFieldsV165,
-      ...portForwardsFieldsV166,
-      ...codexGoalFieldsV167,
-      ...environmentSecretsFieldsV170,
-      ...focusedIndexFieldsV172,
-      ...indexSuffixFields,
-      openingRows: lazySchema(() =>
-        z
-          .array(openChatTranscriptWindowSchema)
-          .min(1)
-          .max(MAX_OPENING_ROWS)
-          .refine(orderedOpeningRows)
-          .optional(),
-      ),
-    })
-    .refine(validOpeningSuffix),
+  openWindowedSnapshotFields.refine(validOpeningSuffix),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
   buildChatSubscribeCommonServerFrameSchemas({
@@ -11148,13 +11155,10 @@ const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
   ]),
 );
 
-export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+function openWindowedFrames<Snapshot extends z.ZodType>(snapshot: Snapshot) {
+  return z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
-      snapshot: openChatWindowedSnapshotSchema.safeExtend({
-        tail: openChatTranscriptWindowSchema,
-        ...pendingRequestsFields,
-      }),
+      snapshot,
       turnState: chatSubscribeTurnStateChangedServerFrameSchemaLive,
       range: openChatRangeResponseSchema,
       runtimeEvent: openRuntimeEventSchema,
@@ -11174,8 +11178,40 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     waitingTriggerStatusServerFrameSchema,
     openChatSubscribeOpeningTranscriptServerFrameSchema,
     chatSubscribeOpeningTranscriptStateServerFrameSchema,
-  ]),
+  ]);
+}
+
+const openSnapshotFields = {
+  tail: openChatTranscriptWindowSchema,
+  ...pendingRequestsFields,
+};
+
+export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
+  openWindowedFrames(
+    openChatWindowedSnapshotSchema.safeExtend(openSnapshotFields),
+  ),
 );
+
+/** Only the receiving client needs expanded entries. Hosts projecting a
+ * snapshot to earlier versions must retain the wire representation. */
+export const decodedChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
+  openWindowedFrames(
+    openWindowedSnapshotFields
+      .extend({
+        ...openSnapshotFields,
+        compactIndexSuffix: z
+          .lazy(() => decodedCompactIndexSuffixSchema)
+          .optional(),
+      })
+      .refine(validOpeningSuffix)
+      .transform(({ compactIndexSuffix, ...fields }) =>
+        compactIndexSuffix
+          ? { ...fields, indexSuffix: compactIndexSuffix }
+          : fields,
+      ),
+  ),
+);
+
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     chatSubscribeSnapshotServerFrameSchema.extend({

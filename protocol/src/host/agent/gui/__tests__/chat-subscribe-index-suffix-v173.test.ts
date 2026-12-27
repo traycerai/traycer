@@ -1,6 +1,6 @@
 import {
   createCompactIndexSuffix,
-  expandCompactIndexSuffix,
+  decodedCompactIndexSuffixSchema,
   compactIndexSuffixSchema,
 } from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -14,6 +14,7 @@ import {
   chatSubscribeV176,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
+  decodedChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
@@ -307,11 +308,18 @@ it("accepts a compact opening only as a complete suffix on 1.76", () => {
     chatSubscribeV176.serverFrameSchema,
     openChatSubscribeWindowedServerFrameSchema,
     chatSubscribeWindowedServerFrameSchema,
+    decodedChatSubscribeWindowedServerFrameSchema,
   ]) {
-    expect(schema.parse(served)).toHaveProperty(
-      "snapshot.compactIndexSuffix",
-      compactIndexSuffix,
-    );
+    if (schema === decodedChatSubscribeWindowedServerFrameSchema)
+      expect(schema.parse(served)).toHaveProperty(
+        "snapshot.indexSuffix.entries.0.rowId",
+        "m",
+      );
+    else
+      expect(schema.parse(served)).toHaveProperty(
+        "snapshot.compactIndexSuffix",
+        compactIndexSuffix,
+      );
     for (const change of [
       { indexSuffix: priming },
       { rowCount: 4 },
@@ -405,7 +413,7 @@ it("round trips every newest-first prefix with exact UTF-8 costs and full except
       new TextEncoder().encode(wire).byteLength,
     );
     const decoded = compactIndexSuffixSchema.parse(JSON.parse(wire));
-    expect(expandCompactIndexSuffix(decoded)).toStrictEqual({
+    expect(decodedCompactIndexSuffixSchema.parse(decoded)).toStrictEqual({
       fromOrdinal: 109 - count,
       indexRevision: 9,
       base: null,
@@ -419,18 +427,36 @@ it("bounds the compact reader and rejects unsafe times", () => {
   for (let i = 0; i < 8192; i++)
     builder.append(arrivalEntry(String(i), 9000 - i));
   const all = builder.result(8192);
-  expect(compactIndexSuffixSchema.safeParse(all).success).toBe(true);
   expect(() => builder.append(arrivalEntry("too-many", 0))).toThrow(RangeError);
-  expect(
-    compactIndexSuffixSchema.safeParse({
-      ...all,
-      rows: [...all.rows, all.rows[0]],
-    }).success,
-  ).toBe(false);
   const one = builder.result(1);
   const newer = ["a", Number.MAX_SAFE_INTEGER, 5, "d", 0, "a"];
-  expect(
-    compactIndexSuffixSchema.safeParse({ ...one, rows: [newer, one.rows[0]] })
-      .success,
-  ).toBe(false);
+  for (const schema of [
+    compactIndexSuffixSchema,
+    decodedCompactIndexSuffixSchema,
+  ]) {
+    expect(schema.safeParse(all).success).toBe(true);
+    for (const invalid of [
+      { ...all, rows: [...all.rows, all.rows[0]] },
+      { ...one, rows: [newer, one.rows[0]] },
+      { ...one, rows: [] },
+      { ...one, places: [...one.places, ...one.places] },
+      { ...one, rows: [[...newer, "extra"]] },
+      { ...one, rows: [{ rowId: "missing-fields" }] },
+      { ...one, rows: [["a", 1, 5, "d", 0, "x".repeat(256)]] },
+    ])
+      expect(schema.safeParse(invalid).success).toBe(false);
+  }
+});
+
+it("decodes full exceptions with the same unknown-field and outside fallback rules as the wire", () => {
+  const row = {
+    ...arrivalEntry("full", 3),
+    extra: true,
+    outside: { kind: "future" },
+  };
+  const raw = { fromOrdinal: 0, indexRevision: 1, places: [], rows: [row] };
+  const decoded = decodedCompactIndexSuffixSchema.parse(raw);
+  expect(decoded.entries).toStrictEqual(
+    compactIndexSuffixSchema.parse(raw).rows,
+  );
 });

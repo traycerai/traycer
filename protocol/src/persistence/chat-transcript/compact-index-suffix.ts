@@ -40,16 +40,17 @@ const arrivalSchema = lazySchema(() => {
   ]);
 });
 
+function compactRows<T extends z.ZodType>(row: T) {
+  return z.array(row).min(1).max(MAX_COMPACT_INDEX_ROWS);
+}
+
 export const compactIndexSuffixSchema = lazySchema(() =>
   z
     .object({
       fromOrdinal: z.number().int().nonnegative(),
       indexRevision: z.number().int().nonnegative(),
       places: z.array(placeSchema).max(MAX_COMPACT_INDEX_ROWS),
-      rows: z
-        .array(z.union([arrivalSchema, rowSkeletonEntrySchemaV176]))
-        .min(1)
-        .max(MAX_COMPACT_INDEX_ROWS),
+      rows: compactRows(z.union([arrivalSchema, rowSkeletonEntrySchemaV176])),
     })
     .refine(({ places, rows }) => {
       if (places.length > rows.length) return false;
@@ -71,58 +72,82 @@ export type CompactIndexSuffix = z.infer<typeof compactIndexSuffixSchema>;
 type Place = z.infer<typeof placeSchema>;
 type Row = CompactIndexSuffix["rows"][number];
 
-/** Rows travel newest first so a host can stop at any byte limit. A delta
- * always refers to the immediately newer row, including a full entry. */
-export function expandCompactIndexSuffix(suffix: CompactIndexSuffix) {
-  const { fromOrdinal, indexRevision, places, rows } = suffix;
-  const entries = new Array<RowSkeletonEntry>(rows.length);
-  let time = 0;
-  for (const [i, row] of rows.entries()) {
-    const position = rows.length - i - 1;
-    if (!Array.isArray(row)) {
-      time = row.createdAt;
-      entries[position] = row;
-      continue;
-    }
-    const [rowId, delta, byteLength, bodyDigest, place, conversation] = row;
-    const [
-      provider,
-      placeId,
-      name,
-      category,
-      count,
-      replyable,
-      activity,
-      focusedClass,
-      preview,
-      stamped,
-    ] = places[place];
-    time += delta;
-    entries[position] = {
-      rowId,
-      createdAt: time,
-      role: "user",
-      byteLength,
-      bodyDigest,
-      ...(preview === null ? {} : { preview }),
-      outside: {
-        kind: "arrival",
-        provider,
-        placeId,
-        name,
-        conversation,
-        messageId: rowId,
-        category,
-        count,
-        replyable,
-        activity,
-        ...(stamped ? { at: time } : {}),
-      },
-      ...(focusedClass === null ? {} : { focusedClass }),
-    };
-  }
-  return { base: null, indexRevision, fromOrdinal, entries };
-}
+/** The client needs ordered entries only. Validate each wire row with its
+ * own schema while applying the delta from the immediately newer row. */
+export const decodedCompactIndexSuffixSchema = lazySchema(() => {
+  const arrival = z.compile(arrivalSchema);
+  const full = z.compile(rowSkeletonEntrySchemaV176);
+  return z
+    .object({
+      ...compactIndexSuffixSchema.shape,
+      rows: compactRows(z.unknown()),
+    })
+    .transform(({ fromOrdinal, indexRevision, places, rows }, ctx) => {
+      if (places.length > rows.length) {
+        ctx.addIssue({ code: "custom", path: ["places"] });
+        return z.NEVER;
+      }
+      const entries = new Array<RowSkeletonEntry>(rows.length);
+      let time = 0;
+      for (const [i, raw] of rows.entries()) {
+        const position = rows.length - i - 1;
+        const parsed = Array.isArray(raw)
+          ? arrival.safeParse(raw)
+          : full.safeParse(raw);
+        if (!parsed.success) {
+          ctx.addIssue({ code: "custom", path: ["rows", i] });
+          return z.NEVER;
+        }
+        const row = parsed.data;
+        if (!Array.isArray(row)) {
+          time = row.createdAt;
+          entries[position] = row;
+          continue;
+        }
+        const [rowId, delta, byteLength, bodyDigest, place, conversation] = row;
+        time += delta;
+        if (place >= places.length || !Number.isSafeInteger(time)) {
+          ctx.addIssue({ code: "custom", path: ["rows", i] });
+          return z.NEVER;
+        }
+        const [
+          provider,
+          placeId,
+          name,
+          category,
+          count,
+          replyable,
+          activity,
+          focusedClass,
+          preview,
+          stamped,
+        ] = places[place];
+        entries[position] = {
+          rowId,
+          createdAt: time,
+          role: "user",
+          byteLength,
+          bodyDigest,
+          ...(preview === null ? {} : { preview }),
+          outside: {
+            kind: "arrival",
+            provider,
+            placeId,
+            name,
+            conversation,
+            messageId: rowId,
+            category,
+            count,
+            replyable,
+            activity,
+            ...(stamped ? { at: time } : {}),
+          },
+          ...(focusedClass === null ? {} : { focusedClass }),
+        };
+      }
+      return { base: null, indexRevision, fromOrdinal, entries };
+    });
+});
 
 const rowFields = new Set([
   "rowId",
