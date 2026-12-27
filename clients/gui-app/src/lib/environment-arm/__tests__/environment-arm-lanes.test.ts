@@ -204,6 +204,32 @@ describe("createEnvironmentArmLanes", () => {
     expect(lanes.read("k", [])).toEqual(["a", "b"]);
   });
 
+  it("says when a stream is gone: on a redial, a close and a replacement, not while it is held", async () => {
+    lanes.acquire({
+      ...spec("k"),
+      dropped: (state) => [...state, "dropped"],
+    });
+    sessions[0].emit(frameEnvelope(0, "a"), null);
+
+    sessions[0].emitContinuityStatus("reconnecting", "held");
+    sessions[0].emitContinuityStatus("open", "continued");
+    expect(lanes.read("k", [])).toEqual(["a"]);
+
+    sessions[0].emitStatus("reconnecting");
+    sessions[0].emitStatus("open");
+    expect(lanes.read("k", [])).toEqual(["a", "dropped"]);
+
+    sessions[0].closeWith(fatal("UNAUTHORIZED"));
+    expect(lanes.read("k", [])).toEqual(["a", "dropped", "dropped"]);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(sessions).toHaveLength(2);
+
+    sessions[1].emit(frameEnvelope(0, "b"), null);
+    const answered = lanes.read("k", []);
+    lanes.reopen("k");
+    expect(lanes.read("k", [])).toEqual([...answered, "dropped"]);
+  });
+
   it("applies generation 0 again on a reopened session", async () => {
     lanes.acquire(spec("k"));
     sessions[0]?.emit(frameEnvelope(2, "a"), null);

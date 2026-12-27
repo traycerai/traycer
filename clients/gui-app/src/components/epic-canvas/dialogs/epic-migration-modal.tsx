@@ -4,6 +4,7 @@ import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { ChangeWhenDone } from "@/components/chat-role-change/change-when-done";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { MigrationLessonContent } from "@/components/migration-lesson/migration-lesson-window";
 import {
@@ -176,6 +177,7 @@ function BigMigration(
   props: MigrationProps & { readonly wait: MigrationWaitWindow | null },
 ): ReactNode {
   const { migration, wait } = props;
+  const hostId = useEpicSessionHostId();
   const close = useCloseTask(props.tabId);
   const retry = useRetryMigration();
   const closeButton = (
@@ -188,6 +190,7 @@ function BigMigration(
       <MigrationWaitContent
         title={TITLE_RUNNING}
         description={WAIT_DESCRIPTION}
+        nowSlot={hostId === null ? null : <ChangeWhenDone hostId={hostId} />}
         spoken={null}
         line={props.line}
       >
@@ -201,6 +204,7 @@ function BigMigration(
     <MigrationWaitContent
       title={TITLE_ERROR}
       description={failure.reason}
+      nowSlot={null}
       spoken={`${TITLE_ERROR}. ${failure.reason}`}
       line={failure.reassurance}
     >

@@ -14,6 +14,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
         createdAt: 100,
         archived: false,
         role: { kind: "bot" },
+        canChoose: false,
       },
       {
         chatId: "chat-agent",
@@ -22,6 +23,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
         createdAt: 101,
         archived: false,
         role: { kind: "agent" },
+        canChoose: true,
       },
       {
         chatId: "chat-thread",
@@ -30,6 +32,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
         createdAt: 102,
         archived: false,
         role: { kind: "thread", botChatId: "chat-bot" },
+        canChoose: false,
       },
       {
         chatId: "chat-unknown",
@@ -38,6 +41,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
         createdAt: 103,
         archived: true,
         role: null,
+        canChoose: false,
       },
     ],
   };
@@ -54,6 +58,16 @@ describe("epic.listChatsDuringMigration@1.0", () => {
     ).toEqual({ ...answer, chats: [] });
   });
 
+  it("refuses a chat row without canChoose", () => {
+    const { canChoose: _canChoose, ...chat } = answer.chats[0];
+    expect(() =>
+      listChatsDuringMigrationResponseSchema.parse({
+        ...answer,
+        chats: [chat],
+      }),
+    ).toThrow();
+  });
+
   it("accepts a thread under a role-unknown chat and a worker under that thread", () => {
     const result = {
       ...answer,
@@ -65,6 +79,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
           createdAt: 1,
           archived: false,
           role: { kind: "bot" },
+          canChoose: false,
         },
         {
           chatId: "unknown",
@@ -73,6 +88,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
           createdAt: 2,
           archived: false,
           role: null,
+          canChoose: true,
         },
         {
           chatId: "thread",
@@ -81,6 +97,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
           createdAt: 3,
           archived: false,
           role: { kind: "thread", botChatId: "bot" },
+          canChoose: false,
         },
         {
           chatId: "worker",
@@ -89,6 +106,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
           createdAt: 4,
           archived: false,
           role: { kind: "agent" },
+          canChoose: true,
         },
       ],
     };
@@ -108,6 +126,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
           createdAt: 3,
           archived: false,
           role: { kind: "agent" },
+          canChoose: true,
         },
         {
           chatId: "parent-worker",
@@ -116,6 +135,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
           createdAt: 2,
           archived: false,
           role: { kind: "agent" },
+          canChoose: true,
         },
         {
           chatId: "bot",
@@ -124,6 +144,7 @@ describe("epic.listChatsDuringMigration@1.0", () => {
           createdAt: 1,
           archived: false,
           role: { kind: "bot" },
+          canChoose: false,
         },
       ],
     };

@@ -361,6 +361,8 @@ vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmGraphEvents: () => ({
     events: armFixture.events,
     historySettled: true,
+    historyRead: true,
+    arrivals: [],
   }),
   useEnvironmentArmChats: () => [],
 }));

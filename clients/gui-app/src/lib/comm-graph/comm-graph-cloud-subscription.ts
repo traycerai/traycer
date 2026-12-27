@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
@@ -14,6 +15,7 @@ import {
   type CommGraphRelayReconciliation,
   type CommGraphRelayTurn,
 } from "@/lib/comm-graph/comm-graph-cloud-relay";
+import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
 import { commGraphEventKey } from "@/lib/comm-graph/comm-graph-timeline";
 
 export type CommGraphCloudAvailability =
@@ -72,6 +74,8 @@ export class CommGraphCloudSubscriptionManager {
   /** Every host whose agents this epic projects. The cloud feed is shared
    * across them, so its state must not be shown only on the transport relay. */
   private originHostIds: ReadonlyArray<string> = [];
+  /** The hosts that what is held was read through. */
+  private readonly readThrough = new Set<string>();
   private publishedRelayStatus: CommGraphHostStatus = "connecting";
   private cursor: HostCommunicationGraphCloudFeedCursor | null = null;
   private historyBoundary: number | null = null;
@@ -123,9 +127,28 @@ export class CommGraphCloudSubscriptionManager {
     this.relay.setRelayHostIds(hostIds);
   }
 
+  /**
+   * A host this was read through that turns out to be a team's may have brought
+   * the team's feed. All is then read again, where there is a pool to read it.
+   */
   reconcileRelays(reconciliation: CommGraphRelayReconciliation): void {
     if (this.disposed) return;
+    const wasAttached = this.isAttached();
+    const startsOver =
+      reconciliation.hostIds.includes(POOL_HOST_ID) &&
+      Array.from(reconciliation.feeds).some(
+        ([hostId, feed]) =>
+          this.readThrough.has(hostId) && !isPersonCommGraphFeed(feed),
+      );
+    if (startsOver) {
+      this.readThrough.clear();
+      this.events = [];
+      this.cursor = null;
+      this.historyRead = false;
+      this.detach();
+    }
     this.relay.reconcileRelays(reconciliation);
+    if (startsOver && wasAttached) this.attach();
   }
 
   setOriginHostIds(hostIds: ReadonlyArray<string>): void {
@@ -228,6 +251,7 @@ export class CommGraphCloudSubscriptionManager {
         },
         onSnapshot: (events, headVersion, frontier) => {
           if (!turn.isCurrent()) return;
+          this.readThrough.add(turn.hostId);
           this.apply(events, headVersion, frontier);
         },
         onEvent: (event) => {

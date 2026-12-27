@@ -55,6 +55,7 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "hooks/epic/use-epic-chat-mutations.ts": "pending",
   "hooks/task-move/use-task-move-reads.ts": "task-move-plan",
   "lib/chats/chat-privacy-hierarchy.ts": "privacy-ancestry",
+  "lib/chats/cloud-chat-list-cache.ts": "merge",
   "lib/chats/unified-chat-list.ts": "exists-only",
   "lib/task-move/task-move-overview.ts": "task-move-plan",
   "stores/epics/open-epic/pending-chat-creations.ts": "pending",
