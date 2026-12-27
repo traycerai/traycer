@@ -1121,6 +1121,7 @@ function NewSkillReviewSummary(props: {
           reaches further once accepted. */}
       {reviewer ? (
         <DecisionNotes
+          skill={skill}
           change={change}
           inUseWhereMade={skill.mode === "self_evolving"}
           restores={false}

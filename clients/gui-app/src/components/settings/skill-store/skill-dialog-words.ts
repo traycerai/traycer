@@ -681,23 +681,22 @@ export function movesBetween(from: string, to: string): string {
   return `Moves it from ${from} to ${to}.`;
 }
 
-/** Where a waiting change was made: a team's computers or a person's own. */
-function computersOf(madeIn: WaitingChange["environment"]): string {
-  if (madeIn.name === null) return "other computers";
-  return madeIn.kind === "team"
-    ? `${madeIn.name}'s computers`
-    : `${madeIn.name}'s own computers`;
+/** Where a waiting change was made: in a team or a person's own environment. */
+function madeWhere({ kind, name }: WaitingChange["environment"]): string {
+  if (name === null) return "elsewhere";
+  return kind === "team" ? `in ${name}` : `in ${possessive(name)} Personal`;
 }
 
-export function alreadyInUseLine(madeIn: WaitingChange["environment"]): string {
-  return `Already in use on ${computersOf(madeIn)}. Declining removes it there.`;
-}
-
-/** A removal that already took effect where it was made, and waits for the rest. */
-export function alreadyRemovedLine(
-  madeIn: WaitingChange["environment"],
+/** Of a change that counts already where it was made, and waits for the other places: what declining takes back there. */
+export function declinedWhereMade(
+  skill: ListedSkill,
+  { gone, environment }: WaitingChange,
 ): string {
-  return `Deleted on ${computersOf(madeIn)}. Declining restores it there.`;
+  const where = madeWhere(environment);
+  if (gone) return `Deleted ${where}. Declining restores it there.`;
+  return isNewSkill(skill)
+    ? `Agents ${where} already use it. Declining takes it away from them.`
+    : `Agents ${where} already use this change. Declining takes it back there.`;
 }
 
 export const ACCEPTING_RESTORES = "Approving restores this skill.";

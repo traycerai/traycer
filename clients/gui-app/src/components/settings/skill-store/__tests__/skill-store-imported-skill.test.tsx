@@ -438,7 +438,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
         within(review).queryByRole("button", { name: "Take theirs" }),
       ).toBeNull();
       // The update is not in use anywhere until it is taken.
-      expect(within(review).queryByText(/Already in use/)).toBeNull();
+      expect(within(review).queryByText(/already use/)).toBeNull();
 
       const accept = within(review).getByRole("button", { name: "Approve" });
       await waitFor(() => expect(accept.hasAttribute("disabled")).toBe(false));
