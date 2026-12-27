@@ -16,6 +16,7 @@ import {
   ARTIFACT_SHARE_REFUSALS,
   artifactShareReadFailure,
 } from "@/lib/artifacts/artifact-share-copy";
+import { isArtifactSharingDogfooded } from "@/lib/artifacts/artifact-sharing-dogfood";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -58,9 +59,9 @@ export function artifactShareQueryKey(input: {
 export type ArtifactShareAccess = "open" | "signed-out" | "unsupported";
 
 /**
- * Whether sharing can be asked about at all: the sign-in is confirmed, since
- * the answer is the account's own, and the task's host can both answer for an
- * artifact's sharing and change it.
+ * Whether sharing can be asked about at all: this install offers it, the
+ * sign-in is confirmed, since the answer is the account's own, and the task's
+ * host can both answer for an artifact's sharing and change it.
  */
 export function useArtifactShareAccess(): ArtifactShareAccess {
   const hostId = useEpicSessionHostId();
@@ -69,6 +70,7 @@ export function useArtifactShareAccess(): ArtifactShareAccess {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  if (!isArtifactSharingDogfooded()) return "unsupported";
   if (!cloudAuthorized) return "signed-out";
   return reads && writes ? "open" : "unsupported";
 }

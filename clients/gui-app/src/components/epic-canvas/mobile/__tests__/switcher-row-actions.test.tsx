@@ -59,7 +59,9 @@ import {
 import {
   serveArtifactShare,
   SHARE_METHODS,
+  type ShareHost,
 } from "@/components/epic-canvas/artifact-share/__tests__/artifact-share-rig";
+import { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 import { createArtifactShareServer } from "@/components/epic-canvas/artifact-share/test-support/artifact-share-server";
 
 vi.mock("sonner", () => ({
@@ -767,7 +769,11 @@ describe("artifact share", () => {
     useAuthStore.setState(useAuthStore.getInitialState(), true);
   });
 
-  function openMenu(kind: "artifact" | "chat", nodeId: string): void {
+  function openMenu(
+    kind: "artifact" | "chat",
+    nodeId: string,
+    environment: "staging" | "production",
+  ): ShareHost {
     seedArtifact(artifactProjection({ id: ARTIFACT_NODE_ID, kind: "spec" }));
     const server = createArtifactShareServer({});
     const host = serveArtifactShare({
@@ -776,6 +782,7 @@ describe("artifact share", () => {
       read: server.read,
       update: server.update,
     });
+    setArtifactSharingDogfoodEnvironment(environment);
     render(
       <SwitcherRowActions
         epicId={EPIC_ID}
@@ -791,10 +798,11 @@ describe("artifact share", () => {
     fireEvent.pointerDown(screen.getByTestId(`switcher-more-${nodeId}`), {
       button: 0,
     });
+    return host;
   }
 
   it("opens the share dialog from an artifact row's menu", async () => {
-    openMenu("artifact", ARTIFACT_NODE_ID);
+    openMenu("artifact", ARTIFACT_NODE_ID, "staging");
     const share = screen.getByRole("menuitem", { name: "Share" });
     await waitFor(() =>
       expect(share.hasAttribute("data-disabled")).toBe(false),
@@ -810,8 +818,17 @@ describe("artifact share", () => {
     ).toBeTruthy();
   });
 
+  it("has no Share on an artifact row in a production install", () => {
+    const host = openMenu("artifact", ARTIFACT_NODE_ID, "production");
+
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
+    expect(host.queryClient.isFetching()).toBe(0);
+    expect(host.reads).toEqual([]);
+  });
+
   it("has no Share on an agent row", () => {
-    openMenu("chat", NODE_ID);
+    openMenu("chat", NODE_ID, "staging");
 
     expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
