@@ -1741,6 +1741,8 @@ import {
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
+import { createReconnectOwner } from "@/hooks/chats/reconnect-send-owner";
 import {
   beginChatLiveMove,
   clearChatLiveMove,
@@ -18356,7 +18358,7 @@ describe("<ChatTile />", () => {
     return line;
   }
 
-  it("keeps a waiting row when an ordinary reconnect becomes a returning computer access check", async () => {
+  async function parkOnComputer() {
     const auth = poolComposerActionsTestState.auth;
     const provider = auth.getRequestContextProvider();
     const current = vi
@@ -18367,7 +18369,7 @@ describe("<ChatTile />", () => {
       }));
     onTestFinished(() => current.mockRestore());
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
-    const { content } = await openChatBeforeComputerLoss(true);
+    const chat = await openChatBeforeComputerLoss(true);
     act(() =>
       chatHarness
         .callbacks()
@@ -18376,6 +18378,93 @@ describe("<ChatTile />", () => {
     await advanceLegendListTime(0);
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await advanceLegendListTime(0);
+    expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+    return chat;
+  }
+
+  it.each(
+    (["owner", "copy"] as const).flatMap((route) =>
+      (
+        ["refusal", "second refusal", "sign-out", "close", "unmount"] as const
+      ).map((end) => ({ route, end })),
+    ),
+  )(
+    "returns one waiting draft on $end while showing the $route",
+    async ({ route, end }) => {
+      const copy = route === "copy";
+      const { authority, content, view } = await parkOnComputer();
+      const owner = chatHarness.callbacks();
+      const sibling = createReconnectOwner();
+      const blocked = () =>
+        sibling.blocked({
+          userId: "owner-1",
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+        });
+      if (copy) {
+        act(() => {
+          authority.goCold(HOST_ID);
+        });
+        await advanceLegendListTime(0);
+        await content("Cloud copy", false);
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+      }
+      if (end === "second refusal") {
+        act(() => closeComputerStream(owner, "TEAM_MEMBER_REMOVED"));
+        await advanceLegendListTime(0);
+      }
+      if (end === "second refusal" || (copy && end === "refusal")) {
+        const before = chatHarness.streamCreations();
+        act(() => {
+          if (copy) authority.connectComputer(HOST_ID);
+          else appHostDoorObserver(HOST_ID).admitted()();
+        });
+        await advanceLegendListTime(0);
+        if (end === "second refusal")
+          expect(chatHarness.streamCreations()).toBe(before + 1);
+      }
+      expect(blocked()).toBe(true);
+      expect(chatDraftPlainText()).toBe("");
+      switch (end) {
+        case "refusal":
+          act(() => closeComputerStream(owner, "TEAM_MEMBERSHIP_REQUIRED"));
+          break;
+        case "second refusal":
+          act(() =>
+            closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+          );
+          break;
+        case "sign-out":
+          await act(async () => {
+            await useSignOutConfirmStore
+              .getState()
+              .signOut(new QueryClient(), () => Promise.resolve(true));
+          });
+          break;
+        case "close":
+          act(() => {
+            window.dispatchEvent(new Event("pagehide"));
+          });
+          break;
+        case "unmount":
+          view.unmount();
+          break;
+      }
+      await advanceLegendListTime(0);
+      expect(chatDraftPlainText()).toBe("kept words");
+      expect(blocked()).toBe(false);
+      if (end !== "unmount") {
+        view.unmount();
+        expect(chatDraftPlainText()).toBe("kept words");
+      }
+      expect(chatHarness.sent.filter((frame) => frame.kind === "send")).toEqual(
+        [],
+      );
+    },
+  );
+
+  it("keeps a waiting row when an ordinary reconnect becomes a returning computer access check", async () => {
+    const { content } = await parkOnComputer();
     pasteComputerDraft("next message");
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await advanceLegendListTime(3_001);

@@ -1071,6 +1071,7 @@ function useChatSessionHandleInContainer(
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...selected,
+    ownerHandle,
     hostRefuses,
     hostCannotOpen,
     retryOwnerProbe:
@@ -1756,6 +1757,8 @@ interface ChatSessionPeerBinding {
 }
 
 interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
+  /** Only this session can decide access for messages waiting behind a cloud copy. */
+  readonly ownerHandle: ChatSessionStoreHandle | null;
   /**
    * The chat's host was asked and refuses it, whether the tile shows the
    * host's session or the copy in Traycer cloud.

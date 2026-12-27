@@ -1279,6 +1279,7 @@ function useChatTileTranscript(
     !tile.parked && (canOpen || createLanded || routedPoolState !== "legacy");
   const {
     binding: next,
+    ownerHandle,
     servingHostId,
     retryAcquisition,
     retryOwnerProbe,
@@ -1340,6 +1341,7 @@ function useChatTileTranscript(
   );
   return {
     handle: shown.handle,
+    ownerHandle,
     snapshotLoaded: shown.snapshotLoaded,
     keptAutoLate: shown.keptAutoLate,
     address,
@@ -2137,6 +2139,7 @@ function LiveChatTile(props: ChatTileProps) {
     waitingForRecord,
     retryOwnerProbe,
     routingOwnerUserId,
+    ownerHandle,
     eviction,
     hostCannotOpen,
     identityMismatch,
@@ -2182,6 +2185,11 @@ function LiveChatTile(props: ChatTileProps) {
     held: eviction.held,
     hostRefuses: eviction.hostRefuses,
   });
+  useWaitingSendRefusal(
+    ownerHandle,
+    servingHostId === POOL_HOST_ID,
+    evictedSend,
+  );
   const reachability = useHostReachability(servingHostId);
   const hostLabel = useChatTileHostLabel(reachability, servingHostId);
   const { sandbox, sandboxState, startSandbox, explainsLoad, readOnlyNotice } =
@@ -3083,6 +3091,42 @@ function waitingForChatConnection(
     (state.connectionStatus !== "open" ||
       connectionChatAccessVerdict(state).kind === "pending")
   );
+}
+
+function useWaitingSendRefusal(
+  ownerHandle: ChatSessionStoreHandle | null,
+  showingCopy: boolean,
+  evictedSend: EvictedChatSend,
+) {
+  // The displayed reader may be the cloud copy throughout a refusal. Watch
+  // the owner, including a decision made before its probe was bound again.
+  const waitingForOwner = evictedSend.parked[0]?.session !== undefined;
+  const { returnWaiting } = evictedSend;
+  useLayoutEffect(() => {
+    if (!waitingForOwner || !ownerHandle) return;
+    const checkOwner = (
+      live: ChatSessionState,
+      previous: ChatSessionState | null,
+    ) => {
+      if (ownerHandle.userId !== useAuthStore.getState().profile?.userId)
+        return;
+      if (
+        live.connectionStatus === "closed" &&
+        (showingCopy || live.fatalClose?.code === "TEAM_MEMBER_REMOVED") &&
+        // Starting the replacement spends the old snapshot before it clears
+        // the close. Only a new close can refuse that replacement.
+        ((previous?.connectionStatus === "closed" &&
+          previous.fatalClose === live.fatalClose) ||
+          computerReturnPossible(ownerHandle, live))
+      )
+        return;
+      if (reconnectChatClosed(live)) returnWaiting(CHAT_CLOSED);
+      else if (evictedSendAccessDisposition(live) === "refuse")
+        returnWaiting(CHAT_ACCESS_LOST);
+    };
+    checkOwner(ownerHandle.store.getState(), null);
+    return ownerHandle.store.subscribe(checkOwner);
+  }, [ownerHandle, returnWaiting, showingCopy, waitingForOwner]);
 }
 
 function reconnectChatClosed(state: ChatSessionState): boolean {
@@ -8495,29 +8539,19 @@ function useChatTileSessionViewModel(
       supplyChatFiles,
     ],
   );
-  // A terminal refusal retires parked sends even during hydration or when a
-  // grant arrives before React renders the refusal.
+  // A refusal during hydration can precede a grant in the same render.
   useLayoutEffect(() => {
-    if (handBackParked === null || servedByPool) return;
-    return handle.store.subscribe((live, previous) => {
+    if (handBackParked === null || servedByPool || reconnectingQueue) return;
+    return handle.store.subscribe((live) => {
       if (handle.userId !== useAuthStore.getState().profile?.userId) return;
-      // A first owner close can be the computer restarting. Keep the
-      // queue through that read, but hand it back on a final refusal.
-      if (
-        live.fatalClose?.code === "TEAM_MEMBER_REMOVED" &&
-        (live.fatalClose === previous.fatalClose ||
-          computerReturnPossible(handle, live))
-      )
-        return;
-      if (reconnectChatClosed(live)) returnWaiting?.(CHAT_CLOSED);
       if (evictedSendAccessDisposition(live) === "refuse")
         handBackEvictedSends();
     });
   }, [
     handBackParked,
     handBackEvictedSends,
-    returnWaiting,
     handle,
+    reconnectingQueue,
     servedByPool,
   ]);
   // A host snapshot, not the at-rest hint, decides whether locally captured messages go.
