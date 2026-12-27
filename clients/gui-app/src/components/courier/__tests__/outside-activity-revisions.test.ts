@@ -33,6 +33,7 @@ import {
 import {
   activityTabOrdinals,
   conversationDemand,
+  conversationPreviewParts,
   previewConversations,
 } from "@/components/courier/outside-activity";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
@@ -321,6 +322,53 @@ it("requests the reply to the previewed question in a shared thread", () => {
   expect(conversationDemand(group, true)).toEqual([0, 3, 1, 4]);
 });
 
+function withMissingRows(
+  input: ActivityInput,
+  missing: readonly number[],
+): ActivityInput {
+  return {
+    ...input,
+    rows: input.rows.map((row, ordinal) => {
+      if (!missing.includes(ordinal)) return row;
+      const entry = input.skeleton[ordinal];
+      if (!entry) throw new Error("Missing index entry for the unloaded row");
+      return {
+        kind: "placeholder",
+        key: entry.rowId,
+        ordinal,
+        entry,
+        provenance: "index",
+      };
+    }),
+  };
+}
+
+it("keeps the latest answer in the preview while an earlier reply on the same line loads", () => {
+  const messages = [
+    outsideRow(priya("export", DAY_ONE)),
+    turn("update", DAY_ONE + 1, [
+      posted("Still exporting", DAY_ONE + 1, "export"),
+    ]),
+    ownerRow("boundary", DAY_ONE + 2),
+    turn("done", DAY_ONE + 3, [posted("Export ready", DAY_ONE + 3, "export")]),
+  ];
+  const input = {
+    ...inputFor(messages),
+    skeleton: rowSkeletonOf("chat", messages),
+  };
+  const cold = withMissingRows(input, [1]);
+  const project = createActivityProjection();
+  for (const state of [cold, input, cold]) {
+    const [line] = compare(project, state).lines.values();
+    const [group] = line.conversations;
+    expect(conversationDemand(group, false)).toEqual([0, 3]);
+    expect(conversationPreviewParts(group).reply?.post?.blockId).toBe(
+      "Export ready",
+    );
+    expect(conversationDemand(group, true)).toEqual([0, 1, 3]);
+  }
+});
+
 it.each([{ missing: [0] }, { missing: [2] }, { missing: [0, 2] }])(
   "keeps the answer line until rows $missing load",
   ({ missing }) => {
@@ -331,20 +379,7 @@ it.each([{ missing: [0] }, { missing: [2] }, { missing: [0, 2] }])(
     ];
     const skeleton = rowSkeletonOf("chat", messages);
     const input = { ...inputFor(messages), skeleton };
-    const cold: ActivityInput = {
-      ...input,
-      rows: input.rows.map((row, ordinal) => {
-        if (!missing.includes(ordinal)) return row;
-        const entry = skeleton[ordinal];
-        return {
-          kind: "placeholder",
-          key: entry.rowId,
-          ordinal,
-          entry,
-          provenance: "index",
-        };
-      }),
-    };
+    const cold = withMissingRows(input, missing);
     const project = createActivityProjection();
     const before = compare(project, cold);
     expect(before.lines.size).toBe(2);

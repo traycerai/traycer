@@ -160,15 +160,19 @@ function partSource(part: OutsidePart, index: Delivery) {
   return part.arrival ?? (samePlace ? target : part.post) ?? target;
 }
 
-function postedQuestion(part: OutsidePart, index: Delivery) {
-  if (
-    part.post?.status !== "posted" ||
-    part.answers === undefined ||
-    part.row.kind !== "hydrated"
-  )
-    return;
+interface ReplyPosition {
+  readonly line: OutsidePart[];
+  last: OutsidePart;
+}
+
+function replyPosition(
+  part: OutsidePart,
+  index: Delivery,
+  questions: ReadonlyMap<OutsideArrival, ReplyPosition>,
+) {
+  if (part.post?.status !== "posted" || part.answers === undefined) return;
   const source = partSource(part, index);
-  return source && "messageId" in source ? source : undefined;
+  return source && "messageId" in source ? questions.get(source) : undefined;
 }
 
 // Cut intervals first so a moved answer cannot change the next line's anchor.
@@ -178,10 +182,7 @@ export function groupPostedAnswers(
   index: Delivery,
 ): void {
   if (!index.posted.size) return;
-  const questions = new Map<
-    OutsideArrival,
-    { line: OutsidePart[]; last: OutsidePart }
-  >();
+  const questions = new Map<OutsideArrival, ReplyPosition>();
   const moves = new Map<OutsidePart, OutsidePart[]>();
   for (const item of order) {
     if ("kind" in item) continue;
@@ -193,14 +194,14 @@ export function groupPostedAnswers(
         index.posted.has(arrival.messageId)
       )
         questions.set(arrival, { line: item.parts, last: part });
-      const question = postedQuestion(part, index);
-      const earlier = question && questions.get(question);
+      const earlier = replyPosition(part, index, questions);
       if (!earlier) continue;
+      // An indexed reply on this line still precedes any later answers.
       if (earlier.line === item.parts) {
         earlier.last = part;
         continue;
       }
-      // Keep multiple answers in send order, including any already on the line.
+      if (part.row.kind !== "hydrated") continue;
       const replies = moves.get(earlier.last);
       if (replies) replies.push(part);
       else moves.set(earlier.last, [earlier.last, part]);
