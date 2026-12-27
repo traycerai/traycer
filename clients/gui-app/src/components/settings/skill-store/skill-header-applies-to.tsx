@@ -144,7 +144,7 @@ function NarrowQuestion(props: {
         <DialogFooter>
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="default-touch"
             onClick={props.onClose}
           >

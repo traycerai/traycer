@@ -88,13 +88,13 @@ export function HistoryRow(props: {
       </span>
       <span
         role="cell"
-        className="flex min-w-0 text-muted-foreground @max-xl/skills:col-span-full @max-xl/skills:row-start-3"
+        className="flex min-w-0 text-ui-xs text-muted-foreground @max-xl/skills:col-span-full @max-xl/skills:row-start-3"
       >
         <DoneBy author={entry.by} />
       </span>
       <span
         role="cell"
-        className="whitespace-nowrap text-muted-foreground tabular-nums @max-xl/skills:col-start-2 @max-xl/skills:row-start-1 @max-xl/skills:text-end"
+        className="text-end text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @max-xl/skills:col-start-2 @max-xl/skills:row-start-1"
       >
         <RowAge at={entry.at} />
       </span>

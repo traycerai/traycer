@@ -332,7 +332,7 @@ function ReviewDialogHeader(props: {
     /* One fixed-height line across every step: long bot names in the byline
        or reach chip truncate cleanly rather than wrapping and shifting the
        diff body below while stepping. */
-    <div className="flex h-12 min-w-0 shrink-0 flex-nowrap items-center gap-x-2.5 ps-4 pe-3">
+    <div className="flex h-12 min-w-0 shrink-0 flex-nowrap items-center gap-x-2.5 ps-5 pe-3">
       <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-x-2 overflow-hidden">
         <DialogTitle className="max-w-[45%] min-w-0 shrink-0 truncate">
           {skillName(props.skill)}
@@ -535,12 +535,12 @@ function CompetingReview(props: {
       }}
       className="flex min-h-0 flex-1 flex-col gap-0"
     >
-      <div className="shrink-0 px-4">
+      <div className="shrink-0">
         <TabsList
           variant="line"
           size="wrap"
           aria-label="Changes to choose from"
-          className="w-full"
+          className="w-full px-5"
         >
           {props.changes.map((entry) => (
             <TabsTrigger
@@ -553,7 +553,7 @@ function CompetingReview(props: {
           ))}
         </TabsList>
       </div>
-      <p className="shrink-0 px-4 py-2 text-ui-xs text-muted-foreground">
+      <p className="shrink-0 px-5 py-2 text-ui-xs text-muted-foreground">
         {props.changes.length === 2
           ? "Approving one drops the other."
           : "Approving one drops the others."}
@@ -644,7 +644,7 @@ function CompetingDiffReview(props: {
     <>
       <TabsContent
         value={activeVersion}
-        className="flex min-h-0 flex-1 flex-col px-4 pb-4"
+        className="flex min-h-0 flex-1 flex-col px-5 pb-4"
       >
         <div className="flex shrink-0 flex-col gap-1 pb-3 empty:hidden">
           <ChangeSummary
@@ -735,7 +735,7 @@ function CompetingNewSkillReview(props: {
         value={props.change.version}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto px-4 pb-3">
+        <div className="flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto px-5 pb-3">
           {description === null ? null : (
             <p className="wrap-anywhere whitespace-pre-wrap">{description}</p>
           )}
@@ -927,14 +927,14 @@ function ChangeReview(props: {
   const shown = drawnPair === pair && versions.kind === "read";
   return (
     <>
-      <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
+      <div className="flex shrink-0 flex-col gap-1 px-5 pb-3">
         <ChangeSummary
           skill={props.skill}
           change={props.change}
           compared={versions.kind === "read" ? versions.change : null}
         />
       </div>
-      <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
+      <div className="flex min-h-0 flex-1 flex-col px-5 pb-4">
         {canCompareSource ? (
           <SourceCompare
             sourceChanges={effectiveSourceChanges}
@@ -1136,7 +1136,7 @@ function NewSkillReviewSummary(props: {
   readonly onModeChange: (mode: SkillMode) => void;
 }): ReactNode {
   return (
-    <div className="flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto px-4 pb-3">
+    <div className="flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto px-5 pb-3">
       {props.description === null ? null : (
         <p className="wrap-anywhere whitespace-pre-wrap">{props.description}</p>
       )}
@@ -1356,7 +1356,8 @@ function AgentReviewAction(props: {
         disabled={props.disabled}
         {...offWhile(movesOn)}
         {...unavailableAria(noComputerReason)}
-        className={cn(props.quiet && "me-auto", OFF_LOOK)}
+        // Quiet, its icon stands on the window's edge, and not its unseen box.
+        className={cn(props.quiet && "-ms-2.5 me-auto", OFF_LOOK)}
         onClick={start}
       >
         {props.quiet ? <Sparkles className="size-3.5" aria-hidden /> : null}
