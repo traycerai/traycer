@@ -119,17 +119,9 @@ export interface BotLinearApp {
   readonly press: (action: Action) => void;
 }
 
-/** Only a press may use a one-time URL. Reads, including resume, hold the row alone. */
-export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
-  const viewer = useBotConnectorViewer();
-  const client = useQueryClient();
-  const runner = use(RunnerHostContext);
-  const { openLaunch } = useConnectorLauncher();
-  const renamed = useRecentBotRename(bot.taskId, bot.botChatId);
-  const queryKey = botConnectorQueryKeys.linearApp(viewer, bot);
-  const mutationKey = botConnectorMutationKeys.writeLinearApp(viewer, bot);
-  const options = queryOptions<Row>({
-    queryKey,
+export function botLinearAppQueryOptions(viewer: BotConnectorViewer, bot: Key) {
+  return queryOptions<Row>({
+    queryKey: botConnectorQueryKeys.linearApp(viewer, bot),
     // A refused observer stays active so sign-in recovery re-reads it instead
     // of clearing the failure and exposing the last successful actions.
     enabled: viewer.ready,
@@ -138,6 +130,26 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
     meta: signInReadMeta(viewer.userId, null),
     retry: retryBotConnectorRead,
     staleTime: 0,
+    queryFn: async ({ signal, client }) => {
+      const { linearApp } = await linearClient(viewer).getLinearApp(bot);
+      if (!signal.aborted) refreshRelated(client, viewer, bot, linearApp);
+      return linearApp;
+    },
+  });
+}
+
+/** Only a press may use a one-time URL. Reads, including resume, hold the row alone. */
+export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
+  const viewer = useBotConnectorViewer();
+  const client = useQueryClient();
+  const runner = use(RunnerHostContext);
+  const { openLaunch } = useConnectorLauncher();
+  const renamed = useRecentBotRename(bot.taskId, bot.botChatId);
+  const mutationKey = botConnectorMutationKeys.writeLinearApp(viewer, bot);
+  const options = botLinearAppQueryOptions(viewer, bot);
+  const { queryKey } = options;
+  const query = useQuery({
+    ...options,
     refetchInterval: ({ state }) => {
       if (state.error)
         return isBotConnectorOutage(state.error)
@@ -149,13 +161,7 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
         ? 1_000
         : interval(state.data);
     },
-    queryFn: async ({ signal, client }) => {
-      const { linearApp } = await linearClient(viewer).getLinearApp(bot);
-      if (!signal.aborted) refreshRelated(client, viewer, bot, linearApp);
-      return linearApp;
-    },
   });
-  const query = useQuery(options);
   useReadOnReturn(
     query.refetch,
     viewer.ready && (query.error === null || isBotConnectorOutage(query.error)),

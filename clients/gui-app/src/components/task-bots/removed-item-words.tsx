@@ -15,6 +15,7 @@ import { botMentionsQueryOptions } from "@/components/task-bots/bot-channels/use
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
 import { useBotGitlabQuery } from "@/hooks/bot-connectors/use-bot-gitlab";
+import { botLinearAppQueryOptions } from "@/hooks/bot-connectors/use-bot-linear-app";
 import { awaitsBotRules } from "@/hooks/bot-connectors/use-bot-in-use";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import {
@@ -42,6 +43,12 @@ export function RemovedItemWords(props: ItemProps): ReactNode {
   if (item.provider === "webhook" || item.ownApp === true)
     return <ListedName item={item} />;
   if (item.kind === "trigger") return <TriggerWords {...props} />;
+  // Only a bot’s own Linear rule has this prefix. Older shared channels
+  // offer no app to read and their shared handle does not name this bot.
+  if (item.provider === "linear")
+    return item.bindingId?.startsWith("ln:") ? (
+      <LinearWords bot={props.bot} />
+    ) : null;
   if (item.provider === "telegram") return <TelegramWords {...props} />;
   if (item.provider === "gitlab") return <GitlabWords {...props} />;
   const mention = mentionProviderOf(item.provider);
@@ -155,6 +162,12 @@ function GitlabWords({ bot, item }: ItemProps): ReactNode {
   ) : (
     <Lines lines={[...names]} />
   );
+}
+
+function LinearWords({ bot }: Pick<ItemProps, "bot">): ReactNode {
+  const app = useQuery(botLinearAppQueryOptions(useBotConnectorViewer(), bot));
+  const name = app.isSuccess && !app.isFetching ? app.data.name : null;
+  return name === null ? null : <Lines lines={[name]} />;
 }
 
 function MentionWords(
