@@ -17,7 +17,7 @@ export function externalMessageLinks(doc: JsonContent): JsonContent {
 // Typographic quotes and CJK and full-width punctuation can separate
 // sentences without a space between the address and the next word.
 const WEB_ADDRESS =
-  /\bhttps?:\/\/[^\s<>"\p{Bidi_Control}\p{Pi}\p{Pf}\u3001-\u3003\u3008-\u3011\u3014-\u301f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]+/giu;
+  /\bhttps?:\/\/[^\s<>"`\p{Bidi_Control}\p{Pi}\p{Pf}\u3001-\u3003\u3008-\u3011\u3014-\u301f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]+/giu;
 
 function messageAddress(candidate: string): string {
   // Treat unmatched closers as periods only when locating the end. This
