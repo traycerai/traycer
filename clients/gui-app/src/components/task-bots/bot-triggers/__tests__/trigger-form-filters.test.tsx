@@ -2,13 +2,7 @@
  * The filters under a Sentry event: the levels' and the alert rules' menus.
  * Over a fake connector client (`bot-triggers-test-support.tsx`).
  */
-import {
-  act,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -388,7 +382,7 @@ describe("the rules of an alert", () => {
     expect(screen.queryAllByRole("menuitemcheckbox")).toHaveLength(0);
   });
 
-  it("drops the answer to a read that began before the person came back", async () => {
+  it("reads the rules once more after a read that began before the person came back", async () => {
     const early = deferred();
     let reads = 0;
     const server = createServer({
@@ -396,33 +390,26 @@ describe("the rules of an alert", () => {
       bindings: [alertRow(null)],
       intercept: answerRules(async () => {
         reads += 1;
-        if (reads === 2) {
-          await early.promise;
-          return rulesAnswer(NONE_OF_THREE);
-        }
-        return rulesAnswer(reads === 1 ? NONE_OF_THREE : ONE_OF_THREE);
+        if (reads > 1) return rulesAnswer(ONE_OF_THREE);
+        await early.promise;
+        return rulesAnswer(NONE_OF_THREE);
       }),
     });
     const user = userEvent.setup();
     mount(server, { ...BASE, services: [SENTRY_FORM] });
     await editAlert(user);
-    await screen.findByRole("button", {
-      name: "Rule: No rule sends to Traycer",
-    });
-    fireEvent.focus(window);
     await waitFor(() => {
-      expect(reads).toBe(2);
+      expect(reads).toBe(1);
     });
 
     fireEvent.focus(window);
-    const summary = { name: "Rule: Any rule · 1 of 3" };
-    await screen.findByRole("button", summary);
-    await act(async () => {
-      early.resolve();
-      await early.promise;
-    });
+    fireEvent.focus(window);
+    early.resolve();
 
-    expect(screen.getByRole("button", summary)).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Rule: Any rule · 1 of 3" }),
+    ).toBeTruthy();
+    expect(reads).toBe(2);
   });
 
   it("keeps the rules in the open list while they are read again on return, also when that fails", async () => {
@@ -451,6 +438,29 @@ describe("the rules of an alert", () => {
     again.resolve();
     expect(await screen.findByText("Couldn't load rules")).toBeTruthy();
     expect(item("Payment failures")).toBeTruthy();
+  });
+
+  it("offers only what is ticked once the service refuses the list", async () => {
+    let refused = false;
+    const server = createServer({
+      options: PROJECTS,
+      bindings: [alertRow(["id:3:Checkout error spike"])],
+      intercept: answerRules(() =>
+        Promise.resolve(refused ? { kind: "not_found" } : rulesAnswer(RULES)),
+      ),
+    });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await editAlert(user);
+    await openFilter(user, "Rule");
+    await screen.findByRole("menuitem", { name: "Refresh" });
+
+    refused = true;
+    fireEvent.focus(window);
+
+    expect(await screen.findByText("Couldn't load rules")).toBeTruthy();
+    expect(isChecked(item("Checkout error spike"))).toBe(true);
+    expect(screen.queryByText("Payment failures")).toBeNull();
   });
 
   it("keeps a ticked rule that takes the name of one unticked before", async () => {

@@ -171,10 +171,8 @@ export function ListedChoiceField(
       ? read.text
       : null;
   const none = noneSends(choices, near);
-  // A list that is read again without being asked to stays while it is.
   const known =
-    read.status === "ready" ||
-    (unsent !== null && list.whole !== null && list.status !== "not_connected");
+    read.status === "ready" || (unsent !== null && staysListed(list));
   return (
     <ChoiceRow label={props.label} labelled={choices.afterEvent === null}>
       <PickManyList
@@ -280,6 +278,17 @@ function tickedLabels(
     .filter(({ value }) => stored.includes(value))
     .map(({ label }) => label)
     .join(", ");
+}
+
+/**
+ * A list that is read again without being asked to stays while it is, and
+ * after an outage. Any other failure is the server's answer that it is no
+ * longer there to pick from.
+ */
+function staysListed(list: BotTriggerScopeOptions): boolean {
+  return (
+    list.whole !== null && (list.status === "ready" || list.retry !== null)
+  );
 }
 
 /** Whether the list was read and nothing in it can start the bot. */

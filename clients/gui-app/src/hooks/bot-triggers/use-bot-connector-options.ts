@@ -534,11 +534,12 @@ export function useBotTriggerWholeOptions(input: {
   const viewer = useBotConnectorViewer();
   const enabled = input.enabled && viewer.ready;
   const query = useInfiniteQuery(everyPageQuery({ ...input, viewer, enabled }));
-  useReadOnReturn(
-    // A read still running may have been asked before the person's change.
-    () => query.refetch({ cancelRefetch: true }),
-    enabled && input.rereads,
-  );
+  useReadOnReturn(async (options) => {
+    const joins = query.isFetching;
+    await query.refetch(options);
+    // The read it joined may have been asked before the person's change.
+    if (joins) await query.refetch(options);
+  }, enabled && input.rereads);
   const status = wholeStatus(enabled, query);
   const refreshing =
     query.isFetching && !query.isPending && !query.isFetchingNextPage;
