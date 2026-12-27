@@ -7,7 +7,6 @@ import {
   GitBranch,
   GitPullRequest,
   Globe2,
-  Layers,
   LayoutDashboard,
   type LucideIcon,
 } from "lucide-react";
@@ -39,6 +38,7 @@ import {
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { TaskIcon } from "@/components/epics/task-icon";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 
 const MENTION_ICON_CLASS = "size-3.5 shrink-0 text-muted-foreground";
@@ -185,7 +185,6 @@ const PLAIN_MENTION_ICONS: Partial<
 > = {
   git: GitBranch,
   worktree: FolderGit2,
-  epic: Layers,
   "dashboard-request": LayoutDashboard,
   bot: Bot,
   github_pull_request: GitPullRequest,
@@ -206,6 +205,15 @@ function MentionChipIcon({
   const PlainIcon = PLAIN_MENTION_ICONS[mention.contextType];
   if (PlainIcon !== undefined) {
     return <PlainIcon className={MENTION_ICON_CLASS} aria-hidden />;
+  }
+  if (mention.contextType === "epic") {
+    return (
+      <TaskIcon
+        taskId={mention.epicId}
+        unknown="task"
+        className={MENTION_ICON_CLASS}
+      />
+    );
   }
   // A chat mention of the open task wears its mark; a terminal or a chat from
   // another task keeps the static node icon.

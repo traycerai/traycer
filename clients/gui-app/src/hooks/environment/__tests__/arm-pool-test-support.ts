@@ -26,14 +26,19 @@ export class ArmSession extends FakeStreamSession {
   }
 
   forbid(): void {
+    this.refuse("FORBIDDEN");
+  }
+
+  /** Ends the stream as the pool does when it refuses the task with `code`. */
+  refuse(code: string): void {
     this.statusListener?.(
       "closed",
       {
         kind: "fatalError",
         signInVerdict: null,
         details: {
-          code: "FORBIDDEN",
-          reason: "FORBIDDEN: access denied.",
+          code,
+          reason: `${code}: access denied.`,
           incompatibleMethods: null,
           upgradeGuidance: null,
         },

@@ -360,7 +360,9 @@ describe("ChatSearchPanel: whose words are searched", () => {
         { key: "ArrowDown" },
       );
 
-      expect(screen.getByRole("option", { name: "You" })).toBeTruthy();
+      expect(
+        screen.getByRole("option", { name: "People and services" }),
+      ).toBeTruthy();
       expect(
         screen.queryByRole("option", { name: "Agent reply" }) !== null,
       ).toBe(offered);
@@ -544,13 +546,13 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
     );
   });
 
-  it("labels the message filter with the same role words the rows use", () => {
+  it("shows the selected filter for people and services or agent replies", () => {
     serveStatus({ kind: "idle" });
     useChatSearchStore.getState().setRoleFilter("human");
     const { unmount } = render(<ChatSearchPanel onClose={vi.fn()} />);
     expect(
       screen.getByRole("combobox", { name: "Message filter" }).textContent,
-    ).toBe("You");
+    ).toBe("People and services");
     unmount();
 
     useChatSearchStore.getState().setRoleFilter("assistant");

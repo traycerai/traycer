@@ -41,9 +41,12 @@ const openTransportStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
 }));
-vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({ data: [] }),
-}));
+vi.mock("@/hooks/host/use-listed-hosts", async () => {
+  const { personComputer } =
+    await import("@/lib/comm-graph/__tests__/listed-computers");
+  const listed = [personComputer("origin-a")];
+  return { useListedHosts: () => listed };
+});
 
 /**
  * The environments' arm: its messages, whether its history is in, and whether
@@ -51,8 +54,10 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
  */
 const arm = vi.hoisted(() => ({
   historySettled: true,
+  historyRead: true,
   pending: false,
   events: [] as HostCommunicationGraphCloudFeedEvent[],
+  arrivals: [],
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmGraphEvents: () => arm,
@@ -240,7 +245,7 @@ describe("a held position without a message at or before it", () => {
     },
   );
 
-  it("counts the history as complete while which arms there are is unknown", async () => {
+  it("counts the history as loading while which arms there are is unknown", async () => {
     arm.pending = true;
     const requests = captureSubscriptions([]);
     const view = renderHook(
@@ -253,6 +258,11 @@ describe("a held position without a message at or before it", () => {
       requests[0].handlers.onSnapshot(ROWS, 2, null);
       requests[0].handlers.onCaughtUp(HEAD, 2);
     });
+
+    expect(view.result.current).toBe("loading");
+
+    arm.pending = false;
+    view.rerender();
 
     expect(view.result.current).toBe("complete");
   });

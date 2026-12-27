@@ -3,6 +3,22 @@ import {
   useMayMoveChat,
   type ChatOfferSource,
 } from "./use-chat-clone-offer";
+import { CHAT_EDITOR_CLASS } from "@/components/chat/composer/composer-frame";
+import { COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
+import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
+import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
+import { containsImageAtoms } from "@/lib/composer/image-atoms";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { ImageAttachmentWarning } from "@/components/chat/composer/image-attachment-warning";
+import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { findSelectedModel } from "@/components/home/data/landing-options";
+import { selectedModelRejectsImageAttachments } from "@/lib/composer/chat-run-settings";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { useHeldComposerFact } from "@/stores/composer/held-composer-draft";
 import { FirstComposerContext } from "@/components/chat/chat-first-paint";
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
@@ -351,6 +367,8 @@ export interface ChatLowerAccessState {
   readonly awayDraft?: string | null;
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
+  /** The owner's published copy can give way to a live message box. */
+  readonly reserveComposer?: boolean;
   readonly isViewer: boolean;
   /**
    * The chat's sandboxes offer this person Open only. Unlike `isViewer`, a
@@ -1672,6 +1690,7 @@ function composerStandIn(
   }
   if (showPoolActions) {
     const explanation = poolActionsExplanation(model, layout);
+    const actions = <PoolChatActions model={model} />;
     return (
       <>
         {explanation}
@@ -1679,7 +1698,11 @@ function composerStandIn(
           topSpacing={explanation === null ? layout.topSpacing : "connected"}
           bottomSpacing="normal"
         >
-          <PoolChatActions model={model} />
+          {explanation === null && model.access.reserveComposer ? (
+            <ComposerPlaceholder reserve={model}>{actions}</ComposerPlaceholder>
+          ) : (
+            actions
+          )}
         </ComposerSlotShell>
       </>
     );
@@ -1713,9 +1736,8 @@ function poolActionsExplanation(
     <AgentChatNotice
       topSpacing={layout.topSpacing}
       turn={model.turn}
-      chat={noticeChatOf(model)}
+      model={model}
       workspace={null}
-      onRetryAccess={model.access.onRetryAccess}
     />
   );
 }
@@ -1891,9 +1913,8 @@ function ComposerSurface(props: {
           <AgentChatNotice
             topSpacing="connected"
             turn={model.turn}
-            chat={noticeChatOf(model)}
+            model={model}
             workspace={model.composer.workspaceControls}
-            onRetryAccess={model.access.onRetryAccess}
           />
         )}
       </>
@@ -1914,9 +1935,8 @@ function ComposerSurface(props: {
           <AgentChatNotice
             topSpacing={belowSpacing}
             turn={model.turn}
-            chat={noticeChatOf(model)}
+            model={model}
             workspace={null}
-            onRetryAccess={model.access.onRetryAccess}
           />
         ) : null}
         <ComposerSlotShell
@@ -1969,9 +1989,8 @@ function ComposerSurface(props: {
         <AgentChatNotice
           topSpacing={belowSpacing}
           turn={model.turn}
-          chat={noticeChatOf(model)}
+          model={model}
           workspace={model.composer.workspaceControls}
-          onRetryAccess={model.access.onRetryAccess}
         />
       </>
     );
@@ -2085,6 +2104,112 @@ function useStartupKeysOnRefusal(model: ComposerSurfaceModel): void {
   }, [tile, refused]);
 }
 
+// A published copy can only use what this computer already knows. Never
+// wake a harness or fetch an attachment to measure a draft.
+function DraftImageWarning({
+  hostId,
+  settings,
+}: {
+  readonly hostId: string;
+  readonly settings: ChatRunSettings;
+}) {
+  const client = useHostClientForHostId(hostId);
+  const catalog = useGuiHarnessModelsQueryForClient(
+    client,
+    settings.harnessId,
+    null,
+    { enabled: false, subscribed: true, profileId: settings.profileId ?? null },
+  );
+  const selected = findSelectedModel(catalog.data?.models ?? [], {
+    harnessId: settings.harnessId,
+    profileId: settings.profileId ?? null,
+    modelSlug: settings.model,
+  });
+  return selectedModelRejectsImageAttachments(selected) ? (
+    <ImageAttachmentWarning />
+  ) : null;
+}
+
+const draftDocument = (content: JsonContent): JsonContent => content;
+
+// Lay out the saved document in the editor's column without mounting an editor.
+// The toolbar takes 11.5 spacing units, the gap 3 and the workspace row 7
+// plus two borders. The editor itself supplies the minimum and the scroll cap.
+function DraftSpace({ model }: { readonly model: ComposerSurfaceModel }) {
+  const address = noticeChatOf(model);
+  const held = useHeldComposerFact(address, draftDocument);
+  const saved = useComposerDraftStore(
+    (state) => selectComposerDraft(state.drafts, address)?.content,
+  );
+  const draft = held ?? saved;
+  const content = useMemo(
+    () =>
+      draft === undefined
+        ? null
+        : normalizeComposerContentWithSelection(draft, null).content,
+    [draft],
+  );
+  const images = useMemo(
+    () => content !== null && containsImageAtoms(content),
+    [content],
+  );
+  const settings =
+    model.composer.sessionSettingsSeed ?? model.composer.fallbackSettingsSeed;
+  return (
+    <div
+      aria-hidden="true"
+      inert
+      className="invisible col-start-1 row-start-1 min-w-0"
+    >
+      <div className="px-4 pt-4 pb-[calc(--spacing(21.5)+2px)]">
+        {images ? <div className="h-14 mb-2" /> : null}
+        <div
+          data-composer-draft-space=""
+          className={cn(COMPOSER_EDITOR_CLASSNAME, CHAT_EDITOR_CLASS)}
+        >
+          {content === null ? null : (
+            <ComposerContentRenderer
+              content={content}
+              variant="draft"
+              testId={undefined}
+              className={undefined}
+            />
+          )}
+        </div>
+      </div>
+      {images && settings !== null ? (
+        <DraftImageWarning hostId={model.ownerHostId} settings={settings} />
+      ) : null}
+    </div>
+  );
+}
+
+function ComposerPlaceholder(props: {
+  readonly reserve: ComposerSurfaceModel | "empty" | null;
+  readonly children: ReactNode;
+}) {
+  const focusLayout = useContext(ComposerFocusLayoutContext);
+  const reserve = focusLayout ? null : props.reserve;
+  const notice = (
+    <div className="col-start-1 row-start-1 flex min-w-0 flex-col justify-end gap-3">
+      {props.children}
+    </div>
+  );
+  if (reserve === null) return notice;
+  if (reserve === "empty")
+    return (
+      <div className="flex min-h-[calc(--spacing(34.5)+2px)] flex-col justify-end">
+        {notice}
+      </div>
+    );
+  return (
+    <div className="grid grid-cols-1">
+      <DraftSpace model={reserve} />
+      {notice}
+    </div>
+  );
+}
+
 /**
  * The composer slot of a chat that takes no person's message: an agent's chat,
  * one read-only while the task's chats are updated, or one on an older
@@ -2097,37 +2222,30 @@ function useStartupKeysOnRefusal(model: ComposerSurfaceModel): void {
 function AgentChatNotice(props: {
   readonly topSpacing: ChatLowerSurfaceTopSpacing;
   readonly turn: ChatLowerTurnState | null;
-  /** The chat the notice stands for, which an older computer's Clone copies. */
-  readonly chat: NoticeChat;
+  readonly model: ComposerSurfaceModel;
   /** Where the chat runs, under the notice; `null` where a card follows it. */
   readonly workspace: ReactNode;
-  readonly onRetryAccess: (() => void) | undefined;
 }): ReactNode {
-  const { turn } = props;
+  const { turn, model } = props;
+  const chat = noticeChatOf(model);
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
   const chatKind = useTileChatTitleKind();
   const notice =
     migrationReason === "task-moving" ? (
-      <TaskMovingNotice epicId={props.chat.epicId} />
+      <TaskMovingNotice epicId={chat.epicId} />
     ) : (
       readOnlyChatNotice(migrationReason, chatKind)
     );
+  let reserve: ComposerSurfaceModel | "empty" | null = null;
+  if (props.workspace !== null) {
+    if (model.access.reserveComposer) reserve = model;
+    else if (migrationReason === "updating") reserve = "empty";
+  }
   const olderHostId = olderNoticeHostId(migrationReason);
-  const focusLayout = useContext(ComposerFocusLayoutContext);
-  // Keep the last message in place when an update unlocks the composer.
-  // Its empty box takes 24.5 spacing units, the gap 3 and the workspace
-  // row 7 plus two borders. Never mount an editor to measure it here.
-  const reserveComposer =
-    migrationReason === "updating" && props.workspace !== null && !focusLayout;
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
-      <div
-        className={cn(
-          "flex flex-col gap-3",
-          reserveComposer && "min-h-[calc(--spacing(34.5)+2px)] justify-end",
-        )}
-      >
+      <ComposerPlaceholder reserve={reserve}>
         <ReadOnlyComposerNotice
           notice={notice}
           actions={
@@ -2149,9 +2267,9 @@ function AgentChatNotice(props: {
               <AgentChatReasonActions
                 migrationReason={migrationReason}
                 chatKind={chatKind}
-                chat={props.chat}
+                chat={chat}
                 olderHostId={olderHostId}
-                onRetryAccess={props.onRetryAccess}
+                onRetryAccess={model.access.onRetryAccess}
               />
             </>
           }
@@ -2159,7 +2277,7 @@ function AgentChatNotice(props: {
         {props.workspace === null ? null : (
           <ComposerReadonlyWorkspaceModeRow workspaceSlot={props.workspace} />
         )}
-      </div>
+      </ComposerPlaceholder>
     </ComposerSlotShell>
   );
 }
@@ -2440,9 +2558,8 @@ function ViewerComposerSurface(props: {
       <AgentChatNotice
         topSpacing={layout.topSpacing}
         turn={null}
-        chat={noticeChatOf(model)}
+        model={model}
         workspace={model.composer.workspaceControls}
-        onRetryAccess={model.access.onRetryAccess}
       />
     );
   }
@@ -2455,7 +2572,9 @@ function ViewerComposerSurface(props: {
   }
   return (
     <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
-      <div className="flex flex-col gap-3">
+      <ComposerPlaceholder
+        reserve={model.access.reserveComposer ? model : null}
+      >
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
@@ -2478,7 +2597,7 @@ function ViewerComposerSurface(props: {
             workspaceSlot={model.composer.workspaceControls}
           />
         )}
-      </div>
+      </ComposerPlaceholder>
     </ComposerSlotShell>
   );
 }

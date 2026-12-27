@@ -36,6 +36,8 @@ declare global {
       }[];
       readonly answerTotal: () => void;
       readonly answerIndex: () => void;
+      readonly confirmIndex: (confirmed: boolean) => void;
+      readonly disconnect: () => void;
       readonly indexPins: () => number;
       readonly reconnect: () => void;
       readonly sourceId: string;
@@ -765,6 +767,65 @@ test("the lane-backed panel expands, sorts, reveals and selects without fetching
     pins: window.__artifactTreeProbe?.indexPins(),
   }));
   expect(after).toEqual(before);
+});
+
+test("holding the index never reveals Add child on an idle row", async ({
+  page,
+}) => {
+  await page.goto(fixture("artifact-tree-windowing") + "?index&add-child");
+  const add = page.getByTestId("epic-sidebar-add-a00000");
+  await page.locator("main").hover();
+  await expect(add).toBeEnabled();
+  await expect(add).toHaveCSS("opacity", "0");
+  await page.evaluate(() => window.__artifactTreeProbe?.confirmIndex(false));
+  await expect(add).toBeDisabled();
+  // An opacity transition can still start at zero on the first disabled frame.
+  const settledOpacity = () =>
+    add.evaluate(async (button) => {
+      await Promise.all(button.getAnimations().map((run) => run.finished));
+      return getComputedStyle(button).opacity;
+    });
+  expect.soft(await settledOpacity()).toBe("0");
+  await add.hover();
+  await expect(add).toHaveCSS("opacity", "0.5");
+  await page.evaluate(() => window.__artifactTreeProbe?.confirmIndex(true));
+  await expect(add).toBeEnabled();
+  await expect(add).toHaveCSS("opacity", "1");
+
+  await add.click();
+  const item = page.getByTestId("epic-sidebar-add-spec-a00000");
+  await item.hover();
+  await page.evaluate(() => window.__artifactTreeProbe?.confirmIndex(false));
+  await expect(item).toBeDisabled();
+  await expect(add).toHaveAttribute("aria-expanded", "true");
+  await expect(add).toHaveAttribute("aria-disabled", "true");
+  expect.soft(await settledOpacity()).toBe("1");
+  await page.keyboard.press("Escape");
+  await expect(add).toBeFocused();
+  expect(await add.evaluate((button) => button.matches(":focus-visible"))).toBe(
+    true,
+  );
+  expect.soft(await settledOpacity()).toBe("0.5");
+
+  await page.evaluate(() => window.__artifactTreeProbe?.disconnect());
+  await add.hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "Reconnect to make changes.",
+  );
+});
+
+test("Add child stays visible on touch when the index is held", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("artifact-tree-windowing") + "?index&add-child&touch",
+  );
+  const add = page.getByTestId("epic-sidebar-add-a00000");
+  await expect(add).toBeEnabled();
+  await expect(add).toHaveCSS("opacity", "1");
+  await page.evaluate(() => window.__artifactTreeProbe?.confirmIndex(false));
+  await expect(add).toBeDisabled();
+  await expect(add).toHaveCSS("opacity", "0.5");
 });
 
 test("the index keeps the same waiting tree until the first page, even after the count", async ({

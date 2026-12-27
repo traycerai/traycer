@@ -1043,6 +1043,20 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
+   * The computers in the signed-in account's own listing, and this machine also
+   * where that lacks it. `null` until the registry has answered for that
+   * account: until then the rows cannot say who owns this machine, and after a
+   * switch they are still the previous account's. The directory emits nothing at
+   * the switch itself. The same array until a row changes.
+   */
+  listedEntries(): readonly HostDirectoryEntry[] | null {
+    return this.hasObservedRemoteListing &&
+      this.lastCommitIdentity === this.authContextId()
+      ? this.snapshot()
+      : null;
+  }
+
+  /**
    * Whether an attempt to read the registry has FINISHED under the current
    * identity, whatever it said - see {@link hasConcludedRemoteAttempt}.
    *

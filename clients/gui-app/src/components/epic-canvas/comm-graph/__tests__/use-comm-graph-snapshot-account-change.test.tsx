@@ -11,6 +11,7 @@ import {
   useCommGraphSnapshot,
   type CommGraphTaskSnapshot,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { personComputer } from "@/lib/comm-graph/__tests__/listed-computers";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type {
   CommGraphCloudSubscriptionHandlers,
@@ -29,10 +30,8 @@ const openTransportStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
 }));
-vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({
-    data: directoryEntries.current,
-  }),
+vi.mock("@/hooks/host/use-listed-hosts", () => ({
+  useListedHosts: () => directoryEntries.current,
 }));
 
 interface Account {
@@ -135,7 +134,7 @@ function readAsAThenSignOut(): void {
 describe("useCommGraphSnapshot across a change of account", () => {
   beforeEach(() => {
     __setCommGraphDataCommitWindowMsForTests(0);
-    directoryEntries.current = [];
+    directoryEntries.current = [personComputer("computer-1")];
     streams = [];
     openedAfter = [];
     signIn(A);

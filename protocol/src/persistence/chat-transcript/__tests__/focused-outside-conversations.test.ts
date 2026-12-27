@@ -223,6 +223,23 @@ describe("the bots view and conversations outside Traycer", () => {
     });
   });
 
+  it("removes a saved account id from both names before dropping it from the copy", () => {
+    const { sender, place, content } = EXTERNAL_MESSAGE;
+    const copy = personRecordCopy(
+      userMessageWith("m-ext", PERSON_SENDER, content, {
+        message: {
+          ...EXTERNAL_MESSAGE,
+          sender: { ...sender, displayName: sender.accountId },
+          place: { ...place, kind: "direct", name: sender.accountId },
+        },
+      }),
+    );
+    expect(copy?.message).toMatchObject({
+      sender: { displayName: null },
+      place: { name: "Slack" },
+    });
+  });
+
   it("keeps that an event waited where nobody knows since when", () => {
     const waited = { computer: "Sam's Mac", offAt: null, onAt: 3000 };
     const event = externalMessageEventSchema.parse({

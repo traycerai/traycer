@@ -64,10 +64,11 @@ function PoolEnvironmentArmScope(): null {
       ),
     [environmentData],
   );
+  const environmentIds = useMemo(
+    () => teams.map((environment) => environment.environmentId),
+    [teams],
+  );
   const scope = useMemo(() => {
-    const environmentIds = teams.map(
-      (environment) => environment.environmentId,
-    );
     if (
       pool === null ||
       !authorized ||
@@ -82,7 +83,8 @@ function PoolEnvironmentArmScope(): null {
     if (terminals === "supported") {
       supported.add("environment.plainTerminals.subscribe");
     }
-    if (graph === "supported") {
+    // Unknown while the pool's connection is made anew: its arms go on then.
+    if (graph !== "unsupported") {
       supported.add("environment.communicationGraph.subscribe");
     }
     return {
@@ -99,7 +101,17 @@ function PoolEnvironmentArmScope(): null {
       ),
       supported,
     };
-  }, [authorized, chats, client, teams, graph, pool, terminals, viewerId]);
+  }, [
+    authorized,
+    chats,
+    client,
+    environmentIds,
+    graph,
+    pool,
+    teams,
+    terminals,
+    viewerId,
+  ]);
   // A directory that failed to load cannot certify that there are no
   // team chats. Keep any authorized rows from a previous answer usable.
   const needsDirectory =
@@ -142,9 +154,9 @@ function PoolEnvironmentArmScope(): null {
 /**
  * Whether there may be a graph arm that cannot say so itself yet. Without a team
  * environment there is none, whatever becomes of the pool's connection. With one
- * there is, until its stream can be opened; from then on each arm says itself
- * whether it delivers or was refused. A list that could not be read leaves it as
- * unknown which arms there are as one still on its way.
+ * there is, until the pool says that it serves it; from then on each arm says
+ * itself whether it delivers or was refused. A list that could not be read leaves
+ * it as unknown which arms there are as one still on its way.
  */
 function isGraphPending(known: {
   readonly viewerId: string | null;

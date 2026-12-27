@@ -727,12 +727,7 @@ describe("<TabStrip />", () => {
       originHostId: CHAT_TAB.hostId,
       docResident: false,
     });
-    const ahead = chatsAheadOf(
-      [chatRowAhead(record, {})],
-      true,
-      "viewer-1",
-      CHAT_TAB.hostId,
-    );
+    const ahead = chatsAheadOf([chatRowAhead(record, {})], true, "viewer-1");
     if (ahead === null) throw new Error("the row is the viewer's own");
     const actual = await vi.importActual<typeof import("@/lib/epic-selectors")>(
       "@/lib/epic-selectors",
