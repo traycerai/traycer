@@ -1,3 +1,4 @@
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { createResetHost, runningTurn } from "./chat-tile-reindex-host";
@@ -66,7 +67,11 @@ import type {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import {
+  setDefaultDetailedView,
+  setCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTileFindStore } from "@/stores/tile-find";
@@ -125,9 +130,11 @@ interface EyeProbe {
   readonly setWorking: (turnId: string | null) => void;
   readonly hostRecordsSend: (text: string) => void;
   readonly settleHistory: (
-    state: "new" | "unfolded" | "none",
+    state: "new" | "unfolded" | "folded" | "none",
     reconnect: boolean,
   ) => void;
+  readonly setDefaultDetailed: (value: boolean) => void;
+  readonly jumpTo: (messageId: string) => void;
   readonly chooseView: (detailed: boolean) => void;
   readonly beginLayoutSession: () => void;
   readonly endLayoutSession: () => void;
@@ -799,6 +806,18 @@ getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
 let initialKind = PARAMS.get("lateKind");
 function accessForAnswer() {
+  if (initialKind === "agent" && PARAMS.has("afterKind"))
+    return {
+      chatRole: { kind: "agent" },
+      accessVerdict: { kind: "refused", code: "agent" },
+      publication: { kind: "published" },
+    } as const;
+  if (initialKind === "set-aside")
+    return {
+      chatRole: { kind: "historical", historical: { state: "set-aside" } },
+      accessVerdict: { kind: "refused", code: "set-aside" },
+      publication: { kind: "published" },
+    } as const;
   if (initialKind === "updating") {
     return {
       chatRole: { kind: "historical", historical: { state: "updating" } },
@@ -822,7 +841,12 @@ function roleForAnswer() {
   return THREAD ? "thread" : "bot";
 }
 function botKind() {
-  if (initialKind === "missing" || initialKind === "updating") return {};
+  if (
+    initialKind === "missing" ||
+    initialKind === "set-aside" ||
+    initialKind === "updating"
+  )
+    return {};
   if (initialKind === "agent") return { chatKind: "agent" } as const;
   return { chatKind: "bot" } as const;
 }
@@ -886,20 +910,27 @@ function listChat(state: HistoryParam, revision: number): void {
 }
 listChat(HISTORY, 1);
 
-if (LEFT_AT !== null)
+function savePlace(focused: boolean, key: string) {
   saveChatTabState({
-    identity: {
-      tileInstanceId: TILE_INSTANCE_ID,
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      hostId: HOST_ID,
-    },
+    identity: chatViewPersistenceIdentity(
+      {
+        tileInstanceId: TILE_INSTANCE_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      },
+      focused,
+    ),
     mode: "free-scrolling",
-    anchorMessageId: LEFT_AT,
-    anchorRowKey: LEFT_AT,
+    anchorMessageId: key,
+    anchorRowKey: key,
     anchorIndex: null,
     offset: 0,
   });
+}
+if (LEFT_AT !== null) savePlace(PARAMS.has("savedFocused"), LEFT_AT);
+const otherPlace = PARAMS.get("otherPlace");
+if (otherPlace !== null) savePlace(!PARAMS.has("savedFocused"), otherPlace);
 
 if (DETAILED) setCourierDetailedView(CHAT_ID, true);
 
@@ -1289,7 +1320,7 @@ window.__eyeProbe = {
     currentHistoryRevision++;
     if (initialKind !== null) {
       const updating = initialKind === "updating";
-      initialKind = null;
+      initialKind = PARAMS.get("afterKind");
       if (updating) {
         liveCallbacks.onAccessPublicationChanged({
           kind: "accessPublicationChanged",
@@ -1316,6 +1347,14 @@ window.__eyeProbe = {
       });
     }
   },
+  jumpTo: (messageId) =>
+    useChatTranscriptJumpStore
+      .getState()
+      .requestTileJump(HOST_ID, CHAT_ID, TILE_INSTANCE_ID, {
+        kind: "message",
+        messageId,
+      }),
+  setDefaultDetailed: setDefaultDetailedView,
   chooseView: (detailed) => {
     setCourierDetailedView(CHAT_ID, detailed);
   },

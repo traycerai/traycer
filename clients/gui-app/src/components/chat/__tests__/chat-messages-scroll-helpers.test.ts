@@ -659,6 +659,40 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
     expect(remap([shown[0]])).toMatchObject({ key: "prompt" });
   });
 
+  it.each([0, 2])(
+    "places lost piece 17 at 18 instead of the earlier piece %i",
+    (first) => {
+      const all = Array.from({ length: 19 }, (_, i) =>
+        assistant("assistant:t:part:" + String(i), i + 1),
+      );
+      const row = {
+        rowId: "assistant:t:part:17",
+        segmentId: null,
+        screenTop: -10,
+      };
+      const messages = [all[first], all[18]];
+      const rows = rowsOf(messages);
+      const capture = captureIn("old", "missing");
+      if (!capture.reading) throw new Error("missing reading");
+      const result = placeChatReaderAnchor(
+        {
+          ...capture,
+          rows: [row],
+          reading: { ...capture.reading, row },
+          view: {
+            index: buildRowKeyToIndex(rowsOf(all)),
+            focused: false,
+            top: 0,
+          },
+        },
+        { rows, listIndex: buildRowKeyToIndex(rows), focused: true },
+        messages,
+        true,
+      );
+      expect(result[0]?.key).toBe("assistant:t:part:18");
+    },
+  );
+
   it("keeps the offset in the row while the part still has its key", () => {
     expect(placed(captureIn("text-later", "nested-block"))).toEqual([
       { key: "assistant:t#text-later", offsetInRow: 30, screenOffset: 18 },

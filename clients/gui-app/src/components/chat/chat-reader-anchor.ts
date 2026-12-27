@@ -111,12 +111,18 @@ export function placeChatReaderAnchor(
   messages: ReadonlyArray<ChatMessageModel>,
   splitLongTurns: boolean,
 ): ReadonlyArray<ReaderAnchorPlacement> {
+  const switching =
+    capture.view && focused !== undefined && capture.view.focused !== focused;
   const candidates = capture.rows.map(({ rowId, segmentId, screenTop }) => {
     const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
     const turnKey = assistantRowTurnKey(rowId);
     const firstSlice =
       turnKey === null ? rowId : assistantSliceRowId(turnKey, 0, true);
-    return { savedKey, choices: [savedKey, rowId, firstSlice], screenTop };
+    return {
+      savedKey,
+      choices: switching ? [savedKey] : [savedKey, rowId, firstSlice],
+      screenTop,
+    };
   });
   const reading = capture.reading;
   let preferred: { savedKey: string; choices: string[] } | null = null;
@@ -193,6 +199,32 @@ export function placeChatReaderAnchor(
   );
 }
 
+// Compare the old positions, not the ordinals after work was folded.
+// On a tie, prefer the continuation below the reading line.
+function nearestReply(
+  rows: readonly TranscriptListRow[],
+  before: ReadonlyMap<string, number>,
+  saved: string,
+  turn: string,
+): string | undefined {
+  const at = before.get(saved);
+  let best: string | undefined;
+  let distance = Infinity;
+  for (const row of rows) {
+    if (row.kind !== "hydrated" || assistantRowTurnKey(row.model.id) !== turn)
+      continue;
+    best ??= row.key;
+    const position = before.get(row.key) ?? before.get(row.model.id);
+    if (position === undefined || at === undefined) continue;
+    const gap = Math.abs(position - at);
+    if (gap < distance || (gap === distance && position > at)) {
+      best = row.key;
+      distance = gap;
+    }
+  }
+  return best;
+}
+
 function placementsForView(
   capture: ChatTimelineReaderAnchorCapture,
   view: {
@@ -211,18 +243,17 @@ function placementsForView(
     at.segmentId === null ? at.rowId : at.rowId + "#" + at.segmentId;
   const same = placements.find((candidate) => candidate.captureKey === saved);
   if (same) return [same, ...placements.filter((other) => other !== same)];
+  // A closed fold owns the missing rows. Keep a surviving visible row,
+  // or let the fold arrival place the reader before inventing a neighbour.
+  if (view.rows[0]?.kind === "fold") return placements;
   // The visible reply can be a different slice of this turn even when
   // none of the blocks from the work under the reader survived.
   const turn = assistantRowTurnKey(at.rowId);
   const reply =
     turn === null
       ? undefined
-      : view.rows.find(
-          (row) =>
-            row.kind === "hydrated" &&
-            assistantRowTurnKey(row.model.id) === turn,
-        );
-  const key = reply?.key ?? adjacentReadingKey(origin, saved, view.listIndex);
+      : nearestReply(view.rows, origin.index, saved, turn);
+  const key = reply ?? adjacentReadingKey(origin, saved, view.listIndex);
   if (key === undefined) return placements;
   return [
     { key, captureKey: saved, offsetInRow: 0, screenOffset: 0, reading: null },

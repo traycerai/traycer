@@ -9956,6 +9956,7 @@ function useViewSwitchFade(input: {
     // A list going away takes a settled fade with it, so nothing keeps its
     // element; a running one lets go of itself as it settles, below.
     if (node === null && fadeRef.current?.playState !== "running") {
+      fadeRef.current?.cancel();
       fadeRef.current = null;
     }
     nodeRef.current = node;

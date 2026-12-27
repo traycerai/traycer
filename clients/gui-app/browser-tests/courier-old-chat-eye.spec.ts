@@ -333,6 +333,12 @@ test.describe("the phone drawer's Detailed view row, read from the tile's own se
 
 const changes = [
   {
+    name: "notice in Detailed",
+    start: "none",
+    end: "unfolded",
+    detailed: true,
+  },
+  {
     name: "updating notice to writable bot",
     start: "unfolded",
     end: "unfolded",
@@ -365,7 +371,10 @@ for (const change of changes) {
         page,
         change.start,
         null,
-        "&uneven=32" + kind + (change.end === "new" ? "&replies" : ""),
+        "&uneven=32" +
+          kind +
+          ("detailed" in change ? "&detailed" : "") +
+          (change.end === "new" ? "&replies" : ""),
       );
       const updating = "kind" in change && change.kind === "updating";
       const editor = page
@@ -443,8 +452,9 @@ for (const change of changes) {
         { bottom, state: change.end, reconnect: "reconnect" in change },
       );
       if (updating) await expect(editor).toBeVisible();
+      const regular = change.end === "unfolded" ? REASON : "Detailed view";
       await expect(eye(page)).toHaveAccessibleName(
-        change.end === "unfolded" ? REASON : "Detailed view",
+        "detailed" in change ? "Leave detailed view" : regular,
       );
       expect(
         samples.every((s) => s.connected),
@@ -676,7 +686,7 @@ test("late facts: another window's choice during a local fade settles the curren
   }, CHAT_ID);
   await expect(toggle).toHaveAccessibleName("Leave detailed view");
   await expectDrawn(page, NEW_ROW);
-  expect(await landed.evaluate((node) => node.isConnected)).toBe(true);
+  expect(await landed.evaluate((node) => node.isConnected)).toBe(false);
   expect(
     await watch.evaluate(({ fades }) => fades.map((fade) => fade.playState)),
   ).toEqual(["idle"]);
@@ -713,3 +723,233 @@ test("late facts: the end moves once with a taller composer and stays there when
     ),
   ).toBeLessThanOrEqual(1);
 });
+
+for (const focused of [true, false]) {
+  test(`late facts: saved destination in ${focused ? "Focused" : "Detailed"} without a gesture`, async ({
+    page,
+  }) => {
+    await openOldChat(
+      page,
+      focused ? "none" : "new",
+      null,
+      "&uneven=30&replies&leftAt=message-uneven-user-12" +
+        (focused ? "&savedFocused" : ""),
+    );
+    const pane = page.getByTestId("chat-messages-scroll");
+    await expect(
+      pane.getByText("Question 29:", { exact: false }),
+    ).toBeInViewport();
+    await nextFrames(page, 12);
+    const initial = await pane.evaluateHandle((node) => node);
+    const frames = await watchText(page);
+    await page.evaluate((toFocused) => {
+      if (toFocused) window.__eyeProbe?.settleHistory("new", false);
+      else window.__eyeProbe?.setDefaultDetailed(true);
+    }, focused);
+    await expect(eye(page)).toHaveAccessibleName(
+      focused ? "Detailed view" : "Leave detailed view",
+    );
+    await nextFrames(page, 15);
+    await expect(
+      pane.getByText("Question 12:", { exact: false }),
+    ).toBeInViewport({ timeout: 2800 });
+    expect(await initial.evaluate((node) => node.isConnected)).toBe(false);
+    await frames();
+  });
+}
+
+test("late fold: the visible old rows give way to their fold", async ({
+  page,
+}) => {
+  await openOldChat(page, "folded", null, "&long=1&lateKind=missing");
+  const pane = page.getByTestId("chat-messages-scroll");
+  await expect(
+    pane.getByText("Checked step 8:", { exact: false }),
+  ).toBeInViewport();
+  await pane.hover();
+  await page.mouse.wheel(0, -2700);
+  await nextFrames(page, 16);
+  await expect(pane.getByText(NEW_ROW)).not.toBeInViewport();
+  expect(await pane.evaluate((n) => n.scrollTop)).toBeGreaterThan(20);
+  await page.evaluate(() => window.__eyeProbe?.settleHistory("folded", false));
+  await expect(eye(page)).toHaveAccessibleName("Detailed view");
+  await nextFrames(page, 20);
+  expect(await pane.evaluate((n) => n.scrollTop)).toBeLessThanOrEqual(2);
+  await expect(page.getByTestId("old-history-fold")).toBeInViewport();
+});
+
+async function watchText(page: Page) {
+  const tracker = await page.evaluateHandle(() => {
+    const blank: number[] = [];
+    const times: number[] = [];
+    let frame = 0;
+    let next = 0;
+    function sample() {
+      const pane = document.querySelector(
+        '[data-testid="chat-messages-scroll"]',
+      );
+      const rect = pane?.getBoundingClientRect();
+      const text =
+        rect &&
+        pane &&
+        Array.from(document.querySelectorAll("[data-chat-transcript] p")).some(
+          (el) => {
+            const box = el.getBoundingClientRect();
+            return (
+              el.textContent &&
+              box.bottom > rect.top &&
+              box.top < rect.bottom - 165 &&
+              el.checkVisibility({
+                opacityProperty: true,
+                visibilityProperty: true,
+              })
+            );
+          },
+        );
+      times.push(performance.now());
+      if (!text) blank.push(frame);
+      frame++;
+      next = requestAnimationFrame(sample);
+    }
+    sample();
+    return () => {
+      cancelAnimationFrame(next);
+      return {
+        frame,
+        blank,
+        durations: blank.map(
+          (i) => (times[i + 1] ?? performance.now()) - times[i],
+        ),
+      };
+    };
+  });
+  return async () => {
+    const result = await tracker.evaluate((stop) => stop());
+    expect(result.frame).toBeGreaterThan(2);
+    expect(result.blank, JSON.stringify(result)).toEqual([]);
+  };
+}
+
+test("late fold: a link waiting in the hidden tile opens the old target on return", async ({
+  page,
+}) => {
+  await openOldChat(page, "folded", null, "&long=1&lateKind=missing");
+  const pane = page.getByTestId("chat-messages-scroll");
+  await expect(
+    pane.getByText("Checked step 8:", { exact: false }),
+  ).toBeInViewport();
+  const target = pane.locator('[data-message-id="message-old-user-4"]');
+  await expect(target).not.toBeInViewport();
+  await page.evaluate(() => {
+    window.__eyeProbe?.jumpTo("message-old-user-4");
+    window.__eyeProbe?.setTileHidden(true);
+  });
+  await expect(pane).toBeHidden();
+  await page.evaluate(() => window.__eyeProbe?.settleHistory("folded", false));
+  await nextFrames(page, 6);
+  await page.evaluate(() => window.__eyeProbe?.setTileHidden(false));
+  await expect(eye(page)).toHaveAccessibleName("Detailed view");
+  await expect(target).toBeInViewport();
+  await nextFrames(page, 20);
+  await expect(target).toBeInViewport();
+});
+
+test("late fold: an open fold closes on returning from the other window's Detailed choice", async ({
+  page,
+}) => {
+  await openOldChat(page, "folded", NEW_ROW, "");
+  const fold = page.getByTestId("old-history-fold");
+  await fold.locator("button").first().click();
+  await expectDrawn(page, OLD_ROW);
+  const pane = page.getByTestId("chat-messages-scroll");
+  await pane.hover();
+  await page.mouse.wheel(0, 1400);
+  await nextFrames(page, 12);
+  const frames = await watchText(page);
+  await page.evaluate(() => window.__eyeProbe?.setDefaultDetailed(true));
+  await expect(eye(page)).toHaveAccessibleName("Leave detailed view");
+  await nextFrames(page, 10);
+  await page.evaluate(() => window.__eyeProbe?.setDefaultDetailed(false));
+  await expect(eye(page)).toHaveAccessibleName("Detailed view");
+  await expect(fold).toBeInViewport();
+  await expect(pane.getByText(OLD_ROW)).toHaveCount(0);
+  await nextFrames(page, 10);
+  await frames();
+});
+
+for (const kind of ["agent", "set-aside"] as const) {
+  test(
+    "late dock: updating becomes " + kind + " without mounting an editor",
+    async ({ page }) => {
+      await openOldChat(
+        page,
+        "unfolded",
+        null,
+        "&uneven=32&lateKind=updating&afterKind=" + kind,
+      );
+      const pane = page.getByTestId("chat-messages-scroll");
+      await expect(
+        page.getByText(/is read-only until its update finishes/),
+      ).toBeVisible();
+      await expect(
+        pane.getByText("Question 31:", { exact: false }),
+      ).toBeInViewport();
+      const frames = await watchText(page);
+      await page.evaluate(() =>
+        window.__eyeProbe?.settleHistory("unfolded", false),
+      );
+      await expect(
+        page.getByText(
+          kind === "agent"
+            ? /Workers take their work/
+            : /couldn't be updated to the new version/,
+        ),
+      ).toBeVisible();
+      await nextFrames(page, 15);
+      await expect(
+        page.getByTestId("chat-tile").locator('[contenteditable="true"]'),
+      ).toHaveCount(0);
+      expect(
+        await pane.evaluate((el) =>
+          Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop),
+        ),
+      ).toBeLessThanOrEqual(2);
+      await frames();
+    },
+  );
+}
+
+for (const moved of [false, true]) {
+  test(
+    "late facts: both saved, " +
+      (moved ? "a real scroll wins" : "the destination wins"),
+    async ({ page }) => {
+      await openOldChat(
+        page,
+        "none",
+        null,
+        "&uneven=30&replies&leftAt=message-uneven-user-12&savedFocused&otherPlace=message-uneven-user-6",
+      );
+      const pane = page.getByTestId("chat-messages-scroll");
+      await expect(
+        pane.getByText("Question 6:", { exact: false }),
+      ).toBeInViewport();
+      await nextFrames(page, 10);
+      if (moved) {
+        await pane.hover();
+        await page.mouse.wheel(0, 390);
+        await nextFrames(page, 12);
+      }
+      const original = await pane.evaluateHandle((n) => n);
+      const frames = await watchText(page);
+      await page.evaluate(() => window.__eyeProbe?.settleHistory("new", false));
+      await expect(eye(page)).toHaveAccessibleName("Detailed view");
+      await nextFrames(page, 16);
+      expect(await original.evaluate((n) => n.isConnected)).toBe(moved);
+      const destination = pane.getByText("Question 12:", { exact: false });
+      if (moved) await expect(destination).not.toBeInViewport();
+      else await expect(destination).toBeInViewport();
+      await frames();
+    },
+  );
+}

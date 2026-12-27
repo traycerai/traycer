@@ -159,7 +159,14 @@ import type {
   OrdinalRange,
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
-import { subscribeCourierViewPick } from "@/stores/courier/courier-detailed-view-store";
+import { ChatListHandoff } from "./chat-list-handoff";
+import { needsFreshChatList } from "./chat-pane-transition";
+import { useResolvedChatHistoryFact } from "@/components/courier/chat-history-fact";
+import {
+  useCourierViewChoice,
+  useDefaultDetailedView,
+  subscribeCourierViewPick,
+} from "@/stores/courier/courier-detailed-view-store";
 import { captureChatFreeScrollingOffset } from "@/components/chat/chat-scroll-restoration";
 import {
   commitChatTabStateToDurable,
@@ -2548,6 +2555,69 @@ export function ChatMessages(props: ChatMessagesProps) {
     () => chatViewPersistenceIdentity(tab, courierSkin),
     [tab, courierSkin],
   );
+  const container = useRef<HTMLDivElement>(null);
+  const committedPane = useRef(0);
+  const choice = useCourierViewChoice(props.taskId);
+  const detailed = useDefaultDetailedView();
+  const preference = choice ?? (detailed ? "detailed" : "conversation");
+  const [pane, setPane] = useState({
+    focused: courierSkin,
+    preference,
+    choice,
+    pending: false,
+    key: 0,
+    moved: false,
+  });
+  const noteReaderIntent = useCallback(() => {
+    setPane((current) =>
+      current.moved ? current : { ...current, moved: true },
+    );
+  }, []);
+  if (
+    pane.focused !== courierSkin ||
+    pane.preference !== preference ||
+    pane.choice !== choice
+  ) {
+    // A storage event may precede its index. A reversal while waiting
+    // must not turn the next automatic change into a switch.
+    const changed = preference !== pane.preference || pane.choice !== choice;
+    const pending = changed
+      ? (preference === "conversation") !== pane.focused
+      : pane.pending;
+    const switched = pane.focused !== courierSkin;
+    const fresh =
+      switched &&
+      needsFreshChatList({
+        preferenceChanged: pending,
+        jumpPending:
+          props.scrollRequest !== null || props.transcriptJumpPending === true,
+        readerMoved: pane.moved,
+        destinationHasPosition:
+          (pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity))
+            ?.mode === "free-scrolling",
+      });
+    setPane({
+      focused: courierSkin,
+      preference,
+      choice,
+      pending: !switched && pending,
+      key: pane.key + Number(fresh),
+      moved: !fresh && pane.moved,
+    });
+  }
+  // A retired list may cancel its glide in passive cleanup. The new list
+  // owns the request now, including the one cancellation for a reply quote.
+  const key = pane.key;
+  useInsertionEffect(() => {
+    committedPane.current = key;
+  }, [key]);
+  const report = props.onScrollRequestSettled;
+  const settled = useCallback(
+    (id: number, outcome: ChatScrollRequestOutcome) => {
+      if (committedPane.current === key) report?.(id, outcome);
+    },
+    [key, report],
+  );
   // The transcript's own chat, for segments that ask its live session whether
   // a shell still exists. Memoised so the provider does not re-render every
   // consumer per transcript render; `null` with no bound host, where no live
@@ -2618,7 +2688,16 @@ export function ChatMessages(props: ChatMessagesProps) {
         <ChatTranscriptProvider value={transcriptIdentity}>
           <UsedReplyNextStepsContext value={usedNextSteps}>
             <IncidentNewsContext value={incidentNews}>
-              <ChatMessagesInner {...props} identity={identity} />
+              <ChatListHandoff revision={key} container={container}>
+                <ChatMessagesInner
+                  key={key}
+                  {...props}
+                  onScrollRequestSettled={settled}
+                  identity={identity}
+                  noteReaderIntent={noteReaderIntent}
+                  transcriptContainerRef={container}
+                />
+              </ChatListHandoff>
             </IncidentNewsContext>
           </UsedReplyNextStepsContext>
         </ChatTranscriptProvider>
@@ -2628,6 +2707,8 @@ export function ChatMessages(props: ChatMessagesProps) {
 }
 
 interface ChatMessagesInnerProps extends ChatMessagesProps {
+  readonly noteReaderIntent: () => void;
+  readonly transcriptContainerRef: RefObject<HTMLDivElement | null>;
   readonly identity: ChatTabPersistenceIdentity;
 }
 
@@ -3693,6 +3774,7 @@ const subscribeToNoReaderAnchor = () => () => undefined;
 
 // eslint-disable-next-line complexity
 function ChatMessagesInner(props: ChatMessagesInnerProps) {
+  const { noteReaderIntent } = props;
   const {
     getMessageActions,
     backgroundItems,
@@ -3780,7 +3862,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const [foldArrivalsEased, setFoldArrivalsEased] = useState(0);
   if (seenOldHistoryState !== oldHistoryState) {
     setSeenOldHistoryState(oldHistoryState);
-    if (seenOldHistoryState === "unfolded" && oldHistoryState === "folded") {
+    if (oldHistoryState === "folded") {
+      // A fold already closed when the kind arrives needs placement but no animation.
+      if (seenOldHistoryState !== "unfolded")
+        setFoldArrivalsEased(foldArrivals + 1);
       setFoldArrivals(foldArrivals + 1);
     }
   }
@@ -4577,6 +4662,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, []);
   const minimapInViewRefreshRef = useRef<() => void>(() => undefined);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
+  const { transcriptContainerRef: handoffContainer } = props;
+  const attachTranscript = useCallback(
+    (node: HTMLDivElement | null) => {
+      transcriptContainerRef.current = node;
+      handoffContainer.current = node;
+    },
+    [handoffContainer],
+  );
   const fadeTarget = useTranscriptFadeTarget();
   useLayoutEffect(() => {
     if (fadeTarget === null) return undefined;
@@ -5206,23 +5299,24 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // A history notice leaving above the pane changes the viewport origin.
   // Keep a detached reader at the same screen coordinate, not merely the
   // same distance from the new top. The end latch owns bottom readers.
+  const historyState = useResolvedChatHistoryFact(taskId)?.state;
+  const priorHistory = useRef(historyState);
   const origin = readerCapture?.view;
   const [rebase, setRebase] = useState<{
     generation: number | undefined;
     delta: number;
   } | null>(null);
   useLayoutEffect(() => {
-    if (!origin || origin.focused === courierSkin) return;
+    const changed = historyState !== priorHistory.current;
+    priorHistory.current = historyState;
+    if (!origin || (!changed && origin.focused === courierSkin)) return;
     const node = chatTimelineRef.current?.getScrollableNode();
     if (!node) return;
     const delta = origin.top - node.getBoundingClientRect().top;
     setRebase({ generation: readerGeneration, delta });
-  }, [origin, courierSkin, readerGeneration]);
+  }, [origin, courierSkin, readerGeneration, historyState]);
   const shift =
-    origin &&
-    rebase &&
-    rebase.generation === readerGeneration &&
-    origin.focused !== courierSkin
+    origin && rebase && rebase.generation === readerGeneration
       ? rebase.delta
       : 0;
   const readerAnchor = useMemo(() => {
@@ -5696,6 +5790,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           readerPositionGenerationRef.current += 1;
           if (heldScreenRef.current) movingInPicture.current = true;
           navigationRestoreRecoveryRef.current = null;
+          noteReaderIntent();
           onReaderMovedRef.current?.();
           releaseParkedRow();
           pendingMeasuredFreeRestoreRef.current = null;
@@ -5750,6 +5845,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       cancelPendingRowSliceCommit,
       cancelUnissuedScrollRequest,
       resumeRestoreAfterCancellation,
+      noteReaderIntent,
       clearNavigationHighlight,
       releaseParkedRow,
       identity,
@@ -5924,6 +6020,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       cause: ChatEndNavigationCause,
       isCurrent: (() => boolean) | undefined,
     ): boolean => {
+      if (cause === "pill" || cause === "end-key" || cause === "end-request")
+        noteReaderIntent();
       cancelUnissuedScrollRequest();
       const placement = revealChatEnd(
         "tail",
@@ -5936,7 +6034,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         scrollListToEnd(animated, cause);
       return placement !== "blocked";
     },
-    [cancelUnissuedScrollRequest, revealChatEnd, scrollListToEnd],
+    [
+      cancelUnissuedScrollRequest,
+      noteReaderIntent,
+      revealChatEnd,
+      scrollListToEnd,
+    ],
   );
 
   // Render/persistence mirror of the latch's ONE live follow authority.
@@ -8788,6 +8891,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // release, no freeze: the navigation's own scroll (issued right after, via
   // issueFreeTimelineNavigation) takes over immediately regardless.
   const releaseForExplicitNavigation = useCallback((): void => {
+    noteReaderIntent();
     releaseParkedRow();
     cancelUnissuedScrollRequest();
     forgetPendingHydrationRestore(identity);
@@ -8800,6 +8904,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [
     cancelTimelineLiveFollowForUserNavigation,
     cancelUnissuedScrollRequest,
+    noteReaderIntent,
     identity,
     releaseParkedRow,
   ]);
@@ -10748,7 +10853,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           <OpenSubagentAsChatContext.Provider value={subagentDrillIn.open}>
             <LayoutClusterContextMenu>
               <div
-                ref={transcriptContainerRef}
+                ref={attachTranscript}
                 data-testid="chat-transcript-container"
                 // The conversation the lower dock's line covers: a press on the
                 // line never reaches what it hides here (`chat-lower-dock.tsx`).

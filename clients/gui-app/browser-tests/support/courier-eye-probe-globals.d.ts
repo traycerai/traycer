@@ -13,9 +13,11 @@ interface Window {
     readonly setWorking: (turnId: string | null) => void;
     readonly hostRecordsSend: (text: string) => void;
     readonly settleHistory: (
-      state: "new" | "unfolded" | "none",
+      state: "new" | "unfolded" | "folded" | "none",
       reconnect: boolean,
     ) => void;
+    readonly setDefaultDetailed: (value: boolean) => void;
+    readonly jumpTo: (messageId: string) => void;
     readonly chooseView: (detailed: boolean) => void;
     readonly beginLayoutSession: () => void;
     readonly endLayoutSession: () => void;
