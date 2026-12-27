@@ -106,6 +106,10 @@ test("unfolded opens as the conversation with every old row drawn: disabled eye,
   await page.keyboard.press("Space");
   await eye(page).click({ force: true });
   await expect(eye(page)).toBeDisabled();
+  // The click leaves the pointer on the eye. Move beyond the tooltip’s hover
+  // area so the next hover must open a new hint.
+  await page.mouse.move(0, 0, { steps: 5 });
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await eye(page).hover();
   await expect(page.getByRole("tooltip")).toHaveText(REASON);
   await expectDrawn(page, OLD_ROW);
