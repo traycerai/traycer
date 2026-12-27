@@ -45,6 +45,21 @@ it("cuts and pastes a picture selected on its own", () => {
   expect(editor.getJSON()).toEqual(passage);
 });
 
+it("leaves the chat selection intact when pasting only a page picture", () => {
+  const source = page("task");
+  const clip = clipboard();
+  source.commands.setContent(passage);
+  source.commands.setNodeSelection(source.state.doc.child(0).nodeSize);
+  clip.send(source, "copy");
+  const chat = composer();
+  chat.commands.setContent("keep this draft");
+  chat.commands.setTextSelection({ from: 6, to: 10 });
+  const { doc, selection } = chat.state;
+  clip.send(chat, "paste");
+  expect(chat.state.doc.eq(doc)).toBe(true);
+  expect(chat.state.selection.eq(selection)).toBe(true);
+});
+
 it("retains a picture inside a table cell", () => {
   const editor = page("task");
   const clip = clipboard();
