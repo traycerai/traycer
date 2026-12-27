@@ -8,6 +8,7 @@ import {
   ROLE_CHANGE_HOST_ID,
 } from "@/components/chat-role-change/__tests__/role-change-rig";
 import {
+  holdConnection,
   useAskSupportedChanges,
   useSupportedChanges,
 } from "@/lib/chat-role-change/supported-changes";
@@ -155,6 +156,25 @@ describe("supported role changes", () => {
     expect(support.result.current).toBeNull();
     rig.serveOnly(["epic.previewChatRoleChange", "epic.changeChatRole"]);
     await waitFor(() => expect(support.result.current).not.toBeNull());
+  });
+
+  it("holds the connection for a press, but not for one that is over", async () => {
+    const rig = await makeRoleChangeRig([parent, worker]);
+    const support = renderHook(() => useTaskSupport(rig.epicId), {
+      wrapper: rig.wrapper,
+    });
+    await waitFor(() => expect(support.result.current).not.toBeNull());
+    const over = new AbortController();
+    const connection = holdConnection(ROLE_CHANGE_HOST_ID, over.signal);
+    support.unmount();
+    expect(connection?.aborted).toBe(false);
+    over.abort();
+    expect(connection?.aborted).toBe(true);
+    const next = renderHook(() => useTaskSupport(rig.epicId), {
+      wrapper: rig.wrapper,
+    });
+    await waitFor(() => expect(next.result.current).not.toBeNull());
+    expect(holdConnection(ROLE_CHANGE_HOST_ID, over.signal)).toBeNull();
   });
 
   it("does not ask when the computer is off", async () => {

@@ -46,6 +46,7 @@ import { invalidateCloudChatList } from "@/lib/chats/cloud-chat-list-cache";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { waitUnlessAborted } from "@/lib/wait-unless-aborted";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -386,7 +387,7 @@ async function settle(
       }
       if (isNews) await readListsAgain(press);
       show(true);
-      await sleep(AGAIN_AFTER_MS, AbortSignal.any([over, allShown.signal]));
+      await pause(AbortSignal.any([over, allShown.signal]));
     }
   } finally {
     stopFollowing?.();
@@ -769,22 +770,14 @@ async function readListsAgain(press: Press): Promise<void> {
       { cancelRefetch: false },
     ),
   );
-  await Promise.race([Promise.all(reads), sleep(AGAIN_AFTER_MS, over)]);
+  await Promise.race([Promise.all(reads), pause(over)]);
 }
 
-/** Resolves after the time, or at once when `signal` is aborted. */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve();
-      return;
-    }
-    const wake = (): void => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", wake);
-      resolve();
-    };
-    const timer = setTimeout(wake, ms);
-    signal.addEventListener("abort", wake);
-  });
+/** Resolves after a pause, or at once when `signal` is aborted. */
+async function pause(signal: AbortSignal): Promise<void> {
+  try {
+    await waitUnlessAborted(AGAIN_AFTER_MS, signal, "Nothing to wait for");
+  } catch {
+    // Who waits looks at the signal itself.
+  }
 }
