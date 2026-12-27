@@ -7,15 +7,12 @@ import {
   ARTIFACT_OBJECT_SPAN_BYTES,
   sandboxArtifactRepresentationId,
 } from "@traycer-clients/shared/platform/sandbox-artifacts";
-import { hostAnswerMissing } from "@traycer-clients/shared/host-client/host-answer-missing";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { isArtifactPath } from "./artifact-address";
 import {
   buildArtifactDocument,
   buildMissingPageDocument,
   buildUnreachablePageDocument,
-  isPlainHtmlPage,
   type ArtifactDocumentOptions,
 } from "./artifact-document";
 import {
@@ -180,18 +177,6 @@ function unavailable(reason: string, status: 404 | 503): Unavailable {
   return { kind: "unavailable", reason, status };
 }
 
-function failedRead(error: unknown, document: boolean): Unavailable {
-  // A refused document gets the same manual retry as a missing object.
-  // A dropped connection never answered the question.
-  if (
-    document &&
-    error instanceof HostRpcError &&
-    (error.code === "FORBIDDEN" || !hostAnswerMissing(error))
-  )
-    return unavailable("missing", 404);
-  return unavailable("failed", 503);
-}
-
 type HostObjectRefusal = Extract<
   EpicReadArtifactObjectResponse,
   { kind: "unavailable" }
@@ -276,10 +261,7 @@ export class ArtifactServer {
   private readonly lifetime = new AbortController();
   private readonly readSignal = this.lifetime.signal;
   private missingPageBytes: Uint8Array | null = null;
-  private readonly unreadablePages = new Map<
-    "waiting" | "unreachable",
-    Uint8Array
-  >();
+  private unreachablePageBytes: Uint8Array | null = null;
 
   constructor(private readonly options: ArtifactServerOptions) {
     if (options.treePath !== "" && !isArtifactPath(options.treePath)) {
@@ -306,7 +288,7 @@ export class ArtifactServer {
     this.pending.clear();
     this.cacheBytes = 0;
     this.missingPageBytes = null;
-    this.unreadablePages.clear();
+    this.unreachablePageBytes = null;
   }
 
   async serve(request: ArtifactServeRequest): Promise<ArtifactServeResult> {
@@ -407,13 +389,7 @@ export class ArtifactServer {
       if (!Object.hasOwn(HOST_OBJECT_REFUSAL, document.reason)) {
         return document;
       }
-      const waiting =
-        document.reason !== "missing" && isPlainHtmlPage(this.options.document);
-      return this.unreachablePage(
-        offset,
-        request.length,
-        waiting ? "waiting" : "unreachable",
-      );
+      return this.unreachablePage(offset, request.length);
     }
     if (document.sourceSize !== file.entry.byteLength) {
       return unavailable("invalid-span", 503);
@@ -459,26 +435,25 @@ export class ArtifactServer {
     return this.standInPage(this.missingPageBytes, offset, length, "missing");
   }
 
-  private unreachablePage(
-    offset: number,
-    length: number,
-    role: "waiting" | "unreachable",
-  ): ArtifactServeResult {
-    let bytes = this.unreadablePages.get(role);
-    if (bytes === undefined) {
-      bytes = new TextEncoder().encode(
-        buildUnreachablePageDocument(this.options.document, role),
-      );
-      this.unreadablePages.set(role, bytes);
-    }
-    return this.standInPage(bytes, offset, length, role);
+  private unreachablePage(offset: number, length: number): ArtifactServeResult {
+    // Composed once, like the missing page, and for the same reason: it says
+    // the same thing however the read failed and whichever page asked.
+    this.unreachablePageBytes ??= new TextEncoder().encode(
+      buildUnreachablePageDocument(this.options.document),
+    );
+    return this.standInPage(
+      this.unreachablePageBytes,
+      offset,
+      length,
+      "unreachable",
+    );
   }
 
   private standInPage(
     bytes: Uint8Array,
     offset: number,
     length: number,
-    status: "missing" | "waiting" | "unreachable",
+    status: "missing" | "unreachable",
   ): ArtifactServeResult {
     // The native v1 response has no 416 variant; a range past EOF maps to 404.
     if (offset > bytes.length) return unavailable("invalid-range", 404);
@@ -508,7 +483,7 @@ export class ArtifactServer {
     request: ArtifactServeRequest,
   ): ArtifactServeResult {
     return /\.html?$/i.test(request.path)
-      ? this.unreachablePage(request.offset, request.length, "unreachable")
+      ? this.unreachablePage(request.offset, request.length)
       : unavailable("failed", 503);
   }
 
@@ -671,7 +646,7 @@ export class ArtifactServer {
         appLogger.warn("[artifact] object read threw", {
           error: describeLogError(error),
         });
-        return failedRead(error, file.compose);
+        return unavailable("failed", 503);
       }
       this.readSignal.throwIfAborted();
       if (bound?.isCurrent() === false) return unavailable("failed", 503);

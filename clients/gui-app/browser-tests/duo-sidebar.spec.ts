@@ -18,6 +18,8 @@ const showButton = (page: Page) => page.getByTestId("mobile-sidebar-button");
 const taskRows = (page: Page) => strip(page).getByTestId("mobile-nav-task-row");
 /** How long the finger rests after its move before it lifts, in seconds. */
 const REST_S = 0.2;
+/** In the content beside the sidebar, below the grip. */
+const BESIDE_EDGE = { x: 10, y: 440 };
 
 /** Turns the screen, whose clock column is at the right only on its side. */
 async function turn(page: Page, upright: boolean): Promise<void> {
@@ -48,15 +50,15 @@ async function stripWidth(page: Page): Promise<number> {
 }
 
 /**
- * Puts a finger on the sidebar's edge and drags it by `deltaX`, leaving it
- * down; the answer lifts it. The press is 10px into the content beside the
- * sidebar, where the handle's press area reaches, clear of the rows' controls.
+ * Puts a finger `from` the sidebar's edge and drags it by `deltaX`, leaving it
+ * down; the answer lifts it.
  * The lift is a rest after the move in the events' own timestamps, as
  * `swipeHorizontally` does: lifted sooner, Chrome is left gliding and the next
  * tap only stops the glide.
  */
 async function holdSidebarEdge(
   page: Page,
+  from: { readonly x: number; readonly y: number },
   deltaX: number,
 ): Promise<() => Promise<void>> {
   const edge = await strip(page).evaluate(
@@ -66,12 +68,12 @@ async function holdSidebarEdge(
   const startedAt = Date.now() / 1000;
   await cdp.send("Input.dispatchTouchEvent", {
     type: "touchStart",
-    touchPoints: [{ x: edge + 10, y: 400 }],
+    touchPoints: [{ x: edge + from.x, y: from.y }],
     timestamp: startedAt,
   });
   await cdp.send("Input.dispatchTouchEvent", {
     type: "touchMove",
-    touchPoints: [{ x: edge + 10 + deltaX, y: 400 }],
+    touchPoints: [{ x: edge + from.x + deltaX, y: from.y }],
     timestamp: startedAt + 0.05,
   });
   return async () => {
@@ -123,14 +125,14 @@ test("a finger widens the docked sidebar, and the width is kept", async ({
   await expect.poll(() => stripWidth(page)).toBe(240);
   expect(await contentWidth(page)).toBe(628);
 
-  const releaseWider = await holdSidebarEdge(page, 100);
+  const releaseWider = await holdSidebarEdge(page, BESIDE_EDGE, 100);
   await expect.poll(() => stripWidth(page)).toBe(340);
   expect(await contentWidth(page)).toBe(528);
   await releaseWider();
 
   // Far past the sidebar's maximum, which leaves the content more than 384:
   // held there, and after the release.
-  const releaseFarPast = await holdSidebarEdge(page, 400);
+  const releaseFarPast = await holdSidebarEdge(page, BESIDE_EDGE, 400);
   await expect.poll(() => stripWidth(page)).toBe(400);
   expect(await contentWidth(page)).toBe(468);
   await releaseFarPast();
@@ -141,6 +143,26 @@ test("a finger widens the docked sidebar, and the width is kept", async ({
   await expect(showButton(page)).toBeVisible();
   await showButton(page).tap();
   await expect.poll(() => stripWidth(page)).toBe(400);
+});
+
+test("a finger that lands on the rows' side of the grip still drags the edge", async ({
+  page,
+}, testInfo) => {
+  await showButton(page).tap();
+  await expect.poll(() => stripWidth(page)).toBe(240);
+  const grip = await page
+    .getByTestId("phone-strip-resize-grip")
+    .evaluate((node) => {
+      const { top, height } = node.getBoundingClientRect();
+      return top + height / 2;
+    });
+  await page.screenshot({ path: testInfo.outputPath("grip.png") });
+
+  const release = await holdSidebarEdge(page, { x: -16, y: grip + 40 }, 80);
+  await expect.poll(() => stripWidth(page)).toBe(320);
+  await page.screenshot({ path: testInfo.outputPath("dragging.png") });
+  await release();
+  await expect.poll(() => stripWidth(page)).toBe(320);
 });
 
 test("a swipe carries the sidebar over the content and a task pick closes it", async ({

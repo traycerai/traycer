@@ -35,7 +35,7 @@ export interface ArtifactDocumentOptions {
 }
 
 /** Canvas boards report their links to the app; plain html pages follow them. */
-export function isPlainHtmlPage(options: ArtifactDocumentOptions): boolean {
+function isPlainHtmlPage(options: ArtifactDocumentOptions): boolean {
   return options.canvas !== true || options.canvasLinks === "native";
 }
 
@@ -69,9 +69,8 @@ export function buildMissingPageDocument(
  */
 export function buildUnreachablePageDocument(
   options: ArtifactDocumentOptions,
-  role: "waiting" | "unreachable",
 ): string {
-  return composeArtifactDocument("", options, role);
+  return composeArtifactDocument("", options, "unreachable");
 }
 
 /**

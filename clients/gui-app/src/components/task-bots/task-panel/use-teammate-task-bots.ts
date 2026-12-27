@@ -1,3 +1,6 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { uniteTaskChats } from "@/lib/chats/compose-task-chat-list";
 import { useEnvironmentArmChatState } from "@/hooks/environment/use-environment-arms";
 import {
   filterDeletedCloudChats,
@@ -8,6 +11,7 @@ import { createContext, useMemo } from "react";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   useCloudChatHasCloudAuthorization,
+  useCloudChatViewerId,
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -157,10 +161,25 @@ export function useRailTeammates(
 ) {
   const client = useEpicSessionHostClient();
   const authorized = useCloudChatHasCloudAuthorization();
+  // The pool serves listCloudChats only for drafts. For a task its
+  // listChatRecords snapshot already includes the visible collaborators.
+  const pool = useEpicSessionHostId() === POOL_HOST_ID;
+  const viewer = useCloudChatViewerId();
+  const poolRows = useMaybeEpicStore(
+    (s) =>
+      pool &&
+      s.epicId === epicId &&
+      viewer.length > 0 &&
+      s.poolChatList?.viewerUserId === viewer &&
+      !s.chatRecordListFailed
+        ? s.poolChatList.chats
+        : null,
+    null,
+  );
   const query = useCloudChatList({
     client,
     taskId: epicId,
-    enabled: epicId.length > 0,
+    enabled: !pool && epicId.length > 0,
   });
   const team = useEnvironmentArmChatState(epicId);
   const deletions = useCloudChatDeletions();
@@ -173,17 +192,34 @@ export function useRailTeammates(
   }, [keys, opening]);
   const legacy = query.error?.code === "E_HOST_UNSUPPORTED";
   const failed =
-    !authorized || team.discoveryFailed || (query.isError && !legacy);
+    !authorized || team.discoveryFailed || (!pool && query.isError && !legacy);
   let status: BotListStatus = "pending";
   if (failed) status = "failed";
-  else if (team.settled && (query.isSuccess || legacy)) status = "complete";
+  else if (
+    team.settled &&
+    (pool ? poolRows !== null : query.isSuccess || legacy)
+  )
+    status = "complete";
   // A disabled query or a refused refresh can retain the previous data.
   // The team arm is separately authorized and can answer before the viewer.
   const rows = useMemo(() => {
     if (!authorized) return [];
+    if (pool)
+      return filterDeletedCloudChats(
+        uniteTaskChats(poolRows ?? [], team.chats),
+        deletions,
+      );
     if (query.isSuccess) return query.data.chats;
     return filterDeletedCloudChats(team.chats, deletions);
-  }, [authorized, query.isSuccess, query.data, team.chats, deletions]);
+  }, [
+    authorized,
+    pool,
+    poolRows,
+    query.isSuccess,
+    query.data,
+    team.chats,
+    deletions,
+  ]);
   const bots = useMemo(
     () => teammateTaskBots(rows, recorded),
     [rows, recorded],
