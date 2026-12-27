@@ -554,10 +554,8 @@ interface HostEvidence {
    * Blocks unauthenticated raw sockets (`hostInstanceId === undefined`, such as
    * `ws-rpc-client`'s `LocalHostLiveness`) from counting as live sessions after
    * `final-stop` until an authenticated replacement `OPEN_ACK` arrives. Kept
-   * separate from `finalStop` so a local `ensure` returning `ok` (including
-   * during the old host's shutdown drain before `/rpc` closes) moves the lease
-   * to `connecting` without letting a lingering raw `/rpc` socket promote it
-   * to `ready`.
+   * separate from `finalStop` because a successful local launch can clear
+   * that flag without proving a session or resetting the silence deadline.
    */
   awaitingAuthenticatedSession: boolean;
   /**
@@ -1482,16 +1480,21 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * lifecycle and a resting one may have no session for as long as it sleeps.
    */
   private armPostSessionCeiling(hostId: string): void {
-    const host = this.fleet.hosts.find((entry) => entry.hostId === hostId);
-    if (
-      host === undefined ||
-      host.kind === "sandbox" ||
-      this.hasLiveSession(hostId)
-    )
-      return;
+    // Draining sockets were already counted at the final stop.
+    if (this.evidence.get(hostId)?.awaitingAuthenticatedSession) return;
+    if (this.hasLiveSession(hostId)) return;
+    this.recordLastSessionLoss(hostId);
+  }
+
+  private recordLastSessionLoss(hostId: string): void {
+    if (hostId === POOL_HOST_ID) return;
+    // A window can lose a session before the first directory answer. Retain
+    // the original deadline until that answer identifies the computer.
+    if (this.hasFleetAnswer) {
+      const host = this.fleet.hosts.find((entry) => entry.hostId === hostId);
+      if (host === undefined || host.kind === "sandbox") return;
+    }
     const evidence = this.hostEvidence(hostId);
-    // A draining socket after final-stop was already excluded from liveness.
-    if (evidence.awaitingAuthenticatedSession) return;
     evidence.sessionDeadline ??=
       this.options.clock.now() + EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
   }
@@ -1888,6 +1891,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     const evidence = this.hostEvidence(hostId);
     if (evidence.stoppedHostInstanceIds.has(hostInstanceId)) return;
+    const hadSession = this.hasLiveSession(hostId);
     evidence.stoppedHostInstanceIds.add(hostInstanceId);
     if (this.departures.has(hostId)) this.departures.set(hostId, null);
     // Only a currently authenticated replacement can outweigh the notice.
@@ -1895,6 +1899,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (!this.hasMatchingLiveSession(hostId, true)) {
       evidence.finalStop = true;
       evidence.awaitingAuthenticatedSession = true;
+      // The stop invalidates all remaining sockets now. A successful local
+      // launch alone cannot keep this computer connecting indefinitely.
+      if (hadSession) this.recordLastSessionLoss(hostId);
       evidence.finalStopEnsureHoldUntil =
         this.options.clock.now() + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
     }
@@ -2002,8 +2009,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const present = new Map(
       this.fleet.hosts.map((entry) => [entry.hostId, entry]),
     );
-    for (const hostId of Array.from(this.evidence.keys())) {
-      if (!present.has(hostId)) this.evidence.delete(hostId);
+    for (const [hostId, evidence] of this.evidence) {
+      const host = present.get(hostId);
+      if (host === undefined) this.evidence.delete(hostId);
+      else if (host.kind === "sandbox") evidence.sessionDeadline = null;
     }
     for (const hostId of Array.from(this.seenTombstoneIds.keys())) {
       if (!present.has(hostId)) this.seenTombstoneIds.delete(hostId);

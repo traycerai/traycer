@@ -2985,6 +2985,46 @@ describe("SelectionAuthorityEngineImpl - hasFleetAnswer distinguishes an answere
     authority.dispose();
   });
 
+  it("keeps an early session loss only for computers confirmed by the first fleet answer", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: { identityGeneration: 0, localHostId: null, hosts: [] },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine, fleet } = authority;
+    const incarnation = attachReporter(engine, "window");
+    for (const id of ["computer", "sandbox", "absent"]) {
+      establish(authority, incarnation, id, id);
+      engine.ingestEvidence(
+        "window",
+        incarnation,
+        sessionEvidence(id, id, "lost", clock.now()),
+      );
+    }
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    const hosts = [
+      fleetHost("computer", "remote"),
+      { hostId: "sandbox", kind: "sandbox", teamOwned: false, route: "relay" },
+    ] as const;
+    fleet.publish(0, null, hosts);
+    expect(findLease(engine.snapshot().leases, "computer")?.status).toBe(
+      "connecting",
+    );
+    clock.advance(1);
+    expect(findLease(engine.snapshot().leases, "computer")?.status).toBe(
+      "dead",
+    );
+    expect(findLease(engine.snapshot().leases, "sandbox")?.status).toBe(
+      "connecting",
+    );
+    fleet.publish(0, null, [...hosts, fleetHost("absent", "remote")]);
+    expect(findLease(engine.snapshot().leases, "absent")?.status).toBe(
+      "connecting",
+    );
+    authority.dispose();
+  });
+
   it("a cold start whose first answer is an empty fleet drops a late verdict", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
@@ -9517,7 +9557,7 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     authority.dispose();
   });
 
-  it("re-schedules local ensure across 30 s holds when an ok lands while the stopping host is still draining, then settles without promoting unscoped local-ws sockets", async () => {
+  it("paces local startup after final stop until an authenticated session replaces the draining sockets", async () => {
     const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
@@ -9591,8 +9631,8 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
     await ensure.resolveDeferred();
     expect(ensure.calls.count).toBe(4);
 
-    // Host is back when the next 30 s hold expires (> 90 s after final-stop): ensure returns ok and settles,
-    // while an unscoped /rpc socket opened before OPEN_ACK still cannot promote the lease to ready.
+    // After the deadline, neither a successful local launch nor a raw /rpc
+    // socket can bring this lease back before OPEN_ACK.
     clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
     expect(ensure.calls.count).toBe(5);
     await ensure.resolve(true);
@@ -9605,19 +9645,27 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
       at: clock.now(),
     });
     expect(ensure.calls.count).toBe(5);
-    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("connecting");
+    expect(findLease(engine.snapshot().leases, "L")).toMatchObject({
+      status: "dead",
+      dead: { reason: "offline" },
+    });
     expect(serving(authority)).toEqual({ kind: "pool" });
 
-    // Advancing another full hold fires no further ensure once settled.
-    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+    // A launch without a session draws one more request after the hold.
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS - 1);
     expect(ensure.calls.count).toBe(5);
+    clock.advance(1);
+    expect(ensure.calls.count).toBe(6);
+    await ensure.resolve(true);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
 
     // Only an authenticated replacement OPEN_ACK lifts the fence and restores readiness.
     establish(authority, window, "L", "instance-2");
     expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
     clock.advance(RETURN_TO_TARGET_STABILITY_MS);
     expect(serving(authority)).toEqual(OWN);
-    expect(ensure.calls.count).toBe(5);
+    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+    expect(ensure.calls.count).toBe(6);
 
     authority.dispose();
   });
