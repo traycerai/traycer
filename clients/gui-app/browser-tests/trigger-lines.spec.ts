@@ -7,6 +7,8 @@ import { expectAnswersHoldPlaces } from "./support/held-answers.ts";
 const SHOTS_DIR = process.env.TRIGGER_LINES_SHOTS_DIR;
 const WIDTHS = [390, 1152] as const;
 const WATCHED = "All projects · Issue created · All levels";
+const SENTRY_STANDING_LABEL =
+  "Allow this bot to set up alerts for this Sentry organization";
 
 interface Box {
   readonly x: number;
@@ -67,11 +69,14 @@ async function expectInColumn(target: Locator): Promise<void> {
   expect(sides.overflow).toBeLessThanOrEqual(0);
 }
 
-/** The card's three buttons, left to right on one row, inside it. */
-async function expectOneRow(card: Locator): Promise<ReadonlyArray<Box>> {
+/** The card's answers stay inside it; the long service label wraps on phones. */
+async function expectAnswerLayout(
+  card: Locator,
+  width: number,
+): Promise<ReadonlyArray<Box>> {
   const outer = await boxOf(card);
   const boxes = await Promise.all(
-    ["Not now", "Always allow", "Allow"].map((name) =>
+    ["Not now", SENTRY_STANDING_LABEL, "Allow"].map((name) =>
       boxOf(card.getByRole("button", { name, exact: true })),
     ),
   );
@@ -79,12 +84,28 @@ async function expectOneRow(card: Locator): Promise<ReadonlyArray<Box>> {
     expect(box.x).toBeGreaterThanOrEqual(outer.x);
     expect(box.x + box.width).toBeLessThanOrEqual(outer.x + outer.width);
     expect(box.y + box.height).toBeLessThanOrEqual(outer.y + outer.height);
-    if (index === 0) continue;
-    const before = boxes[index - 1];
-    expect(box.x).toBeGreaterThanOrEqual(before.x + before.width);
-    expect(
-      Math.abs(box.y + box.height / 2 - (before.y + before.height / 2)),
-    ).toBeLessThanOrEqual(1);
+    if (width > 390 && index > 0) {
+      const before = boxes[index - 1];
+      expect(box.x).toBeGreaterThanOrEqual(before.x + before.width);
+      expect(
+        Math.abs(box.y + box.height / 2 - (before.y + before.height / 2)),
+      ).toBeLessThanOrEqual(1);
+    }
+  }
+  if (width === 390) {
+    expect(boxes[1].height).toBeGreaterThan(boxes[2].height);
+    for (let left = 0; left < boxes.length; left += 1) {
+      for (let right = left + 1; right < boxes.length; right += 1) {
+        const a = boxes[left];
+        const b = boxes[right];
+        const overlaps =
+          a.x < b.x + b.width &&
+          a.x + a.width > b.x &&
+          a.y < b.y + b.height &&
+          a.y + a.height > b.y;
+        expect(overlaps).toBe(false);
+      }
+    }
   }
   return boxes;
 }
@@ -180,23 +201,23 @@ for (const [view, role, detailed] of [
   ["bot", "region", "0"],
   ["Detailed", "group", "1"],
 ] as const) {
-  test(`${view} view: the three answers share a row, and Always allow adds the trigger`, async ({
+  test(`${view} view: the answers fit and the standing label wraps on a phone`, async ({
     page,
   }) => {
     await resize(page, 1152);
     await open(page, `scene=ask&detailed=${detailed}`);
     const card = page.getByRole(role, { name: "Proposed trigger" });
-    await expectOneRow(card);
+    await expectAnswerLayout(card, 1152);
     await saveShot(page, `ask-${detailed}-1152.png`);
 
     await resize(page, 390);
-    const boxes = await expectOneRow(card);
+    const boxes = await expectAnswerLayout(card, 390);
     if (detailed === "0") {
       for (const box of boxes) expect(box.height).toBeGreaterThanOrEqual(44);
     }
     await saveShot(page, `ask-${detailed}-390.png`);
 
-    await card.getByRole("button", { name: "Always allow" }).click();
+    await card.getByRole("button", { name: SENTRY_STANDING_LABEL }).click();
     await expect(page.getByText("Trigger added")).toBeVisible();
   });
 }
@@ -210,7 +231,7 @@ test("the answers keep their row where Not now fails", async ({ page }) => {
 
   await expect(card.getByText("Couldn’t dismiss")).toBeVisible();
   await nextFrames(page, 2);
-  await expectOneRow(card);
+  await expectAnswerLayout(card, 390);
   await saveShot(page, "ask-dismiss-failed-390.png");
 });
 
@@ -224,19 +245,19 @@ for (const width of WIDTHS) {
       {
         name: "once the person may add",
         op: "mentions.list",
-        adding: ["Allow", "Always allow"],
+        adding: ["Allow", SENTRY_STANDING_LABEL],
         right: "may",
       },
       {
         name: "once the person may not add",
         op: "mentions.list",
-        adding: ["Allow", "Always allow"],
+        adding: ["Allow", SENTRY_STANDING_LABEL],
         right: "may_not",
       },
       {
-        name: "once Always allow may be offered",
+        name: "once standing Sentry permission may be offered",
         op: "standing.list",
-        adding: ["Always allow", "Allow"],
+        adding: [SENTRY_STANDING_LABEL, "Allow"],
         right: "may",
       },
     ] as const) {
@@ -283,7 +304,7 @@ for (const width of WIDTHS) {
         card.getByRole("button", { name: "Allow", exact: true }),
       ).toBeEnabled();
       await nextFrames(page, 2);
-      for (const answer of await expectOneRow(card)) {
+      for (const answer of await expectAnswerLayout(card, width)) {
         expect(answer.y).toBeGreaterThanOrEqual(stood.y + stood.height);
       }
     });
