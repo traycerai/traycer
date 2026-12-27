@@ -104,6 +104,7 @@ function line(conversations: ReadonlyArray<Conversation>): ActivityLine {
     (sum, item) => sum + item.unanswered,
     0,
   );
+  const failed = conversations.reduce((sum, item) => sum + item.failed, 0);
   return {
     id: "activity-line",
     day: 0,
@@ -113,9 +114,9 @@ function line(conversations: ReadonlyArray<Conversation>): ActivityLine {
     conversations: [...conversations],
     answered,
     unanswered,
-    count: answered + unanswered,
+    count: conversations.reduce((sum, item) => sum + item.count, 0),
     active: 0,
-    failed: 0,
+    failed,
     complete: true,
   };
 }
@@ -189,6 +190,76 @@ describe("OutsideActivityView", () => {
     expect(
       screen.getByRole("button", { name: "Not answered 7,655" }),
     ).toBeTruthy();
+  });
+
+  it("shows and selects Not sent only when failed posts exist", async () => {
+    const noFailures = line([ANSWERED, UNANSWERED]);
+    const onFilter = vi.fn<(filter: OutsideActivityFilter) => void>();
+    const view = renderView(
+      <OutsideActivityView
+        node={NODE}
+        line={noFailures}
+        onFilter={onFilter}
+        onDemand={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Not sent/ })).toBeNull();
+
+    const failed = {
+      ...ANSWERED,
+      id: "failed-row",
+      name: "Failed thread",
+      count: 1,
+      answered: 0,
+      unanswered: 0,
+      failed: 1,
+    };
+    const failedLine = line([
+      { ...ANSWERED, answered: 9, count: 9 },
+      { ...UNANSWERED, unanswered: 33, count: 33 },
+      failed,
+    ]);
+    view.rerender(
+      <OutsideActivityView
+        node={NODE}
+        line={failedLine}
+        onFilter={onFilter}
+        onDemand={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "All 43" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Answered 9" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Not answered 33" }),
+    ).toBeTruthy();
+    const notSent = screen.getByRole("button", { name: "Not sent 1" });
+    expect(notSent.className).toContain("text-destructive");
+    fireEvent.click(notSent);
+    expect(onFilter).toHaveBeenLastCalledWith("failed");
+
+    view.rerender(
+      <OutsideActivityView
+        node={{ ...NODE, filter: "failed" }}
+        line={failedLine}
+        onFilter={onFilter}
+        onDemand={vi.fn()}
+      />,
+    );
+    await settleLegendList();
+    expect(screen.getByRole("button", { name: /Failed thread/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Alex/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Priya/ })).toBeNull();
+    view.rerender(
+      <OutsideActivityView
+        node={{ ...NODE, filter: "failed" }}
+        line={noFailures}
+        onFilter={onFilter}
+        onDemand={vi.fn()}
+      />,
+    );
+    expect(onFilter).toHaveBeenLastCalledWith("all");
+    expect(screen.queryByRole("button", { name: /Not sent/ })).toBeNull();
   });
 
   it("renames a restored activity title from the live Epic bot record", () => {

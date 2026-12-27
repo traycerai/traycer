@@ -24,6 +24,7 @@ import {
   ConnectorPostFiles,
   ConnectorPostMark,
 } from "@/components/chat/segments/connector-post-mark";
+import { ActivityTabContentContext } from "@/components/courier/outside-activity-context";
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -464,6 +465,35 @@ describe("ConnectorPostMark, on a post that did not go out", () => {
     renderInBotChat(mark(cause, true));
 
     expect(buttonNames()).toEqual(buttons);
+  });
+
+  it("uses the activity failure wording and keeps retry available in a tab", () => {
+    computer({});
+    takesPresses();
+
+    renderInBotChat(
+      <ActivityTabContentContext value>
+        {mark("no_answer", true)}
+      </ActivityTabContentContext>,
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Not sent · Slack didn’t respond",
+    );
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("does not add a reason for an unclassified failed post in a tab", () => {
+    renderInBotChat(
+      <ActivityTabContentContext value>
+        <ConnectorPostMark
+          blockId="block-1"
+          post={{ ...FAILED, cause: null, reason: null }}
+        />
+      </ActivityTabContentContext>,
+    );
+
+    expect(screen.getByRole("alert").textContent).toBe("Not sent");
   });
 
   it.each([
