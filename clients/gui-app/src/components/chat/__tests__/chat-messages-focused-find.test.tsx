@@ -1,6 +1,9 @@
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { posted } from "@/components/courier/__tests__/courier-outside-folds-support";
+import {
+  ENG,
+  posted,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
 import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
 import type { ChatFindAdapter } from "@/components/chat/chat-find";
 import {
@@ -314,8 +317,8 @@ describe("find in a bot's focused view", () => {
     ).toEqual(["false", "true"]);
   });
 
-  it("finds and opens the oldest event beyond four closed-line previews", async () => {
-    const arrivals = Array.from({ length: 5 }, (_unused, index) =>
+  it("opens a conversation omitted from a single channel’s three previews", async () => {
+    const arrivals = Array.from({ length: 4 }, (_, index) =>
       activityArrival(index + 1),
     );
     const [target, neighbor] = arrivals;
@@ -330,6 +333,55 @@ describe("find in a bot's focused view", () => {
     expect(unit?.textContent).toContain("Incident 1");
     expect(rowOf(target.id)?.contains(unit)).toBe(true);
     expect(rowOf(neighbor.id)).toBeNull();
+    const card = within(screen.getByTestId("outside-activity-cards"));
+    expect(card.getAllByRole("button", { name: /Incident [2-4]/ })).toHaveLength(
+      3,
+    );
+    expect(card.queryByRole("button", { name: /Incident 1/ })).toBeNull();
+  });
+
+  it("counts a card’s first words only at the original message and scrolls below the cards", async () => {
+    const arrivals = Array.from({ length: 5 }, (_, index): ChatMessage => {
+      const channel = String(index);
+      return {
+        ...userRow(index, `Release ${channel} is ready`, 100 + index),
+        externalMessage: {
+          sender: { displayName: "Priya Shah", provider: "slack" },
+          replyable: true,
+          late: false,
+          place: { ...ENG, id: `C${channel}`, name: `#team-${channel}` },
+        },
+      };
+    });
+    const { adapter } = mountWithFind(scene(null, arrivals));
+    await settle();
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+
+    await search(adapter(), "Release 0");
+
+    const cards = screen.getByTestId("outside-activity-cards");
+    expect(
+      within(cards).getAllByRole("button", { name: /Release [1-4]/ }),
+    ).toHaveLength(4);
+    const older = activeUnit(adapter());
+    expect(older?.textContent).toContain("Release 0");
+    expect(scroll.mock.instances).toContain(older);
+    const cardRow = cards.closest("[data-row-key]");
+    if (!cardRow) throw new Error("Missing activity card row");
+    expect(rowOf(arrivals[0].id)?.getBoundingClientRect().top).toBe(
+      cardRow.getBoundingClientRect().bottom,
+    );
+
+    await search(adapter(), "Release 4");
+
+    expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
+    const unit = activeUnit(adapter());
+    expect(rowOf(arrivals[4].id)?.contains(unit)).toBe(true);
+    expect(screen.getByTestId("outside-activity-cards").textContent).toContain(
+      "Release 4",
+    );
+    expect(unit?.closest("[data-find-skip]")).toBeNull();
+    expect(scroll.mock.instances).toContain(unit);
   });
 
   it("leaves the fold closed once the reader closes it again", async () => {
