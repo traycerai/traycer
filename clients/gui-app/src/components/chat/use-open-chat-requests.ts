@@ -1,6 +1,10 @@
 import { use, useCallback, useMemo, useSyncExternalStore } from "react";
 import { create, useStore } from "zustand";
-import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  ChatApprovalState,
+  ChatFileEditApprovalState,
+  ChatRequest,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { weakMapMemoize } from "reselect";
 import { useShallow } from "zustand/react/shallow";
 import { knownFeedPayload } from "@/lib/notifications/feed-payload";
@@ -10,6 +14,7 @@ import {
   type NotificationHostPlane,
 } from "@/stores/notifications/host-copy-delta";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { humanActionableApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
 import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
 import {
   censusOf,
@@ -120,11 +125,37 @@ export interface ChildChatRequest {
   readonly chat: ChildRequestChat;
 }
 
+/** An approval a child agent's turn waits on, read from the child's chat. */
+export type ChildChatApproval = {
+  readonly chat: ChildRequestChat;
+} & (
+  | { readonly kind: "tool"; readonly card: ChatApprovalState }
+  | { readonly kind: "fileEdit"; readonly card: ChatFileEditApprovalState }
+);
+
+/** What a child's session holds that the person may answer. */
+type ChildPending = Pick<
+  ChatSessionState,
+  "pendingRequests" | "pendingApprovals" | "pendingFileEditApprovals"
+>;
+
 const NO_CHATS: ReadonlyArray<ChildRequestChat> = [];
 const noEpicSlice = create<Pick<OpenEpicState, "chats">>()(() => ({
   chats: { byId: {}, allIds: [] },
 }));
-const NO_REQUESTS: ReadonlyArray<ChatRequest> = [];
+const NOTHING_PENDING: ChildPending = {
+  pendingRequests: [],
+  pendingApprovals: [],
+  pendingFileEditApprovals: [],
+};
+
+function samePending(a: ChildPending, b: ChildPending): boolean {
+  return (
+    a.pendingRequests === b.pendingRequests &&
+    a.pendingApprovals === b.pendingApprovals &&
+    a.pendingFileEditApprovals === b.pendingFileEditApprovals
+  );
+}
 
 /** The agent chats under `rootId`, at any depth, that name a host. */
 function descendantAgentChats(
@@ -163,25 +194,33 @@ function descendantAgentChats(
 }
 
 /**
- * Reads each chat's session's `pendingRequests`, in order, returning the same
- * array while none of them changed, as `useSyncExternalStore` requires.
+ * Reads what each chat's session holds for the person, in order, returning the
+ * same array while none of it changed, as `useSyncExternalStore` requires.
  */
-function pendingRequestsReader(
+function childPendingReader(
   epicId: string,
   chats: ReadonlyArray<ChildRequestChat>,
-): () => ReadonlyArray<ReadonlyArray<ChatRequest>> {
-  let last: ReadonlyArray<ReadonlyArray<ChatRequest>> = [];
+): () => ReadonlyArray<ChildPending> {
+  let last: ReadonlyArray<ChildPending> = [];
   return () => {
     const registry = getChatSessionRegistry();
     const next = chats.map(
-      (chat) =>
-        registry.peek(epicId, chat.id, chat.hostId)?.store.getState()
-          .pendingRequests ?? NO_REQUESTS,
+      (chat): ChildPending =>
+        registry.peek(epicId, chat.id, chat.hostId)?.store.getState() ??
+        NOTHING_PENDING,
     );
     const same =
       next.length === last.length &&
-      next.every((pending, index) => pending === last[index]);
-    if (!same) last = next;
+      next.every((pending, index) => samePending(pending, last[index]));
+    if (!same) {
+      last = next.map(
+        ({ pendingRequests, pendingApprovals, pendingFileEditApprovals }) => ({
+          pendingRequests,
+          pendingApprovals,
+          pendingFileEditApprovals,
+        }),
+      );
+    }
     return last;
   };
 }
@@ -190,7 +229,7 @@ const NO_REQUEST_CHATS: ReadonlySet<string> = new Set();
 
 // A child's live session settles its request. Keep checking every raw origin
 // here, even when the center temporarily hides a copy behind a delta.
-const permissionRequests = weakMapMemoize(
+const permissionPrompts = weakMapMemoize(
   (
     byId: NotificationHostPlane["hostById"],
     otherOrigins: Readonly<Record<string, HostOriginSlice>>,
@@ -207,11 +246,18 @@ const permissionRequests = weakMapMemoize(
       ),
     ];
     for (const entry of entries) {
-      if (entry.kind !== "request.opened" || entry.resolvedAt !== null)
+      if (
+        (entry.kind !== "request.opened" &&
+          entry.kind !== "approval.requested") ||
+        entry.resolvedAt !== null
+      ) {
         continue;
+      }
       const known = knownFeedPayload(entry);
-      if (known?.kind !== "agent_request" || known.requestKind !== "permission")
-        continue;
+      const asksPermission =
+        known?.kind === "approval" ||
+        (known?.kind === "agent_request" && known.requestKind === "permission");
+      if (!asksPermission) continue;
       const requests = byTask.get(known.epicId) ?? new Set<string>();
       requests.add(known.chatId);
       byTask.set(known.epicId, requests);
@@ -221,18 +267,41 @@ const permissionRequests = weakMapMemoize(
 );
 
 /**
- * The open permission requests of the agents under this tile's chat, which
- * the person answers from here. A child's questions go to its parent agent, so
- * only its permissions reach the person.
+ * The task's chats an unresolved `request.opened` or `approval.requested`
+ * notification names for a permission, in any feed this window holds.
+ */
+export function useChatsAskingPermission(epicId: string): ReadonlySet<string> {
+  const select = useShallow(
+    () =>
+      permissionPrompts(
+        useHostNotificationsStore.getState().byId,
+        useHostNotificationsStore.getState().otherOrigins,
+        useCloudNotificationsStore.getState().rows,
+      ).get(epicId) ?? NO_REQUEST_CHATS,
+  );
+  return useSyncExternalStore(
+    subscribeNotificationPlanes,
+    () => select(undefined),
+    () => NO_REQUEST_CHATS,
+  );
+}
+
+/**
+ * What the agents under this tile's chat wait on the person's permission for,
+ * answered from here: their open permission requests, and the approvals their
+ * turns have stopped for. A child's questions go to its parent agent, so only
+ * its permissions reach the person. A plan is answered in the child's chat.
  *
- * `asking` is the children an unresolved `request.opened` notification names
- * for a permission, in any feed this window holds: only those get a session
- * (`ChildRequestSessions`), never every child. The request itself is read from
- * the child's own session, which a child tile shown elsewhere shares.
+ * `asking` is the children an unresolved `request.opened` or
+ * `approval.requested` notification names for a permission, in any feed this
+ * window holds: only those get a session (`ChildRequestSessions`), never every
+ * child. What they ask is read from the child's own session, which a child
+ * tile shown elsewhere shares.
  */
 export function useChildChatRequests(): {
   readonly asking: ReadonlyArray<ChildRequestChat>;
   readonly requests: ReadonlyArray<ChildChatRequest>;
+  readonly approvals: ReadonlyArray<ChildChatApproval>;
 } {
   const scope = useChatAttachmentScope();
   const epicId = scope?.epicId ?? "";
@@ -241,19 +310,7 @@ export function useChildChatRequests(): {
     useMaybeOpenEpicHandle()?.store ?? noEpicSlice,
     (state) => state.chats,
   );
-  const select = useShallow(
-    () =>
-      permissionRequests(
-        useHostNotificationsStore.getState().byId,
-        useHostNotificationsStore.getState().otherOrigins,
-        useCloudNotificationsStore.getState().rows,
-      ).get(epicId) ?? NO_REQUEST_CHATS,
-  );
-  const named = useSyncExternalStore(
-    subscribeNotificationPlanes,
-    () => select(undefined),
-    () => NO_REQUEST_CHATS,
-  );
+  const named = useChatsAskingPermission(epicId);
   const asking = useMemo(() => {
     if (chatId === null || named.size === 0) return NO_CHATS;
     return descendantAgentChats(chats, chatId).filter((chat) =>
@@ -273,9 +330,7 @@ export function useChildChatRequests(): {
           subscriptions,
           (handle) =>
             handle.store.subscribe((state, previous) => {
-              if (state.pendingRequests !== previous.pendingRequests) {
-                onChange();
-              }
+              if (!samePending(state, previous)) onChange();
             }),
         );
       };
@@ -293,20 +348,40 @@ export function useChildChatRequests(): {
     [asking, epicId],
   );
   const getSnapshot = useMemo(
-    () => pendingRequestsReader(epicId, asking),
+    () => childPendingReader(epicId, asking),
     [asking, epicId],
   );
   const pending = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const requests = useMemo(
     () =>
       asking.flatMap((chat, index) =>
-        (pending.at(index) ?? NO_REQUESTS).flatMap((request) =>
-          request.kind === "permission" && request.settlement === null
-            ? [{ request, chat }]
-            : [],
+        (pending.at(index) ?? NOTHING_PENDING).pendingRequests.flatMap(
+          (request) =>
+            request.kind === "permission" && request.settlement === null
+              ? [{ request, chat }]
+              : [],
         ),
       ),
     [asking, pending],
   );
-  return { asking, requests };
+  const approvals = useMemo(
+    () =>
+      asking.flatMap((chat, index): ReadonlyArray<ChildChatApproval> => {
+        const held = pending.at(index) ?? NOTHING_PENDING;
+        return [
+          ...humanActionableApprovals(held.pendingApprovals).map((card) => ({
+            chat,
+            kind: "tool" as const,
+            card,
+          })),
+          ...held.pendingFileEditApprovals.map((card) => ({
+            chat,
+            kind: "fileEdit" as const,
+            card,
+          })),
+        ];
+      }),
+    [asking, pending],
+  );
+  return { asking, requests, approvals };
 }

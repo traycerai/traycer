@@ -15,6 +15,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { domAnimation, LazyMotion } from "motion/react";
 import type { ReactElement } from "react";
+import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 
 const mocks = vi.hoisted(() => ({
@@ -97,12 +98,15 @@ import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-but
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import {
+  approvalRow,
   EPIC,
   EpicSession,
   holdSession,
   PARENT,
   requestRow,
   seedRows,
+  waitingCommand,
+  warmTaskServedBy,
   warmTree,
 } from "@/components/chat/__tests__/child-request-support";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -122,7 +126,10 @@ import {
 import type { PendingInterviewView } from "@/components/epic-canvas/renderers/chat-tile-types";
 import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
-import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
@@ -237,12 +244,14 @@ function surfaceProps(
     readonly access: ChatLowerAccessState;
     readonly interview: ChatLowerInterviewState;
     readonly subagentView: SubagentDockView | null;
+    readonly chatId: string;
+    readonly pendingApprovals: ReadonlyArray<ChatApprovalState>;
   }>,
 ): ChatLowerInteractionSurfacesProps {
   return {
     epicId: EPIC,
     viewTabId: "tab-1",
-    chatId: PARENT,
+    chatId: overrides.chatId ?? PARENT,
     hostId: "host-a",
     runtime: { snapshotLoaded: true },
     access: overrides.access ?? OWNER_ACCESS_PROPS,
@@ -265,7 +274,7 @@ function surfaceProps(
     interview: overrides.interview ?? interviewState({}),
     approvals: {
       pendingFileEditApprovals: [],
-      pendingApprovals: [],
+      pendingApprovals: overrides.pendingApprovals ?? [],
       onFileEditDecision: () => undefined,
       onApprovalDecision: () => undefined,
       highlightedApprovalId: null,
@@ -326,6 +335,7 @@ function renderSurfaces(
     readonly stateLine: ChatStateLine | null;
     readonly footerBlocksComposer: boolean;
     readonly courierSkin: boolean;
+    readonly chatId: string;
   }>,
 ) {
   return testingRender(
@@ -337,7 +347,9 @@ function renderSurfaces(
           <LazyMotion features={domAnimation}>
             <EpicSession>
               <CourierSkinContext value={context.courierSkin ?? false}>
-                <ChatAttachmentScopeContext.Provider value={SCOPE}>
+                <ChatAttachmentScopeContext.Provider
+                  value={{ ...SCOPE, chatId: context.chatId ?? PARENT }}
+                >
                   <ChatStateLineContext value={context.stateLine ?? null}>
                     <ChatSandboxFooterBlocksComposerContext
                       value={context.footerBlocksComposer ?? false}
@@ -641,5 +653,45 @@ describe("ChatLowerInteractionSurfaces open-request side effects with the reques
     seedRows([asking("child", EPIC), asking("other-chat", "epic-other")]);
 
     expect(mocks.bodyRenders).toBe(rendersBefore);
+  });
+});
+
+describe("the approvals a turn waits on", () => {
+  function renderApprovalIn(chatId: string, approval: ChatApprovalState): void {
+    coolAllEpics();
+    warmTaskServedBy("host-a", [
+      chatProjection(PARENT, { title: "Lead", chatKind: "bot" }),
+      chatProjection("child", {
+        title: "Builder",
+        parentId: PARENT,
+        chatKind: "agent",
+      }),
+    ]);
+    seedRows([approvalRow(chatId)]);
+    renderSurfaces(
+      <ChatLowerInteractionSurfaces
+        {...surfaceProps({
+          chatId,
+          pendingApprovals: [approval],
+          access: { ...OWNER_ACCESS_PROPS, messageInput: chatId === PARENT },
+        })}
+      />,
+      { chatId },
+    );
+  }
+
+  it("in a worker's chat are a line to its bot, with nothing to press but that", () => {
+    renderApprovalIn("child", waitingCommand("a-1", {}));
+    expect(screen.getByTestId("answered-above").textContent).toContain(
+      "Waiting for your approval in Lead",
+    );
+    expect(screen.queryByRole("button", { name: /approve/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /deny/i })).toBeNull();
+  });
+
+  it("in the bot's own chat keep their card", () => {
+    renderApprovalIn(PARENT, waitingCommand("a-1", {}));
+    expect(screen.queryByTestId("answered-above")).toBeNull();
+    expect(screen.getByRole("button", { name: /approve/i })).toBeDefined();
   });
 });

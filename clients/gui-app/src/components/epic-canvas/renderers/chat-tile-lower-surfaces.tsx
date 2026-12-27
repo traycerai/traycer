@@ -83,6 +83,7 @@ import {
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
+import { AnsweredAbove } from "@/components/chat/segments/answered-above";
 import { SubagentContinueAsChatButton } from "@/components/chat/segments/subagent-continue-as-chat-button";
 import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
 import { Badge } from "@/components/ui/badge";
@@ -1301,7 +1302,8 @@ function RuntimeGatedApprovalSurface(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
-  // A bot's chat answers approvals in the same queue as any chat.
+  // A bot's chat answers approvals in the same queue as any chat; a worker's
+  // are answered in the chat above it.
   if (
     !model.runtime.snapshotLoaded ||
     model.access.isViewer ||
@@ -1314,17 +1316,19 @@ function RuntimeGatedApprovalSurface(props: {
       topSpacing={layout.topSpacing}
       bottomSpacing={layout.slotBottomSpacing}
     >
-      <PendingApprovalQueues
-        pendingFileEditApprovals={model.approvals.pendingFileEditApprovals}
-        pendingApprovals={model.approvals.pendingApprovals}
-        canAct={model.access.canAct}
-        onFileEditDecision={model.approvals.onFileEditDecision}
-        onApprovalDecision={model.approvals.onApprovalDecision}
-        highlightedApprovalId={model.approvals.highlightedApprovalId}
-        highlightedGeneration={model.approvals.highlightedGeneration}
-        ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
-        onOpenSettings={model.approvals.onOpenSettings}
-      />
+      <AnsweredAbove waiting={model.hasPendingApprovals}>
+        <PendingApprovalQueues
+          pendingFileEditApprovals={model.approvals.pendingFileEditApprovals}
+          pendingApprovals={model.approvals.pendingApprovals}
+          canAct={model.access.canAct}
+          onFileEditDecision={model.approvals.onFileEditDecision}
+          onApprovalDecision={model.approvals.onApprovalDecision}
+          highlightedApprovalId={model.approvals.highlightedApprovalId}
+          highlightedGeneration={model.approvals.highlightedGeneration}
+          ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
+          onOpenSettings={model.approvals.onOpenSettings}
+        />
+      </AnsweredAbove>
     </ComposerSlotShell>
   );
 }

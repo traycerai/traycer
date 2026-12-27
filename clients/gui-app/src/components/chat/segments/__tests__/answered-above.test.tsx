@@ -1,0 +1,270 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+
+const mocks = vi.hoisted(() => ({ openTile: vi.fn() }));
+
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
+}));
+vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
+  useEpicAgentOpenRef: (input: { readonly nodeId: string }) => () => ({
+    openedFor: input.nodeId,
+  }),
+}));
+vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
+  useCollaboratorDisplayName: () => "Priya",
+}));
+vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
+  useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
+}));
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings: () => undefined }),
+}));
+
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import {
+  approvalRow,
+  EPIC,
+  EpicSession,
+  holdSession,
+  requestRow,
+  seedRows,
+  warmTaskServedBy,
+} from "@/components/chat/__tests__/child-request-support";
+import { AnsweredAbove } from "@/components/chat/segments/answered-above";
+import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  permissionRequest,
+  settlement,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
+
+const BOT = chatProjection("bot", { title: "Lead", chatKind: "bot" });
+const THREAD = chatProjection("thread", {
+  title: "Side talk",
+  parentId: "bot",
+  threadOf: "bot",
+  chatKind: "thread",
+});
+
+function worker(id: string, parentId: string): ChatProjection {
+  return chatProjection(id, {
+    title: `Worker ${id}`,
+    parentId,
+    chatKind: "agent",
+    hostId: "host-b",
+  });
+}
+
+function warm(chats: ReadonlyArray<ChatProjection>): void {
+  warmTaskServedBy("host-a", chats);
+}
+
+function inChat(chatId: string, children: ReactNode): ReactNode {
+  return (
+    <TooltipProvider>
+      <EpicSession>
+        <ChatAttachmentScopeContext.Provider
+          value={{
+            epicId: EPIC,
+            chatId,
+            hostId: "host-b",
+            servingHostId: "host-b",
+            computerOutOfReach: false,
+            imageWaitsFor: null,
+            hostVersion: null,
+            client: null,
+          }}
+        >
+          {children}
+        </ChatAttachmentScopeContext.Provider>
+      </EpicSession>
+    </TooltipProvider>
+  );
+}
+
+function renderCardIn(chatId: string, waiting: boolean) {
+  return render(
+    inChat(
+      chatId,
+      <AnsweredAbove waiting={waiting}>
+        <button type="button">Approve</button>
+      </AnsweredAbove>,
+    ),
+  );
+}
+
+const line = () => screen.queryByTestId("answered-above");
+const approve = () => screen.queryByRole("button", { name: "Approve" });
+
+beforeEach(() => {
+  mocks.openTile.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  disposeAllChatSessions();
+  coolAllEpics();
+  __resetHostNotificationsStoreForTests();
+});
+
+describe("AnsweredAbove", () => {
+  it("in a worker's chat names the bot in the card's place and opens it", () => {
+    warm([BOT, worker("w", "bot")]);
+    seedRows([approvalRow("w")]);
+    renderCardIn("w", true);
+
+    expect(approve()).toBeNull();
+    expect(line()?.textContent).toContain("Waiting for your approval in Lead");
+    fireEvent.click(screen.getByRole("button", { name: "Open Lead" }));
+    expect(mocks.openTile.mock.calls[0][0]).toMatchObject({
+      node: { openedFor: "bot" },
+      target: { epicId: EPIC },
+    });
+  });
+
+  it.each([
+    {
+      label: "a worker under a worker",
+      chats: [worker("up", "bot")],
+      up: "up",
+    },
+    { label: "a worker under a thread", chats: [THREAD], up: "thread" },
+  ])("names the nearest chat that is no worker for $label", ({ chats, up }) => {
+    warm([BOT, ...chats, worker("w", up)]);
+    seedRows([approvalRow("w")]);
+    renderCardIn("w", true);
+
+    expect(approve()).toBeNull();
+    expect(line()?.textContent).toContain(
+      `Waiting for your approval in ${up === "thread" ? "Side talk" : "Lead"}`,
+    );
+  });
+
+  it("keeps the card in the bot's own chat", () => {
+    warm([BOT, worker("w", "bot")]);
+    seedRows([approvalRow("bot")]);
+    renderCardIn("bot", true);
+
+    expect(approve()).not.toBeNull();
+    expect(line()).toBeNull();
+  });
+
+  it("keeps what is drawn while there is nothing to answer", () => {
+    warm([BOT, worker("w", "bot")]);
+    seedRows([approvalRow("w")]);
+    renderCardIn("w", false);
+
+    expect(approve()).not.toBeNull();
+    expect(line()).toBeNull();
+  });
+
+  it.each<{ readonly label: string; readonly bot: Partial<ChatProjection> }>([
+    { label: "is archived", bot: { archivedAt: 5 } },
+    { label: "is moving", bot: { pendingMove: true } },
+    { label: "is a teammate's", bot: { ownedByViewer: false } },
+    { label: "has not been checked", bot: { chatKind: undefined } },
+  ])("keeps the card where the bot above $label", ({ bot }) => {
+    warm([{ ...BOT, ...bot }, worker("w", "bot")]);
+    seedRows([approvalRow("w")]);
+    renderCardIn("w", true);
+
+    expect(approve()).not.toBeNull();
+    expect(line()).toBeNull();
+  });
+
+  it("keeps the card until the bot's chat has the notice it lists by", () => {
+    warm([BOT, worker("w", "bot")]);
+    renderCardIn("w", true);
+    expect(approve()).not.toBeNull();
+
+    seedRows([approvalRow("w")]);
+    expect(approve()).toBeNull();
+    expect(line()).not.toBeNull();
+  });
+
+  it("gives the card back when the bot is archived meanwhile", () => {
+    warm([BOT, worker("w", "bot")]);
+    seedRows([approvalRow("w")]);
+    renderCardIn("w", true);
+    expect(line()).not.toBeNull();
+
+    act(() => {
+      __getOpenEpicRegistryForTests()
+        .peek(EPIC)
+        ?.store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            byId: { ...state.chats.byId, bot: { ...BOT, archivedAt: 5 } },
+          },
+        }));
+    });
+    expect(line()).toBeNull();
+    expect(approve()).not.toBeNull();
+  });
+});
+
+describe("a worker's own permission request", () => {
+  const REQUEST = permissionRequest("perm", {});
+
+  function renderRequest(settled: boolean) {
+    warm([BOT, worker("w", "bot")]);
+    seedRows([
+      requestRow({
+        chatId: "w",
+        requestKind: "permission",
+        epicId: EPIC,
+        resolvedAt: null,
+      }),
+    ]);
+    holdSession("w", "host-b", settled ? [] : [REQUEST]);
+    render(
+      inChat(
+        "w",
+        <RequestPermissionCard
+          subject={{
+            kind: "fileEdit",
+            paths: ["/repo/a.ts"],
+            operation: "edit",
+          }}
+          stamp={
+            settled
+              ? stampOf("perm", null, settlement({ outcome: "allowedOnce" }))
+              : stampOf("perm", null, null)
+          }
+          forChild={null}
+        />,
+      ),
+    );
+  }
+
+  it("is the line to its bot while open", () => {
+    renderRequest(false);
+    expect(line()).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+  });
+
+  it("is the closed card once answered", () => {
+    renderRequest(true);
+    expect(line()).toBeNull();
+    expect(
+      screen.getByLabelText("Permission request from the agent"),
+    ).toBeDefined();
+  });
+});
