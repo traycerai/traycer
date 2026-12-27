@@ -9,8 +9,17 @@ import {
   hostChat,
 } from "@/stores/chats/__tests__/focused-exchange-chat-fixtures";
 import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
-import { activityTabOrdinals, activityTabWaiting } from "../outside-activity";
-import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import {
+  activityTabOrdinals,
+  activityTabWaiting,
+  activityTabDemand,
+  conversationDemand,
+  orderedConversations,
+} from "../outside-activity";
+import {
+  transcriptListRows,
+  activityOrdinalRange,
+} from "@/stores/chats/transcript-list-rows";
 import {
   buildRowSkeleton,
   transcriptPreviewProjection,
@@ -612,3 +621,112 @@ it.each([
     expect(restore()).toEqual({ line: undefined, demand: [], waiting: false });
   },
 );
+
+function discordActivity() {
+  const count = 2500;
+  const messages = Array.from({ length: count }, (_, i) =>
+    outsideRow({
+      ...priya("u-" + String(i), DAY_ONE + i),
+      provider: "discord",
+    }),
+  );
+  const chat = hostChat(messages, () => false);
+  const minor = CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR;
+  const session = fakeStreams(true, minor);
+  const handle = createChatSessionStore({
+    ...storeOptions(session),
+    transcriptViews: {
+      opensIn: "focused",
+      streamClientFactory: fakeStreams(true, minor).factory,
+    },
+  });
+  chatHandles.push(handle);
+  const stream = streamAt(session, 0);
+  deliver(stream, "focused", chat, count - 20);
+  const state = handle.store.getState();
+  const skeleton = state.transcriptWindow.skeleton;
+  const { rendered } = drawRun(messages.slice(-20), IDLE, [], asListed);
+  const rows = transcriptListRows({
+    window: state.transcriptWindow,
+    rendered,
+    projected: rendered,
+    splitLongTurns: true,
+    oldHistory: null,
+  });
+  const project = (opened: ReadonlySet<string>) =>
+    foldOutsideActivity({
+      rows,
+      skeleton,
+      turnEvents: new Map(),
+      opened,
+      focused: true,
+    });
+  const line = [...project(new Set()).lines.values()][0];
+  const groups = orderedConversations(line.conversations);
+  expect(groups).toHaveLength(count);
+  const opened = project(new Set([line.id]));
+  const cards = activityOrdinalRange(opened.rows, 0, opened.rows.length);
+  expect(cards?.runs).toEqual([{ fromOrdinal: 2497, toOrdinal: 2500 }]);
+  state.reportVisibleTranscriptRange(cards);
+  expect(stream.ranges).toHaveLength(0);
+  return { store: handle.store, groups, stream, chat };
+}
+
+describe("Show all with a 1.76 index", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["queueMicrotask"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  it("reads each Discord arrival once in pages while scrolling from newest to oldest", () => {
+    const { store, groups, stream, chat } = discordActivity();
+    const hold = activityTabDemand(store.getState().holdTranscriptOrdinals);
+    let served = 0;
+    for (let i = 0; i < groups.length; i += 20) {
+      const releases = groups
+        .slice(i, i + 20)
+        .map((group) => hold(conversationDemand(group, false)));
+      vi.runAllTicks();
+      if (i > 0) {
+        expect(stream.ranges).toHaveLength(served + 1);
+        const request = stream.ranges[served++];
+        expect(request).toMatchObject({
+          fromOrdinal: 2480 - i,
+          toOrdinal: 2499 - i,
+        });
+        answerAsk(stream, chat, request);
+      }
+      for (const release of releases) release();
+      vi.runAllTicks();
+    }
+    expect(stream.ranges).toHaveLength(124);
+    expect(store.getState().heldReadOrdinals).toEqual([]);
+  });
+
+  it("waits for adjacent pages, shares a jump across tabs and forgets offscreen rows before late replies", () => {
+    const { store, groups, stream, chat } = discordActivity();
+    const tab = activityTabDemand(store.getState().holdTranscriptOrdinals);
+    const other = activityTabDemand(store.getState().holdTranscriptOrdinals);
+    const release = other([1249, 1250]);
+    vi.runAllTicks();
+    expect(stream.ranges).toMatchObject([
+      { fromOrdinal: 1240, toOrdinal: 1259 },
+    ]);
+    for (let i = 1240; i < groups.length; i++) {
+      const leave = tab(conversationDemand(groups[i], false));
+      vi.runAllTicks();
+      if (i === 1260) expect(stream.ranges).toHaveLength(1);
+      leave();
+    }
+    release();
+    vi.runAllTicks();
+    expect(store.getState().heldReadOrdinals).toEqual([]);
+    expect(stream.ranges).toMatchObject([
+      { fromOrdinal: 1240, toOrdinal: 1259 },
+      { fromOrdinal: 1200, toOrdinal: 1219 },
+    ]);
+    for (const request of [...stream.ranges]) answerAsk(stream, chat, request);
+    expect(stream.ranges).toHaveLength(2);
+  });
+});

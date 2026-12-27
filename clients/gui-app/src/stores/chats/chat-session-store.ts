@@ -249,6 +249,7 @@ import {
   mapWindowMessages,
   messagesRewrittenInPlace,
   hasIndexedTurnBodyFence,
+  indexedActivity,
   indexedInterviewRows,
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
@@ -10915,6 +10916,11 @@ function buildChatSessionStore(
       if (planned === null || planned.toOrdinal - planned.fromOrdinal !== 1)
         return planned;
       const { transcriptWindow: transcript, heldReadOrdinals } = state;
+      if (
+        transcript.outsideView !== undefined &&
+        indexedActivity(transcript.skeleton[planned.fromOrdinal])
+      )
+        return planned;
       let toOrdinal = planned.fromOrdinal;
       while (
         heldReadOrdinals.includes(toOrdinal) ||
@@ -12588,6 +12594,88 @@ function buildChatSessionStore(
       if (viewportSettleTimer === null || writingTurnId() !== null)
         clearUpcomingRead();
     };
+    // A tab holds only what is mounted. Fetch a stable page around a missing
+    // arrival without crossing a different kind of row or rereading a span.
+    const activityPage = (
+      window: TranscriptWindow,
+      range: OrdinalRange,
+    ): OrdinalRange => {
+      const at = range.fromOrdinal;
+      if (window.skeleton[at]?.outside?.kind !== "arrival") return range;
+      const start = at - (at % EAGER_TAIL_ROW_COUNT);
+      let fromOrdinal = at;
+      let toOrdinal = at + 1;
+      while (
+        fromOrdinal > start &&
+        window.skeleton[fromOrdinal - 1]?.outside?.kind === "arrival"
+      )
+        fromOrdinal--;
+      while (
+        toOrdinal < start + EAGER_TAIL_ROW_COUNT &&
+        window.skeleton[toOrdinal]?.outside?.kind === "arrival"
+      )
+        toOrdinal++;
+      const page = { fromOrdinal, toOrdinal };
+      const gap = transcriptHydrationGaps(window, {
+        ...page,
+        runs: [page],
+      }).find((g) => g.fromOrdinal <= at && at < g.toOrdinal);
+      return gap && fitsSingleRangeHint(window, gap.fromOrdinal, gap.toOrdinal)
+        ? gap
+        : range;
+    };
+
+    // An answer (or its deadline) replans the latest screen. Never fill the
+    // recovery ledger with superseding reads as a tab moves across the index.
+    const waitForActivityPage = (
+      page: OrdinalRange,
+      epoch: number,
+    ): boolean => {
+      let pending = 0;
+      const now = performance.now();
+      for (const [id, mark] of hydrationRequestMarks) {
+        const entry = readerHydrationEntry(id, mark, now);
+        if (
+          !entry ||
+          entry.epoch !== epoch ||
+          (!mark.wait && !inFlightHydrationRequest)
+        )
+          continue;
+        pending++;
+        if (
+          pending < VIEWPORT_READ_CONCURRENCY &&
+          (entry.range.toOrdinal < page.fromOrdinal ||
+            entry.range.fromOrdinal > page.toOrdinal)
+        )
+          continue;
+        if (inFlightHydrationRequest === null && mark.wait)
+          awaitHydration(mark.wait);
+        return true;
+      }
+      return false;
+    };
+
+    const planActivityRead = (
+      state: ChatSessionState,
+      range: OrdinalRange,
+      blocking: readonly number[],
+      ordinary: OrdinalRange | null,
+    ): OrdinalRange | null => {
+      const window = state.transcriptWindow;
+      const at = range.fromOrdinal;
+      if (
+        !ordinary ||
+        window.outsideView === undefined ||
+        !indexedActivity(window.skeleton[at]) ||
+        blocking.includes(at)
+      )
+        return range;
+      const held = state.heldReadOrdinals.includes(at);
+      if (!held && !visibleTranscriptRange?.runs) return range;
+      const page = held ? activityPage(window, range) : range;
+      return waitForActivityPage(page, window.epoch) ? null : page;
+    };
+
     const sendPlannedHydration = (tryCache: boolean): void => {
       const client = hydrationClient();
       if (client === null) return;
@@ -12616,7 +12704,14 @@ function buildChatSessionStore(
           ordinal >= planned.fromOrdinal && ordinal < planned.toOrdinal,
       );
       const options = { passive: passive !== null, required: requiredRead };
-      const next = remainingRead(client, transcriptWindow, planned, {
+      const page = planActivityRead(
+        state,
+        planned,
+        required.blocking,
+        ordinary,
+      );
+      if (page === null) return;
+      const next = remainingRead(client, transcriptWindow, page, {
         ...options,
         speculative: ordinary === null,
         tryCache,
