@@ -4023,6 +4023,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rows: projectedRows,
     closedOver: closedOutsideRows,
     targets: activityTargets,
+    pieces: activityPieces,
   } = useFoldedOutsideRows({
     enabled: projectBotRows || worker,
     rows: unfoldedChatRows,
@@ -9718,6 +9719,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onIndexReadFailed: onChatFindIndexReadFailed,
     onIndexReadHidden: onChatFindIndexReadHidden,
   } = useChatFindController({
+    pieces: activityPieces,
     instanceId,
     messages: renderedMessages,
     messagesRef: renderedMessagesRef,

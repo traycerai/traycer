@@ -605,13 +605,13 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
           </span>
         ) : (
           <span
+            data-chat-find-unit={senderUnitId}
             className={cn("min-w-0 wrap-anywhere", !courierSkin && "flex-1")}
           >
             <ExternalNoteWords
               external={external}
               note={note}
               content={message.content}
-              findUnitId={senderUnitId}
             />
           </span>
         )}
@@ -721,12 +721,10 @@ function ExternalWriter(props: {
   );
 }
 
-/** A note's sentence. Find reads who did it, not the words around them. */
 function ExternalNoteWords(props: {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
   readonly note: ExternalMessageNote;
   readonly content: string;
-  readonly findUnitId: string;
 }): ReactNode {
   const bot = useOutsideBot();
   const { who, words } = externalNoteSentence(
@@ -739,12 +737,10 @@ function ExternalNoteWords(props: {
     <>
       {who === null ? null : (
         <>
-          <span data-chat-find-unit={props.findUnitId}>
-            <ExternalWriter name={who} detail={props.external.sender.detail} />
-          </span>{" "}
+          <ExternalWriter name={who} detail={props.external.sender.detail} />{" "}
         </>
       )}
-      <span data-find-skip="">{words}</span>
+      {words}
     </>
   );
 }
