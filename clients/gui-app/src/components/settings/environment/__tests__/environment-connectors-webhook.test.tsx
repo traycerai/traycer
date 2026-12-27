@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import "./environment-mcp-servers-test-support";
 import {
   createMemoryHistory,
@@ -226,6 +227,8 @@ class Usage implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     if (request.op !== "usage.list") return { kind: "not_found" };
+    if (request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     this.reads += 1;
     if (this.refused) return { kind: "not_found" };
     const webhooks = this.pending === null ? this.webhooks : await this.pending;

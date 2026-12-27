@@ -90,6 +90,11 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  usagePart: (
+    scope: BotConnectorReadScope,
+    environmentId: string | null,
+    part: "github" | "others",
+  ) => [...botConnectorQueryKeys.usage(scope, environmentId), part] as const,
   /**
    * The bot that gets a message naming none. It lies under the environment's
    * usage: whatever moves the bots there can move which one it is.

@@ -19,6 +19,8 @@ import {
   CONNECTOR_USAGE_JIRA_DISCONNECT_TRIGGERS_CAPABILITY,
   CONNECTOR_USAGE_COMPUTER_CAPABILITY,
   CONNECTOR_USAGE_GITHUB_BOTS_CAPABILITY,
+  CONNECTOR_USAGE_ONLY_GITHUB_CAPABILITY,
+  CONNECTOR_USAGE_WITHOUT_GITHUB_CAPABILITY,
   CONNECTOR_USAGE_PAUSED_CAPABILITY,
   CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
   CONNECTOR_USAGE_UNNAMED_CAPABILITY,
@@ -547,6 +549,7 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   }),
   z.strictObject({
     op: z.literal("usage.list"),
+    part: z.enum(["github", "others"]),
     environmentId: z.string().min(1),
   }),
   z.strictObject({
@@ -2391,8 +2394,8 @@ function urlOf(serverBaseUrl: string, call: RouteCall): string {
 }
 
 /** What a read names so that the server answers fields older apps refuse. */
-function capabilityOf(op: BotConnectorSettingsRequest["op"]): string | null {
-  switch (op) {
+function capabilityOf(request: BotConnectorSettingsRequest): string | null {
+  switch (request.op) {
     case "usage.list":
       return [
         CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
@@ -2405,6 +2408,9 @@ function capabilityOf(op: BotConnectorSettingsRequest["op"]): string | null {
         CONNECTOR_USAGE_GITHUB_BOTS_CAPABILITY,
         CONNECTOR_USAGE_COMPUTER_CAPABILITY,
         CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
+        request.part === "github"
+          ? CONNECTOR_USAGE_ONLY_GITHUB_CAPABILITY
+          : CONNECTOR_USAGE_WITHOUT_GITHUB_CAPABILITY,
       ].join(",");
     case "bindings.list":
       return [
@@ -2452,7 +2458,7 @@ export async function botConnectorSettingsViaHttp(
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
-  const capability = capabilityOf(checked.data.op);
+  const capability = capabilityOf(checked.data);
   if (capability !== null) headers[CAPABILITIES_HEADER] = capability;
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
