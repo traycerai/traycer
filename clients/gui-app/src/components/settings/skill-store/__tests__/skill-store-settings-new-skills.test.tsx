@@ -15,6 +15,7 @@ import {
   NEW_FROM_TRAYCER,
   OFF_UNTIL,
   PROPOSING,
+  TRAYCER_SOURCE,
   changesAsked,
   newFrom,
   offered,
@@ -270,7 +271,7 @@ describe("SO6: how the skills a followed repository adds later start", () => {
     };
 
     await pick(user, newFrom(HANDLE), PROPOSING);
-    await shows("Auto-update, agents propose");
+    await shows(PROPOSING);
     await pick(user, newFrom(HANDLE), OFF_UNTIL);
     await shows("off until you turn them on");
     await pick(user, newFrom(HANDLE), "Auto-update");
@@ -407,7 +408,7 @@ describe("SO8: Traycer's later skills", () => {
     const shell = shellWith([]);
     await openSources(shell, "admin");
     const user = userEvent.setup();
-    const cell = () => sourceRow("Traycer").textContent;
+    const cell = () => sourceRow(TRAYCER_SOURCE).textContent;
     expect(cell()).toContain("New skills from Traycer are used right away");
 
     await pick(user, NEW_FROM_TRAYCER, "Off until");

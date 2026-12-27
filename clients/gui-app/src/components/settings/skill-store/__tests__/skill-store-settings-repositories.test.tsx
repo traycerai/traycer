@@ -13,6 +13,7 @@ import {
 import {
   NEW_FROM_AGENTS,
   NO_NEW_ARRIVE,
+  TRAYCER_SOURCE,
   UNREACHABLE,
   followedSkill,
   isSpinning,
@@ -83,8 +84,8 @@ describe("SO4: how many skills came from each source", () => {
       },
     ]);
     held.skills = [
-      followedSkill("held-1", "auto_update", HANDLE),
-      off(followedSkill("held-2", "frozen", HANDLE)),
+      followedSkill("held-1", "auto_update", HANDLE, ""),
+      off(followedSkill("held-2", "frozen", HANDLE, "")),
       listedSkill({
         skillId: "taken",
         source: { kind: "repo", label: "acme/library", home: "traycer" },
@@ -119,14 +120,14 @@ describe("SO4: how many skills came from each source", () => {
       "1 of 40 skills imported",
       null,
     ]);
-    expect(counted("Traycer")).toEqual(["2 skills", "1 off"]);
+    expect(counted(TRAYCER_SOURCE)).toEqual(["2 skills", "1 off"]);
   });
 
   it.each([
     { source: "Made here", count: "1 skill", shown: ["notes"] },
     { source: HANDLE, count: "2 skills", shown: ["held-1", "held-2"] },
     { source: "acme/library", count: "1 of 40", shown: ["taken"] },
-    { source: "Traycer", count: "2 skills", shown: ["plan", "debug"] },
+    { source: TRAYCER_SOURCE, count: "2 skills", shown: ["plan", "debug"] },
   ])(
     "shows exactly those in Shared from the count of $source",
     async ({ source, count, shown }) => {
@@ -164,9 +165,10 @@ describe("SO4: how many skills came from each source", () => {
         skills: [{ skillId: "guide" }],
       },
     ]);
-    shell.skills = ["hammer", "guide"].map((skillId) =>
-      followedSkill(skillId, "auto_update", HANDLE),
-    );
+    shell.skills = [
+      followedSkill("hammer", "auto_update", HANDLE, "tools"),
+      followedSkill("guide", "auto_update", HANDLE, "docs"),
+    ];
     await openSources(shell, "admin");
     const user = userEvent.setup();
 
@@ -185,7 +187,7 @@ describe("SO10 and SO11: what each source says", () => {
   it("has a row for Made here and Traycer alone where no repository is followed, with no way to add one there", async () => {
     await openSources(new SkillStoreShell(), "admin");
 
-    expect(sourceNames()).toEqual(["Made here", "Traycer"]);
+    expect(sourceNames()).toEqual(["Made here", TRAYCER_SOURCE]);
     expect(
       within(sourcesTable()).queryByRole("button", { name: /repository/i }),
     ).toBeNull();

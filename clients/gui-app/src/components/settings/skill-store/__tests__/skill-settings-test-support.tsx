@@ -29,7 +29,8 @@ export const newFrom = (repository: string): string =>
 export const moreFor = (repository: string): string =>
   `More for ${repository}`;
 export const FOLDER = "Folder for new skills";
-export const PROPOSING = "Auto-update, agents propose";
+export const PROPOSING = "Auto-update, agents open PRs";
+export const TRAYCER_SOURCE = "Traycer built-in";
 export const OFF_UNTIL = "Off until you turn them on";
 export const NO_NEW_ARRIVE = "New skills don't arrive by themselves.";
 
@@ -204,15 +205,24 @@ export function shellWith(repositories: RepositoryRow[]): SkillStoreShell {
   return shell;
 }
 
-/** A skill of the followed `acme/skills`, as the list has it. */
+/** A skill of a followed repository's branch `main`, in its folder `subpath` ("" for all of it), as the list has it. */
 export function followedSkill(
   skillId: string,
   mode: ListedSkill["mode"],
   repository: string,
+  subpath: string,
 ): ListedSkill {
   return listedSkill({
     skillId,
     mode,
-    source: { kind: "repo", label: repository, home: "git" },
+    source: {
+      label: repository,
+      home: "git",
+      refKind: "branch",
+      ref: "main",
+      commitSha: "4f2a9c1000000000000000000000000000000000",
+      subpath,
+      settled: `${skillId}-v1`,
+    },
   });
 }

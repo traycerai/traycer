@@ -9,6 +9,7 @@ import {
 import {
   NEW_FROM_AGENTS,
   NO_ANSWER,
+  TRAYCER_SOURCE,
   UNREACHABLE,
   changesAsked,
   followedSkill,
@@ -36,8 +37,8 @@ const HANDLE = "acme/skills";
 function shellFollowing(): SkillStoreShell {
   const shell = shellWith([writableRepository()]);
   shell.skills = [
-    followedSkill("held-1", "auto_update", HANDLE),
-    followedSkill("held-2", "frozen", HANDLE),
+    followedSkill("held-1", "auto_update", HANDLE, ""),
+    followedSkill("held-2", "frozen", HANDLE, ""),
   ];
   return shell;
 }
@@ -115,7 +116,7 @@ describe("ST: Stop following", () => {
       // Keeping is one step for all of them: no mode is set, no skill written.
       expect(changesAsked(shell)).toEqual(["repository/stop"]);
       await waitFor(() => {
-        expect(sourceNames()).toEqual(["Made here", "Traycer"]);
+        expect(sourceNames()).toEqual(["Made here", TRAYCER_SOURCE]);
       });
       expect(document.activeElement).toBe(
         screen.getByRole("tab", { name: "Sources" }),
@@ -186,7 +187,7 @@ describe("ST: Stop following", () => {
       "acme/skills · main",
       "acme/skills · next",
       "acme/handbook",
-      "Traycer",
+      TRAYCER_SOURCE,
     ]);
 
     await user.click(stop(await askToStop(user, "acme/skills · next")));

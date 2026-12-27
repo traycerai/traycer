@@ -16,6 +16,7 @@ import {
   NEW_FROM_AGENTS,
   NEW_FROM_TRAYCER,
   NO_ANSWER,
+  TRAYCER_SOURCE,
   UNREACHABLE,
   agentsSwitch,
   changesAsked,
@@ -116,6 +117,36 @@ describe("SO1: whether agents add and edit skills", () => {
     // Each press is one of its own, so History has two entries.
     expect(new Set(pressesSent(shell)).size).toBe(2);
     expect(changesAsked(shell)).toEqual(["settings", "settings"]);
+  });
+});
+
+describe("SO1: while the press on the switch is on its way", () => {
+  it("keeps the keyboard on it and sends nothing for a second press", async () => {
+    const shell = teamShell();
+    const release = shell.hold("settings");
+    const { harness } = await openSources(shell, "admin");
+    const user = userEvent.setup();
+
+    await user.click(agentsSwitch());
+    await waitFor(() => {
+      expect(agentsSwitch().getAttribute("aria-disabled")).toBe("true");
+    });
+    expect(isDisabled(agentsSwitch())).toBe(false);
+    expect(document.activeElement).toBe(agentsSwitch());
+    await user.click(agentsSwitch());
+    await user.keyboard(" ");
+    release();
+
+    await waitFor(() => {
+      expect(agentsSwitch().getAttribute("aria-disabled")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(harness.queryClient.isMutating()).toBe(0);
+    });
+    expect(settingsSent(shell)).toEqual([
+      { setting: "agents_change_skills", on: false },
+    ]);
+    expect(isOn(agentsSwitch())).toBe(false);
   });
 });
 
@@ -233,7 +264,7 @@ describe("a change on Sources while it is slow, and when it fails", () => {
     {
       control: "Traycer's later skills",
       at: () => picker(NEW_FROM_TRAYCER),
-      region: () => sourceRow("Traycer"),
+      region: () => sourceRow(TRAYCER_SOURCE),
       press: (user) => pick(user, NEW_FROM_TRAYCER, "Off until"),
       shows: () => picker(NEW_FROM_TRAYCER).textContent,
       before: "used right away",
@@ -327,7 +358,7 @@ describe("a read that failed on Sources", () => {
     expect(await screen.findByText(REPOSITORIES_UNREAD)).toBeTruthy();
     expect(screen.queryByText(SKILLS_UNREAD)).toBeNull();
     // Read before, the rows stay: only the line over them is new.
-    expect(sourceNames()).toEqual(["Made here", HANDLE, "Traycer"]);
+    expect(sourceNames()).toEqual(["Made here", HANDLE, TRAYCER_SOURCE]);
     await user.click(agentsSwitch());
     await waitFor(() => {
       expect(isOn(agentsSwitch())).toBe(false);
@@ -353,7 +384,7 @@ describe("a read that failed on Sources", () => {
     await openPageTab("Sources");
 
     expect(await screen.findByText(REPOSITORIES_UNREAD)).toBeTruthy();
-    expect(sourceNames()).toEqual(["Made here", "Traycer"]);
+    expect(sourceNames()).toEqual(["Made here", TRAYCER_SOURCE]);
     expect(queryPicker(NEW_FROM_AGENTS)).toBeNull();
     expect(agentsSwitch()).toBeTruthy();
     expect(picker(NEW_FROM_TRAYCER)).toBeTruthy();
