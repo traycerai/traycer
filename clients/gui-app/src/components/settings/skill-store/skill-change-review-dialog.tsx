@@ -557,6 +557,12 @@ function CompetingReview(props: {
     props.changes.find((entry) => entry.version === selectedVersion) ??
     props.changes[0];
   const isNew = isNewSkill(props.skill);
+  const authors = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    authors.current
+      ?.querySelector("[role=tab][aria-selected=true]")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [activeChange.version]);
 
   return (
     <Tabs
@@ -571,7 +577,11 @@ function CompetingReview(props: {
       }}
       className="flex min-h-0 flex-1 flex-col gap-0"
     >
-      <div className="shrink-0">
+      {/* Many authors scroll here, and in a low window this gives way first. */}
+      <div
+        ref={authors}
+        className="max-h-[20dvh] min-h-9 shrink overflow-y-auto fade-more-below"
+      >
         <TabsList
           variant="line"
           size="wrap"
@@ -584,6 +594,8 @@ function CompetingReview(props: {
               key={entry.version}
               value={entry.version}
               disabled={writing}
+              // Above the dimmed edge.
+              className="scroll-mb-7"
             >
               <CompetingTabLabel change={entry} />
             </TabsTrigger>

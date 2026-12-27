@@ -12,6 +12,7 @@ import { SkillsPage } from "@/components/settings/skill-store/skills-page";
 import { Toaster } from "@/components/ui/sonner";
 import { useHostBinding } from "@/lib/host";
 import { ThemeProvider } from "@/providers/theme-provider";
+import { armSkillReviewOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import { TestRouterProvider } from "../with-test-router";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -47,7 +48,9 @@ import { createPageQueryClient } from "./page-query-client";
  * makes it the newest, and a deleted one is gone.
  *
  * With `?crowded` a fifth skill waits, `crowded`: eight people changed it in
- * their own Personal, where each change counts already.
+ * their own Personal, where each change counts already. With `?crowded=long`
+ * their bots have long names, and the window event `ask-crowded-last` asks for
+ * the review at the last of them, as the bell does.
  *
  * With `?notices` the app's `Toaster` is on the page, and the window event
  * `raise-notice` shows a notice that stays, as somebody else's `toast` would.
@@ -60,7 +63,7 @@ import { createPageQueryClient } from "./page-query-client";
 const NOW = Date.now();
 const NOTICES = new URLSearchParams(window.location.search).has("notices");
 const MANY = new URLSearchParams(window.location.search).has("many");
-const CROWDED = new URLSearchParams(window.location.search).has("crowded");
+const CROWDED = new URLSearchParams(window.location.search).get("crowded");
 const MINUTE = 60_000;
 const SIGN_IN_TOKEN = "skill-review-keyboard-token";
 const VIEWER_ID = "user-viewer";
@@ -147,9 +150,12 @@ function listedSkill(waiting: Waiting) {
   };
 }
 
-const PEOPLE = CROWDED
-  ? ["Ada", "Ben", "Chidi", "Dana", "Eli", "Farah", "Gus", "Hana"]
-  : [];
+const PEOPLE =
+  CROWDED === null
+    ? []
+    : ["Ada", "Ben", "Chidi", "Dana", "Eli", "Farah", "Gus", "Hana"];
+const BOT_OF_EACH =
+  CROWDED === "long" ? "bot for the release notes of every team" : "bot";
 
 /** A skill that everyone's Personal has, changed by each of the `PEOPLE` in their own. */
 function crowded() {
@@ -173,7 +179,7 @@ function crowded() {
       gone: false,
       name: "crowded",
       places,
-      by: { person, bot: { name: `${person}'s bot` } },
+      by: { person, bot: { name: `${person}'s ${BOT_OF_EACH}` } },
       reason: "Says when to stop.",
       at: NOW - (40 + index) * MINUTE,
     })),
@@ -350,7 +356,7 @@ function answerTo(route: SkillsRoute, body: object): object {
       skills: [
         ...WAITING.map(listedSkill),
         runbook(),
-        ...(CROWDED && !settled.has("crowded") ? [crowded()] : []),
+        ...(CROWDED !== null && !settled.has("crowded") ? [crowded()] : []),
         ...Array.from({ length: MANY_SKILLS }, (_, index) =>
           oneOfMany(index),
         ).filter(({ skillId }) => !settled.has(skillId)),
@@ -496,6 +502,14 @@ export function Page(): ReactNode {
     </TestRouterProvider>
   );
 }
+
+window.addEventListener("ask-crowded-last", () => {
+  armSkillReviewOpenIntent({
+    environmentId: ENVIRONMENT.environmentId,
+    skillId: "crowded",
+    opens: { kind: "review", version: "crowded-Hana" },
+  });
+});
 
 window.addEventListener("raise-notice", () => {
   toast("Something else happened.", { duration: Infinity });
