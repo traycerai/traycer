@@ -11,7 +11,7 @@ import { namesOf } from "./installed-skills";
 
 /**
  * What Installed could not read, on one line with its Retry. The line stays
- * while that reads again, and only its words change when something else fails
+ * while it is read again, and only its words change when something else fails
  * then, so the keyboard stays on Retry for as long as there is one. Once the
  * line goes, the keyboard goes on from the open tab.
  */
@@ -21,10 +21,10 @@ export function InstalledReadFailed(props: {
   readonly error: HostRpcError | null;
   /** The providers that could not be read; null when nothing could. */
   readonly providers: readonly ProviderId[] | null;
-  readonly isReading: boolean;
+  readonly isRetrying: boolean;
   readonly onRetry: () => void;
 }): ReactNode {
-  const { scope, error, providers, isReading } = props;
+  const { scope, error, providers, isRetrying } = props;
   const [lastError, setLastError] = useState(error);
   if (error !== null && error !== lastError) setLastError(error);
   const line = useRef<HTMLDivElement>(null);
@@ -37,7 +37,7 @@ export function InstalledReadFailed(props: {
   return (
     <div
       ref={line}
-      aria-busy={isReading}
+      aria-busy={isRetrying}
       className="flex w-full items-start gap-1.5"
     >
       <TeamReadFailed
@@ -50,7 +50,7 @@ export function InstalledReadFailed(props: {
       />
       {/* Its room is always there, so that nothing moves as it comes. */}
       <span className="flex h-5 w-4 shrink-0 items-center">
-        {isReading ? <MutedAgentSpinner /> : null}
+        {isRetrying ? <MutedAgentSpinner /> : null}
       </span>
     </div>
   );

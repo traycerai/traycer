@@ -28,6 +28,7 @@ import {
 } from "./installed-skills";
 import { InstalledTable, ProvidersWithoutSkills } from "./installed-table";
 import type { KeptInstalledView } from "./use-kept-tables";
+import { useReadAgain } from "./use-read-again";
 import type { KeptRowsView } from "./use-table-rows";
 
 /**
@@ -151,10 +152,15 @@ function ComputerSkills(props: {
   const { isFirst, found, unanswered, failedProviders, isLeftOut } =
     useComputerSkills(scope);
   const failed = !isFirst && unanswered.length > 0;
-  // What failed stays said until all of it is read, also where a Retry brings
-  // the providers and their skills are then read for the first time.
+  // What failed stays said until all of it is read, also where the providers
+  // come after all and their skills are then read for the first time.
   const [saysFailed, setSaysFailed] = useState(failed);
   if (!isFirst && saysFailed !== failed) setSaysFailed(failed);
+  // The page reads again by itself too, which shows nothing: only a Retry does.
+  const [isRetry, setIsRetry] = useState(false);
+  const isRetrying =
+    isRetry && (isFirst || unanswered.some(({ isFetching }) => isFetching));
+  if (isRetry && !isRetrying) setIsRetry(false);
   if (isFirst && !saysFailed) return <Reading />;
   const skills = installedSkills(found);
   if (skills.length === 0 && unanswered.length === 0)
@@ -176,8 +182,9 @@ function ComputerSkills(props: {
               scope={scope}
               error={unanswered[0].error}
               providers={found.length === 0 ? null : failedProviders}
-              isReading={unanswered.some(({ isFetching }) => isFetching)}
+              isRetrying={isRetrying}
               onRetry={() => {
+                setIsRetry(true);
                 for (const read of unanswered)
                   void read.refetch({ cancelRefetch: false });
               }}
@@ -194,7 +201,10 @@ function ComputerSkills(props: {
   );
 }
 
-/** Asks the computer of `scope` which providers are on, and each of them for its skills. */
+/**
+ * Asks the computer of `scope` which providers are on, and each of them for its
+ * skills, again and again while the tab is open.
+ */
 function useComputerSkills(scope: HostScope) {
   const catalog = useProvidersListForClient(scope.client, {
     enabled: true,
@@ -203,6 +213,11 @@ function useComputerSkills(scope: HostScope) {
   const listsAccounts = useAntigravityAccountTabsAllowed(scope.hostId);
   const asks = skillsAsks(catalog.data?.providers ?? [], listsAccounts);
   const reads = useGlobalSkillsQueries(scope.client, asks);
+  // Which providers are on comes by itself as it changes, but not after a failure.
+  useReadAgain(
+    scope.client,
+    catalog.isError || catalog.data === undefined ? [catalog, ...reads] : reads,
+  );
   if (catalog.data === undefined)
     return {
       isFirst: !catalog.isFetched,
