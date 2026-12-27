@@ -26,6 +26,15 @@
   border-radius: inherit;
   color: var(--foreground);
 }
+/* What stands in the list's place while it has nothing to list, clear of the
+   icon too. */
+.onboarding-host-control
+  :is(
+    [data-testid="settings-host-switcher-empty"],
+    [data-testid="settings-host-switcher-lists-failed"]
+  ) {
+  padding-inline-start: 2rem;
+}
 .onboarding-host-control
   [data-testid="settings-host-switcher"]
   > span:first-child {
