@@ -245,6 +245,12 @@ export type DesktopRegistrationTakeover =
 // Carried from `stopForRestart` to `relaunchAfterRestart` so the relaunch
 // knows whether the old process was actually asked to exit.
 export interface RestartStop {
+  /** A single cooperative Linux stop and its one possible timer shortcut. */
+  readonly linuxRestart?: {
+    readonly unit: string;
+    readonly invocationId: string;
+    noRetry: boolean;
+  };
   readonly cooperativeExit?: true;
   readonly windowsPredecessorTaskInstances?: readonly string[];
   readonly windowsRestartBaseline?: SpawnEvidenceBaseline;

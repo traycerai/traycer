@@ -62,6 +62,8 @@ export interface RunOptions {
   readonly env: NodeJS.ProcessEnv | undefined;
   readonly cwd: string | undefined;
   readonly timeoutMs: number;
+  /** For a time-sensitive request that must not linger through the TERM grace. */
+  readonly killSignal?: "SIGKILL";
   /** Write UTF-8 input and close the pipe. An empty string sends EOF immediately. */
   readonly stdin?: string;
   // When true, a non-zero exit code resolves rather than rejects. Use
@@ -96,6 +98,9 @@ export function runCommand(
         env: options.env ?? process.env,
         cwd: options.cwd,
         timeout: options.timeoutMs,
+        ...(options.killSignal === undefined
+          ? {}
+          : { killSignal: options.killSignal }),
         windowsHide: true,
         maxBuffer: 4 * 1024 * 1024,
         encoding: "buffer",

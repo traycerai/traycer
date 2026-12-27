@@ -716,6 +716,7 @@ export async function startHostServiceWithAttempt(
       label,
       startOnce,
       undefined,
+      undefined,
     );
   }
   await startOnce();
@@ -741,12 +742,15 @@ async function startRetryingUnacknowledged(
   label: ServiceLabel,
   startOnce: () => Promise<void>,
   shutdownMode: HostShutdownMode | undefined,
+  linuxRestart: RestartStop["linuxRestart"],
 ): Promise<ServiceStartOutcome> {
   try {
     reportBoundedWait("starting the host service");
     await startOnce();
   } catch (error) {
-    if (!isUnacknowledgedSpawn(error)) throw error;
+    // A stop may have cancelled a conditional restart. A second, unconditional
+    // start would undo that stop even if we could prove the unit is now empty.
+    if (!isUnacknowledgedSpawn(error) || linuxRestart?.noRetry) throw error;
     reportBoundedWait("checking whether the host service started");
     return confirmStartOrRetry(
       await afterUnacknowledgedStart(
@@ -969,6 +973,7 @@ export async function relaunchHostAfterRestartWithAttempt(
     label,
     relaunchOnce,
     stopped.shutdownMode,
+    stopped.linuxRestart,
   );
 }
 

@@ -47,7 +47,7 @@ const spawnEdgeWithdrawal = new AsyncLocalStorage<{ withdrawn: boolean }>();
 const unreportedRefusals = new WeakSet<object>();
 
 export async function atServiceSpawnEdge(): Promise<void> {
-  await runSpawnEdgeHook();
+  await publishServiceSpawnGrant();
   // The call after this edge launches: once it returns, a host published
   // after it may be this command's own (`service/stop-target.ts`).
   noteStopTargetSpawnEdge();
@@ -58,10 +58,12 @@ export async function atServiceSpawnEdge(): Promise<void> {
  * start its task. Let that supervisor adopt the grant before any /Run edge.
  */
 export function publishWindowsSuccessorSpawnGrant(): Promise<void> {
-  return runSpawnEdgeHook();
+  return publishServiceSpawnGrant();
 }
 
-async function runSpawnEdgeHook(): Promise<void> {
+/** Publish before sampling the systemd timer. The read is not the launch:
+ * keep the stop target bound until the actual service command. */
+export async function publishServiceSpawnGrant(): Promise<void> {
   const hook = spawnEdgeHook.getStore();
   if (hook === undefined) return;
   await hook();
@@ -83,7 +85,7 @@ async function runSpawnEdgeHook(): Promise<void> {
 export async function atServiceInstallEdge(): Promise<void> {
   // In front of a write, not a launch: the install's bootouts after it are
   // still held to a stop's confirmed host.
-  await runSpawnEdgeHook();
+  await publishServiceSpawnGrant();
 }
 
 /**

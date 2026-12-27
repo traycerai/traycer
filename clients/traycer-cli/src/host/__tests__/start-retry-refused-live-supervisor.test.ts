@@ -824,6 +824,27 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     expect(waitCalls.count).toBe(0);
   });
 
+  it("does not undo a stop after systemd accepted a conditional restart without an ACK", async () => {
+    const { controller, calls, noOpDecided, service } = fakeManagedRelauncher();
+    incumbent.hostServing = false;
+    const linuxRestart = {
+      unit: LABEL.id + ".service",
+      invocationId: "a".repeat(32),
+      noRetry: false,
+    };
+    const outcome = runRelauncher(controller, {
+      forcedRecycle: false,
+      linuxRestart,
+    });
+    await noOpDecided;
+    linuxRestart.noRetry = true;
+    service.active = false;
+    await expect(outcome).rejects.toMatchObject({
+      message: expect.stringContaining(ACK_TIMEOUT_MESSAGE),
+    });
+    expect(calls.relaunch).toBe(1);
+  });
+
   it("preserves the start failure when an unacknowledged strict relaunch finds a live supervisor", async () => {
     waitCalls.count = 0;
     const { controller, calls, noOpDecided } = fakeManagedRelauncher();

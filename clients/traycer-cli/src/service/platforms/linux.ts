@@ -20,7 +20,7 @@ import {
   CLI_ERROR_CODES,
   cliError,
   isErrnoException,
-  type CliError,
+  CliError,
 } from "../../runner/errors";
 import { forceStopHostProcessReporting } from "./desktop-agent-shutdown";
 import {
@@ -58,7 +58,11 @@ import type {
   StopServiceOptions,
   UninstallServiceOptions,
 } from "../index";
-import { atServiceInstallEdge, atServiceSpawnEdge } from "../spawn-edge";
+import {
+  atServiceInstallEdge,
+  atServiceSpawnEdge,
+  publishServiceSpawnGrant,
+} from "../spawn-edge";
 import {
   CRASH_REPORT_SCAN_TIMEOUT_MS,
   STDERR_END_WAIT_TIMEOUT_MS,
@@ -71,6 +75,8 @@ import {
   tryCooperativeServiceStop,
   tryCooperativeServiceStopWithCause,
 } from "./posix-cooperative-stop";
+import { createCliLogger } from "../../logger";
+import { relaunchLinuxRun } from "./linux-restart";
 import { requireCooperativeShutdown } from "./required-cooperative-stop";
 
 // Linux service controller - systemd-user. The unit's ExecStart points
@@ -95,6 +101,28 @@ export function createLinuxController(
     await verifyServiceMutationAuthority();
     return runAtStopTargetEdge(() => unverifiedRun(command, args, options));
   };
+  const relaunch = async (
+    label: ServiceLabel,
+    stop: RestartStop,
+  ): Promise<void> => {
+    const start = () => startService(label, run);
+    const previous = stop.linuxRestart;
+    if (previous === undefined || previous.unit !== unitName(label)) {
+      createCliLogger(label.environment).info("Linux host restart", {
+        route: "start",
+        reason: "no verified run or unsupported manager",
+      });
+      return start();
+    }
+    await publishServiceSpawnGrant();
+    try {
+      await relaunchLinuxRun(label, previous, run, unverifiedRun, start);
+    } catch (cause) {
+      if (isServiceMutationAuthorityError(cause) || cause instanceof CliError)
+        throw cause;
+      throw systemctlJobFailure("try-restart", label, cause);
+    }
+  };
   return {
     install: (options) => installService(options, run),
     uninstall: (options) => uninstallService(options, run),
@@ -118,7 +146,7 @@ export function createLinuxController(
       );
     },
     start: (label) => startService(label, run),
-    restart: (label) => restartService(label, run, true),
+    restart: (label) => restartService(label, run, relaunch),
     hostStartAdoptionLabel: (label) => Promise.resolve(label.id),
     // No longer `stopService` (Q13). A restart's stop must not disarm the
     // service manager, and `systemctl stop` does exactly that - see
@@ -140,14 +168,9 @@ export function createLinuxController(
     // restart job never ends there.
     relaunchAfterRestart: async (label, stop) => {
       await refuseWhenUnitNotLoaded(label, "restart", run);
-      if (stop.shutdownMode === "require-cooperative") {
-        // The addressed host is gone. The unit may already belong to its
-        // successor, and waiting for inactivity would block that successor.
-        return startService(label, run);
-      }
-      return stop.forcedRecycle
-        ? restartService(label, run, false)
-        : startService(label, run);
+      return stop.forcedRecycle && stop.shutdownMode !== "require-cooperative"
+        ? restartService(label, run, null)
+        : relaunch(label, stop);
     },
     relaunchRegistration: (label) => relaunchRegistration(label, run),
     // SMAppService is macOS-only, so there is no second registration path
@@ -166,6 +189,7 @@ export type ProcessRunner = typeof runCommand;
 
 /**
  * Proves the user systemd instance is reachable BEFORE anything is changed.
+ * Returns whether it supports try-restart during auto-restart.
  *
  * `systemctl --user` needs a per-user service manager on a session bus, and
  * that is exactly what does not exist on a WSL distro without systemd
@@ -191,9 +215,9 @@ async function assertSystemdUserReachable(
   label: ServiceLabel,
   run: ProcessRunner,
   operation: "install" | "restart",
-): Promise<void> {
+): Promise<boolean> {
   try {
-    await run(
+    const result = await run(
       "systemctl",
       ["--user", "show", "--property=Version", "--value"],
       {
@@ -203,6 +227,9 @@ async function assertSystemdUserReachable(
         tolerateNonZeroExit: false,
       },
     );
+    // Before v252, try-restart on an activating unit is a successful no-op.
+    const version = /^(\d+)(?:[.\s-]|$)/.exec(result.stdout.trim());
+    return version !== null && Number(version[1]) >= 252;
   } catch (cause) {
     if (isServiceMutationAuthorityError(cause)) throw cause;
     const wslGuidance =
@@ -556,9 +583,16 @@ async function stopForRestartService(
   // escalation reaches the host process directly, and a restart that has no
   // user manager to relaunch it would only leave that host down. The unit is
   // asked for the same reason, with the question the relaunch asks.
-  await assertSystemdUserReachable(label, run, "restart");
+  const supportsWaitingRestart = await assertSystemdUserReachable(
+    label,
+    run,
+    "restart",
+  );
   await refuseWhenUnitNotLoaded(label, "restart", run);
   if (!force && options.shutdownMode === "require-cooperative") {
+    const before = supportsWaitingRestart
+      ? await readUnitRunState(label, run, SYSTEMCTL_CALL_TIMEOUT_MS)
+      : null;
     const stopped = await requireCooperativeShutdown(
       label.environment,
       "restart",
@@ -567,11 +601,18 @@ async function stopForRestartService(
     return {
       forcedRecycle: false,
       shutdownMode: options.shutdownMode,
-      ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
+      ...(stopped === "stopped"
+        ? { cooperativeExit: true, ...restartWitness(label, before) }
+        : {}),
     };
   }
-  if (!force && (await stopRunForCooperativeRestart(label, run))) {
-    return { forcedRecycle: false };
+  if (!force) {
+    const stopped = await stopRunForCooperativeRestart(
+      label,
+      run,
+      supportsWaitingRestart,
+    );
+    if (stopped) return stopped;
   }
   const graces = restartStopGraces();
   // BEFORE the signal. Captured afterwards, this would read whatever the
@@ -1251,6 +1292,26 @@ async function readUnitRunState(
   return { activeState, subState, invocationId };
 }
 
+function restartWitness(
+  label: ServiceLabel,
+  before: UnitRunState | null,
+): Pick<RestartStop, "linuxRestart"> {
+  if (
+    before?.activeState !== "active" ||
+    before.subState !== "running" ||
+    !/^[0-9a-f]{32}$/.test(before.invocationId) ||
+    /^0+$/.test(before.invocationId)
+  )
+    return {};
+  return {
+    linuxRestart: {
+      unit: unitName(label),
+      invocationId: before.invocationId,
+      noRetry: false,
+    },
+  };
+}
+
 /**
  * Asks the running host to stop for a restart and waits until that run of the
  * unit has ended. `false` when the host could not be asked; a run that does
@@ -1259,7 +1320,8 @@ async function readUnitRunState(
 async function stopRunForCooperativeRestart(
   label: ServiceLabel,
   run: ProcessRunner,
-): Promise<boolean> {
+  supportsWaitingRestart: boolean,
+): Promise<RestartStop | false> {
   const asked = await readUnitRunState(label, run, SYSTEMCTL_CALL_TIMEOUT_MS);
   if (!(await tryCooperativeServiceStop(label.environment, "restart", null))) {
     return false;
@@ -1270,7 +1332,10 @@ async function stopRunForCooperativeRestart(
     (state) => unitRunEnded(state, asked),
     "The host's background service did not finish stopping before the restart.",
   );
-  return true;
+  return {
+    forcedRecycle: false,
+    ...restartWitness(label, supportsWaitingRestart ? asked : null),
+  };
 }
 
 /**
@@ -1283,8 +1348,8 @@ async function stopRunForCooperativeRestart(
  * update's record refuses that next run. So a relaunch already under way also
  * counts as the end: either of those states, or a run whose id differs from
  * the one read before the stop was asked (compared only when both are known).
- * The caller's start then joins the waiting relaunch, which still runs out
- * `RestartSec`, or finds the unit running.
+ * The caller may shorten the wait only after its swap, with evidence that
+ * this same run is still waiting. Missing evidence keeps ordinary start.
  */
 function unitRunEnded(
   state: UnitRunState,
@@ -1376,7 +1441,7 @@ export async function linuxUserManagerUnreachable(
 // cannot claim the operation FAILED; it can only say it is unconfirmed.
 // Anything else is systemctl's own answer and still reads as a failure.
 function systemctlJobFailure(
-  verb: "start" | "restart",
+  verb: "start" | "restart" | "try-restart",
   label: ServiceLabel,
   cause: unknown,
 ): CliError {
@@ -1422,16 +1487,24 @@ async function startService(
 async function restartService(
   label: ServiceLabel,
   run: ProcessRunner,
-  cooperative: boolean,
+  relaunch: ((label: ServiceLabel, stop: RestartStop) => Promise<void>) | null,
 ): Promise<void> {
   // Ahead of the spawn edge: a restart job that cannot reach the manager must
   // not be admitted as a spawn, nor surface the raw bus error. Nor may its
   // cooperative stop take down a host no loaded unit would start again.
-  await assertSystemdUserReachable(label, run, "restart");
+  const supportsWaitingRestart = await assertSystemdUserReachable(
+    label,
+    run,
+    "restart",
+  );
   await refuseWhenUnitNotLoaded(label, "restart", run);
-  if (cooperative && (await stopRunForCooperativeRestart(label, run))) {
-    await startService(label, run);
-    return;
+  if (relaunch !== null) {
+    const stopped = await stopRunForCooperativeRestart(
+      label,
+      run,
+      supportsWaitingRestart,
+    );
+    if (stopped) return relaunch(label, stopped);
   }
   // A spawn edge. The restart job's stop half runs AFTER it, so it is inside
   // `SYSTEMCTL_JOB_TIMEOUT_MS` - which is why that, and not the start alone,
