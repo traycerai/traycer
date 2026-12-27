@@ -134,10 +134,27 @@ const SEND_STATE_KEYS: ReadonlyArray<keyof ChatSessionState> = [
   "fatalClose",
 ];
 
+// A steer is saved alongside the running turn. Its arrival cannot make
+// Stop switch from that turn to a queue cancellation.
+export function isOwnNextTurnPrompt(
+  item: OpenChatQueuedPromptItem,
+  userId: string | null,
+): boolean {
+  return (
+    item.message.kind === "user" &&
+    item.sender.type === "user" &&
+    item.sender.userId === userId &&
+    item.delivery === "next_turn" &&
+    item.steerRequest === null &&
+    item.targetTurnId === null
+  );
+}
+
 /** Fold local send identity alongside the existing custody reducers. */
 export function reconcileSendState(
   previous: ChatSessionState,
   next: ChatSessionState,
+  userId: string | null,
 ): Partial<ChatSessionState> {
   if (SEND_STATE_KEYS.every((key) => previous[key] === next[key])) return {};
   // A terminal stream cannot finish an optimistic turn. Keep send custody for
@@ -150,10 +167,11 @@ export function reconcileSendState(
       queueTurnContinuity: false,
     };
   }
-  return new SendStateReconciler(previous, next).reconcile();
+  return new SendStateReconciler(previous, next, userId).reconcile();
 }
 
 class SendStateReconciler {
+  private readonly userId: string | null;
   private readonly previous: ChatSessionState;
   private readonly next: ChatSessionState;
   private readonly patch: Partial<ChatSessionState> = {};
@@ -164,7 +182,12 @@ class SendStateReconciler {
   private pendingUsers: ReadonlyArray<PendingUserMessage>;
   private savedMessageIds: ReadonlySet<string> | null = null;
 
-  constructor(previous: ChatSessionState, next: ChatSessionState) {
+  constructor(
+    previous: ChatSessionState,
+    next: ChatSessionState,
+    userId: string | null,
+  ) {
+    this.userId = userId;
     this.previous = previous;
     this.next = next;
     this.revision = next.sendHostFrameRevision ?? 0;
@@ -452,6 +475,7 @@ class SendStateReconciler {
     const item = items.find(
       (candidate) =>
         candidate.kind === "prompt" &&
+        isOwnNextTurnPrompt(candidate, this.userId) &&
         (this.newlyNamedTurn(candidate.messageId) ||
           this.newlySaved(candidate.messageId)),
     );
