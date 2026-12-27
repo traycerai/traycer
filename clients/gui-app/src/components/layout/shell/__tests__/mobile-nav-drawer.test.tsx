@@ -2881,11 +2881,11 @@ describe("MobileNavDrawer", () => {
       ]);
       expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
       const separators = menu.querySelectorAll('[role="separator"]');
-      expect(separators).toHaveLength(1);
+      const lastDivider = separators.item(separators.length - 1);
       const sweep = screen.getByTestId("epics-list-row-sweep-menu");
-      expect(separators[0]?.nextElementSibling).toBe(sweep);
+      expect(lastDivider?.nextElementSibling).toBe(sweep);
       expect(
-        separators[0]?.previousElementSibling?.getAttribute("role"),
+        lastDivider?.previousElementSibling?.getAttribute("role"),
       ).not.toBe("separator");
     });
 

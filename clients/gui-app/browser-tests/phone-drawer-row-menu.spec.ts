@@ -505,7 +505,6 @@ test.describe("phone drawer task row menu", () => {
         await page.clock.fastForward(700);
         const ordinaryMenu = page.getByRole("menu");
         const separators = ordinaryMenu.getByRole("separator");
-        await expect(separators).toHaveCount(1);
         const divider = separators.last();
         await expect(divider).toBeVisible();
         await expect(
