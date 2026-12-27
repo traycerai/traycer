@@ -1348,7 +1348,7 @@ class Connection {
         this.view.state.kind === "waiting" &&
         !this.view.busy
       ) {
-        this.end("connected");
+        this.finishFromRead();
       }
     };
     const stopList = onConnectorServicesRead(
@@ -1511,6 +1511,17 @@ class Connection {
     if (this.againOnceEnded && !this.cancelling) this.refresh();
   }
 
+  /** A list read can satisfy a plain Connect. It cannot authorize adding a
+   * bot to whichever account someone else connected while we were waiting. */
+  private finishFromRead(): boolean {
+    if (this.view.bots.length > 0 || this.view.discord !== null) {
+      this.fail("revision_conflict", null);
+      return false;
+    }
+    this.end("connected");
+    return true;
+  }
+
   async startFresh(): Promise<void> {
     const epoch = ++this.epoch;
     const { cloud, environmentId } = this;
@@ -1529,7 +1540,7 @@ class Connection {
     }
     if (!this.live() || epoch !== this.epoch) return;
     if (target === null) {
-      this.end("connected");
+      if (!this.finishFromRead()) return;
       await this.app.refresh(
         environmentId,
         "awaited",
@@ -1716,7 +1727,7 @@ class Connection {
     const row = target.kind === "service" ? target.row : null;
     const step = targetConnectStep(row, startsAgain(target));
     if (step?.kind === "done") {
-      this.end("connected");
+      this.finishFromRead();
       return null;
     }
     if (step?.kind === "unavailable")
@@ -1952,8 +1963,10 @@ class Connection {
     )
       return false;
     const attempt: Attempt = { ...first, ...next, phaseId: null, copies: 0 };
+    const firstConnect = firstConnectMarker(first, this.app.scope).matches();
     this.forget(false);
     this.queuedReceipt = null;
+    if (firstConnect) firstConnectMarker(attempt, this.app.scope).remember();
     this.retain(attempt);
     this.firstAttemptId ??= first.attemptId;
     this.inherited = {

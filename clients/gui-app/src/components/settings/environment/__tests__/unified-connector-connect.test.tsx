@@ -24,6 +24,7 @@ import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import * as connectorServices from "@/hooks/environment/use-connector-services";
 import { teamsConnectionKey } from "@/hooks/environment/use-teams-connection";
+import { firstConnectMarker } from "../connector-first-connect";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
 import { declaredServer } from "./mcp-skills-test-support";
 import {
@@ -729,6 +730,22 @@ function slackRecord(
 }
 
 /** Slack's row once its bot approval is committed at this revision. */
+function watchServiceReads() {
+  type Listener = Parameters<
+    typeof connectorServices.onConnectorServicesRead
+  >[0];
+  const active = new Set<Listener>();
+  vi.spyOn(connectorServices, "onConnectorServicesRead").mockImplementation(
+    (listener) => {
+      active.add(listener);
+      return () => {
+        active.delete(listener);
+      };
+    },
+  );
+  return active;
+}
+
 function installRow(
   installKey: string,
   credentialRevision: number,
@@ -2109,6 +2126,49 @@ describe("unified connector return broker", () => {
         `open:${LAUNCH_NONCE}`,
       ]);
       expect(returnView(jiraKey)?.state.kind).toBe("waiting");
+    });
+
+    it("keeps the Jira first-connect marker on the adopted approval across restart so a fresh connection ends it", async () => {
+      const active = watchServiceReads();
+      const test = trip(
+        {
+          readbackRow: toolsOnly,
+          second: Promise.resolve({ kind: "waiting" }),
+        },
+        {},
+      );
+      await returnFromBrowser(test, () => undefined);
+      await waitForBroker(() =>
+        expect(returnView(jiraKey)?.state.kind).toBe("waiting"),
+      );
+      await waitForBroker(() =>
+        expect(test.store.records.has(NEXT_ID)).toBe(true),
+      );
+      const adopted = test.store.records.get(NEXT_ID);
+      if (adopted === undefined)
+        throw new Error("The second Jira approval was not saved");
+      expect(firstConnectMarker(adopted, test.runtime.scope).matches()).toBe(
+        true,
+      );
+
+      test.live.value = false;
+      retireSignedOutConnections();
+      const restarted = trip(
+        { readbackRow: complete, second: null },
+        { statusResult: { kind: "waiting" } },
+      );
+      restarted.store.records.set(NEXT_ID, adopted);
+      await restoreConnectorReturns(restarted.runtime, restarted.press.cloud);
+      await waitForBroker(() =>
+        expect(returnView(jiraKey)?.state.kind).toBe("waiting"),
+      );
+      expect(active.size).toBe(1);
+
+      for (const listener of active)
+        listener(restarted.runtime.client, ENVIRONMENT_ID, VIEWER_ID, {
+          connectors: [complete],
+        });
+      await waitForBroker(() => expect(returnView(jiraKey)).toBeNull());
     });
 
     it.each([
@@ -5209,31 +5269,38 @@ describe("waiting bots and followers on an open attempt", () => {
   };
   const COMMITTED = installRow("77777777-7777-4777-8777-777777777777", 3);
 
+  const offered = { ...row, catalogueId: "gitlab" } as const;
+  const alreadyConnected: EnvironmentConnectorSummary = {
+    ...offered,
+    events: {
+      status: "connected",
+      installs: [
+        {
+          id: "77777777-7777-4777-8777-777777777777",
+          environmentId: ENVIRONMENT_ID,
+          provider: "gitlab",
+          vendorAccountId: "another-gitlab-account",
+          vendorAccountLabel: "Another account",
+          botAddress: null,
+          status: "connected",
+          statusReason: null,
+        },
+      ],
+    },
+    actionSnapshot: COMMITTED.actionSnapshot,
+  };
+  const gitlabKey = connectorKey(ENVIRONMENT_ID, "gitlab", null);
+  const capabilities = {
+    ...DEFAULT_CAPABILITIES,
+    providers: ["gitlab"],
+    fixedMcpCatalogueIds: [],
+  };
+
   it.each(["direct", "following Settings"])(
     "keeps a GitLab bot waiting through another account's fresh connected read (%s)",
     async (way) => {
-      type Listener = Parameters<
-        typeof connectorServices.onConnectorServicesRead
-      >[0];
-      const active = new Set<Listener>();
-      vi.spyOn(connectorServices, "onConnectorServicesRead").mockImplementation(
-        (listener) => {
-          active.add(listener);
-          return () => {
-            active.delete(listener);
-          };
-        },
-      );
-      const offered = { ...row, catalogueId: "gitlab" } as const;
-      const test = harness({
-        row: offered,
-        capabilities: {
-          ...DEFAULT_CAPABILITIES,
-          providers: ["gitlab"],
-          fixedMcpCatalogueIds: [],
-        },
-      });
-      const gitlabKey = connectorKey(ENVIRONMENT_ID, "gitlab", null);
+      const active = watchServiceReads();
+      const test = harness({ row: offered, capabilities });
       const press = { ...test.press, name: "GitLab" };
       const ended = vi.fn<NonNullable<ConnectorPress["ended"]>>();
       if (way === "following Settings") {
@@ -5245,31 +5312,81 @@ describe("waiting bots and followers on an open attempt", () => {
       expect(returnView(gitlabKey)?.state.kind).toBe("waiting");
       for (const listener of active)
         listener(test.runtime.client, ENVIRONMENT_ID, VIEWER_ID, {
-          connectors: [
-            {
-              ...offered,
-              actionSnapshot: COMMITTED.actionSnapshot,
-              events: {
-                status: "connected",
-                installs: [
-                  {
-                    id: "77777777-7777-4777-8777-777777777777",
-                    environmentId: ENVIRONMENT_ID,
-                    provider: "gitlab",
-                    vendorAccountId: "another-gitlab-account",
-                    vendorAccountLabel: "Another account",
-                    botAddress: null,
-                    status: "connected",
-                    statusReason: null,
-                  },
-                ],
-              },
-            },
-          ],
+          connectors: [alreadyConnected],
         });
       expect(ended).not.toHaveBeenCalled();
       expect(returnView(gitlabKey)?.state.kind).toBe("waiting");
       expect(returnView(gitlabKey)?.bots).toEqual([BOT_A]);
+    },
+  );
+
+  it("refuses initial GitLab admission when the fresh row is already connected, without ending the bot as connected", async () => {
+    const test = harness({ row: alreadyConnected, capabilities });
+    const ended = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    const refused = vi.fn<ConnectorPress["refused"]>();
+
+    await beginConnector(
+      {
+        ...test.press,
+        name: "GitLab",
+        bot: BOT_A,
+        ended,
+        refused,
+      },
+      test.runtime,
+    );
+
+    await settled(test);
+    expect(refused).toHaveBeenCalledWith(
+      "revision_conflict",
+      null,
+      expect.objectContaining({ state: { kind: "failed" } }),
+    );
+    expect(ended).not.toHaveBeenCalled();
+    expect(sentTo(test, "/prepare")).toEqual([]);
+    expect(sentTo(test, "/start")).toEqual([]);
+  });
+
+  it.each(["direct", "following Settings"])(
+    "does not end a GitLab bot as connected when Try again finds another account (%s)",
+    async (way) => {
+      const liveOptions: {
+        statusResult?: unknown;
+        readbackRow?: EnvironmentConnectorSummary;
+        row: EnvironmentConnectorSummary;
+        capabilities: unknown;
+      } = { row: offered, capabilities };
+      const test = harness(liveOptions);
+      const ended = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+      const refused = vi.fn<ConnectorPress["refused"]>();
+      if (way === "following Settings")
+        await beginConnector({ ...test.press, name: "GitLab" }, test.runtime);
+      await beginConnector(
+        { ...test.press, name: "GitLab", bot: BOT_A, ended, refused },
+        test.runtime,
+      );
+      liveOptions.statusResult = DENIED;
+      act(() => refreshConnectorReturns());
+      await waitForBroker(() =>
+        expect(returnView(gitlabKey)?.state.kind).toBe("failed"),
+      );
+      const failed = returnView(gitlabKey);
+      if (failed === null) throw new Error("The failed GitLab attempt is gone");
+
+      liveOptions.readbackRow = alreadyConnected;
+      const preparesBefore = sentTo(test, "/prepare").length;
+      const startsBefore = sentTo(test, "/start").length;
+
+      returnActions(failed).again();
+      await settled(test);
+      expect(ended).not.toHaveBeenCalled();
+      expect(refused).toHaveBeenLastCalledWith(
+        "revision_conflict",
+        null,
+        expect.objectContaining({ state: { kind: "failed" } }),
+      );
+      expect(sentTo(test, "/prepare")).toHaveLength(preparesBefore);
+      expect(sentTo(test, "/start")).toHaveLength(startsBefore);
     },
   );
 

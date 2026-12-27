@@ -527,33 +527,68 @@ describe("connecting Discord from the list", () => {
     });
   });
 
-  it.each([false, true])(
-    "shows only the connected server after a first trip expires in the background (restored: %s)",
-    async (restored) => {
-      await mountPage("editor");
+  it("shows only the connected server after a first trip expires with a known empty prior server list", async () => {
+    await mountPage("editor");
 
-      choose(connectorsNamed("Discord")[0], "Connect");
-      await pickBot("Checkout Reviewer");
-      await waitFor(() => expect(discordPage.starts).toHaveLength(1));
-      const { trip } = discordPage.starts[0];
+    choose(connectorsNamed("Discord")[0], "Connect");
+    await pickBot("Checkout Reviewer");
+    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+    const { trip } = discordPage.starts[0];
 
-      // Discord is connected outside this window while its first Connect trip
-      // is still open. The failed trip is what the window learns on its next
-      // background check; there is no focus-driven refresh here.
+    // This live trip knows there were no prior servers, so the newly read
+    // server can satisfy it when Discord's page has expired.
+    discord.join(ACME, 1, {});
+    if (!trip) throw new Error("the Discord trip was not started");
+    discordPage.attempt = {
+      ...failedTrip({ discord: trip }),
+      failure: {
+        code: "connector_state_expired",
+        reason: null,
+        approvalUrl: null,
+      },
+    };
+    act(() => discordPage.starts[0].onEnd("attempt_failed"));
+
+    await rowSaying("Connected · Acme HQ · 1 bot");
+    expect(standings()).toEqual(["Connected · Acme HQ · 1 bot"]);
+  });
+
+  it.each(["restored", "Channels"])(
+    "keeps a failure when an old server has the bot and prior servers are unknown (%s)",
+    async (source) => {
+      const requestedBot = discord.bots.find(
+        ({ title }) => title === "Checkout Reviewer",
+      );
+      if (requestedBot === undefined)
+        throw new Error("Discord has no bot to request");
+      // Neither source records where this bot was answering before the trip.
       discord.join(ACME, 1, {});
-      if (!trip) throw new Error("the Discord trip was not started");
       discordPage.attempt = {
-        ...failedTrip(restored ? { bots: [trip.bot] } : { discord: trip }),
+        ...failedTrip(
+          source === "restored"
+            ? { bots: [requestedBot] }
+            : {
+                discord: {
+                  bot: requestedBot,
+                  botName: requestedBot.title,
+                  serverId: null,
+                  waitingId: "waiting",
+                },
+              },
+        ),
         failure: {
-          code: "connector_state_expired",
+          code: "connector_access_denied",
           reason: null,
           approvalUrl: null,
         },
       };
-      act(() => discordPage.starts[0].onEnd("attempt_failed"));
+
+      await mountPage("editor");
 
       await rowSaying("Connected · Acme HQ · 1 bot");
-      expect(standings()).toEqual(["Connected · Acme HQ · 1 bot"]);
+      expect(standings()).toHaveLength(2);
+      expect(offeredBy(connectorsNamed("Discord")[0])).toContain("Try again");
+      expect(discordPage.starts).toEqual([]);
     },
   );
 

@@ -206,7 +206,7 @@ function useTripServers(
     !attempt.busy &&
     !attempt.cancelling &&
     failedPhase !== null &&
-    arrivedDuringTrip(attempt, query.data?.servers ?? []);
+    arrivedDuringTrip(attempt.discord, query.data?.servers ?? []);
   useEffect(() => {
     if (!arrived) return;
     returnActions(attempt).discordArrived();
@@ -343,16 +343,17 @@ export function useDiscordListing(
 /** A live add must finish through its own return. Once it fails, clear
  * its line only if this particular bot is now answering on a new server. */
 function arrivedDuringTrip(
-  view: ReturnView,
+  trip: ReturnView["discord"],
   servers: readonly DiscordServer[],
 ) {
-  const chosen = view.discord?.bot ?? view.bots.at(0);
-  if (!chosen) return false;
-  const before = view.discord?.priorServers;
+  // Restored trips and Channels presses have no baseline. The bot may
+  // already have answered on this server before the failed request.
+  if (!trip?.priorServers) return false;
+  const { priorServers, bot: chosen } = trip;
   return servers.some(
     (server) =>
       discordStandsConnected(server) &&
-      !before?.get(server.serverId) &&
+      !priorServers.get(server.serverId) &&
       server.bots.some(
         (bot) => usageBotKey(bot) === usageBotKey(chosen) && botAnswersIn(bot),
       ),
