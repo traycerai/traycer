@@ -4393,6 +4393,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const pendingHydrationRestoreAnchorIdRef = useRef<string | null>(
     pendingHydrationRestoreAnchorId,
   );
+  // A view switch from an unloaded row has no paragraph to restore. Keep
+  // the inset the message first paints with, even when another range
+  // restarts the restore after moving its day heading to an earlier row.
+  const coldHandoff =
+    courierSkin &&
+    rawSavedTabState?.standIns !== undefined &&
+    !rawSavedTabState.readerAnchorReading
+      ? pendingHydrationRestoreAnchorId
+      : null;
+  const handoffBodyRef = useRef<SavedCourierAnchorBodyInset | null>(null);
   const parkedRowRef = useRef<{
     key: string;
     ordinal: number;
@@ -7165,15 +7175,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const scrollNode = list.getScrollableNode();
       const targetIndex = (): number | null =>
         rowIndexByKeyRef.current.get(messageId) ?? null;
-      // At another width the reader's paragraph sits elsewhere in its row:
-      // the row is placed so the paragraph is where it was read.
+      const restoringHandoff =
+        coldHandoff === messageId &&
+        pendingHydrationRestoreAnchorIdRef.current === messageId &&
+        reading === null;
+      // Keep the paragraph where it was read, or the newly loaded body
+      // where it first appeared if the other view only had a placeholder.
       const targetViewOffset = (): number =>
         reading === null
           ? courierReplayViewOffset(
               list,
               messageId,
               viewOffset,
-              policy.courierBodyInset,
+              policy.courierBodyInset ??
+                (restoringHandoff ? handoffBodyRef.current?.insetPx : null),
             )
           : readingViewOffset(list, messageId, viewOffset, reading);
       const landedAtSavedLocation = (): boolean => {
@@ -7228,8 +7243,42 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const releaseSettle = claimNavigationSettle(
         () => pendingRestoreScrollPromise,
       );
-      const endRestore = (): void => {
+      // New pages can move the message between two command completions.
+      // The list writes the new positions to its containers' styles and
+      // can recycle the target's container. Read the current one after
+      // those writes, before paint, only while this restore owns the view.
+      const observer = restoringHandoff
+        ? new MutationObserver(() => {
+            if (
+              readerPositionGenerationRef.current !== generationAtIssue ||
+              pendingHydrationRestoreAnchorIdRef.current !== messageId ||
+              !handoffBodyRef.current ||
+              !isLaidOutScrollNode(scrollNode)
+            )
+              return;
+            const state = list.getState();
+            const index = state.indexByKey(messageId);
+            const row: unknown =
+              index === undefined ? null : state.elementAtIndex(index);
+            if (!(row instanceof HTMLElement) || !scrollNode.contains(row))
+              return;
+            const top =
+              row.getBoundingClientRect().top -
+              scrollNode.getBoundingClientRect().top;
+            const delta = top - targetViewOffset();
+            if (Math.abs(delta) > 0.5) scrollNode.scrollTop += delta;
+          })
+        : null;
+      observer?.observe(scrollNode, {
+        subtree: true,
+        attributeFilter: ["style"],
+      });
+      const releaseRestore = (): void => {
+        observer?.disconnect();
         releaseSettle();
+      };
+      const endRestore = (): void => {
+        releaseRestore();
         followLatchRef.current?.noteRestoreEnded();
       };
       let lastRestoreSettleTimedOut = false;
@@ -7324,7 +7373,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           }
         },
         onSettledValid: () => {
-          releaseSettle();
+          releaseRestore();
           // This operation restores a persisted free-reading coordinate.
           // Publish that semantic result through the latch explicitly so a
           // temporary partial-transcript end report cannot remain the live
@@ -7379,6 +7428,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [
       captureLiveChatTabScrollSnapshot,
       claimNavigationSettle,
+      coldHandoff,
       holdsSavedCoordinate,
       recordVisibleScrollSnapshot,
       revealRowInSlice,
@@ -10187,6 +10237,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (messageId: string, row: HTMLElement | null): void => {
       if (row) {
         firstRowMount.current?.(row);
+        if (
+          messageId === coldHandoff &&
+          messageId === pendingHydrationRestoreAnchorIdRef.current
+        ) {
+          const list = chatTimelineRef.current;
+          handoffBodyRef.current ??= captureCourierAnchorBodyInset({
+            courierSkin,
+            list,
+            mode: "free-scrolling",
+            key: messageId,
+            outerOffset: rawSavedTabState?.offset ?? 0,
+          });
+          measureDividerRow(list, messageId);
+        }
         const pending = pendingScrollRequestLandingRef.current;
         if (pending?.messageId === messageId) {
           const target = row.querySelector<HTMLElement>("[data-row-key]");
@@ -10201,7 +10265,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       scheduleChatFindMountedHighlightSync();
       blockReveal.onRowMount(messageId);
     },
-    [blockReveal, onRowsDrawn, scheduleChatFindMountedHighlightSync],
+    [
+      blockReveal,
+      coldHandoff,
+      courierSkin,
+      rawSavedTabState,
+      onRowsDrawn,
+      scheduleChatFindMountedHighlightSync,
+    ],
   );
   useEffect(() => {
     if (empty || foldOnly) onRowsDrawn?.();
