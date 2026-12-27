@@ -385,25 +385,31 @@ async function showEnd(press: Press, { cause, wasHeard }: End): Promise<void> {
   refuse(press, cause, isListLate);
 }
 
-/** Resolves when the list shows the chat elsewhere than before the change. */
+/**
+ * Resolves when the list shows the chat elsewhere than before the change, or
+ * takes too long.
+ */
 async function waitForList(press: Press): Promise<void> {
   const { epicId, over, stood } = press;
-  const shown = new AbortController();
-  const waiting = AbortSignal.any([over, shown.signal]);
+  const enough = new AbortController();
+  const waiting = AbortSignal.any([over, enough.signal]);
   const look = (): void => {
     const chat = chatNow(press);
     if (chat === null || standingOf(chat) !== stood || isAtPlace(chat, press))
-      shown.abort();
+      enough.abort();
   };
   const stopLooking = getOpenEpicRegistry().peek(epicId)?.store.subscribe(look);
-  const until = Date.now() + SHOWN_WITHIN_MS;
+  const tooLate = setTimeout(() => {
+    enough.abort();
+  }, SHOWN_WITHIN_MS);
   try {
-    while (!waiting.aborted && Date.now() < until) {
+    while (!waiting.aborted) {
       await readListsAgain(press, waiting);
       look();
       await pause(waiting);
     }
   } finally {
+    clearTimeout(tooLate);
     stopLooking?.();
   }
 }
