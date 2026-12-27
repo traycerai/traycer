@@ -336,12 +336,12 @@ function qosForStreamMethod(method: string): QosClassValue {
  * backoff, stream re-subscribe and pending-unary rejection belong in one
  * place. What is NOT shared is the verdict that leaves it:
  *
- *  - `host-transport-plane` - the relay socket closed, a Noise/handshake step
+ *  - `host-transport-plane` - an open relay socket closed, a Noise/handshake step
  *    was rejected, a known host-leg peer loss arrived, or a phase deadline
  *    elapsed with the host silent. The host's own transport plane answered (or
  *    failed to), so this is `confirmed-refusal` evidence.
  *  - `not-host-evidence` - we tore the connection down ourselves (a caller's
- *    reconnect nudge), could not present a credential (no bearer), or the
+ *    reconnect nudge), could not reach the relay or present a credential, or the
  *    relay killed only its client leg for a policy/future reason. The host
  *    refused nothing; it may be perfectly healthy. Reported `indeterminate`.
  *
@@ -1263,8 +1263,6 @@ interface ActiveConnection {
   readonly generation: number;
   /** The grant this relay attach presented; `null` on a direct pool leg. */
   attachGrant: AttachGrant | null;
-  /** When {@link attachGrant} expires, by {@link attachGrantExpiresAt}. */
-  attachGrantExpiresAt: number | null;
   /**
    * The relay leg, or the direct leg to the pool. The one thing that outlives
    * nothing: a relink replaces it and keeps the rest of this record, which is
@@ -3574,7 +3572,6 @@ export class RemoteSession<
       this.attachDirect(generation, dial.poolUrl);
       return;
     }
-    const grantRequestedAt = Date.now();
     const attachCurrent = (): boolean =>
       generation === this.connectGeneration && !this.isClosed();
     const provision = await dial.grantProvider({
@@ -3594,7 +3591,6 @@ export class RemoteSession<
     }
     this.withheldDetail = null;
     const grant = provision.grant;
-    const grantExpiresAt = attachGrantExpiresAt(grant, grantRequestedAt);
 
     const noise = await NoiseChannel.begin(
       dial.hostStaticPublicKey,
@@ -3627,13 +3623,7 @@ export class RemoteSession<
       noise.wipe();
       throw error;
     }
-    this.installConnection(
-      generation,
-      grant,
-      grantExpiresAt,
-      relaySocket,
-      noise,
-    );
+    this.installConnection(generation, grant, relaySocket, noise);
   }
 
   /**
@@ -3773,7 +3763,6 @@ export class RemoteSession<
       startedAt: Date.now(),
     };
     void (async () => {
-      const grantRequestedAt = Date.now();
       const provision = await grantProvider({
         current: ownsSession,
         leg: "admitted",
@@ -3791,12 +3780,7 @@ export class RemoteSession<
       }
       if (provision.kind === "ok") {
         this.withheldDetail = null;
-        this.dialClaim(
-          connection,
-          attachBaseUrl,
-          provision.grant,
-          grantRequestedAt,
-        );
+        this.dialClaim(connection, attachBaseUrl, provision.grant);
         return;
       }
       connection.activeClaimDial = null;
@@ -3819,7 +3803,6 @@ export class RemoteSession<
     connection: ActiveConnection,
     attachBaseUrl: string,
     grant: AttachGrant,
-    grantRequestedAt: number,
   ): void {
     const relaySocket: RelaySocket = new RelaySocket({
       priority:
@@ -3833,10 +3816,6 @@ export class RemoteSession<
     });
     connection.socket = relaySocket;
     connection.attachGrant = grant;
-    connection.attachGrantExpiresAt = attachGrantExpiresAt(
-      grant,
-      grantRequestedAt,
-    );
     connection.legEnd = null;
     connection.legAttached = false;
     // The attach_ack budget starts at open: see `onLegOpen`.
@@ -3854,7 +3833,7 @@ export class RemoteSession<
       webSocketFactory: this.options.webSocketFactory,
       handlers: this.socketHandlers((): RelaySocket => socket),
     });
-    this.installConnection(generation, null, null, socket, PLAIN_MUX_CHANNEL);
+    this.installConnection(generation, null, socket, PLAIN_MUX_CHANNEL);
   }
 
   private attachLocal(
@@ -3873,7 +3852,6 @@ export class RemoteSession<
     });
     const connection = this.installConnection(
       generation,
-      null,
       null,
       socket,
       PLAIN_MUX_CHANNEL,
@@ -4150,11 +4128,14 @@ export class RemoteSession<
           if (this.connection !== null) {
             this.connection.legEnd = { code: info.code, reason: info.reason };
           }
-          const provenance = this.legEndProvenance(socket());
-          const cause =
-            provenance === "host-transport-plane"
-              ? describeSocketClose(this.phase, info)
-              : `${describeSocketClose(this.phase, info)} after its attach grant expired`;
+          // Before WebSocket open the client has no answer from the relay
+          // about the computer. A network outage can fail every such dial
+          // even with a valid grant. Direct sockets still dial their peer.
+          const provenance =
+            this.dial.kind === "relay" && !socket().hasOpened()
+              ? "not-host-evidence"
+              : "host-transport-plane";
+          const cause = describeSocketClose(this.phase, info);
           if (immediateRedialEarned) {
             // A user is watching this recovery happen; sleeping out the
             // backoff rung the funnel armed would be pure added outage.
@@ -4176,7 +4157,6 @@ export class RemoteSession<
   private installConnection(
     generation: number,
     attachGrant: AttachGrant | null,
-    attachGrantExpiresAt: number | null,
     socket: RelaySocket,
     channel: MuxChannel,
   ): ActiveConnection {
@@ -4202,7 +4182,6 @@ export class RemoteSession<
     const connection: ActiveConnection = {
       generation,
       attachGrant,
-      attachGrantExpiresAt,
       socket,
       channel,
       scheduler,
@@ -4251,24 +4230,6 @@ export class RemoteSession<
     // The attach_ack budget starts at open: see `onLegOpen`.
     this.clearPhaseTimer();
     return connection;
-  }
-
-  /**
-   * A leg that ended before it opened, at or after its attach grant expired,
-   * says nothing about the host: the relay refuses an expired grant, and the
-   * grant can expire while the dial waits for a slot (`ws-dial-gate.ts`), a
-   * wait with no bound of its own. The redial mints a fresh grant, which can
-   * expire in the queue as well. A host that never connects can therefore
-   * stay connecting with only indeterminate outcomes for as long as its dials
-   * keep outliving their grants: one discarded attempt per grant bounds
-   * neither the discarded attempts in a row nor the detection time.
-   */
-  private legEndProvenance(socket: RelaySocket): ConnectionLossProvenance {
-    const expiresAt = this.connection?.attachGrantExpiresAt ?? null;
-    if (!socket.hasOpened() && expiresAt !== null && Date.now() >= expiresAt) {
-      return "not-host-evidence";
-    }
-    return "host-transport-plane";
   }
 
   /**
@@ -7606,7 +7567,7 @@ export class RemoteSession<
     if (dial.kind !== "relay") {
       return;
     }
-    const { socket, attachGrant, attachGrantExpiresAt } = connection;
+    const { socket, attachGrant } = connection;
     const lostAttempt = `${this.dialAttemptId(generation)}-lost`;
     console.info(
       `[remote-session] remote session (host ${this.options.hostId}) rebuilding: the relay no longer holds this session`,
@@ -7642,7 +7603,6 @@ export class RemoteSession<
       const installed = this.installConnection(
         nextGeneration,
         attachGrant,
-        attachGrantExpiresAt,
         socket,
         noise,
       );
@@ -10404,26 +10364,6 @@ function indexMethodRegistry(
 ): MethodVersionRegistry {
   const entry = registry[method];
   return entry as MethodVersionRegistry;
-}
-
-/**
- * When an attach grant expires, by this client clock. Authn mints the grant
- * after it was requested, stamps `iat` in whole seconds rounded down, and sets
- * the JWT `exp` to `iat` plus the `expiresInSeconds` it returns; the relay
- * refuses the grant from `exp` on, with no tolerance. So, read on one clock,
- * the request time rounded down to its second plus that lifetime is at or
- * before `exp`: a leg the relay refused for an expired grant is never counted
- * as the host. The error runs the other way: a leg that failed for a host
- * reason from this until `exp` is discarded instead, at most once per grant.
- * That interval is the mint's second minus the request's second: none when
- * both fall in the same second, and less than the request-to-mint time plus
- * one second otherwise. It is wall-clock time (`Date.now`): a backward clock
- * change can count a leg on an already expired grant as the host, and a
- * forward one can discard the failure of a leg on a live grant; so can a
- * difference between this clock and the authn or relay clock.
- */
-function attachGrantExpiresAt(grant: AttachGrant, requestedAt: number): number {
-  return (Math.floor(requestedAt / 1000) + grant.expiresInSeconds) * 1000;
 }
 
 /**

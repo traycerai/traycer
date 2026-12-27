@@ -1175,15 +1175,34 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     );
   });
 
-  it("still reports a refusal when an admitted dial on a live grant fails before it opens", async () => {
+  it("reports indeterminate when creating the relay socket throws", async () => {
+    vi.stubGlobal(
+      "WebSocket",
+      class {
+        constructor() {
+          throw new DOMException("Offline", "NetworkError");
+        }
+      },
+    );
+    const { session, evidence } = buildRelayFixture("host-offline-client", 0);
+    session.start();
+    await advanceUntil(
+      () => evidence.indeterminates + evidence.refusals.length > 0,
+      5_000,
+    );
+    expect(evidence.refusals).toHaveLength(0);
+    expect(evidence.indeterminates).toBe(1);
+  });
+
+  it("reports indeterminate when an admitted relay dial on a live grant fails before it opens", async () => {
     relay.autoOpen = "fail";
     const { session, evidence } = buildRelayFixture("host-failed-upgrade", 0);
     session.start();
     await advanceUntil(() => relay.legs.length === 1, 5_000);
     await step(0);
 
-    expect(evidence.refusals).toHaveLength(1);
-    expect(evidence.indeterminates).toBe(0);
+    expect(evidence.refusals).toHaveLength(0);
+    expect(evidence.indeterminates).toBe(1);
   });
 
   it("still reports a refusal when a live leg drops after its grant expired", async () => {
@@ -1203,7 +1222,7 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     ).toBeGreaterThanOrEqual(1);
   });
 
-  it("still reports a refusal when a claim dial on a fresh grant fails before open, after the first grant expired", async () => {
+  it("reports indeterminate when a claim dial on a fresh grant fails before open, after the first grant expired", async () => {
     const { session, evidence, grants } = buildRelayFixture(
       "host-fresh-claim-fails",
       0,
@@ -1217,11 +1236,13 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     relay.autoOpen = "fail";
     relay.dropLeg(1006, "net");
     const reportedAtDrop = evidence.refusals.length;
+    const indeterminateAtDrop = evidence.indeterminates;
     await advanceUntil(() => relay.legs.length === 2, 5_000);
     await step(0);
 
     expect(grants.count).toBe(grantsBeforeDrop + 1);
-    expect(evidence.refusals.length).toBeGreaterThan(reportedAtDrop);
+    expect(evidence.refusals).toHaveLength(reportedAtDrop);
+    expect(evidence.indeterminates).toBe(indeterminateAtDrop + 1);
   });
   it("retires a dial the relay rejected for an expired grant as indeterminate when the grant took a while to arrive", async () => {
     const holders = await holdEveryGateSlot();
@@ -1274,7 +1295,7 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     expect(evidence.refusals).toHaveLength(reportedAtDrop);
   });
 
-  it("still reports one refusal when a dial on a live grant that took a while to arrive fails before it opens", async () => {
+  it("reports indeterminate when a relay dial on a live grant that took a while to arrive fails before it opens", async () => {
     relay.autoOpen = "fail";
     const holders = await holdEveryGateSlot();
     const { session, evidence, grants } = buildRelayFixture(
@@ -1289,8 +1310,8 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     await advanceUntil(() => relay.legs.length === 1, 5_000);
     await step(0);
 
-    expect(evidence.refusals).toHaveLength(1);
-    expect(evidence.indeterminates).toBe(0);
+    expect(evidence.refusals).toHaveLength(0);
+    expect(evidence.indeterminates).toBe(1);
   });
 
   it("retires a dial the relay rejected for an expired grant as indeterminate when its grant was requested late in a second", async () => {
@@ -1353,7 +1374,7 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     expect(evidence.refusals).toHaveLength(reportedAtDrop);
   });
 
-  it("still reports one refusal when a dial on a live grant requested late in a second fails before it opens", async () => {
+  it("reports indeterminate when a relay dial on a live grant requested late in a second fails before it opens", async () => {
     relay.autoOpen = "fail";
     const holders = await holdEveryGateSlot();
     const { session, evidence, grants } = buildRelayFixture(
@@ -1372,8 +1393,8 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     await advanceUntil(() => relay.legs.length === 1, 5_000);
     await step(0);
 
-    expect(evidence.refusals).toHaveLength(1);
-    expect(evidence.indeterminates).toBe(0);
+    expect(evidence.refusals).toHaveLength(0);
+    expect(evidence.indeterminates).toBe(1);
   });
 
   it("sends no OPEN when the account switches during a queued attach", async () => {
