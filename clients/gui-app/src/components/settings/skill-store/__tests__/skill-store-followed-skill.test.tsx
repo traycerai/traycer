@@ -184,7 +184,7 @@ describe("a followed skill's setting", () => {
         ...READ_ONLY,
       ],
     },
-  ])("offers two values where $case", async ({ repositories }) => {
+  ])("greys proposing, saying why, where $case", async ({ repositories }) => {
     const shell = shellFollowing(followedSkill({}), repositories);
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -195,7 +195,16 @@ describe("a followed skill's setting", () => {
     );
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
-    await expectOffered(dialog, [AUTO_UPDATE, FROZEN]);
+    await expectOffered(dialog, [
+      AUTO_UPDATE,
+      `Auto-update, agents open PRsTraycer can't open pull requests in ${REPOSITORY}.`,
+      FROZEN,
+    ]);
+    expect(
+      within(openModeSelect(dialog))
+        .getByRole("option", { name: /^Auto-update, agents open PRs/ })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
   });
 
   it("offers two values while whether Traycer may propose is not read yet, keeps to them in an open list, and offers proposing in the next", async () => {
