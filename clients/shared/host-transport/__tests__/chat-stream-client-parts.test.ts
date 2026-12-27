@@ -791,3 +791,44 @@ it("holds a hole for a paused range while later transfers finish and replay", ()
   expect(c.dispatch).toHaveBeenCalledTimes(496);
   c.client.close();
 });
+it("repeats the lost bootstrap disposition on an identical begin and suffix without applying again", () => {
+  vi.useFakeTimers();
+  try {
+    const c = open();
+    c.params(version);
+    const first = {
+      ...data,
+      packet: { ...packet, begin: { ...packet.begin, bytes: 4 } },
+    };
+    const last = {
+      ...data,
+      packet: {
+        ...packet,
+        offset: 2,
+        objectOffset: 2,
+        begin: null,
+        end: true,
+        objectEnd: true,
+      },
+    };
+    c.receive(first, bytes);
+    c.receive(last, bytes);
+    c.controls[0](finished);
+    c.controls[0](applied);
+    const sent = c.sent.length;
+    c.receive(last, bytes);
+    c.receive(first, bytes.slice());
+    c.receive(data, bytes);
+    c.receive(first, Uint8Array.of(1, 2));
+    expect(c.sent.slice(sent)).toMatchObject([
+      { control: finished },
+      { control: { type: "began", bootstrap: 4, generation: 7 } },
+      { control: finished },
+    ]);
+    expect(c.dispatch).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    c.client.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
