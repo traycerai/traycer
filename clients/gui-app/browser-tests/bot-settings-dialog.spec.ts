@@ -6,7 +6,13 @@ import {
   type Page,
 } from "@playwright/test";
 
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+  waitForFiniteAnimations,
+} from "./support/fixtures.ts";
 
 const BOT_ID = "bot-row-idle";
 
@@ -65,8 +71,24 @@ async function openSettings(
   ).toHaveAttribute("aria-selected", "true");
   if (settingsMentions === false)
     await expect(dialog.getByLabel("Name")).toBeVisible();
-  await nextFrames(page, 3);
+  await waitForFiniteAnimations(page);
   return dialog;
+}
+
+async function openEditBot(page: Page, query: string): Promise<Locator> {
+  await page.goto(`${fixture("task-panel-bot-row")}?settings-dialog&${query}`);
+  await page.waitForFunction("window.__botRowProbe?.ready === true");
+  await page
+    .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
+    .getByTestId(`epic-sidebar-more-${BOT_ID}`)
+    .click();
+  await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
+  return settledLayer(
+    page,
+    page.getByRole("dialog").filter({
+      has: page.getByRole("tablist", { name: "Edit bot" }),
+    }),
+  );
 }
 
 async function openDialogWithHeldChannelRead(
@@ -120,7 +142,7 @@ async function openSlackSubmenu(dialog: Locator, page: Page): Promise<Locator> {
   await dialog.getByRole("tab", { name: "Channels" }).click();
   await dialog.getByRole("button", { name: "Slack", exact: true }).click();
   const submenu = page.getByRole("dialog", { name: "Slack" });
-  await expect(submenu).toBeVisible();
+  await settledLayer(page, submenu);
   await expect(submenu).toHaveAttribute("data-channel-submenu", "");
   return submenu;
 }
@@ -555,19 +577,7 @@ test.describe("desktop Slack channel submenu", () => {
   test("opens inside the editor, sends nested Starts on choices as they are made, and keeps the Profile draft", async ({
     page,
   }) => {
-    await page.goto(
-      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack`,
-    );
-    await page.waitForFunction("window.__botRowProbe?.ready === true");
-    const more = page
-      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
-      .getByTestId(`epic-sidebar-more-${BOT_ID}`);
-    await more.click();
-    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-    const editor = page.getByRole("dialog").filter({
-      has: page.getByRole("tablist", { name: "Edit bot" }),
-    });
-    await expect(editor).toBeVisible();
+    const editor = await openEditBot(page, "settings-channels=slack");
     await editor.getByRole("textbox", { name: "Name" }).fill("Release captain");
     await editor.getByRole("tab", { name: "Channels" }).click();
     const slackRow = editor.getByRole("button", { name: "Slack", exact: true });
@@ -663,19 +673,10 @@ test.describe("desktop Slack channel submenu", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(
-      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=one&settings-jira-app=connected&settings-jira-panel=full&settings-jira-triggers=3&settings-mentions=jira`,
+    const editor = await openEditBot(
+      page,
+      "settings-channels=one&settings-jira-app=connected&settings-jira-panel=full&settings-jira-triggers=3&settings-mentions=jira",
     );
-    await page.waitForFunction("window.__botRowProbe?.ready === true");
-    const more = page
-      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
-      .getByTestId(`epic-sidebar-more-${BOT_ID}`);
-    await more.click();
-    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-    const editor = page.getByRole("dialog").filter({
-      has: page.getByRole("tablist", { name: "Edit bot" }),
-    });
-    await expect(editor).toBeVisible();
     await editor.evaluate((element) => {
       if (element instanceof HTMLElement) element.style.left = "70%";
     });
@@ -779,18 +780,7 @@ test.describe("clamped and phone Slack channel submenu", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 768, height: 600 });
-    await page.goto(
-      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack`,
-    );
-    await page.waitForFunction("window.__botRowProbe?.ready === true");
-    const more = page
-      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
-      .getByTestId(`epic-sidebar-more-${BOT_ID}`);
-    await more.click();
-    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-    const editor = page.getByRole("dialog").filter({
-      has: page.getByRole("tablist", { name: "Edit bot" }),
-    });
+    const editor = await openEditBot(page, "settings-channels=slack");
     await editor.getByRole("tab", { name: "Channels" }).click();
     const submenu = await openSlackSubmenu(editor, page);
     await expectInsideEditor(editor, submenu);
