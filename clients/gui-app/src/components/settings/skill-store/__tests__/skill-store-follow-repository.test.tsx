@@ -563,20 +563,21 @@ describe("a follow that fails", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
-  it("turns to the repository as followed when an answer that was lost had worked", async () => {
+  it("says it follows, and closes, when an answer that was lost had worked", async () => {
     const shell = shellFinding([scanned("deploy", {})], true);
     shell.onRepositoryFollow = () => {
       shell.repositories = [{ follow: {}, skills: [{ skillId: "deploy" }] }];
-      throw new Error("The answer was lost on the way back.");
+      return answered({ added: 1, sourceId: "source-1" });
     };
+    shell.losing.add("repository/follow");
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await findAcmeSkills(user);
 
     await user.click(followButton(dialog));
 
-    expect(await closeOfFollowed(dialog)).toBeTruthy();
-    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(await findNotice("Following acme/skills.")).toBeTruthy();
+    await followClosed();
     expect(shell.callsTo("repository/follow")).toHaveLength(1);
   });
 

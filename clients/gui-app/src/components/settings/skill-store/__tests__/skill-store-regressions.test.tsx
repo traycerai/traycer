@@ -270,7 +270,7 @@ describe("an offline restore of a loaded version", () => {
 
     release();
 
-    await findNotice("Couldn't restore notes.");
+    await findNotice("Restored");
     await waitFor(() => {
       expect(harness.queryClient.isMutating()).toBe(0);
       expect(harness.queryClient.isFetching()).toBe(0);
@@ -280,7 +280,7 @@ describe("an offline restore of a loaded version", () => {
     });
     expect(within(dialog).getAllByRole("listitem")).toHaveLength(3);
     expect(shell.writes()).toHaveLength(1);
-    expect(notices("Restored")).toHaveLength(0);
+    expect(notices("Couldn't restore notes.")).toHaveLength(0);
   });
 });
 
