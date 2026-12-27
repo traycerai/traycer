@@ -1,6 +1,6 @@
 /**
- * The task's "..." menu offers the office between Usage and Clean up
- * worktrees, and choosing it opens the office tile; and the actions a person
+ * The task's "..." menu offers the office and then the bots in 3D between
+ * Usage and Clean up worktrees, and choosing the office opens its tile; and the actions a person
  * pins in it stand as buttons beside the title. The real menu over a real
  * open-epic store; only the tile opener is a spy.
  */
@@ -155,18 +155,20 @@ describe.each([
     resizeTo(width);
   });
 
-  it("offers Worker office after Usage and before Clean up worktrees", async () => {
+  it("offers Workers then Worker office between Usage and Clean up worktrees", async () => {
     mountMenu(true, "with-usage", true);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
 
     const labels = menuLabels();
     const usage = labels.findIndex((label) => label.startsWith("Usage"));
+    const workers = labels.indexOf("Workers");
     const office = labels.indexOf("Worker office");
     const sweep = labels.findIndex((label) =>
       label.startsWith("Clean up worktrees"),
     );
     expect(usage).toBeGreaterThanOrEqual(0);
-    expect(office).toBe(usage + 1);
+    expect(workers).toBe(usage + 1);
+    expect(office).toBe(workers + 1);
     expect(sweep).toBe(office + 1);
   });
 
@@ -297,7 +299,7 @@ describe("the pins in the title row's menu", () => {
     return user;
   }
 
-  it("stands on the three actions and no other row", async () => {
+  it("stands on the four actions and no other row", async () => {
     await openMenu("with-usage");
     // Usage is this host's in place of Dashboard, and is no button.
     expect(menuLabels().some((label) => label.startsWith("Usage"))).toBe(true);
@@ -306,6 +308,7 @@ describe("the pins in the title row's menu", () => {
         .getAllByTestId(/^task-title-pin-/)
         .map((control) => control.getAttribute("aria-label")),
     ).toEqual([
+      "Show Workers next to the title",
       "Show Worker office next to the title",
       "Show Clean up worktrees next to the title",
     ]);
@@ -350,10 +353,18 @@ describe("the pins in the title row's menu", () => {
   it("moves to the neighbouring rows by ArrowUp and ArrowDown, a row with nothing to do included", async () => {
     const user = await openMenu("with-dashboard");
     act(() => {
-      pin("Worker office").focus();
+      pin("Workers").focus();
     });
     await user.keyboard("{ArrowUp}");
     await waitFor(() => expect(document.activeElement).toBe(row("Dashboard")));
+
+    act(() => {
+      pin("Workers").focus();
+    });
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(row("Worker office")),
+    );
 
     act(() => {
       pin("Worker office").focus();

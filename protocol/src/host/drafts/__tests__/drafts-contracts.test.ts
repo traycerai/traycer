@@ -369,7 +369,7 @@ describe("drafts unary contracts", () => {
       (typeof UNARY_METHODS)[number],
       { major: number; minor: number }
     > = {
-      "drafts.upsert": { major: 2, minor: 0 },
+      "drafts.upsert": { major: 2, minor: 1 },
       "drafts.delete": { major: 1, minor: 0 },
       "drafts.deleteChecked": { major: 1, minor: 0 },
       "drafts.list": { major: 2, minor: 2 },
@@ -405,6 +405,55 @@ describe("drafts wire documents", () => {
       INTERVIEW_DOCUMENT,
     );
     expect(draftDocumentSchema.parse(STASH_DOCUMENT)).toEqual(STASH_DOCUMENT);
+  });
+
+  it("keeps the store and revision together only on checked upserts", () => {
+    const line = hostRpcRegistry["drafts.upsert"][2];
+    const { requestSchema } = line.versions[line.latestMinor].contract;
+    const storeId = "00000000-0000-4000-8000-000000000001";
+    const legacy = { draft: draftWriteSchema.parse(LANDING_WRITE) };
+    const checked = { ...legacy, storeId, expectedRevision: 0 };
+    expect(requestSchema.parse(checked)).toEqual(checked);
+    expect(requestSchema.parse(legacy)).toEqual(legacy);
+    for (const fields of [
+      { storeId },
+      { expectedRevision: 1 },
+      { storeId, expectedRevision: -1 },
+      { storeId: "bad", expectedRevision: 0 },
+    ]) {
+      expect(requestSchema.safeParse({ ...legacy, ...fields }).success).toBe(
+        false,
+      );
+    }
+    expect(line.versions[0].contract.requestSchema.parse(checked)).toEqual(
+      legacy,
+    );
+    const bridge = line.downgradePathsFromLatest[1];
+    expect(bridge.downgradeRequest(legacy)).toEqual({
+      ok: true,
+      value: legacy,
+    });
+    expect(bridge.downgradeRequest(checked).ok).toBe(false);
+  });
+
+  it("never decodes a conflict as a successful echo", () => {
+    const line = hostRpcRegistry["drafts.upsert"][2];
+    const { responseSchema } = line.versions[line.latestMinor].contract;
+    const draft = draftDocumentSchema.parse(LANDING_DOCUMENT);
+    const conflict = { outcome: "conflict" as const, draft };
+    const tombstone = { draftId: draft.draftId, revision: 2 };
+    for (const response of [
+      { draft },
+      conflict,
+      { outcome: "deleted", tombstone },
+      { outcome: "deleted", tombstone: null },
+      { outcome: "unavailable" },
+    ]) {
+      expect(responseSchema.parse(response)).toEqual(response);
+    }
+    expect(
+      line.downgradePathsFromLatest[1].downgradeResponse(conflict).ok,
+    ).toBe(false);
   });
 
   it("accepts an upsert write and a host-scoped empty list request", () => {

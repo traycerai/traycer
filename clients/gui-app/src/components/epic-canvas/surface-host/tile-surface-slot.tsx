@@ -21,8 +21,8 @@ import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-re
  * (`useMaybeOpenEpicHandle` returns `null` before `EpicSessionGate` opens):
  * no publish happens, so `StableTileSurfaceHost` keeps the record dormant
  * per the design's cold/ready contract - never a throwing `useOpenEpicHandle`
- * call from a store-selected-but-not-yet-ready record. Two records publish
- * geometry only before it: a restored draft's, and a new task's first chat
+ * call from a store-selected-but-not-yet-ready record. A new task's first chat publishes
+ * geometry alone
  * while its first message is on its way (`selectOpeningHandoff`), which the
  * record draws from that message until the handle arrives.
  */
@@ -35,8 +35,6 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
-  getTileSurfaceEnvironment,
-  hasLiveTileEnvironment,
   publishTileSurfaceEnvironment,
   retractTileSurfacePresentation,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
@@ -44,7 +42,6 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
-import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -59,15 +56,6 @@ export interface TileSurfaceSlotProps {
   readonly viewTabId: string;
   readonly tabSelected: boolean;
   readonly canvasPaneActive: boolean;
-  readonly restoreGeometryOnly?: boolean;
-}
-
-function hasConnectedLiveAnchor(instanceId: string): boolean {
-  const environment = getTileSurfaceEnvironment(instanceId);
-  return (
-    hasLiveTileEnvironment(environment) &&
-    environment.services.geometryAnchorElement.isConnected
-  );
 }
 
 export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
@@ -85,10 +73,6 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
   const openEpicHandle = useMaybeOpenEpicHandle();
   const hostClient = useEpicSessionHostClient();
   const mobileOpenTarget = use(MobileTileOpenTargetContext);
-  const localRestore =
-    props.restoreGeometryOnly === true
-      ? use(SelectedRestoredChatDraftContext)
-      : null;
   const mobileHeaderChatId = useMobileHeaderChatId();
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const openingAwaitsHandle = useInitialChatHandoffStore(
@@ -105,20 +89,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
 
   useLayoutEffect(() => {
     if (slotElement === null) return;
-    const geometryOnly = props.restoreGeometryOnly === true;
-    if (
-      geometryOnly &&
-      (localRestore?.tile.epicId !== epicId ||
-        localRestore.tile.viewTabId !== viewTabId ||
-        localRestore.tile.tileInstanceId !== node.instanceId ||
-        localRestore.tile.chatId !== node.id ||
-        localRestore.hostId !== node.hostId ||
-        !localRestore.mayEdit() ||
-        hasConnectedLiveAnchor(node.instanceId))
-    )
-      return;
-    if (!geometryOnly && openEpicHandle === null && !openingAwaitsHandle)
-      return;
+    if (openEpicHandle === null && !openingAwaitsHandle) return;
     const environment = {
       identity: {
         instanceId: node.instanceId,
@@ -140,7 +111,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
       mobileOpenTarget,
       mobileHeaderChatId,
     };
-    if (!geometryOnly && openEpicHandle !== null) {
+    if (openEpicHandle !== null) {
       publishTileSurfaceEnvironment({
         ...environment,
         services: { ...services, openEpicHandle },
@@ -171,8 +142,6 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
     panePortalContainer,
     isPaneFocusedNow,
     mobileOpenTarget,
-    props.restoreGeometryOnly,
-    localRestore,
     mobileHeaderChatId,
     openingAwaitsHandle,
   ]);

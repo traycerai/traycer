@@ -1467,6 +1467,8 @@ class BrowserSessionsStream {
           this.remoteDesktopAcceptance.accepted),
       tabs: this.deps.tabs,
       connectionId: () => this.connectionId,
+      supportsNativePictures: () =>
+        this.client?.supportsNativePictures?.() ?? false,
       sendsFingerPairs: () => this.client?.sendsFingerPairs() ?? false,
       answersTypedAddresses: () =>
         this.client?.supportsTypedAddressLogins() ?? false,
@@ -2471,6 +2473,7 @@ class BrowserSessionsStream {
       case "electronTabSeedResult":
       case "electronTabAccepted":
       case "releaseElectronTab":
+      case "checkNativePicture":
       case "cdpRequest":
       case "electronViewportRequest":
       case "startNativeCapture":

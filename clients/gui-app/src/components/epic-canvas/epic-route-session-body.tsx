@@ -1,12 +1,16 @@
+import { FirstLanding } from "./first-landing";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { EpicConversionLossDialog } from "@/components/epic-canvas/dialogs/epic-conversion-loss-dialog";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { TaskMoveLayer } from "@/components/task-move/task-move-moving";
 import { EpicPlainTerminalCreateOwner } from "@/components/epic-canvas/epic-plain-terminal-create-owner";
+import { BotPlaces } from "@/components/epic-canvas/bot-places";
+import { BotServiceNeeds } from "@/components/epic-canvas/bot-service-needs";
 import { EpicPlainTerminalTombstoneReconciler } from "@/components/epic-canvas/epic-plain-terminal-tombstone-reconciler";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { useInitialChatHandoff } from "@/components/epic-canvas/hooks/use-initial-chat-handoff";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { useRetryChatMigrationOnReturn } from "./use-chat-migration-retry";
 import { useHeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
@@ -28,17 +32,19 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
   // tab to landing) is owned by the app-level `EpicAccessCoordinator`, which
   // observes every live session - not just the active route.
   return (
-    <>
+    <FirstLanding {...props}>
       <EpicShell epicId={props.epicId} tabId={props.tabId} />
       <EpicPlainTerminalTombstoneReconciler epicId={props.epicId} />
       <EpicPlainTerminalCreateOwner epicId={props.epicId} />
       <OnActiveEpicSurface>
+        <BotServiceNeeds epicId={props.epicId} />
+        <BotPlaces epicId={props.epicId} />
         <TaskMoveLayer epicId={props.epicId} />
       </OnActiveEpicSurface>
       <EpicSessionGate fallback={null}>
         <EpicRouteSessionEffects {...props} />
       </EpicSessionGate>
-    </>
+    </FirstLanding>
   );
 }
 
@@ -86,6 +92,7 @@ function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
   // its own chats would lose the rows again the moment it was swept.
   const poolChats = useEpicSyncChatRecords(props.epicId);
   useHeldChatDeletions(props.epicId);
+  useRetryChatMigrationOnReturn(props.epicId);
   return (
     <OnActiveEpicSurface>
       <EpicRouteActiveEffects {...props} poolChats={poolChats} />

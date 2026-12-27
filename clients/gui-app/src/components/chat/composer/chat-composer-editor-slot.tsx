@@ -1,3 +1,7 @@
+import {
+  ComposerCompositionContext,
+  useChatDraftComposition,
+} from "./composer-composition";
 import type { ClipboardEventHandler, DragEventHandler, Ref } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
@@ -51,7 +55,9 @@ interface ChatComposerEditorSlotProps {
   readonly isActive: boolean;
   readonly disabled: boolean;
   readonly onUserInput?: (wasEmpty: boolean) => void;
-  readonly onAuthoredDocumentChange?: (() => void) | undefined;
+  readonly onAuthoredDocumentChange?:
+    | ((before: () => JsonContent | undefined) => void)
+    | undefined;
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -134,7 +140,8 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
       : STEER_HINT_PLACEHOLDER;
   }
 
-  return (
+  const report = useChatDraftComposition({ epicId, chatId });
+  const prompt = (
     <ComposerPromptEditor
       ref={ref}
       pickerStore={pickerStore}
@@ -161,5 +168,10 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
       onBlur={NOOP}
       onEditorReady={onEditorReady}
     />
+  );
+  return (
+    <ComposerCompositionContext value={report}>
+      {prompt}
+    </ComposerCompositionContext>
   );
 }

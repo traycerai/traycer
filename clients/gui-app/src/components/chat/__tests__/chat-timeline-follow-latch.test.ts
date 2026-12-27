@@ -754,9 +754,17 @@ describe("useChatTimelineFollowLatch", () => {
     },
   );
 
+  function queuedPixelWheel(deltaY: number): WheelEvent {
+    const wheel = new WheelEvent("wheel", { deltaY });
+    // jsdom uses epoch time for events. Chrome uses the document clock.
+    Object.defineProperty(wheel, "timeStamp", { value: performance.now() - 1 });
+    return wheel;
+  }
+
   describe("a gesture begun in a slice without the chat tail", () => {
     const gestures = [
       "wheel",
+      "queued wheel",
       "fling",
       "recovery report",
       "recovery read",
@@ -785,7 +793,11 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: () => held && gesture === "restore report",
         }),
       );
-      if (gesture === "fling" || gesture === "drag") {
+      let queued: WheelEvent | null = null;
+      if (gesture === "queued wheel") {
+        result.current.followEndIfPermitted();
+        queued = queuedPixelWheel(400);
+      } else if (gesture === "fling" || gesture === "drag") {
         fireTouch(node, "touchstart", 400);
         fireTouch(node, "touchmove", 300);
         shim.setGeometry(node, { scrollTop: gesture === "fling" ? 760 : 1100 });
@@ -806,6 +818,10 @@ describe("useChatTimelineFollowLatch", () => {
       outside = false;
       held = false;
       shim.setGeometry(node, { scrollHeight: 1800 });
+      if (queued) {
+        result.current.followEndIfPermitted();
+        node.dispatchEvent(queued);
+      }
       return { node, listRef, result, onFollowIntentChange };
     }
 
@@ -814,14 +830,14 @@ describe("useChatTimelineFollowLatch", () => {
       (gesture) => {
         const { node, listRef, result, onFollowIntentChange } = reader(gesture);
         shim.setGeometry(node, { scrollTop: 1100 });
-        if (gesture !== "wheel" && gesture !== "fling")
+        const wheel = gesture === "wheel" || gesture === "queued wheel";
+        if (!wheel && gesture !== "fling")
           result.current.followEndIfPermitted();
         else fireNativeScroll(node);
         expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
         expect(listRef.scrollToEnd).not.toHaveBeenCalled();
 
-        if (gesture === "wheel")
-          node.dispatchEvent(new WheelEvent("wheel", { deltaY: 200 }));
+        if (wheel) node.dispatchEvent(new WheelEvent("wheel", { deltaY: 200 }));
         shim.setGeometry(node, { scrollTop: 1300 });
         fireNativeScroll(node);
         expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
@@ -1926,7 +1942,7 @@ describe("useChatTimelineFollowLatch", () => {
   // A lifted finger's momentum travels across an unobserved viewport
   // clamp and still arrives, because the clamp's own delta is carried into
   // `liftScrollTop` exactly as it is into every other reference
-  // (`noteViewportGrowthClamp`). Deleting that one carry leaves the lift
+  // (`noteViewportResizeClamp`). Deleting that one carry leaves the lift
   // point stale: the clamp's own relocation of the view then reads as
   // partial progress toward the end, and the real travel afterwards falls
   // short of what the stale, unabsorbed lift point demands.
@@ -4003,6 +4019,51 @@ describe("useChatTimelineFollowLatch", () => {
   }
 
   describe("the end a wheel headed for, tracked by its own block", () => {
+    it.each(["image", "row", "stream", "late image"] as const)(
+      "a queued wheel reaches the old end after %s growth",
+      (growth) => {
+        const node = shim.makeNode({
+          scrollTop: 700,
+          scrollHeight: 1500,
+          clientHeight: 500,
+        });
+        const listRef = makeFakeListRef(node);
+        const layout =
+          growth === "row" ? null : installTailBlockLayout(node, listRef);
+        const onFollowIntentChange = vi.fn();
+        const { result } = renderHook(() =>
+          useChatTimelineFollowLatch(listRef, false, true, {
+            ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+            onFollowIntentChange,
+          }),
+        );
+        result.current.followEndIfPermitted();
+        const wheel = queuedPixelWheel(300);
+        if (layout === null) listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 60);
+        else if (growth === "image") layout.growImage(60);
+        else layout.streamIntoTail(" another line");
+        shim.setGeometry(node, {
+          scrollHeight: growth === "image" || growth === "row" ? 1560 : 1520,
+        });
+        result.current.followEndIfPermitted();
+        if (growth === "late image" && layout) {
+          // No maintenance read between the image resolving and dispatch.
+          layout.growImage(60);
+          shim.setGeometry(node, { scrollHeight: 1580 });
+        }
+        node.dispatchEvent(wheel);
+        shim.setGeometry(node, { scrollTop: 1000 });
+        fireNativeScroll(node);
+
+        if (growth === "stream") {
+          expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+        } else {
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+          expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+        }
+      },
+    );
+
     function wheeledTowardTheEnd() {
       const node = shim.makeNode({
         scrollTop: 700,
@@ -5342,6 +5403,43 @@ describe("useChatTimelineFollowLatch", () => {
       return { node, listRef, result };
     }
 
+    it("keeps a focused answer in place when the list drops its padding before a reply", () => {
+      const { node, listRef, result, onFollowIntentChange } =
+        mountHeldFollowing();
+      const { content, place } = installContentLayout(node);
+      const field = content.appendChild(document.createElement("textarea"));
+      place(field, { offset: 1400, height: 40 });
+      listRef.setContentLength(1500);
+      content.style.paddingBottom = "2080px";
+      shim.setGeometry(node, { scrollHeight: 3580 });
+      field.focus();
+
+      content.style.paddingBottom = "";
+      shim.setGeometry(node, { scrollHeight: 1500 });
+      result.current.followEndIfPermitted();
+      shim.setGeometry(node, { scrollHeight: 2246 });
+      result.current.followEndIfPermitted();
+
+      expect(node.scrollTop).toBe(1000);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it("keeps a focused answer in place when the correction recheck sees a reply first", () => {
+      const { node, result, onFollowIntentChange } = mountHeldFollowing();
+      const { content, place } = installContentLayout(node);
+      shim.setGeometry(node, { scrollHeight: 1700 });
+      result.current.followEndIfPermitted();
+      const field = content.appendChild(document.createElement("textarea"));
+      place(field, { offset: 1600, height: 40 });
+      field.focus();
+      flushAnimationFrame();
+      shim.setGeometry(node, { scrollHeight: 2446 });
+      flushAnimationFrame();
+
+      expect(node.scrollTop).toBe(1200);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+    });
+
     it("lands at the list's end, not inside its padding", () => {
       const { node, listRef, result } = followingBeforeGrowth({
         padded: true,
@@ -6422,9 +6520,83 @@ describe("useChatTimelineFollowLatch", () => {
     expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { scrollTop: 996, follows: true },
+    { scrollTop: 970, follows: false },
+  ])(
+    "after a touch settles, a shrinking viewport preserves follow at $scrollTop only for the browser clamp",
+    ({ scrollTop, follows }) => {
+      const { node, listRef, result, onFollowIntentChange } =
+        mountHeldFollowing();
+      fireNativeScroll(node);
+      fireTouch(node, "touchstart", 400);
+      fireTouch(node, "touchend", 400);
+      node.dispatchEvent(
+        new CustomEvent("legend-list-scroller-settled", { detail: "touch" }),
+      );
+
+      // The header loses 4px while the old viewport is still in effect.
+      shim.setGeometry(node, { scrollHeight: 1496, scrollTop: 996 });
+      shim.setGeometry(node, { clientHeight: 366, scrollTop });
+      result.current.followEndIfPermitted();
+
+      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(follows ? 1 : 0);
+      if (!follows) expect(onFollowIntentChange).toHaveBeenCalledWith(false);
+    },
+  );
+
+  describe.each([
+    { first: "report", distance: 4 },
+    { first: "maintenance", distance: 16 },
+  ])("first observed by $first", ({ first, distance }) => {
+    it.each(["touch", "native pan", "momentum", "wheel", "scrollbar", "key"])(
+      "keeps a %s move away that lands on the intermediate end during resize",
+      (input) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        fireNativeScroll(node);
+        const contact = input === "touch" || input === "native pan";
+        if (contact || input === "momentum") {
+          fireTouch(node, "touchstart", 400);
+          if (input === "touch") fireTouch(node, "touchmove", 400 + distance);
+          else
+            node.dispatchEvent(
+              new PointerEvent("pointercancel", { bubbles: true }),
+            );
+          if (input === "momentum") fireTouch(node, "touchend", 400);
+        } else if (input === "wheel") {
+          node.dispatchEvent(new WheelEvent("wheel", { deltaY: -distance }));
+        } else {
+          result.current.noteReaderGesture({
+            direction: input === "key" ? "away-from-end" : "indeterminate",
+            freezeInFlightScroll: true,
+            publishesReaderPosition: true,
+          });
+        }
+
+        // The viewport shrinks first, so the browser never clamps the offset.
+        shim.setGeometry(node, { clientHeight: 366 });
+        shim.setGeometry(node, {
+          scrollHeight: 1500 - distance,
+          scrollTop: 1000 - distance,
+        });
+        if (first === "maintenance") result.current.followEndIfPermitted();
+        fireNativeScroll(node);
+        if (contact) fireTouch(node, "touchend", 400 + distance);
+        if (input === "scrollbar")
+          node.dispatchEvent(new PointerEvent("pointerup"));
+
+        shim.setGeometry(node, { scrollHeight: 1550 });
+        result.current.followEndIfPermitted();
+        expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+        expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   // N1 - a reader who really scrolled through the same unobserved window must
   // still be departed: absorption is refused whenever the observed offset
-  // does not land exactly on the clamp `viewportGrowthClamp` predicts, so a
+  // does not land exactly on the clamp `viewportResizeClamp` predicts, so a
   // real scroll alongside the growth is never swallowed.
   it("departs an armless reader whose own scroll landed off the clamp's predicted offset, observed by a native scroll report", () => {
     const node = shim.makeNode({
@@ -6784,7 +6956,7 @@ describe("useChatTimelineFollowLatch", () => {
     expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
   });
 
-  // N4 - an iOS bounce settle is not this path's clamp: `viewportGrowthClamp`
+  // N4 - an iOS bounce settle is not this path's clamp: `viewportResizeClamp`
   // must refuse to treat a mid-bounce overscrolled reference as evidence of
   // a viewport that grew. `clientHeight` never changes here - nothing about
   // the viewport does - so the growth guard is the only thing standing
@@ -6889,7 +7061,7 @@ describe("useChatTimelineFollowLatch", () => {
 
   // The maintenance read defers to the finger (`armBlocksAutomaticCorrection`)
   // and never calls `touchStep` itself, but it still runs
-  // `noteViewportGrowthClamp` first - so the absorption (or its refusal)
+  // `noteViewportResizeClamp` first - so the absorption (or its refusal)
   // happens here, before the touch arm is ever read; the departure (or its
   // absence) only surfaces at the lift, through `clearTouch`'s own catch-up.
   it("departs a resting finger through an iOS bounce settling with no viewport change, observed by a maintenance read", () => {

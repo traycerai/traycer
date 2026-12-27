@@ -39,19 +39,21 @@ import {
   offeredBy,
   standingOf,
 } from "./connector-list-test-support";
+import { CONNECTOR_SERVICES_PATH } from "./environment-connectors-support";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { menus } from "./environment-connectors-flat-menus";
 import {
   CONNECTOR_CATALOGUE_PROVIDERS,
   connectorCatalogueProvider,
+  connectorOffered,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
   GITHUB_ACCOUNT_STATUS_REASONS,
   connectorInstallStatusSchema,
-  githubAccountActions,
-  githubAccountStart,
+  githubStandsConnected,
 } from "@traycer/protocol/environment/connector-installs";
+import { githubAccountView } from "@traycer/protocol/environment/github-account-view";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
@@ -158,22 +160,28 @@ function cellsOf(service: Service, server: ServerState): SummaryVariant[] {
   ];
 }
 
-// The accounts here differ only in status and reason. Of an account the page
-// reads, to decide a line's buttons, whether it is connected, what
-// `githubAccountActions` offers for it and what `githubAccountStart` does. The
-// heading and the top button follow from the same values. So two pairs with the
-// same two kinds of line, in either order, can't differ. Each status with each
-// reason is still drawn alone.
-function lineKind(account: GithubState["accounts"][number]): string {
+// The accounts here differ only in status and reason. A line's look and its
+// buttons come from `githubAccountView`, and GitHub's heading from whether an
+// account is connected or off. So two pairs with the same two kinds of line, in
+// either order, can't differ. Each status with each reason is still drawn alone.
+function lineKind(
+  account: GithubState["accounts"][number],
+  state: GithubState,
+): string {
+  const { tone, action, giveUp } = githubAccountView(account, state, null);
   return JSON.stringify([
-    account.status === "connected",
-    githubAccountActions(account.status, account.statusReason),
-    githubAccountStart(account)?.kind ?? null,
+    tone,
+    action?.kind ?? null,
+    giveUp,
+    githubStandsConnected([account]),
   ]);
 }
 
 function combinationOf(state: GithubState): string {
-  return state.accounts.map(lineKind).sort().join(" + ");
+  return state.accounts
+    .map((account) => lineKind(account, state))
+    .sort()
+    .join(" + ");
 }
 
 /** No account, each account alone, and the first pair of each combination. */
@@ -239,6 +247,12 @@ function namesDrawn(step: Step): Set<string> {
     ...SERVICES.filter((service) => {
       if (step.listed.has(service.id)) return true;
       const cell = step.cells.get(service.id) ?? ABSENT;
+      // One that takes only the apps on its own list has no tile to connect it.
+      if (
+        !connectorOffered(service.id) &&
+        cell.tools?.status === "disconnected"
+      )
+        return false;
       // A service with no address has a row only for its bots part.
       return service.hasAddress
         ? cell.tools !== null || cell.events !== null
@@ -432,8 +446,13 @@ describe("connector rows over every service and state", () => {
         await settled(harness);
         const reading = readRows(stateOf);
         expect(reading.services, server.name).toEqual(namesDrawn(step));
+        const { accounts } = step.github;
+        const folded =
+          accounts.length === 1 &&
+          accounts[0].status === "connected" &&
+          githubAccountView(accounts[0], step.github, null).tone === "done";
         expect(reading.accountLines, stateOf(GITHUB_NAME)).toBe(
-          step.github.accounts.length,
+          folded ? 0 : accounts.length,
         );
         disconnects += reading.disconnects;
         broken.push(...reading.broken);
@@ -556,6 +575,32 @@ describe("a row the services read can't confirm", () => {
       expectUnsure(connectorNamed("Slack"));
     },
   );
+
+  // A second reader under the list would ask again each time the list shows.
+  it("asks for the services twice where that fails, and shows the list", async () => {
+    const harness = mountEnvPage({
+      servers: () => [slack],
+      hostServers: [],
+      revision: () => "1",
+      mcpServers: () => ({ servers: [connectedOAuthAuthnServer(slack)] }),
+      services: () => ({ connectors: [] }),
+    });
+    harness.queryClient.setQueryDefaults(
+      connectorServicesEnvironmentKey("env-a"),
+      { retryDelay: 0 },
+    );
+    let reads = 0;
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+      reads += 1;
+      return { status: 500, text: "{}" };
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("region", { name: "Connectors" });
+    await settled(harness);
+
+    expect(screen.queryByRole("region", { name: "Connectors" })).not.toBeNull();
+    expect(reads).toBe(2);
+  });
 
   it("stands by the server list while the two reads disagree", async () => {
     const harness = mountEnvPage({

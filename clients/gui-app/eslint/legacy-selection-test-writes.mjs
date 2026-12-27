@@ -83,8 +83,6 @@ export const legacySelectionTestWrites = [
   "src/components/layout/dialogs/__tests__/window-narration-discovery-wait.test.tsx",
   // Projects host changes into the mobile narrator.
   "src/components/layout/shell/__tests__/edge-swipe-window-narrator.test.tsx",
-  // Seeds the host used by mobile Home navigation.
-  "src/components/layout/shell/__tests__/mobile-nav-home.test.tsx",
   // Seeds the host used by the Tracy entry.
   "src/components/layout/tabs/__tests__/tracy-entry.test.tsx",
   // Injects host-scoped lease transitions for chat indicators.

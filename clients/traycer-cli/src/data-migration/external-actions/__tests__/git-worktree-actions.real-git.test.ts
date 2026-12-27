@@ -101,7 +101,11 @@ beforeAll(async () => {
   base = await realpath(await mkdtemp(join(tmpdir(), "traycer-git-actions-")));
   home = join(base, "home");
   await mkdir(home, { recursive: true });
-  await writeFile(join(home, "gitconfig"), "");
+  // A commit's background maintenance can change .git between snapshots.
+  await writeFile(
+    join(home, "gitconfig"),
+    "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+  );
   process.env.HOME = home;
 });
 

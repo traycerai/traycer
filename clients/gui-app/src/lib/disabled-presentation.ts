@@ -21,6 +21,27 @@ export function resolveDisabledPresentation(
   return { ariaDisabled, nativeDisabled: disabled && !ariaDisabled };
 }
 
+interface MenuDisabledPresentation {
+  readonly closesMenu: boolean;
+  readonly ariaDisabled: true | undefined;
+  readonly nativeDisabled: boolean;
+}
+
+/** A held menu stays mounted and its trigger remains focusable. */
+export function resolveMenuDisabledPresentation(
+  disabled: boolean,
+  held: boolean,
+  tooltip: string | null,
+): MenuDisabledPresentation {
+  const closesMenu = disabled && !held;
+  const presentation = resolveDisabledPresentation(closesMenu, tooltip);
+  return {
+    closesMenu,
+    ariaDisabled: presentation.ariaDisabled || held ? true : undefined,
+    nativeDisabled: presentation.nativeDisabled,
+  };
+}
+
 /** Matches the native disabled look on an `aria-disabled` trigger. */
 export const ARIA_DISABLED_TRIGGER_CLASS =
   "aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground";

@@ -1,3 +1,4 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -12,8 +13,12 @@ import type {
   MessageSegment,
 } from "@/stores/composer/chat-store";
 import type { OrdinalRange } from "@/stores/chats/transcript-window";
+import { createPageQueryClient } from "./page-query-client";
+import "@/lib/theme-applier";
 import "@/index.css";
 
+const options = new URLSearchParams(location.search);
+const streamingAnswer = options.has("answer") && options.has("stream");
 const TURN_ID = "streaming-turn-parts";
 const HISTORY_COUNT = 18;
 const EMPTY_REWRITTEN_IDS: ReadonlySet<string> = new Set();
@@ -76,7 +81,7 @@ function message(input: {
     statusLabel: null,
     agentSenderInfo: null,
     agentMessage: null,
-    runState: null,
+    runState: input.role === "assistant" && streamingAnswer ? "running" : null,
     sessionAnchor: null,
     steerBadge: null,
   };
@@ -140,6 +145,33 @@ function readGeometry(): Geometry | null {
   };
 }
 
+function answerSegments(streaming: boolean): readonly MessageSegment[] {
+  return [
+    {
+      kind: "reasoning",
+      id: "reasoning",
+      markdown:
+        "Checking the **tide**. See the [forecast](https://example.com/forecast).",
+      isStreaming: false,
+      durationMs: 4000,
+    },
+    {
+      kind: "text",
+      id: "answer",
+      markdown: [
+        "## Coastal walk",
+        "Follow the **blue trail** from the harbour.",
+        "> The path closes at [high tide](https://example.com/tide).",
+        "- Pack water\n- Check the tide",
+        "See the [map](https://example.com/map) or run `walk --map`.",
+        "| Stop | Distance |\n| --- | --- |\n| Lighthouse | 3 km |",
+        "```ts\nconst distance = 3;\n```",
+      ].join("\n\n"),
+      isStreaming: streaming,
+    },
+  ];
+}
+
 export function Harness(): ReactElement {
   const history = useMemo(
     () =>
@@ -155,12 +187,14 @@ export function Harness(): ReactElement {
     [],
   );
   const [segments, setSegments] = useState<ReadonlyArray<MessageSegment>>(() =>
-    Array.from({ length: 3 }, (_unused, index) =>
-      assistantTextSegment(
-        `text-${String(index)}`,
-        streamedBody(index, "initial"),
-      ),
-    ),
+    options.has("answer")
+      ? answerSegments(streamingAnswer)
+      : Array.from({ length: 3 }, (_unused, index) =>
+          assistantTextSegment(
+            `text-${String(index)}`,
+            streamedBody(index, "initial"),
+          ),
+        ),
   );
   const assistant = useMemo(
     () =>
@@ -218,4 +252,9 @@ export function Harness(): ReactElement {
 }
 
 const container = document.getElementById("root");
-if (container !== null) createRoot(container).render(<Harness />);
+if (container !== null)
+  createRoot(container).render(
+    <QueryClientProvider client={createPageQueryClient()}>
+      <Harness />
+    </QueryClientProvider>,
+  );

@@ -101,7 +101,7 @@ async function refusedRename(pin: {
     },
   );
 
-  const done = result.current(tileOf(), "Renamed");
+  const done = result.current(tileOf(), "Renamed", null);
   await vi.waitFor(() => expect(seam.requests).toHaveLength(1));
   // The rename's own admission holds the row pin, so it answers by now: a
   // pending pin is the lane reconnecting with its pin answers held back.

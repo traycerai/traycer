@@ -1,4 +1,4 @@
-import { hostDispatchIsCurrent } from "../dispatch-lifetime";
+import { hostDispatchIsCurrent, noteHostHandoff } from "../dispatch-lifetime";
 import type { RemoteDialInterest } from "../dial-priority";
 import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
@@ -29,6 +29,7 @@ import {
   STREAM_CAPABILITY_MUX_V1,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
   STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
+  STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES,
   hostStreamFatalErrorFrameSchema,
   hostStreamOpenAckFrameSchema,
   type ClientStreamOpenFrame,
@@ -339,6 +340,8 @@ function qosForStreamMethod(method: string): QosClassValue {
  *    was rejected, a known host-leg peer loss arrived, or a phase deadline
  *    elapsed with the host silent. The host's own transport plane answered (or
  *    failed to), so this is `confirmed-refusal` evidence.
+ *  - `relay-before-open` - a live grant failed to upgrade. Only the shared
+ *    authority knows whether this is first contact or a returning computer.
  *  - `not-host-evidence` - we tore the connection down ourselves (a caller's
  *    reconnect nudge), could not present a credential (no bearer), or the
  *    relay killed only its client leg for a policy/future reason. The host
@@ -348,7 +351,10 @@ function qosForStreamMethod(method: string): QosClassValue {
  * it was written: `confirmed-refusal` requires evidence from the HOST's
  * transport plane, and a client's own teardown request is self-evidence.
  */
-type ConnectionLossProvenance = "host-transport-plane" | "not-host-evidence";
+type ConnectionLossProvenance =
+  | "host-transport-plane"
+  | "not-host-evidence"
+  | "relay-before-open";
 
 /**
  * What armed a backoff wait: the loss of a connection the host's door had
@@ -471,6 +477,7 @@ export interface RemoteSessionEvidence<
     hostId: string,
     attemptId: string,
     transportKind: Kind,
+    beforeRelayOpen: boolean,
   ): void;
   /**
    * A refusal the relay gave by answering that it holds no leg for the host
@@ -789,6 +796,9 @@ export interface LocalSessionOptions<
   readonly onHostCredentialState: (
     state: HostCredentialState,
     canProvision: boolean,
+    sessionId: string,
+    /** Last definite sign-in while the local handshake was in flight. */
+    signInState: "active" | "needs-reauth" | undefined,
   ) => void;
 }
 
@@ -805,7 +815,11 @@ interface BoundSessionEvidence {
     attemptId: string,
     hostInstanceId: string | undefined,
   ): void;
-  dialRefusal(hostId: string, attemptId: string): void;
+  dialRefusal(
+    hostId: string,
+    attemptId: string,
+    beforeRelayOpen: boolean,
+  ): void;
   dialHostAbsent(hostId: string, attemptId: string, parkId: string): void;
   hostAbsenceEnded(hostId: string, parkId: string): void;
   dialIndeterminate(hostId: string, attemptId: string): void;
@@ -830,8 +844,8 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
     lost: (hostId, sessionId) => evidence.sessionLost(hostId, sessionId, kind),
     dialSuccess: (hostId, attemptId, hostInstanceId) =>
       evidence.reportDialSuccess(hostId, attemptId, kind, hostInstanceId),
-    dialRefusal: (hostId, attemptId) =>
-      evidence.reportDialRefusal(hostId, attemptId, kind),
+    dialRefusal: (hostId, attemptId, beforeRelayOpen) =>
+      evidence.reportDialRefusal(hostId, attemptId, kind, beforeRelayOpen),
     dialHostAbsent: (hostId, attemptId, parkId) =>
       evidence.reportDialHostAbsent(hostId, attemptId, parkId, kind),
     hostAbsenceEnded: (hostId, parkId) =>
@@ -1544,6 +1558,7 @@ export class RemoteSession<
     readonly generation: number;
     readonly ack: SessionOpenAckPayload;
     readonly credentialState: HostCredentialState | null;
+    readonly signInState: "active" | "needs-reauth" | undefined;
   } | null = null;
   private localHostProvisionSupported = false;
   private readonly localPreparedOpens = new WeakMap<
@@ -3925,6 +3940,7 @@ export class RemoteSession<
     const capabilities = new Set(frame.capabilities ?? []);
     capabilities.add(STREAM_CAPABILITY_MUX_V1);
     capabilities.add(CLIENT_CAPABILITY_FINAL_STOP);
+    capabilities.add(STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES);
     if (options.takesOwnDeleteVerdict === true)
       capabilities.add(CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1);
     if (options.showsLocalRecordStalled === true)
@@ -4025,6 +4041,11 @@ export class RemoteSession<
     this.localPendingAck = {
       generation,
       credentialState: ack.data.hostCredentialState,
+      signInState:
+        ack.data.hostCredentialState === "active" ||
+        ack.data.hostCredentialState === "needs-reauth"
+          ? ack.data.hostCredentialState
+          : undefined,
       ack: {
         manifest: {
           rpc: this.clientManifests.rpc,
@@ -4141,7 +4162,7 @@ export class RemoteSession<
           }
           const provenance = this.legEndProvenance(socket());
           const cause =
-            provenance === "host-transport-plane"
+            provenance !== "not-host-evidence"
               ? describeSocketClose(this.phase, info)
               : `${describeSocketClose(this.phase, info)} after its attach grant expired`;
           if (immediateRedialEarned) {
@@ -4254,8 +4275,10 @@ export class RemoteSession<
    */
   private legEndProvenance(socket: RelaySocket): ConnectionLossProvenance {
     const expiresAt = this.connection?.attachGrantExpiresAt ?? null;
-    if (!socket.hasOpened() && expiresAt !== null && Date.now() >= expiresAt) {
-      return "not-host-evidence";
+    if (!socket.hasOpened() && this.dial.kind === "relay") {
+      return expiresAt !== null && Date.now() >= expiresAt
+        ? "not-host-evidence"
+        : "relay-before-open";
     }
     return "host-transport-plane";
   }
@@ -4914,6 +4937,27 @@ export class RemoteSession<
       "localUrl" in this.options &&
       this.localPendingAck?.generation === generation
     ) {
+      // The host subscribes to changes as soon as it sends its ACK. Keep
+      // the latest statement with that ACK until this leg passes its PONG.
+      if (
+        message.streamId === SESSION_CONTROL_STREAM_ID &&
+        message.type === MuxFrameType.HOST_CREDENTIAL_STATE &&
+        message.binary === null
+      ) {
+        const parsed = hostCredentialStatePayloadSchema.safeParse(message.json);
+        if (parsed.success) {
+          this.localPendingAck = {
+            ...this.localPendingAck,
+            credentialState: parsed.data.state,
+            signInState:
+              parsed.data.state === "active" ||
+              parsed.data.state === "needs-reauth"
+                ? parsed.data.state
+                : this.localPendingAck.signInState,
+          };
+          return;
+        }
+      }
       // The host can announce a restart or final stop as soon as it switches
       // framing. Match the notice against this leg's ACK without opening any
       // subscriptions before the first PONG.
@@ -4965,11 +5009,15 @@ export class RemoteSession<
         return;
       }
       case MuxFrameType.HOST_CREDENTIAL_STATE: {
-        if (!("localUrl" in this.options) || !this.localHostProvisionSupported)
-          return;
+        if (!("localUrl" in this.options)) return;
         const parsed = hostCredentialStatePayloadSchema.safeParse(message.json);
         if (parsed.success)
-          this.options.onHostCredentialState(parsed.data.state, true);
+          this.options.onHostCredentialState(
+            parsed.data.state,
+            this.localHostProvisionSupported,
+            this.announcedSessionId ?? this.openingSessionId(),
+            undefined,
+          );
         return;
       }
       case MuxFrameType.LOCAL_PONG: {
@@ -5438,6 +5486,8 @@ export class RemoteSession<
         this.options.onHostCredentialState(
           localAck.credentialState,
           this.localHostProvisionSupported,
+          this.openingSessionId(),
+          localAck.signInState,
         );
       if (
         !this.isCurrent(generation) ||
@@ -7326,7 +7376,11 @@ export class RemoteSession<
     // faithful one-attempt-one-outcome report.
     this.reportEvidenceOutcome(
       lostAttempt,
-      provenance === "host-transport-plane" ? "refusal" : "indeterminate",
+      provenance === "not-host-evidence"
+        ? "indeterminate"
+        : provenance === "relay-before-open"
+          ? provenance
+          : "refusal",
     );
   }
 
@@ -8937,6 +8991,7 @@ export class RemoteSession<
     if (pending !== undefined && !pending.sealed) {
       pending.detachAbort();
       pending.sealed = true;
+      noteHostHandoff(pending.abortSignal);
     }
     await this.sealAndSend(
       generation,
@@ -9652,10 +9707,7 @@ export class RemoteSession<
       this.dialAttemptId(this.connectGeneration),
       connection.hostInstanceId,
     );
-    this.announceSession(
-      `${this.evidenceScope}:s${this.connectGeneration}`,
-      connection.hostInstanceId,
-    );
+    this.announceSession(this.openingSessionId(), connection.hostInstanceId);
     // Recovery is NOT held behind the dwell either: every ready boundary is
     // availability evidence, the clean first open included - queries that
     // raced this session's first dial have already errored pre-send and
@@ -9732,7 +9784,7 @@ export class RemoteSession<
   /** The caller classifies a failed dial from its own transport evidence. */
   private reportEvidenceOutcome(
     attemptId: string,
-    outcome: "refusal" | "indeterminate",
+    outcome: "refusal" | "indeterminate" | "relay-before-open",
   ): void {
     const hostId = this.options.hostId;
     const evidence = this.evidence;
@@ -9743,7 +9795,7 @@ export class RemoteSession<
       evidence.dialIndeterminate(hostId, attemptId);
       return;
     }
-    evidence.dialRefusal(hostId, attemptId);
+    evidence.dialRefusal(hostId, attemptId, outcome === "relay-before-open");
   }
 
   /**
@@ -9768,6 +9820,10 @@ export class RemoteSession<
   private endPark(parkId: string | null): void {
     if (parkId === null) return;
     this.evidence?.hostAbsenceEnded(this.options.hostId, parkId);
+  }
+
+  private openingSessionId(): string {
+    return `${this.evidenceScope}:s${this.connectGeneration}`;
   }
 
   private announceSession(

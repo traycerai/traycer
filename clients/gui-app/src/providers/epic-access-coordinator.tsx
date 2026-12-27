@@ -66,6 +66,8 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { LANDING_ROUTE, readActiveEpicIdFromPath } from "@/lib/routes";
 import {
   collectOpenEpicIds,
@@ -711,6 +713,7 @@ export function EpicAccessCoordinator() {
         keptLocalChatDraft: lost.keptLocalChatDraft,
         poolCheck: teamRevokePoolCheck,
       });
+      const retireChats = captureLostChats(lost.handle, viewerUserId, reason);
       forgetLostEpic(epicId, reason, lost, viewerUserId);
       if (reason.kind === "deleted" || lost.isPool) {
         tabCommandCoordinator.handleEpicAccessLoss([epicId], ownerUserId);
@@ -720,6 +723,7 @@ export function EpicAccessCoordinator() {
           ownerUserId,
         );
       }
+      retireChats?.();
       if (lost.keptDrafts !== null) {
         keepAccessQuestion(lost.keptDrafts.entry.userId, epicId);
         scheduleDraftVerification(
@@ -953,11 +957,12 @@ export function EpicAccessCoordinator() {
         noteAccess(initialState);
         const unsubscribe = handle.store.subscribe((state, prev) => {
           if (prev.permissionRole === null) noteAccess(state);
-          // Only the three "epic is gone" signals matter; skip the per-edit
+          // Only the four "epic is gone" signals matter; skip the per-edit
           // store churn so `evaluate` isn't re-run on every keystroke.
           if (
             state.accessLost === prev.accessLost &&
             state.epicDeleted === prev.epicDeleted &&
+            state.aheadTakenBack === prev.aheadTakenBack &&
             state.snapshotFetchError === prev.snapshotFetchError
           ) {
             return;
@@ -1225,6 +1230,60 @@ type DeadEpicReason =
   | { readonly kind: "revoked" }
   | { readonly kind: "unavailable" };
 
+// Closing the tabs drops their leases, but a shared chat can stay warm for
+// ten minutes. Capture the old handles before closing so a replacement opened
+// by a listener survives. A failed lookup alone says nothing about access.
+function captureLostChats(
+  task: OpenEpicStoreHandle | null,
+  viewer: string | null,
+  reason: DeadEpicReason,
+): (() => void) | undefined {
+  if (!task || viewer === null || reason.kind === "unavailable") return;
+  const host = getEpicSessionHandleHostId(task) ?? task.hostId;
+  const allHosts =
+    host === POOL_HOST_ID ||
+    (reason.kind === "deleted" && deletedSessionHome(task).cloudHome);
+  const { chatRecords, chatRecordRefs } = task.store.getState();
+  // The projected row can hide another host's same-id row. A restored tile
+  // can already have subscribed before either list has arrived.
+  const addresses = new Set<string>();
+  if (!allHosts) {
+    for (const ref of Object.values(chatRecordRefs.byKey)) {
+      addresses.add(sessionKeyOf([ref.hostId, ref.chatId]));
+    }
+    const { tabsById, canvasByTabId } = useEpicCanvasStore.getState();
+    for (const tab of Object.values(tabsById)) {
+      if (tab?.epicId !== task.epicId) continue;
+      const canvas = canvasByTabId[tab.tabId];
+      if (!canvas) continue;
+      for (const tile of Object.values(canvas.tilesByInstanceId)) {
+        if (tile?.type === "chat")
+          addresses.add(sessionKeyOf([tile.hostId, tile.id]));
+      }
+    }
+  }
+  const registry = getChatSessionRegistry();
+  const lost = new Set(
+    registry.listHandles().filter((session) => {
+      if (session.epicId !== task.epicId || session.userId !== viewer)
+        return false;
+      // A computer can refuse a task that a different computer still serves.
+      const chatHost = registry.hostIdForHandle(session);
+      return (
+        allHosts ||
+        chatHost === host ||
+        (chatHost !== null &&
+          (chatRecords.byId[session.chatId]?.hostId === chatHost ||
+            addresses.has(sessionKeyOf([chatHost, session.chatId]))))
+      );
+    }),
+  );
+  return () =>
+    registry.forceReleaseWhere(task.epicId, (_id, _host, session) =>
+      lost.has(session),
+    );
+}
+
 /** Where the task of a deleted session was kept, and the session's computer. */
 function deletedSessionHome(handle: OpenEpicStoreHandle | null): {
   readonly cloudHome: boolean;
@@ -1240,7 +1299,12 @@ function deletedSessionHome(handle: OpenEpicStoreHandle | null): {
     state.hasFreshCloudSyncStatus &&
     !state.durabilityLegsNegotiated;
   return {
-    cloudHome: durability === "cloud" || durability === "offline" || pre16Cloud,
+    cloudHome:
+      durability === "cloud" ||
+      durability === "offline" ||
+      pre16Cloud ||
+      // Only a cloud task's end is named before the task has opened.
+      state?.aheadTakenBack === "deleted",
     localHome: durability === "local" || durability === "promoting",
     hostId: handle === null ? null : getEpicSessionHandleHostId(handle),
   };
@@ -1317,7 +1381,11 @@ function deadEpicReason(state: OpenEpicState): DeadEpicReason | null {
   if (state.epicDeleted !== null) {
     return { kind: "deleted", attribution: state.epicDeleted, title: null };
   }
-  if (state.accessLost) {
+  // Named by the opening of a chat, before the task itself was ever let in.
+  if (state.aheadTakenBack === "deleted") {
+    return { kind: "deleted", attribution: null, title: null };
+  }
+  if (state.accessLost || state.aheadTakenBack === "refused") {
     return { kind: "revoked" };
   }
   if (

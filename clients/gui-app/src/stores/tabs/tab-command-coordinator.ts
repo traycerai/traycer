@@ -44,11 +44,8 @@ import { tabSurfaceDescriptor } from "@/stores/tabs/registry";
 import { isRegisteredTabKind } from "@/stores/tabs/tab-kind-policy";
 import {
   consumeLegacyTabsSourceActiveSelection,
-  layoutHomeIsActive,
   useTabsStore,
 } from "@/stores/tabs/store";
-import { isHomeTabEnabled } from "@/stores/layout/layout-store";
-import { HOME_TAB_REF } from "@/stores/tabs/kinds/home";
 import {
   createEmptySplit,
   createLayoutItem,
@@ -227,13 +224,7 @@ export type CoordinatedTabActivationTarget =
       readonly lastPath: string;
       /** The person moved the modal into this tab ("Open as a tab"). */
       readonly openedAsTab?: true;
-    }
-  /**
-   * The fixed Home tab. It owns no strip item, so activating it is purely a
-   * selection move: `activeItemId` goes to null and every source-backed active
-   * id is cleared by the transaction's own compatibility projection.
-   */
-  | { readonly kind: "home" };
+    };
 
 export interface CoordinatedTabSelection {
   readonly items: ReadonlyArray<StripItem>;
@@ -421,9 +412,6 @@ function sourceHasRef(ref: TabRef): boolean {
       .getState()
       .drafts.some((draft) => draft.id === ref.id && isOpenLandingDraft(draft));
   }
-  // Home owns no source record and no strip item, so it is never a placement
-  // this reconciles - `resolveHomeActivation` is its only entry point.
-  if (ref.kind === "home") return false;
   if (ref.kind === "sample-workspace")
     return findStripItemForRef(currentLayout(), ref) !== null;
   return currentLayout().systemTabs[ref.kind] !== null;
@@ -442,24 +430,6 @@ function canFillSplitRef(ref: TabRef): boolean {
     !isTabStructurallyLocked(ref) &&
     tabSurfaceDescriptor(ref.kind).splitEligibility === "eligible"
   );
-}
-
-/**
- * `repairLayout`, with a deliberate Home selection carried through it.
- *
- * The reducer is pure and reads a null active id as "unset", falling back to
- * the first item; only the layout being repaired can say whether that null was
- * an absent selection or Home holding one. Same distinction `committedLayout`
- * draws at the store's commit boundary, applied to the two places this module
- * repairs a layout without going through it.
- */
-function repairedLayoutPreservingHome(
-  layout: PersistedTabStripLayout,
-): PersistedTabStripLayout {
-  const repaired = repairLayout(layout, isRegisteredTabKind);
-  return layoutHomeIsActive(layout)
-    ? { ...repaired, activeItemId: null }
-    : repaired;
 }
 
 /**
@@ -555,12 +525,6 @@ function restoreCoordinatedSelection(
   layout: PersistedTabStripLayout,
   selection: CoordinatedTabSelection,
 ): PersistedTabStripLayout | null {
-  // A rejected navigation that STARTED on Home has to land back on Home. Its
-  // prior selection names no item, so the item lookup below can never recover
-  // it; the selection itself is the whole state to restore.
-  if (selection.activeItemId === null) {
-    return isHomeTabEnabled() ? { ...layout, activeItemId: null } : null;
-  }
   const priorItem = layout.items.find(
     (item) => item.id === selection.activeItemId,
   );
@@ -587,7 +551,7 @@ function layoutWithRemovedRef(
   layout: PersistedTabStripLayout,
   ref: TabRef,
 ): PersistedTabStripLayout {
-  const next = removeLayoutRef(layout, ref, isHomeTabEnabled());
+  const next = removeLayoutRef(layout, ref);
   if (ref.kind !== "history" && ref.kind !== "settings") return next;
   return {
     ...next,
@@ -735,9 +699,7 @@ export class TabCommandCoordinator {
     // ordinary frame first, then fill the requested side inside the SAME
     // transaction so source ownership never changes and the view stays keyed.
     const withoutUngroupedSource =
-      existing?.kind === "tab"
-        ? removeLayoutRef(layout, command.ref, isHomeTabEnabled())
-        : layout;
+      existing?.kind === "tab" ? removeLayoutRef(layout, command.ref) : layout;
     const next = replaceFillableSide(
       withoutUngroupedSource,
       command,
@@ -855,7 +817,7 @@ export class TabCommandCoordinator {
 
   /**
    * Keeps a fixed entry's tab first in the strip, alone,
-   * where its owner draws it beside Home. The one move a structurally locked
+   * where its owner draws it. The one move a structurally locked
    * ref takes: the lock keeps every gesture from moving it, and this puts it
    * back after a restore or a reconciliation appended it. A ref that was
    * paired before it became the entry (a split made while the entry was off,
@@ -1177,27 +1139,7 @@ export class TabCommandCoordinator {
         return this.resolveMigratedEpicActivation(target, layout);
       case "ref":
         return this.resolveRefActivation(target.ref, layout);
-      case "home":
-        return this.resolveHomeActivation(layout);
     }
-  }
-
-  /**
-   * Home is a selection, not a placement: nothing is created, nothing is
-   * reserved, and the layout keeps every item it had. Refused outright while
-   * the Home tab is off, so a stale intent cannot strand the window on a
-   * selection with no surface behind it.
-   */
-  private resolveHomeActivation(
-    layout: PersistedTabStripLayout,
-  ): ResolvedCoordinatedActivation | null {
-    if (!isHomeTabEnabled()) return null;
-    return {
-      ref: HOME_TAB_REF,
-      layout: { ...layout, activeItemId: null },
-      reservedAdditions: [],
-      applySources: () => undefined,
-    };
   }
 
   private resolveSystemActivation(
@@ -1418,7 +1360,6 @@ export class TabCommandCoordinator {
     }
     if (ref.kind === "sample-workspace")
       return this.activationForRef(layout, ref, () => undefined);
-    if (ref.kind === "home") return this.resolveHomeActivation(layout);
     if (layout.systemTabs[ref.kind] === null) return null;
     return this.activationForRef(layout, ref, () => undefined);
   }
@@ -2324,11 +2265,9 @@ export class TabCommandCoordinator {
         ref.kind !== "settings" &&
         !sourceKeys.has(tabRefKey(ref)),
     );
-    const repaired = repairedLayoutPreservingHome(
-      missing.reduce(
-        (current, ref) => removeLayoutRef(current, ref, isHomeTabEnabled()),
-        layout,
-      ),
+    const repaired = repairLayout(
+      missing.reduce((current, ref) => removeLayoutRef(current, ref), layout),
+      isRegisteredTabKind,
     );
     const currentKeys = new Set(flattenLayoutRefs(current).map(tabRefKey));
     const reservedAdditions = flattenLayoutRefs(repaired).filter(
@@ -2682,7 +2621,7 @@ export class TabCommandCoordinator {
     } catch (error) {
       const primary = transactionError(error);
       if (guardedLayoutWrites) return primary;
-      const repaired = repairedLayoutPreservingHome(currentLayout());
+      const repaired = repairLayout(currentLayout(), isRegisteredTabKind);
       const fallbackFailure = this.replaceLayoutWithoutPersistence(repaired);
       this.diagnostics = {
         ...this.diagnostics,
@@ -2734,9 +2673,7 @@ export class TabCommandCoordinator {
       (ref) => !placedKeys.has(tabRefKey(ref)),
     );
     const withAdditions = additions.reduce(createLayoutItem, withoutMissing);
-    const keepSelection =
-      withoutMissing.activeItemId !== null ||
-      layoutHomeIsActive(withoutMissing);
+    const keepSelection = withoutMissing.activeItemId !== null;
     return {
       // Background source updates must not select a newly mirrored draft.
       // Explicit tab commands focus their target separately.

@@ -100,6 +100,65 @@ function titleBar(page: Page) {
 test.describe("desktop window", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
+  test("a narrow local Hosts row fits its unknown-platform label", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 990, height: 840 });
+    await openLocal(page, "worktrees");
+
+    const row = page.getByTestId("settings-sidebar-item-host");
+    const title = row.getByText("Host", { exact: true });
+    const meta = row.getByTestId("settings-hosts-sidebar-meta");
+    await expect(title).toBeVisible();
+    await expect(meta).toHaveText("This computer");
+
+    const bounds = await boxOf(row);
+    for (const part of [title, meta]) {
+      const box = await boxOf(part);
+      expect(box.x).toBeGreaterThanOrEqual(bounds.x - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(
+        bounds.x + bounds.width + 0.5,
+      );
+      expect(
+        await part.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("Personal keeps its name and current check in narrow environment lists", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 990, height: 840 });
+    await open(page, "kind=settings&section=environments&theme=dark");
+    await pickPersonal(page);
+
+    const row = page.getByTestId("environments-row-personal");
+    const title = row.getByText("Personal", { exact: true });
+    const subtitle = row.getByText("Individual", { exact: true });
+    const current = row.getByLabel("Current environment");
+    await expect(row).toBeVisible();
+    await expect(row.getByText("This computer", { exact: true })).toBeVisible();
+    await expect(title).toBeVisible();
+    await expect(subtitle).toBeVisible();
+    await expect(current).toBeVisible();
+
+    for (const width of [990, 1180]) {
+      await page.setViewportSize({ width, height: 840 });
+      await settleAnimations(frame(page));
+      const rowBox = await boxOf(row);
+      for (const part of [title, subtitle, current]) {
+        const box = await boxOf(part);
+        expect(box.x).toBeGreaterThanOrEqual(rowBox.x - 0.5);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          rowBox.x + rowBox.width + 0.5,
+        );
+        expect(
+          await part.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+
   test("the loading ring stays centered in the pane beside the Settings rail", async ({
     page,
   }) => {
@@ -314,7 +373,7 @@ test.describe("desktop window", () => {
     await open(page, "kind=settings&section=appearance&theme=dark");
     await expect(
       frame(page).getByRole("heading", {
-        name: "Customization",
+        name: "Appearance",
         exact: true,
       }),
     ).toBeVisible();

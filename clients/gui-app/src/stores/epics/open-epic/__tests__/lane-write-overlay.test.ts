@@ -39,9 +39,9 @@ import {
 } from "../lane-write-overlay";
 import type {
   EpicWriteCommandIntent,
-  LaneChainLink,
-  LaneWriteBaseline,
+  LaneWriteAdmission,
   LaneWriteIntent,
+  LaneWriteStanding,
 } from "../runtime/epic-write-command";
 import type { ArtifactRecordPort } from "../artifact-record";
 import { openLaneRecords, type LaneRecords } from "./lane-write-rig";
@@ -139,7 +139,9 @@ afterEach(() => {
   for (const lane of records.splice(0)) lane.dispose();
 });
 
-function renameTo(title: string): LaneWriteIntent {
+function renameTo(
+  title: string,
+): Extract<LaneWriteIntent, { kind: "rename-artifact" }> {
   return { kind: "rename-artifact", artifactId: ARTIFACT, title };
 }
 
@@ -244,6 +246,140 @@ describe("begin", () => {
     const start = begin(rig.overlay, renameTo("new"));
 
     expect(start.baseline).toBeNull();
+    start.cancel();
+  });
+});
+
+describe("a rename that says what its editor opened on", () => {
+  const OPENED = {
+    identity: { kind: "spec" as const, createdAt: 1 },
+    value: "as opened",
+  };
+
+  function renameFrom(openedOn: typeof OPENED | null): LaneWriteIntent {
+    return { ...renameTo("new"), openedOn };
+  }
+
+  /** A pin's answer the lane can deliver again. */
+  function lastPins(rig: Rig) {
+    const frame = rig.lane.session.deliveredFrames.findLast(
+      (delivered) => delivered.kind === "pins",
+    );
+    if (frame === undefined) throw new Error("the pin has no answer");
+    return frame;
+  }
+
+  /** The index stands again, and only its levels are answered. */
+  function standWithPinsUnanswered(rig: Rig): void {
+    rig.lane.mode = "queued";
+    rig.lane.setIndexConfirmed(true);
+    rig.settle();
+    for (const frame of rig.lane.session.queued.splice(0)) {
+      if (frame.kind === "watch") rig.lane.answer(rig.lane.session, frame);
+      else rig.lane.session.queued.push(frame);
+    }
+    rig.settle();
+  }
+
+  /**
+   * A pin that shows `base`, not confirmed since a hold, under a level that
+   * lists the same creation as `listed`: the pin heard `listed` during the
+   * hold, and then `base` last.
+   */
+  function unconfirmedPinUnderANewerRow() {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.pin(ARTIFACT);
+    const earlier = lastPins(rig);
+    rig.lane.setIndexConfirmed(false);
+    rig.settle();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "listed" })]);
+    rig.settle();
+    rig.lane.session.deliver(earlier);
+    standWithPinsUnanswered(rig);
+    expect(rig.port.pinnedRow(ARTIFACT)?.artifact.title).toBe("base");
+    expect(rig.port.listedArtifact(ARTIFACT)?.title).toBe("listed");
+    expect(rig.port.answerConfirmed(ARTIFACT)).toBe(false);
+    return rig;
+  }
+
+  it("is not refused, and is made on that artifact, where the pin shows another creation that already has the new title", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "new", createdAt: 2 })]);
+    rig.pin(ARTIFACT);
+    expect(rig.port.answerConfirmed(ARTIFACT)).toBe(true);
+
+    const start = begin(rig.overlay, renameFrom(OPENED));
+
+    expect(start.baseline).toEqual(OPENED);
+    start.cancel();
+  });
+
+  it("takes the listed row's title over an unconfirmed pin of the same creation", () => {
+    const rig = unconfirmedPinUnderANewerRow();
+
+    const start = begin(rig.overlay, renameFrom(OPENED));
+
+    expect(start.baseline).toEqual({ ...OPENED, value: "listed" });
+    start.cancel();
+  });
+
+  it("keeps the editor's title when the level answered during a hold", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "listed" })]);
+    rig.lane.mode = "queued";
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.settle();
+    rig.lane.setIndexConfirmed(false);
+    rig.settle();
+    for (const frame of rig.lane.session.queued.splice(0)) {
+      if (frame.kind === "watch") rig.lane.answer(rig.lane.session, frame);
+      else rig.lane.session.queued.push(frame);
+    }
+    rig.settle();
+    rig.lane.setIndexConfirmed(true);
+    rig.settle();
+    expect(rig.port.indexConfirmed()).toBe(true);
+    expect(rig.port.answerConfirmed(ARTIFACT)).toBe(false);
+    expect(rig.port.listedArtifact(ARTIFACT)?.title).toBe("listed");
+
+    const start = begin(rig.overlay, renameFrom(OPENED));
+
+    expect(start.baseline).toEqual(OPENED);
+    start.cancel();
+  });
+
+  it("takes the pin's title once that answer is confirmed", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.pin(ARTIFACT);
+    const earlier = lastPins(rig);
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "listed" })]);
+    rig.settle();
+    // The pin's answer reaches the app behind the level that lists the row.
+    rig.lane.session.deliver(earlier);
+    rig.settle();
+    expect(rig.port.answerConfirmed(ARTIFACT)).toBe(true);
+    expect(rig.port.pinnedRow(ARTIFACT)?.artifact.title).toBe("base");
+    expect(rig.port.listedArtifact(ARTIFACT)?.title).toBe("listed");
+
+    const start = begin(rig.overlay, renameFrom(OPENED));
+
+    expect(start.baseline).toEqual({ ...OPENED, value: "base" });
+    start.cancel();
+  });
+
+  it("has no baseline and no identity where its editor knew of nothing, whatever an unconfirmed pin shows", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    rig.lane.setIndexConfirmed(false);
+    rig.settle();
+    standWithPinsUnanswered(rig);
+    expect(rig.port.pinnedRow(ARTIFACT)?.artifact.title).toBe("base");
+    expect(rig.port.answerConfirmed(ARTIFACT)).toBe(false);
+
+    const start = begin(rig.overlay, renameFrom(null));
+
+    expect(start.baseline).toBeNull();
+    expect(start.identity).toBeNull();
     start.cancel();
   });
 });
@@ -582,7 +718,7 @@ describe("the proof of a queue of carried writes", () => {
     expect(rig.overlay.carriedProofs().get("second")).toBe("proven");
   });
 
-  it("judges only the head when the head is sent, however long the carried suffix is", () => {
+  it("judges only the head when the head asks to go out, however long the carried suffix is", () => {
     const readsOfOneSend = (count: number): number => {
       const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
       rig.pin(ARTIFACT);
@@ -591,7 +727,7 @@ describe("the proof of a queue of carried writes", () => {
       rig.holds.reads = 0;
       const { lane } = head;
       if (lane === undefined) throw new Error("no lane evidence");
-      expect(rig.overlay.dispatch("c0", 1, head, lane)).toBe(true);
+      expect(rig.overlay.standing("c0", head, lane, null)).toBe("send");
       return rig.holds.reads;
     };
 
@@ -943,6 +1079,113 @@ describe("the evidence the overlay forwards", () => {
     });
   });
 
+  it("calls a peer's value superseded from the pins as they are when asked, and sends once no answer stands under a new confirmation", () => {
+    const base = openLaneRecords([entryOf(ARTIFACT, { title: "base" })]);
+    records.push(base);
+    const asked: LaneWriteStanding[] = [];
+    let ask: (() => LaneWriteStanding) | null = null;
+    // Subscribed before the overlay, so it is called first.
+    const stopAsking = base.port.subscribe(() => {
+      if (ask !== null) asked.push(ask());
+    });
+    const overlay = createLaneWriteOverlay({
+      records: base.port,
+      scheduler: base.scheduler,
+      publish: () => undefined,
+      scope: () => ({ authorityEpoch: base.authority(), cycle: 1 }),
+      observe: () => undefined,
+    });
+    overlays.push(overlay);
+    base.pin(ARTIFACT);
+    const start = begin(overlay, renameTo("new"));
+    start.stamp("c1");
+    base.settle();
+    const lane: LaneWriteAdmission = {
+      pair: "state2Index1",
+      authorityEpoch: base.authority(),
+      baseline: start.baseline,
+      identity: start.identity,
+      destinationChain: start.destinationChain,
+    };
+    ask = () => overlay.standing("c1", renameTo("new"), lane, ["base"]);
+    expect(ask()).toBe("send");
+
+    base.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    base.settle();
+    expect(asked.at(-1)).toBe("superseded");
+
+    base.lane.setIndexConfirmed(false);
+    base.settle();
+    base.lane.mode = "queued";
+    base.lane.setIndexConfirmed(true);
+    base.settle();
+    stopAsking();
+
+    expect(base.port.answerConfirmed(ARTIFACT)).toBe(false);
+    expect(base.port.pinnedRow(ARTIFACT)?.artifact.title).toBe("peer");
+    expect(asked.at(-1)).toBe("send");
+  });
+
+  it.each<
+    readonly [
+      string,
+      (overlay: LaneWriteOverlay, lane: LaneWriteAdmission) => void,
+      LaneWriteStanding,
+    ]
+  >([
+    ["before the transport takes an attempt", () => undefined, "superseded"],
+    [
+      "while the taken attempt is unanswered",
+      (overlay, lane) => {
+        overlay.handedOff("c1", 1, renameTo("new"), lane);
+      },
+      "send",
+    ],
+    [
+      "after the taken attempt fails and may have run",
+      (overlay, lane) => {
+        overlay.handedOff("c1", 1, renameTo("new"), lane);
+        overlay.failed("c1", true);
+      },
+      "send",
+    ],
+    [
+      "after the taken attempt fails without having run",
+      (overlay, lane) => {
+        overlay.handedOff("c1", 1, renameTo("new"), lane);
+        overlay.failed("c1", false);
+      },
+      "superseded",
+    ],
+    [
+      "after an attempt that may have run and then one that did not",
+      (overlay, lane) => {
+        overlay.handedOff("c1", 1, renameTo("new"), lane);
+        overlay.failed("c1", true);
+        overlay.handedOff("c1", 2, renameTo("new"), lane);
+        overlay.failed("c1", false);
+      },
+      "send",
+    ],
+  ])(
+    "judges a pin that shows the write's own target %s",
+    (_when, attempts, expected) => {
+      const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+      scoped(rig, 1);
+      rig.pin(ARTIFACT);
+      const lane = admissionOf(rig, write(rig, renameTo("new"), "c1"));
+      attempts(rig.overlay, lane);
+
+      rig.lane.upsert([entryOf(ARTIFACT, { title: "new" })]);
+      rig.settle();
+
+      expect(rig.port.pinnedRow(ARTIFACT)?.artifact.title).toBe("new");
+      expect(rig.overlay.standing("c1", renameTo("new"), lane, ["base"])).toBe(
+        expected,
+      );
+    },
+  );
+
   it("sends a live answer with its identity and number, and a drawn value never", () => {
     const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
     rig.pin(ARTIFACT);
@@ -1193,8 +1436,10 @@ describe("the child counts a move in flight shifts", () => {
         read: () => ({ state: "live", kind: "spec" }),
         pinnedRow: () => null,
         listedArtifact: (id) => (id === "q" ? destination : row),
+        identityAnswer: (id) => (id === "q" ? destination : row),
         listedUnder: () => listed,
         authorityEpoch: () => "authority",
+        indexConfirmed: () => true,
         answerConfirmed: () => true,
         refreshNegative: () => undefined,
         hold: () => () => undefined,
@@ -1631,12 +1876,12 @@ describe("an answer that shows a committed move", () => {
   };
 
   /**
-   * ACK x→p with the pin showing `p` after the attempt went out, then a peer
-   * moves x to q: whether a move through x under q may begin.
+   * ACK x→p with the pin showing `p` after the transport took the attempt,
+   * then a peer moves x to q: whether a move through x under q may begin.
    */
   function beginsThroughX(
     scopeFromStart: boolean,
-    peerPlacedItBeforeDispatch: boolean,
+    peerPlacedItBeforeTake: boolean,
   ): boolean {
     const rig = openRig(ROW);
     const scope = { authorityEpoch: rig.authority(), cycle: 1 };
@@ -1644,20 +1889,12 @@ describe("an answer that shows a committed move", () => {
     for (const id of ["x", "p", "q", "z"]) rig.pin(id);
     const start = begin(rig.overlay, toP);
     start.stamp("c1");
-    if (peerPlacedItBeforeDispatch) {
+    if (peerPlacedItBeforeTake) {
       rig.lane.upsert([entryOf("x", { parentId: "p" })]);
       rig.settle();
     }
-    expect(
-      rig.overlay.dispatch("c1", 1, toP, {
-        pair: "state2Index1",
-        authorityEpoch: rig.authority(),
-        baseline: start.baseline,
-        identity: start.identity,
-        destinationChain: start.destinationChain,
-      }),
-    ).toBe(true);
-    if (!peerPlacedItBeforeDispatch) {
+    takeAs(rig, "c1", toP, start);
+    if (!peerPlacedItBeforeTake) {
       rig.lane.upsert([entryOf("x", { parentId: "p" })]);
       rig.settle();
     }
@@ -1686,34 +1923,30 @@ describe("an answer that shows a committed move", () => {
     expect(beginsThroughX(false, false)).toBe(false);
   });
 
-  it("does not count an answer showing the target that was heard before the attempt went out", () => {
+  it("does not count an answer showing the target that was heard before the transport took the attempt", () => {
     expect(beginsThroughX(true, true)).toBe(false);
   });
 });
 
-/** Main lets the attempt go, as the queue's send guard asks; `true` once it may. */
-function dispatchAs(
-  rig: Rig,
-  commandId: string,
-  intent: LaneWriteIntent,
-  start: LaneWriteStart,
-): boolean {
-  return rig.overlay.dispatch(commandId, 1, intent, {
+/** The lane evidence the intent of a write begun as `start` carries. */
+function admissionOf(rig: Rig, start: LaneWriteStart): LaneWriteAdmission {
+  return {
     pair: "state2Index1",
     authorityEpoch: rig.authority(),
     baseline: start.baseline,
     identity: start.identity,
     destinationChain: start.destinationChain,
-  });
+  };
 }
 
-function sendAs(
+/** The transport takes the write's first attempt. */
+function takeAs(
   rig: Rig,
   commandId: string,
   intent: LaneWriteIntent,
   start: LaneWriteStart,
 ): void {
-  expect(dispatchAs(rig, commandId, intent, start)).toBe(true);
+  rig.overlay.handedOff(commandId, 1, intent, admissionOf(rig, start));
 }
 
 describe("a write begun with no raw row of its artifact", () => {
@@ -1751,7 +1984,7 @@ describe("a write begun with no raw row of its artifact", () => {
     if (earlierMove) {
       const first = begin(rig.overlay, toP);
       first.stamp("c1");
-      sendAs(rig, "c1", toP, first);
+      takeAs(rig, "c1", toP, first);
       rig.lane.upsert([entryOf("x", { parentId: "p" })]);
       rig.settle();
       commands.unshift(committed(toP, "c1"));
@@ -1762,7 +1995,7 @@ describe("a write begun with no raw row of its artifact", () => {
     second.stamp("c2");
     rig.lane.upsert([entryOf("x", {})]);
     rig.settle();
-    sendAs(rig, "c2", toR, second);
+    takeAs(rig, "c2", toR, second);
     rig.lane.upsert([entryOf("x", { parentId: "r" })]);
     rig.settle();
     rig.overlay.followCommands(commands);
@@ -1793,14 +2026,17 @@ describe("a write begun with no raw row of its artifact", () => {
     expect(allowed).toBe(false);
   });
 
-  /** x→p committed with nothing showing it, then x→r begun with no raw row, and where it goes out. */
-  function secondMove(replacement: boolean): boolean {
+  /**
+   * x→p committed with nothing showing it, then x→r begun with no raw row, and
+   * where it stands.
+   */
+  function secondMove(replacement: boolean): LaneWriteStanding {
     const rig = openRig(ROW);
     rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
     for (const id of ["x", "p", "q", "r", "z"]) rig.pin(id);
     const first = begin(rig.overlay, toP);
     first.stamp("c1");
-    sendAs(rig, "c1", toP, first);
+    takeAs(rig, "c1", toP, first);
     rig.overlay.followCommands([committed(toP, "c1")]);
     rig.lane.remove([markerOf("x")]);
     rig.settle();
@@ -1808,15 +2044,15 @@ describe("a write begun with no raw row of its artifact", () => {
     second.stamp("c2");
     rig.lane.upsert([entryOf("x", replacement ? { createdAt: 2 } : {})]);
     rig.settle();
-    return dispatchAs(rig, "c2", toR, second);
+    return rig.overlay.standing("c2", toR, admissionOf(rig, second), null);
   }
 
   it("lets the attempt go while the pin returns with the artifact it inherited", () => {
-    expect(secondMove(false)).toBe(true);
+    expect(secondMove(false)).toBe("send");
   });
 
   it("refuses the attempt when the pin shows another artifact under the id before it goes out, though no baseline named one", () => {
-    expect(secondMove(true)).toBe(false);
+    expect(secondMove(true)).toBe("refuse");
   });
 });
 
@@ -2162,11 +2398,14 @@ describe("a committed move's path veto on main, kept apart from its command and 
     return rig;
   }
 
-  /** x→p goes out and is acknowledged, with the pin showing `seen` at the reply. */
+  /**
+   * The transport takes x→p, which is acknowledged, on a replacement if
+   * `replaced`.
+   */
   function acknowledgedMove(rig: Rig, replaced: boolean): void {
     const first = begin(rig.overlay, moveX("p"));
     first.stamp("c1");
-    sendAs(rig, "c1", moveX("p"), first);
+    takeAs(rig, "c1", moveX("p"), first);
     if (replaced) {
       rig.lane.remove([markerOf("x")]);
       rig.settle();
@@ -2241,7 +2480,7 @@ describe("a committed move's path veto on main, kept apart from its command and 
     expect(rig.overlay.begin(throughX)).not.toBeNull();
   });
 
-  describe("an answer heard before the move went out, with its hold and command gone", () => {
+  describe("an answer heard before the transport took the move, with its hold and command gone", () => {
     const ROW_UNDER_Y = [
       entryOf("x", { parentId: "y" }),
       entryOf("y", {}),
@@ -2256,7 +2495,10 @@ describe("a committed move's path veto on main, kept apart from its command and 
       parentId: "x",
     };
 
-    /** x→p then x→y go out before x's pin changes, both are acknowledged and dismissed, and an unrelated rename of x is stamped. */
+    /**
+     * The transport takes x→p then x→y before x's pin changes, both are
+     * acknowledged and dismissed, and an unrelated rename of x is stamped.
+     */
     function dismissedBackToY(): Rig {
       const rig = openRig(ROW_UNDER_Y);
       rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
@@ -2264,10 +2506,10 @@ describe("a committed move's path veto on main, kept apart from its command and 
       for (const id of ["x", "y", "p", "q", "z"]) rig.pin(id);
       const first = begin(rig.overlay, moveX("p"));
       first.stamp("c1");
-      sendAs(rig, "c1", moveX("p"), first);
+      takeAs(rig, "c1", moveX("p"), first);
       const second = begin(rig.overlay, toY);
       second.stamp("c2");
-      sendAs(rig, "c2", toY, second);
+      takeAs(rig, "c2", toY, second);
       rig.overlay.applied("c1", 1);
       rig.overlay.applied("c2", 1);
       rig.overlay.followCommands([
@@ -2354,7 +2596,7 @@ describe("a committed move's path veto on main, kept apart from its command and 
       // The artifact now under the id is another one, so the new move does not retire the old.
       const second = begin(rig.overlay, moveX("r"));
       second.stamp("c2");
-      sendAs(rig, "c2", moveX("r"), second);
+      takeAs(rig, "c2", moveX("r"), second);
       rig.overlay.applied("c2", 1);
       rig.overlay.followCommands([
         committed(moveX("p"), "c1"),
@@ -2403,7 +2645,7 @@ describe("a committed move's path veto on main, kept apart from its command and 
         start.stamp("c1");
         rig.lane.upsert([entryOf("x", {})]);
         rig.settle();
-        sendAs(rig, "c1", moveX("r"), start);
+        takeAs(rig, "c1", moveX("r"), start);
         expect(start.identity).toBeNull();
         rig.overlay.applied("c1", 1);
         const acquiredBefore = acquiredX(rig);
@@ -2416,7 +2658,7 @@ describe("a committed move's path veto on main, kept apart from its command and 
         const rig = openedForTheMoveAlone();
         const first = begin(rig.overlay, moveX("p"));
         first.stamp("c1");
-        sendAs(rig, "c1", moveX("p"), first);
+        takeAs(rig, "c1", moveX("p"), first);
         rig.overlay.applied("c1", 1);
         rig.overlay.followCommands([committed(moveX("p"), "c1")]);
         rig.overlay.followCommands([gone("c1", "p")]);
@@ -2427,7 +2669,7 @@ describe("a committed move's path veto on main, kept apart from its command and 
         second.stamp("c2");
         rig.lane.upsert([entryOf("x", {})]);
         rig.settle();
-        sendAs(rig, "c2", moveX("r"), second);
+        takeAs(rig, "c2", moveX("r"), second);
         expect(second.identity).toBeNull();
         rig.overlay.applied("c2", 1);
         rig.overlay.followCommands([
@@ -2488,12 +2730,12 @@ describe("a committed move's path veto on main, kept apart from its command and 
       const rig = opened();
       const first = begin(rig.overlay, moveX("p"));
       first.stamp("c1");
-      sendAs(rig, "c1", moveX("p"), first);
+      takeAs(rig, "c1", moveX("p"), first);
       rig.overlay.applied("c1", 1);
       rig.overlay.followCommands([committed(moveX("p"), "c1")]);
       const second = begin(rig.overlay, moveX("r"));
       second.stamp("c2");
-      sendAs(rig, "c2", moveX("r"), second);
+      takeAs(rig, "c2", moveX("r"), second);
       rig.lane.upsert([entryOf("x", { parentId: "r" })]);
       rig.settle();
       rig.overlay.applied("c2", 1);
@@ -2512,7 +2754,7 @@ describe("a committed move's path veto on main, kept apart from its command and 
   });
 });
 
-describe("a replacement that overlaps the dispatch of a move", () => {
+describe("a replacement that overlaps a move's attempt", () => {
   const ROW = [entryOf("x", {}), entryOf("p", {}), entryOf("y", {})];
   const toP: LaneWriteIntent = {
     kind: "reparent-artifact",
@@ -2527,10 +2769,10 @@ describe("a replacement that overlaps the dispatch of a move", () => {
   const REPLACEMENT = [entryOf("x", { createdAt: 2 })];
 
   /**
-   * x→p goes out and is acknowledged; the pin of x goes pending while a
-   * current range lists the replacement at the root, before the host applied
-   * the attempt, after it, or not at all: whether a move of y through x may
-   * begin.
+   * The transport takes x→p, which is acknowledged; the pin of x goes pending
+   * while a current range lists the replacement at the root, before the host
+   * applied the attempt, after it, or not at all: whether a move of y through
+   * x may begin.
    */
   function beginsThroughX(
     pendingAt: "before the reply" | "after the reply",
@@ -2542,7 +2784,7 @@ describe("a replacement that overlaps the dispatch of a move", () => {
     for (const id of ["x", "p", "y"]) rig.pin(id);
     const first = begin(rig.overlay, toP);
     first.stamp("c1");
-    sendAs(rig, "c1", toP, first);
+    takeAs(rig, "c1", toP, first);
     if (pendingAt === "before the reply") rig.reopenHoldingPins(REPLACEMENT);
     if (appliedReported) rig.overlay.applied("c1", 1);
     rig.overlay.followCommands([committed(toP, "c1")]);
@@ -2577,7 +2819,7 @@ describe("a replacement that overlaps the dispatch of a move", () => {
       for (const id of ["x", "p", "y"]) rig.pin(id);
       const first = begin(rig.overlay, toP);
       first.stamp("c1");
-      sendAs(rig, "c1", toP, first);
+      takeAs(rig, "c1", toP, first);
       hook(rig);
       const sighting = rig.overlay.applied("c1", attempt);
       rig.overlay.followCommands([committed(toP, "c1")]);
@@ -2733,10 +2975,10 @@ describe("the veto of a path through a moved artifact, after a later move was sh
     for (const id of ["x", "p", "q", "r", "z"]) rig.pin(id);
     const first = begin(rig.overlay, moveX("p"));
     first.stamp("c1");
-    sendAs(rig, "c1", moveX("p"), first);
+    takeAs(rig, "c1", moveX("p"), first);
     const second = begin(rig.overlay, moveX("r"));
     if (!showBeforeStamp) second.stamp("c2");
-    sendAs(rig, "c2", moveX("r"), second);
+    takeAs(rig, "c2", moveX("r"), second);
     rig.lane.upsert([entryOf("x", { parentId: "r" })]);
     rig.settle();
     rig.lane.upsert([entryOf("x", { parentId: "q" })]);
@@ -2795,7 +3037,7 @@ describe("an earlier committed move on another incarnation of the id", () => {
     for (const id of ["x", "p", "q", "y"]) rig.pin(id);
     const first = begin(rig.overlay, toP);
     first.stamp("c1");
-    sendAs(rig, "c1", toP, first);
+    takeAs(rig, "c1", toP, first);
     if (committedMove) rig.overlay.applied("c1", 1);
     rig.overlay.followCommands([
       committedMove
@@ -2829,13 +3071,7 @@ describe("the last check before a request goes out", () => {
   /** A move into `p`, under `r`, queued and stamped, and the lane its intent carries. */
   function queuedMove(): {
     readonly rig: Rig;
-    readonly lane: {
-      readonly pair: "state2Index1";
-      readonly authorityEpoch: string;
-      readonly baseline: LaneWriteBaseline | null;
-      readonly identity: LaneWriteStart["identity"];
-      readonly destinationChain: readonly LaneChainLink[] | null;
-    };
+    readonly lane: LaneWriteAdmission;
   } {
     const rig = openRig(PATH);
     rig.scope = { authorityEpoch: rig.authority(), cycle: 1 };
@@ -2843,16 +3079,7 @@ describe("the last check before a request goes out", () => {
     const start = begin(rig.overlay, moveTo("p"));
     start.stamp("c1");
     rig.settle();
-    return {
-      rig,
-      lane: {
-        pair: "state2Index1",
-        authorityEpoch: rig.authority(),
-        baseline: start.baseline,
-        identity: start.identity,
-        destinationChain: start.destinationChain,
-      },
-    };
+    return { rig, lane: admissionOf(rig, start) };
   }
 
   it("shows a move's whole destination path in its intent", () => {
@@ -2872,10 +3099,10 @@ describe("the last check before a request goes out", () => {
     ]);
   });
 
-  it("marks the attempt it lets go with the newest answer it had heard", () => {
+  it("marks an attempt the transport took with the newest answer it had heard", () => {
     const { rig, lane } = queuedMove();
 
-    expect(rig.overlay.dispatch("c1", 1, moveTo("p"), lane)).toBe(true);
+    rig.overlay.handedOff("c1", 1, moveTo("p"), lane);
 
     const evidence = rig.evidence.at(-1);
     const newest = Math.max(
@@ -2884,6 +3111,29 @@ describe("the last check before a request goes out", () => {
     expect(evidence?.dispatches).toEqual([
       { commandId: "c1", attempt: 1, observedThrough: newest },
     ]);
+  });
+
+  it("keeps the first mark of an attempt the transport takes again", () => {
+    const { rig, lane } = queuedMove();
+    const marks = () => rig.evidence.flatMap((batch) => batch.dispatches);
+    rig.overlay.handedOff("c1", 1, moveTo("p"), lane);
+    const first = marks();
+    expect(first).toHaveLength(1);
+
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "renamed by a peer" })]);
+    rig.settle();
+    const newest = Math.max(
+      ...rig.evidence.flatMap((batch) => batch.pins.map((pin) => pin.seq)),
+    );
+    expect(newest).toBeGreaterThan(first[0].observedThrough);
+    rig.overlay.handedOff("c1", 1, moveTo("p"), lane);
+    expect(marks()).toEqual(first);
+
+    // A new cycle sends every mark main holds again.
+    rig.scope = { authorityEpoch: rig.authority(), cycle: 2 };
+    rig.overlay.recordModeChanged();
+
+    expect(rig.evidence.at(-1)?.dispatches).toEqual(first);
   });
 
   it.each([
@@ -2911,11 +3161,11 @@ describe("the last check before a request goes out", () => {
     ],
   ])("refuses the attempt, and marks nothing, when %s", (_label, change) => {
     const { rig, lane } = queuedMove();
-    expect(rig.overlay.dispatch("c1", 1, moveTo("p"), lane)).toBe(true);
+    rig.overlay.handedOff("c1", 1, moveTo("p"), lane);
     change(rig);
     rig.settle();
 
-    expect(rig.overlay.dispatch("c1", 2, moveTo("p"), lane)).toBe(false);
+    expect(rig.overlay.standing("c1", moveTo("p"), lane, null)).toBe("refuse");
 
     // A resend under a new cycle carries the first attempt's mark only.
     rig.scope = { authorityEpoch: rig.scope?.authorityEpoch ?? "", cycle: 2 };
@@ -2925,51 +3175,24 @@ describe("the last check before a request goes out", () => {
     );
   });
 
-  it("refuses an ancestor that lost its coverage with no listed row to show it, and lets one go that a listed row still shows", () => {
-    const p = entryOf("p", { parentId: "r" }).artifact;
-    const moved = entryOf(ARTIFACT, {}).artifact;
-    const attempt = (listed: boolean) => {
-      const overlay = createLaneWriteOverlay({
-        records: {
-          read: () => ({ state: "live", kind: "spec" }),
-          pinnedRow: () => null,
-          listedArtifact: (id) => {
-            if (id === "p") return listed ? p : null;
-            return id === ARTIFACT ? moved : null;
-          },
-          listedUnder: () => false,
-          authorityEpoch: () => "authority",
-          answerConfirmed: () => true,
-          refreshNegative: () => undefined,
-          hold: () => () => undefined,
-          subscribe: () => () => undefined,
-        },
-        scheduler: {
-          schedule: () => ({ cancel: () => undefined }),
-          scheduleMicrotask: (run) => run(),
-        },
-        publish: () => undefined,
-        scope: () => null,
-        observe: () => undefined,
-      });
-      overlays.push(overlay);
-      return overlay.dispatch("c1", 1, moveTo("p"), {
-        pair: "state2Index1",
-        authorityEpoch: "authority",
-        baseline: null,
-        identity: null,
-        destinationChain: [
-          {
-            artifactId: "p",
-            identity: { kind: "spec", createdAt: 1 },
-            parentId: "r",
-          },
-        ],
-      });
-    };
+  it("lets a move go whose ancestor has no current answer, and refuses one whose ancestor is answered under another parent", () => {
+    const { rig, lane } = queuedMove();
+    rig.lane.upsert([entryOf("p", { parentId: "elsewhere" })]);
+    rig.settle();
+    rig.lane.setIndexConfirmed(false);
+    rig.settle();
+    rig.lane.mode = "queued";
+    rig.lane.setIndexConfirmed(true);
+    rig.settle();
+    expect(rig.port.answerConfirmed("p")).toBe(false);
+    expect(rig.port.pinnedRow("p")?.artifact.parentId).toBe("elsewhere");
 
-    expect(attempt(false)).toBe(false);
-    expect(attempt(true)).toBe(true);
+    expect(rig.overlay.standing("c1", moveTo("p"), lane, null)).toBe("send");
+
+    rig.lane.flush();
+    rig.settle();
+    expect(rig.port.answerConfirmed("p")).toBe(true);
+    expect(rig.overlay.standing("c1", moveTo("p"), lane, null)).toBe("refuse");
   });
 });
 

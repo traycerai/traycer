@@ -160,10 +160,14 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.69 the delivery's sender, @1.70 a secret request answered by the app's save;
     // @1.71 a send's `spoken`, and the same mark on a queued prompt;
     // @1.72 Focused view's own index.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(72);
+    // @1.73 a bounded index suffix on the snapshot.
+    // @1.74 a tool call's post, quiet line, answered message and webhook card.
+    // @1.75 the text before the first snapshot.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(75);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
+    expect(hostStreamRpcRegistry["browser.screencast"][2].latestMinor).toBe(17);
     // @1.1 carries the resume cursor that lets a reconnect skip the catch-up.
     expect(hostStreamRpcRegistry["worktree.changed"][1].latestMinor).toBe(1);
     // @1.10 adds the bot's description and @1.11 the external conversation
@@ -186,17 +190,17 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(2);
-    // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries
-    // and @1.11 `request.opened`; cloudFeed @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
+    // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries,
+    // @1.11 `request.opened` and @1.12 `bot.service` and `bot.told`; cloudFeed @1.16 adds `connector.request.ended`, @1.15 adds those two and `connector.approved`, @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
     // collaboration notices, @1.8 its read-only retirement widening and @1.7
     // its feedback-only widening.
     expect(
       hostStreamRpcRegistry["host.notifications.feed.subscribe"][1].latestMinor,
-    ).toBe(11);
+    ).toBe(12);
     expect(
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1]
         .latestMinor,
-    ).toBe(14);
+    ).toBe(16);
     // @1.1 carries the in-flight `opening` list and the session identity;
     // `simulator.stream` is still on the @1.0 it opened with.
     expect(hostStreamRpcRegistry["simulator.sessions"][1].latestMinor).toBe(1);

@@ -1,4 +1,7 @@
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  guardHostDispatch,
+  onHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   createFakeAuthorityClock,
   createTestAuthority,
@@ -1095,6 +1098,8 @@ describe("WsRpcClient", () => {
         initialToken: null,
         outcomes: [unavailable, unavailable],
       });
+      const handedOff = vi.fn<() => void>();
+      onHostHandoff(rig.callerSignal, handedOff);
 
       const first = await rig.start(undefined);
       expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
@@ -1119,7 +1124,9 @@ describe("WsRpcClient", () => {
       expect((await openRecordedSocket(invited)).open.token).toBe(
         RELEASED_TEST_SIGN_IN,
       );
+      expect(handedOff).not.toHaveBeenCalled();
       await completeReleasedStatusCall(invited, first.pending);
+      expect(handedOff).toHaveBeenCalledTimes(1);
       expect(rig.doorRefusals()).toBe(0);
       expect(
         rig.sockets.map(({ sent }) => expectOpenFrame(sent[0] ?? "").token),
@@ -1143,6 +1150,8 @@ describe("WsRpcClient", () => {
         });
         let cleared = false;
         guardHostDispatch(rig.callerSignal, () => !cleared);
+        const handedOff = vi.fn<() => void>();
+        onHostHandoff(rig.callerSignal, handedOff);
 
         const first = await rig.start(undefined);
         const outcome = first.pending.catch((error: unknown) => error);
@@ -1172,6 +1181,7 @@ describe("WsRpcClient", () => {
         await Promise.race([outcome, nextFrame]);
         expect(invited.sent.map(({ kind }) => kind)).toEqual(["open"]);
         expect(await outcome).toBeInstanceOf(HostRequestAbortedError);
+        expect(handedOff).not.toHaveBeenCalled();
       },
     );
 
@@ -3014,10 +3024,10 @@ describe("WsRpcClient", () => {
         // dials contributed nothing, so one short of the threshold survives
         // and the threshold itself kills.
         for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK - 1; n += 1) {
-          kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+          kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws", false);
         }
         expect(leaseStatus()).toBe("connecting");
-        kernel.reportDialRefusal(hostId, "refusal-last", "local-ws");
+        kernel.reportDialRefusal(hostId, "refusal-last", "local-ws", false);
         expect(leaseStatus()).toBe("dead");
       } finally {
         kernel.dispose();
@@ -4845,6 +4855,37 @@ describe("WsRpcClient", () => {
     });
   });
 
+  it("tells the caller once that its own socket took the request, after the dial and the openAck", async () => {
+    const { factory, sockets } = makeFactory();
+    const handedOff = vi.fn<() => void>();
+    const client = new BoundWsRpcClient(
+      new WsRpcClient<typeof testRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: testRegistry,
+        requestId: () => "req-taken",
+        webSocketFactory: factory,
+        dialTimeoutMs: 1000,
+        frameTimeoutMs: 1000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      }),
+      {
+        ...authorityForToken("t"),
+        abortSignal: onHostHandoff(new AbortController().signal, handedOff),
+      },
+    );
+
+    const pending = client.request("host.status", {});
+    const recorded = await socketAfter(sockets, 0);
+    expect(handedOff).not.toHaveBeenCalled();
+    await openRecordedSocket(recorded);
+    expect(handedOff).not.toHaveBeenCalled();
+    await completeReleasedStatusCall(recorded, pending);
+
+    expect(recorded.sent.map(({ kind }) => kind)).toEqual(["open", "request"]);
+    expect(handedOff).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back to a floor method when an optional method is absent", async () => {
     const fallbackV10 = defineRpcContract({
       method: "host.syntheticFallback",
@@ -4889,6 +4930,7 @@ describe("WsRpcClient", () => {
     );
     const { factory, sockets } = makeFactory();
     const ctx = makeRequestContext("t");
+    const handedOff = vi.fn<() => void>();
     const client = new BoundWsRpcClient(
       new WsRpcClient<typeof fallbackRegistry>({
         clientIdentity: TEST_CLIENT_IDENTITY,
@@ -4900,7 +4942,10 @@ describe("WsRpcClient", () => {
         hostAttestationWindowMs: 0,
         evidence: NO_TRANSPORT_EVIDENCE,
       }),
-      authorityForBearer(ctx.credentials),
+      {
+        ...authorityForBearer(ctx.credentials),
+        abortSignal: onHostHandoff(new AbortController().signal, handedOff),
+      },
     );
 
     const pending = client.request("host.syntheticFallback", { label: "x" });
@@ -4919,6 +4964,7 @@ describe("WsRpcClient", () => {
       },
     });
 
+    expect(handedOff).not.toHaveBeenCalled();
     sockets[0].socket.fireMessage({
       kind: "openAck",
       manifest: {
@@ -4948,6 +4994,7 @@ describe("WsRpcClient", () => {
     });
 
     await expect(pending).resolves.toEqual({ summary: "ready" });
+    expect(handedOff).toHaveBeenCalledTimes(1);
     expect(sockets[0].socket.closed).toEqual({ code: 1000, reason: "ok" });
   });
 
@@ -4996,6 +5043,91 @@ describe("WsRpcClient", () => {
     });
     expect(sockets[0].sent.map((frame) => frame.kind)).not.toContain("request");
   });
+
+  it.each([
+    {
+      method: "host.communicationGraph.readPage" as const,
+      params: {
+        epicId: "epic-1",
+        direction: "before" as const,
+        cursor: null,
+        includeCursor: false,
+        maxRows: 100,
+        maxBytes: 4096,
+      },
+    },
+    {
+      method: "environment.communicationGraph.readPage" as const,
+      params: {
+        environmentId: "environment-1",
+        epicId: "epic-1",
+        direction: "before" as const,
+        cursor: null,
+        includeCursor: false,
+        maxRows: 100,
+        maxBytes: 4096,
+      },
+    },
+    {
+      method: "host.communicationGraph.readDetails" as const,
+      params: {
+        epicId: "epic-1",
+        eventIds: ["018f2e34-1234-7abc-8def-000000000001"],
+        maxBytes: 4096,
+      },
+    },
+    {
+      method: "environment.communicationGraph.readDetails" as const,
+      params: {
+        environmentId: "environment-1",
+        epicId: "epic-1",
+        eventIds: ["018f2e34-1234-7abc-8def-000000000001"],
+        maxBytes: 4096,
+      },
+    },
+  ])(
+    "refuses $method on a peer that does not list it, without sending it",
+    async ({ method, params }) => {
+      const { manifest: releasedFloorManifest } = splitConnectionManifest(
+        hostRpcRegistry,
+        RELEASED_FLOOR_METHOD_NAMES,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const { factory, sockets, nextSocket } = makeFactory();
+      const ctx = makeRequestContext("t");
+      const client = new BoundWsRpcClient(
+        new WsRpcClient<typeof hostRpcRegistry>({
+          clientIdentity: TEST_CLIENT_IDENTITY,
+          registry: hostRpcRegistry,
+          requestId: () => "req-graph-read",
+          webSocketFactory: factory,
+          dialTimeoutMs: 1000,
+          frameTimeoutMs: 1000,
+          hostAttestationWindowMs: 0,
+          evidence: NO_TRANSPORT_EVIDENCE,
+        }),
+        authorityForBearer(ctx.credentials),
+      );
+
+      const socketCreated = nextSocket();
+      const pending = client.request(method, params);
+      await socketCreated;
+      const openSent = sockets[0].socket.nextSend();
+      sockets[0].socket.fireOpen();
+      await openSent;
+      sockets[0].socket.fireMessage({
+        kind: "openAck",
+        manifest: releasedFloorManifest,
+      });
+
+      await expect(pending).rejects.toMatchObject({
+        code: "E_HOST_UNSUPPORTED",
+      });
+      expect(sockets[0].sent.map((frame) => frame.kind)).not.toContain(
+        "request",
+      );
+    },
+  );
 
   describe("fallback degrade version anchoring", () => {
     const statusSkewV11 = defineRpcContract({
@@ -7088,7 +7220,7 @@ it.each([
       await first;
       clock.advance(90_000);
       for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
-        kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+        kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws", false);
       if (managedStop) kernel.reportFinalStop(hostId, "old-instance");
       expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
       const second = rpc

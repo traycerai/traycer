@@ -1,4 +1,7 @@
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  guardHostDispatch,
+  onHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -4224,6 +4227,57 @@ describe("local unary session", () => {
     expect(retried.socket.closed).toBeNull();
   });
 
+  it("tells the caller once that it took a request, after the connection has it", async () => {
+    const { session, socket } = directEchoSession({
+      clientManifest: BOTH_MANIFESTS,
+      hostManifest: BOTH_MANIFESTS,
+    });
+    let framesWhenTaken = 0;
+    const handedOff = vi.fn(() => {
+      framesWhenTaken = socket.sent.length;
+    });
+    const pending = echoCall(
+      session,
+      "req-taken",
+      onHostHandoff(new AbortController().signal, handedOff),
+    );
+    expect(handedOff).toHaveBeenCalledTimes(1);
+    expect(framesWhenTaken).toBe(1);
+
+    session.handlers.onFrame({
+      kind: "response",
+      requestId: "req-taken",
+      method: "host.echo",
+      schemaVersion: { major: 1, minor: 0 },
+      result: { echoed: "req-taken" },
+      error: null,
+    });
+
+    await expect(pending).resolves.toEqual({ echoed: "req-taken" });
+    expect(handedOff).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the caller nothing for a request whose dispatch check is withdrawn before the send", async () => {
+    const { session, socket } = directEchoSession({
+      clientManifest: BOTH_MANIFESTS,
+      hostManifest: BOTH_MANIFESTS,
+    });
+    const handedOff = vi.fn<() => void>();
+    const signal = onHostHandoff(
+      guardHostDispatch(new AbortController().signal, () => false),
+      handedOff,
+    );
+
+    const error = await captureRejection(
+      echoCall(session, "req-withdrawn", signal),
+    );
+
+    expect(error).toBeInstanceOf(HostRequestAbortedError);
+    expect(mayHaveReachedHost(error)).toBe(false);
+    expect(socket.sent).toEqual([]);
+    expect(handedOff).not.toHaveBeenCalled();
+  });
+
   it("closes a released session when sending the request throws", async () => {
     const { session, socket } = directEchoSession({
       clientManifest: BOTH_MANIFESTS,
@@ -4231,9 +4285,15 @@ describe("local unary session", () => {
     });
     session.retainDialRelease();
     socket.failSend = "request";
+    const handedOff = vi.fn<() => void>();
     const error = await captureRejection(
-      echoCall(session, "req-send", new AbortController().signal),
+      echoCall(
+        session,
+        "req-send",
+        onHostHandoff(new AbortController().signal, handedOff),
+      ),
     );
+    expect(handedOff).not.toHaveBeenCalled();
     expect(error).toBeInstanceOf(RetryableTransportError);
     if (!(error instanceof Error)) {
       throw new Error("expected the send failure");
@@ -4864,15 +4924,23 @@ it("does not dispatch a queued local waiter after main's Clear advances during d
   const { factory, sockets } = makeFactory();
   const client = makeClient(factory, 0);
   const bearer = new MutableBearerLease("token-a", USER_A);
+  const ownerTaken = vi.fn<() => void>();
   const owner = client.request(
     "host.echo",
     { message: "owner" },
-    optionsFor(bearer, new AbortController().signal, null, false, null),
+    optionsFor(
+      bearer,
+      onHostHandoff(new AbortController().signal, ownerTaken),
+      null,
+      false,
+      null,
+    ),
   );
   let acceptedClear = 0;
-  const waiterSignal = guardHostDispatch(
-    new AbortController().signal,
-    () => acceptedClear === 0,
+  const waiterTaken = vi.fn<() => void>();
+  const waiterSignal = onHostHandoff(
+    guardHostDispatch(new AbortController().signal, () => acceptedClear === 0),
+    waiterTaken,
   );
   const waiter = client
     .request(
@@ -4904,4 +4972,6 @@ it("does not dispatch a queued local waiter after main's Clear advances during d
     error: expect.any(HostRequestAbortedError),
   });
   expect(requestFrames(discovering)).toHaveLength(1);
+  expect(ownerTaken).toHaveBeenCalledTimes(1);
+  expect(waiterTaken).not.toHaveBeenCalled();
 });

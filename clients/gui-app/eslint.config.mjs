@@ -1307,10 +1307,6 @@ const restyleExemptions = [
     contracts: [{ pattern: "^Button$", allow: ["color", "spacing"] }],
   },
   {
-    files: ["src/components/home-focus/home-focus-rows.tsx"],
-    contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
-  },
-  {
     // The last row of a settings list whose `<li>`s are `px-5 py-2.5`, with
     // the list's own top divider on it, so its padding, its squared corners
     // and that divider all line up with siblings it does not own.
@@ -2730,6 +2726,9 @@ export default tseslint.config(
       // The notification feed holds an on-screen row that just left so its
       // exit can play. Same committed-ref derivation as the chat tree.
       "src/hooks/notifications/use-notification-feed-presence.ts",
+      // An answered issue the reader has on the screen stays open when it
+      // would fold. Same committed-ref derivation as the chat tree.
+      "src/components/courier/use-folded-outside-rows.ts",
     ],
     rules: {
       "react-hooks/refs": "off",
@@ -2967,6 +2966,10 @@ export default tseslint.config(
             "onboarding-*", // a <style> element inside onboarding-page.tsx
             "diorama-*", // src/components/onboarding/onboarding-diorama.css
             "session-import-*", // src/components/onboarding/onboarding-import.css
+            // src/components/whats-new/whats-new.css - a night scene with its
+            // own colours in every theme.
+            "whats-new",
+            "whats-new-*",
             // src/components/share-on-x/share-image.css - the share
             // pictures, drawn in pixels and in the social palette.
             "share-image",
@@ -3214,7 +3217,6 @@ export default tseslint.config(
       "src/components/epic-canvas/sidebar/epic-sidebar-chat-tree.tsx",
       "src/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row.tsx",
       "src/components/epic-canvas/sidebar/epic-sidebar-file-tree.tsx",
-      "src/components/home-focus/home-focus-rows.tsx",
       "src/components/home/pickers/harness-model-picker-footers.tsx",
       "src/components/home/terminal-panel/landing-terminal-panel.tsx",
       "src/components/layout/header/app-header.tsx",

@@ -13,6 +13,7 @@ import {
   chatInstancesOnCanvas,
   chipOfChatA,
   clickAndHold,
+  closeChatTab,
   holdChatTile,
   holdReCheck,
   listedReady,
@@ -248,6 +249,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         });
         expect(toastError).not.toHaveBeenCalled();
         expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+        closeChatTab("tab-open", chatInstancesOnCanvas(CHAT_A_ID)[0]);
         fireEvent.click(await chipOfChatA());
         await waitFor(() => {
           expect(resolveCalls(mocks.request)).toBe(2);

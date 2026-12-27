@@ -1,4 +1,13 @@
 import {
+  FirstChatInstance,
+  useFirstChatHidden,
+} from "@/components/epic-canvas/first-chat-pending";
+import {
+  ChatFirstPaintContext,
+  ChatReadyForTypingContext,
+  useHoldChatPaint,
+} from "../chat-first-paint";
+import {
   memo,
   use,
   useCallback,
@@ -53,6 +62,11 @@ import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-contex
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 
 import { buildComposerExtensions } from "./editor/editor-config";
+import { isJsonContent } from "@/lib/editor/prosemirror-json";
+import {
+  composerDocumentJson,
+  withBareCode,
+} from "./editor/extensions/dropped-path-extension";
 import { useComposerCompositionReport } from "./composer-composition";
 import { ComposerStartupTextContext } from "./composer-startup-text-context";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
@@ -81,6 +95,7 @@ import type {
   ImageAttachmentRewrite,
 } from "./editor/extensions/image-attachment-extension";
 import type { ComposerPickerStore } from "./picker/composer-picker-store";
+import { SkillReviewCard } from "./skill-review-card";
 import {
   bumpComposerDraftGeneration,
   composerDraftGeneration,
@@ -385,7 +400,9 @@ export interface ComposerPromptEditorProps {
       ) => ReadonlyArray<PastedComposerImageOutcome>)
     | null;
   /** An editor mutation caused by typing, editor commands, or a drop/paste. */
-  readonly onAuthoredDocumentChange?: (() => void) | undefined;
+  readonly onAuthoredDocumentChange?:
+    | ((before: () => JsonContent | undefined) => void)
+    | undefined;
   /**
    * A real document mutation (Tiptap's own `docChanged`-gated `update` event -
    * typing, pasting, an image insert/remove, or a programmatic `setContent`).
@@ -546,7 +563,10 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   /** A caret came from the draft: the restore at mount or an applied draft. */
   const caretPlacedRef = useRef(false);
   const startupText = use(ComposerStartupTextContext);
-  const startupTextRef = useRef(startupText);
+  const preparing = use(ChatFirstPaintContext) !== null;
+  const covered = useFirstChatHidden(use(FirstChatInstance) ?? "");
+  const waitingForInput =
+    !use(ChatReadyForTypingContext) || startupText?.blocked === true;
   const isActiveRef = useRef(isActive);
   useLayoutEffect(() => {
     isActiveRef.current = isActive;
@@ -558,7 +578,6 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     onUserInputRef.current = onUserInput;
     onSelectionChangeRef.current = onSelectionChange;
     onEditorReadyRef.current = onEditorReady;
-    startupTextRef.current = startupText;
   });
 
   const [stableSubmitHolder] = useState<{
@@ -623,15 +642,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       editable: !disabled,
       editorProps: {
         attributes: editorAttributesObject,
-        handleKeyDown(view, event) {
-          if (
-            event.key === "Backspace" ||
-            event.key === "Delete" ||
-            event.key === "Enter" ||
-            event.key === "Tab" ||
-            ((event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key))
-          )
-            beginComposerInput(view);
+        handleKeyDown(view) {
+          beginComposerInput(view);
           return false;
         },
         handleTextInput(view) {
@@ -679,11 +691,15 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         const authored =
           !applyingContentRef.current &&
           isAuthoredComposerUpdate(updatedEditor, transaction);
-        onDocumentChange(updatedEditor.getJSON(), {
+        onDocumentChange(composerDocumentJson(updatedEditor), {
           from: updatedEditor.state.selection.from,
           to: updatedEditor.state.selection.to,
         });
-        if (authored) onAuthoredDocumentChange?.();
+        if (authored)
+          onAuthoredDocumentChange?.(() => {
+            const before: unknown = transaction.before.toJSON();
+            return isJsonContent(before, 0) ? withBareCode(before) : undefined;
+          });
       },
       onSelectionUpdate({ editor: updatedEditor, transaction }) {
         if (projectingContentRef.current) return;
@@ -710,7 +726,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   // The caret restored here was read from the draft at mount, so it is not
   // reported back: a newer draft that arrived while the editor was being
   // built keeps its own caret.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editor === null || editor.isDestroyed || caretPlacedRef.current) return;
     const selection = initialSelectionRef.current;
     if (selection === null) return;
@@ -724,11 +740,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   }, [editor]);
 
   useEffect(() => {
-    if (editor === null || editor.isDestroyed) return;
+    if (preparing || editor === null || editor.isDestroyed) return;
     onEditorReadyRef.current?.();
     markStartupComposerReady();
-  }, [editor]);
+  }, [editor, preparing]);
 
+  useHoldChatPaint(editor === null);
   // Text typed while the window was starting lands where typing after the
   // start would: at the draft's caret, at its end when the draft keeps no
   // caret, and after a restored selection rather than over it. It runs in the
@@ -738,12 +755,21 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   // Tiptap destroyed would drop the text. The insert is the person's own edit,
   // typed into a focused composer, and one undo step of its own; the next key
   // typed starts another.
-  useEffect(() => {
-    if (editor === null || editor.isDestroyed) return;
-    const text = startupTextRef.current?.take() ?? null;
-    if (text === null) return;
+  const startupHistory = useRef<number | null>(null);
+  const deliverStartupText = useCallback(() => {
+    if (editor === null || editor.isDestroyed || waitingForInput) return;
+    const observe = startupText?.observe?.();
+    const text = startupText?.take(preparing) ?? null;
+    if (text === null) {
+      if (!preparing && startupHistory.current !== null) {
+        editor.view.dispatch(closeHistory(editor.state.tr));
+        startupHistory.current = null;
+      }
+      return;
+    }
     const active = document.activeElement;
-    if (active === null || active === document.body) editor.view.focus();
+    if (!preparing && (active === null || active === document.body))
+      editor.view.focus();
     authorComposerCommand(editor, () =>
       editor
         .chain()
@@ -753,13 +779,27 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
               ? Selection.near(tr.doc.resolve(tr.selection.to), -1)
               : Selection.atEnd(tr.doc),
           );
-          closeHistory(tr.insertText(text));
+          tr.insertText(text);
+          // The whole startup prefix is one undo step even across layout
+          // waits longer than the history plugin's grouping interval.
+          if (startupHistory.current === null) {
+            startupHistory.current = tr.time;
+            closeHistory(tr);
+          } else tr.setTime(startupHistory.current);
           return true;
         })
         .run(),
     );
-    editor.view.dispatch(closeHistory(editor.state.tr));
-  }, [editor]);
+    observe?.();
+    if (!preparing) {
+      editor.view.dispatch(closeHistory(editor.state.tr));
+      startupHistory.current = null;
+    }
+  }, [editor, startupText, waitingForInput, preparing]);
+  // For an ordinary editor let the whole mount finish first.
+  useEffect(() => {
+    if (!preparing) deliverStartupText();
+  }, [preparing, deliverStartupText]);
 
   useEffect(() => {
     if (editor === null) return;
@@ -876,7 +916,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   const autofocus = useCallback((): void => {
     if (editor === null || editor.isDestroyed) return;
-    if (!isPaneFocusedNow()) return;
+    if (covered || preparing || waitingForInput || !isPaneFocusedNow()) return;
     // Becoming the active composer is not a user gesture. On the installed
     // mobile app that alone must not raise the software keyboard; the explicit
     // focus paths (tapping the composer, restoring a draft, editing a message)
@@ -908,7 +948,15 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       kind: "composer",
       surfaceId: composerSurfaceId,
     });
-  }, [composerSurfaceId, editor, isPaneFocusedNow, paneActivationFocusIntent]);
+  }, [
+    composerSurfaceId,
+    editor,
+    isPaneFocusedNow,
+    paneActivationFocusIntent,
+    covered,
+    waitingForInput,
+    preparing,
+  ]);
 
   useEffect(
     () =>
@@ -962,7 +1010,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   const getJSON = useCallback((): JsonContent => {
     if (editor === null) return normalizedInitial.content;
-    return editor.getJSON();
+    return composerDocumentJson(editor);
   }, [editor, normalizedInitial.content]);
 
   const isEmpty = useCallback((): boolean => {
@@ -1417,19 +1465,28 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     ],
   );
 
+  // The first layout must deliver before the parent measures the box, but
+  // after the draft bridge can apply a replacement through this handle.
+  useLayoutEffect(() => {
+    if (preparing) deliverStartupText();
+  }, [preparing, deliverStartupText]);
+
   if (editor === null) return null;
 
   return (
-    <EditorContent
-      editor={editor}
-      className="relative flex-1"
-      onPaste={onPaste}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
-      onKeyDown={onKeyDown}
-      onFocus={onFocus}
-      onBlur={onBlur}
-    />
+    <>
+      <SkillReviewCard editor={editor} disabled={disabled} />
+      <EditorContent
+        editor={editor}
+        className="relative flex-1"
+        onPaste={onPaste}
+        onDragOver={onDragOver}
+        onDrop={onDrop}
+        onKeyDown={onKeyDown}
+        onFocus={onFocus}
+        onBlur={onBlur}
+      />
+    </>
   );
 }
 

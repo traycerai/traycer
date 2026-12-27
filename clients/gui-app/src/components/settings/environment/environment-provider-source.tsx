@@ -93,7 +93,7 @@ import {
   type ConfigurationItemWrites,
 } from "./configuration-item-writes";
 import {
-  TeamPackItem,
+  TeamPackRows,
   type EnvironmentPackHostMenu,
 } from "./team-provider-items";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
@@ -121,6 +121,9 @@ import {
   type CloudProviderStanding,
 } from "./team-provider-state-word";
 import { ConfigurationReadFailed } from "./team-read-failed";
+import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
+import { SettingsGroup } from "@/components/settings/settings-group";
+import { SettingsRow } from "@/components/settings/settings-row";
 import { PROVIDER_ENV_TAB_SUBTITLE } from "@/components/settings/panels/provider-env-subtitle";
 import { EnvironmentProvidersGlobalStatus } from "@/components/settings/panels/providers-global-status";
 import { FallbackCrossLinkRow } from "@/components/settings/panels/fallback/fallback-cross-link-row";
@@ -1079,36 +1082,30 @@ function CliPathHostRow(props: {
   readonly cliHosts: CliHostChoice;
 }): ReactNode {
   return (
-    <div
-      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg border border-border/60 px-3 py-2.5"
-      data-testid="environment-cli-path-row"
-    >
-      <span className="flex min-w-0 flex-col">
-        <span className="text-ui-sm font-medium text-foreground">CLI path</span>
-        <span className="text-ui-xs text-muted-foreground">
-          Each host has its own installation.
-        </span>
-      </span>
-      <HostScopeDropdown
-        label="Choose host"
-        selectedHostId={null}
-        hosts={props.cliHosts.hosts}
-        os={null}
-        onChoose={props.cliHosts.choose}
-      />
-    </div>
+    <SettingsRow
+      row={PROVIDERS.definitions.installationCliPath}
+      dataTestId="environment-cli-path-row"
+      control={
+        <HostScopeDropdown
+          label="Choose host"
+          selectedHostId={null}
+          hosts={props.cliHosts.hosts}
+          os={null}
+          onChoose={props.cliHosts.choose}
+        />
+      }
+    />
   );
 }
 
 function EnvironmentProviderGeneralSection(props: {
   readonly environmentId: string | null;
   readonly providerId: ProviderId;
-  readonly providerName: string;
   readonly canEdit: boolean;
   readonly items: readonly ConfigurationItem[];
   readonly packId: string | null;
   readonly pack: ConfigurationItem | null;
-  /** Each host has its own CLI path: the row opens the chosen host's. */
+  /** Opens one host's CLI & Args; null while the provider is off. */
   readonly cliHosts: CliHostChoice | null;
   readonly overrideHosts: readonly EnvironmentOverrideHost[];
   readonly hostMenu: EnvironmentPackHostMenu | null;
@@ -1116,20 +1113,31 @@ function EnvironmentProviderGeneralSection(props: {
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
 }): ReactNode {
+  const pathHosts =
+    props.cliHosts !== null && props.cliHosts.hosts.length > 0
+      ? props.cliHosts
+      : null;
   return (
     <div className="flex flex-col gap-4">
-      {props.packId !== null ? (
-        <TeamPackItem
-          key={props.packId}
-          providerName={props.providerName}
-          packId={props.packId}
-          item={props.pack}
-          host={props.hostMenu}
-          onOutcome={props.onOutcome}
-        />
-      ) : null}
-      {props.cliHosts !== null && props.cliHosts.hosts.length > 0 ? (
-        <CliPathHostRow cliHosts={props.cliHosts} />
+      {props.packId !== null || pathHosts !== null ? (
+        <SettingsGroup
+          group={PROVIDERS.definitions.installation}
+          showTitle
+          tone="default"
+          dataTestId="environment-installation-group"
+          fill={false}
+        >
+          {props.packId !== null ? (
+            <TeamPackRows
+              key={props.packId}
+              packId={props.packId}
+              item={props.pack}
+              host={props.hostMenu}
+              onOutcome={props.onOutcome}
+            />
+          ) : null}
+          {pathHosts !== null ? <CliPathHostRow cliHosts={pathHosts} /> : null}
+        </SettingsGroup>
       ) : null}
       {props.environmentId !== null ? (
         <CloudProviderOptionsGroups
@@ -1140,6 +1148,7 @@ function EnvironmentProviderGeneralSection(props: {
           mode={{
             kind: "environment",
             hosts: props.overrideHosts,
+            onOpenHost: props.cliHosts?.choose ?? null,
           }}
         />
       ) : null}
@@ -1301,7 +1310,6 @@ function EnvironmentProviderTabSection(props: {
         <EnvironmentProviderGeneralSection
           environmentId={props.environmentId}
           providerId={props.providerId}
-          providerName={props.providerName}
           canEdit={props.canEdit}
           items={props.items}
           packId={props.packId}

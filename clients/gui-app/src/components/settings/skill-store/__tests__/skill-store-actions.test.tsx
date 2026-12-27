@@ -4,21 +4,23 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
 import {
+  RESTORE_NAME,
+  binOf,
   SkillStoreShell,
   answered,
-  byPerson,
   chooseSkillMode,
-  deletedSkill,
+  byPerson,
   findListRow,
   findNotice,
   historyVersion,
+  logEntry,
   minutesAgo,
   modeLabelOf,
   mountSkillsPage,
   unmountSkillsPage,
   noticeIsShown,
+  rowAround,
   type ShellAnswer,
-  openPageTab,
 } from "./skill-store-test-support";
 import {
   TEN_MINUTES_AGO,
@@ -28,6 +30,7 @@ import {
   openSkill,
   openReview,
 } from "./skill-store-actions-test-support";
+import { deletion, openRow, skillLine } from "./history-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -39,37 +42,37 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 
 afterEach(unmountSkillsPage);
 
-/** What a row reads as, its spaces collapsed. */
-function rowText(row: HTMLElement): string {
-  return row.textContent.replace(/\s+/g, " ");
+/** The press that deleted `notes`, as History reads it. */
+function notesDeleted() {
+  return logEntry({
+    at: minutesAgo(1),
+    by: byPerson("Dana"),
+    lines: [
+      skillLine(
+        "notes",
+        deletion("v1", { state: "open", base: "gone-1", version: "v1" }),
+      ),
+    ],
+  });
 }
 
-/** One row in Deleted: the sole direct child of the list that names `name`. */
-function deletedRow(list: HTMLElement, name: string): HTMLElement {
-  const rows = Array.from(list.children).filter(
-    (entry): entry is HTMLElement =>
-      entry instanceof HTMLElement && within(entry).queryByText(name) !== null,
-  );
-  if (rows.length !== 1) {
-    throw new Error(
-      `expected 1 deleted row for ${name}, found ${String(rows.length)}`,
-    );
-  }
-  return rows[0];
+/** History's row for a deleted skill. */
+async function deletedRow(name: string): Promise<HTMLElement> {
+  const history = await screen.findByRole("table", { name: "History" });
+  return rowAround(await within(history).findByText(name));
 }
 
-async function confirmRemoval(
+async function confirmDeletion(
   user: UserEvent,
   dialog: HTMLElement,
 ): Promise<void> {
-  await user.click(within(dialog).getByRole("button", { name: "More" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
-  const question = await screen.findByRole("dialog", { name: "Remove notes?" });
-  await user.click(within(question).getByRole("button", { name: "Remove" }));
+  await user.click(binOf(dialog, "notes"));
+  const question = await screen.findByRole("dialog", { name: "Delete notes?" });
+  await user.click(within(question).getByRole("button", { name: "Delete" }));
 }
 
 describe("changing the skill setting", () => {
-  it("sends set_mode Frozen with its reason, says Set to Frozen., and the lock appears on the row once the server has taken it", async () => {
+  it("sends set_mode Frozen with its reason, says Set to Frozen., and the row says so once the server has taken it", async () => {
     const shell = shellWith(notes({}));
     shell.onWrite = () => {
       shell.skills = [notes({ mode: "frozen" })];
@@ -99,9 +102,7 @@ describe("changing the skill setting", () => {
     await waitFor(() => {
       expect(modeLabelOf(dialog)).toBe("Frozen");
     });
-    expect(
-      within(await findListRow("notes")).getByLabelText("Frozen"),
-    ).toBeTruthy();
+    expect(within(await findListRow("notes")).getByText("Frozen")).toBeTruthy();
   });
 
   it("sends set_mode Self-evolving with its reason, and says Set to Self-evolving.", async () => {
@@ -202,53 +203,52 @@ describe("changing the skill setting", () => {
   });
 });
 
-describe("removing and restoring", () => {
+describe("deleting and restoring", () => {
   it("asks once, and Cancel changes nothing", async () => {
     const shell = shellWith(notes({}));
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await user.click(within(dialog).getByRole("button", { name: "More" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    await user.click(binOf(dialog, "notes"));
     const question = await screen.findByRole("dialog", {
-      name: "Remove notes?",
+      name: "Delete notes?",
     });
 
-    expect(within(question).getByText("Remove notes?")).toBeTruthy();
+    expect(within(question).getByText("Delete notes?")).toBeTruthy();
     expect(
       within(question).getByText(
-        "Agents stop using it. It stays under Deleted.",
+        "Agents stop using it. You can restore it from History.",
       ),
     ).toBeTruthy();
 
     await user.click(within(question).getByRole("button", { name: "Cancel" }));
 
-    expect(screen.queryByRole("dialog", { name: "Remove notes?" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Delete notes?" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
     expect(shell.writes()).toEqual([]);
   });
 
-  it("removes the skill: the dialog closes, the row leaves for Deleted, and the app says Removed", async () => {
+  it("deletes the skill: the dialog closes, the row leaves the list, History has it, and the app says Deleted", async () => {
     const shell = shellWith(notes({}));
     shell.onWrite = () => {
       shell.skills = [];
-      shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
+      shell.log = [notesDeleted()];
       return answered({ outcome: "live", skillId: "notes", version: "gone-1" });
     };
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await confirmRemoval(user, dialog);
+    await confirmDeletion(user, dialog);
 
-    await findNotice("Removed");
+    await findNotice("Deleted");
     expect(shell.writes()).toEqual([
       {
         kind: "delete",
         skillId: "notes",
         base: "v1",
-        reason: "Removed",
+        reason: "Deleted",
       },
     ]);
     await waitFor(() => {
@@ -258,131 +258,18 @@ describe("removing and restoring", () => {
     expect(
       screen.queryByText("This changed while you were looking."),
     ).toBeNull();
-    await user.click(screen.getByRole("tab", { name: "Deleted" }));
-    const removed = await screen.findByLabelText("Deleted skills");
-    expect(within(removed).getByText("notes")).toBeTruthy();
-  });
-
-  it("lists what was removed with who and when, and offers Restore exactly where the answer names a version", async () => {
-    const shell = new SkillStoreShell();
-    shell.deleted = [
-      deletedSkill({
-        skillId: "can-restore",
-        restore: "v1",
-        deleted: { version: "g1", by: byPerson("Dana"), at: minutesAgo(60) },
-      }),
-      deletedSkill({
-        skillId: "cannot-restore",
-        restore: null,
-        deleted: { version: "g2", by: byPerson("Eli"), at: minutesAgo(3 * 60) },
-      }),
-    ];
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-    const list = await screen.findByLabelText("Deleted skills");
-
-    // The author and the age are separate slots, so a long name truncates
-    // before the age. The phrase is still the one line the row reads as.
-    expect(rowText(deletedRow(list, "can-restore"))).toContain("Dana · 1h");
-    expect(rowText(deletedRow(list, "cannot-restore"))).toContain("Eli · 3h");
-    expect(
-      within(list).getAllByRole("button", { name: "Restore" }),
-    ).toHaveLength(1);
-    within(deletedRow(list, "can-restore")).getByRole("button", {
-      name: "Restore",
-    });
-    expect(
-      within(deletedRow(list, "cannot-restore")).queryByRole("button", {
-        name: "Restore",
-      }),
-    ).toBeNull();
-  });
-
-  it("restores a removed skill though the Skills read fails", async () => {
-    const shell = new SkillStoreShell();
-    shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
-    shell.failing.set("list", { kind: "no_response" });
-    shell.onWrite = () => {
-      shell.deleted = [];
-      return answered({ outcome: "live", skillId: "notes", version: "v3" });
-    };
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-    expect(
-      await screen.findByText("Couldn't read Acme's skills."),
-    ).toBeTruthy();
-
-    await user.click(await screen.findByRole("button", { name: "Restore" }));
-
-    await findNotice("Restored");
-    expect(shell.writes()).toMatchObject([
-      { kind: "restore", skillId: "notes", version: "v1" },
-    ]);
-  });
-
-  it("says nothing is deleted when nothing is", async () => {
-    mountSkillsPage(new SkillStoreShell(), "team", "admin");
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-
-    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
-  });
-
-  it("restores a deleted skill from the removed version, brings it back to the list, says Restored, and leaves the keyboard on the open tab", async () => {
-    const shell = new SkillStoreShell();
-    shell.deleted = [
-      deletedSkill({
-        skillId: "notes",
-        restore: "v1",
-        deleted: { version: "g1", by: byPerson("Dana"), at: minutesAgo(60) },
-      }),
-    ];
-    shell.onWrite = () => {
-      shell.skills = [notes({})];
-      shell.deleted = [];
-      return answered({ outcome: "live", skillId: "notes", version: "v3" });
-    };
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-
-    await user.click(await screen.findByRole("button", { name: "Restore" }));
-
-    await findNotice("Restored");
-    expect(shell.writes()).toEqual([
-      {
-        kind: "restore",
-        skillId: "notes",
-        base: "g1",
-        version: "v1",
-        reason: "Restored",
-      },
-    ]);
-    expect(await screen.findByText("Nothing removed.")).toBeTruthy();
-    expect(document.activeElement).toBe(
-      screen.getByRole("tab", { name: /^Deleted/ }),
-    );
-    await openPageTab("Skills");
-    expect(await findListRow("notes")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    expect(await deletedRow("notes")).toBeTruthy();
   });
 });
 
 describe("every failure is said with what failed and why", () => {
-  // The notice's first line names the action; its second says why when the app knows.
+  // What failed comes first; then why, when the app knows.
   const WHY: ReadonlyArray<{
     readonly cause: string;
     readonly answer: SkillsRequestResult | ShellAnswer;
     readonly line: string | null;
   }> = [
-    {
-      cause: "no answer",
-      answer: { kind: "no_response" },
-      line: "Couldn't reach Traycer. Try again in a moment.",
-    },
     {
       cause: "no sign-in held by the shell",
       answer: { kind: "unauthorized" },
@@ -437,18 +324,18 @@ describe("every failure is said with what failed and why", () => {
       const user = userEvent.setup();
       const review = await openReview(user);
 
-      await user.click(within(review).getByRole("button", { name: "Accept" }));
+      await user.click(within(review).getByRole("button", { name: "Approve" }));
 
-      const notice = await findNotice("Couldn't accept the change.");
-      if (line === null) {
-        expect(notice.textContent).toBe("Couldn't accept the change.");
-      } else {
-        expect(within(notice).getByText(line)).toBeTruthy();
-      }
-      expect(noticeIsShown("Accepted")).toBe(false);
+      expect((await within(review).findByRole("alert")).textContent).toBe(
+        line === null
+          ? "Couldn't approve the change."
+          : `Couldn't approve the change. ${line}`,
+      );
+      expect(noticeIsShown("Couldn't approve the change.")).toBe(false);
+      expect(noticeIsShown("Approved")).toBe(false);
       expect(screen.getByRole("dialog")).toBeTruthy();
       expect(
-        screen.getByRole("region", { name: "Needs approval", hidden: true }),
+        screen.getByRole("table", { name: "Needs approval", hidden: true }),
       ).toBeTruthy();
     },
   );
@@ -462,41 +349,45 @@ describe("every failure is said with what failed and why", () => {
 
     await user.click(within(review).getByRole("button", { name: "Decline" }));
 
-    await findNotice("Couldn't decline the change.");
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect((await within(review).findByRole("alert")).textContent).toBe(
+      "Couldn't decline the change.",
+    );
   });
 
-  it("Remove names its own failure and keeps the skill and its dialog", async () => {
+  it("Delete names its own failure and keeps the skill and its dialog", async () => {
     const shell = shellWith(notes({}));
     failWith(shell, { status: 403, body: { code: "skill_reviewer_only" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openSkill(user);
 
-    await confirmRemoval(user, dialog);
+    await confirmDeletion(user, dialog);
 
-    const notice = await findNotice("Couldn't remove notes.");
+    const notice = await findNotice("Couldn't delete notes.");
     expect(within(notice).getByText("Only an admin can do this.")).toBeTruthy();
-    // The skill stays open behind the question, which hides it from assistive tech.
-    expect(
-      screen.getByRole("tab", { name: "History", hidden: true }),
-    ).toBeTruthy();
-    expect(noticeIsShown("Removed")).toBe(false);
+    // The skill stays open behind the question.
+    expect(dialog.isConnected).toBe(true);
+    expect(noticeIsShown("Deleted")).toBe(false);
   });
 
-  it("Restore in Deleted names its own failure and keeps the skill deleted", async () => {
+  it("Restore in History names its own failure and keeps the skill deleted", async () => {
     const shell = new SkillStoreShell();
-    shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
+    shell.log = [notesDeleted()];
     failWith(shell, { status: 404, body: { code: "skill_version_not_found" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
+    await user.click(await screen.findByRole("tab", { name: /^History/ }));
+    const dialog = await openRow(user, await deletedRow("notes"));
 
-    await user.click(await screen.findByRole("button", { name: "Restore" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: RESTORE_NAME }),
+    );
 
     const notice = await findNotice("Couldn't restore notes.");
     expect(notice.textContent).toBe("Couldn't restore notes.");
-    expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
+    expect(
+      within(dialog).getByRole("button", { name: RESTORE_NAME, hidden: true }),
+    ).toBeTruthy();
   });
 
   it("Restore this version names its own failure", async () => {

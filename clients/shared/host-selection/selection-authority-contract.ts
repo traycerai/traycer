@@ -234,6 +234,8 @@ export type SelectionDialEvidence = {
   attemptId: string;
   outcome: "success" | "timeout" | "indeterminate" | "confirmed-refusal";
   hostInstanceId?: string;
+  /** A relay upgrade failed before open. Counts only on first contact. */
+  beforeRelayOpen?: true;
   /**
    * Set only on a `confirmed-refusal` the relay gave by saying it holds no
    * leg for the host at all (`host_detached` before the session was ready):
@@ -252,6 +254,21 @@ export type SelectionDialEvidence = {
    */
   at: number;
 };
+
+/** Only a local host can state this, on the session for this account. */
+export interface HostSignIn {
+  readonly userId: string;
+  readonly signedIn: boolean;
+}
+
+function parseHostSignIn(value: unknown): HostSignIn | undefined {
+  if (!isRecord(value)) return undefined;
+  const userId = value["userId"];
+  const signedIn = value["signedIn"];
+  return typeof userId === "string" && typeof signedIn === "boolean"
+    ? { userId, signedIn }
+    : undefined;
+}
 
 /**
  * A live transport session appearing or disappearing (window → authority).
@@ -275,6 +292,7 @@ export interface SelectionSessionEvidence {
   hostId: string;
   sessionId: string;
   transition: "established" | "lost";
+  hostSignIn?: HostSignIn;
   transportKind: SelectionTransportKind;
   /** Null means a legacy host was authenticated. Absence is unscoped proof. */
   hostInstanceId?: string | null;
@@ -431,7 +449,14 @@ export type SelectionEvidenceReport =
   | SelectionRestartIntentEvidence
   | SelectionFinalStopEvidence
   | SelectionHostAbsenceEndedEvidence
-  | SelectionNobodySignedInEvidence;
+  | SelectionNobodySignedInEvidence
+  | {
+      kind: "host-sign-in";
+      hostId: string;
+      sessionId: string;
+      hostSignIn: HostSignIn;
+      at: number;
+    };
 
 function parseAbsentParkId(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -471,6 +496,12 @@ export function parseSelectionEvidenceReport(
         hostId,
         attemptId,
         outcome: inertOutcome,
+        ...(inertOutcome === "confirmed-refusal" &&
+        transportKind === "remote-relay" &&
+        record["beforeRelayOpen"] === true &&
+        parseAbsentParkId(record["absentParkId"]) === null
+          ? { beforeRelayOpen: true as const }
+          : {}),
         ...(inertOutcome === "success" && isHostInstanceId(hostInstanceId)
           ? { hostInstanceId }
           : {}),
@@ -482,14 +513,27 @@ export function parseSelectionEvidenceReport(
         at,
       };
     }
+    case "host-sign-in": {
+      const sessionId = record["sessionId"];
+      const hostSignIn = parseHostSignIn(record["hostSignIn"]);
+      return typeof sessionId === "string" && hostSignIn !== undefined
+        ? { kind: "host-sign-in", hostId, sessionId, hostSignIn, at }
+        : null;
+    }
     case "session": {
       const sessionId = record["sessionId"];
       const transition = record["transition"];
       if (typeof sessionId !== "string") return null;
       if (transition !== "established" && transition !== "lost") return null;
       const hostInstanceId = record["hostInstanceId"];
+      const hostSignIn = parseHostSignIn(record["hostSignIn"]);
       return {
         kind: "session",
+        ...(hostSignIn &&
+        transition === "established" &&
+        transportKind === "local-ws"
+          ? { hostSignIn }
+          : {}),
         hostId,
         sessionId,
         transition,
@@ -1184,6 +1228,7 @@ export function parseSelectionAttachResult(
  * `established` transition.
  */
 export interface LiveSessionAnnouncement {
+  hostSignIn?: HostSignIn;
   hostId: string;
   sessionId: string;
   transportKind: SelectionTransportKind;
@@ -1250,7 +1295,11 @@ export function parseSelectionAttachRequest(
     if (typeof hostId !== "string" || typeof sessionId !== "string") continue;
     if (counts.get(sessionId) !== 1) continue;
     const hostInstanceId = entry["hostInstanceId"];
+    const hostSignIn = parseHostSignIn(entry["hostSignIn"]);
     liveSessions.push({
+      ...(hostSignIn && entry["transportKind"] === "local-ws"
+        ? { hostSignIn }
+        : {}),
       hostId,
       sessionId,
       transportKind: parseTransportKind(entry["transportKind"]),

@@ -19,8 +19,6 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
@@ -38,10 +36,9 @@ import { createPageQueryClient } from "./page-query-client";
  * THE PANE OPENER AND THE WORKER OFFICE TAB, in dark, in real Chrome.
  *
  * The production `TabStrip` over a pane holding one blank tab, and the
- * production `PaneOpener` as that tab's body. The task holds three workers, one
- * idle, one mid-turn and one working in the background, so the "Workers"
- * sub-page shows every status label. Choosing "Worker office" at the root
- * replaces the blank tab with the real "Worker office" tab in the same strip.
+ * production `PaneOpener` as that tab's body. Choosing "Worker office" at the
+ * root replaces the blank tab with the real "Worker office" tab in the same
+ * strip.
  *
  * Mounts the same real providers as `task-pane-tab-marks.tsx`. Driven by
  * `browser-tests/pane-opener-workers-wording.spec.ts`.
@@ -53,7 +50,6 @@ const EPIC_ID = "pane-opener-workers-epic";
 const VIEW_TAB_ID = "pane-opener-workers-view-tab";
 const GROUP_ID = "pane-opener-workers-group";
 const FIXTURE_HOST_ID = "fixture-host";
-const NOW = Date.now();
 
 const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   hostId: FIXTURE_HOST_ID,
@@ -73,31 +69,6 @@ const fixtureMessengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
     requestId: () => `fixture-req-${Math.random().toString(36).slice(2, 8)}`,
     handlers: {},
   });
-
-function worker(id: string, title: string): ChatProjection {
-  return {
-    id,
-    title,
-    parentId: null,
-    createdAt: NOW - 60_000,
-    updatedAt: NOW - 60_000,
-    userId: null,
-    ownedByViewer: true,
-    hostId: FIXTURE_HOST_ID,
-    pendingMove: false,
-    isTitleEditedByUser: false,
-    docResident: false,
-    archivedAt: null,
-    settings: null,
-    chatKind: "agent",
-  };
-}
-
-const CHATS: ReadonlyArray<ChatProjection> = [
-  worker("worker-idle", "Idle worker"),
-  worker("worker-running", "Running worker"),
-  worker("worker-background", "Background worker"),
-];
 
 const blankTile = makeBlankTileRef();
 
@@ -138,25 +109,8 @@ const epicHandle = openStoreForTest({
   factories: silentLaneFactories(),
   writeCommand: null,
 });
-epicHandle.store.setState({
-  chats: {
-    allIds: CHATS.map((entry) => entry.id),
-    byId: Object.fromEntries(CHATS.map((entry) => [entry.id, entry])),
-  },
-});
-// The opener reads the task's projection and activity through the registry.
+// The opener reads the task's projection through the registry.
 __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => epicHandle);
-__setAgentActivityStateForTests(
-  {
-    [EPIC_ID]: {
-      working: ["worker-running", "worker-background"],
-      turn: ["worker-running"],
-    },
-  },
-  "local",
-  "connected",
-);
-
 const router: KeybindingRouter = {
   getPathname: () => "/",
   navigateHome: () => undefined,

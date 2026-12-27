@@ -366,19 +366,6 @@ describe("the session's canvas", () => {
     expect(useLayoutEditorStore.getState().hovered).toBe("minimap");
   });
 
-  it("puts a top-bar region's chip underneath it", () => {
-    openSession();
-    const view = render(
-      <Canvas
-        regions={[{ regionId: "homeTab", instanceId: null, testId: "home" }]}
-      />,
-    );
-
-    fireEvent.pointerMove(view.getByTestId("home-inner"), MOUSE);
-
-    expect(chip()?.getAttribute("data-placement")).toBe("below");
-  });
-
   it("selects the region under a pointer press and drops keyboard navigation", async () => {
     openSession();
     useLayoutEditorStore.setState({ keyboardNav: true });

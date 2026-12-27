@@ -1,16 +1,29 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { permissionRequest } from "@/stores/chats/__tests__/request-test-support";
 import {
+  EPIC,
   holdSession,
+  requestRow,
+  seedRows,
   setRequests,
 } from "@/components/chat/__tests__/child-request-support";
-import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
+import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+import { setBotServiceNeeds } from "@/stores/task-bots/bot-service-needs-store";
+import { useNeedsYouConversations } from "@/components/layout/tabs/side-strip/task-needs-you-counts";
+import { useFiledNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import {
+  useNeedsYouItemsUnsettled,
+  useNeedsYouPrompts,
+} from "@/stores/task-bots/needs-you-prompts";
 
 afterEach(() => {
   cleanup();
   disposeAllChatSessions();
+  useHostNotificationsStore.getState().reset();
+  setBotServiceNeeds("task", []);
 });
 
 describe("useNeedsYouPrompts", () => {
@@ -79,5 +92,70 @@ describe("useNeedsYouPrompts", () => {
         workerBotId: null,
       },
     ]);
+  });
+
+  it.each(["secret", "credits", "sign_in", "access_ended"] as const)(
+    "keeps a filed %s request in the task and bell when the live chat is idle",
+    (reason) => {
+      const chat = { epicId: EPIC, chatId: "chat-1" };
+      holdSession(chat.chatId, "host-a", []);
+      seedRows([
+        requestRow({ ...chat, requestKind: "permission", resolvedAt: null }),
+        reason === "secret"
+          ? requestRow({ ...chat, requestKind: reason, resolvedAt: null })
+          : botServiceEntry({
+              ...chat,
+              updatedAt: 10,
+              stop: { cause: reason, account: null },
+            }),
+      ]);
+
+      const { result } = renderHook(() => {
+        const filed = useFiledNeedsYouItems("all");
+        return {
+          task: useNeedsYouPrompts(EPIC).map((prompt) => prompt.reason),
+          bell: useNeedsYouItemsUnsettled(filed).map((item) => item.reason),
+          count: useNeedsYouConversations(filed).length,
+        };
+      });
+
+      expect(result.current).toEqual({
+        task: [reason],
+        bell: [reason],
+        count: 1,
+      });
+    },
+  );
+
+  it("holds what a service keeps a task's bots out for, in that task alone", () => {
+    const needs = [
+      {
+        epicId: "task",
+        chatId: "bot-1",
+        provider: "slack",
+        reason: "permissions",
+      },
+      {
+        epicId: "task",
+        chatId: "bot-2",
+        provider: "slack",
+        reason: "removed",
+      },
+    ] as const;
+    const task = renderHook(() => useNeedsYouPrompts("task"));
+    const other = renderHook(() => useNeedsYouPrompts("epic-other"));
+
+    act(() => {
+      setBotServiceNeeds("task", needs);
+    });
+    expect(task.result.current).toEqual(
+      needs.map((need) => ({ ...need, workerBotId: null })),
+    );
+    expect(other.result.current).toEqual([]);
+
+    act(() => {
+      setBotServiceNeeds("task", []);
+    });
+    expect(task.result.current).toEqual([]);
   });
 });

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 import {
+  claimWhatsNewViaHttp,
   listUserSessionsViaHttp,
   mintHostCredentialViaHttp,
   requestStepUpChallengeViaHttp,
@@ -47,6 +48,48 @@ function jsonResponse(status: number, body: unknown): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("claimWhatsNewViaHttp", () => {
+  const CLAIM = {
+    show: true,
+    earlierUse: "computer",
+    releasedAt: "2026-12-27T00:00:00.000Z",
+  };
+
+  it("asks for the release with the person's bearer", async () => {
+    const fetchMock = vi.fn(
+      async (_url: string, _init: RequestInit | undefined) =>
+        jsonResponse(200, CLAIM),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      claimWhatsNewViaHttp(AUTHN, "jwt-abc", "2.0"),
+    ).resolves.toEqual({ kind: "ok", response: CLAIM });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://authn.example.test/api/v3/user/whats-new");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBe(JSON.stringify({ release: "2.0" }));
+    expect(new Headers(init?.headers).get("authorization")).toBe(
+      "Bearer jwt-abc",
+    );
+  });
+
+  it.each([
+    [401, {}, "unauthorized"],
+    // A server from before the route.
+    [404, {}, "network-error"],
+    [200, { show: "yes" }, "network-error"],
+  ] as const)("answers a %i of %o as %s", async (status, body, kind) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(status, body)),
+    );
+    await expect(
+      claimWhatsNewViaHttp(AUTHN, "jwt-abc", "2.0"),
+    ).resolves.toEqual({ kind });
+  });
 });
 
 describe("devices/sessions authn fetcher", () => {

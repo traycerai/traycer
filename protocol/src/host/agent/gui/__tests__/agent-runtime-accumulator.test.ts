@@ -419,6 +419,47 @@ describe("accumulateEvent", () => {
     expect((blocks[0] as ToolCallBlock).managedCommand).toEqual(restarted);
   });
 
+  it.each([
+    { block: "a started block", started: true },
+    { block: "a block with no start", started: false },
+  ])(
+    "tool_call.completed puts a webhook card on $block, and no key without one",
+    ({ started }) => {
+      const webhook = {
+        kind: "added",
+        bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+        name: "Deploys",
+        instruction: "Say what shipped.",
+        receiverChatId: null,
+        state: "done",
+        reason: null,
+      } as const;
+      const completed = {
+        type: "tool_call.completed" as const,
+        blockId: "tc1",
+        timestamp: 2,
+        toolName: "traycer_webhook",
+        agentMessageSend: null,
+        imageResults: [],
+      };
+      const before = started
+        ? accumulateEvent(makeBlocks(), {
+            type: "tool_call.started",
+            blockId: "tc1",
+            timestamp: 1,
+            toolName: "traycer_webhook",
+            agentMessageSend: null,
+          })
+        : makeBlocks();
+
+      const [stamped] = accumulateEvent(before, { ...completed, webhook });
+      const [plain] = accumulateEvent(before, completed);
+
+      expect(stamped).toHaveProperty("webhook", webhook);
+      expect(plain).not.toHaveProperty("webhook");
+    },
+  );
+
   it("tool_call.completed stamps an agentMessageReceipt onto the block, and a later re-completion without it keeps the identity", () => {
     // The receipt id is minted once, inside the call, and only comes back on
     // the successful RESULT - so completion is the only place this can land,
@@ -3757,6 +3798,46 @@ describe("turn-end finalization of streaming blocks", () => {
       ["bg-tool", "streaming"],
       ["bg-command", "streaming"],
     ]);
+  });
+
+  it("keeps a running command and the approval that shares its id apart on a clean turn.completed", () => {
+    let blocks = makeBlocks();
+    blocks = accumulateEvent(blocks, {
+      type: "subagent.started",
+      blockId: "sa",
+      timestamp: 1,
+      name: "explorer",
+    });
+    blocks = accumulateEvent(blocks, {
+      type: "command.started",
+      blockId: "call",
+      parentBlockId: "sa",
+      timestamp: 2,
+      command: "git push",
+      cwd: "/repo",
+    });
+    blocks = accumulateEvent(blocks, {
+      type: "approval.requested",
+      blockId: "call",
+      timestamp: 3,
+      toolName: "command",
+      description: "command",
+    });
+    const approval = blocks[2];
+
+    blocks = accumulateEvent(blocks, {
+      type: "turn.completed",
+      blockId: "turn",
+      timestamp: 4,
+      turnId: "turn",
+    });
+
+    expect(blocks.map((block) => [block.type, block.status])).toEqual([
+      ["subagent", "streaming"],
+      ["command", "streaming"],
+      ["approval", "streaming"],
+    ]);
+    expect(blocks[2]).toEqual(approval);
   });
 
   it("treats a non-steer turn.interrupted as 'interrupted'", () => {

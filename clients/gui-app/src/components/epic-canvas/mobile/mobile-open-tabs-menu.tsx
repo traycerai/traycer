@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { LayoutList, SquareTerminal, X } from "lucide-react";
 import { MobileNewTerminalDialog } from "@/components/epic-canvas/mobile/mobile-new-terminal-dialog";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-label";
 import {
   tileChatHostId,
@@ -44,6 +45,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
@@ -85,17 +87,19 @@ export function MobileOpenTabsMenu(props: {
             setPanelChosen(false);
           }}
         >
-          <OpenTabsList
-            epicId={epicId}
-            tabId={tabId}
-            onNewTerminal={() => {
-              setTerminalOpen(true);
-            }}
-            onPanel={() => {
-              setPanelChosen(true);
-              useMobileTaskPanelStore.getState().setOpen(tabId, true);
-            }}
-          />
+          <ChatsAheadScope>
+            <OpenTabsList
+              epicId={epicId}
+              tabId={tabId}
+              onNewTerminal={() => {
+                setTerminalOpen(true);
+              }}
+              onPanel={() => {
+                setPanelChosen(true);
+                useMobileTaskPanelStore.getState().setOpen(tabId, true);
+              }}
+            />
+          </ChatsAheadScope>
         </DropdownMenuContent>
       </DropdownMenu>
       <MobileNewTerminalDialog
@@ -277,8 +281,8 @@ function TaskTabRow(props: {
 
 /**
  * A bot's marks as its row in the Bots panel draws them (what it is doing,
- * then Needs you and Failed), or whether a thread failed, needs the person,
- * is working or waiting; nothing for a thread at rest.
+ * then Needs you, a paused service and Failed), or whether a thread failed,
+ * needs the person, is working or waiting; nothing for a thread at rest.
  */
 function TaskTabState(props: {
   readonly epicId: string;
@@ -289,6 +293,7 @@ function TaskTabState(props: {
     { epicId: props.epicId, chatId: bot?.id },
     bot?.hostId ?? null,
   );
+  const pausedService = usePausedService(props.epicId, bot?.id ?? null);
   const now = useSampledNow();
   const { state } = props;
   if (state === null) return null;
@@ -297,6 +302,7 @@ function TaskTabState(props: {
       <BotStateMarks
         state={state.state}
         activity={botActivityParts(state.state, state.bot, unread, now)}
+        pausedService={pausedService}
         className="flex-1 justify-end"
       />
     );

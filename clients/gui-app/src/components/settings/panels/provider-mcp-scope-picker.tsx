@@ -246,7 +246,7 @@ export function McpScopePicker(props: {
                     work all happens elsewhere - and then the picker offered
                     Global and nothing else, with no way to reach a project
                     config from here at all. This row is that way: it opens the
-                    same host folder picker the Home workspace selector uses. */}
+                    same host folder picker the Start Page workspace selector uses. */}
                 <CommandItem
                   value={BROWSE_VALUE}
                   keywords={["add", "browse", "open", "folder", "workspace"]}

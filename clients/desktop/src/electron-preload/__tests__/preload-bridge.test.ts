@@ -187,6 +187,7 @@ interface PreloadBridge {
   revokeAllSessions(bearerToken: string): Promise<unknown>;
   requestStepUpChallenge(bearerToken: string): Promise<unknown>;
   verifyStepUpChallenge(bearerToken: string, code: string): Promise<unknown>;
+  claimWhatsNew(bearerToken: string, release: "2.0"): Promise<unknown>;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };
@@ -195,6 +196,7 @@ interface PreloadBridge {
     onForegroundDisplay(
       handler: (display: DesktopNotificationForegroundDisplay) => void,
     ): { dispose: () => void };
+    onClick(handler: (payload: unknown) => void): { dispose: () => void };
   };
   tokenStore: {
     get(): Promise<string | null>;
@@ -574,6 +576,34 @@ describe("preload new-capability wiring", () => {
     platform.mockRestore();
   });
 
+  it("tells main a window hears notification clicks only while subscribed", async () => {
+    const reports: unknown[][] = [];
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      invokeFn: (channel, ...args) => {
+        if (channel === RunnerHostInvoke.notificationClickListening) {
+          reports.push(args);
+        }
+        return Promise.resolve(undefined);
+      },
+      sendSyncFn: undefined,
+    });
+    const received: unknown[] = [];
+
+    const subscription = bridge.notifications.onClick((payload) => {
+      // The report goes out once the handler can hear what main sends back.
+      received.push(payload);
+    });
+    expect(reports).toEqual([[true]]);
+    fakeElectron.emit(RunnerHostEvent.notificationClick, "press");
+    expect(received).toEqual(["press"]);
+
+    subscription.dispose();
+
+    expect(reports).toEqual([[true], [false]]);
+  });
+
   it("forwards Windows top-level menu popup requests with their anchor", async () => {
     const calls: Array<{ readonly channel: string; readonly args: unknown[] }> =
       [];
@@ -639,6 +669,7 @@ describe("preload new-capability wiring", () => {
     await bridge.revokeAllSessions("jwt");
     await bridge.requestStepUpChallenge("jwt");
     await bridge.verifyStepUpChallenge("jwt", "123456");
+    await bridge.claimWhatsNew("jwt", "2.0");
 
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.listUserSessions,
@@ -662,6 +693,11 @@ describe("preload new-capability wiring", () => {
       RunnerHostInvoke.verifyStepUpChallenge,
       "jwt",
       "123456",
+    );
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.claimWhatsNew,
+      "jwt",
+      "2.0",
     );
   });
 

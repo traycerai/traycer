@@ -11,7 +11,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import {
   useHostQuery,
   useHostQueryEntryHash,
-  type HostQueryResult,
+  type SingleHostQueryResult,
 } from "@/hooks/host/use-host-query";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 
@@ -255,7 +255,18 @@ export interface UseEpicIndexQuestionArgs<
  */
 export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   args: UseEpicIndexQuestionArgs<Method>,
-): HostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>> {
+): SingleHostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>> {
+  return useEpicIndexQuestionWithRecovery(args).result;
+}
+
+export function useEpicIndexQuestionWithRecovery<
+  Method extends EpicIndexQuestionMethod,
+>(
+  args: UseEpicIndexQuestionArgs<Method>,
+): {
+  result: SingleHostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>>;
+  recovering: boolean;
+} {
   const { session, client, method, params, passIsCurrent } = args;
   const interactive = method === "epic.index.canExportSelection";
   const confirmation = useEpicIndexConfirmation(session);
@@ -373,5 +384,35 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     queryClient,
     refetch,
   ]);
-  return result;
+  // A cached loading answer is briefly idle before the effect above makes
+  // the one recovery ask. It is terminal only once that ask has been spent.
+  const entry = queryClient.getQueryCache().get(entryHash);
+  const recovering =
+    !interactive &&
+    isEnabled &&
+    fetchStatus === "idle" &&
+    isLoadingAnswer(data) &&
+    entry !== undefined &&
+    isLoadingAnswer(entry.state.data) &&
+    epicIndexQuestionMayAsk(entry);
+  return { result, recovering };
+}
+
+/**
+ * Whether a question ended with nothing to read: its request failed, or its
+ * answer is `unavailable` and is not asked again under this confirmation. A
+ * `loading` answer still has its recovery ask to come.
+ */
+export function useEpicIndexQuestionFailed(
+  question: Pick<
+    SingleHostQueryResult<unknown>,
+    "data" | "entryHash" | "fetchStatus" | "isEnabled" | "isError"
+  >,
+): boolean {
+  const queryClient = useQueryClient();
+  if (!question.isEnabled || question.fetchStatus !== "idle") return false;
+  if (question.isError) return true;
+  if (!isUnavailableAnswer(question.data)) return false;
+  const entry = queryClient.getQueryCache().get(question.entryHash);
+  return entry !== undefined && !epicIndexQuestionMayAsk(entry);
 }

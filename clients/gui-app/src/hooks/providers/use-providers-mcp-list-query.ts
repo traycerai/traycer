@@ -24,7 +24,8 @@ export function useProvidersMcpList(args: {
   readonly workspaceRoot: string | null;
   readonly account?: ProviderNativeAccountSelector | null;
   readonly enabled: boolean;
-  readonly pollWhilePending: boolean;
+  /** False leaves asking again while a server is discovered to another reader. */
+  readonly polls?: boolean;
 }): UseQueryResult<McpListData, HostRpcError> {
   const client = useHostClient();
   const listParams = {
@@ -64,16 +65,15 @@ export function useProvidersMcpList(args: {
 
   // Table-owned polling can't serve this query (see `poll: false` above) and
   // the host-query layer owns `refetchInterval`, so the pending cadence is
-  // driven here: re-list while an explicit auth flow is awaiting completion,
-  // or while any server is still discovering/connecting.
+  // driven here while any server is still discovering or connecting.
   const { refetch } = query;
   const servers = query.data?.servers;
   const needsPoll =
     args.enabled &&
-    (args.pollWhilePending ||
-      (servers ?? []).some(
-        (server) => server.discoveryPending || server.status === "connecting",
-      ));
+    args.polls !== false &&
+    (servers ?? []).some(
+      (server) => server.discoveryPending || server.status === "connecting",
+    );
   useEffect(() => {
     if (!needsPoll) return;
     return startVisibleInterval({

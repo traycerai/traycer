@@ -1,15 +1,22 @@
-import {
-  useRereadAfterAddToTeam,
-  useRereadOnReturn,
-} from "@/hooks/environment/use-reread-after-add-to-team";
+import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
+import { useConnectorServiceRereads } from "@/hooks/environment/use-connector-service-rereads";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
-import { useWriteSlot } from "@/hooks/use-write-slot";
 import {
   useGithubConnect,
   type GithubChoice,
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
-import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
+import { GithubConnectWindows } from "./github-questions";
+import {
+  CANCEL_APPROVAL_FAILED,
+  useCancelConnectorApproval,
+} from "@/hooks/environment/use-cancel-connector-approval";
+import { useSlackServiceQuery } from "@/hooks/environment/use-slack-service-query";
+import {
+  useConnectorUsageQuery,
+  type ConnectorUsageRead,
+} from "@/hooks/bot-connectors/use-connector-usage-query";
+import { useGitlabAccountsIn } from "@/hooks/environment/use-gitlab-projects";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
 import {
@@ -36,19 +43,18 @@ import {
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
+  githubConnectTrip,
+  hasBotsInJira,
   isManagedElsewhere,
   ownedCatalogueId,
-  reconnectConnectStep,
-  sameInstallSnapshot,
+  targetConnectStep,
   unifiedConnectStep,
 } from "./connector-selection";
+import { AddToTeamButton } from "./add-to-team-button";
 import { connectFromSettings } from "./unified-connector-connect";
-import type { ConnectorReconnect } from "./use-connector-reconnect";
 import { useConnectorReturn } from "./use-connector-return";
-import {
-  ConnectorReturnCancel,
-  ConnectorReturnControls,
-} from "./connector-return-controls";
+import { ConnectorReturnCancel } from "./connector-return-controls";
+import { VisitAttempt, VisitWaysOn } from "./connector-visit-refusal";
 import {
   type ConnectorPress,
   type ReturnView,
@@ -76,10 +82,16 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
   connectorServiceConnection,
-  githubAccountStart,
   type EnvironmentConnectorSummary,
+  type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
-import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import {
+  gitlabAccountsStay,
+  CONNECTOR_LIST_COPY,
+} from "@traycer/protocol/environment/connector-list";
+import { linearDisconnectQuestion } from "@traycer/protocol/environment/linear-standing";
+import { githubAccountView } from "@traycer/protocol/environment/github-account-view";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -87,6 +99,7 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import {
   configurationMcpServersKey,
   useConfigurationMcpServersQuery,
+  useConfigurationMcpServersReading,
   useConnectorAction,
   type ConnectorAction,
   type GuardedConnectorFence,
@@ -103,15 +116,28 @@ import {
 } from "./configuration-source";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
+import { StoppingBots } from "./connector-bots";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
+import { NewBotWindowHost } from "./new-bot-window";
 import {
+  connectorApprovalWait,
+  type ConnectorApprovalWait,
+} from "./connector-approval";
+import {
+  AskedJiraBot,
+  DisconnectJiraDialog,
+  type JiraBotAsked,
+} from "./jira-bots";
+import {
+  botsStopping,
   attemptFailure,
   availableConnectorName,
   catalogueEntry,
   catalogueLabel,
   connectorDisplayName,
-  connectorListings,
-  githubServerRows,
+  connectorPageListings,
+  endsOwnLinear,
+  matchesSearch,
   listedConnectorModel,
   offeredServices,
   renderedAbsenceFence,
@@ -125,11 +151,13 @@ import {
   type ListedConnectorModel,
   type RenderedConnectorRows,
 } from "./connector-list-model";
+import { subscribeConnectorReveal } from "@/stores/settings/connectors-page-store";
 import { CONNECT_FAILED, connectRefusalLine } from "./connector-refusal";
 import type { ConnectorRowPage } from "./connector-settled-row";
 import {
   EnvironmentConnectorList,
   GithubAlone,
+  type GithubListing,
 } from "./environment-connector-list";
 import {
   AddConnectorDialog,
@@ -141,6 +169,7 @@ import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   useConfigurationName,
   useKnownConfigurationName,
+  providersUsing,
   useMcpProviders,
 } from "./mcp-servers-model";
 import { dropSecondPress } from "./drop-second-press";
@@ -151,13 +180,34 @@ import {
 } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
+import { reachedServer } from "./connector-reach";
+import { McpToolPolling } from "./connector-tool-reads";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
-import { DISCONNECT_FAILED } from "./use-server-writes";
+import {
+  ownAppsListings,
+  ownTeamsConnection,
+  teamsBots,
+  teamsDisconnectReach,
+  type TeamsRowConnection,
+} from "./teams-connection-model";
+import { TeamsVisitStanding } from "./teams-connection-row";
+import { useDropLinkOnClose, useFirstBotPicker } from "./use-first-bot-picker";
+import {
+  DISCONNECT_FAILED,
+  useServersDuringWrite,
+  useServerDisconnect,
+} from "./use-server-writes";
+import {
+  useTeamsListing,
+  type TeamsListing,
+  type TeamsListingRead,
+} from "./use-teams-listing";
 
 interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
-  readonly reconnect?: ConnectorReconnect;
+  /** True once per visit, however often its page is drawn or read again. */
+  readonly claimStart: () => boolean;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
@@ -175,18 +225,10 @@ export function EnvironmentMcpServersPage(props: {
 }): ReactNode {
   const configurationKey = useConfigurationKey();
   const source = useConfigurationSource();
-  const services = useConnectorServices(
-    source.kind === "pool" ? source.environmentId : null,
-  );
-  // An owner lifts a suspension on GitHub, so the row changes behind this page.
-  // A Connect view doesn't reread: its Connect is out of reach during a read.
-  const suspended = services.data?.connectors
-    .flatMap((row) => ("github" in row ? row.github.accounts : []))
-    .some((account) => githubAccountStart(account)?.kind === "open");
-  useRereadOnReturn(
-    props.visit === undefined && suspended === true,
-    services.refetch,
-  );
+  const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const services = useConnectorServices(environmentId);
+  // The view below is drawn anew when the sign-in moves; the page stays open.
+  useDropLinkOnClose(props.visit === undefined ? environmentId : null);
   if (props.visit?.catalogueId === "github") {
     return (
       <GithubVisit
@@ -200,12 +242,23 @@ export function EnvironmentMcpServersPage(props: {
       />
     );
   }
-  return (
+  const page = (
     <EnvironmentMcpServers
       key={`${configurationKey}:${services.viewKey}`}
       services={services}
       visit={props.visit}
     />
+  );
+  if (props.visit !== undefined) return page;
+  return <NewBotWindowHost>{page}</NewBotWindowHost>;
+}
+
+/** An owner on GitHub has a request, and nobody here can take it further. */
+function waitsForOwner({ github }: GithubConnectorSummary): boolean {
+  return github.accounts.some(
+    (account) =>
+      account.status === "awaiting_approval" &&
+      githubAccountView(account, github, null).action === null,
   );
 }
 
@@ -229,11 +282,34 @@ function GithubVisit({
       else visit.onReturn(true);
     },
   );
+  const button = useRef<HTMLButtonElement>(null);
+  // As in `ConnectorVisitStep`: the press that opened this window is Connect's.
+  const startVisit = useEffectEvent(() => {
+    if (!visit.claimStart()) return;
+    const { row, connect } = connection;
+    if (row === undefined) return;
+    if (githubConnectTrip(row) !== null && waitsForOwner(row)) return;
+    // Whatever has the focus now gets it back after a Cancel.
+    button.current?.focus();
+    connect();
+  });
+  useEffect(() => {
+    if (ready && canEdit) startVisit();
+  }, [ready, canEdit]);
+  // A read somebody waits for draws the row anew, and the old Connect's focus
+  // falls to the window. Nobody loses their place in a field or the list.
+  useEffect(() => {
+    const connect = button.current;
+    if (ready && connect !== null && document.activeElement?.contains(connect))
+      connect.focus();
+  }, [ready]);
   return (
     <McpPage headerControls={null}>
+      {matches ? <GithubConnectWindows connection={connection} /> : null}
       {matches && (ready || connection.busy || connection.message !== null) ? (
         <GithubVisitRow
           connection={connection}
+          connectButton={button}
           canEdit={canEdit ? ready || connection.busy : false}
         />
       ) : (
@@ -264,6 +340,7 @@ function McpPage(props: {
     <SettingsPanelShell
       title={CONNECTOR_LIST_COPY.title}
       description={reachLine ?? undefined}
+      descriptionIncludesScope={reachLine !== null}
       headerControls={props.headerControls}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
@@ -291,8 +368,14 @@ const NO_GATE_TARGET = {
   serverId: null,
 };
 
-/** Whether the server list is being read. Only a read's end draws: its start draws nothing. */
-function useServerListReading(environmentId: string | null): boolean {
+/**
+ * Whether the server list is being read. A read's end draws; its start draws
+ * only with `drawsStart`, for whoever must not act on the list during one.
+ */
+function useServerListReading(
+  environmentId: string | null,
+  drawsStart: boolean,
+): boolean {
   const queries = useQueryClient();
   const viewerId = useCloudChatViewerId();
   const entryHash = queries.defaultQueryOptions({
@@ -306,14 +389,19 @@ function useServerListReading(environmentId: string | null): boolean {
     (onChange: () => void) => {
       // The notice comes a turn after its event, when a read may have started.
       const notify = notifyManager.batchCalls(() => {
-        if (!readingNow()) onChange();
+        if (drawsStart || !readingNow()) onChange();
       });
       return queries.getQueryCache().subscribe(({ query }) => {
         if (query.queryHash === entryHash) notify();
       });
     },
-    [queries, entryHash, readingNow],
+    [queries, entryHash, readingNow, drawsStart],
   );
+  // A read can start and end before the notice of its start: then only what it
+  // left behind tells that there was one.
+  const entryNow = () =>
+    drawsStart ? queries.getQueryCache().get(entryHash)?.state : undefined;
+  useSyncExternalStore(subscribe, entryNow, entryNow);
   return useSyncExternalStore(subscribe, readingNow, readingNow);
 }
 
@@ -353,6 +441,7 @@ function connectorGateRead(input: {
               catalogueId: gateFailure.catalogueId,
               name: failedRow.name,
               environment: input.environmentName,
+              connectorsUrl: null,
             }).line,
             origin: gateFailure.origin,
           }
@@ -407,8 +496,12 @@ function SettingsReturnCancellations({
 
 function connectorServicesGate(props: {
   readonly queryError: HostRpcError | null;
-  /** GitHub alone: its accounts are read apart from the servers. */
-  readonly github: ReactNode;
+  readonly github: {
+    /** GitHub alone: its accounts are read apart from the servers. */
+    readonly row: ReactNode;
+    /** What it asks. A read that is only under way leaves its windows open. */
+    readonly windows: ReactNode;
+  } | null;
   readonly canEdit: boolean;
   readonly isViewAllowed: () => boolean;
   readonly name: string;
@@ -440,7 +533,12 @@ function connectorServicesGate(props: {
             />
           ) : null}
           {/* A failed tools read still leaves the authorized accounts usable. */}
-          {props.viewAllowed && !props.accessRefused ? props.github : null}
+          {props.viewAllowed && !props.accessRefused ? (
+            <>
+              {props.github?.windows}
+              {props.github?.row}
+            </>
+          ) : null}
         </div>
       </McpPage>
     );
@@ -456,7 +554,10 @@ function connectorServicesGate(props: {
           />
         </>
       ) : (
-        <SettingsPageLoading>Loading connectors…</SettingsPageLoading>
+        <>
+          {props.viewAllowed ? props.github?.windows : null}
+          <SettingsPageLoading>Loading connectors…</SettingsPageLoading>
+        </>
       )}
     </McpPage>
   );
@@ -468,29 +569,11 @@ function changingConnectors(
     readonly isPending: boolean;
     readonly variables: ConnectorAction | undefined;
   },
-  direct: {
-    readonly isPending: boolean;
-    readonly variables: { readonly catalogueId: string } | undefined;
-  },
-): {
-  readonly writing: boolean;
-  readonly disconnectingKey: string | null;
-  readonly addingKey: string | null;
-} {
-  if (direct.isPending)
-    return {
-      writing: true,
-      disconnectingKey: direct.variables?.catalogueId ?? null,
-      addingKey: null,
-    };
+  disconnectingKey: string | null,
+) {
   const running = action.isPending ? action.variables : undefined;
   return {
-    writing: action.isPending,
-    disconnectingKey:
-      running?.kind === "disconnect"
-        ? (running.fence?.stamp.catalogueId ??
-          serverListingKey(running.serverId))
-        : null,
+    writing: action.isPending || disconnectingKey !== null,
     addingKey: running?.kind === "create" ? running.entry.id : null,
   };
 }
@@ -514,7 +597,7 @@ interface ExistingTokenConnector {
 interface CustomConnector {
   /** What the form starts with. */
   readonly text: string;
-  readonly opener: HTMLElement;
+  readonly activation: OverlayActivation;
 }
 
 function visibleConnectorDialogs(
@@ -558,9 +641,76 @@ interface ServiceDisconnect {
   /** The tools server whose pasted credential the question also speaks of. */
   readonly server: ConfigurationConnectorServer | null;
   readonly name: string;
+  /** It is the environment's own Linear, which asks in its own words. */
+  readonly linear: boolean;
+  /** The service whose bots in Jira it ends too. */
+  readonly jira: {
+    readonly service: EnvironmentConnectorSummary;
+    readonly environmentId: string;
+  } | null;
+  /** The bots it stops. Null where the read couldn't tell. */
+  readonly bots: readonly ConnectorUsageBot[] | null;
+  /** What it costs, where more is known than the usual words say. */
+  readonly reach: string | null;
   /** The button pressed, where focus returns. Null: the press had none. */
   readonly opener: HTMLElement | null;
   readonly send: () => void;
+}
+
+/** What one of the page's own forms last saved. */
+interface SavedByForm {
+  /** How many saves there have been. */
+  readonly count: number;
+  readonly target:
+    | { readonly key: string }
+    | { readonly serverId: string; readonly name: string }
+    | null;
+}
+
+const NOTHING_SAVED: SavedByForm = { count: 0, target: null };
+
+/** The listing of what was saved, once it reads as it was saved. */
+function savedIn(
+  listings: readonly ConnectorListing[],
+  target: SavedByForm["target"],
+): ConnectorListing | undefined {
+  if (target === null) return undefined;
+  if ("key" in target) return listings.find(({ key }) => key === target.key);
+  return listings.find(
+    ({ server }) =>
+      server?.serverId === target.serverId && server.name === target.name,
+  );
+}
+
+/**
+ * What was last saved, and the key of its row once it is read. A search that
+ * would hide the row is cleared at once.
+ */
+function useSavedRow(
+  listings: readonly ConnectorListing[],
+  search: string,
+  setSearch: (value: string) => void,
+): {
+  readonly count: number;
+  readonly connector: string | null;
+  readonly note: (
+    target: SavedByForm["target"],
+    words: readonly string[] | null,
+  ) => void;
+} {
+  const [saved, setSaved] = useState<SavedByForm>(NOTHING_SAVED);
+  const note = (
+    target: SavedByForm["target"],
+    words: readonly string[] | null,
+  ): void => {
+    setSaved(({ count }) => ({ count: count + 1, target }));
+    if (words !== null && !matchesSearch(search, words)) setSearch("");
+  };
+  return {
+    count: saved.count,
+    connector: savedIn(listings, saved.target)?.key ?? null,
+    note,
+  };
 }
 
 /** What the page says of a connector that was saved but not switched on. */
@@ -577,6 +727,11 @@ function stillOffIssue(
 function EditingDialog(props: {
   readonly editing: ExistingTokenConnector;
   readonly fence: GuardedConnectorFence | "pending" | null;
+  readonly onFormSaved: (
+    serverId: string,
+    name: string,
+    address: string,
+  ) => void;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -593,14 +748,15 @@ function EditingDialog(props: {
       <EditConnectorDialog
         {...dialog}
         server={server}
-        onSaved={(switchedOn, name) =>
+        onSaved={(switchedOn, name, _id, address) => {
+          props.onFormSaved(server.serverId, name, address);
           onIssue(
             stillOffIssue(switchedOn, {
               refused: `Saved. ${name} is off. Try turning it on again.`,
               unknown: `Saved. Couldn't confirm whether ${name} is on. Refresh and check.`,
             }),
-          )
-        }
+          );
+        }}
       />
     );
   const service = connectorDisplayName(server);
@@ -625,16 +781,25 @@ function EditingDialog(props: {
 
 function ConnectorWriteDialogs(props: {
   readonly disconnect: ServiceDisconnect | null;
+  readonly teams: TeamsListing | null;
+  readonly usage: ConnectorUsageRead;
   readonly onCloseDisconnect: () => void;
   readonly adding: CustomConnector | null;
   /** The services the form offers in place of a custom connector. */
   readonly offered: readonly string[];
   readonly onConnect: (target: ConnectorFormTarget) => void;
-  readonly onAdded: (switchedOn: McpServerEnableOutcome, name: string) => void;
+  readonly onAdded: (
+    switchedOn: McpServerEnableOutcome,
+    name: string,
+    serverId: string,
+    address: string,
+  ) => void;
+  readonly onEdited: (serverId: string, name: string, address: string) => void;
   readonly onCloseAdding: () => void;
   readonly fallback: NewTokenConnector | null;
   readonly combined: RenderedConnectorRows;
   readonly listed: readonly ConfigurationConnectorServer[];
+  readonly onTokenSaved: () => void;
   readonly onCloseFallback: () => void;
   readonly editingToken: ExistingTokenConnector | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
@@ -652,7 +817,7 @@ function ConnectorWriteDialogs(props: {
         <AddConnectorDialog
           text={props.adding.text}
           services={props.offered}
-          returnFocusTo={props.adding.opener}
+          returnFocusTo={props.adding.activation}
           notice={null}
           fence={null}
           onConnect={props.onConnect}
@@ -669,7 +834,7 @@ function ConnectorWriteDialogs(props: {
           returnFocusTo={props.fallback.opener}
           notice={props.fallback.failed?.line ?? null}
           fence={renderedAbsenceFence(props.combined, props.fallback.entry.id)}
-          onSaved={() => props.onIssue(null)}
+          onSaved={props.onTokenSaved}
           onClose={props.onCloseFallback}
         />
       ) : null}
@@ -681,6 +846,7 @@ function ConnectorWriteDialogs(props: {
             editing.server,
             props.listed,
           )}
+          onFormSaved={props.onEdited}
           onIssue={props.onIssue}
           onClose={props.onCloseEditing}
         />
@@ -688,11 +854,25 @@ function ConnectorWriteDialogs(props: {
       {disconnect !== null ? (
         <DisconnectServiceDialog
           disconnect={disconnect}
+          teams={props.teams}
+          usage={props.usage}
           onClose={props.onCloseDisconnect}
         />
       ) : null}
     </>
   );
+}
+
+/** A signed-out companion keeps its revision for the write, but has
+ * no separate row or pasted credential to warn about. */
+function toolsListDisagrees(
+  service: EnvironmentConnectorSummary,
+  server: ConfigurationConnectorServer | undefined,
+): boolean {
+  if (service.actionSnapshot.tools === null) return false;
+  return "toolsServerHidden" in service && service.toolsServerHidden
+    ? server !== undefined
+    : server === undefined;
 }
 
 /** The open question. Only a press asks: one that closed under the person stays closed. */
@@ -718,6 +898,43 @@ function useServiceDisconnect(
   };
 }
 
+/** The server whose token someone pasted: no sign-in brings that one back. */
+function pastedServer(
+  server: ConfigurationConnectorServer | undefined,
+): ConfigurationConnectorServer | null {
+  if (server === undefined) return null;
+  return server.authType !== "OAUTH" || server.ownCredential ? server : null;
+}
+
+/** Whether one call ends every part of a service, bots and tools. */
+function endsAsOne(
+  service: EnvironmentConnectorSummary,
+  ownTeams: TeamsRowConnection | null,
+): boolean {
+  if (hasBotsInJira(service)) return true;
+  const managedWithoutTools =
+    ownTeams === null &&
+    isManagedElsewhere(service.events) &&
+    service.tools === null;
+  return !managedWithoutTools && service.events !== null;
+}
+
+/**
+ * The bots to list under a Disconnect question. None for Slack, whose row
+ * names them in `reach`, or Teams' own apps, whose question names them itself:
+ * without names, not all are known.
+ */
+function listedStopping(
+  service: EnvironmentConnectorSummary,
+  catalogueId: string,
+  ownTeams: TeamsRowConnection | null,
+  usage: ConnectorUsageRead,
+): readonly ConnectorUsageBot[] | null {
+  return catalogueId === "slack" || ownTeams?.state === "connected"
+    ? null
+    : botsStopping(service, usage);
+}
+
 /**
  * The service as its Disconnect question names it: by the name of the row the
  * press came from. `server` is the tools entry with a row of its own.
@@ -736,6 +953,8 @@ function disconnectName(
 
 function DisconnectServiceDialog(props: {
   readonly disconnect: ServiceDisconnect;
+  readonly teams: TeamsListing | null;
+  readonly usage: ConnectorUsageRead;
   readonly onClose: () => void;
 }): ReactNode {
   const { disconnect } = props;
@@ -745,31 +964,66 @@ function DisconnectServiceDialog(props: {
     props.onClose();
     disconnect.send();
   };
+  if (disconnect.jira !== null)
+    return (
+      <DisconnectJiraDialog
+        {...disconnect.jira}
+        usage={props.usage}
+        name={disconnect.name}
+        bots={disconnect.bots}
+        opener={disconnect.opener}
+        onClose={props.onClose}
+        onConfirm={confirm}
+      />
+    );
   if (disconnect.server !== null)
     return (
       <RemoveServerDialog
         server={disconnect.server}
         displayName={disconnect.name}
         disconnects
+        linear={disconnect.linear}
+        bots={disconnect.bots}
+        effect={disconnect.reach}
         pending={false}
         returnFocusTo={disconnect.opener}
         onOpenChange={props.onClose}
         onConfirm={confirm}
       />
     );
+  const { bots } = disconnect;
+  // Linear's question says its bots' names in its own line.
+  const linear = disconnect.linear
+    ? linearDisconnectQuestion(personal ? null : name, bots)
+    : null;
   return (
     <ConfirmDestructiveDialog
       open
       onOpenChange={props.onClose}
-      title={disconnectTitle(disconnect.name)}
-      description={disconnectReach(personal, name, disconnect.name)}
+      title={linear?.title ?? disconnectTitle(disconnect.name)}
+      description={
+        linear?.reach ??
+        disconnect.reach ??
+        teamsDisconnectReach(
+          ownTeamsConnection(props.teams, disconnect.ends.catalogueId),
+          teamsBots(props.usage),
+          disconnectReach(
+            { personal, name },
+            disconnect.name,
+            disconnect.ends.catalogueId,
+            bots?.length ?? null,
+          ),
+        )
+      }
       cascadeSummary={null}
       actionLabel="Disconnect"
       isPending={false}
       blockedReason={null}
       returnFocusTo={disconnect.opener}
       onConfirm={confirm}
-    />
+    >
+      {linear === null && bots?.length ? <StoppingBots bots={bots} /> : null}
+    </ConfirmDestructiveDialog>
   );
 }
 
@@ -790,6 +1044,16 @@ function resolveConnectorUsageEnvironmentId(
 ): string | null {
   if (visit !== undefined || !servicesSucceeded) return null;
   return environmentId;
+}
+
+/** Teams is read for the whole list, or for a visit that is about Teams. */
+function teamsEnvironmentId(
+  visit: ConnectorVisit | undefined,
+  environmentId: string | null,
+): string | null {
+  return visit === undefined || visit.catalogueId === "teams"
+    ? environmentId
+    : null;
 }
 
 function isServiceGateClosed(
@@ -819,10 +1083,10 @@ function EnvironmentMcpServers({
   }, []);
   const serviceViewAllowed = services.isViewAllowed;
   const refetchConnectorServices = services.refetch;
-  const openedAddToTeam = useRereadAfterAddToTeam(services);
   const query = useConfigurationMcpServersQuery(false);
-  const providers = useMcpProviders();
+  const { providers, known: reachProviders } = useMcpProviders();
   const canEdit = useCanEditConfiguration();
+  const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
   const source = useConfigurationSource();
   const cloudSource = useEnvironmentCloud();
@@ -837,9 +1101,14 @@ function EnvironmentMcpServers({
   const [fallback, setFallback] = useState<NewTokenConnector | null>(null);
   const [editingToken, setEditingToken] =
     useState<ExistingTokenConnector | null>(null);
-  const disconnectSlot = useWriteSlot<"disconnect">();
+  const disconnectSlot = useServerDisconnect();
+  const [jiraAsked, setJiraAsked] = useState<JiraBotAsked | null>(null);
   const [search, setSearch] = useState("");
-  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => subscribeConnectorReveal(() => setSearch("")), []);
+  const [issue, setIssue] = useState<
+    (ConfigurationWriteIssue & { readonly toolsServerId?: string }) | null
+  >(null);
   const [connectRefusal, setConnectRefusal] =
     useState<SavedConnectRefusal | null>(null);
   // A spent read may take down the rows before the mutation callback runs.
@@ -855,14 +1124,24 @@ function EnvironmentMcpServers({
     rememberConnectRefusal(connectRefusalLine(reason), origin),
   );
   const direct = useDirectConnectorDisconnect();
+  const cancelApproval = useCancelConnectorApproval();
   const openLink = useOpenLink();
   const [findingCreatedServer, setFindingCreatedServer] = useState(false);
-  const { writing, disconnectingKey, addingKey } = changingConnectors(
-    action,
-    direct,
-  );
+  const { writing, addingKey } = changingConnectors(action, disconnectSlot.key);
   const actionsHeld = writing || findingCreatedServer;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const openedAddToTeam = useConnectorServiceRereads(
+    environmentId,
+    services,
+    visit !== undefined,
+  );
+  const teamsRead = useTeamsListing({
+    environmentId: teamsEnvironmentId(visit, environmentId),
+    canEdit,
+    refetchServices: refetchConnectorServices,
+    onIssue: setIssue,
+  });
+  const teams = teamsRead.listing;
   const latestPress = useRef(0);
   const [gateFailure, setGateFailure] = useState<GateFailure | null>(null);
   const gateTarget = gateFailure ?? NO_GATE_TARGET;
@@ -871,7 +1150,10 @@ function EnvironmentMcpServers({
     gateTarget.catalogueId,
     gateTarget.serverId,
   );
-  const serverListReading = useServerListReading(environmentId);
+  const serverListReading = useServerListReading(
+    environmentId,
+    jiraAsked !== null,
+  );
   const { settledSequence, refusal } = connectorGateRead({
     services,
     serverListSuccess: query.isSuccess,
@@ -907,17 +1189,42 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
+  const usage = useConnectorUsageQuery(usageEnvId, services.isAwaited);
+  const slack = useSlackServiceQuery(usageEnvId);
+  const [justConnected, setJustConnected] = useState<GithubChoice | null>(null);
+  const gitlabAccountsIn = useGitlabAccountsIn(usageEnvId);
+  const disconnectEffect = (
+    catalogueId: string,
+    bots: readonly ConnectorUsageBot[] | null,
+  ): string | null => {
+    if (catalogueId !== "gitlab") return null;
+    const count = bots?.length ?? null;
+    const stops = disconnectReach(
+      { personal, name },
+      "GitLab",
+      catalogueId,
+      count,
+    );
+    const stays = gitlabAccountsStay(count, gitlabAccountsIn());
+    return stays === null ? stops : `${stops} ${stays}`;
+  };
   const github = useGithubConnect(
     services,
     canEdit,
     "settings",
-    () => undefined,
+    setJustConnected,
   );
-  const rows = connectorServiceRows(services);
-  const { listed, genericServers, githubServers } = githubServerRows(
+  const listed = useServersDuringWrite(query);
+  const {
     rows,
-    query,
+    genericServers,
+    githubServers,
+    listings: allListings,
+  } = connectorPageListings(
+    environmentId,
+    services,
+    listed,
+    disconnectSlot.service,
   );
   const members = firstByHostId(overrideHosts);
   const differences = connectorDifferencesByServer(
@@ -937,38 +1244,60 @@ function EnvironmentMcpServers({
     differences,
     onIssue: setIssue,
   };
-  const githubListing = { connection: github, ...githubServers };
+  const githubListing: GithubListing = {
+    connection: github,
+    ...githubServers,
+    justConnected,
+    onLit: () => setJustConnected(null),
+  };
   const { combinedUnavailable, servicesNotice } = connectorServicesReadState(
     environmentId,
     services,
     name,
   );
-  const listings = connectorListings({
-    servers: genericServers,
-    listed,
-    rows,
-    environmentId,
-    combinedUnavailable,
+  const listedTeams = teamsForList(allListings, teamsRead);
+  const listings = ownAppsListings(allListings, teamsRead.connection);
+  const firstBotPicker = useFirstBotPicker({
+    environmentId: usageEnvId,
+    canEdit,
+    listings,
+    usage,
   });
+  const savedRow = useSavedRow(listings, search, setSearch);
   const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
       query.isSuccess &&
       !isServiceGateClosed(environmentId, viewAllowed, services),
     listings,
   );
+  const askedJiraBot = {
+    asked: jiraAsked,
+    canEdit,
+    viewAllowed,
+    accessRefused: services.accessRefused,
+    environmentId,
+    listings,
+    listingsSettled: settledSequence !== undefined,
+    onClose: () => setJiraAsked(null),
+  };
   if (
     query.isPending ||
     query.isError ||
     isServiceGateClosed(environmentId, viewAllowed, services)
   ) {
-    return connectorServicesGate({
+    const gate = connectorServicesGate({
       github:
-        visit === undefined ? (
-          <ConnectorList>
-            <GithubMessage message={github.message} />
-            <GithubAlone page={rowPage} github={githubListing} />
-          </ConnectorList>
-        ) : null,
+        visit === undefined
+          ? {
+              row: (
+                <ConnectorList settled saved={null}>
+                  <GithubMessage message={github.message} />
+                  <GithubAlone page={rowPage} github={githubListing} />
+                </ConnectorList>
+              ),
+              windows: <GithubConnectWindows connection={github} />,
+            }
+          : null,
       queryError: query.error,
       canEdit,
       isViewAllowed: serviceViewAllowed,
@@ -980,6 +1309,13 @@ function EnvironmentMcpServers({
       accessRefused: services.accessRefused,
       onRetryServices: () => void refetchConnectorServices(),
     });
+    // In the same place as below: an open window outlives a failed reread.
+    return (
+      <>
+        {gate}
+        <AskedJiraBot {...askedJiraBot} onConnectTools={null} />
+      </>
+    );
   }
   const dialogs = visibleConnectorDialogs(
     fallback,
@@ -1035,10 +1371,13 @@ function EnvironmentMcpServers({
   const run = (next: Parameters<typeof action.mutate>[0]): void => {
     setIssue(null);
     startPress();
+    // A service that takes no sign-in can be added before its attempt is ever
+    // drawn, and its row must be in sight all the same.
+    savedRow.note(null, null);
     action.mutate(next, { onSuccess: () => void refetchConnectorServices() });
   };
   const begin = (
-    target: Exclude<ConnectorPress["target"], { kind: "github" }>,
+    target: Exclude<ConnectorPress["target"], { kind: "github" | "teams" }>,
     label: string,
     entry: ConnectorCatalogueEntry | undefined,
     /** "form": the open form says how it ended, and no other opens on it. */
@@ -1067,6 +1406,7 @@ function EnvironmentMcpServers({
       read: target.kind === "service" ? renderedRead : null,
       target,
       name: label,
+      needsBots: visit !== undefined,
       current: () =>
         pageCurrent() &&
         (target.kind === "custom" || renderedRead?.accessCurrent() === true),
@@ -1133,6 +1473,7 @@ function EnvironmentMcpServers({
     service: EnvironmentConnectorSummary,
     environmentId: string,
     opener: HTMLElement | null,
+    reach: string | null,
   ): void => {
     const catalogueId = ownedCatalogueId(service.catalogueId);
     // The press came from the server's own row only where the read names it
@@ -1144,16 +1485,11 @@ function EnvironmentMcpServers({
       listings.some(({ server }) => server === entry)
         ? entry
         : undefined;
-    const managedWithoutTools =
-      isManagedElsewhere(service.events) && service.tools === null;
-    if (
-      catalogueId !== null &&
-      !managedWithoutTools &&
-      service.events !== null
-    ) {
+    const ownTeams = ownTeamsConnection(teams, catalogueId);
+    if (catalogueId !== null && endsAsOne(service, ownTeams)) {
       const toolsId = service.actionSnapshot.tools?.serverId;
       const server = query.data.find((item) => item.serverId === toolsId);
-      if (toolsId !== undefined && server === undefined) {
+      if (toolsListDisagrees(service, server)) {
         startPress();
         // Its credential is unknown, so what the question says is too.
         setIssue({ kind: "refused", line: DISCONNECT_FAILED });
@@ -1163,8 +1499,8 @@ function EnvironmentMcpServers({
         return;
       }
       const send = (): void => {
-        const release = disconnectSlot.take("disconnect");
-        if (release === null) return;
+        const press = disconnectSlot.take(toolsId ?? null, service);
+        if (press === null) return;
         startPress();
         void direct
           .mutateAsync({
@@ -1180,17 +1516,23 @@ function EnvironmentMcpServers({
             if (uninstallUrl !== null && pageCurrent())
               void openLink(uninstallUrl, "account", null);
           })
-          .catch(() => setIssue({ kind: "refused", line: DISCONNECT_FAILED }))
-          .finally(release);
+          .then(press.release, () => {
+            press.failed();
+            setIssue({ kind: "refused", line: DISCONNECT_FAILED });
+          });
       };
-      // No sign-in brings back a token someone pasted.
-      const pasted =
-        server !== undefined &&
-        (server.authType !== "OAUTH" || server.ownCredential);
+      const bots =
+        reach === null
+          ? listedStopping(service, catalogueId, ownTeams, usage)
+          : null;
       setDisconnect({
         ends: { catalogueId, serverId: toolsId ?? null },
-        server: pasted ? server : null,
+        server: pastedServer(server),
         name: disconnectName(catalogueId, withOwnRow(server)),
+        linear: endsOwnLinear(catalogueId, withOwnRow(server)),
+        jira: hasBotsInJira(service) ? { service, environmentId } : null,
+        bots,
+        reach: reach ?? disconnectEffect(catalogueId, bots),
         opener,
         send,
       });
@@ -1203,10 +1545,14 @@ function EnvironmentMcpServers({
       ends: { catalogueId: service.catalogueId, serverId: toolsServerId },
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
+      linear: endsOwnLinear(service.catalogueId, withOwnRow(tools)),
+      jira: null,
+      bots: null,
+      reach,
       opener,
       send: () => {
-        const release = disconnectSlot.take("disconnect");
-        if (release === null) return;
+        const press = disconnectSlot.take(toolsServerId, service);
+        if (press === null) return;
         setIssue(null);
         startPress();
         void action
@@ -1225,8 +1571,7 @@ function EnvironmentMcpServers({
           .then(() => {
             if (pageCurrent()) void refetchConnectorServices();
           })
-          .catch(() => undefined)
-          .finally(release);
+          .then(press.release, press.failed);
       },
     });
   };
@@ -1238,7 +1583,7 @@ function EnvironmentMcpServers({
     if (environmentId === null || service.catalogueId === "github") return;
     const step = unifiedConnectStep(service);
     if (step.kind === "done") {
-      disconnectService(service, environmentId, opener);
+      disconnectService(service, environmentId, opener, null);
       return;
     }
     if (step.kind === "unavailable") return;
@@ -1273,17 +1618,21 @@ function EnvironmentMcpServers({
   };
   const reconnectService = (
     service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
+    opener: HTMLElement | null,
   ): void => {
     if (environmentId === null || service.catalogueId === "github") return;
-    if (reconnectConnectStep(service).kind !== "start") return;
+    const kind = targetConnectStep(service, true)?.kind ?? "unavailable";
+    if (kind === "done" || kind === "unavailable") return;
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === service.catalogueId,
+    );
     begin(
       { kind: "service", row: service, reconnect: true },
       connectorCatalogueName(service.catalogueId) ??
         entry?.name ??
         service.catalogueId,
       entry,
-      null,
+      opener,
     );
   };
   const pressListedConnector = (
@@ -1332,10 +1681,17 @@ function EnvironmentMcpServers({
         ends: { catalogueId: null, serverId: server.serverId },
         server: null,
         name: connectorDisplayName(server),
+        linear: false,
+        jira: null,
+        bots: null,
+        reach: null,
         opener,
         send: () => {
-          const release = disconnectSlot.take("disconnect");
-          if (release === null) return;
+          const press = disconnectSlot.take(
+            server.serverId,
+            serverListingKey(server.serverId),
+          );
+          if (press === null) return;
           setIssue(null);
           startPress();
           void action
@@ -1348,8 +1704,7 @@ function EnvironmentMcpServers({
             .then(() => {
               if (pageCurrent()) void refetchConnectorServices();
             })
-            .catch(() => undefined)
-            .finally(release);
+            .then(press.release, press.failed);
         },
       });
       return;
@@ -1374,9 +1729,15 @@ function EnvironmentMcpServers({
     );
   };
   const pressConnector = (
-    { server, service, model }: ConnectorListing,
+    { key, server, service, model }: ConnectorListing,
     opener: HTMLElement,
   ): void => {
+    if (key === "teams" && teams !== null) {
+      setIssue(null);
+      startPress();
+      teams.connect.start("full");
+      return;
+    }
     if (server !== undefined && model !== null) {
       pressListedConnector(server, model, opener);
       return;
@@ -1401,9 +1762,9 @@ function EnvironmentMcpServers({
     });
   };
   const onAddCustom = canEdit
-    ? (text: string, opener: HTMLElement): void => {
+    ? (text: string, activation: OverlayActivation): void => {
         startPress();
-        setAdding({ text, opener });
+        setAdding({ text, activation });
       }
     : null;
   const connectFromForm = (target: ConnectorFormTarget): void => {
@@ -1415,37 +1776,45 @@ function EnvironmentMcpServers({
       return;
     }
     if (target.catalogueId === "github") {
-      github.connect(null);
+      github.connect();
       return;
     }
     const listing = listings.find(({ key }) => key === target.catalogueId);
     if (listing !== undefined && adding !== null)
-      pressConnector(listing, adding.opener);
+      pressConnector(listing, adding.activation.opener);
   };
   const writeDialogs = (
     <ConnectorWriteDialogs
       disconnect={disconnect}
+      teams={teams}
+      usage={usage}
       onCloseDisconnect={() => setDisconnect(null)}
       adding={adding}
-      offered={offeredServices(
-        listings,
-        github,
-        githubServers.managed.length + githubServers.legacy.length,
-      )}
+      offered={offeredServices(listings, github, githubServers.legacy.length)}
       onConnect={connectFromForm}
-      onAdded={(switchedOn, name) => {
+      onAdded={(switchedOn, name, serverId, address) => {
         setIssue(
           stillOffIssue(switchedOn, {
             refused: `Saved. ${name} is off. Try turning it on again.`,
             unknown: `Saved. Couldn't confirm whether ${name} is on. Refresh and check.`,
           }),
         );
-        setSearch("");
+        savedRow.note({ serverId, name }, [name, address]);
       }}
+      onEdited={(serverId, name, address) =>
+        savedRow.note({ serverId, name }, [name, address])
+      }
       onCloseAdding={() => setAdding(null)}
       fallback={dialogs.fallback}
       combined={combined}
       listed={query.data}
+      onTokenSaved={() => {
+        setIssue(null);
+        savedRow.note(
+          fallback === null ? null : { key: fallback.entry.id },
+          null,
+        );
+      }}
       onCloseFallback={() => {
         setFallback(null);
         setConnectRefusal(null);
@@ -1472,6 +1841,7 @@ function EnvironmentMcpServers({
         {servicesNotice}
         <VisitTarget
           visit={visit}
+          standing={<TeamsVisitStanding teams={teams} />}
           name={name}
           environmentId={environmentId}
           services={services}
@@ -1479,13 +1849,14 @@ function EnvironmentMcpServers({
           listed={genericServers}
           canEdit={canEdit}
           pending={actionsHeld}
+          listReading={query.isFetching}
           onRetry={() => {
             void query.refetch();
             void refetchConnectorServices();
           }}
           pageCurrent={pageCurrent}
           runService={runService}
-          reconnectService={reconnectService}
+          onAddToTeam={openedAddToTeam}
           pressListedConnector={pressListedConnector}
         />
         {writeDialogs}
@@ -1494,16 +1865,45 @@ function EnvironmentMcpServers({
   }
   const settings = {
     ...rowPage,
+    pageCurrent,
+    onToolIssue: (serverId: string, next: ConfigurationWriteIssue) => {
+      // Saves on different connectors can settle in the same render.
+      setIssue((current) => {
+        if (next !== null) return { ...next, toolsServerId: serverId };
+        return current?.toolsServerId === serverId ? null : current;
+      });
+    },
     environmentId,
     rows: combined,
-    disconnectingKey,
+    reachProviders,
+    slack,
+    firstBotPicker,
+    disconnectingKey: disconnectSlot.key,
     onPress: pressConnector,
+    onReconnect: reconnectService,
     onDisconnect: (
       service: EnvironmentConnectorSummary,
       opener: HTMLElement,
+      reach: string | null,
     ): void => {
       if (environmentId !== null)
-        disconnectService(service, environmentId, opener);
+        disconnectService(service, environmentId, opener, reach);
+    },
+    onCancelApproval: (
+      catalogueId: string,
+      { cancel }: ConnectorApprovalWait,
+    ): void => {
+      if (environmentId === null) return;
+      const press = disconnectSlot.take(null, catalogueId);
+      if (press === null) return;
+      startPress();
+      void cancelApproval
+        .mutateAsync({ environmentId, catalogueId, cancel })
+        .then(() => setIssue(null))
+        .catch(() =>
+          setIssue({ kind: "refused", line: CANCEL_APPROVAL_FAILED }),
+        )
+        .finally(press.release);
     },
     onEdit: (
       server: ConfigurationConnectorServer,
@@ -1518,42 +1918,104 @@ function EnvironmentMcpServers({
       });
     },
     onAddToTeam: openedAddToTeam,
+    onAddJiraBot: ({ key }: ConnectorListing, opener: HTMLElement): void =>
+      setJiraAsked({ key, opener }),
+    teams,
   };
   return (
-    <McpPage
-      headerControls={
-        <ConnectorListControls
-          search={search}
-          onSearch={setSearch}
-          onAddCustom={onAddCustom}
-        />
+    <>
+      <McpPage
+        headerControls={
+          <ConnectorListControls
+            searchRef={searchRef}
+            search={search}
+            onSearch={setSearch}
+            onAddCustom={onAddCustom}
+          />
+        }
+      >
+        <ReadConnectorList
+          writing={writing}
+          services={services}
+          saved={savedRow}
+        >
+          {connectFeedback}
+          <ConfigurationWriteFeedback issue={issue} />
+          <GithubMessage message={github.message} />
+          <GithubConnectWindows connection={github} />
+          <ConnectorsReadNotice
+            services={servicesNotice}
+            teams={listedTeams}
+            name={name}
+          />
+          <EmptyConnectorHostLine
+            empty={
+              listed.length ===
+              listings.filter(({ folded }) => folded !== undefined).length
+            }
+            providers={providers}
+          />
+          <McpToolPolling
+            providers={askedProviders(listings, reachProviders)}
+          />
+          <EnvironmentConnectorList
+            onSuggest={(suggestion) => {
+              setSearch(suggestion);
+              searchRef.current?.focus();
+            }}
+            page={settings}
+            services={services}
+            listings={listings}
+            github={githubListing}
+            addingKey={addingKey}
+            offersServices={!combinedUnavailable}
+            teams={listedTeams}
+            saved={savedRow.count}
+            search={search}
+            onSearch={setSearch}
+            onAddCustom={onAddCustom}
+          />
+          {writeDialogs}
+        </ReadConnectorList>
+      </McpPage>
+      <AskedJiraBot {...askedJiraBot} onConnectTools={pressConnector} />
+    </>
+  );
+}
+
+/** The providers some row asks whether its server answers. */
+function askedProviders(
+  listings: readonly ConnectorListing[],
+  providers: readonly ProviderId[],
+): readonly ProviderId[] {
+  const servers = listings.flatMap((listing) => reachedServer(listing) ?? []);
+  return providers.filter((provider) =>
+    servers.some((server) => providersUsing(server, [provider]).length > 0),
+  );
+}
+
+/** The list once its servers are read, settled while nothing is on its way. */
+function ReadConnectorList(props: {
+  readonly writing: boolean;
+  readonly services: Pick<ConnectorServicesResult, "fetchStatus">;
+  readonly saved: {
+    readonly count: number;
+    readonly connector: string | null;
+  };
+  readonly children: ReactNode;
+}): ReactNode {
+  const readingServers = useConfigurationMcpServersReading();
+  return (
+    <ConnectorList
+      settled={
+        !props.writing &&
+        props.services.fetchStatus === "idle" &&
+        !readingServers
       }
+      saved={props.saved}
     >
-      <ConnectorList>
-        {connectFeedback}
-        <ConfigurationWriteFeedback issue={issue} />
-        <GithubMessage message={github.message} />
-        {servicesNotice}
-        <EmptyConnectorHostLine
-          empty={
-            query.data.length ===
-            listings.filter(({ folded }) => folded !== undefined).length
-          }
-          providers={providers}
-        />
-        <EnvironmentConnectorList
-          page={settings}
-          listings={listings}
-          github={githubListing}
-          addingKey={addingKey}
-          offersServices={!combinedUnavailable}
-          search={search}
-          onSearch={setSearch}
-          onAddCustom={onAddCustom}
-        />
-        {writeDialogs}
-      </ConnectorList>
-    </McpPage>
+      {props.children}
+    </ConnectorList>
   );
 }
 
@@ -1563,6 +2025,30 @@ function GithubMessage(props: { readonly message: string | null }): ReactNode {
     <p role="status" className="text-ui-sm text-muted-foreground">
       {props.message}
     </p>
+  );
+}
+
+/** Check the original list, before an unread Teams connection hides its row. */
+function teamsForList(
+  listings: readonly ConnectorListing[],
+  read: TeamsListingRead,
+) {
+  return listings.some(({ key }) => key === "teams") ? read : null;
+}
+
+/** One notice, whichever of the page's reads failed. */
+function ConnectorsReadNotice(props: {
+  readonly services: ReactNode;
+  readonly teams: TeamsListingRead | null;
+  readonly name: string;
+}): ReactNode {
+  const { services, teams, name } = props;
+  if (services !== null || !teams?.failed) return services;
+  return (
+    <TeamReadFailed
+      message={connectorsReadFailed(name)}
+      onRetry={teams.retry}
+    />
   );
 }
 
@@ -1579,12 +2065,6 @@ function EmptyConnectorHostLine(props: {
       />
     </TeamViewingHostBinding>
   );
-}
-
-function connectorServiceRows(
-  services: ConnectorServicesResult,
-): readonly EnvironmentConnectorSummary[] {
-  return services.data?.connectors ?? [];
 }
 
 function connectorServicesReadState(
@@ -1622,7 +2102,7 @@ function useVisitReady(
   return (
     matches &&
     services.isSuccess &&
-    !services.isFetching &&
+    !services.isAwaited &&
     services.answer !== null &&
     services.answer.sequence !== arrival.sequence &&
     services.isViewAllowed()
@@ -1631,6 +2111,8 @@ function useVisitReady(
 
 function VisitTarget(props: {
   readonly visit: ConnectorVisit;
+  /** What the service waits for, while no browser trip is open. */
+  readonly standing: ReactNode;
   readonly name: string;
   readonly environmentId: string | null;
   readonly services: ConnectorServicesResult;
@@ -1638,6 +2120,7 @@ function VisitTarget(props: {
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly canEdit: boolean;
   readonly pending: boolean;
+  readonly listReading: boolean;
   readonly onRetry: () => void;
   readonly pageCurrent: () => boolean;
   readonly runService: (
@@ -1645,10 +2128,7 @@ function VisitTarget(props: {
     entry: ConnectorCatalogueEntry | undefined,
     opener: HTMLElement | null,
   ) => void;
-  readonly reconnectService: (
-    service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
-  ) => void;
+  readonly onAddToTeam: () => void;
   readonly pressListedConnector: (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
@@ -1660,6 +2140,7 @@ function VisitTarget(props: {
     services,
     props.environmentId === visit.environmentId,
   );
+  const settled = ready && !props.listReading;
   const service = rows.find((item) => item.catalogueId === visit.catalogueId);
   const server = listed.find(
     (item) => item.serverId === service?.tools?.serverId,
@@ -1680,23 +2161,22 @@ function VisitTarget(props: {
   return (
     <ConnectorVisitStep
       visit={visit}
+      standing={props.standing}
       name={props.name}
       service={service}
       ready={ready}
+      settled={settled}
       disabled={!props.canEdit || unavailable}
       pending={props.pending}
       onRetry={props.onRetry}
+      onAddToTeam={props.onAddToTeam}
       onPress={() => {
         if (
           service === undefined ||
           !props.pageCurrent() ||
-          (!visit.reconnect && unifiedConnectStep(service).kind === "done")
+          unifiedConnectStep(service).kind === "done"
         )
           return;
-        if (visit.reconnect) {
-          props.reconnectService(service, entry);
-          return;
-        }
         // A visit never disconnects, so its press has no button to return to.
         if (server === undefined) props.runService(service, entry, null);
         else {
@@ -1726,15 +2206,13 @@ function connectorVisitState(input: {
   readonly connection: ReturnView | null;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly ready: boolean;
-  readonly reconnected: boolean;
   readonly pending: boolean;
   readonly disabled: boolean;
 }) {
-  const { connection, service, ready, reconnected, pending, disabled } = input;
+  const { connection, service, ready, pending, disabled } = input;
   const complete =
     !connection &&
     ready &&
-    reconnected &&
     service !== undefined &&
     connectorServiceConnection(service) === "connected";
   return {
@@ -1746,68 +2224,22 @@ function connectorVisitState(input: {
   };
 }
 
-/** Whether the install changed since a `reconnect` began; true without one. */
-function useReconnected(
-  visit: ConnectorVisit,
-  ready: boolean,
-  service: EnvironmentConnectorSummary | undefined,
-): boolean {
-  const { reconnect } = visit;
-  const unread = ready && reconnect?.before === "unread";
-  const keepInstall = useEffectEvent(() => {
-    reconnect?.update({
-      before:
-        service !== undefined &&
-        connectorServiceConnection(service) === "connected"
-          ? service.actionSnapshot.install
-          : "unconnected",
-    });
-  });
-  useLayoutEffect(() => {
-    if (unread) keepInstall();
-  }, [unread]);
-  if (reconnect === undefined || reconnect.before === "unconnected")
-    return true;
-  return (
-    reconnect.before !== "unread" &&
-    !sameInstallSnapshot(service?.actionSnapshot.install, reconnect.before)
-  );
-}
-
-/**
- * The press that asked for a `reconnect` opens the service's page itself, once;
- * the visit's own button is for opening it again.
- */
-function useOpenedByReconnect(
-  visit: ConnectorVisit,
-  state: { readonly active: boolean; readonly continueDisabled: boolean },
-  open: () => void,
-): void {
-  const { reconnect } = visit;
-  const mayOpen =
-    reconnect?.opened === false && !state.active && !state.continueDisabled;
-  const openPage = useEffectEvent(() => {
-    reconnect?.update({ opened: true });
-    open();
-  });
-  useEffect(() => {
-    if (mayOpen) openPage();
-  }, [mayOpen]);
-}
-
 /** A focused Connect visit must never run the row's Disconnect action. */
 function ConnectorVisitStep(props: {
   readonly visit: ConnectorVisit;
+  readonly standing: ReactNode;
   readonly name: string;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly ready: boolean;
+  /** Ready, and the list of servers `disabled` also reads isn't on its way. */
+  readonly settled: boolean;
   readonly disabled: boolean;
   readonly pending: boolean;
   readonly onPress: () => void;
   readonly onRetry: () => void;
+  readonly onAddToTeam: () => void;
 }): ReactNode {
-  const { visit, ready, service, pending } = props;
-  const reconnected = useReconnected(visit, ready, service);
+  const { visit, ready, settled, service, pending } = props;
   const connection = useConnectorReturn(
     visit.environmentId,
     visit.catalogueId,
@@ -1817,7 +2249,6 @@ function ConnectorVisitStep(props: {
     connection,
     service,
     ready,
-    reconnected,
     pending,
     disabled: props.disabled,
   });
@@ -1854,10 +2285,31 @@ function ConnectorVisitStep(props: {
     if (!ready) return;
     button.current?.focus();
   }, [complete, ready, queries]);
-  useOpenedByReconnect(visit, state, () => {
+  const awaitingApproval = service?.events?.status === "awaiting_approval";
+  const press = () => {
+    if (held.current) return;
     held.current = true;
     props.onPress();
+  };
+  // The person already pressed the service, so its page opens without another
+  // press. Whatever stops that first start leaves the rest to the button.
+  const startVisit = useEffectEvent(() => {
+    if (!visit.claimStart()) return;
+    if (state.active || state.continueDisabled) return;
+    // An approval that is given is taken up by the service's own page.
+    const approved = connectorApprovalWait(service)?.phase === "approved";
+    if (awaitingApproval && !approved) return;
+    press();
   });
+  useEffect(() => {
+    if (settled) startVisit();
+  }, [settled]);
+  // Connect stays beside it: a lapsed Microsoft sign-in reads the same as no
+  // team yet, and only Connect repairs that.
+  const addToTeam =
+    awaitingApproval && "teamsAddUrl" in service
+      ? service.teamsAddUrl
+      : undefined;
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-ring/50 bg-foreground/5 p-3">
       <div className="flex items-center gap-3">
@@ -1869,7 +2321,11 @@ function ConnectorVisitStep(props: {
           </div>
         </div>
       </div>
-      {connection ? <ConnectorReturnControls view={connection} /> : null}
+      {connection === null ? (
+        props.standing
+      ) : (
+        <VisitAttempt view={connection} catalogueId={visit.catalogueId} />
+      )}
       {state.unavailable ? <span role="status">Unavailable</span> : null}
       {!state.active ? (
         <div className="flex flex-wrap justify-end gap-2">
@@ -1892,19 +2348,33 @@ function ConnectorVisitStep(props: {
               Refresh
             </Button>
           ) : null}
-          <Button
-            type="button"
-            size="sm"
-            ref={button}
+          {addToTeam === undefined ? null : (
+            <AddToTeamButton
+              url={addToTeam}
+              disabled={state.continueDisabled}
+              size="sm"
+              variant="default"
+              className={undefined}
+              onOpen={props.onAddToTeam}
+            />
+          )}
+          <VisitWaysOn
+            view={connection}
+            catalogueId={visit.catalogueId}
             disabled={state.continueDisabled}
-            onClick={() => {
-              if (held.current) return;
-              held.current = true;
-              props.onPress();
-            }}
+            buttonRef={button}
           >
-            Continue in browser{pending ? <MutedAgentSpinner /> : null}
-          </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={addToTeam === undefined ? "default" : "outline"}
+              ref={button}
+              disabled={state.continueDisabled}
+              onClick={press}
+            >
+              Continue in browser{pending ? <MutedAgentSpinner /> : null}
+            </Button>
+          </VisitWaysOn>
         </div>
       ) : null}
     </div>

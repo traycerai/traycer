@@ -1,3 +1,4 @@
+import { fixturePid } from "./fixture-pid";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -146,8 +147,8 @@ const LABEL = serviceLabelFor("staging");
 const TASK_NAME = windowsTaskName(LABEL);
 
 const TERMINAL_HOST_ROW: TableRowInput = {
-  processId: 4242,
-  parentProcessId: 1,
+  processId: fixturePid(4242),
+  parentProcessId: fixturePid(1),
   slot: true,
 };
 

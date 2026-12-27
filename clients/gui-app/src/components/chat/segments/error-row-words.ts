@@ -10,6 +10,7 @@ import {
   isSandboxFrozenRefusal,
   sandboxRefusalCopyFor,
 } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
+import { unknownPayerFrozenRefusalCopy } from "@/components/chat/segments/sandbox-refusal-copy";
 import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
@@ -88,4 +89,48 @@ export function conversationErrorText(segment: ErrorMessageSegment): string {
       : BOT_COULD_NOT_REPLY,
     visibleErrorMessage(code, message),
   ].join("\n");
+}
+
+/** An error as a list of failures names it, and what opens under its name. */
+export interface FailureWords {
+  readonly title: string;
+  /** The turn broke, where any other was only refused or held up. */
+  readonly broke: boolean;
+  readonly detail: string;
+}
+
+/**
+ * A sandbox's refusal is worded for nobody in particular: a list can outlive
+ * whoever paid for the sandbox, so it tells no remedy as the reader's.
+ */
+export function failureWords({
+  code,
+  message,
+  failure,
+}: ErrorMessageSegment): FailureWords {
+  const refusal = sandboxRefusalCopyFor(code, message);
+  if (refusal !== null) {
+    const { headline, description, hostDetail } = isSandboxFrozenRefusal(
+      code,
+      message,
+    )
+      ? unknownPayerFrozenRefusalCopy(refusal)
+      : refusal;
+    return {
+      title: headline,
+      broke: false,
+      detail:
+        hostDetail === null ? description : `${description}\n${hostDetail}`,
+    };
+  }
+  const { presentation, headline } = errorRowPresentation(
+    failure?.reason ?? null,
+    code,
+  );
+  const named = presentation === "interrupted" && headline !== null;
+  return {
+    title: named ? headline : BOT_COULD_NOT_REPLY,
+    broke: !named,
+    detail: visibleErrorMessage(code, message),
+  };
 }

@@ -1,13 +1,29 @@
 import { z } from "zod";
+import { linearNamingUrlSchema } from "./connector-linear-app";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import {
+  connectorBotAddressSchema,
+  connectorBotKeySchema,
+} from "./connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "./connector-catalogue";
 import {
+  gitlabGroupChoiceSchema,
+  gitlabProjectSearchTextSchema,
+} from "./gitlab-projects";
+import {
+  connectorInstallDiscordBotSchema,
   connectorServiceActionSnapshotSchema,
   connectorServiceActionSnapshotReaderSchema,
   githubCommittedLinkSchema,
+  githubConnectTripSchema,
   githubRefusalNames,
+  isSentryOrganizationInstall,
   validGithubRefusal,
 } from "./connector-installs";
+import {
+  githubSignInLossReaderSchema,
+  githubSignInLossSchema,
+} from "./github-accounts";
 
 export const connectorReturnProviderSchema = lazySchema(() =>
   z.enum([
@@ -44,6 +60,12 @@ export const connectorReturnCapabilitiesSchema = lazySchema(() =>
     fixedMcpCatalogueIds: z.array(z.string().refine(isFixedMcpCatalogueId)),
     /** One browser trip can collect the tools and the events approval. */
     continuesToEvents: z.literal(true).optional(),
+    /** The start takes the bot a GitLab Connect was begun from. */
+    startsForBot: z.literal(true).optional(),
+    /** Reads `discord` in a selection, and connects one server beside another. */
+    discordBots: z.literal(true).optional(),
+    /** A bot can have its own app in Teams, so a trip may name `teamsApproval`. */
+    teamsOwnApps: z.literal(true).optional(),
   }),
 );
 // An older app may see an additional provider, but cannot start it.
@@ -52,6 +74,9 @@ export const connectorReturnCapabilitiesReaderSchema = lazySchema(() =>
     providers: z.array(z.string().min(1)),
     fixedMcpCatalogueIds: z.array(z.string().min(1)),
     continuesToEvents: z.literal(true).optional().catch(undefined),
+    startsForBot: z.literal(true).optional().catch(undefined),
+    discordBots: z.literal(true).optional().catch(undefined),
+    teamsOwnApps: z.literal(true).optional().catch(undefined),
   }),
 );
 export type ConnectorReturnCapabilities = z.infer<
@@ -100,6 +125,17 @@ export function continuesToEventsProvider(
   }
 }
 
+/**
+ * What a trip for bots' own Teams apps asks Microsoft for. `full`: a Global
+ * administrator's approval for every bot, then the person's own sign-in.
+ * `submit`: this person may send bots in. `sign_in`: only the sign-in that is
+ * missing, with a choice of account.
+ */
+export const teamsApprovalSchema = lazySchema(() =>
+  z.enum(["full", "submit", "sign_in"]),
+);
+export type TeamsApproval = z.infer<typeof teamsApprovalSchema>;
+
 export const connectorReturnSelectionSchema = lazySchema(() =>
   z
     .strictObject({
@@ -116,15 +152,46 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       selectionVersion: selectionVersion.optional(),
       /** Connects this link's GitHub account or refuses. Without it, any. */
       githubLinkId: z.uuid().optional(),
+      github: githubConnectTripSchema.optional(),
       /** Asks the server to go on to the events approval in the same browser. */
       continueTo: z.literal("events").optional(),
+      /**
+       * The bot this install completes: its waiting row, and its name for the
+       * browser's pages. `actionSnapshot.install` names the Discord server to
+       * install in again, and null lets the person pick one. Send it only to a
+       * service with the `discordBots` capability: any other refuses it.
+       */
+      discord: connectorInstallDiscordBotSchema.optional(),
+      /** The trip connects bots' own apps, and answers with no install. */
+      teamsApproval: teamsApprovalSchema.optional(),
+      /** The bot whose row began it, which hears an administrator's answer. */
+      botAddress: connectorBotAddressSchema.optional(),
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
+      if (
+        selection.discord !== undefined &&
+        (catalogueId !== "discord" || part !== "events")
+      )
+        return false;
+      if (
+        selection.teamsApproval !== undefined &&
+        (catalogueId !== "teams" || part !== "events")
+      )
+        return false;
+      if (
+        selection.botAddress !== undefined &&
+        selection.teamsApproval === undefined
+      )
+        return false;
       if (catalogueId === "github") {
         return (
-          (part === "events" ||
-            (part === "person" && selection.githubLinkId === undefined)) &&
+          (part === "events"
+            ? selection.github === undefined ||
+              selection.githubLinkId === undefined
+            : part === "person" &&
+              selection.github === undefined &&
+              selection.githubLinkId === undefined) &&
           selection.selectionVersion !== undefined &&
           serverId === null &&
           offer.tools === null &&
@@ -136,9 +203,18 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       if (
         selection.selectionVersion !== undefined ||
         selection.githubLinkId !== undefined ||
-        part === "person"
+        selection.github !== undefined
       )
         return false;
+      if (part === "person") {
+        // Slack's own page says who a person is in the connected workspace.
+        return (
+          catalogueId === "slack" &&
+          serverId === null &&
+          offer.events === "connected" &&
+          actionSnapshot.install !== null
+        );
+      }
       const combined =
         catalogueId === "slack" &&
         offer.tools !== null &&
@@ -220,6 +296,11 @@ export const connectorReturnStartBodySchema = lazySchema(() =>
   z.strictObject({
     attemptId: connectorReturnAttemptIdSchema,
     verifier: proofBytes,
+    /**
+     * The bot a GitLab Connect was begun from, which is on GitLab once it ends.
+     * Sent only to a server whose capabilities say `startsForBot`.
+     */
+    forBot: connectorBotKeySchema.optional(),
   }),
 );
 export type ConnectorReturnStartBody = z.infer<
@@ -277,6 +358,8 @@ export const connectorReturnChooseBodySchema = lazySchema(() =>
         installationId: z.string().min(1),
       }),
       z.strictObject({ kind: z.literal("github-another") }),
+      /** Yes to `github-switch`. Cancelling the attempt keeps the user. */
+      z.strictObject({ kind: z.literal("github-switch") }),
     ]),
   }),
 );
@@ -284,23 +367,31 @@ export type ConnectorReturnChooseBody = z.infer<
   typeof connectorReturnChooseBodySchema
 >;
 
+function isHttpsUrl(value: string, allowFragment: boolean): boolean {
+  const disallowed = allowFragment ? /[\s\\]/ : /[\s\\#]/;
+  const hostTail = allowFragment
+    ? /^https:\/\/[^/?#@]+(?:[/?#]|$)/i
+    : /^https:\/\/[^/?#@]+(?:[/?]|$)/i;
+  if (!hostTail.test(value) || disallowed.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 const httpsUrl = lazySchema(() =>
   z
     .string()
     .max(8192)
-    .refine((value) => {
-      if (
-        !/^https:\/\/[^/?#@]+(?:[/?]|$)/i.test(value) ||
-        /[\s\\#]/.test(value)
-      )
-        return false;
-      try {
-        const url = new URL(value);
-        return url.protocol === "https:" && !url.username && !url.password;
-      } catch {
-        return false;
-      }
-    }),
+    .refine((value) => isHttpsUrl(value, false)),
+);
+const httpsUrlWithFragment = lazySchema(() =>
+  z
+    .string()
+    .max(8192)
+    .refine((value) => isHttpsUrl(value, true)),
 );
 const refusalKey = lazySchema(() =>
   z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
@@ -339,6 +430,19 @@ function nextSchema(reader: boolean) {
   );
 }
 
+/** The accounts that a refusal is about, by name: the one that signed in and,
+ * when it is another one, the one that the bots use. A reader that can't read
+ * them shows the refusal without them. */
+function refusedAccountsSchema(reader: boolean) {
+  const shape = {
+    signedIn: z.string().min(1),
+    connected: z.string().min(1).optional(),
+  };
+  return reader
+    ? z.object(shape).optional().catch(undefined)
+    : z.strictObject(shape).optional();
+}
+
 const connectorReturnNextSchema = lazySchema(() => nextSchema(false));
 const connectorReturnNextReaderSchema = lazySchema(() => nextSchema(true));
 
@@ -351,6 +455,8 @@ function resultSchema(reader: boolean) {
   const login = reader
     ? githubLogin.optional().catch(undefined)
     : githubLogin.optional();
+  const label = z.string().min(1).optional();
+  const shownLabel = reader ? label.catch(undefined) : label;
   return z.discriminatedUnion("kind", [
     object({
       kind: z.literal("authorize"),
@@ -358,7 +464,11 @@ function resultSchema(reader: boolean) {
       launchNonce: proofBytes,
       authorizationEndpoint: httpsUrl.optional(),
     }),
-    object({ kind: z.literal("waiting") }),
+    object({
+      kind: z.literal("waiting"),
+      /** What the person has approved so far, before a second approval. */
+      workspaceLabel: shownLabel,
+    }),
     object({
       kind: z.literal("preview"),
       workspaceLabel: z.string().min(1).nullable(),
@@ -373,10 +483,13 @@ function resultSchema(reader: boolean) {
       linkedLogin: login,
       signedInLogin: login,
       accountLogin: login,
+      /** The workspace or organization that was refused. */
+      workspaceLabel: shownLabel,
       /** What an admin opens to approve Traycer, for a person to send on. */
       approvalUrl: reader
-        ? httpsUrl.optional().catch(undefined)
-        : httpsUrl.optional(),
+        ? httpsUrlWithFragment.optional().catch(undefined)
+        : httpsUrlWithFragment.optional(),
+      accounts: refusedAccountsSchema(reader),
     }).refine((value) => reader || validGithubRefusal(value.code, value)),
     object({
       kind: z.literal("connected"),
@@ -409,19 +522,15 @@ function resultSchema(reader: boolean) {
         )
         .min(1),
     }),
+    /** Signed in. The app opens the account list. */
+    object({ kind: z.literal("github-accounts") }),
+    /** The person came back as another GitHub user, and something would go. */
     object({
-      kind: z.literal("choose-github"),
-      candidates: z.array(
-        object({
-          installationId: z.string().min(1),
-          accountLogin: z.string().min(1),
-          accountType: z.string().min(1),
-        }),
-      ),
-      allowAnother: z.boolean(),
-    }).refine(
-      ({ candidates, allowAnother }) => candidates.length > 0 || allowAnother,
-    ),
+      kind: z.literal("github-switch"),
+      from: z.string().min(1),
+      to: z.string().min(1),
+      loss: reader ? githubSignInLossReaderSchema : githubSignInLossSchema,
+    }),
   ]);
 }
 
@@ -499,6 +608,8 @@ function browserAnswerShapes(reader: boolean) {
     /** The workspace, account, site or organization approved. */
     workspaceLabel: shown(label),
     environmentName: shown(label),
+    /** The bot the install was started for. */
+    botName: shown(label),
     /** A custom connector's own name. */
     connectorName: shown(label),
     catalogueId: shown(label),
@@ -511,6 +622,11 @@ function browserAnswerShapes(reader: boolean) {
   const retry = shown(
     object({ scheme, attemptId: connectorReturnAttemptIdSchema }),
   );
+  /**
+   * The page can make a message for an admin of the Discord server: `for-return`
+   * of the admin's link. Only for the browser bound to the attempt.
+   */
+  const adminMessage = shown(z.literal(true));
   const refused = object({
     kind: z.literal("refused"),
     code: refusalKey,
@@ -519,20 +635,42 @@ function browserAnswerShapes(reader: boolean) {
     /** What a person quotes to support, such as `7F3A-91C2`. */
     reference: shown(z.string().regex(/^[0-9A-F]{4}-[0-9A-F]{4}$/)),
     /** Where the service's own admin can approve Traycer. */
-    approvalUrl: shown(httpsUrl),
+    approvalUrl: shown(httpsUrlWithFragment),
+    accounts: refusedAccountsSchema(reader),
     message: z.string().optional(),
     /** The way back to the app. Only for the browser bound to the attempt. */
     scheme: scheme.nullable().optional(),
     attemptId: connectorReturnAttemptIdSchema.optional(),
     receipt: proofBytes.optional(),
     retry,
+    adminMessage,
     ...names,
   });
-  return { object, label, names, retry, refused };
+  return { object, shown, label, names, retry, adminMessage, refused };
 }
 
+const organizationState = lazySchema(() =>
+  z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+);
+/** `POST /api/connector-returns/organization`: the `id` the person chose. */
+export const connectorReturnOrganizationBodySchema = lazySchema(() =>
+  z.strictObject({
+    state: organizationState,
+    organization: z.string().min(1).max(64),
+  }),
+);
+export type ConnectorReturnOrganizationBody = z.infer<
+  typeof connectorReturnOrganizationBodySchema
+>;
+
 function receiveAnswerSchema(reader: boolean) {
-  const { object, names, retry, refused } = browserAnswerShapes(reader);
+  const { object, shown, names, retry, refused } = browserAnswerShapes(reader);
+  const projects = z.nullable(
+    object({
+      items: z.array(object({ id: z.string(), name: z.string() })),
+      more: z.boolean(),
+    }),
+  );
   return z.discriminatedUnion("kind", [
     object({ kind: z.literal("continue"), url: httpsUrl }),
     object({
@@ -543,8 +681,8 @@ function receiveAnswerSchema(reader: boolean) {
       code: manualCode,
       expiresAtMs,
       copied: z.boolean(),
-      /** The project list could not be read, so every project is connected. */
-      projects: z.null().optional(),
+      /** An admin still has to approve what this connection asks for. */
+      approved: shown(z.literal(false)),
       message: z.string().optional(),
       retry,
       ...names,
@@ -552,10 +690,38 @@ function receiveAnswerSchema(reader: boolean) {
     object({
       kind: z.literal("choose-projects"),
       attemptId: connectorReturnAttemptIdSchema,
-      projects: object({
-        items: z.array(object({ id: z.string(), name: z.string() })).min(1),
-        more: z.boolean(),
-      }),
+      /** Null when GitLab's list could not be read. Nothing goes on without it.
+       * The reader takes one that is left out the same way. */
+      projects: reader ? projects.default(null) : projects,
+      /** The GitLab username that signed in. */
+      account: shown(z.string().min(1)),
+      groups: shown(
+        z.array(
+          reader ? gitlabGroupChoiceSchema.strip() : gitlabGroupChoiceSchema,
+        ),
+      ),
+      /** The choice from before a Disconnect, else "All". A `selected` project
+       * is always among `projects.items`. */
+      all: shown(z.boolean()),
+      selected: shown(z.array(z.string())),
+      /** Names of the connected projects this account can't keep. */
+      loses: shown(z.array(z.string().min(1))),
+      expiresAtMs,
+      retry,
+      ...names,
+    }),
+    object({
+      kind: z.literal("choose-organization"),
+      state: organizationState,
+      organizations: z
+        .array(
+          object({
+            id: z.string().min(1).max(64),
+            name: z.string().min(1).max(255),
+            slug: z.string().min(1).max(100),
+          }),
+        )
+        .min(1),
       expiresAtMs,
       retry,
       ...names,
@@ -563,7 +729,11 @@ function receiveAnswerSchema(reader: boolean) {
     refused,
   ]);
 }
-/** `POST /api/connector-returns/receive`, and `projects` after a choice. */
+/**
+ * `POST /api/connector-returns/receive`, and `projects` and `organization`
+ * after a choice. A page that can offer the choice asks with `?projects=1` or
+ * `?organizations=1`: any other page can't read that answer.
+ */
 export const connectorReturnReceiveAnswerSchema = lazySchema(() =>
   receiveAnswerSchema(false),
 );
@@ -574,11 +744,45 @@ export type ConnectorReturnReceiveAnswer = z.infer<
   typeof connectorReturnReceiveAnswerSchema
 >;
 
+/**
+ * The calls of the page that chooses GitLab's projects, beside `projects`. The
+ * browser cookie authorizes them.
+ *
+ * `projects/reload` reads GitLab's list again and answers as `receive` does.
+ */
+export const connectorReturnProjectsReloadBodySchema = lazySchema(() =>
+  z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
+);
+/** `projects/search` answers a `gitlabProjectSearchResponseSchema`. */
+export const connectorReturnProjectsSearchBodySchema = lazySchema(() =>
+  z.strictObject({
+    attemptId: connectorReturnAttemptIdSchema,
+    search: gitlabProjectSearchTextSchema,
+  }),
+);
+/** `projects/cancel` ends the attempt, in the app too. */
+export const connectorReturnProjectsCancelBodySchema =
+  connectorReturnProjectsReloadBodySchema;
+function projectsCancelAnswerSchema(reader: boolean) {
+  const { object, retry } = browserAnswerShapes(reader);
+  return object({ kind: z.literal("cancelled"), retry });
+}
+export const connectorReturnProjectsCancelAnswerSchema = lazySchema(() =>
+  projectsCancelAnswerSchema(false),
+);
+export const connectorReturnProjectsCancelAnswerReaderSchema = lazySchema(() =>
+  projectsCancelAnswerSchema(true),
+);
+export type ConnectorReturnProjectsCancelAnswer = z.infer<
+  typeof connectorReturnProjectsCancelAnswerSchema
+>;
+
 export const connectorReturnOutcomeBodySchema = lazySchema(() =>
   z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
 );
 function outcomeAnswerSchema(reader: boolean) {
-  const { object, label, retry, refused } = browserAnswerShapes(reader);
+  const { object, shown, label, names, retry, adminMessage, refused } =
+    browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({
       kind: z.enum([
@@ -587,13 +791,27 @@ function outcomeAnswerSchema(reader: boolean) {
         "choose",
         "next",
         "linked",
-        "awaiting_approval",
+        /** The app has the account list, or the Switch question, open. */
+        "github-accounts",
+        "github-switch",
         /** Nothing is known of the return any more. It may have connected. */
         "unknown",
       ]),
     }),
-    object({ kind: z.literal("cancelled"), retry }),
-    object({ kind: z.literal("connected"), workspaceLabel: label }),
+    object({
+      kind: z.literal("awaiting_approval"),
+      /** The GitHub account whose owner is asked. */
+      accountLogin: shown(label),
+      /** What an owner opens to connect it, for a team. */
+      ownerLink: shown(httpsUrl.nullable()),
+    }),
+    object({ kind: z.literal("cancelled"), retry, adminMessage }),
+    object({
+      kind: z.literal("connected"),
+      workspaceLabel: label,
+      linearNamingUrl: linearNamingUrlSchema.optional(),
+      botName: names.botName,
+    }),
     refused,
   ]);
 }
@@ -609,7 +827,10 @@ export type ConnectorReturnOutcomeAnswer = z.infer<
 >;
 
 const destinations = {
-  slack: { origin: "https://slack.com", path: /^\/oauth\/v2\/authorize$/ },
+  slack: {
+    origin: "https://slack.com",
+    path: /^\/(?:oauth\/v2|openid\/connect)\/authorize$/,
+  },
   discord: { origin: "https://discord.com", path: /^\/oauth2\/authorize$/ },
   linear: { origin: "https://linear.app", path: /^\/oauth\/authorize$/ },
   gitlab: { origin: "https://gitlab.com", path: /^\/oauth\/authorize$/ },
@@ -628,7 +849,7 @@ const destinations = {
   },
   github: {
     origin: "https://github.com",
-    path: /^\/(?:login\/oauth\/authorize|apps\/[a-zA-Z0-9_-]+\/installations\/new)$/,
+    path: /^\/(?:login\/oauth\/authorize|apps\/[a-zA-Z0-9_-]+\/installations\/new(?:\/permissions)?)$/,
   },
 };
 
@@ -652,7 +873,8 @@ export function matchesConnectorReturnAuthorization(
   const destination = destinations[provider];
   return (
     result.authorizationEndpoint === undefined &&
-    url.origin === destination.origin &&
-    destination.path.test(url.pathname)
+    ((url.origin === destination.origin &&
+      destination.path.test(url.pathname)) ||
+      (provider === "sentry" && isSentryOrganizationInstall(result.url)))
   );
 }

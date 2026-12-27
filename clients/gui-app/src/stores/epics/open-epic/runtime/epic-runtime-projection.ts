@@ -24,6 +24,7 @@ import {
   EMPTY_CHAT_MIGRATION_SLICE,
   type ChatMigrationSlice,
 } from "./chat-migration-slice";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type {
   EpicArtifactSync,
@@ -329,6 +330,8 @@ export interface EpicControlProjection {
    * cycle has proved, and gates writes.
    */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** The authority epoch status has confirmed, or `null` while none is. */
+  readonly statusAuthorityEpoch: string | null;
   /**
    * VISIBLE connection status: `deriveConnectionStatus(hostTransportStatus,
    * cloudSyncStatus, hasConnectedOnce)`. Write-gating and "can this surface
@@ -410,6 +413,18 @@ export interface EpicControlProjection {
   readonly refusedChanges: readonly RefusedChange[];
   /** Items affected when this task was converted (`epic.status.subscribe@1.5`), or `null`. */
   readonly conversionLoss: EpicConversionLoss | null;
+  /**
+   * The host's last word on the migration lesson (`epic.status.subscribe@1.6`),
+   * or `null` for none. A surface reads it through `useMigrationLesson`.
+   */
+  readonly lesson: EpicMigrationLesson | null;
+  /**
+   * Whether the status held here is the host's word now: said on this
+   * connection, under the epoch of its status snapshot, and after the last
+   * change of access. An earlier one is kept but does not count. A connection
+   * that is held and resumed is still the same one.
+   */
+  readonly hasCurrentStatusSnapshot: boolean;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`.
@@ -507,6 +522,7 @@ export const NO_REFUSED_CHANGES: readonly RefusedChange[] = [];
 export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   permissionRole: null,
   confirmedPermissionRole: null,
+  statusAuthorityEpoch: null,
   connectionStatus: "connecting",
   hostTransportStatus: "connecting",
   recordsTransportStatus: "connecting",
@@ -522,6 +538,8 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   outboundSyncBlocked: false,
   refusedChanges: NO_REFUSED_CHANGES,
   conversionLoss: null,
+  lesson: null,
+  hasCurrentStatusSnapshot: false,
   durabilityLegsNegotiated: false,
   durabilityStatusNegotiated: false,
   retainedDurabilityStatus: null,

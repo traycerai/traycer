@@ -1,5 +1,6 @@
 package com.traycer.app;
 
+import android.content.Intent;
 import android.os.Bundle;
 import androidx.activity.EdgeToEdge;
 import com.getcapacitor.BridgeActivity;
@@ -21,6 +22,10 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(TouchFeedbackPlugin.class);
         registerPlugin(VoiceAudioPlugin.class);
         registerPlugin(WindowBackgroundPlugin.class);
+        // Before the bridge loads: it reads the launch link from this intent.
+        if (ReplayedChatLink.isIn(getIntent(), savedInstanceState != null)) {
+            setIntent(new Intent(Intent.ACTION_MAIN));
+        }
         super.onCreate(savedInstanceState);
         // Null when WebView failed to load: Capacitor then shows its own
         // no-WebView screen, and there is no web view to watch.

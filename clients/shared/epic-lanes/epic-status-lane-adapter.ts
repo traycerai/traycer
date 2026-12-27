@@ -69,6 +69,7 @@ import type {
   EpicMigrationStatus,
   EpicStatusDurabilityLegs,
 } from "@traycer/protocol/host/epic/status-subscribe";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { isWritablePermissionRole } from "@traycer-clients/shared/epic/permission-role";
 import { EPIC_STATUS_LANE_ID } from "./lane-events";
 
@@ -98,6 +99,8 @@ function durabilityLegsOf(
     > & {
       // Only `@1.5` frames declare it, so it is not a `Pick` of the union.
       readonly conversionLoss?: EpicConversionLoss | undefined;
+      // The same for `@1.6`.
+      readonly lesson?: EpicMigrationLesson | undefined;
     },
   peerServesDurabilityLegs: boolean,
 ): EpicCloudSyncDurability {
@@ -113,6 +116,7 @@ function durabilityLegsOf(
     outboundSyncBlocked: frame.outboundSyncBlocked,
     refusedChanges: frame.refusedChanges,
     conversionLoss: frame.conversionLoss,
+    lesson: frame.lesson,
   };
 }
 

@@ -10,6 +10,13 @@ import {
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FirstCanvasFallback } from "../first-canvas-fallback";
+import {
+  FirstChatScope,
+  FirstChatSurface,
+  CalmChatWait,
+} from "../first-chat-wait";
+import { useFirstChatPending } from "../first-chat-pending";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import { MobileEmptyPaneLevel2 } from "@/components/epic-canvas/mobile/mobile-empty-pane-level2";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
@@ -37,6 +44,8 @@ import {
   EMPTY_CHAT_RECORD_REFS,
   type ChatRecordRefs,
 } from "@/stores/epics/open-epic/chat-record-refs";
+import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
+import type { OccupiedWriteFields } from "@/stores/epics/open-epic/write-field-key";
 import type {
   EpicCanvasState,
   EpicCanvasTileRef,
@@ -119,18 +128,23 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 // task does not hold keeps "Agent"; a test seeds `chats` to place one. Every
 // slice the label and the bar read is here as the real store's empty state has
 // it: the tile's label asks whether a chat is a bot's or a thread, which reads
-// the artifacts, the deleted artifacts and the chat migration's result.
+// the artifacts, the deleted artifacts and the chat migration's result. The title
+// asks whether a rename of its field is already out.
 const taskState = vi.hoisted(
   (): {
     chats: ChatsSlice;
     chatRetractions: Record<string, never>;
+    readonly chatsAhead: readonly [];
     readonly chatRecordRefs: ChatRecordRefs;
     artifacts: ArtifactsSlice;
     deletedArtifacts: DeletedArtifactsSlice;
     chatMigration: ChatMigrationSlice;
+    occupiedWriteFields: OccupiedWriteFields;
+    artifactRecordMode: ArtifactRecordMode;
   } => ({
     chats: { allIds: [], byId: {} },
     chatRetractions: {},
+    chatsAhead: [],
     get chatRecordRefs() {
       return EMPTY_CHAT_RECORD_REFS;
     },
@@ -142,6 +156,14 @@ const taskState = vi.hoisted(
       result: null,
       lastFinished: null,
       running: null,
+    },
+    occupiedWriteFields: {},
+    // A whole list, which holds every artifact a tab may draw.
+    artifactRecordMode: {
+      pair: "state1",
+      authorityEpoch: "epoch-1",
+      replicaGeneration: 1,
+      cycle: 1,
     },
   }),
 );
@@ -163,9 +185,15 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 vi.mock("@/hooks/epic/use-chat-write-route", () => ({
   useChatWriteRoute: () => "unavailable",
 }));
-vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
-  useRenameCanvasTab: () => () => undefined,
-}));
+vi.mock(
+  "@/components/epic-canvas/canvas/use-rename-canvas-tab",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/canvas/use-rename-canvas-tab")
+    >()),
+    useRenameCanvasTab: () => () => undefined,
+  }),
+);
 vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
   useTerminalRenameFor: () => ({ mutate: () => undefined }),
 }));
@@ -577,6 +605,51 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
       act(() => showTaskPanel(EPIC_ID, "bots", null));
 
       expect(screen.getAllByTestId("mobile-task-panel-drawer")).toHaveLength(1);
+    });
+
+    it("keeps both waiting slots when two chats come from one saved pane", () => {
+      presentEpicTab();
+      shell.set({ width: SHELL_WIDTH_TWO_TILES, portrait: false });
+      const second = { ...CHAT, instanceId: "inst-other", id: "other" };
+      seed([CHAT, second], CHAT.instanceId);
+      useEpicCanvasStore.setState({
+        mobileSecondaryTileByTabId: {
+          [TAB_ID]: { instanceId: second.instanceId, transient: false },
+        },
+      });
+      function Panel() {
+        return (
+          <span>
+            {useFirstChatPending(EPIC_ID, TAB_ID)
+              ? "waiting panel"
+              : "released panel"}
+          </span>
+        );
+      }
+      function tree(live: boolean) {
+        return (
+          <FirstChatScope epicId={EPIC_ID} tabId={TAB_ID} enabled>
+            <Panel />
+            {live ? (
+              <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+            ) : (
+              <FirstCanvasFallback />
+            )}
+            <FirstChatSurface instanceId={CHAT.instanceId}>
+              <CalmChatWait />
+            </FirstChatSurface>
+            <FirstChatSurface instanceId={second.instanceId}>
+              <CalmChatWait />
+            </FirstChatSurface>
+          </FirstChatScope>
+        );
+      }
+      const view = render(tree(false));
+      expect(screen.getAllByText("Loading conversation…")).toHaveLength(2);
+      expect(screen.getByText("waiting panel")).toBeTruthy();
+      view.rerender(tree(true));
+      expect(screen.getAllByTestId("first-chat-cover")).toHaveLength(2);
+      expect(screen.getByText("waiting panel")).toBeTruthy();
     });
 
     it("mounts one drawer when both tile slots are showing", async () => {

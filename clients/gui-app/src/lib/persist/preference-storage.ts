@@ -24,7 +24,7 @@ import { preferenceEditOutcome } from "./apply-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
 // before any store module is evaluated.
-import { scopeBucket } from "@/lib/persist/keys";
+import { rememberedHostsKey, scopeBucket } from "@/lib/persist/keys";
 import {
   ACCOUNT_PREFERENCE_KEYS,
   DEVICE_PREFERENCE_KEYS,
@@ -1335,6 +1335,7 @@ export function forgetAccountPreferenceBuckets(
   for (const key of ACCOUNT_PREFERENCE_KEYS) {
     removeFromLocalStorage(accountNameOf(key, target.accountId).name);
   }
+  removeFromLocalStorage(rememberedHostsKey(target.accountId));
   removeLegacyAccountBuckets(target);
 }
 

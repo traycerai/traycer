@@ -1,3 +1,4 @@
+import { REQUEST_TARGET } from "./request-look";
 import { useRef } from "react";
 import { Check, FilePenLine, X } from "lucide-react";
 import type { ChatFileEditApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -17,6 +18,8 @@ import {
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import { ApprovalDisplayFacts } from "@/components/chat/segments/composer-slot-approval-queue";
+import { RequestAsker } from "@/components/chat/segments/request-asker";
+import { useRunningTurnMessage } from "@/components/chat/segments/use-request-session";
 import {
   approvalNeedsIndividualDecision,
   bulkApprovableFileEditApprovals,
@@ -52,7 +55,10 @@ export function ComposerSlotFileEditApprovalQueue(
     <div
       // A request the agent is blocked on is a bot bubble, as every request
       // is (`RequestShell`).
-      className={cn("flex flex-col gap-2 text-ui-sm", COURIER_BOT_BUBBLE)}
+      className={cn(
+        "@container flex min-w-0 flex-col gap-2 text-ui-sm",
+        COURIER_BOT_BUBBLE,
+      )}
       data-testid="file-edit-approval-prompt"
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -84,10 +90,11 @@ export function ComposerSlotFileEditApprovalQueue(
                 </span>
               </>
             ) : null}
-            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2 @max-md:w-full">
               <Button
                 type="button"
                 size="sm"
+                className={REQUEST_TARGET}
                 variant="outline"
                 disabled={!props.canAct}
                 onClick={() => {
@@ -102,6 +109,7 @@ export function ComposerSlotFileEditApprovalQueue(
               <Button
                 type="button"
                 size="sm"
+                className={REQUEST_TARGET}
                 variant="default"
                 disabled={!props.canAct || bulkApprovable.length === 0}
                 onClick={() => {
@@ -150,6 +158,7 @@ interface FileEditApprovalRowProps {
 
 function FileEditApprovalRow(props: FileEditApprovalRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const askedIn = useRunningTurnMessage(props.approval.approvalId);
   useRestartHighlightPulse(
     props.navigationHighlighted,
     props.highlightGeneration,
@@ -180,6 +189,7 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
         pathsFindUnitId={null}
         displayFacts={props.approval.displayFacts ?? []}
       />
+      <RequestAsker messageId={askedIn} />
       {props.leftOutOfApproveAll ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"
@@ -188,10 +198,11 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
           {INDIVIDUAL_APPROVAL_MARKER}
         </p>
       ) : null}
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
           type="button"
           size="sm"
+          className={REQUEST_TARGET}
           variant="outline"
           disabled={!props.canAct}
           onClick={() => {
@@ -204,6 +215,7 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
         <Button
           type="button"
           size="sm"
+          className={REQUEST_TARGET}
           variant="default"
           disabled={!props.canAct}
           onClick={() => {
@@ -239,7 +251,7 @@ export function FileEditApprovalDetails(props: {
     <>
       <div className="flex flex-wrap items-center gap-2">
         {toolName === null || badge === toolName ? null : (
-          <span className="font-mono text-code-sm text-foreground/80">
+          <span className="font-mono text-code-sm wrap-anywhere text-foreground/80">
             {toolName}
           </span>
         )}
@@ -252,7 +264,7 @@ export function FileEditApprovalDetails(props: {
         </Badge>
       </div>
       {props.headline === null ? null : (
-        <p className="m-0 text-foreground/85">{props.headline}</p>
+        <p className="m-0 wrap-anywhere text-foreground/85">{props.headline}</p>
       )}
       {props.paths.length > 0 ? (
         <ul

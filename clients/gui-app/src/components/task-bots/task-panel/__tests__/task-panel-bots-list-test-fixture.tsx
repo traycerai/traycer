@@ -30,6 +30,7 @@ import {
   createNotificationIndicatorsStore,
   NotificationIndicatorsContext,
 } from "@/components/notifications/notification-indicator-context";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
@@ -39,7 +40,16 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  chatsAheadOf,
+  type ChatRowsAhead,
+} from "@/stores/epics/open-epic/chats-ahead";
 import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  chatRowAhead,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   CHAT_ARCHIVE_VISIBILITY,
@@ -47,6 +57,7 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import { openSentDraft } from "@/stores/epics/initial-chat-handoff-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -246,11 +257,16 @@ function SuspendPanel(props: { readonly active: boolean }): null {
   return null;
 }
 
-export function mountBotsList(chats: ChatProjection[]): MountedPanel {
+function warmTask(chats: ChatProjection[]): OpenEpicStoreHandle {
   warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST);
+  return handle;
+}
+
+export function mountBotsList(chats: ChatProjection[]): MountedPanel {
+  const handle = warmTask(chats);
   const { chats: chatsSlice, artifacts } = handle.store.getState();
   handle.store.setState({
     snapshotLoaded: true,
@@ -264,6 +280,61 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
     ),
     tree: projectTreeSlice(artifacts, chatsSlice),
   });
+  return mountPanel(handle);
+}
+
+export function chatAhead(
+  chatId: string,
+  patch: Partial<ChatRowsAhead[number]>,
+): ChatRowsAhead[number] {
+  return chatRowAhead(
+    listedChatRecord({
+      chatId,
+      title: `Bot ${chatId}`,
+      parentChatId: null,
+      ownerUserId: OWNER,
+      originHostId: HOST,
+      docResident: false,
+    }),
+    patch,
+  );
+}
+
+/**
+ * The list of a task that holds no chat yet, drawing `rows`, which came ahead
+ * of the task's own list of them; `answer` is that list, saying the same.
+ */
+export function mountBotsListAhead(
+  rows: ChatRowsAhead,
+): MountedPanel & { readonly answer: () => void } {
+  const handle = warmTask([]);
+  const ahead = chatsAheadOf(rows, true, OWNER, HOST);
+  if (ahead === null) throw new Error("the rows are not the person's own");
+  handle.store.getState().showChatsAhead(ahead, {
+    word: () => "open",
+    subscribe: () => () => undefined,
+  });
+  return {
+    ...mountPanel(handle),
+    answer: () => {
+      act(() => {
+        const { chats, chatRecordStarters, artifacts } = ahead.read(
+          handle.store.getState(),
+        );
+        handle.store.setState({
+          chats,
+          chatRecordStarters,
+          tree: projectTreeSlice(artifacts, chats),
+          chatRecordListAuthoritative: true,
+          snapshotLoaded: true,
+          permissionRole: "owner",
+        });
+      });
+    },
+  };
+}
+
+function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
   botsListState.tabId = useEpicCanvasStore
     .getState()
     .openEpicTab(EPIC_ID, "Task");
@@ -286,13 +357,17 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
                         value={botsListState.connectors}
                       >
                         <Scroller>
-                          <Panel />
+                          <ChatsAheadScope>
+                            <Panel />
+                          </ChatsAheadScope>
                         </Scroller>
                       </BotConnectorSettingsClientContext>
                     )}
                     <SuspendPanel active={state === "suspended"} />
                   </Suspense>
-                  <BotSettingsDialogMount epicId={EPIC_ID} />
+                  <HostRuntimeTestProvider>
+                    <BotSettingsDialogMount epicId={EPIC_ID} />
+                  </HostRuntimeTestProvider>
                 </TooltipsSuppressedProvider>
               </TooltipProvider>
             </DndContext>

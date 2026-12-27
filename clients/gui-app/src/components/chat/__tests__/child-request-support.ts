@@ -91,10 +91,10 @@ export function setRequests(
 /** An `request.opened` row naming `chatId`'s request, open unless `resolvedAt`. */
 export function requestRow(input: {
   readonly chatId: string;
-  readonly requestKind: "input" | "permission";
+  readonly requestKind: "input" | "permission" | "secret";
   readonly epicId: string;
   readonly resolvedAt: number | null;
-}): HostNotificationFeedEntry {
+}): Extract<HostNotificationFeedEntry, { kind: "request.opened" }> {
   const id = `row-${input.chatId}-${input.requestKind}-${input.epicId}`;
   return {
     id,

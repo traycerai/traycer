@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +16,10 @@ import {
   type CliSignInHandle,
 } from "../cli-host-tokens";
 import { nextCasePerson } from "./case-person-test-support";
+import {
+  disposeAndRemoveCredentialsDirectory,
+  type CredentialsDisposable,
+} from "./credentials-reserve-test-support";
 
 // Two token sessions of one person for one host process, over the real token
 // path and a real credentials file, against a scripted authn. One session's
@@ -148,15 +152,20 @@ beforeEach(async () => {
   credentialsFile.path = join(workDir, "credentials");
 });
 
+const createdDisposables: CredentialsDisposable[] = [];
+
 afterEach(async () => {
+  const dir = workDir;
+  workDir = "";
   processReleasedHosts.forgetAll();
-  credentialsFile.path = "";
-  await rm(workDir, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 50,
-  });
+  try {
+    await disposeAndRemoveCredentialsDirectory(
+      dir,
+      createdDisposables.splice(0),
+    );
+  } finally {
+    credentialsFile.path = "";
+  }
 });
 
 /** The host-only token an answer hands the caller, or null for a failure. */
@@ -178,6 +187,7 @@ async function sessionOverFile(): Promise<{
     { token: SIGN_IN, authnBaseUrl: "https://authn.test", userId },
     null,
   );
+  createdDisposables.push(handle);
   return {
     tokens: handle.tokens,
     readFile: () => handle.revalidator.adoptStoredSignIn(),
@@ -192,6 +202,7 @@ describe("a refused mint whose stored sign-in moved on while a sibling session b
     readonly boughtByY: CliHostBearer;
   }> {
     const other = createCliCredentialsStore();
+    createdDisposables.push(other);
     await other.signIn(credentialsOf(SIGN_IN), false, null);
     processReleasedHosts.observeInstance(hostId, "boot-1");
     const x = await sessionOverFile();
@@ -217,6 +228,7 @@ describe("a refused mint whose stored sign-in moved on while a sibling session b
     } finally {
       x.dispose();
       y.dispose();
+      other.dispose();
     }
   }
 

@@ -14,6 +14,7 @@ import {
   type FormAuthn,
 } from "./custom-connector-form-test-support";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 const EMPTY = { servers: [], secrets: [], host: {} };
@@ -27,6 +28,93 @@ function createdPaths(fake: FormAuthn): string[] {
 }
 
 describe("Adding a custom connector", () => {
+  it("blocks an impossible team sign-in on Add and Enter, and clears the block when the choice or header changes", async () => {
+    const fake = mountFormAuthn(EMPTY);
+    fake.check = () => checked({ signIn: "none" });
+    fake.render();
+    await openForm();
+    paste(ADDRESS.replace(/^https:/u, "http:"));
+    await waitFor(() => expect(fake.checks()).toHaveLength(1));
+    await userEvent.click(dialog().getByRole("radio", { name: "No login" }));
+    press("+ Add header");
+    type(field("Header name"), "X-Workspace");
+    type(field("Header value"), "acme");
+
+    const warning = dialog().getByText("Won’t work with this address");
+    const add = dialog().getByRole("button", { name: "Add" });
+    const warningId = warning.getAttribute("id");
+    expect(warningId).not.toBeNull();
+    expect(add.getAttribute("aria-describedby")?.split(/\s+/u)).toContain(
+      warningId,
+    );
+    expect(
+      add.matches(":disabled") || add.getAttribute("aria-disabled") === "true",
+    ).toBe(true);
+
+    fireEvent.click(add);
+    fireEvent.keyDown(addressBox(), { key: "Enter" });
+    expect(fake.saves()).toEqual([]);
+    expect(fake.checks()).toHaveLength(1);
+
+    await userEvent.click(
+      dialog().getByRole("radio", { name: "Browser login" }),
+    );
+    expect(dialog().queryByText("Won’t work with this address")).toBeNull();
+    expect(
+      add.matches(":disabled") || add.getAttribute("aria-disabled") === "true",
+    ).toBe(false);
+
+    await userEvent.click(dialog().getByRole("radio", { name: "No login" }));
+    expect(dialog().getByText("Won’t work with this address")).toBeTruthy();
+    await userEvent.click(
+      dialog().getByRole("button", { name: "Remove header" }),
+    );
+    expect(dialog().queryByText("Won’t work with this address")).toBeNull();
+    expect(
+      add.matches(":disabled") || add.getAttribute("aria-disabled") === "true",
+    ).toBe(false);
+  });
+
+  it.each([
+    {
+      name: "a sandbox-only sign-in",
+      address: ADDRESS,
+      signIn: "API key",
+    },
+    {
+      name: "an unchecked local address",
+      address: "http://127.0.0.1:4317/mcp",
+      signIn: "No login",
+    },
+  ])("allows Add for $name", async ({ address, signIn }) => {
+    const fake = mountFormAuthn(EMPTY);
+    fake.check = () => checked({ signIn: "none", accepted: true, tools: 1 });
+    fake.render();
+    await openForm();
+    paste(address);
+    if (!address.startsWith("http://127.0.0.1"))
+      await waitFor(() => expect(fake.checks()).toHaveLength(1));
+    await userEvent.click(dialog().getByRole("radio", { name: signIn }));
+    if (signIn === "API key") {
+      type(field("API key"), KEY);
+      expect(
+        dialog().getByText("Works in sandboxes, not on computers"),
+      ).toBeTruthy();
+    } else {
+      expect(dialog().getByText("Not checked yet")).toBeTruthy();
+    }
+    const add = dialog().getByRole("button", { name: "Add" });
+    expect(
+      add.matches(":disabled") || add.getAttribute("aria-disabled") === "true",
+    ).toBe(false);
+    press("Add");
+
+    expect(await screen.findByText(/connected|added/iu)).toBeTruthy();
+    if (address.startsWith("http://127.0.0.1"))
+      expect(fake.checks()).toEqual([]);
+    expect(fake.saves()).toHaveLength(1);
+  });
+
   it("asks about a pasted address once, tries the key, creates it in one request and says the tool count", async () => {
     const fake = mountFormAuthn(EMPTY);
     fake.check = (body) =>

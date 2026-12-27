@@ -77,6 +77,7 @@ import {
   useAnchoredDraftStore,
   type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import {
@@ -565,6 +566,27 @@ describe("<MenuCommandListener />", () => {
     // before the port itself, so the property is now
     // structural - there is no picker for a command to open, and a revival
     // would have to re-add the capability to `IRunnerHost` first.
+  });
+
+  it("opens the What's New tour over the app, and not before the app shows", () => {
+    const menu = createMenu();
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <RunnerHostProvider runnerHost={createRunnerHost(menu)}>
+          <MenuCommandListener />
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    const phase = () => useWhatsNewStore.getState().phase;
+
+    useWhatsNewStore.setState({ phase: "undecided" });
+    act(() => menu.emit("app.whatsNew"));
+    expect(phase()).toBe("undecided");
+
+    act(() => useWhatsNewStore.getState().close());
+    act(() => menu.emit("app.whatsNew"));
+    expect(phase()).toBe("over-app");
+    act(() => useWhatsNewStore.getState().close());
   });
 
   it("opens the shared sign-out question when native sign-out fails", async () => {

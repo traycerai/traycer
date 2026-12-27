@@ -20,6 +20,7 @@ import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -1028,6 +1029,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
       defaultPick: PERSONAL_PICK,
     });
     scopeOverrides.current = { client: null };
+    globalScopeOverrides.current = { client: null };
   });
 
   async function renderRail(): Promise<void> {
@@ -1047,6 +1049,44 @@ describe("<SettingsSidebar /> Environment pick", () => {
   function environmentRows(): string[] {
     return rowsBetween("Environment", null);
   }
+
+  it("labels the local Hosts sidebar row from its host platform", async () => {
+    for (const [platform, label] of [
+      ["darwin-arm64", "This Mac"],
+      ["win32-x64", "This computer"],
+      ["linux-x64", "This computer"],
+      [null, "This computer"],
+    ] as const) {
+      cleanup();
+      const local = hostScopeOptionFixture({
+        hostId: "target-local",
+        name: "Target computer",
+        platform,
+        isLocalMachine: true,
+      });
+      const viewer = hostScopeOptionFixture({
+        hostId: "viewer-mac",
+        name: "Viewer Mac",
+        platform: "darwin-arm64",
+        isLocalMachine: false,
+      });
+      globalScopeOverrides.current = { hosts: [local, viewer] };
+      useSettingsEnvironmentPickStore.setState({
+        pick: {
+          kind: "local",
+          hostId: local.hostId,
+          hostName: local.name,
+        },
+        defaultPick: PERSONAL_PICK,
+      });
+
+      await renderRail();
+
+      expect(
+        screen.getByTestId("settings-hosts-sidebar-meta").textContent,
+      ).toBe(label);
+    }
+  });
 
   const PERSONAL_ROWS = [
     "Hosts",

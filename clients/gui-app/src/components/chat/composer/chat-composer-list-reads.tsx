@@ -31,9 +31,8 @@ interface ChatComposerListReadsProps {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   /** The next turn runs on a sandbox that rests, not on the tab's host. */
   readonly resting: boolean;
-  /** No saved settings yet, and the toolbar not on them yet. */
-  readonly settingsUnknown: boolean;
-  readonly settingsPending: boolean;
+  /** The chat's host still asks whether the reader may open it. */
+  readonly awaitsAccess: boolean;
   readonly runWorkingDirectory: string | null;
   readonly mentionRoots: ReadonlyArray<string>;
 }
@@ -58,9 +57,9 @@ export function ChatComposerListReads(
 }
 
 function AskForLists(props: ChatComposerListReadsProps): ReactNode {
-  const { toolbarStore, hostClient, resting, settingsPending } = props;
-  const toolbarClient = props.settingsUnknown ? null : hostClient;
-  const commandsClient = settingsPending ? null : hostClient;
+  const { toolbarStore, hostClient, resting } = props;
+  // An agent's own commands are read by starting it, which waits for the yes.
+  const commandsClient = props.awaitsAccess ? null : hostClient;
   const runClient = resting ? null : commandsClient;
   const visible = usePaneVisible();
   const toolbarAsks = useDeferredStart(useSurfaceActivity() && visible);
@@ -70,10 +69,10 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
   const selection = useStore(toolbarStore, (state) => state.selection);
   const selectedModel = useStore(toolbarStore, (state) => state.selectedModel);
   const cloudModels = resting && selection.harnessId === "traycer";
-  useProvidersListForClient(toolbarClient, toolbar);
-  useGuiHarnessesQueryForClient(toolbarClient, toolbar);
+  useProvidersListForClient(hostClient, toolbar);
+  useGuiHarnessesQueryForClient(hostClient, toolbar);
   const asksHostModels = toolbarAsks && !cloudModels;
-  useGuiHarnessModelsQueryForClient(toolbarClient, selection.harnessId, null, {
+  useGuiHarnessModelsQueryForClient(hostClient, selection.harnessId, null, {
     profileId: selection.profileId,
     enabled: asksHostModels,
     subscribed: asksHostModels,

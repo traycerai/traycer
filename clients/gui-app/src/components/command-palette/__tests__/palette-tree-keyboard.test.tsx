@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import {
   cleanup,
   fireEvent,
@@ -56,81 +56,47 @@ function baseItem(id: string, label: string): CommandItem {
   };
 }
 
-function renderTree(id: "open:agents" | "open:artifacts"): void {
-  const items: ReadonlyArray<CommandItem> =
-    id === "open:agents"
-      ? [
-          {
-            ...baseItem("root", "Root"),
-            agentTreeRow: {
-              nodeId: "root",
-              depth: 0,
-              ancestorIds: [],
-              hasChildren: true,
-              activity: "idle",
-            },
-          },
-          {
-            ...baseItem("child", "Child"),
-            agentTreeRow: {
-              nodeId: "child",
-              depth: 1,
-              ancestorIds: ["root"],
-              hasChildren: true,
-              activity: "idle",
-            },
-          },
-          {
-            ...baseItem("grandchild", "Grandchild"),
-            agentTreeRow: {
-              nodeId: "grandchild",
-              depth: 2,
-              ancestorIds: ["root", "child"],
-              hasChildren: false,
-              activity: "idle",
-            },
-          },
-        ]
-      : [
-          {
-            ...baseItem("root", "Root"),
-            artifactTreeRow: {
-              epicId: "epic-1",
-              nodeId: "root",
-              depth: 0,
-              ancestorIds: [],
-              hasChildren: true,
-              kind: "story",
-              status: 1,
-            },
-          },
-          {
-            ...baseItem("child", "Child"),
-            artifactTreeRow: {
-              epicId: "epic-1",
-              nodeId: "child",
-              depth: 1,
-              ancestorIds: ["root"],
-              hasChildren: true,
-              kind: "story",
-              status: 1,
-            },
-          },
-          {
-            ...baseItem("grandchild", "Grandchild"),
-            artifactTreeRow: {
-              epicId: "epic-1",
-              nodeId: "grandchild",
-              depth: 2,
-              ancestorIds: ["root", "child"],
-              hasChildren: false,
-              kind: "ticket",
-              status: 0,
-            },
-          },
-        ];
+function renderArtifactTree(): void {
+  const items: ReadonlyArray<CommandItem> = [
+    {
+      ...baseItem("root", "Root"),
+      artifactTreeRow: {
+        epicId: "epic-1",
+        nodeId: "root",
+        depth: 0,
+        ancestorIds: [],
+        hasChildren: true,
+        kind: "story",
+        status: 1,
+      },
+    },
+    {
+      ...baseItem("child", "Child"),
+      artifactTreeRow: {
+        epicId: "epic-1",
+        nodeId: "child",
+        depth: 1,
+        ancestorIds: ["root"],
+        hasChildren: true,
+        kind: "story",
+        status: 1,
+      },
+    },
+    {
+      ...baseItem("grandchild", "Grandchild"),
+      artifactTreeRow: {
+        epicId: "epic-1",
+        nodeId: "grandchild",
+        depth: 2,
+        ancestorIds: ["root", "child"],
+        hasChildren: false,
+        kind: "ticket",
+        status: 0,
+      },
+    },
+  ];
   const subpage: CommandSubpage = {
-    id,
+    id: "open:artifacts",
     title: "Tree",
     useItems: () => items,
   };
@@ -150,25 +116,20 @@ function renderTree(id: "open:agents" | "open:artifacts"): void {
 
 afterEach(() => cleanup());
 
-describe.each(["open:agents", "open:artifacts"] as const)(
-  "%s keyboard tree navigation",
-  (id) => {
-    it("expands with ArrowRight and collapses with ArrowLeft", () => {
-      renderTree(id);
-      expect(screen.queryByText("Grandchild")).toBeNull();
-      const input = screen.getByRole("combobox");
-      fireEvent.keyDown(input, { key: "ArrowDown" });
-      fireEvent.keyDown(input, { key: "ArrowRight" });
-      expect(screen.getByText("Grandchild")).toBeTruthy();
-      fireEvent.keyDown(input, { key: "ArrowLeft" });
-      expect(screen.queryByText("Grandchild")).toBeNull();
-    });
-  },
-);
+it("expands an artifact branch with ArrowRight and collapses it with ArrowLeft", () => {
+  renderArtifactTree();
+  expect(screen.queryByText("Grandchild")).toBeNull();
+  const input = screen.getByRole("combobox");
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  fireEvent.keyDown(input, { key: "ArrowRight" });
+  expect(screen.getByText("Grandchild")).toBeTruthy();
+  fireEvent.keyDown(input, { key: "ArrowLeft" });
+  expect(screen.queryByText("Grandchild")).toBeNull();
+});
 
 it("scopes tree arrows to the command surface receiving the key", () => {
-  renderTree("open:agents");
-  renderTree("open:agents");
+  renderArtifactTree();
+  renderArtifactTree();
   const [firstInput] = screen.getAllByRole("combobox");
   fireEvent.keyDown(firstInput, { key: "ArrowDown" });
   fireEvent.keyDown(firstInput, { key: "ArrowRight" });

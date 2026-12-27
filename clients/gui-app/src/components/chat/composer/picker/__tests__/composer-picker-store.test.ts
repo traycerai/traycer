@@ -31,6 +31,8 @@ const FILE_MENTION: FileMentionAttachment = {
   relPath: "src/lib/auth.ts",
   absolutePath: "/repo/src/lib/auth.ts",
   workspacePath: "/repo",
+  hostId: null,
+  hostName: null,
   label: "auth.ts",
   description: "src/lib",
 };

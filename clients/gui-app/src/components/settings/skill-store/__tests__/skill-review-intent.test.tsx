@@ -1,11 +1,9 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { notifyManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
-import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import type { SkillListAnswer } from "@/hooks/skill-store/use-skill-store-reads";
-import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -13,6 +11,7 @@ import {
   armSkillReviewOpenIntent,
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntentStore,
+  type SkillOpened,
 } from "@/stores/tabs/settings-open-intent-store";
 import {
   SIGNED_IN_USER,
@@ -20,18 +19,20 @@ import {
   byPerson,
   deletedSkill,
   findListRow,
+  findNotice,
   historyVersion,
   listedSkill,
   minutesAgo,
   mountSkillsPage,
   needsApprovalRowButton,
   needsApprovalRowButtons,
+  noticeIsShown,
+  openNeedsApproval,
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
-  openNeedsApproval,
-  openPageTab,
+  type MountedSkillsPage,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -45,129 +46,7 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 const ENVIRONMENT_ID = "env-a";
 const CHANGED = "This changed while you were looking.";
 const REFUSED = /^Couldn't read .+'s skills\.$/;
-const reviewConfirmation = vi.hoisted(() => ({
-  answer: null as SkillListAnswer | null,
-  onConfirmation: null as
-    | ((answer: Promise<SkillListAnswer | undefined>) => void)
-    | null,
-}));
-
-vi.mock("@/hooks/skill-store/use-skill-store-reads", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/skill-store/use-skill-store-reads")
-    >();
-  return {
-    ...actual,
-    // Keep the confirmation answer independent of the page's displayed list.
-    useConfirmedSkillList: (environmentId: string) => {
-      const confirm = actual.useConfirmedSkillList(environmentId);
-      return (reviewId: number, stillAsked: () => boolean) => {
-        const answer = reviewConfirmation.answer;
-        const confirmation =
-          answer === null
-            ? confirm(reviewId, stillAsked)
-            : Promise.resolve(stillAsked() ? answer : undefined);
-        reviewConfirmation.onConfirmation?.(confirmation);
-        return confirmation;
-      };
-    },
-  };
-});
-
-interface PendingList {
-  readonly generation: number;
-  release(): void;
-}
-
-const pendingLists: PendingList[] = [];
-let listGeneration = 0;
-let holdLists = false;
-let refusing = false;
-const listRequestWaiters: Array<() => void> = [];
-
-function waitForListRequest(): Promise<void> {
-  return new Promise((resolve) => listRequestWaiters.push(resolve));
-}
-
-function signalListRequest(): void {
-  listRequestWaiters.shift()?.();
-}
-
-function observeListRequests(
-  harness: TeamPageHarness,
-  shell: SkillStoreShell,
-): void {
-  const skillsRequest = vi.spyOn(harness.auth, "skillsRequest");
-  skillsRequest.mockImplementation(async (route, body) => {
-    if (route === "list") signalListRequest();
-    return shell.request(route, body);
-  });
-}
-
-function waitForQueryCache(
-  queryClient: QueryClient,
-  queryKey: readonly unknown[],
-  ready: () => boolean,
-): Promise<void> {
-  if (ready()) return Promise.resolve();
-  const serializedKey = JSON.stringify(queryKey);
-  return new Promise((resolve) => {
-    let unsubscribe = (): void => {};
-    let done = false;
-    const check = (): void => {
-      if (done || !ready()) return;
-      done = true;
-      unsubscribe();
-      resolve();
-    };
-    unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-      if (JSON.stringify(event.query.queryKey) === serializedKey) check();
-    });
-    check();
-  });
-}
-
-function queryReadProgress(
-  queryClient: QueryClient,
-  queryKey: readonly unknown[],
-): { dataUpdateCount: number; errorUpdateCount: number } {
-  const state = queryClient.getQueryState(queryKey);
-  return {
-    dataUpdateCount: state?.dataUpdateCount ?? 0,
-    errorUpdateCount: state?.errorUpdateCount ?? 0,
-  };
-}
-
-function waitForQueryRead(
-  queryClient: QueryClient,
-  queryKey: readonly unknown[],
-  previous: { dataUpdateCount: number; errorUpdateCount: number },
-): Promise<void> {
-  return waitForQueryCache(queryClient, queryKey, () => {
-    const state = queryClient.getQueryState(queryKey);
-    return (
-      state?.fetchStatus === "idle" &&
-      (state.dataUpdateCount > previous.dataUpdateCount ||
-        state.errorUpdateCount > previous.errorUpdateCount)
-    );
-  });
-}
-
-function waitForConfirmationRead(
-  queryClient: QueryClient,
-  reviewId: number,
-): Promise<void> {
-  const queryKey = skillStoreQueryKeys.reviewConfirmation(
-    SIGNED_IN_USER,
-    ENVIRONMENT_ID,
-    reviewId,
-  );
-  return waitForQueryRead(queryClient, queryKey, {
-    dataUpdateCount: 0,
-    errorUpdateCount: 0,
-  });
-}
+const LIST_KEY = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
 
 function skillWith(waiting: ListedSkill["waiting"]): ListedSkill {
   return listedSkill({
@@ -222,12 +101,13 @@ function shellWith(waiting: ListedSkill["waiting"]): SkillStoreShell {
   return shell;
 }
 
-function answeredList(skills: readonly ListedSkill[]): SkillsRequestResult {
-  return {
-    kind: "answered",
-    status: 200,
-    text: JSON.stringify({ newSkillsMode: "self_evolving", skills }),
-  };
+/** {@link shellWith}, with Draft and the change waiting on it beside Notes. */
+function shellWithDraft(notes: ListedSkill["waiting"]): SkillStoreShell {
+  const shell = shellWith(notes);
+  shell.skills = [draftWith([DRAFT_CHANGE]), skillWith(notes)];
+  shell.addVersion("dv1", { "SKILL.md": "old draft\n" }, {});
+  shell.addVersion("d1", { "SKILL.md": "new draft\n" }, { name: "draft" });
+  return shell;
 }
 
 /** The store's answer once the person has lost their seat in the team. */
@@ -238,330 +118,348 @@ const REFUSED_LIST: SkillsRequestResult = {
 };
 
 /**
- * List answers are fixed when the call starts. A read already in flight keeps
- * the list or refusal it asked for, and one that starts afterwards sees the
- * store as it is now.
+ * Holds every read of `route` sent from here on until the case lets it answer.
+ * Each answers what the store held when it was sent, so a read on its way keeps
+ * the list, or the refusal, that it asked for.
  */
-function holdSnapshots(harness: TeamPageHarness, shell: SkillStoreShell): void {
-  const skillsRequest = vi.spyOn(harness.auth, "skillsRequest");
-  skillsRequest.mockImplementation(async (route, body) => {
-    if (route !== "list") return shell.request(route, body);
-    const skills = shell.skills.map((skill) => ({
-      ...skill,
-      waiting: [...skill.waiting],
-    }));
-    const answer = refusing ? REFUSED_LIST : answeredList(skills);
-    const generation = listGeneration;
-    signalListRequest();
-    if (!holdLists) return answer;
-    return new Promise((resolve) => {
-      pendingLists.push({ generation, release: () => resolve(answer) });
+function holdReads(
+  mounted: MountedSkillsPage,
+  route: "list" | "deleted",
+): Array<() => Promise<void>> {
+  const { harness, shell } = mounted;
+  const held: Array<() => Promise<void>> = [];
+  vi.spyOn(harness.auth, "skillsRequest").mockImplementation((asked, body) => {
+    if (asked !== route) return shell.request(asked, body);
+    const sent: SkillsRequestResult = shell.failing.get(route) ?? {
+      kind: "answered",
+      status: 200,
+      text: JSON.stringify(
+        route === "list"
+          ? { newSkillsMode: "self_evolving", skills: shell.skills }
+          : { skills: shell.deleted },
+      ),
+    };
+    const released = Promise.withResolvers<SkillsRequestResult>();
+    held.push(async () => {
+      await act(async () => {
+        released.resolve(sent);
+        // Every step from the answer to the page is a microtask, so all of
+        // them have run by the next task.
+        await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+      });
     });
+    return released.promise;
   });
+  return held;
 }
 
-async function releaseGeneration(generation: number): Promise<void> {
-  const ready = pendingLists.filter((call) => call.generation === generation);
-  await act(async () => {
-    for (const call of ready) {
-      pendingLists.splice(pendingLists.indexOf(call), 1);
-      call.release();
-    }
-    await Promise.resolve();
-  });
+function ask(skillId: string, opens: SkillOpened): void {
+  act(() =>
+    armSkillReviewOpenIntent({
+      environmentId: ENVIRONMENT_ID,
+      skillId,
+      opens,
+    }),
+  );
 }
 
-function armNotes(): void {
-  armSkillReviewOpenIntent({
-    environmentId: ENVIRONMENT_ID,
-    skillId: "notes",
-    opens: { kind: "review", version: "w1" },
-  });
+function askNotesReview(): void {
+  ask("notes", { kind: "review", version: "w1" });
 }
 
-async function openDeleted(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("tab", { name: "Deleted" }));
-  expect(await screen.findByText("Nothing removed.")).toBeTruthy();
+/** Waits for a read to be sent after the first `before` of them. */
+async function sentAfter(
+  reads: readonly unknown[],
+  before: number,
+): Promise<void> {
+  await waitFor(() => expect(reads.length).toBeGreaterThan(before));
+}
+
+/** Lets every held read answer, in the order they were sent. */
+async function answerAll(
+  reads: ReadonlyArray<() => Promise<void>>,
+): Promise<void> {
+  for (const answer of reads) await answer();
+}
+
+/** A notice is drawn after it is raised, so one raised here shows that no earlier one is still on its way. */
+async function expectNoChangedNotice(): Promise<void> {
+  act(() => {
+    toast("Drawn after the rest.");
+  });
+  await findNotice("Drawn after the rest.");
+  expect(noticeIsShown(CHANGED)).toBe(false);
+}
+
+async function openHistoryTab(user: UserEvent): Promise<void> {
+  await user.click(screen.getByRole("tab", { name: "History" }));
+  expect(
+    await screen.findByText("No changes in the last 30 days."),
+  ).toBeTruthy();
+}
+
+/** The tab is behind the dialog that opened over it, so hidden from roles. */
+function selectedBehindDialog(tab: RegExp): string | null {
+  return screen
+    .getByRole("tab", { name: tab, hidden: true })
+    .getAttribute("aria-selected");
+}
+
+async function mountRead(shell: SkillStoreShell): Promise<MountedSkillsPage> {
+  const mounted = mountSkillsPage(shell, "team", "admin");
+  await screen.findByRole("searchbox", { name: "Search skills" });
+  return mounted;
 }
 
 afterEach(() => {
-  reviewConfirmation.answer = null;
-  reviewConfirmation.onConfirmation = null;
-  holdLists = false;
-  refusing = false;
-  for (const call of pendingLists.splice(0)) call.release();
-  for (const resolve of listRequestWaiters.splice(0)) resolve();
-  listGeneration = 0;
   unmountSkillsPage();
   resetSettingsOpenIntentForTests();
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
 });
 
-/**
- * Draft is decided and its review closed while that decision is on its way;
- * then the bell opens Notes, whose change the store no longer offers this
- * person (`notes`). The confirmation reads before the store has the Draft
- * decision, and the decision lands while it is out.
- */
-async function decideDraftWhileNotesIsConfirmed(
-  notes: "gone" | "refused",
-): Promise<void> {
-  const user = userEvent.setup();
-  const shell = shellWith([CHANGE]);
-  shell.skills = [draftWith([DRAFT_CHANGE]), skillWith([CHANGE])];
-  shell.addVersion("dv1", { "SKILL.md": "old draft\n" }, {});
-  shell.addVersion("d1", { "SKILL.md": "new draft\n" }, { name: "draft" });
-  const mounted = mountSkillsPage(shell, "team", "admin");
-  const strip = await openNeedsApproval();
-  const releaseWrite = shell.hold("write");
-  await user.click(needsApprovalRowButton(strip, "draft", false));
-  const review = await screen.findByRole("dialog", { name: "draft" });
-  await within(review).findByText("Proposed");
-  await user.click(within(review).getByRole("button", { name: "Accept" }));
-  await waitFor(() => expect(shell.writes()).toHaveLength(1));
-  await user.click(within(review).getByRole("button", { name: "Close" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-  shell.skills = [draftWith([DRAFT_CHANGE]), skillWith([])];
-  refusing = notes === "refused";
-  holdSnapshots(mounted.harness, shell);
-  holdLists = true;
-  const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
-  const confirmationRead = waitForConfirmationRead(
-    mounted.harness.queryClient,
-    reviewId,
-  );
-  const requestArrived = waitForListRequest();
-  act(() => armNotes());
-  await requestArrived;
-  shell.skills = [draftWith([]), skillWith([])];
-  listGeneration = 1;
-  releaseWrite();
-  await waitFor(() =>
-    expect(needsApprovalRowButtons(strip, false)).toHaveLength(1),
-  );
-  await releaseGeneration(0);
-  await confirmationRead;
-}
-
-describe("a review opened from the bell onto the Skills page", () => {
-  it("opens the review from Deleted when that version is still waiting", async () => {
+describe("what the bell or a chat's card asks the Skills page to open", () => {
+  it("opens a review the page's list holds before any list answer arrives, on one list request", async () => {
     const user = userEvent.setup();
-    mountSkillsPage(shellWith([CHANGE]), "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    await openDeleted(user);
+    const mounted = await mountRead(shellWith([CHANGE]));
+    await openHistoryTab(user);
+    const lists = holdReads(mounted, "list");
 
-    act(() => armNotes());
+    askNotesReview();
 
-    expect(
-      screen
-        .getByRole("tab", { name: /^Needs approval/ })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
     const review = await screen.findByRole("dialog", { name: "notes" });
-    expect(review).toBeTruthy();
-    expect(screen.queryByText(CHANGED)).toBeNull();
+    expect(selectedBehindDialog(/^Needs approval/)).toBe("true");
+    expect(lists).toHaveLength(1);
+    await lists[0]();
+    expect(screen.getByRole("dialog", { name: "notes" })).toBe(review);
+    expect(lists).toHaveLength(1);
   });
 
-  it("says the change went away when Deleted was open and the version is gone", async () => {
+  it("joins the list read a page mounted for the ask has begun", async () => {
     const user = userEvent.setup();
-    const shell = shellWith([CHANGE]);
-    mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    await openDeleted(user);
-    shell.skills = [skillWith([])];
-
-    act(() => armNotes());
-
-    expect(
-      screen
-        .getByRole("tab", { name: /^Needs approval/ })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("opens nothing when the confirmation read fails", async () => {
-    const user = userEvent.setup();
-    const shell = shellWith([CHANGE]);
-    const mounted = mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    await openDeleted(user);
-    shell.failing.set("list", { kind: "no_response" });
-    const release = shell.hold("list");
-    observeListRequests(mounted.harness, shell);
-    const requestArrived = waitForListRequest();
-    const confirmation = Promise.withResolvers<SkillListAnswer | undefined>();
-    reviewConfirmation.onConfirmation = confirmation.resolve;
-
-    act(() => armNotes());
-    await requestArrived;
-    await act(async () => {
-      release();
-      await confirmation.promise;
+    const mounted = await mountRead(shellWith([CHANGE]));
+    // The app keeps a list it has read; the harness drops it with the page.
+    mounted.harness.queryClient.setQueryDefaults(LIST_KEY, {
+      gcTime: Number.POSITIVE_INFINITY,
     });
+    await openHistoryTab(user);
+    act(() => useSettingsEnvironmentPickStore.setState({ pick: null }));
+    expect(screen.queryByRole("tab", { name: "History" })).toBeNull();
+    const lists = holdReads(mounted, "list");
 
-    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByText(CHANGED)).toBeNull();
-  });
-
-  it("opens a change the confirmation finds when the page's list is from before it was proposed", async () => {
-    const shell = shellWith([]);
-    mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    shell.skills = [skillWith([CHANGE])];
-
-    act(() => armNotes());
+    act(() => {
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "team", environmentId: ENVIRONMENT_ID },
+      });
+      askNotesReview();
+    });
 
     expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
-    expect(screen.queryByText(CHANGED)).toBeNull();
+    expect(lists).toHaveLength(1);
   });
 
-  it("expires the confirmed review on an equal page-list write in the same millisecond", async () => {
-    const shell = shellWith([]);
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1);
-    try {
-      const mounted = mountSkillsPage(shell, "team", "admin");
-      const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
-      await screen.findByRole("searchbox", { name: "Search skills" });
-      await waitForQueryCache(mounted.harness.queryClient, listKey, () => {
-        const state = mounted.harness.queryClient.getQueryState(listKey);
-        return state?.status === "success" && state.dataUpdateCount === 1;
-      });
-      const displayed =
-        mounted.harness.queryClient.getQueryData<SkillListAnswer>(listKey);
-      if (displayed === undefined || displayed === null)
-        throw new Error("the Skills page did not load its displayed list");
-      reviewConfirmation.answer = skillListSchema.parse({
-        newSkillsMode: "self_evolving",
-        skills: [skillWith([CHANGE])],
-      });
-
-      act(() => armNotes());
-      expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
-      await act(async () => {
-        await mounted.harness.queryClient.fetchQuery<SkillListAnswer>({
-          queryKey: listKey,
-          queryFn: () => Promise.resolve(displayed),
-        });
-      });
-      expect(mounted.harness.queryClient.getQueryState(listKey)).toMatchObject({
-        dataUpdateCount: 2,
-        dataUpdatedAt: 1,
-      });
-      expect(mounted.harness.queryClient.getQueryData(listKey)).toBe(displayed);
-      expect(await screen.findByText(CHANGED)).toBeTruthy();
-      expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
-    } finally {
-      clock.mockRestore();
-    }
-  });
-
-  it("keeps a list that reached the page after the press over the confirmation", async () => {
+  it("opens once the page's own first read lands, with one list request in all", async () => {
     const shell = shellWith([CHANGE]);
-    const mounted = mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    holdSnapshots(mounted.harness, shell);
-    holdLists = true;
-    const firstRequest = waitForListRequest();
-    const firstConfirmationId =
-      useSettingsOpenIntentStore.getState().lastId + 1;
-    const firstConfirmation = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      firstConfirmationId,
-    );
-    act(() => armNotes());
-    await firstRequest;
-    shell.skills = [skillWith([])];
-    listGeneration = 1;
-    const secondRequest = waitForListRequest();
-    window.dispatchEvent(new Event("focus"));
-    await secondRequest;
+    const release = shell.hold("list");
+    mountSkillsPage(shell, "team", "admin");
 
-    await releaseGeneration(1);
-    expect(await screen.findByText("Nothing waits.")).toBeTruthy();
-    await releaseGeneration(0);
-    await firstConfirmation;
-
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    askNotesReview();
+    await waitFor(() => {
+      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+      expect(shell.callsTo("list")).toHaveLength(1);
+    });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByText("Nothing waits.")).toBeTruthy();
+    release();
+
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(shell.callsTo("list")).toHaveLength(1);
+    await expectNoChangedNotice();
   });
 
-  it("keeps an ordinary skill opened while the bell confirmation is still out", async () => {
+  it.each([
+    {
+      gone: "a skill removed since",
+      opens: { kind: "skill" } as const,
+      after: [] as ListedSkill[],
+    },
+    {
+      gone: "a change decided since",
+      opens: { kind: "review", version: "w1" } as const,
+      after: [skillWith([])],
+    },
+  ])(
+    "opens $gone from the list the page holds, then says it changed",
+    async ({ opens, after }) => {
+      const shell = shellWith([CHANGE]);
+      const mounted = await mountRead(shell);
+      shell.skills = after;
+      const lists = holdReads(mounted, "list");
+
+      ask("notes", opens);
+
+      expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+      await lists[0]();
+      expect(await screen.findByText(CHANGED)).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    },
+  );
+
+  it("waits for a read begun after the ask for a change the held list lacks, then opens it", async () => {
+    const shell = shellWith([]);
+    const mounted = await mountRead(shell);
+    const lists = holdReads(mounted, "list");
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await sentAfter(lists, 0);
+    shell.skills = [skillWith([CHANGE])];
+
+    askNotesReview();
+    await sentAfter(lists, 1);
+    // The read from before the ask answers without the change.
+    await lists[0]();
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await expectNoChangedNotice();
+    await lists[1]();
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    await expectNoChangedNotice();
+  });
+
+  it("opens nothing when that read fails, also once a later one succeeds", async () => {
+    const shell = shellWith([]);
+    const mounted = await mountRead(shell);
+    shell.skills = [skillWith([CHANGE])];
+    const lists = holdReads(mounted, "list");
+    shell.failing.set("list", { kind: "no_response" });
+
+    askNotesReview();
+    await sentAfter(lists, 0);
+    await answerAll(lists);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await expectNoChangedNotice();
+    shell.failing.delete("list");
+    const failed = lists.length;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await sentAfter(lists, failed);
+    await answerAll(lists.slice(failed));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await expectNoChangedNotice();
+  });
+
+  it("opens nothing when the list is refused, neither from a read sent before the press nor once it is admitted again", async () => {
+    const shell = shellWith([]);
+    const mounted = await mountRead(shell);
+    const lists = holdReads(mounted, "list");
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await sentAfter(lists, 0);
+    shell.failing.set("list", REFUSED_LIST);
+
+    askNotesReview();
+    await sentAfter(lists, 1);
+    await lists[1]();
+    expect(await screen.findByText(REFUSED)).toBeTruthy();
+    await lists[0]();
+
+    expect(screen.getByText(REFUSED)).toBeTruthy();
+    expect(screen.queryByRole("table", { name: "Needs approval" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await expectNoChangedNotice();
+    shell.failing.delete("list");
+    shell.skills = [skillWith([CHANGE])];
+    const refused = lists.length;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await sentAfter(lists, refused);
+    await answerAll(lists.slice(refused));
+    expect(screen.getByRole("table", { name: "Needs approval" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await expectNoChangedNotice();
+  });
+
+  it("opens the change asked for when another decision lands while the page reads for it, and keeps that decision", async () => {
     const user = userEvent.setup();
-    const shell = shellWith([CHANGE]);
-    const otherSkill = listedSkill({
-      skillId: "other-skill",
-      shared: "other-v1",
-      inUse: {
-        version: "other-v1",
-        name: "other-skill",
-        description: "Another skill.",
-        places: [{ kind: "environment" }],
-        changedAt: 1_000,
-      },
-    });
-    shell.skills = [skillWith([CHANGE]), otherSkill];
-    shell.addVersion(
-      "other-v1",
-      { "SKILL.md": "Another skill's instructions.\n" },
-      { name: "other-skill" },
-    );
-    const mounted = mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    holdSnapshots(mounted.harness, shell);
-    holdLists = true;
-    const requestArrived = waitForListRequest();
-    const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
-    const confirmationRead = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      reviewId,
-    );
+    const shell = shellWithDraft([]);
+    const mounted = await mountRead(shell);
+    const strip = await openNeedsApproval();
+    const releaseWrite = shell.hold("write");
+    await user.click(needsApprovalRowButton(strip, "draft", false));
+    const review = await screen.findByRole("dialog", { name: "draft" });
+    await within(review).findByText("Proposed");
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(shell.writes()).toHaveLength(1));
+    await user.click(within(review).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    shell.skills = [draftWith([DRAFT_CHANGE]), skillWith([CHANGE])];
+    const lists = holdReads(mounted, "list");
 
-    act(() => armNotes());
-    await requestArrived;
-    await openPageTab("Skills");
-    await user.click(await findListRow("other-skill"));
-    const otherDialog = await screen.findByRole("dialog", {
-      name: "other-skill",
-    });
+    askNotesReview();
+    await sentAfter(lists, 0);
+    // The decision lands first: the store has it for every read sent after.
+    shell.skills = [draftWith([]), skillWith([CHANGE])];
+    const beforeDecision = lists.length;
+    act(() => releaseWrite());
+    await sentAfter(lists, beforeDecision);
+    await expectNoChangedNotice();
+    await answerAll(lists);
 
-    await releaseGeneration(0);
-    await confirmationRead;
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(needsApprovalRowButtons(strip, true)).toHaveLength(1);
+    await expectNoChangedNotice();
+  });
 
-    expect(screen.getByRole("dialog", { name: "other-skill" })).toBe(
-      otherDialog,
-    );
+  it("keeps the newer press when the one before it is still being read for", async () => {
+    const shell = shellWithDraft([]);
+    const mounted = await mountRead(shell);
+    shell.skills = [draftWith([DRAFT_CHANGE]), skillWith([CHANGE])];
+    const lists = holdReads(mounted, "list");
+    askNotesReview();
+    await sentAfter(lists, 0);
+
+    ask("draft", { kind: "review", version: "d1" });
+    const newer = await screen.findByRole("dialog", { name: "draft" });
+    await answerAll(lists);
+
+    expect(screen.getByRole("dialog", { name: "draft" })).toBe(newer);
     expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
-    expect(screen.queryByText(CHANGED)).toBeNull();
+    await expectNoChangedNotice();
   });
 
-  it("keeps a detail's review open when an earlier bell confirmation returns", async () => {
+  it("keeps a skill opened by hand while the page reads for the ask", async () => {
     const user = userEvent.setup();
-    const shell = shellWith([CHANGE]);
-    const otherChange = waitingChange({
-      version: "other-w1",
-      name: "other-skill",
-      by: byBot("Scribe"),
-    });
-    const otherSkill = listedSkill({
+    const shell = shellWith([]);
+    const other = listedSkill({ skillId: "other-skill" });
+    shell.skills = [other];
+    const mounted = await mountRead(shell);
+    shell.skills = [skillWith([]), other];
+    const lists = holdReads(mounted, "list");
+
+    ask("notes", { kind: "skill" });
+    await sentAfter(lists, 0);
+    await user.click(await findListRow("other-skill"));
+    const byHand = await screen.findByRole("dialog", { name: "other-skill" });
+    await answerAll(lists);
+
+    expect(screen.getByRole("dialog", { name: "other-skill" })).toBe(byHand);
+    expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
+    await expectNoChangedNotice();
+  });
+
+  it("keeps a review opened from a skill's dialog while the page reads for the ask", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith([]);
+    const other = listedSkill({
       skillId: "other-skill",
-      shared: "other-v1",
-      inUse: {
-        version: "other-v1",
-        name: "other-skill",
-        description: "Another skill.",
-        places: [{ kind: "environment" }],
-        changedAt: 1_000,
-      },
-      waiting: [otherChange],
+      waiting: [waitingChange({ version: "other-w1", name: "other-skill" })],
     });
-    shell.skills = [skillWith([CHANGE]), otherSkill];
+    shell.skills = [skillWith([]), other];
     shell.addVersion(
-      "other-v1",
+      "other-skill-v1",
       { "SKILL.md": "B's current instructions.\n" },
       { name: "other-skill" },
     );
@@ -570,228 +468,74 @@ describe("a review opened from the bell onto the Skills page", () => {
       { "SKILL.md": "B's waiting proposal.\n" },
       { name: "other-skill" },
     );
-    const mounted = mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
+    const mounted = await mountRead(shell);
     await user.click(await findListRow("other-skill"));
-    const detail = await screen.findByRole("dialog", {
-      name: "other-skill",
-    });
-    expect(
-      await within(detail).findByText("B's current instructions."),
-    ).toBeTruthy();
-
-    holdSnapshots(mounted.harness, shell);
-    holdLists = true;
-    const requestArrived = waitForListRequest();
-    const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
-    const confirmationRead = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      reviewId,
-    );
-    act(() => armNotes());
-    await requestArrived;
+    const detail = await screen.findByRole("dialog", { name: "other-skill" });
+    await within(detail).findByText("B's current instructions.");
+    shell.skills = [skillWith([CHANGE]), other];
+    const lists = holdReads(mounted, "list");
+    askNotesReview();
+    await sentAfter(lists, 0);
 
     await user.click(within(detail).getByRole("button", { name: "Review" }));
     const review = await screen.findByRole("dialog", { name: "other-skill" });
-    expect(await within(review).findByText("Proposed")).toBeTruthy();
-    expect(within(review).getByTestId("diff-patch").textContent).toContain(
-      "B's waiting proposal.",
-    );
-
-    await releaseGeneration(0);
-    await confirmationRead;
+    await within(review).findByText("Proposed");
+    await answerAll(lists);
 
     expect(screen.getByRole("dialog", { name: "other-skill" })).toBe(review);
     expect(within(review).getByTestId("diff-patch").textContent).toContain(
       "B's waiting proposal.",
     );
     expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
+    await expectNoChangedNotice();
   });
 
-  it("clears the page's list when the confirmation is refused, and a read from before the press cannot bring it back", async () => {
-    const shell = shellWith([CHANGE]);
-    const mounted = mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
-    const listProgress = queryReadProgress(
-      mounted.harness.queryClient,
-      listKey,
-    );
-    holdSnapshots(mounted.harness, shell);
-    holdLists = true;
-    const firstRequest = waitForListRequest();
-    window.dispatchEvent(new Event("focus"));
-    await firstRequest;
-    refusing = true;
-    listGeneration = 1;
-
-    const secondRequest = waitForListRequest();
-    const reviewId = useSettingsOpenIntentStore.getState().lastId + 1;
-    const confirmationRead = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      reviewId,
-    );
-    act(() => armNotes());
-    await secondRequest;
-    await releaseGeneration(1);
-    await confirmationRead;
-
-    expect(await screen.findByText(REFUSED)).toBeTruthy();
-    // The read from before the press, which the refusal dropped, answers
-    // last.
-    await releaseGeneration(0);
-    await waitForQueryRead(mounted.harness.queryClient, listKey, listProgress);
-
-    expect(screen.getByText(REFUSED)).toBeTruthy();
-    expect(
-      screen.queryByRole("searchbox", { name: "Search skills" }),
-    ).toBeNull();
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("says a change went when its confirmation finds it gone while another decision lands, and keeps that decision", async () => {
-    await decideDraftWhileNotesIsConfirmed("gone");
-
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByText("Nothing waits.")).toBeTruthy();
-  });
-
-  it("opens nothing when its confirmation is refused while another decision lands", async () => {
-    await decideDraftWhileNotesIsConfirmed("refused");
-
-    expect(await screen.findByText(REFUSED)).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("opens only the newer review when the bell is pressed again before the first is confirmed", async () => {
-    const shell = shellWith([CHANGE]);
-    const mounted = mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    holdSnapshots(mounted.harness, shell);
-    holdLists = true;
-    const firstRequest = waitForListRequest();
-    const firstReviewId = useSettingsOpenIntentStore.getState().lastId + 1;
-    const firstConfirmation = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      firstReviewId,
-    );
-    act(() => armNotes());
-    await firstRequest;
-    listGeneration = 1;
-    const secondRequest = waitForListRequest();
-    const secondConfirmation = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      firstReviewId + 1,
-    );
-    act(() => armNotes());
-    await secondRequest;
-
-    await releaseGeneration(0);
-    await firstConfirmation;
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByText(CHANGED)).toBeNull();
-    await releaseGeneration(1);
-    await secondConfirmation;
-
-    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
-    expect(screen.queryByText(CHANGED)).toBeNull();
-  });
-
-  it("does not open a review from a list read that was already in flight", async () => {
+  it("does not open the review after leaving Skills while the page reads for it", async () => {
     const user = userEvent.setup();
-    const shell = shellWith([CHANGE]);
-    const mounted = mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    await openDeleted(user);
-    const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
-    const listProgress = queryReadProgress(
-      mounted.harness.queryClient,
-      listKey,
-    );
-    holdSnapshots(mounted.harness, shell);
-    holdLists = true;
-    const firstRequest = waitForListRequest();
-    window.dispatchEvent(new Event("focus"));
-    await firstRequest;
-    shell.skills = [skillWith([])];
-    listGeneration = 1;
+    const shell = shellWith([]);
+    const mounted = await mountRead(shell);
+    shell.skills = [skillWith([CHANGE])];
+    const lists = holdReads(mounted, "list");
 
-    const confirmationId = useSettingsOpenIntentStore.getState().lastId + 1;
-    const secondRequest = waitForListRequest();
-    const confirmationRead = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      confirmationId,
-    );
-    act(() => armNotes());
-    await secondRequest;
-    await releaseGeneration(0);
-    await waitForQueryRead(mounted.harness.queryClient, listKey, listProgress);
+    askNotesReview();
+    await sentAfter(lists, 0);
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    await answerAll(lists);
+    await user.click(screen.getByRole("tab", { name: /^Shared/ }));
 
     expect(screen.queryByRole("dialog")).toBeNull();
-    await releaseGeneration(1);
-    await confirmationRead;
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await expectNoChangedNotice();
   });
 
-  it("does not open the review after leaving Skills while the confirmation is still out", async () => {
-    const user = userEvent.setup();
-    const shell = shellWith([CHANGE]);
-    const mounted = mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    await openDeleted(user);
-    const release = shell.hold("list");
-    observeListRequests(mounted.harness, shell);
-    const confirmationId = useSettingsOpenIntentStore.getState().lastId + 1;
-    const requestArrived = waitForListRequest();
-    const confirmationRead = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      confirmationId,
-    );
+  it("drops the open when the person picks an environment while the page reads for it", async () => {
+    const shell = shellWith([]);
+    const mounted = await mountRead(shell);
+    shell.skills = [skillWith([CHANGE])];
+    const lists = holdReads(mounted, "list");
+    askNotesReview();
+    await sentAfter(lists, 0);
 
-    act(() => armNotes());
-    await requestArrived;
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
-    release();
-    await confirmationRead;
-    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByText(CHANGED)).toBeNull();
-    expect(
-      screen.getByRole("searchbox", { name: "Search skills" }),
-    ).toBeTruthy();
-  });
-
-  it("drops the open when another person is signed in before it is confirmed", async () => {
-    const user = userEvent.setup();
-    const shell = shellWith([CHANGE]);
-    const mounted = mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    await openDeleted(user);
-    const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
-    await waitForQueryCache(mounted.harness.queryClient, listKey, () => {
-      const state = mounted.harness.queryClient.getQueryState(listKey);
-      return state?.status === "success" && state.fetchStatus === "idle";
+    // The one already shown, so the page stays.
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
     });
-    holdSnapshots(mounted.harness, shell);
-    holdLists = true;
+    await answerAll(lists);
 
-    const confirmationId = useSettingsOpenIntentStore.getState().lastId + 1;
-    const firstRequest = waitForListRequest();
-    const confirmationRead = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      confirmationId,
-    );
-    act(() => armNotes());
-    await firstRequest;
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await expectNoChangedNotice();
+  });
 
-    listGeneration = 1;
-    shell.skills = [skillWith([])];
-    holdLists = false;
-    const newUserListKey = skillStoreQueryKeys.list("user-b", ENVIRONMENT_ID);
-    const newUserRequest = waitForListRequest();
+  it("drops the open when another person is signed in while the page reads for it", async () => {
+    const shell = shellWith([]);
+    const mounted = await mountRead(shell);
+    shell.skills = [skillWith([CHANGE])];
+    const lists = holdReads(mounted, "list");
+    askNotesReview();
+    await sentAfter(lists, 0);
+    const mine = lists.length;
+
     act(() => {
       useAuthStore.setState({
         status: "signed-in",
@@ -803,62 +547,70 @@ describe("a review opened from the bell onto the Skills page", () => {
         contextMetadata: { userId: "user-b", username: "b" },
       });
     });
-    await newUserRequest;
-    await waitForQueryCache(mounted.harness.queryClient, newUserListKey, () => {
-      const state = mounted.harness.queryClient.getQueryState(newUserListKey);
-      return state?.status === "success" && state.fetchStatus === "idle";
-    });
-    await releaseGeneration(0);
-    await confirmationRead;
+    await sentAfter(lists, mine);
+    await answerAll(lists.slice(mine));
+    await answerAll(lists.slice(0, mine));
 
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByText(CHANGED)).toBeNull();
+    await expectNoChangedNotice();
   });
 });
 
 describe("a skill opened from a chat's skill card onto the Skills page", () => {
-  it("opens the skill itself, with no version asked, when the confirmed list holds it though the page's list predates it", async () => {
+  it("opens the skill itself, with no version asked, on one fresh read of a list that lacked it", async () => {
     const shell = shellWith([]);
     shell.skills = [draftWith([])];
-    mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
+    const mounted = await mountRead(shell);
     shell.skills = [draftWith([]), skillWith([])];
+    const lists = holdReads(mounted, "list");
 
-    act(() =>
-      armSkillReviewOpenIntent({
-        environmentId: ENVIRONMENT_ID,
-        skillId: "notes",
-        opens: { kind: "skill" },
-      }),
-    );
+    ask("notes", { kind: "skill" });
+    await sentAfter(lists, 0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await answerAll(lists);
 
     expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
-    expect(screen.queryByText(CHANGED)).toBeNull();
+    expect(lists).toHaveLength(1);
+    await expectNoChangedNotice();
   });
 
-  it("says it changed, and opens nothing, when the skill is not in the list", async () => {
-    mountSkillsPage(shellWith([]), "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
+  it("opens the skill asked for over the box of one the same read takes away, and says nothing changed", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith([]);
+    shell.skills = [draftWith([])];
+    await mountRead(shell);
+    await user.click(await findListRow("draft"));
+    await screen.findByRole("dialog", { name: "draft" });
+    shell.skills = [skillWith([])];
 
-    act(() =>
-      armSkillReviewOpenIntent({
-        environmentId: ENVIRONMENT_ID,
-        skillId: "never-listed",
-        opens: { kind: "skill" },
-      }),
-    );
+    ask("notes", { kind: "skill" });
 
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "draft" })).toBeNull();
+    await expectNoChangedNotice();
+  });
+
+  it("opens the page's History, with no notice, when the skill is not in the list", async () => {
+    await mountRead(shellWith([]));
+
+    ask("never-listed", { kind: "skill" });
+
+    expect(
+      await screen.findByRole("tab", { name: /^History/, selected: true }),
+    ).toBeTruthy();
+    await expectNoChangedNotice();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
 describe("a skill's History opened from a chat's skill card onto the Skills page", () => {
+  const REMOVED_BY_DANA = "Deleted by Dana · 3h. Agents no longer use it.";
+
   /**
-   * `notes` was removed by Dana (`notes-gone`) and sits under Deleted; v1 is
+   * `notes` was deleted by Dana (`notes-gone`) and can be restored; v1 is
    * what Restore brings back. Another skill keeps the list from being empty.
    */
-  function shellWithNotesRemoved(
+  function shellWithNotesDeleted(
     skillsListed: readonly ListedSkill[],
     restore: string | null,
   ): SkillStoreShell {
@@ -898,32 +650,21 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
   }
 
   function askHistoryOf(skillId: string, version: string): void {
-    act(() =>
-      armSkillReviewOpenIntent({
-        environmentId: ENVIRONMENT_ID,
-        skillId,
-        opens: { kind: "history", version },
-      }),
-    );
+    ask(skillId, { kind: "history", version });
   }
 
   it.each([
     { asked: "v1", chosen: /First draft/ },
-    { asked: "notes-gone", chosen: /Removed/ },
+    { asked: "notes-gone", chosen: /Deleted/ },
   ])(
-    "opens a skill under Deleted as the removed skill on its History, with the entry for $asked chosen",
+    "opens a deleted skill on its History, with the entry for $asked chosen",
     async ({ asked, chosen }) => {
-      mountSkillsPage(shellWithNotesRemoved([], "v1"), "team", "admin");
-      await screen.findByRole("searchbox", { name: "Search skills" });
+      await mountRead(shellWithNotesDeleted([], "v1"));
 
       askHistoryOf("notes", asked);
 
       const dialog = await screen.findByRole("dialog", { name: "notes" });
-      expect(
-        within(dialog).getByText(
-          "Removed by Dana · 3h. Agents no longer use it.",
-        ),
-      ).toBeTruthy();
+      expect(within(dialog).getByText(REMOVED_BY_DANA)).toBeTruthy();
       expect(
         within(dialog)
           .getByRole("tab", { name: "History" })
@@ -936,81 +677,113 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
             .getAttribute("aria-pressed"),
         ).toBe("true"),
       );
-      expect(screen.queryByText(CHANGED)).toBeNull();
+      await expectNoChangedNotice();
     },
   );
 
-  it("opens a skill under Deleted that the list still holds for a change waiting on its restore", async () => {
+  it("opens a deleted skill that the list still holds for a change waiting on its restore", async () => {
     const restoreWaits = listedSkill({
       skillId: "notes",
       shared: "notes-gone",
       inUse: null,
       waiting: [waitingChange({ version: "restore-w1", name: "notes" })],
     });
-    mountSkillsPage(
-      shellWithNotesRemoved([restoreWaits], null),
-      "team",
-      "admin",
-    );
-    await screen.findByRole("searchbox", { name: "Search skills" });
+    await mountRead(shellWithNotesDeleted([restoreWaits], null));
 
     askHistoryOf("notes", "notes-gone");
 
     const dialog = await screen.findByRole("dialog", { name: "notes" });
-    expect(
-      within(dialog).getByText(
-        "Removed by Dana · 3h. Agents no longer use it.",
-      ),
-    ).toBeTruthy();
-    expect(screen.queryByText(CHANGED)).toBeNull();
+    expect(within(dialog).getByText(REMOVED_BY_DANA)).toBeTruthy();
+    await expectNoChangedNotice();
   });
 
-  it("waits for the Deleted read before saying it changed, then opens the skill it holds", async () => {
-    const shell = shellWithNotesRemoved([], "v1");
+  it("opens a skill removed since from the list the page holds, then shows it as removed", async () => {
+    const shell = shellWithNotesDeleted([skillWith([])], "v1");
+    const removed = shell.deleted;
+    shell.deleted = [];
+    const mounted = await mountRead(shell);
+    shell.skills = [draftWith([])];
+    shell.deleted = removed;
+    const lists = holdReads(mounted, "list");
+
+    askHistoryOf("notes", "v1");
+
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+    expect(within(dialog).queryByText(REMOVED_BY_DANA)).toBeNull();
+    await lists[0]();
+    expect(await screen.findByText(REMOVED_BY_DANA)).toBeTruthy();
+    await expectNoChangedNotice();
+  });
+
+  it("opens a skill restored since the page read it as removed, though the deleted skills answer before the list", async () => {
+    const shell = shellWithNotesDeleted([], "v1");
+    const mounted = await mountRead(shell);
+    shell.skills = [draftWith([]), skillWith([])];
+    shell.deleted = [];
+    const lists = holdReads(mounted, "list");
+
+    askHistoryOf("notes", "v1");
+    await sentAfter(lists, 0);
+    // The deleted skills have answered with nothing by now; the list has not.
+    await expectNoChangedNotice();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await answerAll(lists);
+
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+    expect(within(dialog).queryByText(REMOVED_BY_DANA)).toBeNull();
+    await expectNoChangedNotice();
+  });
+
+  it("waits for the deleted skills before saying it changed, then opens the skill it holds", async () => {
+    const shell = shellWithNotesDeleted([], "v1");
     const releaseDeleted = shell.hold("deleted");
     const mounted = mountSkillsPage(shell, "team", "admin");
-    const confirmationRead = waitForConfirmationRead(
-      mounted.harness.queryClient,
-      useSettingsOpenIntentStore.getState().lastId + 1,
-    );
+    const lists = holdReads(mounted, "list");
 
     askHistoryOf("notes", "notes-gone");
-    await act(async () => {
-      await confirmationRead;
-    });
+    // The list has no such skill; the deleted ones may.
+    await sentAfter(lists, 0);
+    await answerAll(lists);
 
-    // The list, read again for the ask, has no such skill; Deleted may.
-    expect(screen.queryByText(CHANGED)).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
+    await expectNoChangedNotice();
     releaseDeleted();
     expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
-    expect(screen.queryByText(CHANGED)).toBeNull();
+    await expectNoChangedNotice();
   });
 
-  it("says it changed, and opens nothing, once Deleted is read and holds no such skill either", async () => {
-    const shell = shellWithNotesRemoved([], "v1");
+  it("opens the page's History, with no notice, once the deleted skills are read and hold no such skill either", async () => {
+    const shell = shellWithNotesDeleted([], "v1");
     shell.deleted = [];
-    mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
+    await mountRead(shell);
 
     askHistoryOf("notes", "notes-gone");
 
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(
+      await screen.findByRole("tab", { name: /^History/, selected: true }),
+    ).toBeTruthy();
+    await expectNoChangedNotice();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("reads Deleted again for the ask, so a skill removed since the page last read it opens as removed", async () => {
-    const shell = shellWithNotesRemoved([], "v1");
-    const removedLater = shell.deleted;
+  it("reads the deleted skills again for the ask, not joining a read from before the removal", async () => {
+    const shell = shellWithNotesDeleted([], "v1");
+    const removed = shell.deleted;
     shell.deleted = [];
-    mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
-    shell.deleted = removedLater;
+    const mounted = await mountRead(shell);
+    const deleted = holdReads(mounted, "deleted");
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await sentAfter(deleted, 0);
+    shell.deleted = removed;
 
     askHistoryOf("notes", "notes-gone");
+    await sentAfter(deleted, 1);
+    await answerAll(deleted);
 
     expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
-    expect(screen.queryByText(CHANGED)).toBeNull();
+    await expectNoChangedNotice();
   });
 
   it("opens the dialog of a skill that is already open afresh, on the version a second card asks of it", async () => {
@@ -1021,8 +794,7 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
       historyVersion({ version: "v2", reason: "Second draft" }),
     ]);
     shell.addVersion("v2", { "SKILL.md": "second line\n" }, { name: "notes" });
-    mountSkillsPage(shell, "team", "admin");
-    await screen.findByRole("searchbox", { name: "Search skills" });
+    await mountRead(shell);
     const chosenEntry = (name: RegExp): string | null =>
       within(screen.getByRole("dialog", { name: "notes" }))
         .getByRole("button", { name })
@@ -1038,6 +810,6 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
 
     await waitFor(() => expect(chosenEntry(/First draft/)).toBe("true"));
     expect(chosenEntry(/Second draft/)).toBe("false");
-    expect(screen.queryByText(CHANGED)).toBeNull();
+    await expectNoChangedNotice();
   });
 });

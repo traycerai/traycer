@@ -3,6 +3,7 @@
 // on the computer, and sends the offline computer nothing. Dispatch is the
 // real `HostClient` through `decideHostRpcDispatch`, with one recording
 // transport per peer (`chat-tile-read-at-rest-peers`).
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -250,14 +251,24 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { useEffect } = await import("react");
   return {
     useEnvironmentListQuery: (
-      enabled: boolean | "personal" | "history" | "at-once",
+      enabled:
+        | boolean
+        | "personal"
+        | "history"
+        | "at-once"
+        | "personal-at-once"
+        | "on-mount"
+        | "personal-on-mount"
+        | "while-open",
     ) => {
+      // A different mount or recovery policy can leave the same reader on.
+      const on = enabled !== false;
       useEffect(() => {
-        if (enabled === false) return undefined;
+        if (!on) return undefined;
         return () => {
           teamList.switchedOff += 1;
         };
-      }, [enabled]);
+      }, [on]);
       return {
         data: support.environmentListTestState.data,
         error: null,
@@ -1387,6 +1398,7 @@ describe("a chat link in a tile bound to Traycer cloud", () => {
     __getOpenEpicRegistryForTests()
       .peek(EPIC_ID)
       ?.store.setState({
+        artifactRecordMode: WHOLE_LIST_MODE,
         artifacts: {
           byId: { [LINKED_SPEC_ID]: LINKED_SPEC },
           allIds: [LINKED_SPEC_ID],

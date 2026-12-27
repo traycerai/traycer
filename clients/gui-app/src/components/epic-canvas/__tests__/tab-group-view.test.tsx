@@ -245,6 +245,7 @@ vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
 const VIEW_TAB_ID = "view-tab-1";
 let canvasCloneWire: {
   readonly spine: HostClient<HostRpcRegistry>;
+  readonly requester: HostClient<HostRpcRegistry>;
   readonly directory: IHostDirectoryService;
   readonly hostId: string;
 } | null = null;
@@ -296,7 +297,11 @@ interface TestState {
    * default row and `missingArtifactIds`. */
   readonly artifactRows: Map<
     string,
-    { readonly userId: string; readonly hostId: string }
+    {
+      readonly userId: string;
+      readonly hostId: string;
+      readonly createdAt?: number;
+    }
   >;
   permissionRole: "owner" | "viewer" | null;
   touchedTabOwners: Set<string> | null;
@@ -544,6 +549,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
+    useHostClient: () =>
+      canvasCloneWire === null
+        ? actual.useHostClient()
+        : canvasCloneWire.requester,
     useHostBinding: () =>
       canvasCloneWire === null
         ? actual.useHostBinding()
@@ -7955,6 +7964,86 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     act(() => session.flush());
     expect(session.pinAnswerConfirmed(SPEC.id)).toBe(true);
     expect(screen.getByTestId(testId)).toBe(mounted);
+  });
+
+  it.each([
+    { next: "a reopened tab", removal: null },
+    { next: "a confirmed deletion", removal: "deleted-node-body" },
+    { next: "a confirmed replacement", removal: "missing-node-body" },
+  ])("ends the whole-list body handoff for $next", ({ next, removal }) => {
+    taskSelection.enabled = true;
+    const task = openStoreForTest({
+      epicId: "epic-1",
+      userId: "user-1",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      taskSelection.enabled = false;
+      testState.artifactRows.delete(SPEC.id);
+      task.dispose();
+    });
+    task.store.setState({
+      snapshotLoaded: true,
+      artifactRecordMode: {
+        pair: "state1",
+        authorityEpoch: "epoch-1",
+        replicaGeneration: 1,
+        cycle: 1,
+      },
+    });
+    testState.artifactRows.set(SPEC.id, {
+      userId: "user-1",
+      hostId: CHAT.hostId,
+      createdAt: 99,
+    });
+    const tree = (
+      tab: EpicCanvasTileRef,
+      index: ArtifactIndexSession | null,
+    ) => (
+      <EpicSessionContext.Provider value={task}>
+        <ArtifactIndexSessionContext.Provider value={index}>
+          <ArtifactIndexDisplaySessionContext.Provider value={index}>
+            {groupView([tab], tab.instanceId, true)}
+          </ArtifactIndexDisplaySessionContext.Provider>
+        </ArtifactIndexSessionContext.Provider>
+      </EpicSessionContext.Provider>
+    );
+    seedCanvas([SPEC], SPEC.instanceId);
+    const { rerender } = render(tree(SPEC, null));
+    const testId = `tile-${SPEC.id}`;
+    const body = screen.getByTestId(testId);
+
+    act(() => {
+      testState.artifactRows.delete(SPEC.id);
+      testState.missingArtifactIds.add(SPEC.id);
+      task.store.setState({
+        artifactRecordMode: {
+          pair: "state2Index1",
+          authorityEpoch: "epoch-1",
+          replicaGeneration: 1,
+          cycle: 2,
+        },
+      });
+    });
+    expect(screen.getByTestId(testId)).toBe(body);
+
+    if (removal === null) {
+      const reopened = { ...SPEC, instanceId: "reopened-spec" };
+      act(() => seedCanvas([reopened], reopened.instanceId));
+      rerender(tree(reopened, null));
+      expect(screen.getByRole("status").textContent).toBe("Loading…");
+    } else {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      if (next === "a confirmed deletion") lane.remove([markerOf(SPEC.id)]);
+      else lane.upsert([entryOf(SPEC.id, { kind: "spec", createdAt: 100 })]);
+      const session = laneSession(lane);
+      rerender(tree(SPEC, session));
+      act(() => session.flush());
+      expect(session.pinAnswerConfirmed(SPEC.id)).toBe(true);
+      expect(screen.getByTestId(removal)).toBeTruthy();
+    }
+    expect(screen.queryByTestId(testId)).toBeNull();
   });
 
   it("says deleted by the projection where the task has no index session", async () => {

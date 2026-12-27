@@ -1,3 +1,6 @@
+import { withChatLock } from "./chat-operation-lock";
+import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useChatTargetAttachment } from "@/hooks/epic/use-chat-target-attachment";
 import {
   useCallback,
   useEffect,
@@ -202,6 +205,11 @@ export function useChatCloneOnHostSwitch(
   const cloneTargetClient = useHostClientForHostId(cloneTargetHostId);
   const unavailableOnPool = usePoolComputerUnavailable(cloneTargetHostId);
   const createChat = useEpicCreateChatForHostClient(cloneTargetClient);
+  const attachTarget = useChatTargetAttachment(
+    args.epicId,
+    cloneTargetHostId,
+    "fork",
+  );
   const navigateNestedFocus = useEpicNestedFocusNavigation();
   const queryClient = useQueryClient();
   const viewerUserId = useCloudChatViewerId();
@@ -235,7 +243,7 @@ export function useChatCloneOnHostSwitch(
     };
   }, []);
 
-  const clone = useCallback(() => {
+  const startClone = useCallback(() => {
     if (binding === null) {
       toast(`Can't clone this ${noun} - no host connection.`);
       return;
@@ -258,17 +266,20 @@ export function useChatCloneOnHostSwitch(
       return;
     }
     const targetHostId = cloneTargetHostId;
-    let targetHostLabel = UNNAMED_HOST_LABEL;
-    try {
-      targetHostLabel = hostNameFromLabel(
-        binding.directory.findById(targetHostId)?.label ?? null,
-        targetHostId,
-      );
-    } catch {
-      // "the host" when a directory implementation cannot serve its name: the
-      // id is true, but it names nothing a person can act on.
-    }
-    if (cancelRef.current !== null) cancelRef.current();
+    const readTargetLabel = () => {
+      try {
+        return hostNameFromLabel(
+          binding.directory.findById(targetHostId)?.label ?? null,
+          targetHostId,
+        );
+      } catch {
+        // "the host" when a directory implementation cannot serve its name: the
+        // id is true, but it names nothing a person can act on.
+        return UNNAMED_HOST_LABEL;
+      }
+    };
+    const targetHostLabel = readTargetLabel();
+    if (cancelRef.current !== null) return;
     setCloning(true);
     setPressedTargetHostId(targetHostId);
     const source: CloneSourceChat = {
@@ -279,6 +290,11 @@ export function useChatCloneOnHostSwitch(
     // One deadline from the click for everything asked of the source, so the
     // retry never waits on it longer than the budget whatever it asks.
     const cancel = new AbortController();
+    const stopped = Promise.withResolvers<void>();
+    const stop = () => {
+      cancel.abort();
+      stopped.resolve();
+    };
     const publishedListingCurrent =
       listingFromPublished || args.sourceTitleFromPublished === true
         ? () =>
@@ -289,128 +305,166 @@ export function useChatCloneOnHostSwitch(
     const signInUnchanged = () =>
       readCloudChatViewerId() === viewerUserId &&
       currentViewerGeneration() === viewerGeneration;
-    const readCloneHostSettings = createCloneSettingsReader(
-      queryClient,
-      viewerUserId,
-      cancel.signal,
-    );
-    const sourceReadDeadline = cloneReadDeadline(cancel.signal);
-    // Asked NOW, beside the fork attempt rather than after it, so a retry
-    // finds the answer already in or at most the rest of the budget away.
-    // Asked whatever else this window holds: nothing else is live.
-    const sourceClient =
-      readHostMethodSupport(args.sourceHostId, "epic.getChatRunSettings") ===
-      true
-        ? dialableClientOrNull(
-            binding.directory,
-            binding.hostClient,
-            args.sourceHostId,
-          )
-        : null;
-    const sourceAnswer = readCloneHostSettings({
-      client: sourceClient,
-      hostId: source.sourceHostId,
-      method: "epic.getChatRunSettings",
-      params: { epicId: source.epicId, chatId: source.chatId },
-      deadline: sourceReadDeadline,
-    }).then((answer) => answer?.settings ?? null);
-    // The clone has ended: release its target and end anything still asked
-    // of the source under its deadline.
     const settle = (): void => {
-      cancel.abort();
+      if (cancel.signal.aborted) return;
+      cancelRef.current = null;
+      stop();
       setCloning(false);
       setPressedTargetHostId(null);
     };
-    const cancelClone = cloneChatOnHostSwitch({
-      epicId: args.epicId,
-      tabId: args.tabId,
-      sourceChatId: args.chatId,
-      sourceOwnerUserId: args.sourceOwnerUserId,
-      sourceHostId: args.sourceHostId,
-      sourceTitle: args.sourceTitle,
-      sourceTitleFromPublished: args.sourceTitleFromPublished === true,
-      publishedListingCurrent,
+    cancelRef.current = stop;
+    const key = JSON.stringify([
+      viewerUserId,
+      source.epicId,
+      source.chatId,
+      source.sourceHostId,
       targetHostId,
-      directory: binding.directory,
-      // The source's answer to this clone's own read is the one live tuple.
-      // Then the stale tiers: a session's snapshot, this window's newest
-      // cached answer.
-      readRetryTuple: async () => {
-        const answered = await sourceAnswer;
-        if (answered !== null) return { settings: answered, live: true };
-        const stale =
-          sessionRunSettings(source) ??
-          cachedRunSettings(queryClient, source, viewerUserId);
-        return stale === null ? null : { settings: stale, live: false };
-      },
-      listedFallback: !listedHarness
-        ? undefined
-        : {
-            harnessSummary: listedHarness,
-            published: listingFromPublished,
-            queryClient,
-            viewer: { userId: viewerUserId, generation: viewerGeneration },
-            onDefaults: () => {
-              if (listingFromPublished && !publishedListingCurrent?.()) return;
-              toast(
-                "The clone uses the destination computer’s default settings.",
-              );
-            },
+    ]);
+    const current = () => !cancel.signal.aborted && signInUnchanged();
+    const run = async (held: boolean) => {
+      if (!held || !current()) return;
+      if (attachTarget !== null && !(await attachTarget(current))) return;
+      if (!current()) return;
+      // Closing the dialog cancels projection and further attempts. A create
+      // already sent can still land, so its promise owns the lock until answered.
+      let dispatched: Promise<void> | undefined;
+      const send: CreateChatCommand = (request, callbacks) => {
+        dispatched = createChat.mutateAsync(request).then(
+          (answer) => {
+            if (!cancel.signal.aborted) callbacks.onSuccess(answer);
           },
-      sourceReadDeadline,
-      readCloneHostSettings,
-      signInUnchanged,
-      globalClient: binding.hostClient,
-      onProfileFallbackToAmbient: () => {
-        toast(
-          "Continuing with the local sign-in. Your profile isn't available on this computer.",
+          (error: unknown) => {
+            if (!cancel.signal.aborted)
+              callbacks.onError(toHostRpcError(error, "epic.createChat"));
+          },
         );
-      },
-      onPermissionModeUnsupported: (resolution) => {
-        settle();
-        // Named modes, not a generic failure: the honest message says which
-        // host and what was tried rather than leaving them to guess.
-        //
-        // Named in the PICKER's words, though: the raw enum is a token the
-        // user has never been shown. `harnessLabel` does the same for the
-        // vendor, and falls back to the id for a harness this surface cannot
-        // spell.
-        const attempted = resolution.attemptedModes.map(findPermissionLabel);
-        toast(
-          `${hostLabelAtSentenceStart(targetHostLabel)} can't run this ${noun}'s permission mode - ${attempted.join(" or ")} ${attempted.length === 1 ? "isn't" : "aren't"} available for ${harnessLabel(resolution.harnessId)} there.`,
-        );
-      },
-      onHistoryUnavailable: (reason) => {
-        toast(
-          reason === "no-checkpoint"
-            ? `This ${noun} hasn't replied yet, so its history can't be carried - continuing with settings only.`
-            : `This device can't send this ${noun}'s history to that host version - continuing with settings only.`,
-        );
-      },
-      onCloneFailed: settle,
-      onCloneCreated: settle,
-      navigateNestedFocus,
-      createChat: (request, callbacks, published) =>
-        sendCloneCreate({
-          send: createChat.mutate,
-          request: { ...request, expectedViewerUserId: viewerUserId },
-          callbacks,
-          published,
-          cloneStillCurrent: () =>
-            !cancel.signal.aborted &&
-            signInUnchanged() &&
-            cloneTargetClient.getRequestContextUserId() === viewerUserId,
-        }),
-    });
-    cancelRef.current = () => {
-      cancel.abort();
-      cancelClone();
+      };
+      const readCloneHostSettings = createCloneSettingsReader(
+        queryClient,
+        viewerUserId,
+        cancel.signal,
+      );
+      const sourceReadDeadline = cloneReadDeadline(cancel.signal);
+      // Asked NOW, beside the fork attempt rather than after it, so a retry
+      // finds the answer already in or at most the rest of the budget away.
+      // Asked whatever else this window holds: nothing else is live.
+      const sourceClient =
+        readHostMethodSupport(args.sourceHostId, "epic.getChatRunSettings") ===
+        true
+          ? dialableClientOrNull(
+              binding.directory,
+              binding.hostClient,
+              args.sourceHostId,
+            )
+          : null;
+      const sourceAnswer = readCloneHostSettings({
+        client: sourceClient,
+        hostId: source.sourceHostId,
+        method: "epic.getChatRunSettings",
+        params: { epicId: source.epicId, chatId: source.chatId },
+        deadline: sourceReadDeadline,
+      }).then((answer) => answer?.settings ?? null);
+      const cancelClone = cloneChatOnHostSwitch({
+        epicId: args.epicId,
+        tabId: args.tabId,
+        sourceChatId: args.chatId,
+        sourceOwnerUserId: args.sourceOwnerUserId,
+        sourceHostId: args.sourceHostId,
+        sourceTitle: args.sourceTitle,
+        sourceTitleFromPublished: args.sourceTitleFromPublished === true,
+        publishedListingCurrent,
+        targetHostId,
+        directory: binding.directory,
+        // The source's answer to this clone's own read is the one live tuple.
+        // Then the stale tiers: a session's snapshot, this window's newest
+        // cached answer.
+        readRetryTuple: async () => {
+          const answered = await sourceAnswer;
+          if (answered !== null) return { settings: answered, live: true };
+          const stale =
+            sessionRunSettings(source) ??
+            cachedRunSettings(queryClient, source, viewerUserId);
+          return stale === null ? null : { settings: stale, live: false };
+        },
+        listedFallback: !listedHarness
+          ? undefined
+          : {
+              harnessSummary: listedHarness,
+              published: listingFromPublished,
+              queryClient,
+              viewer: { userId: viewerUserId, generation: viewerGeneration },
+              onDefaults: () => {
+                if (listingFromPublished && !publishedListingCurrent?.())
+                  return;
+                toast(
+                  "The clone uses the destination computer’s default settings.",
+                );
+              },
+            },
+        sourceReadDeadline,
+        readCloneHostSettings,
+        signInUnchanged,
+        globalClient: binding.hostClient,
+        onProfileFallbackToAmbient: () => {
+          toast(
+            "Continuing with the local sign-in. Your profile isn't available on this computer.",
+          );
+        },
+        onPermissionModeUnsupported: (resolution) => {
+          settle();
+          // Named modes, not a generic failure: the honest message says which
+          // host and what was tried rather than leaving them to guess.
+          //
+          // Named in the PICKER's words, though: the raw enum is a token the
+          // user has never been shown. `harnessLabel` does the same for the
+          // vendor, and falls back to the id for a harness this surface cannot
+          // spell.
+          const attempted = resolution.attemptedModes.map(findPermissionLabel);
+          toast(
+            `${hostLabelAtSentenceStart(targetHostLabel)} can't run this ${noun}'s permission mode - ${attempted.join(" or ")} ${attempted.length === 1 ? "isn't" : "aren't"} available for ${harnessLabel(resolution.harnessId)} there.`,
+          );
+        },
+        onHistoryUnavailable: (reason) => {
+          toast(
+            reason === "no-checkpoint"
+              ? `This ${noun} hasn't replied yet, so its history can't be carried - continuing with settings only.`
+              : `This device can't send this ${noun}'s history to that host version - continuing with settings only.`,
+          );
+        },
+        onCloneFailed: settle,
+        onCloneCreated: settle,
+        navigateNestedFocus,
+        createChat: (request, callbacks, published) =>
+          sendCloneCreate({
+            send,
+            request: { ...request, expectedViewerUserId: viewerUserId },
+            callbacks,
+            published,
+            cloneStillCurrent: () =>
+              !cancel.signal.aborted &&
+              signInUnchanged() &&
+              cloneTargetClient.getRequestContextUserId() === viewerUserId,
+          }),
+      });
+      if (!cancel.signal.aborted) {
+        cancelRef.current = () => {
+          stop();
+          cancelClone();
+        };
+      }
+      await stopped.promise;
+      await dispatched;
     };
+    void withChatLock(`traycer:clone:${key}`, { ifAvailable: true }, run).then(
+      settle,
+      settle,
+    );
   }, [
     binding,
     noun,
     cloneTargetClient,
     cloneTargetHostId,
+    attachTarget,
     createChat,
     navigateNestedFocus,
     queryClient,
@@ -432,7 +486,7 @@ export function useChatCloneOnHostSwitch(
   ]);
 
   return {
-    clone,
+    clone: startClone,
     cloning,
     unavailableOnPool,
     readUnavailableOnPool: () => readPoolComputerUnavailable(cloneTargetHostId),
