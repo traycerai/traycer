@@ -355,21 +355,7 @@ export function DiscordServerRow(props: DiscordServerProps): ReactNode {
               />
             ) : null}
             {connected && page.canEdit ? (
-              <Button
-                data-connector-add=""
-                type="button"
-                variant="outline"
-                disabled={page.held}
-                // The picker can return focus before Discord answers.
-                aria-disabled={discord.busy || undefined}
-                className="aria-disabled:opacity-50"
-                onClick={(event) => {
-                  if (discord.busy) return;
-                  discord.addBot(server.serverId, event.currentTarget);
-                }}
-              >
-                {COPY.addBot}
-              </Button>
+              <DiscordAddBotButton {...props} />
             ) : null}
             <DiscordServerMenu {...props} />
           </>
@@ -393,6 +379,28 @@ export function DiscordServerRow(props: DiscordServerProps): ReactNode {
         </ConnectorRowPanel>
       ) : null}
     </>
+  );
+}
+
+function DiscordAddBotButton(props: DiscordServerProps): ReactNode {
+  const { server, discord, page } = props;
+  return (
+    <Button
+      data-connector-add=""
+      type="button"
+      variant="outline"
+      disabled={page.held}
+      // The picker can return focus before Discord answers.
+      aria-disabled={discord.busy || undefined}
+      aria-busy={discord.adding?.serverId === server.serverId || undefined}
+      className="aria-disabled:opacity-50"
+      onClick={(event) => {
+        if (discord.busy) return;
+        discord.addBot(server.serverId, event.currentTarget);
+      }}
+    >
+      {COPY.addBot}
+    </Button>
   );
 }
 

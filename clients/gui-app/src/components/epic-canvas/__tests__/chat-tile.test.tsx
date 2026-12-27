@@ -12992,7 +12992,6 @@ describe("<ChatTile />", () => {
         state: "suspended",
       }),
     ];
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     act(() =>
       chatHarness
         .callbacks()
@@ -13008,10 +13007,6 @@ describe("<ChatTile />", () => {
       screen.getByTestId("chat-composer-delivery-unconfirmed").textContent,
     ).toContain("Delivery not confirmed");
     expect(screen.getByRole("button", { name: "Check delivery" })).toBeTruthy();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_001);
-    });
-    vi.useRealTimers();
     expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
   });
 
@@ -13096,32 +13091,17 @@ describe("<ChatTile />", () => {
     );
   });
 
-  it("keeps an ordinary host's composer sendable during the reconnect delay", async () => {
-    useSettingsStore.setState({ defaultPermission: "full_access" });
+  it("keeps an ordinary host's reconnect status when the sandbox carrier is absent", async () => {
     renderChatTile();
     await waitForChatTileLoaded();
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     act(() => {
       chatHarness
         .callbacks()
         .onConnectionStatus("reconnecting", null, null, null);
     });
-    const send = screen.getByRole("button", { name: "Send" });
-    if (!(send instanceof HTMLButtonElement)) {
-      throw new Error("expected send button");
-    }
-    expect(send.disabled).toBe(false);
-    expect(send.getAttribute("aria-disabled")).toBeNull();
-    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_001);
-    });
-    vi.useRealTimers();
     expect(
       screen.getByTestId("chat-composer-reconnecting").textContent,
-    ).toContain(
-      "Reconnecting. Your messages go out when the connection is back.",
-    );
+    ).toContain("Reconnecting to the host — sending is paused");
   });
 
   it("sends from a resting chat's live tile whose host can't answer for its workspace folders", async () => {
@@ -13169,7 +13149,6 @@ describe("<ChatTile />", () => {
   });
 
   it("never says a published copy is reconnecting: its stream is closed for good, not down", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     renderRestingCopy(
       createPublishedChatSessionHandle({
         epicId: EPIC_ID,
@@ -13186,11 +13165,10 @@ describe("<ChatTile />", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
     });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_001);
-    });
-    vi.useRealTimers();
     expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    expect(
+      screen.queryByText("Reconnecting to the host — sending is paused"),
+    ).toBeNull();
   });
 
   it("heads another person's published copy with no thread header when a thread of the task has its chat id", async () => {

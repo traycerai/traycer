@@ -259,29 +259,24 @@ vi.mock("../use-task-profile-rate-limit-switch", () => ({
     switchOtherTaskChats: () => undefined,
   }),
 }));
-vi.mock("../use-chat-composer-submit", async () => {
-  const { IDLE_HANDOVER } =
-    await import("./chat-composer-submit-mock-fixtures");
-  return {
-    useChatComposerSubmit: ({
-      sendDisabled,
-    }: {
-      readonly sendDisabled: boolean;
-    }) => ({
-      handover: IDLE_HANDOVER,
-      submitDraft: () => {
-        if (!sendDisabled) captured.sent();
-      },
-      steerConflict: {
-        open: false,
-        onOpenChange: () => undefined,
-        onRestart: () => undefined,
-        changed: null,
-      },
-      annotationPreparationPending: false,
-    }),
-  };
-});
+vi.mock("../use-chat-composer-submit", () => ({
+  useChatComposerSubmit: ({
+    sendDisabled,
+  }: {
+    readonly sendDisabled: boolean;
+  }) => ({
+    submitDraft: () => {
+      if (!sendDisabled) captured.sent();
+    },
+    steerConflict: {
+      open: false,
+      onOpenChange: () => undefined,
+      onRestart: () => undefined,
+      changed: null,
+    },
+    annotationPreparationPending: false,
+  }),
+}));
 
 vi.mock("@/components/chat/fallback/chat-composer-fallback-banners", () => ({
   ChatComposerFallbackBanners: () => null,
