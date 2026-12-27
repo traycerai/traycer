@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   expectAtRest,
   intentOf,
+  readView,
   settle,
   type ChatScrollView,
   type ReaderIntent,
@@ -766,13 +767,54 @@ test("R2: a row read by its last pixels, hydrated in place, is held through a na
   });
 });
 
-// Keep the list's height fixed so no scroll event can repair a stale save.
+// Keep resizing below the reader through the hide. A growing reply changes
+// the scroll extent, while two rows trading height leave the extent fixed.
+async function resizeBelowReader(page: Page, growing: boolean) {
+  return page.evaluateHandle((grow) => {
+    let frames = 0;
+    const resize = (): void => {
+      if (!window.__chatScrollProbe.geometry()?.clientHeight) return;
+      const first = document.querySelector<HTMLElement>(
+        '[data-row-key][data-message-id="message-54"]',
+      );
+      const second = document.querySelector<HTMLElement>(
+        '[data-row-key][data-message-id="message-56"]',
+      );
+      if (first && second) {
+        frames += 1;
+        const alternating = frames % 2 === 0 ? 2 : -2;
+        const delta = grow ? frames * 2 : alternating;
+        first.style.setProperty(
+          "height",
+          `${String(88 + delta)}px`,
+          "important",
+        );
+        if (!grow)
+          second.style.setProperty(
+            "height",
+            `${String(88 - delta)}px`,
+            "important",
+          );
+      }
+      requestAnimationFrame(resize);
+    };
+    requestAnimationFrame(resize);
+    return () => frames;
+  }, growing);
+}
+
+// Keep the scroll position fixed so no scroll event can repair a stale save.
 // The row at the 49px reading line starts at -20, then moves to -9 and +3.
 // At +3 the preceding row still peeks into view, so track this row by id.
 for (const contact of ["scrollbar", "touch"] as const) {
   test.describe(contact, () => {
     test.use({ hasTouch: contact === "touch" });
-    for (const passes of ["one size pass", "two size passes"]) {
+    for (const passes of [
+      "one size pass",
+      "two size passes",
+      "a growing reply",
+      "alternating heights",
+    ]) {
       test(`held through hydration with ${passes}, then collapse`, async ({
         page,
       }) => {
@@ -816,8 +858,15 @@ for (const contact of ["scrollbar", "touch"] as const) {
             id,
           ),
         ).toBe(true);
+        const growing = passes === "a growing reply";
+        const frames =
+          growing || passes === "alternating heights"
+            ? await resizeBelowReader(page, growing)
+            : null;
         await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
-        await restHydrated(page);
+        if (frames) {
+          await page.waitForFunction((count) => count() >= 12, frames);
+        } else await restHydrated(page);
         expect(await rowTop()).toBe(-9);
 
         if (passes === "two size passes") {
@@ -838,10 +887,16 @@ for (const contact of ["scrollbar", "touch"] as const) {
           });
           await cdp.detach();
         } else await page.mouse.up();
-        await nextFrames(page, 20);
-        const released = await settle(page, 4);
+        await nextFrames(page, 24);
+        const released = frames ? await readView(page) : await settle(page, 4);
+        if (frames)
+          expect(
+            await frames.evaluate((count) => count()),
+          ).toBeGreaterThanOrEqual(36);
         expect(released.scrollTop).toBe(parked.scrollTop);
-        expect(released.scrollHeight).toBe(parked.scrollHeight);
+        if (growing)
+          expect(released.scrollHeight).toBeGreaterThan(parked.scrollHeight);
+        else expect(released.scrollHeight).toBe(parked.scrollHeight);
         expect(await rowTop()).toBe(measured);
         await hideAndShow(page, "collapse");
         await restHydrated(page);

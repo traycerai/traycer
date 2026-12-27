@@ -8778,7 +8778,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // silently resolve to the WRONG row (verified empirically: row 0, not
       // the target). Keep the last coherent capture from the visible list.
       const snapshot = lastVisibleScrollSnapshotRef.current;
-      placeholderAnchorRef.current = null;
       if (snapshot !== null) {
         saveChatTabState({ identity, ...snapshot });
         // A concealed tab stays mounted. Keep its latest reading row in the
@@ -10395,13 +10394,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // LegendList can queue its size pass *after* onItemSizeChanged. Read
   // the measured position in the following frame, even if growth above
   // and shrinkage below cancel and no scroll event follows.
-  const cancelAnchorRefreshRef = useRef<(() => void) | null>(null);
+  const anchorRefreshRef = useRef<{
+    snapshot: typeof lastVisibleScrollSnapshotRef.current;
+    generation: number;
+    trailing: boolean;
+    cancel: () => void;
+  } | null>(null);
   useLayoutEffect(() => {
     return () => {
-      cancelAnchorRefreshRef.current?.();
-      cancelAnchorRefreshRef.current = null;
+      anchorRefreshRef.current?.cancel();
+      anchorRefreshRef.current = null;
+      placeholderAnchorRef.current = null;
     };
-  }, [visible]);
+  }, [visible, courierSkin]);
 
   const refreshLoadedAnchor = useCallback((): void => {
     const key = placeholderAnchorRef.current;
@@ -10412,17 +10417,42 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
     const snapshot = lastVisibleScrollSnapshotRef.current;
     const generation = readerPositionGenerationRef.current;
-    cancelAnchorRefreshRef.current?.();
-    cancelAnchorRefreshRef.current = scheduleChatTimelineDoubleRaf(() => {
-      cancelAnchorRefreshRef.current = null;
+    const pending = anchorRefreshRef.current;
+    // A reply can grow every frame. Keep the first deadline and fold any
+    // further measurements into one trailing read of the settled layout.
+    if (pending?.snapshot === snapshot && pending.generation === generation) {
+      pending.trailing = true;
+      return;
+    }
+    pending?.cancel();
+    const refresh = {
+      snapshot,
+      generation,
+      trailing: false,
+      cancel: scheduleChatTimelineDoubleRaf(save),
+    };
+    anchorRefreshRef.current = refresh;
+
+    function save(): void {
+      anchorRefreshRef.current = null;
       if (
-        wasSurfaceVisibleRef.current &&
-        generation === readerPositionGenerationRef.current &&
-        lastVisibleScrollSnapshotRef.current === snapshot
+        !wasSurfaceVisibleRef.current ||
+        generation !== readerPositionGenerationRef.current ||
+        lastVisibleScrollSnapshotRef.current !== refresh.snapshot
+      )
+        return;
+
+      captureLastVisibleScrollSnapshot();
+      if (
+        refresh.trailing &&
+        lastVisibleScrollSnapshotRef.current?.anchorMessageId === key
       ) {
-        captureLastVisibleScrollSnapshot();
+        refresh.snapshot = lastVisibleScrollSnapshotRef.current;
+        refresh.trailing = false;
+        refresh.cancel = scheduleChatTimelineDoubleRaf(save);
+        anchorRefreshRef.current = refresh;
       }
-    });
+    }
   }, [captureLastVisibleScrollSnapshot]);
 
   // On release the latch publishes where the reader finally settled.
