@@ -262,32 +262,40 @@ it("refuses held and undrawn sends from a retired id, including a same-text succ
   }
 });
 
-it("refuses end typing on a retired id and preserves the live replacement", async () => {
-  const { main, one, two, projections } = await openWindows();
-  const mounted = await mountSubmit(two);
-  try {
-    projections.hold();
-    await sendBaseThenType(main, one, "new base");
-    const { view, state } = mounted.editor;
-    act(() => {
-      mounted.beginComposerInput(view);
-      view.dispatch(
-        state.tr.setSelection(Selection.atEnd(state.doc)).insertText("!"),
-      );
-      mounted.result.current.submitDraft("enter");
-    });
-    expect(mounted.sentContents.at(-1)).toBe("base!");
-    expect(mounted.results.at(-1)).toBeNull();
-    projections.release();
-    await act(async () => main.flush());
-    expectDraft(one, lines("new base!"));
-    expectDraft(two, lines("new base!"));
-    expect(mounted.box.textContent).toBe("new base!");
-  } finally {
-    projections.release();
-    cleanup();
-  }
-});
+it.each([
+  { replacement: "new base", afterRender: false },
+  { replacement: "base", afterRender: false },
+  { replacement: "base", afterRender: true },
+])(
+  "refuses end typing on a retired id and preserves $replacement (after render: $afterRender)",
+  async ({ replacement, afterRender }) => {
+    const { main, one, two, projections } = await openWindows();
+    const mounted = await mountSubmit(two);
+    try {
+      projections.hold();
+      await sendBaseThenType(main, one, replacement);
+      const { view, state } = mounted.editor;
+      act(() => {
+        mounted.beginComposerInput(view);
+        view.dispatch(
+          state.tr.setSelection(Selection.atEnd(state.doc)).insertText("!"),
+        );
+        if (!afterRender) mounted.result.current.submitDraft("enter");
+      });
+      if (afterRender) act(() => mounted.result.current.submitDraft("enter"));
+      expect(mounted.sentContents.at(-1)).toBe("base!");
+      expect(mounted.results.at(-1)).toBeNull();
+      projections.release();
+      await act(async () => main.flush());
+      expectDraft(one, lines(replacement + "!"));
+      expectDraft(two, lines(replacement + "!"));
+      expect(mounted.box.textContent).toBe(replacement + "!");
+    } finally {
+      projections.release();
+      cleanup();
+    }
+  },
+);
 
 it("submits the successor content when end typing draws before Enter", async () => {
   const { main, one, two, projections } = await openWindows();

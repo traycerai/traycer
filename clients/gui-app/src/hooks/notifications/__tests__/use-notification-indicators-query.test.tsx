@@ -115,6 +115,10 @@ vi.mock("@/lib/host/runtime", async (importActual) => {
   return {
     ...actual,
     useHostClient: () => requireHostClient(),
+    useHostBinding: () => ({
+      hostClient: requireHostClient(),
+      directory: hostDirectoryStub,
+    }),
     // The spine must be overridden too: the `importActual` spread would
     // otherwise hand back the REAL hook, which throws outside a provider.
     useHostRuntimeClient: () => requireHostClient(),

@@ -13,6 +13,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
   COMPOSER_HOST_REFRESH_EPOCH,
+  admittedComposerDraftId,
   EMPTY_COMPOSER_DRAFT,
   type DraftState,
   EMPTY_COMPOSER_SELECTION,
@@ -375,6 +376,31 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const draftId = useComposerDraftStore(
     (state) => selectComposerDraft(state.drafts, args.address)?.draftId ?? null,
   );
+  // A take leases the next id in main. The first keystroke can move onto
+  // that id without a document reset. Keep the caret and undo history intact.
+  useLayoutEffect(() => {
+    if (!draftId || !storedAddress || awaitsAccess || awaitingRestoredChat)
+      return;
+    const editor = readyEditor(editorRef);
+    if (!editor) return;
+    const incarnation = editor.getEditorIncarnation();
+    const displayed = readDisplayedComposerDraftId(incarnation);
+    if (!displayed || displayed === draftId) return;
+    const admitted = admittedComposerDraftId(
+      readComposerDraftSnapshot(storedAddress),
+      displayed,
+      hostId,
+      editor.getJSON(),
+    );
+    if (admitted) recordDisplayedComposerDraftId(incarnation, admitted);
+  }, [
+    draftId,
+    storedAddress,
+    awaitsAccess,
+    awaitingRestoredChat,
+    editorRef,
+    hostId,
+  ]);
   useEffect(() => {
     if (draftId === null || awaitingRestoredChat === true) return;
     setComposerDraftTitles(args.address, args.chatTitle, args.epicTitle);

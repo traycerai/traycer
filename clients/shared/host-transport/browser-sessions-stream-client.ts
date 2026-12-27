@@ -60,9 +60,15 @@ export interface BrowserSessionsStreamCallbacks {
   readonly onConnectionStatus: StatusChangeHandler;
 }
 
+/** A desktop window can offer its open connection for a confirmed Remove all. */
+export type RegisterLoginRemoval = (
+  send: () => boolean,
+) => { dispose(): void } | null;
+
 export type BrowserSessionsStreamClientOptions = BrowserSessionsOpenRequest & {
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   readonly callbacks: BrowserSessionsStreamCallbacks;
+  readonly registerLoginRemoval?: RegisterLoginRemoval | undefined;
 };
 
 /**
@@ -96,6 +102,7 @@ export class BrowserSessionsStreamClient {
   private readonly session: IStreamSession;
   private readonly callbacks: BrowserSessionsStreamCallbacks;
   private closed: boolean;
+  private removal: { dispose(): void } | null = null;
 
   constructor(options: BrowserSessionsStreamClientOptions) {
     const { wsStreamClient, callbacks, ...openRequest } = options;
@@ -108,6 +115,20 @@ export class BrowserSessionsStreamClient {
       this.handleServerFrame(envelope);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
+      this.removal?.dispose();
+      this.removal = null;
+      if (!this.closed && status === "open" && options.registerLoginRemoval) {
+        // A reconnect on this same client is a different delivery target.
+        const registration = options.registerLoginRemoval(() => {
+          if (!registration || this.removal !== registration) return false;
+          this.sendClientFrame({
+            kind: "forgetLogins",
+            hasBinaryPayload: false,
+          });
+          return this.removal === registration;
+        });
+        this.removal = registration;
+      }
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
     });
   }
@@ -395,6 +416,8 @@ export class BrowserSessionsStreamClient {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.removal?.dispose();
+    this.removal = null;
     this.session.close();
   }
 

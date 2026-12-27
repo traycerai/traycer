@@ -1,3 +1,4 @@
+import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import { createChatRequestSchemaV16 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   acceptedCreateOpenAck,
@@ -552,6 +553,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
+    useAuthService: () => ({ signIn: vi.fn() }),
     useHostClient: () =>
       canvasCloneWire === null
         ? actual.useHostClient()
@@ -7969,6 +7971,55 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
+  function pendingArtifactTask() {
+    taskSelection.enabled = true;
+    const task = openStoreForTest({
+      epicId: "epic-1",
+      userId: "user-1",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      taskSelection.enabled = false;
+      task.dispose();
+    });
+    task.store.setState({
+      snapshotLoaded: true,
+      artifactRecordMode: {
+        pair: "state2Index1",
+        authorityEpoch: "epoch-1",
+        replicaGeneration: 1,
+        cycle: 1,
+      },
+    });
+    return task;
+  }
+
+  it("offers sign-in while the task computer has not answered a saved tab", () => {
+    const computer = localHostCredential("task-computer");
+    testState.sessionHostId = "task-computer";
+    onTestFinished(() => {
+      testState.sessionHostId = null;
+    });
+    const task = pendingArtifactTask();
+    testState.missingArtifactIds.add(SPEC.id);
+    seedCanvas([SPEC], SPEC.instanceId);
+    render(
+      <EpicSessionContext.Provider value={task}>
+        {groupView([SPEC], SPEC.instanceId, true)}
+      </EpicSessionContext.Provider>,
+    );
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    computer.report("needs-reauth", false);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    computer.report("active", false);
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.queryByText("Sign in again")).toBeNull();
+  });
+
   it("draws the tile for a live pin, and says deleted when the pin turns deleted though the projection still holds the artifact", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.upsert([entryOf(SPEC.id, {})]);
@@ -8009,6 +8060,23 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     ).toBeNull();
   });
 
+  it("offers sign-in for an id the serving computer does not know while this computer's own sign-in is lost", async () => {
+    const computer = localHostCredential("this-computer");
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    seedCanvas([SPEC], SPEC.instanceId);
+    render(laneGroupView(laneSession(lane)));
+    await screen.findByText("This artifact no longer exists.");
+
+    computer.report("needs-reauth", false);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    expect(screen.queryByText("This artifact no longer exists.")).toBeNull();
+
+    computer.report("active", false);
+    expect(screen.getByText("This artifact no longer exists.")).toBeTruthy();
+  });
+
   it("draws the tile while the pin has no answer, though the projection lacks the artifact", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.upsert([entryOf(SPEC.id, {})]);
@@ -8033,26 +8101,7 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
   it.each(["live", "deleted"] as const)(
     "waits for confirmed paged records before showing a %s artifact",
     async (indexAnswer) => {
-      taskSelection.enabled = true;
-      const task = openStoreForTest({
-        epicId: "epic-1",
-        userId: "user-1",
-        factories: silentLaneFactories(),
-        writeCommand: null,
-      });
-      onTestFinished(() => {
-        taskSelection.enabled = false;
-        task.dispose();
-      });
-      task.store.setState({
-        snapshotLoaded: true,
-        artifactRecordMode: {
-          pair: "state2Index1",
-          authorityEpoch: "epoch-1",
-          replicaGeneration: 1,
-          cycle: 1,
-        },
-      });
+      const task = pendingArtifactTask();
       testState.missingArtifactIds.add(SPEC.id);
       seedCanvas([SPEC], SPEC.instanceId);
       const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });

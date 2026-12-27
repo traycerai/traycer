@@ -1,3 +1,8 @@
+import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
+import {
+  useHostNeedsSignIn,
+  useThisComputerNeedsSignIn,
+} from "@/hooks/host/use-host-credential-status";
 import { useLandingHeader } from "../first-landing-state";
 import { useMergedActivePane } from "./merged-active-selection";
 import { resolveMergedActiveSelection } from "./merged-active-selection";
@@ -3477,9 +3482,17 @@ function SubstitutedPublishedChatBanner(props: {
   );
 }
 
-function PendingArtifactTabBody() {
+function PendingArtifactTabBody(props: { readonly hostId: string | null }) {
+  const signIn = useHostNeedsSignIn(props.hostId);
   const presentation = use(EpicSessionPresentationContext);
   const failed = presentation?.kind === "failed";
+  if (!failed && signIn)
+    return (
+      <>
+        <MobileDrawerVisibleTilePaintReporter ready />
+        <DocumentSignInRequired />
+      </>
+    );
   return (
     <>
       <MobileDrawerVisibleTilePaintReporter ready={failed} />
@@ -3700,7 +3713,8 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     publishedFallbackRef !== null,
     !hosted,
   ]);
-  if (artifactTabAnswer === "pending") return <PendingArtifactTabBody />;
+  if (artifactTabAnswer === "pending")
+    return <PendingArtifactTabBody hostId={activeHostIdForRecordGate} />;
   if (removal !== null) {
     return (
       <>
@@ -3847,6 +3861,10 @@ interface DeletedArtifactBodyProps {
 }
 
 function DeletedArtifactBody(props: DeletedArtifactBodyProps): ReactNode {
+  const signIn = useThisComputerNeedsSignIn();
+  // An artifact made here since the sign-in was lost is unknown to every
+  // other computer and to the cloud.
+  if (props.removal === "missing" && signIn) return <DocumentSignInRequired />;
   return (
     <div
       data-testid={

@@ -481,7 +481,8 @@ test("shows Apply in a low window before any scrolling, over a list still three 
     .locator("..")
     .boundingBox();
   if (row === null || list === null) throw new Error("the list is not drawn");
-  expect(list.height).toBeGreaterThanOrEqual(3 * row.height);
+  // Both heights are fractions of a pixel, so equal ones can differ by rounding.
+  expect(list.height).toBeGreaterThan(3 * row.height - 0.5);
 
   // The panel does not fit, and nothing has scrolled it.
   const scroll = await scrollAroundSearch(panel);
