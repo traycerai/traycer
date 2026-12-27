@@ -1,3 +1,4 @@
+import { servicePauseAction } from "./service-pause-action";
 import {
   createContext,
   Fragment,
@@ -16,8 +17,6 @@ import {
   CircleAlert,
   Clock,
   MoreHorizontal,
-  Pause,
-  Play,
   type LucideIcon,
 } from "lucide-react";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
@@ -104,17 +103,7 @@ function rowWrites(
   const resume =
     pause?.paused === true &&
     (renaming || status.tone === "plain" || status.tone === "done");
-  const action =
-    resume || !pause?.toggle
-      ? null
-      : {
-          icon: pause.paused ? Play : Pause,
-          label: pause.paused ? `Resume in ${name}` : `Pause in ${name}`,
-          external: false,
-          destructive: false,
-          disabled: busy,
-          onSelect: pause.toggle,
-        };
+  const action = resume ? null : servicePauseAction(name, pause, busy);
   return { action, inlineResume: resume, paused: pause?.paused === true, busy };
 }
 
@@ -145,7 +134,7 @@ function PauseControls(props: {
   );
 }
 
-function PauseFailure({
+export function PauseFailure({
   pause,
 }: {
   readonly pause: ServicePause | null;
@@ -385,6 +374,8 @@ export interface ServiceRowAction {
 }
 
 interface ServiceRowActionsProps {
+  /** In Settings the menu belongs to a named bot under a service. */
+  readonly botTitle?: string;
   readonly provider: ChannelService;
   /** The bot's name in the service, over the actions on a phone. */
   readonly handle: string;
@@ -456,7 +447,7 @@ function ActionsMenu({
           type="button"
           variant="muted"
           size="icon"
-          aria-label={`More for ${connectorProviderLabel(props.provider)}`}
+          aria-label={`More for ${props.botTitle ?? connectorProviderLabel(props.provider)}`}
         >
           <MoreHorizontal aria-hidden />
         </Button>
@@ -501,7 +492,7 @@ function ActionsSheet({
         variant="muted"
         size="icon-sm-touch"
         className="-mr-1"
-        aria-label={`More for ${name}`}
+        aria-label={`More for ${props.botTitle ?? name}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(true)}

@@ -1,3 +1,9 @@
+import { Copy, Trash2 } from "lucide-react";
+import {
+  ServiceRowActions,
+  type ServiceRowAction,
+} from "@/components/task-bots/bot-channels/service-row";
+import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useState, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
@@ -96,6 +102,8 @@ function RemoveQuestion(props: {
 
 /** What can be done with a bot on GitLab beside opening its settings. */
 export function GitlabUsingBotMenu(props: {
+  readonly pause?: ServicePause;
+  readonly action?: ServiceRowAction | null;
   readonly bot: ConnectorUsageBot;
 }): ReactNode {
   const { title, canEdit } = props.bot;
@@ -114,7 +122,16 @@ export function GitlabUsingBotMenu(props: {
     onError: null,
   });
   const bot = data?.bot ?? null;
-  if (bot === null) return null;
+  if (bot === null)
+    return props.action ? (
+      <ServiceRowActions
+        provider="gitlab"
+        botTitle={title}
+        handle={title}
+        setButton={undefined}
+        actions={[props.action]}
+      />
+    ) : null;
   const asking = question?.open === true && removable;
   const handle = gitlabHandle(bot);
   const item = { opensPanel: false, apart: false };
@@ -135,12 +152,34 @@ export function GitlabUsingBotMenu(props: {
     });
   return (
     <>
-      <ConnectorMenu
-        name={title}
-        items={items}
-        pending={writes.holder !== null}
-        held={false}
-      />
+      {props.pause ? (
+        <ServiceRowActions
+          provider="gitlab"
+          botTitle={title}
+          handle={handle ?? title}
+          setButton={undefined}
+          actions={[
+            ...(props.action ? [props.action] : []),
+            ...items.map((item): ServiceRowAction => ({
+              label: item.label,
+              icon: item.destructive ? Trash2 : Copy,
+              external: false,
+              disabled: writes.holder !== null || props.pause?.pending === true,
+              destructive: item.destructive,
+              onSelect: (opener) => {
+                if (opener instanceof HTMLButtonElement) item.onSelect(opener);
+              },
+            })),
+          ]}
+        />
+      ) : (
+        <ConnectorMenu
+          name={title}
+          items={items}
+          pending={writes.holder !== null}
+          held={false}
+        />
+      )}
       {question === null ? null : (
         <RemoveQuestion
           bot={props.bot}

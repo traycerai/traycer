@@ -2498,3 +2498,47 @@ for (const after of ["waits", "scrolls"] as const) {
     else await expect(row).not.toBeInViewport();
   });
 }
+
+for (const width of [1280, 390]) {
+  test(`Discord pause and removal keep the bot controls usable at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    if (width === 390) await open(page, "discordPause");
+    else await openSettingsDialog(page, "discordPause");
+    const row = connector(page, "discord");
+    await buttonIn(page, "discord", "1 bot").click();
+    const menu = buttonIn(page, "discord", "More for Checkout Reviewer");
+    await menu.click();
+    const action = (name: string) =>
+      item(page, name).or(page.getByRole("button", { name, exact: true }));
+    await expect(action("Pause in Discord")).toBeVisible();
+    await action("Pause in Discord").click();
+    const paused = row.getByText("Paused", { exact: true });
+    const resume = buttonIn(page, "discord", "Resume Checkout Reviewer");
+    const edit = buttonIn(page, "discord", "Edit Checkout Reviewer");
+    await expect(paused).toBeVisible();
+    const title = await boxOf(
+      row.getByText("Checkout Reviewer", { exact: true }),
+    );
+    const status = await boxOf(paused);
+    if (width === 390)
+      expect(status.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
+    for (const button of [resume, edit, menu]) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+      expect(
+        await button.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      ).toBe(true);
+    }
+    await resume.click();
+    await expect(edit).toBeFocused();
+    await menu.click();
+    await action("Remove from Discord").click();
+    const dialog = page.getByRole("dialog", {
+      name: "Remove Checkout Reviewer from Discord?",
+    });
+    await dialog.getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(edit).toHaveCount(0);
+    await expect(row.locator("button:focus")).toHaveCount(1);
+  });
+}

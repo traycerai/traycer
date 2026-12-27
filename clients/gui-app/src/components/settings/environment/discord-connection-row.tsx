@@ -367,6 +367,7 @@ export function DiscordServerRow(props: DiscordServerProps): ReactNode {
             usedBy={{
               environmentId,
               installKey: server.install.installKey,
+              discordServer: server,
               connectedBy: null,
               connected: true,
               bots: server.bots,

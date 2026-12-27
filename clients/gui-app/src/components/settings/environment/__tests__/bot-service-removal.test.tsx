@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import {
   cleanup,
@@ -148,7 +149,11 @@ afterEach(() => {
 describe("removing a bot service from its expanded connector row", () => {
   it("asks before removing Telegram from the bot, then removes only after confirmation", async () => {
     const user = userEvent.setup();
-    render(<ExpandedConnector service="telegram" />);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ExpandedConnector service="telegram" />
+      </QueryClientProvider>,
+    );
 
     await user.click(screen.getByRole("button", { name: "1 bot" }));
     const botRow = screen.getByText("Build bot").closest("li");

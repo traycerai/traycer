@@ -15,7 +15,11 @@ import {
   type ServiceRowStatus,
 } from "./service-row";
 import { TeamsPanel } from "./teams-panel";
-import { teamNames, type ConnectedTeamsApp, type TeamsRow } from "./teams-row";
+import {
+  teamsRemovalLine,
+  type ConnectedTeamsApp,
+  type TeamsRow,
+} from "./teams-row";
 import { TEAMS_ROW_COPY as COPY } from "./teams-row-copy";
 import {
   standingParts,
@@ -308,7 +312,7 @@ function TeamsMenu(
         open={removing}
         onOpenChange={setRemoving}
         title={COPY.removeTitle(app.name)}
-        description={removeLine(app, teams.appStays)}
+        description={teamsRemovalLine(app, teams.appStays)}
         cascadeSummary={null}
         blockedReason={null}
         actionLabel="Remove"
@@ -323,13 +327,4 @@ function TeamsMenu(
       />
     </>
   );
-}
-
-/** What a person loses by it, naming the teams the bot is in. */
-function removeLine(app: ConnectedTeamsApp, appStays: boolean): string | null {
-  const names = teamNames(
-    app.teams.flatMap(({ state, name }) => (state === "failed" ? [] : [name])),
-  );
-  if (names === "") return appStays ? COPY.removeAppStays : null;
-  return appStays ? COPY.removeStops(names) : COPY.removeAll(names);
 }

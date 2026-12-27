@@ -41,6 +41,12 @@ import {
   githubAccount,
   type AttemptAnswer,
 } from "./connector-list-world";
+import {
+  answerPlaces,
+  isPlacesRequest,
+  NO_PLACES,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { ConnectorListDiscord } from "./connector-list-discord";
 import {
   ConnectorPageHarness,
@@ -116,6 +122,7 @@ const environmentName = query.get("environment");
 const personal = environmentName === "Personal";
 const world = new ConnectorListWorld();
 const discord = new ConnectorListDiscord();
+const discordPlaces = { ...NO_PLACES, places: placesPage({ paused: null }) };
 
 /** Linear and GitLab, which every Discord scene stands above. */
 function besideDiscord(): void {
@@ -424,6 +431,10 @@ const SCENES: Readonly<Record<string, () => void>> = {
     discord.served = true;
     discord.bots = [];
   },
+  discordPause: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 1, {});
+  },
   discordOne: () => {
     besideDiscord();
     discord.join("Acme HQ", 1, {});
@@ -633,6 +644,8 @@ const base = new ConnectorPageRunner({
   ],
   onRequest: (request) => discord.respond(request) ?? world.respond(request),
   answerBots: (request) => {
+    if (query.get("scene") === "discordPause" && isPlacesRequest(request))
+      return Promise.resolve(answerPlaces(discordPlaces, request));
     const jira = world.jira?.answer(request) ?? null;
     if (jira !== null) return jira;
     const answered = discord.answer(request, ENVIRONMENT_ID);

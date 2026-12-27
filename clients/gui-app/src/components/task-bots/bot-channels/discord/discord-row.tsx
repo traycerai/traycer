@@ -27,6 +27,7 @@ import {
   DISCORD_NAME_LIMIT,
   type DiscordPress,
   type DiscordRowState,
+  discordRemovalLine,
 } from "./discord-row-model";
 
 export interface DiscordRow {
@@ -367,7 +368,7 @@ function DiscordRowEnd(
           menuButton()?.focus();
         }}
         title={`Remove ${botName} from Discord?`}
-        description={`It stops answering in ${row.server ?? "Discord"}. Its messages there stay. Where people wrote its name, Discord shows @unknown-role.`}
+        description={discordRemovalLine(row.server)}
         cascadeSummary={null}
         blockedReason={removeLocked ? "" : null}
         actionLabel="Remove"

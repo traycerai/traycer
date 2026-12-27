@@ -1,3 +1,4 @@
+import { placesPage } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { json, requestsTo } from "./environment-connectors-github-test-support";
 import { MCP_SERVERS_PATH } from "./environment-connectors-support";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -249,8 +250,9 @@ describe("the bots GitLab's row opens", () => {
     expect(within(bot).getByText("@reviewer-acme")).toBeTruthy();
   });
 
-  it("removes a bot once the question is answered", async () => {
+  it("groups Pause with Copy and asks before removing the bot", async () => {
     const client = oneBot({});
+    client.listening.places = placesPage({ paused: null });
     client.triggers = [
       {
         ...gitlabTrigger("t-1", "project:42", "pipeline.failed", false),
@@ -265,7 +267,7 @@ describe("the bots GitLab's row opens", () => {
     );
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Copy @reviewer-acme", "Remove from GitLab"]);
+    ).toEqual(["Pause in GitLab", "Copy @reviewer-acme", "Remove from GitLab"]);
     const asked = (): readonly string[] => client.sent.map(({ op }) => op);
     expect(asked()).toContain("gitlab.get");
     expect(asked()).not.toContain("bindings.list");
