@@ -71,6 +71,7 @@ import { makeGitBundleDiffTile } from "@/lib/git/git-diff-tile";
 import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
+import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-depth-tile";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
@@ -312,6 +313,7 @@ describe("<EpicRootDragOverlayContent />", () => {
         hostId: "host-1",
       }),
       "comm-graph": makeCommGraphTileRef("epic-1"),
+      "bots-depth": makeBotsDepthTileRef("epic-1"),
       dashboard: makeDashboardTileRef({
         epicId: "epic-1",
         hostId: "host-1",

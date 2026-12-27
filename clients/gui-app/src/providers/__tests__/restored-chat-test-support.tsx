@@ -1,14 +1,13 @@
 /** A window that quit with a chat in front, started again, with its tab claim. */
 import "@/lib/epics/epic-parking-open-tabs";
-import { use, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import type { PerWindowSnapshot } from "../../../../desktop/src/ipc-contracts/window-types";
 import { StartupKeysBridge } from "@/components/layout/bridges/startup-keys-bridge";
 import {
-  SelectedRestoredChatDraftContext,
-  useClaimedRestoredChatDraft,
-  useRestoredChatDraft,
-  type BoundRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
+  useProtectStartupDraft,
+  useStartupDraftOwner,
+  type StartupDraftOwner,
+} from "@/lib/composer/startup-draft";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import {
   createRestoredWindow,
@@ -54,8 +53,12 @@ export interface RestoredChatWindow extends Pick<
   readonly savedTile: StartupChatTile;
   /** Renders the window; `app` shows once the account gate opens. */
   readonly start: (answers: MainAnswers, app: ReactNode) => void;
-  /** The draft whose message box may open before the chat's session. */
-  readonly boxDraft: () => BoundRestoredChatDraft | null;
+  /** The window has rendered with a task open. */
+  readonly taskShown: () => Promise<void>;
+  /** The window has rendered with a draft that it can save. */
+  readonly draftShown: () => Promise<void>;
+  /** The draft this window can save before the chat answers. */
+  readonly boxDraft: () => StartupDraftOwner | null;
 }
 
 /** A window as the app saves it with a chat in front. */
@@ -111,24 +114,27 @@ export async function createRestoredChatWindow(): Promise<RestoredChatWindow> {
     indexReadable: true,
   });
 
-  let boxDraft: BoundRestoredChatDraft | null = null;
-  function BoxDraftProbe() {
-    boxDraft = use(SelectedRestoredChatDraftContext);
-    return null;
-  }
+  let boxDraft: StartupDraftOwner | null = null;
+  const taskShown = Promise.withResolvers<void>();
+  const draftShown = Promise.withResolvers<void>();
   function ChatShell(props: { readonly app: ReactNode }) {
     const { epicId, viewTabId, tileInstanceId } = saved.tile;
-    const draft = useClaimedRestoredChatDraft(
-      useRestoredChatDraft(epicId, viewTabId, tileInstanceId),
+    boxDraft = useProtectStartupDraft(
+      useStartupDraftOwner(epicId, viewTabId, tileInstanceId),
     );
+    const hasTask = useEpicCanvasStore(
+      (state) => state.openTabOrder.length > 0,
+    );
+    const hasDraft = boxDraft !== null;
+    useEffect(() => {
+      if (hasTask) taskShown.resolve();
+      if (hasDraft) draftShown.resolve();
+    }, [hasDraft, hasTask]);
     return (
-      <SelectedRestoredChatDraftContext value={draft}>
-        <BoxDraftProbe />
-        <SignedInShell>
-          <StartupKeysBridge admitted />
-          {props.app}
-        </SignedInShell>
-      </SelectedRestoredChatDraftContext>
+      <SignedInShell>
+        <StartupKeysBridge admitted />
+        {props.app}
+      </SignedInShell>
     );
   }
 
@@ -139,6 +145,8 @@ export async function createRestoredChatWindow(): Promise<RestoredChatWindow> {
     },
     firstLoadDone: restored.firstLoadDone,
     holdAccountRecords: restored.holdAccountRecords,
+    taskShown: () => taskShown.promise,
+    draftShown: () => draftShown.promise,
     boxDraft: () => boxDraft,
     close: restored.close,
   };

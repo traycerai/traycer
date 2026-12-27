@@ -232,8 +232,8 @@ describe("an environment's Providers page follows cloud items and the viewed com
 
     await openTab("CLI & Args");
 
-    const managed = await screen.findByTestId("environment-cli-managed");
-    expect(within(managed).getByText("Managed")).toBeTruthy();
+    const managed = await screen.findByTestId("environment-cli-version-row");
+    expect(within(managed).getByText("Managed by Traycer.")).toBeTruthy();
     expect(within(managed).getByText("1.2.0")).toBeTruthy();
     expect(screen.queryByLabelText("claude pinned version")).toBeNull();
     expect(
@@ -322,8 +322,8 @@ describe("an environment's Providers page follows cloud items and the viewed com
 
       const cliPane = await openTab("CLI & Args");
       expect(cliPane.hasAttribute("inert")).toBe(false);
-      const managed = await screen.findByTestId("environment-cli-managed");
-      expect(within(managed).getByText("Managed")).toBeTruthy();
+      const managed = await screen.findByTestId("environment-cli-version-row");
+      expect(within(managed).getByText("Managed by Traycer.")).toBeTruthy();
       expect(within(managed).getByText("1.2.0")).toBeTruthy();
       expect(
         screen.queryByRole("button", { name: /Add custom path/i }),

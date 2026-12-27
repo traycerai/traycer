@@ -1,0 +1,55 @@
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+
+export const QUESTION: Message = {
+  role: "assistant",
+  messageId: "message-question",
+  startedAt: 2,
+  sender: {
+    type: "agent",
+    harnessId: "claude",
+    agentId: "claude",
+    displayName: "Claude",
+    reply: { expectsReply: false },
+    inReplyTo: null,
+  },
+  blocks: [
+    {
+      type: "interview",
+      blockId: "question-1",
+      status: "streaming",
+      timestamp: 3,
+      toolName: "AskUserQuestion",
+      title: "Need input",
+      description: "One decision is required.",
+      questions: [
+        {
+          questionId: null,
+          question: "Which branch should the release go from?",
+          header: null,
+          options: [
+            { label: "main", description: null, preview: null },
+            { label: "development", description: null, preview: null },
+          ],
+          multiSelect: false,
+          allowsCustomAnswer: null,
+        },
+      ],
+      answers: [],
+      error: null,
+      metadata: null,
+      outcome: null,
+      draftAnswers: [],
+      settlement: null,
+      diagnostics: [],
+      delivery: null,
+      settlementExtensions: {},
+    },
+  ],
+  timestamp: 3,
+  turnId: "turn-1",
+  usage: null,
+  reasoningEffort: null,
+  serviceTier: null,
+  envCredentialVar: null,
+  imageResolutions: [],
+};

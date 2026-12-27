@@ -21,6 +21,14 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { EpicsFilterSections } from "@/components/epics/epics-filter-popover";
 import { EpicsSortMenu } from "@/components/epics/epics-sort-menu";
 import { HistorySearchInput } from "@/components/epics/history-search-input";
+import {
+  SwitcherRowMenuPress,
+  type SwitcherRowMenuHandle,
+} from "@/components/epic-canvas/mobile/switcher-row-menu-press";
+import {
+  SidebarTaskRowMenu,
+  type SidebarTaskRowActions,
+} from "@/components/layout/shell/sidebar-task-row-menu";
 import { SideTabMeter } from "@/components/layout/tabs/side-strip/agent-meter";
 import { TaskCountPings } from "@/components/layout/tabs/side-strip/count-ping";
 import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
@@ -58,7 +66,12 @@ import {
   PullIndicator,
   SETTLE_CLASS,
 } from "@/components/epics/mobile/mobile-history-list";
+import { MobileHistoryDeleteSheet } from "@/components/epics/mobile/mobile-history-delete-sheet";
 import { usePullToRefresh } from "@/components/epics/mobile/use-pull-to-refresh";
+import { canSweepHistoryRow } from "@/components/epics/history-row-facts";
+import { HistoryTitleRenameContext } from "@/components/epics/history-title-rename";
+import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
+import { useHistoryRowActions } from "@/components/epics/use-history-row-actions";
 import {
   historyRowProvenance,
   historyRowProvenanceLabel,
@@ -79,6 +92,7 @@ import {
   hasActiveHistoryFilters,
   historyFilterActiveCount,
   type HistorySearchPatch,
+  type HistorySearchState,
 } from "@/lib/history-search";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
@@ -87,7 +101,11 @@ import {
   type HistorySortOption,
   type HistoryWorkspaceRef,
 } from "@/components/home/data/home-page.data";
-import { useHistoryQuery } from "@/hooks/home/use-history-query";
+import {
+  useHistoryQuery,
+  type HistoryFetchResult,
+  type UseHistoryQueryResult,
+} from "@/hooks/home/use-history-query";
 import { useOnScreen } from "@/hooks/ui/use-on-screen";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
@@ -109,6 +127,7 @@ const LIST_FADE_CLASS =
 
 const NO_REPOS: ReadonlyArray<string> = [];
 const NO_WORKSPACES: ReadonlyArray<HistoryWorkspaceRef> = [];
+const NO_WORKTREES: HistoryFetchResult["worktreesByEpicId"] = new Map();
 
 // Single source of a row's display label; raw epic titles can be empty, so
 // apply the source-aware "Untitled task" fallback (phases carry their own
@@ -243,6 +262,49 @@ function DrawerTaskIndicatorsScope(props: {
 }
 
 /**
+ * What the rows' menus do, wired as History's own list wires its rows, with
+ * the props of the questions Delete and Sweep ask.
+ */
+function useTaskRowActions(
+  history: UseHistoryQueryResult,
+  items: ReadonlyArray<HistoryItem>,
+  search: HistorySearchState,
+) {
+  const { data, hostId } = history;
+  const worktreesByEpicId = data?.worktreesByEpicId ?? NO_WORKTREES;
+  const actions = useHistoryRowActions({
+    selectionEnabled: true,
+    // The drawer stays mounted over History, whose answer it would take.
+    answersDeleteRetries: false,
+    items,
+    worktreesByEpicId,
+    search,
+    filterUnsupported: data?.filterUnsupported ?? null,
+    rowsWithheld: false,
+    cloudPageUnavailable: data?.completeness?.cloudPage === "unavailable",
+    history,
+  });
+  const menu: SidebarTaskRowActions = {
+    canSweep: (item) =>
+      canSweepHistoryRow({
+        item,
+        worktrees: worktreesByEpicId.get(item.epicId),
+        surfaceHostId: hostId,
+      }),
+    requestSweep: actions.requestSweep,
+    requestDelete: actions.requestDelete,
+    setPinned: actions.setPinned,
+    pendingSetPinnedEpicIds: actions.pendingSetPinnedEpicIds,
+  };
+  return {
+    menu,
+    renameRoute: actions.renameRoute,
+    deleteDialog: actions.deleteDialog,
+    sweepFlow: actions.sweepFlow,
+  };
+}
+
+/**
  * The phone shell's task list, in the upright phone's menu and in the sidebar
  * of every wider screen: History's own tasks (`useHistoryQuery`), with its
  * search, sort and filters pinned above the rows. The search is History's
@@ -303,6 +365,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
     refreshScope: activityRefreshScope,
     refetch: refetchTasks,
   });
+  const rowActions = useTaskRowActions(history, items, search);
   const openTabs = useOpenTaskTabs();
   const openTaskId = useOpenTaskId();
   const botsUnderTasks = useBotsUnderTasks();
@@ -410,6 +473,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
       sort={sort}
       now={now}
       onOpen={openItem}
+      actions={rowActions.menu}
     />
   );
 
@@ -495,7 +559,9 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
             onClick={closeOnAgentPick}
           >
             <TaskHistoryScopes epicIds={indicatorEpicIds}>
-              {body}
+              <HistoryTitleRenameContext value={rowActions.renameRoute}>
+                {body}
+              </HistoryTitleRenameContext>
             </TaskHistoryScopes>
           </div>
         </div>
@@ -548,6 +614,8 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
           </div>
         </DrawerContent>
       </Drawer>
+      <MobileHistoryDeleteSheet {...rowActions.deleteDialog} />
+      <SweepWorktreesFlow {...rowActions.sweepFlow} />
     </div>
   );
 }
@@ -571,6 +639,7 @@ interface TaskHistoryBodyProps {
   readonly sort: HistorySortOption;
   readonly now: number;
   readonly onOpen: (item: HistoryItem) => void;
+  readonly actions: SidebarTaskRowActions;
 }
 
 /** The list's rows, or what stands in for them: an error, loading, nothing. */
@@ -669,6 +738,7 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
             sort={props.sort}
             now={props.now}
             onOpen={props.onOpen}
+            actions={props.actions}
           />
         ))}
         {hasNextPage ? (
@@ -700,7 +770,10 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
   return body;
 }
 
-/** One task's row, and under it the live agents of a task open in a tab. */
+/**
+ * One task's row, which opens the task or, held, its menu, and under it the
+ * live agents of a task open in a tab.
+ */
 function TaskHistoryRow(props: {
   readonly item: HistoryItem;
   readonly tab: TaskTab | undefined;
@@ -709,82 +782,92 @@ function TaskHistoryRow(props: {
   readonly sort: HistorySortOption;
   readonly now: number;
   readonly onOpen: (item: HistoryItem) => void;
+  readonly actions: SidebarTaskRowActions;
 }): ReactNode {
   const { item, tab, isOpenTask } = props;
+  const menuRef = useRef<SwitcherRowMenuHandle>(null);
   const group = useOpenTaskAgents(tab ?? null, isOpenTask);
   // Marks show on the bot rows alone: the task's row leaves out what they say.
   const says = stripGroupSays(group);
   return (
     <div className="flex flex-col">
-      <Button
-        ref={isOpenTask ? props.openTaskRowRef : undefined}
-        id={tab === undefined ? undefined : stripTaskRowId(tab.id)}
-        type="button"
-        variant="ghost"
-        className="h-10 w-full justify-start gap-3"
-        data-testid="mobile-nav-task-row"
-        data-open-task={isOpenTask ? "" : undefined}
-        aria-pressed={isOpenTask ? true : undefined}
-        onClick={() => {
-          props.onOpen(item);
-        }}
-      >
-        {/* No default glyph on ordinary rows: every row in this list is a
-            task. The leading slot holds the pin on pinned rows and the
-            coloured factory tile on factories. A task's state is said as the
-            desktop task row says it: an unread result by its name in bold,
-            working agents by the meter, and what waits or failed by the
-            pings. */}
-        <span className="inline-flex shrink-0 items-center gap-1.5 empty:hidden">
-          {item.isPinned ? (
-            <Pin
-              aria-label="Pinned"
-              data-testid="mobile-nav-task-pin"
-              className="size-3.5 shrink-0 fill-current text-primary"
-            />
-          ) : null}
-          {item.taskType === "epic" && item.kind === "factory" ? (
-            <FactoryBadge
-              color={item.badgeColor ?? null}
-              className={undefined}
-            />
-          ) : null}
-        </span>
-        <TaskRowName item={item} />
-        {item.taskType === "epic" ? (
-          <>
-            {says.working ? null : <TaskRowMeter epicId={item.epicId} />}
-            <DrawerTaskPings epicId={item.epicId} says={says} />
-          </>
-        ) : null}
-        {/* The time, then the provenance words: each shows whole or not
-                at all. Short of room they wrap onto a clipped second line,
-                the time first (it is last in the DOM of a reversed row), then
-                the words, which say more. */}
-        <span className="flex h-[1lh] min-w-0 shrink-1000 flex-row-reverse flex-wrap items-center gap-x-3 overflow-hidden text-ui-xs">
-          {/* Holds the first line, so the words too wrap away whole when
-                  they do not fit beside it. Its negative margin cancels the gap
-                  after it, so it takes no room. */}
-          <span aria-hidden className="-ms-3 h-[1lh] w-0" />
-          {/* A tap on this row opens the task, so the status dot's
-                  sentence has no hover to live in. The two-word label is the
-                  visible half; the dot keeps the full sentence as its
-                  accessible name. */}
-          <DrawerRowProvenanceLabel item={item} />
-          {/* The shared `updatedLabel` ("about 1 month ago") spends
-                  ~100px on a secondary detail and is why titles truncated
-                  mid-word. The bucketed formatter the notification rows use
-                  says the same thing in a third of the width. Formatted here
-                  rather than by changing `updatedLabel`, which the landing
-                  list and the tray also read. */}
-          <span className="shrink-0 whitespace-nowrap text-muted-foreground">
-            {formatRelativeTimestamp(
-              historyRowTimeMs(item, props.sort),
-              props.now,
-            )}
+      <SwitcherRowMenuPress menuRef={menuRef}>
+        <Button
+          ref={isOpenTask ? props.openTaskRowRef : undefined}
+          id={tab === undefined ? undefined : stripTaskRowId(tab.id)}
+          type="button"
+          variant="ghost"
+          className="h-10 w-full justify-start gap-3"
+          data-testid="mobile-nav-task-row"
+          data-open-task={isOpenTask ? "" : undefined}
+          aria-pressed={isOpenTask ? true : undefined}
+          onClick={() => {
+            props.onOpen(item);
+          }}
+        >
+          {/* No default glyph on ordinary rows: every row in this list is a
+              task. The leading slot holds the pin on pinned rows and the
+              coloured factory tile on factories. A task's state is said as the
+              desktop task row says it: an unread result by its name in bold,
+              working agents by the meter, and what waits or failed by the
+              pings. */}
+          <span className="inline-flex shrink-0 items-center gap-1.5 empty:hidden">
+            {item.isPinned ? (
+              <Pin
+                aria-label="Pinned"
+                data-testid="mobile-nav-task-pin"
+                className="size-3.5 shrink-0 fill-current text-primary"
+              />
+            ) : null}
+            {item.taskType === "epic" && item.kind === "factory" ? (
+              <FactoryBadge
+                color={item.badgeColor ?? null}
+                className={undefined}
+              />
+            ) : null}
           </span>
-        </span>
-      </Button>
+          <TaskRowName item={item} />
+          {item.taskType === "epic" ? (
+            <>
+              {says.working ? null : <TaskRowMeter epicId={item.epicId} />}
+              <DrawerTaskPings epicId={item.epicId} says={says} />
+            </>
+          ) : null}
+          {/* The time, then the provenance words: each shows whole or not
+                  at all. Short of room they wrap onto a clipped second line,
+                  the time first (it is last in the DOM of a reversed row), then
+                  the words, which say more. */}
+          <span className="flex h-[1lh] min-w-0 shrink-1000 flex-row-reverse flex-wrap items-center gap-x-3 overflow-hidden text-ui-xs">
+            {/* Holds the first line, so the words too wrap away whole when
+                    they do not fit beside it. Its negative margin cancels the gap
+                    after it, so it takes no room. */}
+            <span aria-hidden className="-ms-3 h-[1lh] w-0" />
+            {/* A tap on this row opens the task, so the status dot's
+                    sentence has no hover to live in. The two-word label is the
+                    visible half; the dot keeps the full sentence as its
+                    accessible name. */}
+            <DrawerRowProvenanceLabel item={item} />
+            {/* The shared `updatedLabel` ("about 1 month ago") spends
+                    ~100px on a secondary detail and is why titles truncated
+                    mid-word. The bucketed formatter the notification rows use
+                    says the same thing in a third of the width. Formatted here
+                    rather than by changing `updatedLabel`, which the landing
+                    list and the tray also read. */}
+            <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+              {formatRelativeTimestamp(
+                historyRowTimeMs(item, props.sort),
+                props.now,
+              )}
+            </span>
+          </span>
+        </Button>
+        <SidebarTaskRowMenu
+          item={item}
+          isOpen={tab !== undefined}
+          actions={props.actions}
+          pressHandle={menuRef}
+        />
+      </SwitcherRowMenuPress>
       <StripAgentGroup group={group} caption={null} />
     </div>
   );
@@ -868,7 +951,7 @@ function FilterButton(props: {
   );
 }
 
-/** The task the window shows, `null` on Home or any other surface. */
+/** The task the window shows, `null` outside a task. */
 function useOpenTaskId(): string | null {
   const tabId = useTabsStore((state) => {
     const focused = selectHostFocusedRef(state);

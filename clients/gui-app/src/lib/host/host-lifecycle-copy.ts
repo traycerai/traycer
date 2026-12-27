@@ -121,44 +121,24 @@ export const HOST_LIFECYCLE_PENDING_RESTART_HOST = "restart the host to apply";
 export const HOST_LIFECYCLE_PENDING_RESTART_APP = "takes effect at next launch";
 
 /**
- * The promise each mode makes about quitting, as the tray and the Overview
- * header show it after the running state ("Host: running · stops with app").
- * Word for word the tray's (`tray-host-lifecycle.ts` in the desktop shell), so
- * the two surfaces never describe one mode two ways. `none` has no promise:
- * there is no host here to make one about.
+ * How long this computer's host stays on, for the Overview's row. A host a
+ * person started in a terminal is governed by no mode, so it says that
+ * instead, `none` included. `null` where no host runs here.
  */
-export function hostLifecycleModePromise(
-  mode: HostLifecycleMode,
-): string | null {
-  switch (mode) {
+export function hostStaysOnLine(view: HostLifecycleView): string | null {
+  if (isForegroundHostRun(view)) return "Started in a terminal";
+  switch (view.desired.mode) {
     case "background":
-      return "keeps running after quit";
+      return "After you quit Traycer";
     case "linked":
-      return "stops with app";
+      return "Until you quit Traycer";
     case "ask":
-      return "asks when you quit";
+      return "Asks when you quit Traycer";
     case "stop-if-idle":
-      return "stops at quit if idle";
+      return "Until you quit Traycer, if nothing is running";
     case "none":
       return null;
   }
-}
-
-/**
- * A host a person started in a terminal: the mode does not govern it, so the
- * lines that state the mode's promise say this instead, whatever the mode. The
- * tray's words too ("Host: running · started in a terminal").
- */
-export const HOST_STARTED_IN_A_TERMINAL = "started in a terminal";
-
-/**
- * The Overview line after the running state: the mode's promise, or
- * {@link HOST_STARTED_IN_A_TERMINAL} during a foreground run, which no mode
- * governs - `none` included, since that host is running all the same.
- */
-export function hostLifecycleRunLine(view: HostLifecycleView): string | null {
-  if (isForegroundHostRun(view)) return HOST_STARTED_IN_A_TERMINAL;
-  return hostLifecycleModePromise(view.desired.mode);
 }
 
 /**

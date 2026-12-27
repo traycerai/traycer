@@ -1,3 +1,4 @@
+import { REQUEST_TARGET } from "../request-look";
 import { Check } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { ChatForkMode } from "@/components/chat/chat-message";
@@ -138,7 +139,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
       }
       tabIndex={-1}
       className={cn(
-        "flex flex-col gap-3 rounded-md border border-border/70 bg-card/70 p-3 text-ui-sm shadow-sm outline-none transition-[background-color,box-shadow] duration-300",
+        "@container flex min-w-0 flex-col gap-3 rounded-md border border-border/70 bg-card/70 p-3 text-ui-sm shadow-sm outline-none transition-[background-color,box-shadow] duration-300",
         props.navigationHighlighted && PENDING_CARD_HIGHLIGHT_CLASSNAME,
       )}
     >
@@ -204,13 +205,8 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
           </AnimatePresence>
         </div>
       )}
-      {/* The left cluster keeps its NATURAL width: `min-w-0 flex-1` here let
-          the cluster's box shrink while its shrink-0 children could not, so a
-          narrow card overflowed the fork actions under Skip/Submit instead of
-          ever triggering the row's wrap. Natural width makes the wrap real -
-          too narrow, and Skip/Submit drop to their own right-aligned line. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-2 @max-md:w-full">
           <InterviewQuestionPager
             current={safeIndex + 1}
             total={total}
@@ -227,10 +223,11 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
             />
           ) : null}
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2 @max-md:w-full @max-xs:[&_kbd]:hidden">
           <Button
             type="button"
             size="sm"
+            className={REQUEST_TARGET}
             variant="outline"
             disabled={!canSkip}
             onClick={skip}
@@ -244,6 +241,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
             <Button
               type="button"
               size="sm"
+              className={REQUEST_TARGET}
               variant="default"
               disabled={!canSubmit}
               onClick={submit}
@@ -256,6 +254,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
             <Button
               type="button"
               size="sm"
+              className={REQUEST_TARGET}
               variant="default"
               disabled={!canAdvance}
               onClick={goNext}

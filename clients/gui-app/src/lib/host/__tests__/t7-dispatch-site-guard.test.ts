@@ -28,6 +28,9 @@ type DispatchSite = {
 
 type SourceFile = { readonly path: string; readonly contents: string };
 const appRoot = resolve(import.meta.dirname, "../../../../");
+const floatingCreateMarker = "createThread.mutateAsync(submission)";
+const floatingCreateCall =
+  /\bcreateThread\s*\.\s*mutateAsync\s*\(\s*submission\s*,?\s*\)/g;
 
 const censusRows: ReadonlyArray<{
   readonly firstId: number;
@@ -50,7 +53,7 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Desktop History Pin",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-row-actions.ts",
         evidence: "historyRowPeerId(hostId, servingPeerId, row, false)",
       },
       {
@@ -59,7 +62,7 @@ const censusRows: ReadonlyArray<{
         evidence: "onSetPinned(item.epicId, !item.isPinned);",
       },
       {
-        name: "Home Current tasks Pin",
+        name: "Start Page Current tasks Pin",
         source: "src/components/home/current-tasks-section.tsx",
         evidence: "fromPinnedList(item) ? pinnedPeerId : listPeerId,",
       },
@@ -175,7 +178,7 @@ const censusRows: ReadonlyArray<{
             evidence: "useHistoryTitleRename(",
           },
           {
-            source: "src/components/epics/epics-list-panel.tsx",
+            source: "src/components/epics/use-history-row-actions.ts",
             evidence: "return resolveHistoryTitleRequester(",
           },
           {
@@ -274,7 +277,7 @@ const censusRows: ReadonlyArray<{
           },
           {
             source: "src/components/comments/floating-draft-popover.tsx",
-            evidence: "createThread.mutateAsync(submission)",
+            evidence: floatingCreateMarker,
           },
         ],
       },
@@ -318,6 +321,9 @@ const censusRows: ReadonlyArray<{
         source:
           "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
         evidence: "useEpicRenameArtifact(nodeId, true)",
+        relatedEvidence: [
+          ".mutateAsync({ epicId, artifactId: nodeId, title: trimmed, openedOn })",
+        ],
       },
       {
         name: "Canvas tab Rename",
@@ -327,7 +333,8 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone switcher Rename",
         source: "src/components/epic-canvas/mobile/use-switcher-rename.ts",
-        evidence: "renameArtifact.mutate(",
+        evidence:
+          ".mutateAsync({\n            epicId,\n            artifactId: nodeId,\n            title: trimmed,\n            openedOn: sentArtifact?.openedOn,\n          })",
         relatedEvidence: ["useEpicRenameArtifact(null, true)"],
       },
       {
@@ -412,13 +419,13 @@ const censusRows: ReadonlyArray<{
         name: "Document stream update",
         source: "../shared/host-transport/artifact-stream-client.ts",
         evidence:
-          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n  ): void {",
+          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n    expires: number | null,\n  ): void | false {",
       },
       {
         name: "Canvas stream update",
         source: "../shared/host-transport/artifact-stream-client.ts",
         evidence:
-          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n  ): void {",
+          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n    expires: number | null,\n  ): void | false {",
       },
     ],
   },
@@ -524,6 +531,41 @@ const censusRows: ReadonlyArray<{
       },
     ],
   },
+  {
+    firstId: 46,
+    route: "history-row-peer",
+    sites: [
+      {
+        name: "Phone task list Pin",
+        source: "src/components/layout/shell/sidebar-task-row-menu.tsx",
+        evidence: "onSetPinned={actions.setPinned}",
+      },
+    ],
+  },
+  {
+    firstId: 47,
+    route: "accepted-history-rows",
+    sites: [
+      {
+        name: "Phone task list Delete",
+        source: "src/components/layout/shell/sidebar-task-row-menu.tsx",
+        evidence: "actions.requestDelete([item.epicId])",
+      },
+    ],
+  },
+  {
+    firstId: 48,
+    route: "history-row-requester",
+    exceptionReason:
+      "History title edits resolve the requester from the current row and list scope.",
+    sites: [
+      {
+        name: "Phone task list Rename",
+        source: "src/components/layout/shell/sidebar-task-row-menu.tsx",
+        evidence: "title.commit(next)",
+      },
+    ],
+  },
 ];
 
 const dispatchSites: readonly DispatchSite[] = censusRows.flatMap((row) =>
@@ -562,6 +604,7 @@ const t7WriteMethods = [
   "epic.revokeCollaborator",
   "epic.setCommentThreadResolved",
   "epic.setPinned",
+  "epic.updateArtifactShare",
   "epic.updateArtifactStatus",
   "epic.updateTitle",
 ] as const;
@@ -597,6 +640,11 @@ const methodCensus: readonly (readonly [
       "epic.batchUpdateRoles": 1,
       "epic.revokeCollaborator": 1,
     },
+  ],
+  [
+    "src/hooks/epic/use-epic-update-artifact-share-mutation.ts",
+    "Task session artifact sharing",
+    { "epic.updateArtifactShare": 2 },
   ],
   [
     "src/stores/epics/open-epic/store.ts",
@@ -708,6 +756,12 @@ const methodCensus: readonly (readonly [
     [pinVersionProbe],
   ],
   [
+    "src/hooks/epic/use-epic-artifact-share-query.ts",
+    "Mention: reads negotiated support",
+    { "epic.updateArtifactShare": 1 },
+    ['useHostSupportsMethod(hostId, "epic.updateArtifactShare")'],
+  ],
+  [
     "src/hooks/comments/use-frame-comments-enabled.ts",
     "Mention: reads negotiated version",
     { "epic.createCommentThread": 1 },
@@ -780,6 +834,8 @@ function readProductionSourceFiles(clientsRoot: string): SourceFile[] {
 }
 
 function markerCounts(source: string, marker: string): number {
+  if (marker === floatingCreateMarker)
+    return [...source.matchAll(floatingCreateCall)].length;
   let count = 0;
   for (
     let foundAt = source.indexOf(marker);
@@ -1044,7 +1100,7 @@ describe("T7 task-write dispatch census", () => {
 
   it("generates one source-checkable entry for each audited send marker", () => {
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 45 }, (_, index) => index + 1),
+      Array.from({ length: 48 }, (_, index) => index + 1),
     );
 
     for (const site of dispatchSites) {
@@ -1090,6 +1146,25 @@ describe("T7 task-write dispatch census", () => {
       ),
     ).toThrow(/Unclassified T7 dispatch source markers/);
   });
+
+  it.each(["void submission", "createThread.mutateAsync(otherSubmission)"])(
+    "rejects replacing the floating thread create with %s",
+    (replacement) => {
+      const path = "src/components/comments/floating-draft-popover.tsx";
+      const contents = inventory.sources.get(path)?.contents;
+      if (contents === undefined)
+        throw new Error("Missing floating draft source");
+      const changed = contents.replace(floatingCreateCall, replacement);
+      expect(changed).not.toBe(contents);
+      expect(() =>
+        assertCompleteSourceCensus(
+          injectSource(inventory, { path, contents: changed }),
+        ),
+      ).toThrow(
+        /floating-draft-popover\.tsx: "createThread\.mutateAsync\(submission\)" \(expected 1, found 0\)/,
+      );
+    },
+  );
 
   it.each([
     'client.requestWithOptions("epic.setPinned", params, options);',
@@ -1163,10 +1238,12 @@ describe("T7 task-write dispatch census", () => {
   it("keeps History and no-handle title routes outside the task session queue", () => {
     for (const path of [
       "src/components/epics/epics-list-panel.tsx",
+      "src/components/epics/use-history-row-actions.ts",
       "src/components/epics/history-list-row.tsx",
       "src/components/epics/history-page-row.tsx",
       "src/components/epics/use-history-selection.ts",
       "src/components/epics/mobile/mobile-history-row.tsx",
+      "src/components/layout/shell/sidebar-task-row-menu.tsx",
       "src/components/epics/history-title-rename.tsx",
       "src/hooks/epic/use-epic-title-mutation.ts",
       "src/lib/epic-title-requester.ts",

@@ -48,6 +48,7 @@ import { AgentMessageBody } from "./agent-message-body";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
 import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { ReplyExpectedIcon, ReplyExpectedNote } from "./reply-expected";
+import { ProposalRequestShell } from "./request-shell";
 import { SegmentCard } from "./segment-card";
 import { SegmentPanel } from "./segment-panel";
 import { SegmentRow } from "./segment-row";
@@ -77,14 +78,17 @@ import { McpAppRow } from "./mcp-app-row";
 import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { DashboardPreviewCard } from "./dashboard-preview-card";
 import { FeedbackDraftCard } from "./feedback-draft-card";
+import { ChannelRequest } from "./channel-request";
 import { ConnectorProposalLive } from "./connector-proposal-live";
 import { DeferredTriggerProposal } from "./deferred-trigger-proposal";
 import { TriggerProposalLive } from "./trigger-proposal-live";
+import { WebhookCardLive } from "./webhook/webhook-card-live";
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { genericToolRowName } from "./tool-row-display";
@@ -146,6 +150,8 @@ interface ToolSegmentProps {
   connectorProposal?: ConnectorProposalStamp;
   triggerProposal?: TriggerProposalStamp;
   deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // One of the bot's webhooks, as its card. Absent for every other call.
+  webhook?: WebhookStamp;
   // The skill change of a block the host wrote for one (null otherwise).
   // Routes the block to the skill card.
   skillChange: ToolCallSkillChange | null;
@@ -313,6 +319,15 @@ function renderToolStreamingFooter(props: {
 }
 
 function renderTriggerProposal(props: ToolSegmentProps) {
+  if (props.webhook !== undefined) {
+    return (
+      <WebhookCardLive
+        blockId={props.id}
+        stamp={props.webhook}
+        startedAt={props.startedAt}
+      />
+    );
+  }
   if (props.deferredTriggerProposal !== undefined) {
     return (
       <DeferredTriggerProposal
@@ -332,20 +347,54 @@ function renderTriggerProposal(props: ToolSegmentProps) {
   return null;
 }
 
+function renderConnectorProposal(
+  props: ToolSegmentProps,
+  {
+    catalogueId,
+    channel,
+    dismissed,
+    place,
+    purpose,
+    repository,
+  }: ConnectorProposalStamp,
+) {
+  if (channel !== undefined) {
+    return (
+      <ChannelRequest
+        blockId={props.id}
+        catalogueId={catalogueId}
+        channel={channel}
+        dismissed={dismissed}
+        renderRequest={(request) => (
+          <ProposalRequestShell
+            blockId={props.id}
+            request={request}
+            askedAt={props.startedAt}
+          />
+        )}
+      />
+    );
+  }
+  return (
+    <ConnectorProposalLive
+      blockId={props.id}
+      catalogueId={catalogueId}
+      purpose={purpose}
+      dismissed={dismissed}
+      repository={repository}
+      place={place}
+      environmentResolver={undefined}
+      connect={undefined}
+      dismiss={undefined}
+    />
+  );
+}
+
 export function ToolSegment(props: ToolSegmentProps) {
   const proposal = renderTriggerProposal(props);
   if (proposal !== null) return proposal;
   if (props.connectorProposal !== undefined) {
-    return (
-      <ConnectorProposalLive
-        blockId={props.id}
-        catalogueId={props.connectorProposal.catalogueId}
-        dismissed={props.connectorProposal.dismissed}
-        environmentResolver={undefined}
-        connect={undefined}
-        dismiss={undefined}
-      />
-    );
+    return renderConnectorProposal(props, props.connectorProposal);
   }
   if (props.toolName === "image_generation" && props.variant === "card") {
     return (

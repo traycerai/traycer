@@ -1,3 +1,4 @@
+import { useRequesterHost } from "@/hooks/host/use-requester-host-id";
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
   POOL_HOST_ID,
@@ -177,7 +178,7 @@ export function useComputerTaskPinReading(
   const context = useEpicGetTaskContextsForClient(client, ids, userId, {
     enabled: userId !== null,
   });
-  const host = client?.getActiveHost() ?? null;
+  const host = useRequesterHost(client);
   return host === null
     ? null
     : taskPinFromComputerContext(epicId, host, context, existingReading);

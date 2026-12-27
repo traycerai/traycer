@@ -69,6 +69,13 @@ vi.mock("@/lib/host", () => ({
   useHostClient: () => fixture.runtimeClient,
   useHostRuntimeClient: () => fixture.runtimeClient,
   useHostCompatibility: () => ({ status: "compatible" }),
+  useHostBinding: () => ({
+    directory: {
+      awaitsFirstListing: () => false,
+      snapshot: () => [directoryEntry],
+      onChange: () => ({ dispose: () => undefined }),
+    },
+  }),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({

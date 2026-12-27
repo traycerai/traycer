@@ -14,9 +14,21 @@ import { createActivityGroupOpenStore } from "@/stores/chats/activity-group-open
 export function useCourierDisclosure(
   key: string,
 ): readonly [boolean, (open: boolean) => void] {
+  return useCourierDisclosureFrom(key, false);
+}
+
+/** The same for a thing drawn `openAtFirst` until the reader chooses. */
+export function useCourierDisclosureFrom(
+  key: string,
+  openAtFirst: boolean,
+): readonly [boolean, (open: boolean) => void] {
   const shared = use(ActivityGroupOpenStoreContext);
   const [own] = useState(() => createActivityGroupOpenStore(null));
   const store = shared ?? own;
-  const open = useStore(store, (state) => state.openIds.has(key));
+  const open = useStore(
+    store,
+    (state) =>
+      state.openIds.has(key) || (openAtFirst && !state.closedIds.has(key)),
+  );
   return [open, (next) => store.getState().setOpen(key, next)];
 }

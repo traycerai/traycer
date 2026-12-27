@@ -1,6 +1,13 @@
 import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ConnectorAttemptRecord,
@@ -45,6 +52,19 @@ import {
   githubRow,
   githubSelection,
 } from "./environment-connectors-support";
+import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
+import {
+  useGithubAccountsStore,
+  useGithubView,
+} from "@/stores/settings/github-accounts-store";
+
+const opened = vi.hoisted(() => ({ pages: vi.fn() }));
+vi.mock("@/components/settings/environment/open-environment-page", () => ({
+  openEnvironmentPage: opened.pages,
+}));
 
 const USER_ID = "user-1";
 const FAMILY_ID = "test-session-family";
@@ -111,9 +131,20 @@ function SlackRow() {
   const view = useConnectorReturn(ENVIRONMENT_ID, "slack", null);
   if (view === null) return null;
   return view.state.kind === "failed" ? (
-    <ConnectorAttemptFailed view={view} title="Slack" catalogueId="slack" />
+    <ConnectorAttemptFailed
+      view={view}
+      title="Slack"
+      catalogueId="slack"
+      bots={null}
+    />
   ) : (
-    <ConnectorAttempt view={view} title="Slack" catalogueId="slack" />
+    <ConnectorAttempt
+      view={view}
+      title="Slack"
+      catalogueId="slack"
+      bots={null}
+      onCopyRequest={null}
+    />
   );
 }
 
@@ -122,9 +153,20 @@ function GithubRow() {
   const view = useConnectorReturn(ENVIRONMENT_ID, "github", null);
   if (view === null) return null;
   return view.state.kind === "failed" ? (
-    <ConnectorAttemptFailed view={view} title="GitHub" catalogueId="github" />
+    <ConnectorAttemptFailed
+      view={view}
+      title="GitHub"
+      catalogueId="github"
+      bots={null}
+    />
   ) : (
-    <ConnectorAttempt view={view} title="GitHub" catalogueId="github" />
+    <ConnectorAttempt
+      view={view}
+      title="GitHub"
+      catalogueId="github"
+      bots={null}
+      onCopyRequest={null}
+    />
   );
 }
 
@@ -375,6 +417,13 @@ afterEach(() => {
     contextMetadata: null,
   });
   retireSignedOutConnections();
+  setSystemTabModalApi(null);
+  useGithubAccountsStore.setState({
+    environments: new Map(),
+    views: new Map(),
+    pageFor: null,
+  });
+  opened.pages.mockClear();
   authRuntime?.dispose();
   authRuntime = null;
   transport?.restore();
@@ -632,7 +681,9 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
     );
 
     await signals.status.promise;
-    expect(await screen.findByText("Waiting for Slack")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     await waitFor(() =>
       expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
     );
@@ -650,11 +701,11 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
       await Promise.resolve();
     });
     expect(requestsTo("/status")).toHaveLength(1);
-    expect(screen.getByText("Waiting for Slack")).toBeTruthy();
+    expect(screen.getByText("Finish connecting in your browser")).toBeTruthy();
 
     act(() => runner.resume({ backgroundedForMs: 1_500, screenLocked: false }));
     expect(await screen.findByText("You cancelled in Slack")).toBeTruthy();
-    expect(screen.queryByText("Waiting for Slack")).toBeNull();
+    expect(screen.queryByText("Finish connecting in your browser")).toBeNull();
     // The return page's Try again still has to reach the window that started it.
     expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]);
     expect(requestsTo("/status")).toHaveLength(2);
@@ -900,7 +951,9 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
         </RunnerHostContext.Provider>
       </QueryClientProvider>,
     );
-    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     expect(requestsTo("/status")).toHaveLength(1);
 
     statusResult = {
@@ -912,9 +965,125 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
       window.dispatchEvent(new Event("focus"));
     });
 
-    expect(await screen.findByText("You cancelled in GitHub")).toBeTruthy();
-    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+    const stopped = await screen.findByText("Cancelled on GitHub");
+    // The person stopped it: nothing went wrong, so it isn't said as an error.
+    expect(stopped.closest(".text-destructive")).toBeNull();
+    expect(screen.queryByText("Finish connecting in your browser")).toBeNull();
     expect(requestsTo("/status")).toHaveLength(2);
+    mounted.unmount();
+    client.clear();
+  });
+
+  /** Restores a GitHub attempt whose sign-in finished while the app was away. */
+  function mountFinishedSignIn(client: QueryClient) {
+    statusResult = { kind: "github-accounts" };
+    const store = new ScopedReturnStore(eventTrace);
+    store.seed(verifiedScope(), {
+      ...seededRecord(),
+      provider: "github",
+      selection: githubSelection(githubRow([githubAccount(1, {})], false)),
+    });
+    return renderMount(connectorRunner(store, eventTrace), client, false);
+  }
+
+  const listOpen = () =>
+    useGithubAccountsStore.getState().environments.get(ENVIRONMENT_ID)
+      ?.listOpen;
+
+  function spyOnEnvironmentList() {
+    if (authRuntime === null)
+      throw new Error("verified auth fixture is unavailable");
+    const read = authRuntime.auth.listEnvironments.bind(authRuntime.auth);
+    return { read, spy: vi.spyOn(authRuntime.auth, "listEnvironments") };
+  }
+
+  const publishSettings = () =>
+    act(() => setSystemTabModalApi(systemTabModalApiFixture(() => undefined)));
+
+  it("opens Personal as Personal once the environment list is read and Settings can open", async () => {
+    const gate = Promise.withResolvers<void>();
+    const { read, spy } = spyOnEnvironmentList();
+    spy.mockImplementation(async () => {
+      await gate.promise;
+      return read();
+    });
+    const client = newClient();
+    const mounted = mountFinishedSignIn(client);
+
+    await waitFor(() => expect(listOpen()).toBe(true));
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    expect(opened.pages).not.toHaveBeenCalled();
+
+    gate.resolve();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(opened.pages).not.toHaveBeenCalled();
+
+    publishSettings();
+    await waitFor(() =>
+      expect(opened.pages.mock.calls).toEqual([
+        [
+          {
+            configurationId: PERSONAL_CONFIGURATION_ID,
+            pageId: "mcp-servers",
+          },
+        ],
+      ]),
+    );
+    act(() => setSystemTabModalApi(null));
+    publishSettings();
+    expect(opened.pages).toHaveBeenCalledTimes(1);
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("gives up when the environment list can't be read, also once it is read later", async () => {
+    const { read, spy } = spyOnEnvironmentList();
+    spy.mockRejectedValue(new Error("The list is unavailable."));
+    publishSettings();
+    const client = newClient();
+    const mounted = mountFinishedSignIn(client);
+    await waitFor(() => expect(listOpen()).toBe(true));
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(useGithubAccountsStore.getState().pageFor).toBeNull(),
+    );
+
+    spy.mockImplementation(read);
+    if (authRuntime === null)
+      throw new Error("verified auth fixture is unavailable");
+    const { binding } = authRuntime;
+    const later = renderHook(() => useEnvironmentListQuery("at-once"), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>
+          <RunnerHostContext.Provider
+            value={connectorRunner(new ScopedReturnStore([]), []).runner}
+          >
+            <OwnEnvironmentAuthProvider binding={binding}>
+              {children}
+            </OwnEnvironmentAuthProvider>
+          </RunnerHostContext.Provider>
+        </QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(later.result.current.data).toBeDefined());
+
+    expect(opened.pages).not.toHaveBeenCalled();
+    later.unmount();
+    mounted.unmount();
+    client.clear();
+  });
+
+  it("leaves the person where a view already shows GitHub", async () => {
+    publishSettings();
+    const view = renderHook(() => useGithubView(ENVIRONMENT_ID));
+    const client = newClient();
+    const mounted = mountFinishedSignIn(client);
+
+    await waitFor(() => expect(listOpen()).toBe(true));
+
+    expect(useGithubAccountsStore.getState().pageFor).toBeNull();
+    expect(opened.pages).not.toHaveBeenCalled();
+    view.unmount();
     mounted.unmount();
     client.clear();
   });

@@ -2,34 +2,30 @@ import { useId, type ReactNode } from "react";
 import { Check, ChevronRight, Copy } from "lucide-react";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { BotChannelProvider } from "@traycer/protocol/environment/connector-bot-settings";
-import { SlackMark } from "@/components/icons/slack-mark";
 import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { cn } from "@/lib/utils";
 import type { MentionProvider } from "./mention-model";
 
-type ChannelService = BotChannelProvider | MentionProvider;
+export type ChannelService = BotChannelProvider | MentionProvider | "gitlab";
 
 export function ChannelTitle(props: {
   readonly provider: ChannelService;
 }): ReactNode {
   return (
     <span className="flex items-center gap-2 text-ui-sm font-medium text-foreground">
-      {props.provider === "slack" ? (
-        <SlackMark className="size-3.5" />
-      ) : (
-        <span aria-hidden className="contents">
-          <ConnectorMarkImage
-            id={props.provider}
-            className="size-3.5"
-            fallback={<ExternalProviderMark provider={props.provider} />}
-          />
-        </span>
-      )}
+      <span aria-hidden className="contents">
+        <ConnectorMarkImage
+          id={props.provider}
+          className="size-3.5"
+          fallback={<ExternalProviderMark provider={props.provider} />}
+        />
+      </span>
       {connectorProviderLabel(props.provider)}
     </span>
   );
@@ -37,6 +33,8 @@ export function ChannelTitle(props: {
 
 /** What a row opens when it is pressed. */
 export interface ChannelRowMenu {
+  /** Shared by every row for the bot in this service. */
+  readonly pause?: ServicePause | null;
   readonly expanded: boolean;
   readonly disabled: boolean;
   /** Takes the open row's button: the menu hangs from it. */
@@ -128,11 +126,8 @@ export function ChannelSwitch(props: {
   );
 }
 
-/** What a person types to reach the bot. `copy` is the part a paste can use. */
-export function TypedText(props: {
-  readonly text: string;
-  readonly copy: string;
-}): ReactNode {
+/** What a person types to reach the bot. */
+export function TypedText(props: { readonly text: string }): ReactNode {
   const phone = useBotEditorSheet();
   const clipboard = useClipboardCopy({
     resetMs: 2000,
@@ -147,8 +142,8 @@ export function TypedText(props: {
           type="button"
           variant="ghost"
           size={phone ? "icon-sm-touch" : "icon-xs"}
-          aria-label={clipboard.copied ? "Copied" : `Copy ${props.copy}`}
-          onClick={() => clipboard.copy(props.copy)}
+          aria-label={clipboard.copied ? "Copied" : `Copy ${props.text}`}
+          onClick={() => clipboard.copy(props.text)}
         >
           {clipboard.copied ? <Check aria-hidden /> : <Copy aria-hidden />}
         </Button>

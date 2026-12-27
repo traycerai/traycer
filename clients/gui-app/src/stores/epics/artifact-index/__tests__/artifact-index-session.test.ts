@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { awaitingLandingIndex } from "../use-artifact-index-root-total";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_PINS,
+  type EpicIndexDeletedArtifact,
   type EpicIndexSort,
   type EpicIndexLevelKey,
 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -27,6 +29,7 @@ import {
 } from "../artifact-index-session";
 import {
   canonicalIndexLevelKey,
+  currentIndexPinAnswer,
   indexLevelOf,
   indexLevelRowAt,
   indexPinOf,
@@ -469,6 +472,63 @@ describe("artifact index session: pins", () => {
     );
   });
 
+  it("does not confirm a held pin answer when it strips the content", () => {
+    const r = openRig(rootEntries(1));
+    const id = "a00000";
+    r.session.acquirePin(id, "row");
+    const releaseContent = r.session.acquirePin(id, "content");
+    r.settle();
+    expect(r.session.pinAnswerConfirmed(id)).toBe(true);
+
+    r.lane.setIndexConfirmed(false);
+    r.lane.upsert([entryOf(id, { title: "Heard during the hold" })]);
+    r.settle();
+    expect(indexPinOf(r.session.store.getState(), id)?.answer).toMatchObject({
+      state: "live",
+      row: { artifact: { title: "Heard during the hold" } },
+      content: { coverage: "unavailable" },
+    });
+
+    r.lane.mode = "queued";
+    releaseContent();
+    r.lane.setIndexConfirmed(true);
+    r.settle();
+
+    expect(r.session.store.getState().indexConfirmed).toBe(true);
+    expect(indexPinOf(r.session.store.getState(), id)?.answer).toMatchObject({
+      state: "live",
+      row: { artifact: { title: "Heard during the hold" } },
+      content: null,
+    });
+    expect(r.session.pinAnswerConfirmed(id)).toBe(false);
+    r.lane.flush();
+    r.settle();
+    expect(r.session.pinAnswerConfirmed(id)).toBe(true);
+  });
+
+  it("requires a fresh pin answer after live was received under unconfirmed standing", () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.setIndexConfirmed(false);
+    const r = rig(lane, [entryOf("remembered", { title: "Remembered" })]);
+    r.session.acquirePin("remembered", "row");
+    r.settle();
+    expect(
+      indexPinOf(r.session.store.getState(), "remembered")?.answer,
+    ).toMatchObject({
+      state: "live",
+      row: { artifact: { title: "Remembered" } },
+    });
+    expect(r.session.pinAnswerConfirmed("remembered")).toBe(false);
+
+    lane.mode = "queued";
+    lane.setIndexConfirmed(true);
+    r.settle();
+    expect(r.session.pinAnswerConfirmed("remembered")).toBe(false);
+    lane.flush();
+    r.settle();
+    expect(r.session.pinAnswerConfirmed("remembered")).toBe(true);
+  });
+
   it("leaves a content holder pending on a row-grade answer while a row holder is live", () => {
     const r = openRig(rootEntries(3));
     r.session.acquirePin("a00000", "row");
@@ -773,6 +833,44 @@ describe("artifact index session: coverage", () => {
         reason: { reason: "budget", budget: "levels" },
       });
     }
+
+    it("keeps the first visit pending until admission and its one immediate rewatch are spent", () => {
+      const r = openRig(rootEntries(1));
+      r.lane.mode = "queued";
+      r.session.holdLevel(
+        levelKey({ kind: "root" }, { field: "updated", direction: "desc" }),
+      );
+      const pending = () => awaitingLandingIndex(r.session.store.getState());
+      expect(pending()).toBe(true);
+      r.settle();
+      expect(pending()).toBe(true);
+      refuseLatestWatch(r);
+      expect(pending()).toBe(true);
+      r.settle();
+      refuseLatestWatch(r);
+      expect(pending()).toBe(false);
+    });
+
+    it("keeps the root ready while a new pin reaches its budget decision", () => {
+      const r = openRig(rootEntries(1));
+      r.session.holdLevel(
+        levelKey({ kind: "root" }, { field: "updated", direction: "desc" }),
+      );
+      for (let i = 0; i < EPIC_INDEX_MAX_PINS; i++)
+        r.session.acquirePin("other-" + i, "row");
+      r.settle();
+      expect(awaitingLandingIndex(r.session.store.getState())).toBe(false);
+      r.session.acquirePin("remembered", "row");
+      expect(
+        indexPinOf(r.session.store.getState(), "remembered")?.acquiring,
+      ).toBe(true);
+      expect(awaitingLandingIndex(r.session.store.getState())).toBe(false);
+      r.settle();
+      expect(
+        indexPinOf(r.session.store.getState(), "remembered")?.acquiring,
+      ).toBeFalsy();
+      expect(awaitingLandingIndex(r.session.store.getState())).toBe(false);
+    });
 
     it("is covered again once, and then waits", () => {
       const r = openRig(rootEntries(3));
@@ -1413,7 +1511,7 @@ describe("artifact index session: the lane's standing and the Deleted cue", () =
     expect(r.session.store.getState().deletionsCue).toBe(before + 1);
   });
 
-  it("follows a standing sent again within a subscription and holds what it held", () => {
+  it("retains covered rows and refreshes the held pin when the index is confirmed again", () => {
     const r = openRig(rootEntries(3));
     r.session.holdLevel(ROOT_LEVEL).setWindow(PAGE);
     r.session.acquirePin("a00001", "row");
@@ -1421,8 +1519,9 @@ describe("artifact index session: the lane's standing and the Deleted cue", () =
     const level = levelOfKey(r, ROOT_LEVEL);
     const pin = indexPinOf(r.session.store.getState(), "a00001");
     const watches = r.lane.session.sentOfKind("watch").length;
-    const pins = r.lane.session.sentOfKind("pin").length;
+    expect(r.session.pinAnswerConfirmed("a00001")).toBe(true);
 
+    r.lane.mode = "queued";
     r.lane.setIndexConfirmed(false);
     expect(r.session.store.getState().indexConfirmed).toBe(false);
     r.lane.setIndexConfirmed(true);
@@ -1431,10 +1530,73 @@ describe("artifact index session: the lane's standing and the Deleted cue", () =
     const state = r.session.store.getState();
     expect(state.indexConfirmed).toBe(true);
     expect(r.lane.session.sentOfKind("watch")).toHaveLength(watches);
-    expect(r.lane.session.sentOfKind("pin")).toHaveLength(pins);
     expect(levelOfKey(r, ROOT_LEVEL)).toBe(level);
     expect(indexPinOf(state, "a00001")).toBe(pin);
+    expect(r.session.pinAnswerConfirmed("a00001")).toBe(false);
+
+    r.lane.flush();
+    expect(r.session.pinAnswerConfirmed("a00001")).toBe(true);
   });
+
+  it.each([1, 2] as const)(
+    "redeclares answered and unanswered ids once each per standing with %i holders",
+    (holders) => {
+      const answered = "answered";
+      const unanswered = "unanswered";
+      const r = openRig([entryOf(answered, {}), entryOf(unanswered, {})]);
+      const releases = Array.from({ length: holders }, () =>
+        r.session.acquirePin(answered, "row"),
+      );
+      r.settle();
+      expect(r.session.pinAnswerConfirmed(answered)).toBe(true);
+      r.lane.mode = "queued";
+      releases.push(r.session.acquirePin(unanswered, "row"));
+      r.settle();
+      expect(r.session.pinAnswerConfirmed(unanswered)).toBe(false);
+      const wire = r.lane.session;
+      const count = (id: string) =>
+        wire
+          .sentOfKind("pin")
+          .flatMap((frame) =>
+            frame.pins.filter(({ artifactId }) => artifactId === id),
+          ).length;
+      expect([count(answered), count(unanswered)]).toEqual([1, 1]);
+
+      wire.drop();
+      r.lane.setIndexConfirmed(false);
+      wire.connect();
+      r.settle();
+      expect(r.session.store.getState().indexConfirmed).toBe(false);
+      expect([count(answered), count(unanswered)]).toEqual([2, 2]);
+      r.lane.setIndexConfirmed(true);
+      r.settle();
+      expect([count(answered), count(unanswered)]).toEqual([3, 3]);
+      for (const release of releases) release();
+    },
+  );
+
+  it.each([1, 2] as const)(
+    "declares an initial pin once under confirmed standing with %i holders",
+    (holders) => {
+      const lane = new FakeEpicIndexLane({ autoConnect: false, mode: "sync" });
+      const r = rig(lane, [entryOf("first", {})]);
+      const releases = Array.from({ length: holders }, () =>
+        r.session.acquirePin("first", "row"),
+      );
+      r.settle();
+      lane.session.connect();
+      r.settle();
+      expect(
+        lane.session
+          .sentOfKind("pin")
+          .flatMap((frame) =>
+            frame.pins.filter(({ artifactId }) => artifactId === "first"),
+          ),
+      ).toEqual([{ artifactId: "first", grade: "row" }]);
+      expect(r.session.pinAnswerConfirmed("first")).toBe(true);
+      for (const release of releases) release();
+    },
+  );
 
   describe("indexConfirmed", () => {
     it("is false before the first standing and true after it", () => {
@@ -1498,6 +1660,221 @@ describe("artifact index session: the lane's standing and the Deleted cue", () =
   });
 });
 
+describe("artifact index session: the outbound plan during a hold", () => {
+  const PAGE = { start: 0, end: 5 };
+
+  it("declares the first watch and pin in order when the first standing is unconfirmed", () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: false, mode: "sync" });
+    lane.setIndexConfirmed(false);
+    const r = rig(lane, rootEntries(5));
+    r.session.holdLevel(ROOT_LEVEL).setWindow(PAGE);
+    r.session.acquirePin("a00000", "row");
+    r.settle();
+
+    const send = vi.spyOn(lane.session, "sendClientFrame");
+    lane.session.connect();
+    r.settle();
+
+    expect(r.session.store.getState().indexConfirmed).toBe(false);
+    expect(send.mock.calls.map(([frame]) => JSON.stringify(frame))).toEqual([
+      JSON.stringify({
+        kind: "watch",
+        generation: 1,
+        levels: [
+          {
+            levelId: "L1",
+            key: ROOT_LEVEL,
+            ranges: [{ start: 0, count: 100, heldRevision: null }],
+          },
+        ],
+        hasBinaryPayload: false,
+      }),
+      JSON.stringify({
+        kind: "pin",
+        generation: 2,
+        pins: [{ artifactId: "a00000", grade: "row" }],
+        hasBinaryPayload: false,
+      }),
+    ]);
+  });
+
+  it.each(["the lane", "task selection"])(
+    "sends just the final level and pin plan after a hold from %s",
+    async (source) => {
+      const r = openRig(rootEntries(5));
+      const [releasedLevel, wantedLevel] = artifactLevelKeys(2);
+      const root = r.session.holdLevel(ROOT_LEVEL);
+      const released = r.session.holdLevel(releasedLevel);
+      root.setWindow(PAGE);
+      released.setWindow(PAGE);
+      r.session.acquirePin("a00000", "row");
+      const releasePin = r.session.acquirePin("a00002", "row");
+      r.settle();
+
+      const lane = r.lane.session;
+      const before = [...lane.sentFrames];
+      const releasedWatch = lane
+        .sentOfKind("watch")[0]
+        .levels.find(
+          ({ key }) =>
+            canonicalIndexLevelKey(key) ===
+            canonicalIndexLevelKey(releasedLevel),
+        );
+      if (releasedWatch === undefined)
+        throw new Error("the level was not watched");
+
+      const setHeld = (held: boolean): void => {
+        if (source === "the lane") r.lane.setIndexConfirmed(!held);
+        else r.session.setTaskSelectionHeld(held);
+      };
+      setHeld(true);
+      expect(r.session.store.getState().indexConfirmed).toBe(false);
+      root.release();
+      released.release();
+      releasePin();
+      const temporary = r.session.acquirePin("a00004", "row");
+      r.settle();
+
+      r.session.holdLevel(ROOT_LEVEL).setWindow(PAGE);
+      r.session.holdLevel(wantedLevel).setWindow(PAGE);
+      r.session.acquirePin("a00000", "content");
+      r.session.acquirePin("a00003", "row");
+      temporary();
+      const locate = r.session.locate("find", "a00003", SORT_BY_NAME);
+      r.settle();
+
+      expect(lane.sentFrames).toEqual(before);
+      expect(r.session.pinAnswerConfirmed("a00003")).toBe(false);
+      setHeld(false);
+      r.settle();
+
+      await expect(locate).resolves.toMatchObject({
+        kind: "answer",
+        answer: { result: "found" },
+      });
+      const recovered = lane.sentFrames.slice(before.length);
+      expect(recovered.map(({ kind }) => kind)).toEqual([
+        "locate",
+        "unwatch",
+        "watch",
+        "unpin",
+        "pin",
+      ]);
+      expect(recovered[1]).toMatchObject({ levelIds: [releasedWatch.levelId] });
+      expect(
+        lane
+          .sentOfKind("watch")
+          .at(-1)
+          ?.levels.map(({ key }) => key),
+      ).toEqual([wantedLevel]);
+      expect(recovered[3]).toMatchObject({ artifactIds: ["a00002"] });
+      expect(lane.sentOfKind("pin").at(-1)?.pins).toEqual([
+        { artifactId: "a00000", grade: "content" },
+        { artifactId: "a00003", grade: "row" },
+      ]);
+      expect(r.session.pinAnswerConfirmed("a00003")).toBe(true);
+    },
+  );
+
+  it("keeps the plan frozen if task selection holds it while lane standing returns", () => {
+    const r = openRig(rootEntries(5));
+    r.session.holdLevel(ROOT_LEVEL).setWindow(PAGE);
+    r.settle();
+    const before = [...r.lane.session.sentFrames];
+
+    r.lane.setIndexConfirmed(false);
+    r.session.acquirePin("a00003", "row");
+    const stop = r.session.store.subscribe(({ indexConfirmed }) => {
+      if (indexConfirmed) r.session.setTaskSelectionHeld(true);
+    });
+    r.lane.setIndexConfirmed(true);
+    r.settle();
+    stop();
+
+    expect(r.session.store.getState().indexConfirmed).toBe(false);
+    expect(r.lane.session.sentFrames).toEqual(before);
+
+    r.session.setTaskSelectionHeld(false);
+    r.settle();
+    expect(r.lane.session.sentFrames.slice(before.length)).toEqual([
+      expect.objectContaining({
+        kind: "pin",
+        pins: [{ artifactId: "a00003", grade: "row" }],
+      }),
+    ]);
+  });
+
+  it.each(["continued", "replaced"] as const)(
+    "settles remembered-row acquisition when a held subscription is %s",
+    (subscription) => {
+      const r = openRig(rootEntries(2));
+      r.session.holdLevel(
+        levelKey({ kind: "root" }, { field: "updated", direction: "desc" }),
+      );
+      r.settle();
+      const lane = r.lane.session;
+      const before = [...lane.sentFrames];
+      const pin = (id: string) => indexPinOf(r.session.store.getState(), id);
+      r.lane.setIndexConfirmed(false);
+      r.session.acquirePin("a00000", "row");
+      const release = r.session.acquirePin("a00001", "row");
+      r.settle();
+      expect(pin("a00000")).toMatchObject({ acquiring: true, grade: null });
+      expect(pin("a00001")?.acquiring).toBe(true);
+      expect(artifactPinView(pin("a00000"), "row").state).toBe("pending");
+      release();
+      r.settle();
+      expect(lane.sentFrames).toEqual(before);
+
+      if (subscription === "replaced") lane.drop();
+      r.lane.setIndexConfirmed(true);
+      if (subscription === "replaced") lane.connect();
+      r.settle();
+
+      expect(pinIds(r)).toEqual(["a00000"]);
+      expect(pin("a00001")).toBeNull();
+      expect(pin("a00000")?.acquiring).toBeFalsy();
+      expect(artifactPinView(pin("a00000"), "row").state).toBe("live");
+    },
+  );
+
+  it("declares only the current coverage after the held subscription is replaced", () => {
+    const r = openRig(rootEntries(5));
+    const root = r.session.holdLevel(ROOT_LEVEL);
+    root.setWindow(PAGE);
+    const releasePin = r.session.acquirePin("a00000", "row");
+    r.settle();
+
+    r.lane.setIndexConfirmed(false);
+    root.release();
+    releasePin();
+    const [replacementLevel] = artifactLevelKeys(1);
+    r.session.holdLevel(replacementLevel).setWindow(PAGE);
+    r.session.acquirePin("a00003", "row");
+    r.settle();
+
+    const lane = r.lane.session;
+    const before = lane.sentFrames.length;
+    lane.drop();
+    lane.connect();
+    r.settle();
+
+    expect(lane.sentFrames.slice(before).map(({ kind }) => kind)).toEqual([
+      "watch",
+      "pin",
+    ]);
+    expect(
+      lane
+        .sentOfKind("watch")
+        .at(-1)
+        ?.levels.map(({ key }) => key),
+    ).toEqual([replacementLevel]);
+    expect(lane.sentOfKind("pin").at(-1)?.pins).toEqual([
+      { artifactId: "a00003", grade: "row" },
+    ]);
+  });
+});
+
 describe("artifact index session: an index not held as confirmed", () => {
   it("reads a pin on a missing id as pending, and unknownId once the index is confirmed", () => {
     const r = openRig([]);
@@ -1510,6 +1887,7 @@ describe("artifact index session: an index not held as confirmed", () => {
         .state,
     ).toBe("pending");
     r.lane.setIndexConfirmed(true);
+    r.settle();
 
     expect(
       artifactPinView(indexPinOf(r.session.store.getState(), "ghost"), "row")
@@ -1602,6 +1980,51 @@ describe("artifact index session: local content", () => {
     return r;
   }
 
+  it("retains drawable content through held until a definite deletion", () => {
+    const original = entryOf("data", { kind: "file" });
+    const r = openRig([original]);
+    r.session.acquirePin("data", "content");
+    r.settle();
+    expect(contentOf(r, "data")).toEqual({
+      coverage: "confirmed",
+      refs: original.content,
+    });
+    expect(r.session.pinAnswerConfirmed("data")).toBe(true);
+
+    const pin = r.lane.session.sentOfKind("pin").at(-1);
+    if (pin === undefined) throw new Error("expected a sent content pin");
+    r.lane.session.deliver({
+      kind: "pins",
+      hasBinaryPayload: false,
+      authorityEpoch: r.lane.authorityEpoch,
+      generation: pin.generation,
+      answers: [
+        { artifactId: "data", grade: "content", answer: { state: "held" } },
+      ],
+    });
+    expect(
+      currentIndexPinAnswer(
+        r.session.store.getState(),
+        indexPinOf(r.session.store.getState(), "data"),
+      ),
+    ).toEqual({ state: "held" });
+    expect(r.session.pinAnswerConfirmed("data")).toBe(false);
+    expect(pendingContentOf(r, "data")).toEqual({
+      coverage: "confirmed",
+      refs: original.content,
+    });
+
+    const marker = { ...markerOf("data"), kind: "file" as const };
+    r.lane.remove([marker]);
+    expect(
+      artifactPinView(
+        indexPinOf(r.session.store.getState(), "data"),
+        "content",
+      ),
+    ).toEqual({ state: "deleted", marker });
+    expect(retainedOf(r, "data")).toBeNull();
+  });
+
   it("shows a file's content as confirmed, then local, then confirmed again, an unknown object status included", () => {
     const r = pinnedPage();
     expect(contentOf(r, "data")?.coverage).toBe("confirmed");
@@ -1683,6 +2106,86 @@ describe("artifact index session: local content", () => {
 
     expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
     expect(retainedOf(r, "page")).toBeNull();
+  });
+
+  it("restores a deleted root row and both held pin grades in the same epoch", () => {
+    const original = entryOf("file", { kind: "file" });
+    const r = openRig([original]);
+    const subscription = r.lane.session;
+    const hold = r.session.holdLevel(ROOT_LEVEL);
+    hold.setWindow({ start: 0, end: 1 });
+    r.session.acquirePin("file", "row");
+    r.session.acquirePin("file", "content");
+    r.settle();
+
+    const rootRow = () => {
+      const level = levelOfKey(r, ROOT_LEVEL);
+      return level === null ? null : indexLevelRowAt(level, 0);
+    };
+    const pin = () => indexPinOf(r.session.store.getState(), "file");
+    const epoch = r.session.store.getState().authorityEpoch;
+    expect(rootRow()).toMatchObject({
+      current: true,
+      row: { row: "artifact", artifact: original.artifact },
+    });
+    expect(artifactPinView(pin(), "row")).toMatchObject({ state: "live" });
+    expect(contentOf(r, "file")).toEqual({
+      coverage: "confirmed",
+      refs: original.content,
+    });
+
+    const marker: EpicIndexDeletedArtifact = {
+      ...markerOf("file"),
+      kind: "file",
+      createdAt: original.artifact.createdAt,
+    };
+    r.lane.remove([marker]);
+    r.settle();
+
+    expect(levelOfKey(r, ROOT_LEVEL)?.total).toBe(0);
+    expect(rootRow()).toBeNull();
+    expect(artifactPinView(pin(), "row")).toEqual({ state: "deleted", marker });
+    expect(artifactPinView(pin(), "content")).toEqual({
+      state: "deleted",
+      marker,
+    });
+    expect(pin()?.retainedContent).toBeNull();
+
+    const restored: FakeIndexEntry = {
+      artifact: { ...original.artifact, title: "Restored file", updatedAt: 7 },
+      content: {
+        refs: "object",
+        object: {
+          sha256: "b".repeat(64),
+          byteLength: 9,
+          mediaType: "text/plain",
+          status: "published",
+        },
+      },
+    };
+    r.lane.upsert([restored]);
+    r.settle();
+
+    expect(r.lane.session).toBe(subscription);
+    expect(r.session.store.getState()).toMatchObject({
+      authorityEpoch: epoch,
+      indexConfirmed: true,
+    });
+    expect(rootRow()).toMatchObject({
+      current: true,
+      row: { row: "artifact", artifact: restored.artifact },
+    });
+    expect(artifactPinView(pin(), "row")).toMatchObject({
+      state: "live",
+      row: { artifact: restored.artifact },
+      content: null,
+    });
+    expect(artifactPinView(pin(), "content")).toMatchObject({
+      state: "live",
+      row: { artifact: restored.artifact },
+      content: { coverage: "confirmed", refs: restored.content },
+      retained: null,
+    });
   });
 
   it("clears the retained content when the pin drops to the row grade, and offers none to a content holder re-acquired during the gap", () => {

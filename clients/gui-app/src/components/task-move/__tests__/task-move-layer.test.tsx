@@ -92,8 +92,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     },
   }),
 }));
-vi.mock("@/hooks/home-focus/use-focus-stop-agent-mutation", () => ({
-  useFocusStopAgent: () => ({ mutate: vi.fn(), isPending: false }),
+vi.mock("@/hooks/agent/use-stop-agent-on-host", () => ({
+  useStopAgentOnHost: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 const { TaskMoveControllerHost, TaskMoveHiddenBar, TaskMoveLayer } =
   await import("../task-move-moving");

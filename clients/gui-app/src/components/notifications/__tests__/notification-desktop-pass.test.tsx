@@ -155,6 +155,7 @@ function hostPrompt(
   id: string,
   updatedAt: number,
   readAt: number | null,
+  resolvedAt: number | null,
 ): HostNotificationEntry {
   return {
     id,
@@ -164,7 +165,7 @@ function hostPrompt(
     sourceRef: id,
     severity: "needs_action",
     outcome: null,
-    resolvedAt: null,
+    resolvedAt,
     epicId: "epic-1",
     chatId: "chat-1",
     payload: {
@@ -554,7 +555,7 @@ describe("notification desktop-pass design corrections", () => {
     it("keys the rail and trailing tick only on unread state", async () => {
       applyHostSnapshot(
         [
-          hostPrompt("attn-read", 200, 50),
+          hostPrompt("attn-read", 200, 50, 60),
           hostDone("recent-read", 100, 40, "Recent read task"),
           hostDone("recent-unread", 90, null, "Recent unread task"),
         ],
@@ -752,10 +753,10 @@ describe("notification desktop-pass design corrections", () => {
       });
     });
 
-    it("marks unread prompts read without resolving their workflow", async () => {
+    it("gives a waiting prompt no tick of its own and keeps it waiting once read", async () => {
       applyHostSnapshot(
         [
-          hostPrompt("blocking-unread", 200, null),
+          hostPrompt("blocking-unread", 200, null, null),
           hostFailure("fail-unread", 180, null, "Failure task"),
           hostDone("recent-unread", 90, null, "Recent unread task"),
         ],
@@ -764,6 +765,13 @@ describe("notification desktop-pass design corrections", () => {
       renderPopoverRouter(noopFilterMenuOpenChange);
 
       expect(await screen.findByText("Needs attention")).not.toBeNull();
+      const prompt = screen.getByTestId("needs-you-item");
+      expect(prompt.dataset.notificationId).toBe("host:blocking-unread");
+      expect(
+        within(screen.getByTestId("needs-you-group")).queryByRole("button", {
+          name: "Mark as read",
+        }),
+      ).toBeNull();
       function findRow(feedId: string): HTMLElement {
         const row = screen
           .getAllByTestId("notification-entry")
@@ -772,18 +780,11 @@ describe("notification desktop-pass design corrections", () => {
         return row;
       }
 
-      const blocking = findRow("host:blocking-unread");
       const failure = findRow("host:fail-unread");
       const recent = findRow("host:recent-unread");
 
-      expect(blocking.dataset.notificationRead).toBe("false");
-      const markRead = within(blocking).getByTestId("notification-mark-read");
+      const markRead = within(failure).getByTestId("notification-mark-read");
       expect(markRead.getAttribute("aria-label")).toBe("Mark as read");
-
-      expect(
-        within(failure).getByTestId("notification-mark-read"),
-      ).not.toBeNull();
-
       expect(
         within(recent).getByTestId("notification-mark-read"),
       ).not.toBeNull();
@@ -792,23 +793,9 @@ describe("notification desktop-pass design corrections", () => {
       await waitFor(() => {
         expect(hostRequestMock).toHaveBeenCalledWith(
           "host.notifications.markRead",
-          { kind: "ids", ids: ["blocking-unread"] },
+          { kind: "ids", ids: ["fail-unread"] },
         );
       });
-
-      // Notification consumption never changes the underlying prompt state.
-      const stillPending =
-        useHostNotificationsStore.getState().byId["blocking-unread"];
-      expect(
-        "resolvedAt" in stillPending ? stillPending.resolvedAt : null,
-      ).toBeNull();
-      expect(
-        screen
-          .getAllByTestId("notification-entry")
-          .find(
-            (entry) => entry.dataset.notificationId === "host:blocking-unread",
-          ),
-      ).not.toBeUndefined();
 
       const readAt = 888;
       act(() => {
@@ -834,19 +821,9 @@ describe("notification desktop-pass design corrections", () => {
         unreadCount: 2,
         attentionCount: 1,
       });
-      await waitFor(() => {
-        const live = screen
-          .queryAllByTestId("notification-entry")
-          .find(
-            (entry) => entry.dataset.notificationId === "host:blocking-unread",
-          );
-        if (live === undefined) {
-          // The prompt moved from Attention into Recent after it was read.
-          return;
-        }
-        expect(within(live).queryByTestId("notification-mark-read")).toBeNull();
-        expect(live.dataset.notificationRead).toBe("true");
-      });
+      expect(screen.getByTestId("needs-you-item").dataset.notificationId).toBe(
+        "host:blocking-unread",
+      );
     });
   });
 
@@ -855,7 +832,7 @@ describe("notification desktop-pass design corrections", () => {
       const now = Date.now();
       applyHostSnapshot(
         [
-          hostPrompt("attn", now, null),
+          hostFailure("attn", now, null, "Failure task"),
           hostDone("today", now - 60_000, null, "Today task"),
           hostDone(
             "yesterday",

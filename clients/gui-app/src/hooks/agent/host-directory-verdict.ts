@@ -16,6 +16,8 @@ export function hostDirectoryVerdict(input: {
   readonly directoryLoading: boolean;
   readonly hasReadySession: boolean;
   readonly poolRestartExpected: boolean;
+  /** A host missing from `directory` says nothing (`useHostListingUnsettled`). */
+  readonly listingUnsettled: boolean;
 }): HostReachability {
   const {
     hostId,
@@ -23,6 +25,7 @@ export function hostDirectoryVerdict(input: {
     directoryLoading,
     hasReadySession,
     poolRestartExpected,
+    listingUnsettled,
   } = input;
   if (hostId === POOL_HOST_ID) {
     return {
@@ -65,6 +68,18 @@ export function hostDirectoryVerdict(input: {
       hostKind: "unknown",
     };
   }
+  const entry = directory.find((e) => e.hostId === hostId);
+  // Nobody has said what computers this account has, so a missing one is
+  // neither starting nor gone. The directory keeps asking until it knows.
+  if (listingUnsettled && entry === undefined) {
+    return {
+      status: "checking",
+      hostLabel: UNNAMED_HOST_LABEL,
+      unavailability: null,
+      basis: "directory",
+      hostKind: "unknown",
+    };
+  }
   // An empty directory cannot yet establish reachability.
   if (directory.length === 0) {
     return {
@@ -75,7 +90,6 @@ export function hostDirectoryVerdict(input: {
       hostKind: "unknown",
     };
   }
-  const entry = directory.find((e) => e.hostId === hostId);
   if (entry === undefined) {
     // A bound host the directory does not list at all: a machine that left
     // the account, or a past identity's. `unknown` rather than `remote` -

@@ -644,10 +644,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * `refreshSeq` ordering against a poll that may be in flight, the same
    * signed-out and unverified branches, the same publish-then-adopt order.
    *
-   * What it does NOT share is reach. The host reads with its device
-   * credential, which authn scopes to the owner's personal hosts, so a push
-   * replaces the PERSONAL rows only and leaves the team rows to the bearer
-   * read, which keeps running beside it (`registered-hosts-broadcast.ts`).
+   * The subscription forwards only personal inventory. A push replaces the
+   * personal rows and leaves team rows to the account poll.
    *
    * TOTAL, like {@link refresh}: its caller is a stream callback with nobody
    * to reject to.
@@ -1493,12 +1491,9 @@ function projectFleetRows(
  * Which reader may speak for a registry row, read off the row's own
  * `owner.kind` (both readers ask with `include=owner`).
  *
- * The local host reads `GET /api/v3/hosts` with its DEVICE credential, which
- * authn scopes to the owner's personal hosts: its push never carries a team's
- * host. Only a person's bearer is also answered with the hosts of that
- * person's teams. So the push speaks for `personal` alone, and the bearer read
- * is the one reader of `team`. A row with no `owner` is personal - every team
- * row carries one, a `team` arm being the only way a row says a team owns it.
+ * The local subscription forwards personal inventory only. The bearer
+ * read covers all teams the person belongs to, so it alone can replace
+ * the team rows. A row with no `owner` counts as personal.
  */
 type RegistryScope = "personal" | "team";
 
@@ -1649,15 +1644,9 @@ function composeFleetEntries(
 }
 
 export interface DesktopLocalHostOutageSignalOptions {
-  /**
-   * Subscribes to the canonical two-lane status broadcast main already
-   * computes (`onHostControllerStatusBroadcast`), returning an unsubscribe.
-   * Reusing that tick source is deliberate: a second poll loop against
-   * `getStatus()` would re-create the main-thread starvation the broadcast's
-   * serialization exists to prevent.
-   */
+  /** Subscribe to mutation changes without polling the controller. */
   readonly subscribe: (
-    listener: (status: HostControllerStatus) => void,
+    listener: (status: Pick<HostControllerStatus, "mutation">) => void,
   ) => () => void;
   readonly readStatus: () => Promise<HostControllerStatus>;
   readonly log: AuthorityLog;
@@ -1676,32 +1665,24 @@ export interface DesktopLocalHostOutageSignalOptions {
  */
 export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
   private busy = false;
-  /**
-   * Whether a live broadcast tick has landed. The initial `readStatus()` is a
-   * READ racing a SUBSCRIPTION: a mutation that starts while that read is in
-   * flight arrives on the broadcast first, and letting the older read answer
-   * afterwards would clear the exemption for an outage that is genuinely
-   * under way - a false negative at exactly the wrong moment (P1.3 would fail
-   * over off a host the shell itself is restarting).
-   */
-  private observedBroadcast = false;
+  // A mutation update supersedes the initial read even if it reports idle.
+  private observedUpdate = false;
   private readonly listeners = new Set<(inExpectedOutage: boolean) => void>();
   private readonly unsubscribe: () => void;
 
   constructor(options: DesktopLocalHostOutageSignalOptions) {
     this.unsubscribe = options.subscribe((status) => {
-      this.observedBroadcast = true;
+      this.observedUpdate = true;
       this.apply(status.mutation !== null);
     });
     void options
       .readStatus()
       .then((status) => {
-        if (this.observedBroadcast) return;
+        if (this.observedUpdate) return;
         this.apply(status.mutation !== null);
       })
       .catch((error: unknown) => {
-        // A failed read is not evidence of an outage; stay false and let the
-        // next broadcast tick correct it.
+        // A failed read leaves the subscription in charge.
         options.log.debug("[selection-outage] initial status read failed", {
           error: String(error),
         });

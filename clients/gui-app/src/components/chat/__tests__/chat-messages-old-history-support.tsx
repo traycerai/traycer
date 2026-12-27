@@ -25,6 +25,8 @@ import {
 } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -48,6 +50,7 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
  */
 
 export interface SceneProps {
+  readonly firstMessageHeader?: ReactElement;
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
@@ -76,6 +79,8 @@ export interface SceneProps {
     | null;
   /** The tile find the list registers its search with; `null` offers none. */
   readonly tileFind: TileFindContextValue | null;
+  /** The environment's members, whom the rows name people from. */
+  readonly members: MemberResolver;
   /** The viewport report the list makes, as the tile hands it to the session store. */
   readonly onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
   /** Told when the list has drawn its rows, or has none; `null` asks nothing. */
@@ -96,8 +101,14 @@ function Scene(props: SceneProps): ReactElement {
         props.workerSkillChanges,
         props.messages,
         props.transcriptWindow,
+        props.courierSkin,
       ),
-    [props.messages, props.transcriptWindow, props.workerSkillChanges],
+    [
+      props.courierSkin,
+      props.messages,
+      props.transcriptWindow,
+      props.workerSkillChanges,
+    ],
   );
   const messages = useMemo(
     () =>
@@ -105,8 +116,14 @@ function Scene(props: SceneProps): ReactElement {
         props.messages,
         workerSkillChanges,
         props.transcriptWindow,
+        props.courierSkin,
       ),
-    [props.messages, props.transcriptWindow, workerSkillChanges],
+    [
+      props.courierSkin,
+      props.messages,
+      props.transcriptWindow,
+      workerSkillChanges,
+    ],
   );
   return (
     <CourierSkinContext value={props.courierSkin}>
@@ -133,6 +150,7 @@ function Scene(props: SceneProps): ReactElement {
                     // As the chat tile keys it: the conversation and the full
                     // transcript list different rows, so a switch remounts the list.
                     key={props.courierSkin ? "courier" : "transcript"}
+                    firstMessageHeader={props.firstMessageHeader}
                     taskTitle="Old bot"
                     taskId={props.chatId}
                     epicId={props.epicId}
@@ -187,7 +205,9 @@ export function SceneProviders(props: SceneProvidersProps): ReactElement {
         <EpicSessionContext value={props.handle}>
           <TabHostContext value={props.scene.hostId}>
             <TileFindContext value={props.scene.tileFind}>
-              <Scene {...props.scene} />
+              <PersonMembersContext value={props.scene.members}>
+                <Scene {...props.scene} />
+              </PersonMembersContext>
             </TileFindContext>
           </TabHostContext>
         </EpicSessionContext>

@@ -17,7 +17,8 @@
  *   descriptions; no answers or drafts.
  * - Approval, no request (decided line):
  *   `toolName`, `inputSummary`, `inputDetail` (whole), `decision.approved` and
- *   `reason`; `description` only when `toolName` is null.
+ *   `reason`; `description` only when `toolName` is null or it is a post
+ *   question (`askedPost`).
  * - Approval with a request (permission card), by subject:
  *   - command: `inputDetail.command` only;
  *   - named: `toolName`, `inputSummary`, `inputDetail`, and `description` only
@@ -53,6 +54,8 @@ import {
   PERMISSION_REQUEST_STAMP,
   resetBlockSeq,
 } from "./support/focused-records";
+import { STAMPS } from "../../../host/agent/gui/__tests__/outside-conversations-fixtures";
+import { TRIED_INCIDENT } from "../../../host/courier/__tests__/tried-event-fixtures";
 
 type InterviewBlock = Extract<OpenContentBlock, { readonly type: "interview" }>;
 
@@ -273,6 +276,31 @@ describe("focused-copies cards", () => {
     });
   });
 
+  it("keeps a decided post's question without a request, while dropping another description", () => {
+    const post = decidedApprovalCopy(
+      parseApproval({
+        blockId: "ap-post-decided",
+        toolName: "mcp__traycer_a2a__traycer_post",
+        description: "Post in #run-4?\n\nDeployed.",
+        request: null,
+        decision: { approved: true, reason: null },
+      }),
+    );
+    expect(post.description).toBe("Post in #run-4?\n\nDeployed.");
+
+    const plainDesc = decidedApprovalCopy(
+      parseApproval({
+        blockId: "ap-post-plain-desc",
+        toolName: "mcp__traycer_a2a__traycer_post",
+        description: "MARKER-PLAIN-POST-DESC",
+        request: null,
+        decision: { approved: true, reason: null },
+      }),
+    );
+    expect(plainDesc.description).toBeNull();
+    expect(JSON.stringify(plainDesc)).not.toContain("MARKER-PLAIN-POST-DESC");
+  });
+
   it("filters permission-card approval fields by subject and strips request form, secret, answers, and non-denied notes", () => {
     const commandWithRequest = decidedApprovalCopy(
       parseApproval({
@@ -451,6 +479,24 @@ describe("focused-copies cards", () => {
       }),
     );
     expect(distinctInput.description).toBe("Distinct detail");
+  });
+
+  it("keeps a post's question on a card whose tool name is its whole input", () => {
+    const post = decidedApprovalCopy(
+      parseApproval({
+        blockId: "ap-post-whole-input",
+        toolName: "traycer_post",
+        inputSummary: null,
+        description: "Post in #run-4?\n\nDeployed.",
+        inputDetail: {
+          kind: "fields",
+          entries: [{ key: "type", label: "Type", value: "traycer_post" }],
+        },
+        request: PERMISSION_REQUEST_STAMP,
+        decision: { approved: true, reason: null },
+      }),
+    );
+    expect(post.description).toBe("Post in #run-4?\n\nDeployed.");
   });
 
   it("copies lead file edits without diff or request payloads, and shortens outside folded sibling paths", () => {
@@ -1102,6 +1148,83 @@ describe("focused-copies cards", () => {
     );
     expect(copy.toolName).toBe("tool");
     expect(JSON.stringify(copy)).not.toContain("secret/path.ts");
+  });
+
+  it("keeps a connector line on a decided approval's copy, with its known keys, and none on an open one", () => {
+    const line = STAMPS.connectorLine;
+    const parsed = parseApproval({
+      blockId: "ap-line",
+      connectorLine: line,
+      decision: { approved: true, reason: null },
+    });
+    const block = {
+      ...parsed,
+      connectorLine: { ...line, place: { ...line.place, later: "x" } },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toStrictEqual(line);
+    expect(openApprovalCopy(block).connectorLine).toBeUndefined();
+  });
+
+  it.each([
+    { gets: "all" as const },
+    { gets: ["Checkout API · Incident triggered · High urgency"] },
+    {},
+  ])("keeps what a receiver gets now: $gets", (received) => {
+    const line = {
+      kind: "receiver" as const,
+      provider: "pagerduty",
+      receiver: { chatId: "worker-1", name: "PagerDuty triage" },
+      ...received,
+    };
+    const block = {
+      ...parseApproval({
+        blockId: "ap-receiver",
+        connectorLine: line,
+        decision: { approved: true, reason: null },
+      }),
+      connectorLine: { ...line, later: "x" },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toEqual(line);
+  });
+
+  it("keeps the events that waited for a computer, with their known keys", () => {
+    const { provider, level: _level, ...tried } = TRIED_INCIDENT;
+    const event = { ...tried, resolvedAt: tried.at + 1_140_000 };
+    const line = {
+      kind: "waited" as const,
+      provider,
+      events: [event, { ...event, id: "Q2OPEN", resolvedAt: null }],
+    };
+    const block = {
+      ...parseApproval({
+        blockId: "ap-waited",
+        connectorLine: line,
+        decision: { approved: true, reason: null },
+      }),
+      connectorLine: {
+        ...line,
+        events: line.events.map((one) => ({ ...one, later: "x" })),
+      },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toStrictEqual(line);
+  });
+
+  it("keeps the past events a call offers, with their known keys", () => {
+    const { provider, ...event } = TRIED_INCIDENT;
+    const line = { kind: "recent" as const, provider, events: [event] };
+    const block = {
+      ...parseApproval({
+        blockId: "ap-recent",
+        connectorLine: line,
+        decision: { approved: true, reason: null },
+      }),
+      connectorLine: { ...line, events: [{ ...event, later: "x" }] },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toStrictEqual(line);
   });
 
   it("emits only the exact allowed top-level keys for approval, file_change, and interview copies", () => {

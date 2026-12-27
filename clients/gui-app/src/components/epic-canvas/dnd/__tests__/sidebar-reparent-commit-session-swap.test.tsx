@@ -3,6 +3,8 @@
  * The registry, the session's write queue and the drop's commit are real; only
  * the notice's toast surface is a spy.
  */
+import { publishMountedSidebarTask } from "./mount-projected-sidebar-task";
+import { sidebarDragBinding } from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commitSidebarReparentDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -73,6 +75,7 @@ async function dropMoveWithoutAnswer(): Promise<PendingMove> {
     ],
   });
   await session.flush();
+  publishMountedSidebarTask(EPIC_ID, "tab-reparent-session-swap");
   // The queue's answer to the submission, which the commit may react to.
   const submissions: Promise<string | null>[] = [];
   const state = session.store.getState;
@@ -91,7 +94,11 @@ async function dropMoveWithoutAnswer(): Promise<PendingMove> {
     newParentId: parent,
     panelId: "artifacts",
     viewTabId: "tab-reparent-session-swap",
-    binding: { kind: "projection" },
+    binding: sidebarDragBinding({
+      epicId: EPIC_ID,
+      viewTabId: "tab-reparent-session-swap",
+      nodeId: child,
+    }),
   });
 
   // Whatever the commit attached to a submission has run once it has settled.

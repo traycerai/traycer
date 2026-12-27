@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useMemo, type Ref, type RefObject } from "react";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type {
@@ -207,7 +208,7 @@ function useRunTargetComputerName(
   runTargetHostId: string | null,
 ): string | null {
   const runTargetClient = useHostClientForHostId(runTargetHostId);
-  const hostId = runTargetClient?.getActiveHostId() ?? runTargetHostId;
+  const hostId = useRequesterHostId(runTargetClient) ?? runTargetHostId;
   const label = useHostDirectoryEntryForHostId(hostId)?.label ?? null;
   return hostId === null ? null : computerNameFromLabel(label, hostId);
 }

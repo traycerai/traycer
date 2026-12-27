@@ -1,9 +1,13 @@
+import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import {
   FileCommentContext,
   useFileCommentScope,
 } from "../document-preview/file-comment-context";
 import { FileArtifactViewer } from "./file-artifact-viewer";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
+import { ArtifactShareAction } from "@/components/epic-canvas/artifact-share/artifact-share-action";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -103,15 +107,33 @@ export function ObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
 }) {
+  const { node, epicId } = props;
   const indexed = useArtifactIndexDisplaySession() !== null;
-  if (indexed && props.node.type === "html")
-    return <IndexedHtmlTile node={props.node} epicId={props.epicId} />;
-  if (indexed && props.node.type === "file")
-    return <IndexedFileTile node={props.node} epicId={props.epicId} />;
-  if (indexed && props.node.type === "canvas")
-    return <IndexedCanvasTile node={props.node} epicId={props.epicId} />;
+  const phone = useIsMobileViewport();
+  if (node.type === "canvas" && indexed)
+    return <IndexedCanvasTile node={node} epicId={epicId} />;
+  if (node.type !== "file" && node.type !== "html")
+    return (
+      <ProjectedObjectArtifactTile
+        node={node}
+        epicId={epicId}
+        shareButton={null}
+      />
+    );
+  const IndexedTile = node.type === "file" ? IndexedFileTile : IndexedHtmlTile;
+  const Tile = indexed ? IndexedTile : ProjectedObjectArtifactTile;
+  // Outside the viewer, which starts over with each version of a file.
   return (
-    <ProjectedObjectArtifactTile node={props.node} epicId={props.epicId} />
+    <ArtifactShareAction
+      epicId={epicId}
+      artifactId={node.id}
+      // An HTML artifact's controls sit in the phone's own bar.
+      appearance={phone && node.type === "html" ? "icon" : "text"}
+    >
+      {(shareButton) => (
+        <Tile node={node} epicId={epicId} shareButton={shareButton} />
+      )}
+    </ArtifactShareAction>
   );
 }
 
@@ -146,6 +168,7 @@ function useCanvasPlatform(): {
 function ProjectedObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
@@ -218,7 +241,12 @@ function ProjectedObjectArtifactTile(props: {
           object={fileVersion.object}
           readSpan={readSpan}
           guard={null}
-          toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
+          toolbarControls={
+            <>
+              <FileArtifactVersionPicker version={fileVersion} />
+              {props.shareButton}
+            </>
+          }
         />
       </FileCommentContext>
     );
@@ -245,12 +273,14 @@ function ProjectedObjectArtifactTile(props: {
   if (source?.kind === "artifact")
     return (
       <HtmlTileBody
+        readerHostId={hostId}
         node={props.node}
         epicId={props.epicId}
         source={source}
         title={artifact.title}
         version={version}
         pagePlacement={null}
+        shareButton={props.shareButton}
       />
     );
   return <ArtifactMetadata artifact={artifact} />;
@@ -262,15 +292,27 @@ function projectedFileObject(
   return artifact?.kind === "file" ? (artifact.object ?? null) : null;
 }
 
+function OpeningPageNotice(props: { readonly hostId: string | null }) {
+  const signIn = useHostNeedsSignIn(props.hostId);
+  if (!signIn) return null;
+  return (
+    <div className="absolute inset-0 z-20 bg-background">
+      <DocumentSignInRequired />
+    </div>
+  );
+}
+
 /** A served html artifact, with its versions, links and comments. */
 function HtmlTileBody(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
   readonly source: ArtifactSource;
+  readonly readerHostId: string | null;
   readonly title: string;
   readonly version: HtmlArtifactVersionState;
   /** Where the page is held to be; see `HtmlArtifactLinks`. */
   readonly pagePlacement: PagePlacement | null;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId, source, title, version, pagePlacement } = props;
   const hostId = useTabHostId();
@@ -286,6 +328,7 @@ function HtmlTileBody(props: {
       {phone && version.selectedVersion === null ? null : (
         <HtmlArtifactVersionPicker version={version} />
       )}
+      {props.shareButton}
     </>
   );
   const versionItem = <HtmlArtifactVersionMenuItem version={version} />;
@@ -320,6 +363,7 @@ function HtmlTileBody(props: {
           }
           menuItems={menuItems}
           versionItem={versionItem}
+          openingNotice={<OpeningPageNotice hostId={props.readerHostId} />}
           keepPlaceFor={keepPlaceFor}
         />
       </HtmlArtifactLinks>
@@ -347,6 +391,7 @@ function HtmlTileBody(props: {
         toolbarControls={toolbarControls}
         menuItems={menuItems}
         versionItem={versionItem}
+        openingNotice={<OpeningPageNotice hostId={props.readerHostId} />}
         keepPlaceFor={keepPlaceFor}
         raiseToComment={false}
         commentable
@@ -387,11 +432,14 @@ function useCapturedVersion(
 function IndexedHtmlTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId } = props;
   useEpicArtifactBodyLease(node.id);
   const content = useDisplayedIndexArtifactContent(node.id);
   const head = shownHeadOf(content);
+  const sessionHostId = useEpicSessionHostId();
+  const tabHostId = useTabHostId();
   const served = useServedHead(content, head);
   const capturedAt = head?.capturedAt ?? null;
   const answered = showsAnswer(content);
@@ -459,12 +507,14 @@ function IndexedHtmlTile(props: {
     return <IndexedContentAbsent row={row} />;
   return (
     <HtmlTileBody
+      readerHostId={selected === null ? sessionHostId : tabHostId}
       node={node}
       epicId={epicId}
       source={source}
       title={row.artifact.title}
       version={version}
       pagePlacement={pagePlacement}
+      shareButton={props.shareButton}
     />
   );
 }
@@ -477,6 +527,7 @@ function IndexedHtmlTile(props: {
 function IndexedFileTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId } = props;
   const tabHostId = useTabHostId();
@@ -535,7 +586,12 @@ function IndexedFileTile(props: {
         object={viewed.object}
         readSpan={viewed.readSpan}
         guard={viewed.guard}
-        toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
+        toolbarControls={
+          <>
+            <FileArtifactVersionPicker version={fileVersion} />
+            {props.shareButton}
+          </>
+        }
       />
     </FileCommentContext>
   );
@@ -710,21 +766,28 @@ function ArtifactUnavailable() {
 function IndexedContentAbsent(props: {
   readonly row: EpicIndexPinnedRow | null;
 }) {
+  const signIn = useHostNeedsSignIn(useEpicSessionHostId());
   if (props.row === null)
-    return (
+    return signIn ? (
+      <DocumentSignInRequired />
+    ) : (
       <div role="status" className="p-4 text-muted-foreground">
         Loading…
       </div>
     );
   const { artifact } = props.row;
   return (
-    <div role="status" className="flex min-w-0 flex-col gap-2 p-4">
+    <div className="flex min-w-0 flex-col gap-2 p-4">
       <div className="truncate">
         {artifact.title || EPIC_NODE_LABELS[artifact.kind]}
       </div>
-      <div className="text-sm text-muted-foreground">
-        Its content can't be shown here yet.
-      </div>
+      {signIn ? (
+        <DocumentSignInRequired />
+      ) : (
+        <div role="status" className="text-sm text-muted-foreground">
+          Its content can't be shown here yet.
+        </div>
+      )}
     </div>
   );
 }

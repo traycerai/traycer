@@ -1,3 +1,13 @@
+import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
+import {
+  useHostNeedsSignIn,
+  useThisComputerNeedsSignIn,
+} from "@/hooks/host/use-host-credential-status";
+import { useLandingHeader } from "../first-landing-state";
+import { useMergedActivePane } from "./merged-active-selection";
+import { resolveMergedActiveSelection } from "./merged-active-selection";
+import { FirstChatControls, FirstChatPane } from "../first-chat-wait";
+import { useInlineAnswer } from "../first-chat-pending";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useChatLiveMove } from "@/lib/chats/chat-live-move-state";
@@ -608,6 +618,7 @@ export const TabGroupView = memo(function TabGroupView(
     return explicit ?? tabs[0];
   }, [pane.activeTabId, pane.tabInstanceIds, tabs]);
 
+  const headerProps = useLandingHeader(activeTab?.instanceId, readOnly);
   return (
     <div className="relative h-full min-h-0 w-full bg-canvas">
       <PaneActivationFocusIntentContext.Provider
@@ -638,7 +649,7 @@ export const TabGroupView = memo(function TabGroupView(
               </div>
             ) : null}
             {showTabStrip ? (
-              <div inert={readOnly}>
+              <div {...headerProps}>
                 <TabStrip
                   epicId={epicId}
                   tabId={tabId}
@@ -661,34 +672,44 @@ export const TabGroupView = memo(function TabGroupView(
               data-testid="tab-group-body"
               className="relative flex min-h-0 flex-1 flex-col"
             >
-              {activeTab === null ? (
-                <div inert={readOnly} className="flex min-h-0 flex-1">
-                  <PaneOpener
-                    epicId={epicId}
-                    tabId={tabId}
-                    groupId={pane.id}
-                    active={globallyActive}
-                  />
-                </div>
-              ) : null}
-              <PaneTabBodies
-                activeTab={activeTab}
-                epicId={epicId}
-                globallyActive={globallyActive}
-                pane={pane}
-                readOnly={readOnly}
-                tabId={tabId}
-                tabs={tabs}
+              <FirstChatPane
+                tile={activeTab}
+                paneId={pane.id}
+                engaged={globallyActive}
               />
-              {fixed ? null : (
-                <div inert={readOnly}>
-                  <PaneDropZone
-                    paneId={pane.id}
-                    viewTabId={tabId}
-                    tabCount={pane.tabInstanceIds.length}
-                  />
-                </div>
-              )}
+              <FirstChatControls
+                instanceId={activeTab?.instanceId}
+                className="contents"
+              >
+                {activeTab === null ? (
+                  <div inert={readOnly} className="flex min-h-0 flex-1">
+                    <PaneOpener
+                      epicId={epicId}
+                      tabId={tabId}
+                      groupId={pane.id}
+                      active={globallyActive}
+                    />
+                  </div>
+                ) : null}
+                <PaneTabBodies
+                  activeTab={activeTab}
+                  epicId={epicId}
+                  globallyActive={globallyActive}
+                  pane={pane}
+                  readOnly={readOnly}
+                  tabId={tabId}
+                  tabs={tabs}
+                />
+                {fixed ? null : (
+                  <div inert={readOnly}>
+                    <PaneDropZone
+                      paneId={pane.id}
+                      viewTabId={tabId}
+                      tabCount={pane.tabInstanceIds.length}
+                    />
+                  </div>
+                )}
+              </FirstChatControls>
             </div>
           </div>
           <PaneEmphasis activeInstanceId={activeTab?.instanceId ?? null} />
@@ -698,47 +719,14 @@ export const TabGroupView = memo(function TabGroupView(
   );
 });
 
-function resolveMergedActiveSelection(
-  panes: ReadonlyArray<TilePane>,
-  tabs: ReadonlyArray<EpicCanvasTileRef>,
-  activePaneId: string | null,
-  paneIdByInstanceId: ReadonlyMap<string, string>,
-): { readonly pane: TilePane; readonly tab: EpicCanvasTileRef } | null {
-  if (tabs.length === 0) return null;
-  const tabsByInstanceId = new Map(tabs.map((tab) => [tab.instanceId, tab]));
-  const activePane =
-    activePaneId === null
-      ? null
-      : (panes.find((pane) => pane.id === activePaneId) ?? null);
-  const ordered =
-    activePane === null
-      ? panes
-      : [activePane, ...panes.filter((pane) => pane.id !== activePane.id)];
-  for (const candidate of ordered) {
-    const resolvedId = resolveActivePaneTab(
-      candidate.activeTabId,
-      candidate.tabInstanceIds,
-    );
-    if (resolvedId === null) continue;
-    const resolvedTab = tabsByInstanceId.get(resolvedId);
-    if (resolvedTab !== undefined) {
-      return { pane: candidate, tab: resolvedTab };
-    }
-  }
-  const fallbackTab = tabs[0];
-  const fallbackPaneId = paneIdByInstanceId.get(fallbackTab.instanceId);
-  const fallbackPane =
-    panes.find((pane) => pane.id === fallbackPaneId) ?? panes[0];
-  return { pane: fallbackPane, tab: fallbackTab };
-}
-
 /**
  * Over a task's fixed chat, where another pane has its tabs: the bot's avatar
  * and, while the chat alone fills a side-by-side task, the button of the
  * task's panel. A double-click beside them opens a blank tab, as at the end of
  * a strip.
  */
-function FixedPaneBar(props: {
+export function FixedPaneBar(props: {
+  readonly savedAvatar?: ReactNode;
   readonly epicId: string;
   readonly tabId: string;
   readonly chat: EpicCanvasTileRef | null;
@@ -757,39 +745,25 @@ function FixedPaneBar(props: {
         if (event.target === event.currentTarget) props.onOpenBlankTab();
       }}
     >
-      {chat === null ? null : (
+      {props.savedAvatar}
+      {props.savedAvatar === undefined && chat !== null && (
         <BotAvatarMenu epicId={epicId} tile={chat} size="lg" align="center" />
       )}
       {inSideBySide && alone ? (
         <div className="absolute inset-y-0 end-0 flex items-center px-1">
           <OpenTaskPanelButton
-            onOpen={() => {
-              useMobileTaskPanelStore.getState().setOpen(tabId, true);
-            }}
+            onOpen={
+              props.savedAvatar !== undefined
+                ? undefined
+                : () => {
+                    useMobileTaskPanelStore.getState().setOpen(tabId, true);
+                  }
+            }
           />
         </div>
       ) : null}
     </div>
   );
-}
-
-/**
- * The pane the merged view shows, and whether it holds the active one. Beside
- * a fixed chat that chat can be active instead: the pane last active here then
- * stays in front.
- */
-function useMergedActivePane(
-  activePaneId: string | null,
-  paneIds: ReadonlySet<string>,
-  besideFixed: boolean,
-): { readonly shownPaneId: string | null; readonly globallyActive: boolean } {
-  const [lastActivePaneId, setLastActivePaneId] = useState(activePaneId);
-  if (!besideFixed) return { shownPaneId: activePaneId, globallyActive: true };
-  if (activePaneId === null || !paneIds.has(activePaneId)) {
-    return { shownPaneId: lastActivePaneId, globallyActive: false };
-  }
-  if (lastActivePaneId !== activePaneId) setLastActivePaneId(activePaneId);
-  return { shownPaneId: activePaneId, globallyActive: true };
 }
 
 interface MergedTabGroupViewProps {
@@ -881,6 +855,7 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
     panes.find((pane) => pane.id === shownPaneId) ??
     panes[0];
   const activeTab = activeSelection?.tab ?? null;
+  const activeId = activeTab?.instanceId ?? null;
   const lastPane = panes[panes.length - 1];
   const taskPane = panes.some(
     (pane) => pane.role === "bots" || pane.role === "threads",
@@ -1084,12 +1059,12 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
     () => ({
       paneIdByInstanceId,
       indexInPaneByInstanceId,
-      activeTabId: activeTab?.instanceId ?? null,
+      activeTabId: activeId,
       endPaneId: lastPane.id,
       endPaneTabCount: lastPane.tabInstanceIds.length,
     }),
     [
-      activeTab?.instanceId,
+      activeId,
       indexInPaneByInstanceId,
       lastPane.id,
       lastPane.tabInstanceIds.length,
@@ -1097,6 +1072,7 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
     ],
   );
 
+  const headerProps = useLandingHeader(activeTab?.instanceId, readOnly);
   return (
     <div className="relative h-full min-h-0 w-full bg-canvas">
       <PaneActivationFocusIntentContext.Provider
@@ -1115,13 +1091,13 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
             onPointerDownCapture={paneActivation.onPointerDownCapture}
             onPointerCancelCapture={paneActivation.onPointerCancelCapture}
           >
-            <div inert={readOnly}>
+            <div {...headerProps}>
               <TabStrip
                 epicId={epicId}
                 tabId={tabId}
                 groupId={anchorPane.id}
                 tabs={tabs}
-                activeTabId={activeTab?.instanceId ?? null}
+                activeTabId={activeId}
                 onSelectTab={handleSelectTab}
                 onCloseTab={handleCloseTab}
                 onPromotePreview={handlePromotePreview}
@@ -1139,37 +1115,47 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
               data-testid="tab-group-body"
               className="relative flex min-h-0 flex-1 flex-col"
             >
-              {activeTab === null ? (
-                <div inert={readOnly} className="flex min-h-0 flex-1">
-                  <PaneOpener
-                    epicId={epicId}
-                    tabId={tabId}
-                    groupId={anchorPane.id}
-                    active={globallyActive}
+              <FirstChatPane
+                tile={activeTab}
+                paneId={anchorPane.id}
+                engaged={globallyActive}
+              />
+              <FirstChatControls
+                instanceId={activeTab?.instanceId}
+                className="contents"
+              >
+                {activeTab === null ? (
+                  <div inert={readOnly} className="flex min-h-0 flex-1">
+                    <PaneOpener
+                      epicId={epicId}
+                      tabId={tabId}
+                      groupId={anchorPane.id}
+                      active={globallyActive}
+                    />
+                  </div>
+                ) : null}
+                <PaneTabBodies
+                  activeTab={activeTab}
+                  epicId={epicId}
+                  globallyActive={globallyActive}
+                  pane={anchorPane}
+                  retainedPanes={panes}
+                  paneIdByInstanceId={paneIdByInstanceId}
+                  readOnly={readOnly}
+                  tabId={tabId}
+                  tabs={tabs}
+                />
+                <div inert={readOnly}>
+                  <PaneDropZone
+                    paneId={anchorPane.id}
+                    viewTabId={tabId}
+                    tabCount={anchorPane.tabInstanceIds.length}
                   />
                 </div>
-              ) : null}
-              <PaneTabBodies
-                activeTab={activeTab}
-                epicId={epicId}
-                globallyActive={globallyActive}
-                pane={anchorPane}
-                retainedPanes={panes}
-                paneIdByInstanceId={paneIdByInstanceId}
-                readOnly={readOnly}
-                tabId={tabId}
-                tabs={tabs}
-              />
-              <div inert={readOnly}>
-                <PaneDropZone
-                  paneId={anchorPane.id}
-                  viewTabId={tabId}
-                  tabCount={anchorPane.tabInstanceIds.length}
-                />
-              </div>
+              </FirstChatControls>
             </div>
           </div>
-          <PaneEmphasis activeInstanceId={activeTab?.instanceId ?? null} />
+          <PaneEmphasis activeInstanceId={activeId} />
         </PaneFocusProbeContext.Provider>
       </PaneActivationFocusIntentContext.Provider>
     </div>
@@ -3432,9 +3418,17 @@ function SubstitutedPublishedChatBanner(props: {
   );
 }
 
-function PendingArtifactTabBody() {
+function PendingArtifactTabBody(props: { readonly hostId: string | null }) {
+  const signIn = useHostNeedsSignIn(props.hostId);
   const presentation = use(EpicSessionPresentationContext);
   const failed = presentation?.kind === "failed";
+  if (!failed && signIn)
+    return (
+      <>
+        <MobileDrawerVisibleTilePaintReporter ready />
+        <DocumentSignInRequired />
+      </>
+    );
   return (
     <>
       <MobileDrawerVisibleTilePaintReporter ready={failed} />
@@ -3545,7 +3539,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isSelfDeleted,
     isPendingCreate,
     bodyHeld: heldRecordIds.has(activeTab.id),
-    projectedPresent: liveArtifact !== null,
+    projectedArtifact: liveArtifact,
   });
   const removal = tabRemoval(artifactTabAnswer, projectedRemoteDeleted);
   const isRemoteDeleted = removal === "deleted";
@@ -3647,7 +3641,16 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     ref: publishedFallbackRef,
   });
 
-  if (artifactTabAnswer === "pending") return <PendingArtifactTabBody />;
+  const hosted =
+    surfaceOwnerFor({ node: activeTab, isRemoteDeleted }) === "hosted";
+  useInlineChatAnswer(props, [
+    removal !== null,
+    isRetractedAsRevoked,
+    publishedFallbackRef !== null,
+    !hosted,
+  ]);
+  if (artifactTabAnswer === "pending")
+    return <PendingArtifactTabBody hostId={activeHostIdForRecordGate} />;
   if (removal !== null) {
     return (
       <>
@@ -3739,7 +3742,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     );
   }
 
-  if (surfaceOwnerFor({ node: activeTab, isRemoteDeleted }) === "hosted") {
+  if (hosted) {
     return (
       <>
         {poolStreamProbe}
@@ -3771,6 +3774,19 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   );
 }
 
+function useInlineChatAnswer(
+  props: ActiveTabBodyProps,
+  conditions: readonly boolean[],
+): void {
+  useInlineAnswer(
+    props.activeTab.type === "chat" &&
+      props.selected &&
+      conditions.some(Boolean)
+      ? props.activeTab.instanceId
+      : null,
+  );
+}
+
 interface DeletedArtifactBodyProps {
   /**
    * `deleted`: the node was deleted. `missing`: the serving computer, holding
@@ -3781,6 +3797,10 @@ interface DeletedArtifactBodyProps {
 }
 
 function DeletedArtifactBody(props: DeletedArtifactBodyProps): ReactNode {
+  const signIn = useThisComputerNeedsSignIn();
+  // An artifact made here since the sign-in was lost is unknown to every
+  // other computer and to the cloud.
+  if (props.removal === "missing" && signIn) return <DocumentSignInRequired />;
   return (
     <div
       data-testid={

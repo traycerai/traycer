@@ -30,7 +30,7 @@ export function SpriteSheetDraftReference(props: {
   return (
     <>
       {props.children}
-      <DropdownMenu>
+      <DropdownMenu onOpenChange={menu.onOpenChange}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"

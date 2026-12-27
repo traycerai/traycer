@@ -147,16 +147,17 @@ export function DashboardAgentsWidget(props: {
       span={widget.layout.span}
       frame="list"
       controls={
-        shown.length < rows.length ? (
+        rows.length > widget.query.limit ? (
           <Button
             type="button"
             variant="underlined"
             size="inline-xs"
             data-testid="dashboard-agents-more"
             data-usage-export-exclude=""
-            onClick={() => setExpanded(true)}
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
           >
-            Show all {formatCount(rows.length)}
+            {expanded ? "Show less" : `Show all ${formatCount(rows.length)}`}
           </Button>
         ) : null
       }

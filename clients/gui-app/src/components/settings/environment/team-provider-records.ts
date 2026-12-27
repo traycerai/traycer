@@ -1,12 +1,5 @@
-import {
-  createContext,
-  useContext,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-} from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createContext, useContext, useCallback, useId, useMemo } from "react";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import {
   removedProfilesForProvider,
@@ -85,29 +78,30 @@ export function useTeamProviderSignInRead(
     scope.identityGeneration,
     environmentId,
   );
-  const read = useMutation({
-    mutationKey: queryKey,
-    retry: false,
-    mutationFn: async (): Promise<EnvironmentProfileRecords | null> => {
-      if (records === null) return null;
-      try {
-        if ((await records.reread()) === null) return null;
-        return (
-          queries.getQueryData<EnvironmentProfileRecords>(queryKey) ?? null
-        );
-      } catch {
-        return null;
-      }
-    },
-  });
-  const requested = useRef(false);
-  const reread = read.mutate;
-  useEffect(() => {
-    if (!enabled || requested.current) return;
-    requested.current = true;
-    reread();
-  }, [enabled, reread]);
-  return read;
+  const opening = useId();
+  return useQuery(
+    // The records context changes with every answer. Its key and the dialog
+    // opening identify the one answer this form needs.
+    // eslint-disable-next-line @tanstack/query/exhaustive-deps
+    queryOptions({
+      queryKey: cloudProviderKeyKeys.signInRead(queryKey, opening),
+      enabled,
+      staleTime: "static",
+      gcTime: 0,
+      retry: false,
+      queryFn: async (): Promise<EnvironmentProfileRecords | null> => {
+        if (records === null) return null;
+        try {
+          if ((await records.reread()) === null) return null;
+          return (
+            queries.getQueryData<EnvironmentProfileRecords>(queryKey) ?? null
+          );
+        } catch {
+          return null;
+        }
+      },
+    }),
+  );
 }
 
 /** Every team row comes from the app's session, including on a team's own computer. */

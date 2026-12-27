@@ -7,10 +7,12 @@ import {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -21,10 +23,12 @@ export {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -2045,6 +2049,16 @@ export function chatSubscribeSupportsFocusedIndex(
   );
 }
 
+export function chatSubscribeSupportsIndexSuffix(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR
+  );
+}
+
 /**
  * Whether the negotiated line's schema carries reactions' fields (the bot's
  * stamp and the skeleton flag). Not the gate for offering a person's
@@ -2539,12 +2553,15 @@ function projectHeldRecordsFrame(
 }
 
 /**
- * Tool call stamps and the first minor that carries each. A peer below it
- * receives rows and `tool_call.completed` events without the stamp.
+ * Block stamps and the first minor that carries each. A peer below it receives
+ * rows and block events without the stamp.
  */
-const TOOL_CALL_STAMP_MINORS = [
+const BLOCK_STAMP_MINORS = [
   ["connectorProposal", CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR],
   ["nextSteps", CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR],
+  ["connectorPost", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
+  ["connectorLine", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
+  ["answersEvent", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
 ] as const;
 
 function withoutKeys(
@@ -2561,12 +2578,20 @@ function projectToolCallStampsFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  const stampsTheLineLacks: string[] = TOOL_CALL_STAMP_MINORS.filter(
+  const stampsTheLineLacks: string[] = BLOCK_STAMP_MINORS.filter(
     ([, minor]) => !(negotiated?.major === 1 && negotiated.minor >= minor),
   ).map(([stamp]) => stamp);
   if (stampsTheLineLacks.length === 0) return frame;
   if (frame.kind === "blockDelta") {
     if (!isRecord(frame.event)) return frame;
+    if (
+      frame.event.type === "connector_line.stamped" &&
+      stampsTheLineLacks.includes("connectorLine")
+    ) {
+      throw new Error(
+        `connector_line.stamped requires chat.subscribe@1.${CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR} or newer`,
+      );
+    }
     const event = withoutKeys(frame.event, stampsTheLineLacks);
     return event === frame.event ? frame : { ...frame, event };
   }
@@ -2592,6 +2617,15 @@ function projectFocusedIndexFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "indexSuffix" in frame.snapshot &&
+    !chatSubscribeSupportsIndexSuffix(negotiated)
+  ) {
+    const { indexSuffix: _indexSuffix, ...snapshot } = frame.snapshot;
+    frame = { ...frame, snapshot };
+  }
   if (chatSubscribeSupportsFocusedIndex(negotiated)) return frame;
   if (
     frame.kind === "snapshot" &&
@@ -2751,7 +2785,7 @@ function dropSandboxSetupProposalBlocks(row: unknown): unknown {
   return blocks.length === original.length ? row : { ...row, blocks };
 }
 
-/** Applies a message-row projection to a range's and a snapshot's transcript. */
+/** Applies a message-row projection to a range's, an opening's and a snapshot's transcript. */
 function projectTranscriptRows(
   frame: ProjectedChatSubscribeServerFrame,
   projectRow: (row: unknown) => unknown,
@@ -2767,6 +2801,10 @@ function projectTranscriptRows(
   if (frame.kind === "range") {
     const range = projectContainer(frame.range);
     return range === frame.range ? frame : { ...frame, range };
+  }
+  if (frame.kind === "openingTranscript") {
+    const tail = projectContainer(frame.tail);
+    return tail === frame.tail ? frame : { ...frame, tail };
   }
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
   const original = frame.snapshot;
@@ -2858,12 +2896,13 @@ function projectHostCardFrame(
   const hideSkill = minor < CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR;
   const hideTrigger = minor < CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR;
   const hideDeferred = minor < CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR;
-  if (!hideDeferred) return frame;
+  if (minor >= CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR) return frame;
   if (
-    frame.kind === "waitingTriggerStatus" ||
-    (frame.kind === "blockDelta" &&
-      isRecord(frame.event) &&
-      frame.event.deferredTriggerProposal !== undefined)
+    hideDeferred &&
+    (frame.kind === "waitingTriggerStatus" ||
+      (frame.kind === "blockDelta" &&
+        isRecord(frame.event) &&
+        frame.event.deferredTriggerProposal !== undefined))
   ) {
     requireDeferredTriggers(
       frame.kind === "blockDelta"
@@ -2875,6 +2914,10 @@ function projectHostCardFrame(
   // The host drops the completion before projection. Keep an unknown key
   // off the wire even if one gets here.
   if (frame.kind === "blockDelta" && isRecord(frame.event)) {
+    if ("webhook" in frame.event) {
+      const { webhook: _stamp, ...event } = frame.event;
+      return { ...frame, event };
+    }
     if (hideSkill && "skillChange" in frame.event) {
       const { skillChange: _stamp, ...event } = frame.event;
       return { ...frame, event };
@@ -2895,9 +2938,10 @@ function projectHostCardFrame(
     const blocks = original.filter(
       (block) =>
         !isRecord(block) ||
-        ((!hideSkill || block.skillChange === undefined) &&
+        (block.webhook === undefined &&
+          (!hideSkill || block.skillChange === undefined) &&
           (!hideTrigger || block.triggerProposal === undefined) &&
-          block.deferredTriggerProposal === undefined),
+          (!hideDeferred || block.deferredTriggerProposal === undefined)),
     );
     return blocks.length === original.length ? row : { ...row, blocks };
   });

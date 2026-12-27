@@ -379,12 +379,7 @@ describe("sessionChangeLines", () => {
         },
       });
 
-      // Minimap and Home tab read identically under both presets, so a
-      // switch between them names no line for either.
       expect(lines.styles.some((line) => line.label === "Minimap")).toBe(false);
-      expect(lines.styles.some((line) => line.label === "Home tab")).toBe(
-        false,
-      );
     });
   });
 

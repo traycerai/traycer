@@ -4,6 +4,18 @@ import {
   createMemoryHostTokenPersistence,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type {
+  RemoteHostDirectoryEntry,
+  RemoteHostFetcher,
+  RemoteHostFetchOutcome,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+  fleetHost,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
 import { silentAuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
@@ -94,10 +106,7 @@ function createKernel(): SelectionEvidenceKernel {
   });
 }
 
-function mount(
-  awake: AwakeChatSandboxes,
-  kernel: SelectionEvidenceKernel,
-): { readonly dispose: () => void } {
+function createDirectory(remoteFetcher: RemoteHostFetcher | null) {
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "https://authn.traycer.invalid",
@@ -107,17 +116,33 @@ function mount(
     hasLocalHost: false,
     traycerCli: undefined,
   });
-  const directory = new HostDirectoryService({
+  return new HostDirectoryService({
     runnerHost,
-    remoteFetcher: null,
+    remoteFetcher,
     onRegistryPollTick: null,
-    authContextId: null,
+    authContextId: () => "user-1",
     credentialGeneration: null,
     localHostIdSeeder: null,
   });
+}
+
+function mount(
+  awake: AwakeChatSandboxes,
+  kernel: SelectionEvidenceKernel,
+): { readonly dispose: () => void } {
+  const directory = createDirectory(null);
+  vi.spyOn(directory, "awaitsFirstListing").mockReturnValue(false);
   vi.spyOn(directory, "findById").mockImplementation((hostId) =>
     sandboxHostEntry(hostId, null),
   );
+  return mountWithDirectory(awake, kernel, directory);
+}
+
+function mountWithDirectory(
+  awake: AwakeChatSandboxes,
+  kernel: SelectionEvidenceKernel,
+  directory: HostDirectoryService,
+) {
   const requestContextProvider = new DefaultRequestContextProvider({
     origin: "renderer",
   });
@@ -162,6 +187,83 @@ function becomeReady(hostId: string): void {
   sessions.ready.add(hostId);
   for (const listener of sessions.readinessListeners) listener();
 }
+
+it("waits for the first listing when selection publishes the fleet over remembered rows", async () => {
+  const clock = createFakeAuthorityClock(Date.now());
+  const authority = createTestAuthority({
+    initialFleet: { identityGeneration: 0, localHostId: null, hosts: [] },
+    initialIdentityKey: "user-1",
+    clock,
+    poolConfigured: true,
+  });
+  const client = createInProcessSelectionAuthorityClient(
+    authority.engine,
+    silentAuthorityLog,
+  );
+  const kernel = new SelectionEvidenceKernel({
+    client,
+    now: () => clock.now(),
+    log: silentAuthorityLog,
+  });
+  const listing = Promise.withResolvers<RemoteHostFetchOutcome>();
+  const directory = createDirectory(() => listing.promise);
+  const hosts = Array.from({ length: 133 }, (_, index) =>
+    remoteEntry(`computer-${index}`, null),
+  );
+  function unavailable(
+    row: RemoteHostDirectoryEntry,
+    connectivity: "offline" | "unknown",
+  ): RemoteHostDirectoryEntry {
+    return {
+      ...row,
+      transportDialability: "not-dialable",
+      remoteStatus: { ...row.remoteStatus, connectivity },
+    };
+  }
+  await directory.startSeeded();
+  directory.seedRememberedRows(
+    "user-1",
+    hosts.map((row, index) =>
+      index % 2 === 0 ? row : unavailable(row, "unknown"),
+    ),
+  );
+  await kernel.start();
+  const watch = mountWithDirectory(
+    createAwake([]).sandboxes,
+    kernel,
+    directory,
+  );
+  try {
+    authority.fleet.publish(
+      authority.identity.current().generation,
+      null,
+      hosts.map(({ hostId }) => fleetHost(hostId, "remote")),
+    );
+    expect(kernel.snapshot().returnWatchHostIds).toHaveLength(hosts.length);
+    expect(directory.snapshot()).toHaveLength(hosts.length);
+    expect(sessions.acquired).toEqual([]);
+
+    const answered = directory.refresh();
+    const online = hosts.slice(0, 8);
+    listing.resolve({
+      kind: "hosts",
+      entries: [
+        ...online,
+        ...hosts.slice(online.length).map((row) => unavailable(row, "offline")),
+      ],
+    });
+    await answered;
+    expect(sessions.acquired.sort()).toEqual(
+      online.map((row) => row.hostId).sort(),
+    );
+  } finally {
+    watch.dispose();
+    kernel.dispose();
+    client.dispose();
+    authority.dispose();
+    directory.dispose();
+  }
+});
 
 describe("the return watch and awake sandboxes with a chat open", () => {
   it("dials one the selection does not name once on mount, and keeps the session once ready", () => {

@@ -106,8 +106,14 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
   useEpicStore: <T,>(
     selector: (state: {
       artifacts: { byId: Record<string, never>; allIds: string[] };
+      // Read by the projected row, drawn while the index is withheld.
+      deletedArtifacts: { byId: Record<string, never> };
     }) => T,
-  ): T => selector({ artifacts: { byId: {}, allIds: [] } }),
+  ): T =>
+    selector({
+      artifacts: { byId: {}, allIds: [] },
+      deletedArtifacts: { byId: {} },
+    }),
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
@@ -814,15 +820,22 @@ describe("<ArtifactRow /> on a task read through the index lane", () => {
       const delivered = deliversBytes(readOf(latest, HEAD_SHA));
       await held.received;
 
-      act(() => {
+      // The reopened records lane is served a microtask later.
+      await act(async () => {
         rig.lane.changeAuthorityEpoch("authority-2");
+        rig.serveCurrentEpoch();
+        await Promise.resolve();
       });
       held.open();
 
       expect(await delivered).toBe(false);
+      // A new epoch remounts the row, which opens on its capture again.
+      await loseCapture(latestSource(), STAMP_SHA);
+      await screen.findByText("Showing latest");
       await waitFor(() => {
-        expect(latestSource().readSpan).not.toBe(latest.readSpan);
+        expect(shaOf(latestSource(), "index.html")).toBe(HEAD_SHA);
       });
+      expect(latestSource().readSpan).not.toBe(latest.readSpan);
       expect(deliveredBytes(await readOf(latestSource(), HEAD_SHA))).toEqual(
         FIRST_PAGE_BYTES,
       );

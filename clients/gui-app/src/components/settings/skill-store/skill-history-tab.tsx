@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -11,9 +19,13 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenSkillSaveInChat } from "@/hooks/skill-store/use-open-skill-save-in-chat";
-import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useSkillHistoryQuery,
+  useSkillVersionQuery,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import {
   changeableSkill,
   useSkillRestore,
@@ -25,11 +37,14 @@ import { cn } from "@/lib/utils";
 import {
   HISTORY_DIFF_HEADINGS,
   HISTORY_EVENTS,
+  LOCK_TOOLTIP_MEMBER,
+  FROZEN_NO_RESTORE,
   READ_SKILL_FAILED,
   RESTORE_STOPS_FOLLOWING_TITLE,
-  UNAVAILABLE_WHILE_FROZEN,
   UNAVAILABLE_WHILE_WAITING,
+  whyNameUnusable,
   derivedFromLine,
+  restoreInRepository,
   restoreStopsFollowingDescription,
 } from "./skill-dialog-words";
 import {
@@ -38,17 +53,15 @@ import {
   type SavedByAgent,
   type SkillOwner,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  authorName,
-  ownerEnvironmentName,
-} from "@/lib/skill-store/skill-store-words";
-import { AuthorPicture } from "./author-picture";
+import { ownerEnvironmentName } from "@/lib/skill-store/skill-store-words";
+import { makerValue } from "./author-value";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import {
   shiftLine,
   useComparedChange,
   useComparedChangesReadAhead,
 } from "./skill-version-change";
+import { SkillValueMark } from "./skill-value-mark";
 import { SkillVersionComparison } from "./skill-version-comparison";
 import { unavailableAria } from "./unavailable-aria";
 import { useViewerLock } from "./viewer-lock";
@@ -65,12 +78,14 @@ const ENTRIES_READ_AHEAD = 6;
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
+  /** The skills listed with it, whose names a version of it cannot bring back. */
+  readonly listed: readonly ListedSkill[];
   readonly openedAt: string | null;
+  readonly onMissing: () => void;
 }): ReactNode {
   const { skill } = props;
   const locked = useViewerLock();
-  // A followed skill goes back to an earlier text in its repository.
-  const changeable = skillIsFollowed(skill) ? null : changeableSkill(skill);
+  const changeable = changeableSkill(skill);
   return (
     <SkillHistory
       environmentId={props.environmentId}
@@ -78,14 +93,18 @@ export function SkillHistoryTab(props: {
       owner={skill.owner}
       inUseVersion={skill.inUse?.version ?? skill.shared ?? ""}
       openedAt={props.openedAt}
+      onMissing={props.onMissing}
       restore={
         changeable === null
           ? null
           : {
               skill: changeable,
-              unavailable: locked ?? restoreUnavailable(skill),
-              confirmStopsFollowing:
-                skill.mode === "auto_update" && skill.reviewer,
+              unavailable: restoreUnavailable(skill, locked),
+              whyNameRefused: (name) =>
+                name === changeable.name
+                  ? null
+                  : whyNameUnusable(name, { skills: props.listed }),
+              confirmStopsFollowing: skill.mode === "auto_update",
               personal: skill.owner.kind === "user",
               markerVersion: skill.source?.settled ?? null,
             }
@@ -95,8 +114,16 @@ export function SkillHistoryTab(props: {
 }
 
 /** Why "Restore this version" is off on the skill; null while it is offered. */
-function restoreUnavailable(skill: ListedSkill): string | null {
-  if (skill.mode === "frozen") return UNAVAILABLE_WHILE_FROZEN;
+function restoreUnavailable(
+  skill: ListedSkill,
+  locked: string | null,
+): string | null {
+  if (!skill.reviewer) return LOCK_TOOLTIP_MEMBER;
+  if (locked !== null) return locked;
+  // Before Frozen: another mode would not let a followed one be restored here.
+  if (skill.source !== null && skillIsFollowed(skill))
+    return restoreInRepository(skill.source);
+  if (skill.mode === "frozen") return FROZEN_NO_RESTORE;
   return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
 }
 
@@ -109,6 +136,8 @@ function restoreUnavailable(skill: ListedSkill): string | null {
 type RestoreTarget = {
   readonly skill: ChangeableSkill;
   readonly unavailable: string | null;
+  /** Why the skill cannot have a version's name again; null where it can. */
+  readonly whyNameRefused: (name: string) => string | null;
   readonly confirmStopsFollowing: boolean;
   readonly personal: boolean;
   readonly markerVersion: string | null;
@@ -117,7 +146,8 @@ type RestoreTarget = {
 /**
  * A skill's History: its entries, newest first, and what the chosen one
  * changed. It opens on the entry for `openedAt`, the version itself or the
- * waiting change it accepted, and otherwise on the newest. `restore` offers
+ * waiting change it accepted, and on the newest where that is null. Where it
+ * has none for it, no other change stands in: `onMissing`. `restore` offers
  * "Restore this version" beside a version the skill can go back to; null
  * where it cannot.
  */
@@ -127,11 +157,11 @@ export function SkillHistory(props: {
   readonly owner: SkillOwner;
   readonly inUseVersion: string;
   readonly openedAt: string | null;
+  readonly onMissing: () => void;
   readonly restore: RestoreTarget | null;
 }): ReactNode {
   const history = useSkillHistoryQuery(props.environmentId, props.skillId);
   const [chosenVersion, setChosenVersion] = useState<string | null>(null);
-  const openedEntry = useRef<HTMLLIElement>(null);
   const read = history.data;
   const drawn =
     read === null || read === undefined
@@ -140,31 +170,27 @@ export function SkillHistory(props: {
           ...historyEntries(read, props.inUseVersion),
           derivedFrom: read.derivedFrom,
         };
-  const opened =
-    props.openedAt === null
-      ? undefined
-      : drawn?.entries.find(
-          (entry) =>
-            entry.version === props.openedAt ||
-            entry.request === props.openedAt,
-        );
+  const { opened, openedEntry, isMissing } = useOpenedEntry({
+    history,
+    entries: drawn?.entries,
+    openedAt: chosenVersion === null ? props.openedAt : null,
+    onMissing: props.onMissing,
+  });
   useComparedChangesReadAhead(
     props.environmentId,
-    props.skillId,
-    drawn?.entries.slice(0, ENTRIES_READ_AHEAD) ?? [],
+    (drawn?.entries.slice(0, ENTRIES_READ_AHEAD) ?? []).map(
+      ({ beforeVersion, version }) => ({
+        skillId: props.skillId,
+        beforeVersion,
+        version,
+      }),
+    ),
   );
-  // Once History has drawn the entry asked for, it is brought into view: on
-  // a long History it may sit far below the newest.
-  const openedVersion = opened?.version;
-  useEffect(() => {
-    if (openedVersion !== undefined)
-      openedEntry.current?.scrollIntoView({ block: "nearest" });
-  }, [openedVersion]);
   // Null is a refusal stored in place of the versions, so a later transport
   // failure has nothing authorized to put back, including after this tab
   // remounts. A transport failure of a read that had versions leaves them.
   // A cold read, with nothing stored, still offers Retry.
-  if (drawn === null) {
+  if (drawn === null || isMissing) {
     if (read === null || history.isError)
       return (
         <div className="px-5 py-4">
@@ -228,6 +254,52 @@ export function SkillHistory(props: {
   );
 }
 
+/**
+ * The entry for `openedAt`, undefined for null. `isMissing`: those read so far
+ * do not have it, and once a read that ended does not either, `onMissing`.
+ */
+function useOpenedEntry(input: {
+  readonly history: Pick<UseQueryResult, "isFetching" | "isError">;
+  readonly entries: readonly HistoryEntry[] | undefined;
+  readonly openedAt: string | null;
+  readonly onMissing: () => void;
+}): {
+  readonly opened: HistoryEntry | undefined;
+  readonly openedEntry: RefObject<HTMLLIElement | null>;
+  readonly isMissing: boolean;
+} {
+  const { history, entries, openedAt } = input;
+  const openedEntry = useRef<HTMLLIElement>(null);
+  const opened =
+    openedAt === null
+      ? undefined
+      : entries?.find(
+          ({ version, request }) =>
+            version === openedAt || request === openedAt,
+        );
+  // Once History has drawn the entry asked for, it is brought into view: on
+  // a long History it may sit far below the newest.
+  const openedVersion = opened?.version;
+  useEffect(() => {
+    if (openedVersion !== undefined)
+      openedEntry.current?.scrollIntoView({ block: "nearest" });
+  }, [openedVersion]);
+  const isMissing =
+    openedAt !== null &&
+    entries !== undefined &&
+    opened === undefined &&
+    // A server that does not say which change an entry accepted may have it there.
+    !entries.some(
+      ({ approvedBy, request }) => approvedBy !== null && request === null,
+    );
+  const isKnown = isMissing && !history.isFetching && !history.isError;
+  const sayMissing = useEffectEvent(input.onMissing);
+  useEffect(() => {
+    if (isKnown) sayMissing();
+  }, [isKnown]);
+  return { opened, openedEntry, isMissing };
+}
+
 function HistoryEntryButton(props: {
   readonly entry: HistoryEntry;
   readonly current: boolean;
@@ -238,6 +310,7 @@ function HistoryEntryButton(props: {
   readonly onChoose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.entry.at);
+  const { mark, label } = makerValue(props.entry.by);
   return (
     <button
       type="button"
@@ -250,8 +323,8 @@ function HistoryEntryButton(props: {
     >
       <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium">
         <span className="flex min-w-0 items-center gap-1">
-          <AuthorPicture author={props.entry.by} />
-          <span className="truncate">{authorName(props.entry.by)}</span>
+          {mark === null ? null : <SkillValueMark mark={mark} />}
+          <span className="truncate">{label}</span>
           <span className="shrink-0"> · {age}</span>
         </span>
         {/* The marks wrap as one, so Created never sits alone under Current. */}
@@ -340,6 +413,7 @@ function ChosenEntry(props: {
             skill={props.restore.skill}
             version={entry.version}
             unavailable={props.restore.unavailable}
+            whyNameRefused={props.restore.whyNameRefused}
             confirmStopsFollowing={confirmStopsFollowing}
             personal={props.restore.personal}
           />
@@ -385,6 +459,7 @@ function EntryComparison(props: {
         compared={compared}
         headings={HISTORY_DIFF_HEADINGS}
         movedAs={null}
+        framed={false}
         readFailed={READ_SKILL_FAILED}
         // A server from before History marked removals draws one as a version,
         // and a removal is never one to go back to.
@@ -394,7 +469,7 @@ function EntryComparison(props: {
             : null
         }
         entryFileWhole
-        onDrawn={undefined}
+        onSettled={undefined}
       />
     </div>
   );
@@ -432,10 +507,10 @@ function RestoreStopsFollowingDialog(props: {
             {restoreStopsFollowingDescription(props.personal)}
           </DialogDescription>
         </div>
-        <DialogFooter>
+        <DialogFooter ref={keepNoticesAbove}>
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="default-touch"
             disabled={props.pending}
             onClick={props.onCancel}
@@ -462,6 +537,7 @@ function RestoreThisVersion(props: {
   readonly skill: ChangeableSkill;
   readonly version: string;
   readonly unavailable: string | null;
+  readonly whyNameRefused: (name: string) => string | null;
   readonly confirmStopsFollowing: boolean;
   readonly personal: boolean;
 }): ReactNode {
@@ -470,7 +546,15 @@ function RestoreThisVersion(props: {
   } | null>(null);
   const restore = useSkillRestore(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
-  const reason = props.unavailable;
+  // Read already, since the comparison beside it is on screen.
+  const { data } = useSkillVersionQuery(
+    props.environmentId,
+    props.skill.skillId,
+    props.version,
+  );
+  const reason =
+    props.unavailable ??
+    (data === undefined ? null : props.whyNameRefused(data.name));
   // A skill that turns restoring off, or no longer needs the notice, closes
   // the confirmation.
   const showConfirm =

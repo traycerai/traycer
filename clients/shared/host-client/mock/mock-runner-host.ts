@@ -81,13 +81,6 @@ import {
   type TraycerModelsFetchResult,
 } from "../sandbox-control";
 import {
-  fetchTeamChatAutoArchiveViaHttp,
-  putTeamChatAutoArchiveViaHttp,
-  type TeamChatAutoArchiveReadResult,
-  type TeamChatAutoArchiveSetRequest,
-  type TeamChatAutoArchiveWriteResult,
-} from "../team-chat-auto-archive";
-import {
   voiceSessionsAnswerViaHttp,
   voiceSessionsAvailabilityViaHttp,
   voiceSessionsEndViaHttp,
@@ -169,6 +162,7 @@ import {
   requestStepUpChallengeViaHttp,
   mintHostCredentialViaHttp,
   revokeAllSessionsViaHttp,
+  claimWhatsNewViaHttp,
   revokeUserSessionViaHttp,
   toRetainedStepUpVerifyResult,
   verifyStepUpChallengeViaHttp,
@@ -176,6 +170,8 @@ import {
   type MintHostCredentialFetchResult,
   type RetainedStepUpVerifyFetchResult,
   type RevokeAllSessionsFetchResult,
+  type WhatsNewClaimFetchResult,
+  type WhatsNewRelease,
   type RevokeUserSessionFetchResult,
   type StepUpChallengeFetchResult,
 } from "../../auth/devices-sessions-fetcher";
@@ -632,6 +628,13 @@ export class MockRunnerHost implements IRunnerHost {
     return result;
   }
 
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult> {
+    return claimWhatsNewViaHttp(this.authnBaseUrl, bearerToken, release);
+  }
+
   mintHostCredential(
     bearerToken: string,
     request: MintHostCredentialRequest,
@@ -682,6 +685,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly linkCodeScanner = null;
   readonly deviceDescriber = null;
   readonly linkLoginDeepLinks = null;
+  readonly webhookLinks = null;
 
   async verifyStepUpChallenge(
     bearerToken: string,
@@ -1235,6 +1239,14 @@ export class MockRunnerHost implements IRunnerHost {
     return { dispose: () => undefined };
   }
 
+  onConnectorLink(): Disposable {
+    return { dispose: () => undefined };
+  }
+
+  onConnectorAppLink(): Disposable {
+    return { dispose: () => undefined };
+  }
+
   onAuthCallback(handler: () => void): Disposable {
     this.authCallbackHandlers.add(handler);
     return {
@@ -1760,34 +1772,6 @@ export class MockRunnerHost implements IRunnerHost {
     for (const handler of this.notificationClickHandlers) {
       handler(payload);
     }
-  }
-
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult> {
-    return fetchTeamChatAutoArchiveViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      fetchEnvironmentTransport,
-      teamId,
-    );
-  }
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult> {
-    return putTeamChatAutoArchiveViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      fetchEnvironmentTransport,
-      teamId,
-      request,
-    );
   }
 }
 

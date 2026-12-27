@@ -1,3 +1,6 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import {
   ArtifactIndexDisplaySessionContext,
   ArtifactIndexSessionContext,
@@ -53,7 +56,10 @@ import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifac
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import type { EpicListFileArtifactVersionsResponse } from "@traycer/protocol/host/epic/file-artifact-versions";
 import type { EpicListHtmlArtifactVersionsResponse } from "@traycer/protocol/host/epic/html-artifact-versions";
-import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import type {
+  SandboxFrameProps,
+  SandboxSource,
+} from "@/components/sandbox/sandbox-frame";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-artifact-tile";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
@@ -75,7 +81,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 
-const taskSelection = vi.hoisted(() => ({ enabled: false }));
+const taskSelection = vi.hoisted(() => ({ enabled: true }));
 vi.mock(
   "@traycer-clients/shared/host-transport/served-stream-majors",
   async (importOriginal) => ({
@@ -122,7 +128,7 @@ const mocks = vi.hoisted(() => ({
   downloadBlobToDevice: vi.fn<(blob: Blob, name: string) => Promise<void>>(),
   // The tile's own reader: a different requester from the task session's.
   tabHostReads: [] as unknown[],
-  sandboxProps: [] as Array<{ readonly source: SandboxSource }>,
+  sandboxProps: [] as SandboxFrameProps[],
   // The link opener the frame is given by the tile's own link provider.
   openPageLink: null as
     | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
@@ -135,7 +141,7 @@ const mocks = vi.hoisted(() => ({
 // The tile's shims, as `object-artifact-tile.test.tsx` has them: jsdom runs no
 // frame, and the projection, versions and comments are not under test here.
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
-  SandboxFrame: (props: { readonly source: SandboxSource }) => {
+  SandboxFrame: (props: SandboxFrameProps) => {
     mocks.sandboxProps.push(props);
     mocks.openPageLink = use(HtmlArtifactLinkContext);
     useEffect(() => {
@@ -145,6 +151,8 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
   },
 }));
 vi.mock("@/lib/epic-selectors", () => ({
+  // Drawn while the index is withheld, before the task reselects.
+  useArtifactById: () => null,
   useEpicArtifactBodyLease: () => undefined,
   useEpicCommentRoomAvailability: () => ({ kind: "checking" as const }),
 }));
@@ -164,6 +172,7 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
     ...actual,
     useHostQuery: (args: { readonly method: string }) => ({
       data: versionPageOf(args.method),
+      error: null,
       isPending: false,
       isError: false,
       isFetching: false,
@@ -519,8 +528,9 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
 
   afterEach(() => {
     cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
     disposeIndexLaneRig();
-    taskSelection.enabled = false;
+    taskSelection.enabled = true;
     mocks.sessionClient = null;
   });
 
@@ -954,6 +964,33 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     expect(screen.queryByTestId("sandbox-frame")).toBeNull();
   });
 
+  it("asks for sign-in only while the page has no content to draw", async () => {
+    const computer = localHostCredential(mockLocalHostEntry.hostId);
+    rig.lane.mode = "queued";
+    rig.lane.upsert([
+      pageEntry(confirmedHead({ "index.html": PAGE_SHA }, 1), {}),
+    ]);
+    mountTile(NODE);
+    await screen.findByText("Loading…");
+    computer.report("needs-reauth", false);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    act(() => rig.lane.flush());
+    const page = await screen.findByTestId("sandbox-frame");
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    act(() => mocks.sandboxProps.at(-1)?.onStatus("ready"));
+    expect(screen.queryByText("Sign in again")).toBeNull();
+    computer.report("active", false);
+    act(() => mocks.sandboxProps.at(-1)?.onStatus("crashed"));
+    computer.report("needs-reauth", false);
+    expect(screen.getByTestId("sandbox-frame")).toBe(page);
+    expect(screen.queryByText("Sign in again")).toBeNull();
+  });
+
   it("waits with no frame until the pin is answered", async () => {
     rig.lane.mode = "queued";
     rig.lane.upsert([
@@ -1002,6 +1039,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
 
     act(() => {
       rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
     });
     held.open();
 
@@ -1102,6 +1140,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
 
     act(() => {
       rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
     });
 
     expect(
@@ -1344,6 +1383,25 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     });
   });
 
+  it("offers sign-in on the reader's computer while a text file waits for bytes", async () => {
+    const computer = localHostCredential(mockLocalHostEntry.hostId);
+    const held = holdReadsOf(FILE_SHA);
+    rig.lane.upsert([notesEntry(textObject())]);
+    mountTile(FILE_NODE);
+    await held.received;
+    expect(screen.getByText("Loading file…")).toBeTruthy();
+    const download = screen.getByRole("button", { name: "Download" });
+    computer.report("needs-reauth", false);
+    expect(screen.getByText("notes.txt")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download" })).toBe(download);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    held.open();
+    expect(await screen.findByText(/hello file/)).toBeTruthy();
+    expect(screen.queryByText("Sign in again")).toBeNull();
+  });
+
   it("reads a confirmed file through the session's requester and shows it", async () => {
     rig.lane.upsert([notesEntry(textObject())]);
     mountTile(FILE_NODE);
@@ -1376,6 +1434,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
 
     act(() => {
       rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
     });
 
     await waitFor(() =>
@@ -1860,7 +1919,10 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     it.each([
       [
         "the authority epoch changes with the same head",
-        () => rig.lane.changeAuthorityEpoch("epoch-2"),
+        () => {
+          rig.lane.changeAuthorityEpoch("epoch-2");
+          rig.serveCurrentEpoch();
+        },
       ],
       ["the artifact is removed", () => rig.lane.remove([markerOf("page")])],
       [
@@ -1902,6 +1964,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
 
       act(() => {
         rig.lane.changeAuthorityEpoch("epoch-2");
+        rig.serveCurrentEpoch();
       });
 
       expect(reply.isCurrent?.()).toBe(false);

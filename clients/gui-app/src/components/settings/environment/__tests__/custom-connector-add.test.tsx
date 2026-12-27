@@ -14,6 +14,7 @@ import {
   type FormAuthn,
 } from "./custom-connector-form-test-support";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 const EMPTY = { servers: [], secrets: [], host: {} };
@@ -27,6 +28,142 @@ function createdPaths(fake: FormAuthn): string[] {
 }
 
 describe("Adding a custom connector", () => {
+  it.each([
+    {
+      name: "QAJ685Missing",
+      server: { command: "npx-qa-jira685-missing", args: [] },
+      box: "npx-qa-jira685-missing",
+    },
+    {
+      name: "QAJ685Shell",
+      server: { command: "sh", args: ["-c", "exit 1"] },
+      box: 'sh -c "exit 1"',
+    },
+    {
+      name: "QAJ685Url",
+      server: { url: "http://127.0.0.1:49513/mcp" },
+      box: "http://127.0.0.1:49513/mcp",
+    },
+  ])(
+    "reads a pasted mcpServers entry literally: $name",
+    async ({ name, server, box }) => {
+      const fake = mountFormAuthn(EMPTY);
+      fake.render();
+      await openForm();
+
+      paste(JSON.stringify({ mcpServers: { [name]: server } }));
+
+      await waitFor(() => expect(field("Name").value).toBe(name));
+      expect(addressBox().value).toBe(box);
+      expect(dialog().queryByText(/Found a key/iu)).toBeNull();
+      expect(fake.checks()).toEqual([]);
+      expect(fake.saves()).toEqual([]);
+    },
+  );
+
+  it("keeps a malformed config masked and explains that it could not be read", async () => {
+    const fake = mountFormAuthn(EMPTY);
+    fake.render();
+    await openForm();
+    const malformed = `{"mcpServers":{"acme":{"url":"${ADDRESS}","headers":{"X-API-Key":"${KEY}"}}`;
+
+    paste(malformed);
+
+    expect(await screen.findByText("Couldn't read this config.")).toBeTruthy();
+    expect(addressBox().value).not.toContain(KEY);
+    expect(addressBox().value).toContain("••••");
+    expect(dialog().queryByText(/Found a key/iu)).toBeNull();
+    expect(fake.checks()).toEqual([]);
+    expect(fake.saves()).toEqual([]);
+  });
+
+  it("blocks an impossible team sign-in on Add and Enter, and clears the block when the choice or header changes", async () => {
+    const fake = mountFormAuthn(EMPTY);
+    fake.check = () => checked({ signIn: "none" });
+    fake.render();
+    await openForm();
+    paste(ADDRESS.replace(/^https:/u, "http:"));
+    await waitFor(() => expect(fake.checks()).toHaveLength(1));
+    await userEvent.click(dialog().getByRole("radio", { name: "No login" }));
+    press("+ Add header");
+    type(field("Header name"), "X-Workspace");
+    type(field("Header value"), "acme");
+
+    const warning = dialog().getByText("Won’t work with this address");
+    const add = dialog().getByRole("button", { name: "Add" });
+    const warningId = warning.getAttribute("id");
+    expect(warningId).not.toBeNull();
+    expect(add.getAttribute("aria-describedby")?.split(/\s+/u)).toContain(
+      warningId,
+    );
+    expect(
+      add.matches(":disabled") || add.getAttribute("aria-disabled") === "true",
+    ).toBe(true);
+
+    fireEvent.click(add);
+    fireEvent.keyDown(addressBox(), { key: "Enter" });
+    expect(fake.saves()).toEqual([]);
+    expect(fake.checks()).toHaveLength(1);
+
+    await userEvent.click(
+      dialog().getByRole("radio", { name: "Browser login" }),
+    );
+    expect(dialog().queryByText("Won’t work with this address")).toBeNull();
+    expect(
+      add.matches(":disabled") || add.getAttribute("aria-disabled") === "true",
+    ).toBe(false);
+
+    await userEvent.click(dialog().getByRole("radio", { name: "No login" }));
+    expect(dialog().getByText("Won’t work with this address")).toBeTruthy();
+    await userEvent.click(
+      dialog().getByRole("button", { name: "Remove header" }),
+    );
+    expect(dialog().queryByText("Won’t work with this address")).toBeNull();
+    expect(
+      add.matches(":disabled") || add.getAttribute("aria-disabled") === "true",
+    ).toBe(false);
+  });
+
+  it.each([
+    {
+      name: "a sandbox-only sign-in",
+      address: ADDRESS,
+      signIn: "API key",
+    },
+    {
+      name: "an unchecked local address",
+      address: "http://127.0.0.1:4317/mcp",
+      signIn: "No login",
+    },
+  ])("allows Add for $name", async ({ address, signIn }) => {
+    const fake = mountFormAuthn(EMPTY);
+    fake.check = () => checked({ signIn: "none", accepted: true, tools: 1 });
+    fake.render();
+    await openForm();
+    paste(address);
+    if (!address.startsWith("http://127.0.0.1"))
+      await waitFor(() => expect(fake.checks()).toHaveLength(1));
+    await userEvent.click(dialog().getByRole("radio", { name: signIn }));
+    if (signIn === "API key") {
+      type(field("API key"), KEY);
+      expect(
+        dialog().getByText("Works in sandboxes, not on computers"),
+      ).toBeTruthy();
+    } else {
+      expect(dialog().getByText("Not checked yet")).toBeTruthy();
+    }
+    const add = dialog().getByRole("button", { name: "Add" });
+    expect(
+      add.matches(":disabled") || add.getAttribute("aria-disabled") === "true",
+    ).toBe(false);
+    press("Add");
+
+    expect(await screen.findByText(/connected|added/iu)).toBeTruthy();
+    if (address.startsWith("http://127.0.0.1"))
+      expect(fake.checks()).toEqual([]);
+    expect(fake.saves()).toHaveLength(1);
+  });
+
   it("asks about a pasted address once, tries the key, creates it in one request and says the tool count", async () => {
     const fake = mountFormAuthn(EMPTY);
     fake.check = (body) =>

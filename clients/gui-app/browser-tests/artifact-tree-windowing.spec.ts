@@ -34,6 +34,8 @@ declare global {
           }[];
         }[];
       }[];
+      readonly answerTotal: () => void;
+      readonly answerIndex: () => void;
       readonly indexPins: () => number;
       readonly reconnect: () => void;
       readonly sourceId: string;
@@ -763,4 +765,35 @@ test("the lane-backed panel expands, sorts, reveals and selects without fetching
     pins: window.__artifactTreeProbe?.indexPins(),
   }));
   expect(after).toEqual(before);
+});
+
+test("the index keeps the same waiting tree until the first page, even after the count", async ({
+  page,
+}) => {
+  await page.goto(fixture("artifact-tree-windowing") + "?index&held");
+  await page.waitForFunction(() => window.__artifactTreeProbe?.ready === true);
+  const waiting = page.getByTestId("artifacts-panel-skeleton");
+  const empty = page.getByTestId("epic-artifact-sidebar-empty");
+  await page.waitForFunction(
+    () => window.__artifactTreeProbe?.indexWatches().length,
+  );
+  await nextFrames(page, 3);
+  expect.soft(await waiting.isVisible()).toBe(true);
+  await expect(empty).toHaveCount(0);
+  await page.evaluate(() => window.__artifactTreeProbe?.answerTotal());
+  await expect(
+    page.locator('[role="tree"][aria-label="Task artifacts tree"]'),
+  ).toHaveCount(1);
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toHaveCount(0);
+  await page.waitForFunction(() =>
+    window.__artifactTreeProbe
+      ?.indexWatches()
+      .some((watch) => watch.levels.some((level) => level.ranges.length > 0)),
+  );
+  await nextFrames(page, 3);
+  expect.soft(await waiting.isVisible()).toBe(true);
+  await expect(empty).toHaveCount(0);
+  await page.evaluate(() => window.__artifactTreeProbe?.answerIndex());
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toBeVisible();
+  await expect(waiting).toHaveCount(0);
 });

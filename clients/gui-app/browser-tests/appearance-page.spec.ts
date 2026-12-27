@@ -22,7 +22,7 @@ declare global {
   }
 }
 
-// Settings > Customization, as the browser lays it out: what fits in its
+// Settings > Appearance, as the browser lays it out: what fits in its
 // tab row at each window and text size, and what its narrow select shows.
 //
 // Drives `src/__tests__/browser/settings-modal-only.html`: the dialog, and the
@@ -121,7 +121,7 @@ async function setWindow(
 
 async function pickTab(page: Page, name: string): Promise<void> {
   await page
-    .getByRole("tablist", { name: "Customization" })
+    .getByRole("tablist", { name: "Appearance" })
     .getByRole("tab", { name, exact: true })
     .click();
 }
@@ -162,7 +162,7 @@ const SECTION_LABELS = {
   startPage: "Start page",
   terminal: "Terminal",
   diffViewer: "Diff viewer",
-  workerOffice: "Worker office",
+  workerOffice: "Office",
 } as const;
 type SectionId = keyof typeof SECTION_LABELS;
 
@@ -412,7 +412,7 @@ test.describe("in the dialog", () => {
     await setWindow(page, 1200, 864, 15);
     const name = page
       .getByTestId("settings-sidebar-item-appearance")
-      .getByText("Customization", { exact: true });
+      .getByText("Appearance", { exact: true });
     expect(
       await name.evaluate((node) => node.scrollWidth - node.clientWidth),
     ).toBe(0);
@@ -458,9 +458,7 @@ test.describe("in the dialog", () => {
     );
     const words = page.getByText("Open in another window.");
     const reason = await boxOf(words);
-    const list = await boxOf(
-      page.getByRole("tablist", { name: "Customization" }),
-    );
+    const list = await boxOf(page.getByRole("tablist", { name: "Appearance" }));
     const card = await boxOf(page.locator("[data-settings-panel-body]"));
     expect(reason.y).toBeGreaterThanOrEqual(list.y + list.height);
     expect(await endOfWords(words)).toBeCloseTo(card.x + card.width, 0);
@@ -1354,7 +1352,7 @@ test.describe("a settings row's control", () => {
   test("a control keeps the limit it sets, and one without a limit stops at the row", async () => {
     await atEachSize("workerOffice", async (page) => {
       const picker = page.getByRole("combobox", {
-        name: "Worker office default view",
+        name: "Office default view",
       });
       expect((await boxOf(picker)).width).toBeCloseTo(8 * 15, 0);
       await picker.evaluate((node) => {
@@ -1463,7 +1461,7 @@ test.describe("landing, focus and fit", () => {
     await setWindow(page, 1280, 800, 15);
     await openSection(page, "themes");
     await page
-      .getByRole("tablist", { name: "Customization" })
+      .getByRole("tablist", { name: "Appearance" })
       .getByRole("tab", { name: "Look", exact: true })
       .focus();
     await page.keyboard.press("Tab");
@@ -1716,7 +1714,7 @@ test.describe("the Layout tab's names and the page's tabs", () => {
       () => window.__settingsModalOnly?.ready === true,
     );
     const tabs = phone
-      .getByRole("tablist", { name: "Customization" })
+      .getByRole("tablist", { name: "Appearance" })
       .getByRole("tab");
     await expect(tabs).toHaveCount(3);
     const heights = await tabs.evaluateAll((nodes) =>

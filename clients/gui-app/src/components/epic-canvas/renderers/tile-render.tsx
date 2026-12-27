@@ -38,6 +38,7 @@ import { SnapshotDiffTile } from "./snapshot-diff-tile";
 import { ManagedCommandOutputTile } from "./managed-command-output-tile";
 import { CommGraphTile } from "./comm-graph-tile";
 import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
+import { BotsDepthView } from "@/components/task-bots/bots-depth/bots-depth-view";
 import { DeletedArtifactsTile } from "./deleted-artifacts-tile";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { ChatDraftTile } from "./chat-draft-tile";
@@ -162,6 +163,10 @@ const TILE_RENDERERS: TileRendererRegistry = {
   // and this body never reads it.
   "comm-graph": ({ node, viewTabId }) => (
     <CommGraphTile node={node} viewTabId={viewTabId} />
+  ),
+  // Epic-scoped as the communication graph is: it reads the open task's chats.
+  "bots-depth": ({ epicId, viewTabId }) => (
+    <BotsDepthView epicId={epicId} viewTabId={viewTabId} />
   ),
   dashboard: ({ node, epicId, viewTabId }) => (
     <TaskDashboardTile node={node} epicId={epicId} viewTabId={viewTabId} />

@@ -4,13 +4,13 @@ import type { RegionId } from "@/lib/layout/region-id";
 /** What the right-click menu on a customizable element says (L-19). */
 
 /**
- * The one verb a region's menu offers right now, beside "Customize layout...".
+ * The one verb a region's menu offers right now, beside "Customize Layout".
  *
  * One, not the registry's whole list: the menu is a shortcut for the obvious
  * move and the editor is where the rest live. A hidden region can only be
  * shown; a shown one is hidden where it can be, else offered its other size.
  * Every verb here changes a value and is reversed by the toast; a move is a
- * drag on the canvas, so the menu reaches it through "Customize layout...",
+ * drag on the canvas, so the menu reaches it through "Customize Layout",
  * which opens the editor on this very region (L-19, L-72).
  */
 export function offeredQuickVerbs(

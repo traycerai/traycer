@@ -1,3 +1,18 @@
+import {
+  currentCredentialReport,
+  useHostCredentialStatusStore,
+} from "@/stores/host/host-credential-status-store";
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+  fleetHost,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
+import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
+import {
+  FAILOVER_CANDIDATE_STABILITY_MS,
+  silentAuthorityLog,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createHostTokenSource,
@@ -595,6 +610,157 @@ describe("buildHostStreamClient for a local host", () => {
       firstStream.close();
       secondStream?.close();
       client.close("test-finished");
+    }
+  });
+
+  it("moves pages on the local carrier's sign-in change while the same stream stays open", async () => {
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const hostId = mockLocalHostEntry.hostId;
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: USER_A, username: USER_A },
+    });
+    const credentialReport = () =>
+      currentCredentialReport(useHostCredentialStatusStore.getState(), hostId);
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: hostId,
+        hosts: [fleetHost(hostId, "local")],
+      },
+      initialIdentityKey: USER_A,
+      clock,
+      poolConfigured: true,
+    });
+    const binding = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client: binding,
+      now: () => clock.now(),
+      log: silentAuthorityLog,
+    });
+    const release = transportEvidenceRelay.bind(kernel);
+    const client = await buildDurableFor(
+      provider,
+      cloudVerdictOf(provider),
+      mockLocalHostEntry,
+      { revalidateForReconnect: () => Promise.resolve("network-error") },
+    );
+    const oneShot = await build(provider, cloudVerdictOf(provider));
+    try {
+      await kernel.start();
+      kernel.sessionEstablished("pool", "pool-ready", "pool-direct", undefined);
+      const discovered = nextCreatedSocket();
+      client.subscribe("epic.subscribe", { epicId: "discovery" });
+      const acknowledgeDiscovery = async (
+        discovery: FakeNativeWebSocket,
+        state: "active" | "needs-reauth",
+      ) => {
+        const opened = waitForTextFrame(discovery, "open");
+        discovery.fireOpen();
+        await opened;
+        const subscribed = waitForTextFrame(discovery, "subscribe");
+        discovery.fireMessage(openAckFrame(["stream.mux.v1"], state));
+        await subscribed;
+      };
+      let discovery = await discovered;
+      await acknowledgeDiscovery(discovery, "active");
+      expect(credentialReport()).toEqual({ state: "active", connection: null });
+      const reconnectDiscovery = async (state: "active" | "needs-reauth") => {
+        const count = FakeNativeWebSocket.instances.length;
+        discovery.fireClose(1006, "discovery disconnected");
+        for (let elapsed = 0; elapsed < LONG_WAIT_MS; elapsed += 250) {
+          if (FakeNativeWebSocket.instances.length > count) break;
+          await vi.advanceTimersByTimeAsync(250);
+        }
+        expect(FakeNativeWebSocket.instances).toHaveLength(count + 1);
+        discovery = FakeNativeWebSocket.instances[count];
+        await acknowledgeDiscovery(discovery, state);
+      };
+      const created = nextCreatedSocket();
+      client.subscribe("epic.subscribe", { epicId: "task" });
+      const socket = await created;
+      await openMuxAndWaitForSubscription(socket);
+      const current = () => authority.engine.snapshot().servingPeer;
+      const computer = { kind: "computer", hostId };
+      expect(current()).toEqual(computer);
+      const tell = async (
+        carrier: FakeNativeWebSocket,
+        state: string,
+        seq: number,
+      ) => {
+        const observed = Promise.withResolvers<void>();
+        const report = transportEvidenceRelay.reportHostSignIn.bind(
+          transportEvidenceRelay,
+        );
+        const spy = vi
+          .spyOn(transportEvidenceRelay, "reportHostSignIn")
+          .mockImplementation((...args) => {
+            report(...args);
+            observed.resolve();
+          });
+        try {
+          carrier.fireMessage(
+            encodeHostMuxMessage(
+              MuxFrameType.HOST_CREDENTIAL_STATE,
+              SESSION_CONTROL_STREAM_ID,
+              seq,
+              { state },
+            ),
+          );
+          await observed.promise;
+        } finally {
+          spy.mockRestore();
+        }
+      };
+      await tell(socket, "needs-reauth", 1);
+      expect(current()).toEqual({ kind: "pool" });
+      expect(credentialReport()).toMatchObject({
+        state: "needs-reauth",
+        connection: { canProvision: false },
+      });
+      const lostSignIn = credentialReport();
+      await reconnectDiscovery("needs-reauth");
+      expect(credentialReport()).toBe(lostSignIn);
+      await reconnectDiscovery("active");
+      expect(credentialReport()).toBe(lostSignIn);
+      await tell(socket, "active", 2);
+      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+      expect(current()).toEqual({ kind: "pool" });
+      clock.advance(1);
+      expect(current()).toEqual(computer);
+      expect(socket.closed).toBeNull();
+      await tell(socket, "needs-reauth", 3);
+      const durable = credentialReport();
+      expect(durable?.state).toBe("needs-reauth");
+      const deleting = nextCreatedSocket();
+      oneShot.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/delete",
+        scripts: null,
+        stopOwners: false,
+      });
+      const temporary = await deleting;
+      await openMuxAndWaitForSubscription(temporary);
+      expect(credentialReport()?.state).toBe("active");
+      await tell(temporary, "needs-reauth", 1);
+      expect(credentialReport()?.connection?.opening).not.toBe(
+        durable?.connection?.opening,
+      );
+      temporary.fireClose(1006, "one-shot ended");
+      expect(credentialReport()).toBe(durable);
+      socket.fireClose(1006, "disconnected");
+      expect(credentialReport()).toEqual({ state: "active", connection: null });
+    } finally {
+      oneShot.close("test-finished");
+      client.close("test-finished");
+      release();
+      kernel.dispose();
+      binding.dispose();
+      authority.dispose();
     }
   });
 

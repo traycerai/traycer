@@ -2,6 +2,7 @@ import type {
   EpicArtifactSync,
   EpicConversionLoss,
 } from "@traycer/protocol/host/epic/status-subscribe";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EpicCloudFreshness,
@@ -147,6 +148,12 @@ export interface EpicControlReplicaSources {
    */
   readonly onAuthError: (() => void) | null;
   readonly isDisposed: () => boolean;
+  /**
+   * Whether this connection's status snapshot is under the epoch the host last
+   * named. Unlike the write gate's freshness it outlives a change of access,
+   * after which the host owes no new snapshot.
+   */
+  readonly holdsStatusSnapshot: () => boolean;
 }
 
 export interface EpicControlReplica extends Replica<
@@ -204,8 +211,14 @@ export interface EpicControlReplica extends Replica<
    * re-reports `open`, so a leg this method reset to `connecting` would have
    * nothing left to move it: the pill read "Still reconnecting…" over a
    * healthy link for hours (staging, 2026-09-04).
+   *
+   * `rowsAlreadyFromIt`: the rows held already belong to the state this cycle
+   * begins, so it starts no new {@link EpicControlProjection.statusCycle}. The
+   * status lane has dialled anew by then, which started one.
    */
-  beginAuthorityReplacementCycle(): void;
+  beginAuthorityReplacementCycle(rowsAlreadyFromIt: boolean): void;
+  /** The runtime owns this fact; the control projection carries it. */
+  publishStatusAuthority(authorityEpoch: string | null): void;
   /** Reset this cycle's snapshot freshness without touching anything else. */
   clearRootSnapshotFreshness(): void;
   /**
@@ -306,6 +319,7 @@ export function createEpicControlReplica(
   let outboundSyncBlocked = false;
   let refusedChanges = NO_REFUSED_CHANGES;
   let conversionLoss: EpicConversionLoss | null = null;
+  let lesson: EpicMigrationLesson | null = null;
   let durabilityLegsNegotiated = false;
   let durabilityStatusNegotiated = false;
   /**
@@ -384,6 +398,8 @@ export function createEpicControlReplica(
   let currentRole: PermissionRole | null = null;
   let laneRolePending = false;
   let hasFreshRootSnapshotForOpenCycle = false;
+  let hasOpenedOnce = false;
+  let statusCycle = 0;
   let observedAtMs: number | null = null;
 
   function syncCurrentConnectionStatus(): void {
@@ -418,6 +434,9 @@ export function createEpicControlReplica(
     | "outboundSyncBlocked"
     | "refusedChanges"
     | "conversionLoss"
+    | "lesson"
+    | "hasCurrentStatusSnapshot"
+    | "statusCycle"
     | "durabilityLegsNegotiated"
     | "durabilityStatusNegotiated"
     | "retainedDurabilityStatus"
@@ -441,6 +460,10 @@ export function createEpicControlReplica(
       outboundSyncBlocked,
       refusedChanges,
       conversionLoss,
+      lesson,
+      hasCurrentStatusSnapshot:
+        hasFreshCloudSyncStatus && sources.holdsStatusSnapshot(),
+      statusCycle,
       durabilityLegsNegotiated,
       durabilityStatusNegotiated,
       retainedDurabilityStatus,
@@ -625,6 +648,12 @@ export function createEpicControlReplica(
     syncCurrentConnectionStatus();
     if (ownsControlCycle && continuity === null) {
       hasFreshRootSnapshotForOpenCycle = false;
+      if (status === "open") {
+        // The first connection starts no new cycle: the chat list may be asked
+        // for before the status stream is up.
+        if (hasOpenedOnce) statusCycle += 1;
+        hasOpenedOnce = true;
+      }
     }
     publish({
       ...cycleDurabilityState,
@@ -726,6 +755,7 @@ export function createEpicControlReplica(
     outboundSyncBlocked = durable.outboundSyncBlocked === true;
     refusedChanges = durable.refusedChanges ?? NO_REFUSED_CHANGES;
     conversionLoss = durable.conversionLoss ?? null;
+    lesson = durable.lesson ?? null;
     // Recorded from the SAME frame the legs came on, so the reading "this
     // peer omitted a leg it speaks" is made against the peer that actually
     // omitted it rather than against whatever the handshake looks like by the
@@ -776,10 +806,14 @@ export function createEpicControlReplica(
       effects.clearLocalWritePaths();
       currentRole = null;
       laneRolePending = false;
+      // It was said to somebody with access. Should they get it back, the host
+      // says it again.
+      lesson = null;
       publish({
         permissionRole: null,
         confirmedPermissionRole: null,
         accessLost: true,
+        lesson,
       });
       return;
     }
@@ -910,6 +944,7 @@ export function createEpicControlReplica(
       outboundSyncBlocked = false;
       refusedChanges = NO_REFUSED_CHANGES;
       conversionLoss = null;
+      lesson = null;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       retainedDurabilityStatus = null;
@@ -919,6 +954,7 @@ export function createEpicControlReplica(
       currentRole = null;
       laneRolePending = false;
       hasFreshRootSnapshotForOpenCycle = false;
+      statusCycle += 1;
       currentStatus = deriveConnectionStatus(
         transportStatus,
         cloudSyncStatus,
@@ -929,6 +965,7 @@ export function createEpicControlReplica(
       const held = sink.read();
       sink.publish({
         ...INITIAL_CONTROL_PROJECTION,
+        statusCycle,
         accessLost: held.accessLost,
         epicDeleted: held.epicDeleted,
       });
@@ -983,6 +1020,7 @@ export function createEpicControlReplica(
       outboundSyncBlocked = false;
       refusedChanges = NO_REFUSED_CHANGES;
       conversionLoss = null;
+      lesson = null;
       durabilityLegsNegotiated = false;
       durabilityStatusNegotiated = false;
       // Cleared HERE and not on an ordinary cycle reset: a re-subscribe is
@@ -1002,6 +1040,9 @@ export function createEpicControlReplica(
         hasConnectedOnce,
       );
       hasFreshRootSnapshotForOpenCycle = false;
+      // At once, not only as the new connection opens: until then a list that
+      // was read before would still pass as whole.
+      statusCycle += 1;
       const { snapshotFetchError } = sink.read();
       publish({
         ...connectionStateSlice(),
@@ -1020,8 +1061,14 @@ export function createEpicControlReplica(
       });
     },
 
-    beginAuthorityReplacementCycle(): void {
+    publishStatusAuthority(authorityEpoch): void {
+      if (sink.read().statusAuthorityEpoch === authorityEpoch) return;
+      publish({ statusAuthorityEpoch: authorityEpoch });
+    },
+
+    beginAuthorityReplacementCycle(rowsAlreadyFromIt: boolean): void {
       currentRole = null;
+      if (!rowsAlreadyFromIt) statusCycle += 1;
       // Deliberately NOT `transportStatus` / the two legs / `hasConnectedOnce`
       // / `cloudSyncStatus`: the sessions behind them are still open and will
       // not report again, so whatever they last reported stays the truth.
@@ -1121,17 +1168,13 @@ export function createEpicControlReplica(
           migration: {
             status: "running",
             phase: migration.step,
+            ...(migration.waitingFor && { waitingFor: migration.waitingFor }),
             chunksDone: migration.chunksDone,
             chunksTotal: migration.chunksTotal > 0 ? migration.chunksTotal : 1,
           },
         });
         return;
       case "failed":
-        // Only the eraser can release this hold. The status lane stays live.
-        if (migration.reason === "ERASURE") {
-          publish({ migration: PREPARING_MIGRATION });
-          return;
-        }
         // Host kept the WS alive so the modal's Retry button can fire
         // `retryMigration` in-stream. The reason is a failure code or, on
         // the older subscribe, an exception's text, so the line carries it only

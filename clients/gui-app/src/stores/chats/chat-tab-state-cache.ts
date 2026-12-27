@@ -1,3 +1,5 @@
+import { chatViewTabKeys } from "./chat-tab-persistence-key";
+import { forgetChatScreens, forgetDrawnScreens } from "./drawn-screen";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
   deleteReadingPositionViews,
@@ -538,12 +540,36 @@ export function saveChatTabState(input: SaveChatTabStateInput): void {
 
 export function commitChatTabStateToDurable(
   input: SaveChatTabStateInput,
-): void {
+): SavedChatTabScrollState {
   const { identity, ...anchor } = input;
   saveReadingPositionContentFallback(
     readingPositionIdentityForChat(identity),
     "chat",
     anchor,
+  );
+  return anchor;
+}
+
+export function exactChatTabState(
+  identity: ChatTabPersistenceIdentity,
+): SavedChatTabScrollState | null {
+  return readExactReadingPosition(
+    readingPositionIdentityForChat(identity),
+    "chat",
+    isSavedChatTabScrollState,
+  );
+}
+
+// Back restores this instance without moving the shared place another tile
+// may have written while it was closed.
+export function seedChatTabView(
+  identity: ChatTabPersistenceIdentity,
+  place: SavedChatTabScrollState,
+): void {
+  saveReadingPosition(
+    { ...readingPositionIdentityForChat(identity), contentKey: null },
+    "chat",
+    place,
   );
 }
 
@@ -551,22 +577,21 @@ export function promoteChatTabStateToDurable(
   identity: ChatTabPersistenceIdentity,
 ): void {
   const globalIdentity = readingPositionIdentityForChat(identity);
-  const exact = readExactReadingPosition(
-    globalIdentity,
-    "chat",
-    isSavedChatTabScrollState,
-  );
+  const exact = exactChatTabState(identity);
   if (exact === null) return;
   saveReadingPositionContentFallback(globalIdentity, "chat", exact);
 }
 
 export function evictChatTabState(keys: ReadonlyArray<string>): void {
-  deleteReadingPositionViews(keys);
+  const views = chatViewTabKeys(keys);
+  forgetDrawnScreens(views);
+  deleteReadingPositionViews(views);
 }
 
 export function evictChatTabStateForChat(
   identity: Pick<ChatTabPersistenceIdentity, "epicId" | "chatId">,
 ): void {
+  forgetChatScreens(identity.epicId, identity.chatId);
   deleteReadingPositionsForContent(
     readingPositionIdentityForChat({
       ...identity,
@@ -576,5 +601,6 @@ export function evictChatTabStateForChat(
 }
 
 export function evictChatTabStateForEpic(epicId: string): void {
+  forgetChatScreens(epicId, null);
   deleteReadingPositionsForEpic(epicId);
 }

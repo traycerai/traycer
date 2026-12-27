@@ -5,7 +5,7 @@ import {
   isZoomRowAvailable,
 } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
-import { CUSTOMIZATION_LABEL } from "@/lib/settings-sections";
+import { APPEARANCE_LABEL } from "@/lib/settings-sections";
 
 const DIFF_LAYOUT_WORDS = [
   "layout",
@@ -19,10 +19,10 @@ const DIFF_LAYOUT_WORDS = [
 export const APPEARANCE = defineSettingsSection("appearance", {
   page: {
     availableWhen: alwaysAvailable,
-    label: CUSTOMIZATION_LABEL,
+    label: APPEARANCE_LABEL,
     description: "How Traycer looks, where things sit, and how much shows.",
     keywords: [
-      "appearance",
+      "customization",
       "look",
       "style",
       "visual",
@@ -418,12 +418,13 @@ export const APPEARANCE = defineSettingsSection("appearance", {
   workerOffice: {
     kind: "group",
     search: { anchor: "appearance-worker-office" },
-    label: "Worker office",
+    label: "Office",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
     keywords: [
       "office",
+      "worker office",
       "workers",
       "agents",
       "comm graph",
@@ -435,13 +436,22 @@ export const APPEARANCE = defineSettingsSection("appearance", {
     kind: "row",
     group: "workerOffice",
     search: { anchor: "appearance-agent-office-default-view" },
-    label: "Worker office default view",
+    label: "Office default view",
     description: "For tasks you have not chosen a view in.",
     availableWhen: alwaysAvailable,
     // The view NAMES are deliberately not listed: they come from the office
     // view registry, and a second copy here would drift from it the moment a
     // view is added or renamed. "Auto" is the choice, not a view.
-    keywords: ["office", "agent", "view", "auto", "floor", "layout", "default"],
+    keywords: [
+      "office",
+      "worker office",
+      "agent",
+      "view",
+      "auto",
+      "floor",
+      "layout",
+      "default",
+    ],
   },
   ...LAYOUT_MEMBERS,
 });

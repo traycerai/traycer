@@ -26,6 +26,10 @@ export interface QueuedMessageStages {
    * reachability: a host can be reachable while this chat's stream is down.
    */
   readonly streamReconnecting: boolean;
+  /** Keep the editor visible during computer recovery, even before the stream closes. */
+  readonly waitingForComputer: boolean;
+  readonly accessDenial: "unconfirmed" | "lost" | null;
+  readonly onRetryConnection: (() => void) | null;
   /**
    * This chat's stream status, or `null` where no session backs the surface.
    * Read for diagnostics only (the log line of a refused submit); the UI keys
@@ -39,6 +43,9 @@ export const NO_QUEUED_MESSAGE_STAGES: QueuedMessageStages = {
   unconfirmedSendActionIds: new Set(),
   onCheckDelivery: null,
   streamReconnecting: false,
+  waitingForComputer: false,
+  accessDenial: null,
+  onRetryConnection: null,
   connectionStatus: null,
 };
 

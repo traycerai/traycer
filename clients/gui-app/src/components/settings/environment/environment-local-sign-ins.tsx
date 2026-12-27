@@ -1,3 +1,4 @@
+import { useRequesterHost } from "@/hooks/host/use-requester-host-id";
 import { useEffect, useState, type ReactNode } from "react";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
@@ -50,7 +51,7 @@ export function EnvironmentLocalSignInDialog(props: {
   const availableMode = useLocalProviderSignInMode(
     state,
     hostId,
-    client?.getActiveHost()?.kind === "local",
+    useRequesterHost(client)?.kind === "local",
   );
   const openMode =
     computer?.offline === false && state?.localSignIn?.needsSignIn === true
@@ -129,7 +130,7 @@ function EnvironmentLocalSignInRow(props: {
   const mode = useLocalProviderSignInMode(
     state,
     computer.hostId,
-    client?.getActiveHost()?.kind === "local",
+    useRequesterHost(client)?.kind === "local",
   );
   const supportsToggle = useHostSupportsMethod(
     computer.hostId,

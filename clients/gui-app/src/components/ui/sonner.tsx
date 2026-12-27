@@ -7,8 +7,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Toaster as Sonner, toast, type ToasterProps } from "sonner";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { DismissableLayer } from "radix-ui/internal";
 import {
   CircleCheckIcon,
@@ -16,8 +17,13 @@ import {
   TriangleAlertIcon,
   OctagonXIcon,
 } from "lucide-react";
+import {
+  noticeLift,
+  subscribeNoticeLift,
+} from "@/components/ui/notice-clearance";
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
+import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
 import { isMobileApp } from "@/lib/mobile-app";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { APP_HEADER_HEIGHT } from "@/components/layout/header/app-header-height";
@@ -131,6 +137,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // - `recomputeAnchor` reads it to honor invariant 10's other half:
   // don't re-anchor a toaster a toast is already showing on.
   const toastVisibleRef = useRef(false);
+  const [moveInvitationVisible, setMoveInvitationVisible] = useState(false);
   // The toaster's own last-measured rect, cached across the `<ol>` mounting
   // and unmounting so a prospective anchor rect never has to hardcode a
   // size - see `toaster-anchor.ts`.
@@ -139,6 +146,15 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // Read at render, not at module load: the phone entry sets it before the
   // first render, which is after this module has been imported.
   const mobileApp = isMobileApp();
+  const lift = useSyncExternalStore(
+    subscribeNoticeLift,
+    () => noticeLift(anchor),
+    () => null,
+  );
+  // The phone app's stand at the top, clear of any foot.
+  const lifted = lift === null ? undefined : { bottom: lift };
+  const offset = mobileApp ? MOBILE_APP_TOASTER_OFFSET : lifted;
+  const menuOpen = useMobileNavStore((state) => state.open);
 
   const recomputeAnchor = useCallback(() => {
     if (toastVisibleRef.current) return;
@@ -163,6 +179,13 @@ const Toaster = ({ ...props }: ToasterProps) => {
         toasterSizeRef.current = { width: rect.width, height: rect.height };
       }
       toastVisibleRef.current = first !== null;
+      // The invitation can outlive the Start page. Keep timed notices readable
+      // beside it, whichever arrived first, until the invitation leaves.
+      setMoveInvitationVisible(
+        section.querySelector(
+          `[data-action-toast-id="${MOVE_INVITATION_TOAST_ID}"]`,
+        ) !== null,
+      );
     };
     sync();
     const observer = new MutationObserver(sync);
@@ -174,7 +197,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
 
   useEffect(() => subscribeTileRects(recomputeAnchor), [recomputeAnchor]);
 
-  return (
+  const toaster = (
     <DismissableLayer.Branch
       data-slot="toaster-branch"
       onClick={activateNotificationToastSurface}
@@ -207,21 +230,23 @@ const Toaster = ({ ...props }: ToasterProps) => {
           },
         }}
         {...props}
+        // A stack shows its newest notice alone, and that may be one the menu hides.
+        expand={
+          props.expand ?? (moveInvitationVisible || (mobileApp && menuOpen))
+        }
         theme={props.theme ?? resolvedTheme}
         closeButton={props.closeButton ?? true}
         position={
           props.position ?? (mobileApp ? MOBILE_APP_TOASTER_ANCHOR : anchor)
         }
-        offset={
-          props.offset ?? (mobileApp ? MOBILE_APP_TOASTER_OFFSET : undefined)
-        }
-        mobileOffset={
-          props.mobileOffset ??
-          (mobileApp ? MOBILE_APP_TOASTER_OFFSET : undefined)
-        }
+        offset={props.offset ?? offset}
+        mobileOffset={props.mobileOffset ?? offset}
       />
     </DismissableLayer.Branch>
   );
+  // Beside the app rather than in it: the open drawer makes the app inert, and
+  // the drawer's own task list raises notices with buttons to press (`overMenu`).
+  return mobileApp ? createPortal(toaster, document.body) : toaster;
 };
 
 function allowErrorToastTextSelection(

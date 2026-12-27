@@ -177,7 +177,9 @@ export function installNewTaskRealScreen(input: {
 } {
   const { priorDraft } = input;
   const query = new URLSearchParams(window.location.search);
-  const initialTurnStarted = query.get("started") === "1";
+  const openingIntentProtocol = query.get("opening") === "1";
+  const initialTurnStarted =
+    openingIntentProtocol || query.get("started") === "1";
   const holdBot = query.get("holdBot") === "1";
   const requestsSupported = query.get("requests") === "1";
   if (priorDraft !== null) {
@@ -634,7 +636,36 @@ export function installNewTaskRealScreen(input: {
       await acknowledged.promise;
       openSession(request.epic.id);
       answered = true;
-      return { roomInfo: null, task: null, initialTurnStarted };
+      if (!openingIntentProtocol || initialMessage === null)
+        return { roomInfo: null, task: null, initialTurnStarted };
+      const task = {
+        epic: {
+          light: request.epic,
+          permission: null,
+          repos: [],
+          workspaces: [],
+          roomInfo: null,
+        },
+      };
+      return {
+        roomInfo: null,
+        task,
+        initialTurnStarted,
+        intent: {
+          intentId: "intent-1",
+          epicId: request.epic.id,
+          chatId: request.chat.chatId,
+          messageId: initialMessage.messageId,
+          revision: 1,
+          step: {
+            kind: "delivered" as const,
+            chatKind: "bot" as const,
+            turnId: "turn-1",
+            assistantMessageId: "assistant-1",
+            task,
+          },
+        },
+      };
     },
   };
 }

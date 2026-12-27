@@ -1,8 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import {
   BRANCH_COMMIT,
   BRANCH_SCAN_SOURCE,
@@ -11,6 +10,7 @@ import {
   PINNED_COMMIT,
   branchSkillSource,
   importedSkill,
+  PINNED_SCAN_SOURCE,
   pinnedSkillSource,
 } from "./skill-repository-import-test-support";
 import {
@@ -19,15 +19,21 @@ import {
   dropFiles,
   findListRow,
   findNotice,
-  labeledModeSelectOf,
   modeSelectOf,
-  modeTooltipTriggerOf,
-  modeValue,
   mountSkillsPage,
-  tooltipOf,
   unmountSkillsPage,
   type ShellAnswer,
 } from "./skill-store-test-support";
+import {
+  checked,
+  choice,
+  followButton,
+  importButton,
+  modeOf,
+  optionsOfField,
+  scanned,
+} from "./follow-repository-test-support";
+import { shownSkill } from "./add-skill-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -40,16 +46,6 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 afterEach(() => {
   unmountSkillsPage();
 });
-
-const PINNED_SCAN_SOURCE = {
-  label: "acme/skills",
-  owner: "acme",
-  repo: "skills",
-  refKind: "pinned" as const,
-  ref: PINNED_COMMIT,
-  commitSha: PINNED_COMMIT,
-  subpath: "",
-};
 
 function skillMarkdownFor(name: string): string {
   return `---\nname: ${name}\ndescription: Dropped by hand.\n---\nSteps.\n`;
@@ -95,6 +91,17 @@ const SCANNED_DEPLOY_CHECKS = {
   ],
 };
 
+/** Found, and turned to Import, with `name` ticked. */
+async function pickToImport(
+  user: UserEvent,
+  dialog: HTMLElement,
+  name: string,
+): Promise<void> {
+  await within(dialog).findByRole("radiogroup", { name: "Follow or import" });
+  await user.click(choice(dialog, "Import"));
+  await user.click(within(dialog).getByRole("checkbox", { name }));
+}
+
 /** The scanned skill at a zero-based position of a long scan: `skill-01`, … */
 function skillAt(index: number) {
   const name = `skill-${String(index + 1).padStart(2, "0")}`;
@@ -129,43 +136,22 @@ describe("Add skill from a repository", () => {
     expect(findButton.hasAttribute("disabled")).toBe(false);
   });
 
-  it("scans a public branch repo, disables Already here and reserved traycer- skills, presets Applies to, starts the setting on Auto-update, and highlights all imported rows", async () => {
+  it("imports none until ticked, locks what is here, in use or reserved, and marks the imported rows in Shared", async () => {
     const shell = new SkillStoreShell();
-    shell.newSkillsMode = "supervised";
+    shell.repositories = [
+      { follow: null, skills: [{ skillId: "existing-notes" }] },
+    ];
     shell.onRepositoryScan = () =>
       answered({
         outcome: "ok",
         source: BRANCH_SCAN_SOURCE,
         truncated: false,
         skills: [
-          {
-            name: "deploy-checks",
-            description: "Check deploy steps.",
-            path: "skills/deploy-checks",
-            alreadyHere: false,
-            reserved: false,
-          },
-          {
-            name: "pr-checklist",
-            description: "Check PR readiness.",
-            path: "skills/pr-checklist",
-            alreadyHere: false,
-            reserved: false,
-          },
-          {
-            name: "existing-notes",
-            description: "Already present in Acme.",
-            path: "skills/existing-notes",
-            alreadyHere: true,
-            reserved: false,
-          },
-          {
-            name: "traycer-reserved",
-            description: "Uses reserved prefix.",
-            path: "skills/traycer-reserved",
-            alreadyHere: false,
-            reserved: true,
-          },
+          scanned("deploy-checks", {}),
+          scanned("pr-checklist", {}),
+          scanned("existing-notes", { alreadyHere: true }),
+          scanned("style-guide", { alreadyHere: true }),
+          scanned("traycer-reserved", { reserved: true }),
         ],
       });
     shell.onRepositoryImport = () => {
@@ -174,18 +160,9 @@ describe("Add skill from a repository", () => {
           skillId: "imp-deploy",
           name: "deploy-checks",
           version: "imp-deploy-v1",
-          mode: "auto_update",
+          mode: "supervised",
           customized: false,
           source: branchSkillSource("imp-deploy-v1"),
-          waiting: [],
-        }),
-        importedSkill({
-          skillId: "imp-pr",
-          name: "pr-checklist",
-          version: "imp-pr-v1",
-          mode: "auto_update",
-          customized: false,
-          source: branchSkillSource("imp-pr-v1"),
           waiting: [],
         }),
       ];
@@ -198,12 +175,6 @@ describe("Add skill from a repository", () => {
             version: "imp-deploy-v1",
             status: "live",
           },
-          {
-            skillId: "imp-pr",
-            name: "pr-checklist",
-            version: "imp-pr-v1",
-            status: "live",
-          },
         ],
         skipped: [],
       });
@@ -211,92 +182,96 @@ describe("Add skill from a repository", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openAddSkillDialog(user);
-
     await submitRepoInput(user, dialog, "acme/skills");
-
-    expect(await within(dialog).findByText("deploy-checks")).toBeTruthy();
-    const deployBox = within(dialog).getByRole("checkbox", {
-      name: "deploy-checks",
-    });
-    const prBox = within(dialog).getByRole("checkbox", {
-      name: "pr-checklist",
-    });
-    const existingBox = within(dialog).getByRole("checkbox", {
-      name: "existing-notes",
-    });
-    const reservedBox = within(dialog).getByRole("checkbox", {
-      name: "traycer-reserved",
-    });
-    expect(deployBox.getAttribute("aria-checked")).toBe("true");
-    expect(deployBox.hasAttribute("disabled")).toBe(false);
-    expect(prBox.getAttribute("aria-checked")).toBe("true");
-    expect(existingBox.getAttribute("aria-checked")).toBe("false");
-    expect(existingBox.hasAttribute("disabled")).toBe(true);
-    expect(within(dialog).getByText("Already here")).toBeTruthy();
-    expect(reservedBox.getAttribute("aria-checked")).toBe("false");
-    expect(reservedBox.hasAttribute("disabled")).toBe(true);
-    expect(within(dialog).getByText("Reserved name")).toBeTruthy();
-
-    // Applies to defaults to All of Acme, not Everywhere.
-    expect(
-      within(dialog).getByRole("button", { name: "Applies to All of Acme" }),
-    ).toBeTruthy();
-    expect(within(dialog).queryByText("Everywhere")).toBeNull();
-
-    // An import starts on Auto-update, though new skills here start Supervised.
-    const setting = labeledModeSelectOf(dialog, "Skill setting");
-    expect(modeValue(setting)).toBe("Auto-update");
-    expect(within(dialog).queryByText("Changes")).toBeNull();
-    await user.click(setting);
-    expect(
-      await screen.findByRole("option", { name: /^Auto-update/ }),
-    ).toBeTruthy();
-    expect(
-      screen.getAllByRole("option").map((option) => option.textContent),
-    ).toEqual([
-      expect.stringMatching(/^Auto-update/),
-      expect.stringMatching(/^Supervised/),
-      expect.stringMatching(/^Self-evolving/),
-      expect.stringMatching(/^Frozen/),
-    ]);
-    await user.keyboard("{Escape}");
-
-    await user.click(
-      within(dialog).getByRole("button", { name: "Add 2 skills" }),
-    );
-
-    await findNotice("Added 2 skills.");
+    await within(dialog).findByRole("radiogroup", { name: "Follow or import" });
+    await user.click(choice(dialog, "Import"));
+    const box = (name: string) =>
+      within(dialog).getByRole("checkbox", { name });
+    const state = (name: string) => [
+      checked(box(name)),
+      box(name).hasAttribute("disabled"),
+    ];
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+      expect(state("existing-notes")).toEqual([true, true]);
     });
-    expect(shell.callsTo("repository/import")).toHaveLength(1);
-    expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
-      source: {
-        owner: "acme",
-        repo: "skills",
-        refKind: "branch",
-        ref: "main",
-        commitSha: BRANCH_COMMIT,
-        subpath: "",
-      },
-      skillNames: ["deploy-checks", "pr-checklist"],
-      appliesTo: { kind: "environment" },
-      mode: "auto_update",
-    });
-    expect(useJustAddedSkillStore.getState().skillIds).toEqual(
-      new Set(["imp-deploy", "imp-pr"]),
+
+    expect(state("deploy-checks")).toEqual([false, false]);
+    expect(state("pr-checklist")).toEqual([false, false]);
+    expect(state("style-guide")).toEqual([false, true]);
+    expect(state("traycer-reserved")).toEqual([false, true]);
+    for (const note of ["Already here", "Name in use", "Reserved name"])
+      expect(within(dialog).getByText(note)).toBeTruthy();
+    expect(importButton(dialog).hasAttribute("disabled")).toBe(true);
+
+    await user.click(box("Pick all"));
+    expect(state("deploy-checks")).toEqual([true, false]);
+    expect(state("pr-checklist")).toEqual([true, false]);
+    expect(state("style-guide")).toEqual([false, true]);
+    expect(within(dialog).getByRole("status").textContent).toContain(
+      "2 picked",
     );
+    await user.click(box("pr-checklist"));
+    await user.click(within(dialog).getByRole("button", { name: "Import 1" }));
+
+    await findNotice("Added 1 skill.");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /^Add/ })).toBeNull();
+    });
+    expect(shell.callsTo("repository/import").map(({ body }) => body)).toEqual([
+      expect.objectContaining({
+        source: {
+          owner: "acme",
+          repo: "skills",
+          refKind: "branch",
+          ref: "main",
+          commitSha: BRANCH_COMMIT,
+          subpath: "",
+        },
+        skillNames: ["deploy-checks"],
+        appliesTo: { kind: "environment" },
+        mode: "supervised",
+      }),
+    ]);
     expect(
       (await findListRow("deploy-checks")).className.includes(
         "skill-row-added",
       ),
     ).toBe(true);
-    expect(
-      (await findListRow("pr-checklist")).className.includes("skill-row-added"),
-    ).toBe(true);
   });
 
-  it("shows the pinned commit note, starts a pinned import Frozen, and never offers it Follow or Auto-update, in the import dialog or the opened skill", async () => {
+  it("has nothing to pick where each skill found is here already", async () => {
+    const shell = new SkillStoreShell();
+    shell.repositories = [
+      { follow: null, skills: [{ skillId: "deploy-checks" }] },
+    ];
+    shell.onRepositoryScan = () =>
+      answered({
+        ...SCANNED_DEPLOY_CHECKS,
+        skills: [scanned("deploy-checks", { alreadyHere: true })],
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+
+    await submitRepoInput(user, dialog, "acme/skills");
+
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("checkbox", { name: "deploy-checks" }),
+      ).toBeTruthy();
+    });
+    expect(
+      within(dialog)
+        .getByRole("checkbox", { name: "Pick all" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(within(dialog).getByRole("status").textContent).toContain(
+      "All its skills are here",
+    );
+    expect(importButton(dialog).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("says what commit a link names, imports it Frozen, and offers it neither Follow nor Auto-update, also once it is here", async () => {
     const shell = new SkillStoreShell();
     shell.onRepositoryScan = () =>
       answered({
@@ -304,15 +279,7 @@ describe("Add skill from a repository", () => {
         source: PINNED_SCAN_SOURCE,
         truncated: false,
         mayPropose: true,
-        skills: [
-          {
-            name: "pinned-lint",
-            description: "Pinned lint rules.",
-            path: "skills/pinned-lint",
-            alreadyHere: false,
-            reserved: false,
-          },
-        ],
+        skills: [scanned("pinned-lint", {})],
       });
     shell.onRepositoryImport = () => {
       shell.skills = [
@@ -362,19 +329,19 @@ describe("Add skill from a repository", () => {
     expect(
       within(dialog).queryByRole("radiogroup", { name: "Follow or import" }),
     ).toBeNull();
-    const setting = labeledModeSelectOf(dialog, "Skill setting");
-    expect(modeValue(setting)).toBe("Frozen");
-    await user.click(setting);
-    expect(screen.getAllByRole("option")).toHaveLength(3);
-    expect(screen.queryByRole("option", { name: /^Auto-update/ })).toBeNull();
-    expect(screen.getByRole("option", { name: /^Self-evolving/ })).toBeTruthy();
-    expect(screen.getByRole("option", { name: /^Supervised/ })).toBeTruthy();
-    expect(screen.getByRole("option", { name: /^Frozen/ })).toBeTruthy();
-    await user.keyboard("{Escape}");
+    expect(modeOf(dialog).textContent).toBe("Frozen");
+    expect(
+      (await optionsOfField(user, modeOf(dialog))).map((o) => o.words),
+    ).toEqual([
+      expect.stringMatching(/^Self-evolving/),
+      expect.stringMatching(/^Supervised/),
+      expect.stringMatching(/^Frozen/),
+    ]);
 
     await user.click(
-      within(dialog).getByRole("button", { name: "Add 1 skill" }),
+      within(dialog).getByRole("checkbox", { name: "pinned-lint" }),
     );
+    await user.click(importButton(dialog));
     await findNotice("Added 1 skill.");
     expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
       mode: "frozen",
@@ -384,86 +351,30 @@ describe("Add skill from a repository", () => {
     const skillDialog = await screen.findByRole("dialog", {
       name: "pinned-lint",
     });
-    const detailChanges = modeSelectOf(skillDialog);
-    await user.click(detailChanges);
+    await user.click(modeSelectOf(skillDialog));
     expect(screen.getAllByRole("option")).toHaveLength(3);
     expect(screen.queryByRole("option", { name: /^Auto-update/ })).toBeNull();
   });
 
-  it.each([
-    {
-      taken: "from a branch",
-      source: BRANCH_SCAN_SOURCE,
-      shown: "Supervised",
-      sent: "supervised",
-    },
-    {
-      taken: "at a commit",
-      source: PINNED_SCAN_SOURCE,
-      shown: "Frozen",
-      sent: "frozen",
-    },
-  ] as const)(
-    "locks the setting to $shown with member tooltip and says Sent for approval when a member imports a skill $taken where new skills start Supervised",
-    async ({ source, shown, sent }) => {
-      const shell = new SkillStoreShell();
-      shell.reviewer = false;
-      shell.newSkillsMode = "supervised";
-      shell.onRepositoryScan = () =>
-        answered({
-          outcome: "ok",
-          source,
-          truncated: false,
-          skills: [
-            {
-              name: "member-import",
-              description: "Proposed by a member.",
-              path: "skills/member-import",
-              alreadyHere: false,
-              reserved: false,
-            },
-          ],
-        });
-      shell.onRepositoryImport = () =>
-        answered({
-          outcome: "imported",
-          skills: [
-            {
-              skillId: "imp-waiting",
-              name: "member-import",
-              version: "imp-waiting-v1",
-              status: "waiting",
-            },
-          ],
-          skipped: [],
-        });
-      mountSkillsPage(shell, "team", "editor");
-      const user = userEvent.setup();
-      const dialog = await openAddSkillDialog(user);
+  it("goes back to the first step on Change", async () => {
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () => answered(SCANNED_DEPLOY_CHECKS);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    await submitRepoInput(user, dialog, "acme/skills");
+    await within(dialog).findByRole("switch", { name: "deploy-checks" });
 
-      await submitRepoInput(user, dialog, "acme/skills");
-      await within(dialog).findByText("member-import");
+    await user.click(within(dialog).getByRole("button", { name: "Change" }));
 
-      const setting = labeledModeSelectOf(dialog, "Skill setting");
-      expect(modeValue(setting)).toBe(shown);
-      expect(setting.hasAttribute("disabled")).toBe(true);
-      const tip = modeTooltipTriggerOf(setting);
-      if (tip === null) {
-        throw new Error("Expected member-only tooltip trigger on the setting.");
-      }
-      expect(await tooltipOf(tip)).toBe("Only admins change this.");
-
-      await user.click(
-        within(dialog).getByRole("button", { name: "Add 1 skill" }),
-      );
-
-      await findNotice("Sent for approval");
-      expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
-        mode: sent,
-      });
-      expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);
-    },
-  );
+    expect(
+      within(dialog).getByText("Drop a skill folder, a .zip or a SKILL.md"),
+    ).toBeTruthy();
+    expect(within(dialog).getByLabelText("From a repository")).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("switch", { name: "deploy-checks" }),
+    ).toBeNull();
+  });
 
   it("keeps the scanned repository when a file read that began before Find skills ends after it", async () => {
     const shell = new SkillStoreShell();
@@ -476,7 +387,7 @@ describe("Add skill from a repository", () => {
     dropFiles(dialog, [slow.file]);
     await submitRepoInput(user, dialog, "acme/skills");
     expect(
-      await within(dialog).findByRole("checkbox", { name: "deploy-checks" }),
+      await within(dialog).findByRole("switch", { name: "deploy-checks" }),
     ).toBeTruthy();
 
     // Once the bytes arrive the read has only microtasks left, which the
@@ -486,10 +397,8 @@ describe("Add skill from a repository", () => {
       await slow.read;
     });
 
-    expect(
-      within(dialog).getByRole("button", { name: "Add 1 skill" }),
-    ).toBeTruthy();
-    expect(within(dialog).queryByText("dropped-notes")).toBeNull();
+    expect(followButton(dialog)).toBeTruthy();
+    expect(within(dialog).queryByText(/name: dropped-notes/)).toBeNull();
   });
 
   it("keeps the file dropped after Find skills when the scan ends later", async () => {
@@ -504,7 +413,7 @@ describe("Add skill from a repository", () => {
     dropFiles(dialog, [
       new File([skillMarkdownFor("dropped-notes")], "SKILL.md"),
     ]);
-    expect(await within(dialog).findByText("dropped-notes")).toBeTruthy();
+    expect(await shownSkill(dialog, "dropped-notes")).toBeTruthy();
 
     releaseScan();
     await user.click(within(dialog).getByRole("button", { name: "Replace" }));
@@ -519,11 +428,11 @@ describe("Add skill from a repository", () => {
       ).toBe(false);
     });
     expect(
-      within(dialog).queryByRole("checkbox", { name: "deploy-checks" }),
+      within(dialog).queryByRole("switch", { name: "deploy-checks" }),
     ).toBeNull();
   });
 
-  it("selects at most 64 skills of a longer scan and frees a choice once one is deselected", async () => {
+  it("picks at most 64 of a longer scan, and frees a pick once one is taken off", async () => {
     const shell = new SkillStoreShell();
     shell.onRepositoryScan = () =>
       answered({
@@ -535,31 +444,27 @@ describe("Add skill from a repository", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openAddSkillDialog(user);
-
     await submitRepoInput(user, dialog, "acme/skills");
-
-    const first = await within(dialog).findByRole("checkbox", {
-      name: "skill-01",
-    });
-    const last = within(dialog).getByRole("checkbox", { name: "skill-65" });
-    const limitNotice =
+    await within(dialog).findByRole("radiogroup", { name: "Follow or import" });
+    await user.click(choice(dialog, "Import"));
+    const limit =
       "Up to 64 skills can be imported at once. Deselect one to choose another.";
-    expect(within(dialog).getByText(limitNotice)).toBeTruthy();
+    const box = (name: string) =>
+      within(dialog).getByRole("checkbox", { name });
+    expect(within(dialog).queryByText(limit)).toBeNull();
+
+    await user.click(box("Pick all"));
+
+    expect(within(dialog).getByText(limit)).toBeTruthy();
     expect(
-      within(dialog).getByRole("button", { name: "Add 64 skills" }),
+      within(dialog).getByRole("button", { name: "Import 64" }),
     ).toBeTruthy();
-    expect(first.getAttribute("aria-checked")).toBe("true");
-    expect(first.hasAttribute("disabled")).toBe(false);
-    expect(last.getAttribute("aria-checked")).toBe("false");
-    expect(last.hasAttribute("disabled")).toBe(true);
-
-    await user.click(first);
-
-    expect(first.getAttribute("aria-checked")).toBe("false");
-    expect(within(dialog).queryByText(limitNotice)).toBeNull();
-    expect(last.hasAttribute("disabled")).toBe(false);
-    await user.click(last);
-    expect(last.getAttribute("aria-checked")).toBe("true");
+    expect(checked(box("skill-65"))).toBe(false);
+    expect(box("skill-65").hasAttribute("disabled")).toBe(true);
+    await user.click(box("skill-01"));
+    expect(within(dialog).queryByText(limit)).toBeNull();
+    await user.click(box("skill-65"));
+    expect(checked(box("skill-65"))).toBe(true);
   });
 
   it.each<{
@@ -707,57 +612,13 @@ describe("Add skill from a repository", () => {
     const dialog = await openAddSkillDialog(user);
     await submitRepoInput(user, dialog, "acme/skills");
 
-    await user.click(
-      await within(dialog).findByRole("button", { name: "Add 1 skill" }),
-    );
+    await pickToImport(user, dialog, "skill-01");
+
+    await user.click(importButton(dialog));
 
     expect((await within(dialog).findByRole("alert")).textContent).toBe(
       `Couldn't import these skills. ${cause}`,
     );
-  });
-
-  it("counts what is ticked of all that can come, and ticks at most 64 or none with the header's box", async () => {
-    const shell = new SkillStoreShell();
-    shell.onRepositoryScan = () =>
-      answered({
-        outcome: "ok",
-        source: BRANCH_SCAN_SOURCE,
-        truncated: false,
-        skills: Array.from({ length: 90 }, (_, index) => skillAt(index)),
-      });
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await openAddSkillDialog(user);
-    await submitRepoInput(user, dialog, "acme/skills");
-    const found = await within(dialog).findByRole("group", {
-      name: "Skills found",
-    });
-    const boxes = within(found).getAllByRole("checkbox");
-    const rows = boxes.slice(1);
-    const ticked = () =>
-      rows.filter((box) => box.getAttribute("aria-checked") === "true").length;
-    const header = (name: "Select all" | "Clear selection") =>
-      within(found).getByRole("checkbox", { name });
-
-    expect(within(found).getByText("64 of 90")).toBeTruthy();
-    expect(ticked()).toBe(64);
-
-    await user.click(header("Clear selection"));
-    expect(within(found).getByText("0 of 90")).toBeTruthy();
-    expect(ticked()).toBe(0);
-    expect(
-      within(dialog)
-        .getByRole("button", { name: "Add 0 skills" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-
-    for (const row of rows.slice(0, 3)) await user.click(row);
-    expect(within(found).getByText("3 of 90")).toBeTruthy();
-
-    await user.click(header("Clear selection"));
-    await user.click(header("Select all"));
-    expect(within(found).getByText("64 of 90")).toBeTruthy();
-    expect(ticked()).toBe(64);
   });
 
   it.each<{
@@ -817,9 +678,8 @@ describe("Add skill from a repository", () => {
       const dialog = await openAddSkillDialog(user);
       await submitRepoInput(user, dialog, "acme/skills");
 
-      await user.click(
-        await within(dialog).findByRole("button", { name: "Add 1 skill" }),
-      );
+      await pickToImport(user, dialog, "deploy-checks");
+      await user.click(importButton(dialog));
 
       expect(
         within(await findNotice(notice)).queryByText(/too large/)
@@ -840,11 +700,9 @@ describe("Add skill from a repository", () => {
     const dialog = await openAddSkillDialog(user);
     await submitRepoInput(user, dialog, "acme/skills");
 
-    const add = await within(dialog).findByRole("button", {
-      name: "Add 1 skill",
-    });
+    await pickToImport(user, dialog, "deploy-checks");
     expect(within(dialog).queryByText(/pull request/i)).toBeNull();
-    await user.click(add);
+    await user.click(importButton(dialog));
 
     // None came: each was here by the time of the import.
     expect(
@@ -952,7 +810,7 @@ describe("the keyboard after Find skills", () => {
 
     release();
 
-    await within(dialog).findByRole("group", { name: "Skills found" });
+    await within(dialog).findByRole("radiogroup", { name: "Follow or import" });
     expect(document.activeElement).toBe(dialog);
   });
 });

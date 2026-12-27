@@ -15,7 +15,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -26,17 +26,31 @@ import {
   TILES_UNTOUCHED,
   twoTabArtifactTiles,
 } from "@/components/epic-canvas/sidebar/test-support/open-artifact-tiles-in-two-tabs";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/epic/index-questions";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { ArtifactIndexSelectionProvider } from "@/components/epic-canvas/sidebar/artifact-index-selection-provider";
+import { ArtifactIndexTreePanelBody } from "@/components/epic-canvas/sidebar/artifact-index-tree-panel";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  EpicSessionContext,
+  handleStreamClients,
+} from "@/lib/registries/epic-session-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
-  stampIndexExportStream,
+  createFakeIndexExportStreamClient,
   type FakeIndexExportStreamClient,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
 import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
@@ -51,7 +65,6 @@ import {
   ArtifactRowMenuItems,
   type ArtifactRowMenuInput,
 } from "@/components/epic-canvas/sidebar/artifact-row-menu-items";
-import { SidebarRowMoreMenuFrame } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import {
   openSeededArtifactStore,
@@ -61,7 +74,13 @@ import {
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import {
-  createIndexLaneRig,
+  serveArtifactShare,
+  SHARE_METHODS,
+} from "@/components/epic-canvas/artifact-share/__tests__/artifact-share-rig";
+import { createArtifactShareServer } from "@/components/epic-canvas/artifact-share/test-support/artifact-share-server";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  createAttestedIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
@@ -140,7 +159,9 @@ vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => "host-1",
 }));
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async () => ({
+  hostRpcRegistry: (await import("@traycer/protocol/host/index"))
+    .hostRpcRegistry,
   useHostBinding: () => null,
   useAuthService: () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
@@ -158,8 +179,8 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   };
 });
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => "host-test",
-  useDerivedEffectiveHostId: () => "host-test",
+  useEffectiveHostId: () => mockLocalHostEntry.hostId,
+  useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
 }));
 
 const EPIC_ID = "epic-subtree-dialogs";
@@ -242,15 +263,49 @@ function Panel(): ReactNode {
   if (handle === null) throw new Error("no store");
   return (
     <EpicSessionContext.Provider value={handle}>
-      <IndexSessionProbe />
       <ArtifactTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
     </EpicSessionContext.Provider>
   );
 }
 
+function openPagedRig(targetKind: "spec" | "html"): IndexLaneRig {
+  const paged = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
+  paged.lane.upsert(
+    TREE.map((row) =>
+      entryOf(row.id, {
+        ...row,
+        kind: row.id === TARGET ? targetKind : row.kind,
+      }),
+    ),
+  );
+  return paged;
+}
+
+function ExportTransport(props: { readonly children: ReactNode }): ReactNode {
+  const task = useMaybeOpenEpicHandle();
+  useLayoutEffect(() => {
+    if (task !== null && exportStream !== null)
+      handleStreamClients.set(task, exportStream.stream);
+  }, [task]);
+  return task === null ? null : props.children;
+}
+
+function PagedPanel(): ReactNode {
+  const index = useArtifactIndexDisplaySession();
+  if (index === null) return null;
+  return (
+    <ExportTransport>
+      <ArtifactIndexSelectionProvider session={index} tabId={TAB_ID}>
+        <IndexSessionProbe />
+        <ArtifactIndexTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
+      </ArtifactIndexSelectionProvider>
+    </ExportTransport>
+  );
+}
+
 function renderOnLane(): void {
   if (rig === null) throw new Error("no rig");
-  render(<Panel />, { wrapper: rig.Wrapper });
+  render(<PagedPanel />, { wrapper: rig.Wrapper });
 }
 
 function renderWithoutSession(): void {
@@ -343,7 +398,10 @@ function dialog(): HTMLElement {
 }
 
 async function openDeleteDialog(): Promise<void> {
-  openMoreMenu();
+  const trigger = await screen.findByRole("button", {
+    name: `Artifact actions for Spec ${TARGET}`,
+  });
+  fireEvent.pointerDown(trigger, { button: 0 });
   fireEvent.click(screen.getByTestId(`epic-sidebar-delete-${TARGET}`));
   await screen.findByRole("dialog");
 }
@@ -355,7 +413,10 @@ beforeEach(() => {
   mutations.exports.length = 0;
   mutations.finishExport = null;
   handle = openSeededArtifactStore(EPIC_ID, TREE, null);
-  exportStream = stampIndexExportStream(handle, mockLocalHostEntry.hostId);
+  exportStream = createFakeIndexExportStreamClient();
+  exportStream.serveBodies((body) =>
+    body.emitDoc(`Body of ${body.artifactId}`),
+  );
   recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
 });
 
@@ -372,15 +433,14 @@ afterEach(() => {
 
 describe("the Delete dialog of an artifact row on the index lane", () => {
   beforeEach(() => {
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    // A row without Markdown export isolates the Delete dialog's own reads.
+    rig = openPagedRig("html");
   });
 
   it("asks nothing before the dialog opens, and asks for the row alone once it does", async () => {
     // A file takes no document export, so its menu asks nothing itself.
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE, FILE_ROW));
     renderOnLane();
-    // The seeded tree draws the row's button before the lane's session is
-    // published, and publishing remounts the row's export boundary.
     await screen.findByTestId("index-session-ready");
     fireEvent.pointerDown(
       await screen.findByRole("button", {
@@ -400,6 +460,94 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     expect(rig?.questions.requests("summarizeSubtrees")).toEqual([
       requestFor(FILE_ROW),
     ]);
+  });
+
+  it("keeps Delete visible and fenced while the paged task's index is held", async () => {
+    if (rig === null) throw new Error("expected a paged task");
+    const { lane, questions } = rig;
+    questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    questions.answer("deleteSubtree", DELETE_OK);
+    renderOnLane();
+    await openDeleteDialog();
+    const confirm = within(dialog()).getByTestId("confirm-action");
+    await waitFor(() => expect(isDisabled(confirm)).toBe(false));
+
+    act(() => lane.setIndexConfirmed(false));
+
+    expect(within(dialog()).getByTestId("confirm-action")).toBe(confirm);
+    expect(isDisabled(confirm)).toBe(true);
+    fireEvent.click(confirm);
+    expect(deleteRequests()).toEqual([]);
+
+    const next = questions.holdNext("summarizeSubtrees");
+    act(() => lane.setIndexConfirmed(true));
+    expect(await next.requested).toEqual(requestFor(TARGET));
+    expect(isDisabled(confirm)).toBe(true);
+    act(() => next.release(answerOf(NONE, TARGET)));
+    await waitFor(() => expect(isDisabled(confirm)).toBe(false));
+  });
+
+  it.each(["deleted", "replaced"] as const)(
+    "closes the held Delete dialog when the index confirms the row was %s",
+    async (outcome) => {
+      if (rig === null) throw new Error("expected a paged task");
+      const { lane, questions } = rig;
+      questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+      renderOnLane();
+      await openDeleteDialog();
+      await waitFor(() =>
+        expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
+          false,
+        ),
+      );
+
+      act(() => lane.setIndexConfirmed(false));
+      expect(dialog()).toBeTruthy();
+      const { artifactIndexDisplaySession } =
+        getEpicSessionController().readTabSnapshot(EPIC_ID, TAB_ID);
+      if (artifactIndexDisplaySession === null)
+        throw new Error("expected the retained index");
+      const answer = artifactIndexDisplaySession.awaitPinAnswer(
+        TARGET,
+        "row",
+        null,
+      );
+      await act(async () => {
+        lane.remove([markerOf(TARGET)]);
+        if (outcome === "replaced") {
+          lane.upsert([
+            entryOf(TARGET, {
+              kind: "html",
+              title: `Spec ${TARGET}`,
+              createdAt: 2,
+            }),
+          ]);
+        }
+        lane.setIndexConfirmed(true);
+        expect((await answer).state).toBe(
+          outcome === "deleted" ? "deleted" : "live",
+        );
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(questions.requests("deleteSubtree")).toEqual([]);
+    },
+  );
+
+  it("closes the dialog when the new task epoch withdraws the displayed row", async () => {
+    if (rig === null) throw new Error("expected a paged task");
+    const paged = rig;
+    paged.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    renderOnLane();
+    await openDeleteDialog();
+
+    act(() => paged.lane.changeAuthorityEpoch("epoch-2"));
+
+    expect(screen.queryByTestId(`epic-sidebar-item-${TARGET}`)).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => paged.serveCurrentEpoch());
+    await screen.findByTestId(`epic-sidebar-item-${TARGET}`);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(paged.questions.requests("deleteSubtree")).toEqual([]);
   });
 
   it("stops asking once its dialog is closed, however the lane's confirmation moves", async () => {
@@ -770,7 +918,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     expect(mutations.deletes).toEqual([]);
   });
 
-  it("shows no cascade line for an answer about another artifact, and keeps Delete disabled", async () => {
+  it("says it couldn't load, with no cascade line, for an answer about another artifact, and keeps Delete disabled", async () => {
     rig?.questions.answer(
       "summarizeSubtrees",
       answerOf({ ...NONE, ticket: 2 }, "p-child"),
@@ -781,13 +929,14 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
     await waitForLaneDialog();
 
+    within(dialog()).getByText("Couldn't load this selection.");
     expect(within(dialog()).queryByText(/\d+ tickets?/)).toBeNull();
     expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
       true,
     );
   });
 
-  it("shows no cascade line for an answer with a page still to come, keeps Delete disabled and asks no further page", async () => {
+  it("says it couldn't load, with no cascade line, for an answer with a page still to come, keeps Delete disabled and asks no further page", async () => {
     rig?.questions.answer("summarizeSubtrees", {
       ...answerOf({ ...NONE, ticket: 2 }, TARGET),
       nextCursor: "cursor-1",
@@ -798,6 +947,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
     await waitForLaneDialog();
 
+    within(dialog()).getByText("Couldn't load this selection.");
     expect(within(dialog()).queryByText(/\d+ tickets?/)).toBeNull();
     expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
       true,
@@ -807,7 +957,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     ]);
   });
 
-  it("shows no cascade line when an entry is too large, keeps Delete disabled and asks no further page", async () => {
+  it("says it couldn't load, with no cascade line, when an entry is too large, keeps Delete disabled and asks no further page", async () => {
     rig?.questions.answer("summarizeSubtrees", {
       kind: "unavailable",
       reason: "entryTooLarge",
@@ -818,6 +968,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
     await waitForLaneDialog();
 
+    within(dialog()).getByText("Couldn't load this selection.");
     expect(within(dialog()).queryByText(/\d+ (tickets?|specs?)/)).toBeNull();
     expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
       true,
@@ -874,8 +1025,13 @@ describe("confirming the delete of an artifact row", () => {
   }
 
   it("sends nothing on the index lane, whoever calls it", async () => {
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
-    const view = rowDelete(withStore(rig.Wrapper));
+    rig = openPagedRig("spec");
+    const wrapper = rig.Wrapper;
+    const view = rowDelete((props) =>
+      wrapper({
+        children: <ExportTransport>{props.children}</ExportTransport>,
+      }),
+    );
     // The task's index session opens its lane subscription once published.
     await waitFor(() => expect(rig?.lane.sessions).toHaveLength(1));
     view.rerender();
@@ -923,7 +1079,7 @@ describe("the Delete dialog of an artifact row without an index session", () => 
 
 describe("the nested export entries of an artifact row on the index lane", () => {
   beforeEach(() => {
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig = openPagedRig("spec");
   });
 
   it("asks nothing while the tree is drawn, and asks for the row once a menu opens", async () => {
@@ -1062,27 +1218,79 @@ describe("the nested export entries of an artifact row on the index lane", () =>
     expect(screen.queryByTestId(NESTED_PDF)).toBeNull();
   });
 
-  it("lets a present nested entry follow the live answer: enabled for a markdown descendant, disabled but present once the lane loses confirmation", async () => {
-    rig?.questions.answer(
-      "summarizeSubtrees",
-      answerOf({ ...NONE, spec: 1 }, TARGET),
-    );
+  it.each([
+    {
+      menu: "dropdown",
+      open: openMoreMenu,
+      nested: NESTED_MARKDOWN,
+      prefix: "epic-sidebar",
+    },
+    {
+      menu: "context",
+      open: openContextMenu,
+      nested: CONTEXT_NESTED_MARKDOWN,
+      prefix: "epic-sidebar-context",
+    },
+  ])(
+    "keeps the $menu actions visible and fenced until the index answers again",
+    async ({ open, nested, prefix }) => {
+      if (rig === null) throw new Error("expected a paged task");
+      const { lane, questions } = rig;
+      const answer = answerOf({ ...NONE, spec: 1 }, TARGET);
+      questions.answer("summarizeSubtrees", answer);
+      renderOnLane();
+      await screen.findByRole("button", {
+        name: `Artifact actions for Spec ${TARGET}`,
+      });
+      open();
+      const item = await screen.findByTestId(nested);
+      await waitFor(() => expect(isDisabled(item)).toBe(false));
+
+      act(() => lane.setIndexConfirmed(false));
+
+      expect(screen.getByTestId(nested)).toBe(item);
+      expect(isDisabled(item)).toBe(true);
+      expect(isDisabled(screen.getByTestId(`${prefix}-rename-${TARGET}`))).toBe(
+        true,
+      );
+      expect(isDisabled(screen.getByTestId(`${prefix}-delete-${TARGET}`))).toBe(
+        true,
+      );
+      fireEvent.click(item);
+      expect(exportStream?.plans).toEqual([]);
+
+      const next = questions.holdNext("summarizeSubtrees");
+      act(() => lane.setIndexConfirmed(true));
+      expect(await next.requested).toEqual(requestFor(TARGET));
+      expect(isDisabled(item)).toBe(true);
+      act(() => next.release(answer));
+      await waitFor(() => expect(isDisabled(item)).toBe(false));
+    },
+  );
+
+  it("keeps the open rename draft read-only during a hold", async () => {
+    if (rig === null) throw new Error("expected a paged task");
+    const { lane, questions } = rig;
+    questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
     renderOnLane();
     await screen.findByRole("button", {
       name: `Artifact actions for Spec ${TARGET}`,
     });
     openMoreMenu();
-    await waitFor(() =>
-      expect(isDisabled(screen.getByTestId(NESTED_MARKDOWN))).toBe(false),
-    );
-
-    act(() => {
-      rig?.lane.setIndexConfirmed(false);
+    fireEvent.click(await screen.findByTestId(`epic-sidebar-rename-${TARGET}`));
+    const input = await screen.findByRole("textbox", {
+      name: `Rename Spec ${TARGET}`,
     });
+    fireEvent.change(input, { target: { value: "Local draft" } });
 
-    await waitFor(() =>
-      expect(isDisabled(screen.getByTestId(NESTED_MARKDOWN))).toBe(true),
-    );
+    act(() => lane.setIndexConfirmed(false));
+    expect(input.hasAttribute("readonly")).toBe(true);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toHaveProperty("value", "Local draft");
+
+    act(() => lane.setIndexConfirmed(true));
+    expect(input.hasAttribute("readonly")).toBe(false);
+    expect(input).toHaveProperty("value", "Local draft");
   });
 
   it("decides a reopened “…” menu from a fresh cached answer at once, with no new request", async () => {
@@ -1199,20 +1407,45 @@ describe("the nested export entries of an artifact row without an index session"
   });
 });
 
-describe("an artifact row's menu and dialog without an index session, mounted with no query client", () => {
-  const INPUT: ArtifactRowMenuInput = {
-    epicId: EPIC_ID,
-    nodeId: TARGET,
-    nodeName: "Spec row",
-    markdown: true,
-    canMutate: true,
-    renameBusy: false,
-    exportPending: false,
-    onExport: () => undefined,
-    onStartRename: () => undefined,
-    onPerformDelete: () => undefined,
-  };
+describe("an artifact row's Share dialog", () => {
+  afterEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
 
+  it("hands focus back to the row's … button when it closes", async () => {
+    if (handle === null) throw new Error("no store");
+    const server = createArtifactShareServer({});
+    const host = serveArtifactShare({
+      handle,
+      methods: SHARE_METHODS,
+      read: server.read,
+      update: server.update,
+    });
+    // The panel asks which host serves the task; this file names it.
+    recordNegotiatedHostMethods("host-1", SHARE_METHODS);
+    render(<Panel />, { wrapper: host.Wrapper });
+    await screen.findByRole("button", {
+      name: `Artifact actions for Spec ${TARGET}`,
+    });
+    openMoreMenu();
+    const share = await screen.findByRole("menuitem", { name: "Share" });
+    await waitFor(() => expect(isDisabled(share)).toBe(false));
+    fireEvent.click(share);
+    const opened = await screen.findByRole("dialog", {
+      name: "Share artifact",
+    });
+
+    fireEvent.click(within(opened).getByRole("button", { name: "Close" }));
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId(`epic-sidebar-more-${TARGET}`),
+      ),
+    );
+  });
+});
+
+describe("an artifact row's Delete dialog without an index session, mounted with no query client", () => {
   it("opens its Delete dialog, counting from its tree, without touching TanStack Query", async () => {
     if (handle === null) throw new Error("no store");
     render(
@@ -1220,7 +1453,8 @@ describe("an artifact row's menu and dialog without an index session, mounted wi
         <ArtifactRowDeleteDialog
           tabId={TAB_ID}
           nodeId={TARGET}
-          title="Delete spec?"
+          name="Spec row"
+          titleOf={(name) => `Delete spec "${name}"?`}
           open
           onOpenChange={() => undefined}
           isPending={false}
@@ -1233,27 +1467,6 @@ describe("an artifact row's menu and dialog without an index session, mounted wi
       expect(within(dialog()).getByText(/1 spec/)).toBeTruthy(),
     );
   });
-
-  it("opens its row menu, with the nested export entries from its tree, without touching TanStack Query", async () => {
-    if (handle === null) throw new Error("no store");
-    render(
-      <EpicSessionContext.Provider value={handle}>
-        <SidebarRowMoreMenuFrame
-          nodeId={TARGET}
-          label="Row actions"
-          drawn={{ className: "", size: "icon-xs" }}
-        >
-          <ArtifactRowMenuItems input={INPUT} surface="dropdown" />
-        </SidebarRowMoreMenuFrame>
-      </EpicSessionContext.Provider>,
-    );
-
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Row actions" }), {
-      button: 0,
-    });
-
-    expect(await screen.findByTestId(NESTED_MARKDOWN)).toBeTruthy();
-  });
 });
 
 describe("a lane row menu whose content stays mounted after it closes", () => {
@@ -1262,23 +1475,24 @@ describe("a lane row menu whose content stays mounted after it closes", () => {
     nodeId: TARGET,
     nodeName: "Spec row",
     markdown: true,
+    artifactType: "spec",
     canMutate: true,
     renameBusy: false,
     exportPending: false,
     onExport: () => undefined,
+    onShare: () => undefined,
     onStartRename: () => undefined,
     onPerformDelete: () => undefined,
   };
 
   beforeEach(() => {
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig = openPagedRig("spec");
   });
 
   /** The content stays mounted; `open` is what the menu around it says. */
   function Menu(props: { readonly open: boolean }): ReactNode {
-    if (handle === null) throw new Error("no store");
     return (
-      <EpicSessionContext.Provider value={handle}>
+      <ExportTransport>
         <DropdownMenu open modal={false}>
           <DropdownMenuTrigger>menu</DropdownMenuTrigger>
           <DropdownMenuContent>
@@ -1287,7 +1501,7 @@ describe("a lane row menu whose content stays mounted after it closes", () => {
             </RowMenuOpenContext.Provider>
           </DropdownMenuContent>
         </DropdownMenu>
-      </EpicSessionContext.Provider>
+      </ExportTransport>
     );
   }
 

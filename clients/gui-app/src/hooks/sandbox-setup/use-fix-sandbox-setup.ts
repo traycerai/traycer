@@ -25,7 +25,8 @@ export function useFixSandboxSetup(input: {
 }): SandboxSetupFix {
   const { environmentId, beforeFixOpen } = input;
   const { auth } = useSandboxSetupIdentity();
-  const openFor = useOpenSandboxSetupDraft(environmentId, beforeFixOpen);
+  // The Setup tab owns recovery for both New task and Fix.
+  const openFor = useOpenSandboxSetupDraft(environmentId, beforeFixOpen, false);
   const fix = usePressCapturedMutation(
     () => {
       if (auth === null) throw new Error("Could not load setup.");

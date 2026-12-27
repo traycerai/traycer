@@ -14,6 +14,18 @@ import { spriteSheetDraftOf } from "@/lib/task-bots/sprite-sheet-draft";
 import { SpriteSheetDraftReference } from "./sprite-sheet-draft-reference";
 
 export function ArtifactPathReference(props: Record<string, unknown>) {
+  const openTail = props["data-open-tail"];
+  const children = props.children as ReactNode;
+  if (openTail === "code") {
+    return <code>{children}</code>;
+  }
+  if (openTail === "bare") {
+    return <>{children}</>;
+  }
+  return <ResolvedArtifactPathReference {...props} />;
+}
+
+function ResolvedArtifactPathReference(props: Record<string, unknown>) {
   const policy = use(MarkdownLinkContext);
   const path = props["data-artifact-path"];
   const children = props.children as ReactNode;

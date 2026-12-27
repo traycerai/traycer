@@ -49,6 +49,7 @@ import {
   type EpicIndexLaneAdapter,
   type EpicIndexLaneEvent,
   type EpicIndexLevelCoverage,
+  type EpicIndexPinCoverage,
   type EpicIndexRange,
   type EpicIndexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
@@ -68,16 +69,18 @@ import {
   heldRangeRevision,
   indexLevelCachedRows,
   indexLevelOf,
+  currentIndexPinAnswer,
   indexPinOf,
   releaseIndexLevel,
   removeIndexPin,
   setIndexLevelCoverage,
   setIndexPinGrade,
+  beginIndexPin,
   unconfirmIndex,
   unconfirmIndexLevel,
   voidIndexForEpoch,
   type ArtifactIndexState,
-  type ArtifactPinAnswer,
+  type DrawnPinAnswer,
   type IndexCacheProtection,
   type IndexCacheTarget,
   type IndexLevelCoverage,
@@ -130,6 +133,7 @@ const RECENT_PIN_ANSWERS = 512;
 const LEVEL_REFUSAL_RETRIES = 1;
 
 const COVERED: IndexLevelCoverage = { state: "covered" };
+const ACQUIRING: IndexLevelCoverage = { state: "uncovered", acquiring: true };
 const UNCOVERED: IndexLevelCoverage = { state: "uncovered" };
 
 /** Offsets a reader draws in a level, end exclusive. */
@@ -190,6 +194,14 @@ export interface ArtifactIndexSession {
   /** Pin `artifactId` at `grade` until the returned release runs. */
   acquirePin(artifactId: string, grade: EpicIndexPinGrade): () => void;
   /**
+   * Observe denial of this pin's coverage, including while standing is held.
+   * Observation takes no pin hold and ends at denial, close or an epoch change.
+   */
+  observePinCoverageLoss(
+    artifactId: string,
+    onUncovered: () => void,
+  ): () => void;
+  /**
    * Whether the answer `artifactId`'s pin holds arrived while the index was
    * confirmed, and the index has stayed confirmed since. A `standing` that
    * drops confirmation leaves answers in place, and the one that restores it
@@ -217,13 +229,15 @@ export interface ArtifactIndexSession {
   ): Promise<ArtifactPinOutcome>;
   /**
    * Where an artifact is under a sort. A newer `locate` with the same
-   * `purpose` cancels the older one.
+   * `purpose` cancels the older one. A held session waits to send it.
    */
   locate(
     purpose: string,
     artifactId: string,
     sort: EpicIndexSort,
   ): Promise<IndexLocateOutcome>;
+  /** Drops a locate the reader no longer wants, even if it has not been sent. */
+  cancelLocate(purpose: string): void;
   /** Send the coverage gathered since the last flush now. */
   flush(): void;
   /**
@@ -315,6 +329,8 @@ interface PinHolders {
   readonly order: number;
 }
 
+type PinReanswer = "confirmation" | "requested";
+
 function sameRanges(
   a: readonly EpicIndexRange[],
   b: readonly EpicIndexRange[],
@@ -391,10 +407,8 @@ export function createArtifactIndexSession(
   /** The grade each id is held at on the wire. */
   const wirePins = new Map<string, EpicIndexPinGrade>();
   /** Ids on the wire to be pinned again at their grade on the next flush. */
-  const reanswers = new Set<string>();
-  const recentAnswers = new Map<string, ArtifactPinAnswer>();
-  /** Each answer taken while the index was confirmed: the confirmation it came under. */
-  const answeredUnder = new WeakMap<ArtifactPinAnswer, number>();
+  const reanswers = new Map<string, PinReanswer>();
+  const recentAnswers = new Map<string, DrawnPinAnswer>();
   const sizer = createIndexMemorySizer();
   const rowBound: IndexCacheTarget = {
     maxCachedRows: CACHED_INDEX_ROWS,
@@ -410,14 +424,16 @@ export function createArtifactIndexSession(
     }
   >();
   const purposeByRequest = new Map<string, string>();
-  /** Ends every {@link ArtifactIndexSession.awaitPinAnswer} still waiting. */
+  /** Ends outstanding pin waits on disposal. */
   const pinWaits = new Set<() => void>();
+  const pinCoverageObservers = new Map<string, Set<() => void>>();
   let nextRequestId = 0;
   let nextShownOrder = 0;
   let flushScheduled = false;
   let disposed = false;
   let taskSelectionHeld = false;
   let laneConfirmed = false;
+  let confirmedInSubscription = false;
   /** This connection's reply time, for read-ahead; `null` before any reply. */
   let replyTime: ReplyTime | null = null;
   /**
@@ -799,8 +815,8 @@ export function createArtifactIndexSession(
           level.levelId = null;
           level.sentRanges = [];
           awaitedPages.delete(canonicalKey);
-          uncovered.push(canonicalKey);
         }
+        uncovered.push(canonicalKey);
         if (level.windows.size === 0) {
           holds.delete(canonicalKey);
           released.push(canonicalKey);
@@ -875,7 +891,13 @@ export function createArtifactIndexSession(
     }
     level.windows.set(token, NO_HOLDER_WINDOW);
     protectionChanged();
-    update((state) => ensureIndexLevel(state, key, now()));
+    const acquiring = level.levelId === null;
+    update((state) => {
+      const next = ensureIndexLevel(state, key, now());
+      return acquiring
+        ? setIndexLevelCoverage(next, canonicalKey, ACQUIRING)
+        : next;
+    });
     scheduleFlush();
     let released = false;
     return {
@@ -956,7 +978,7 @@ export function createArtifactIndexSession(
       wirePins.delete(artifactId);
       reanswers.delete(artifactId);
       const pin = indexPinOf(store.getState(), artifactId);
-      const last = pin?.answer ?? pin?.previous ?? null;
+      const last = pin?.previous ?? null;
       if (last !== null) rememberAnswer(artifactId, last);
       update((state) => removeIndexPin(state, artifactId));
     }
@@ -996,6 +1018,7 @@ export function createArtifactIndexSession(
       .sort(([, a], [, b]) => rank(a) - rank(b) || a.order - b.order);
     for (const [artifactId, holders] of waiting) {
       if (wirePins.size >= EPIC_INDEX_MAX_PINS) {
+        notifyPinCoverageLoss(artifactId);
         update((state) =>
           setIndexPinGrade(state, artifactId, null, recentAnswer(artifactId)),
         );
@@ -1009,9 +1032,10 @@ export function createArtifactIndexSession(
 
   function flushPins(): void {
     unpinReleased();
-    const pin = [...regradedPins(), ...admittedPins()];
-    if (pin.length === 0) return;
-    for (const entry of pin) {
+    const changed = [...regradedPins(), ...admittedPins()];
+    for (const entry of changed) {
+      // A change of grade already asks for a new answer.
+      reanswers.delete(entry.artifactId);
       update((state) =>
         setIndexPinGrade(
           state,
@@ -1021,14 +1045,17 @@ export function createArtifactIndexSession(
         ),
       );
     }
+    const pin = [...changed, ...takeReanswers()];
+    if (pin.length === 0) return;
     if (adapter.pin(pin).kind === "accepted") return;
-    for (const entry of pin) {
+    for (const entry of changed) {
       wirePins.delete(entry.artifactId);
+      notifyPinCoverageLoss(entry.artifactId);
       update((state) => clearIndexPinAnswer(state, entry.artifactId));
     }
   }
 
-  function rememberAnswer(artifactId: string, answer: ArtifactPinAnswer): void {
+  function rememberAnswer(artifactId: string, answer: DrawnPinAnswer): void {
     recentAnswers.delete(artifactId);
     recentAnswers.set(artifactId, answer);
     if (recentAnswers.size <= RECENT_PIN_ANSWERS) return;
@@ -1036,7 +1063,7 @@ export function createArtifactIndexSession(
     if (oldest.done !== true) recentAnswers.delete(oldest.value);
   }
 
-  function recentAnswer(artifactId: string): ArtifactPinAnswer | null {
+  function recentAnswer(artifactId: string): DrawnPinAnswer | null {
     return recentAnswers.get(artifactId) ?? null;
   }
 
@@ -1053,9 +1080,7 @@ export function createArtifactIndexSession(
     if (grade === "content") holders.content += 1;
     else holders.row += 1;
     update((state) =>
-      indexPinOf(state, artifactId) !== null
-        ? state
-        : setIndexPinGrade(state, artifactId, null, recentAnswer(artifactId)),
+      beginIndexPin(state, artifactId, recentAnswer(artifactId)),
     );
     scheduleFlush();
     let released = false;
@@ -1071,14 +1096,38 @@ export function createArtifactIndexSession(
     };
   }
 
+  function observePinCoverageLoss(
+    artifactId: string,
+    onUncovered: () => void,
+  ): () => void {
+    if (disposed || store.getState().connection === "closed") {
+      onUncovered();
+      return () => undefined;
+    }
+    const observers =
+      pinCoverageObservers.get(artifactId) ?? new Set<() => void>();
+    observers.add(onUncovered);
+    pinCoverageObservers.set(artifactId, observers);
+    return () => {
+      observers.delete(onUncovered);
+      if (
+        observers.size === 0 &&
+        pinCoverageObservers.get(artifactId) === observers
+      )
+        pinCoverageObservers.delete(artifactId);
+    };
+  }
+
+  function notifyPinCoverageLoss(artifactId: string): void {
+    const observers = pinCoverageObservers.get(artifactId);
+    pinCoverageObservers.delete(artifactId);
+    for (const onUncovered of observers ?? []) onUncovered();
+  }
+
   function pinAnswerConfirmed(artifactId: string): boolean {
     const state = store.getState();
-    const answer = indexPinOf(state, artifactId)?.answer ?? null;
-    return (
-      answer !== null &&
-      state.indexConfirmed &&
-      answeredUnder.get(answer) === state.indexConfirmations
-    );
+    const answer = currentIndexPinAnswer(state, indexPinOf(state, artifactId));
+    return answer !== null && answer.state !== "held";
   }
 
   function awaitPinAnswer(
@@ -1121,49 +1170,76 @@ export function createArtifactIndexSession(
 
   // ─── Lane events ────────────────────────────────────────────────────────
 
+  function publishWithPlanStanding(
+    confirmed: boolean,
+    publish: () => void,
+  ): void {
+    if (confirmed) confirmedInSubscription = true;
+    const hold = confirmedInSubscription && !confirmed;
+    // A subscriber may plan work as soon as it sees the new standing.
+    if (hold) adapter.setPlanHeld(true);
+    publish();
+    // Publishing can synchronously give the task another reason to hold.
+    adapter.setPlanHeld(
+      confirmedInSubscription && !store.getState().indexConfirmed,
+    );
+  }
+
   function onStanding(
     event: Extract<EpicIndexLaneEvent, { readonly kind: "standing" }>,
   ): void {
+    // The wire standing decides whether the host owes an answer. A task
+    // selection hold can still keep that receipt from use.
+    const refreshPins =
+      event.indexConfirmed && !laneConfirmed && adapter.isDeclared();
     laneConfirmed = event.indexConfirmed;
     const confirmed = laneConfirmed && !taskSelectionHeld;
     const before = store.getState();
     const newEpoch =
       before.authorityEpoch !== null &&
       before.authorityEpoch !== event.authorityEpoch;
-    if (newEpoch) recentAnswers.clear();
-    update((state) => {
-      const next = {
-        ...(newEpoch
-          ? voidIndexForEpoch(state, event.authorityEpoch)
-          : { ...state, authorityEpoch: event.authorityEpoch }),
-        indexConfirmed: confirmed,
-        indexConfirmations:
-          state.indexConfirmations +
-          (confirmed && !state.indexConfirmed ? 1 : 0),
-      };
-      // The new epoch voided every row: the levels left with none go now.
-      return newEpoch ? boundCache(next) : next;
-    });
-    if (TASK_STATE_SELECTION_SUPPORTED && confirmed && !before.indexConfirmed)
-      refreshHeldPinAnswers();
-    if (confirmed && reanswers.size > 0) scheduleFlush();
+    const confirmedAgain = confirmed && !before.indexConfirmed;
+    if (newEpoch) {
+      pinCoverageObservers.clear();
+      recentAnswers.clear();
+      confirmedInSubscription = false;
+    }
+    publishWithPlanStanding(confirmed, () =>
+      update((state) => {
+        const next = {
+          ...(newEpoch
+            ? voidIndexForEpoch(state, event.authorityEpoch)
+            : { ...state, authorityEpoch: event.authorityEpoch }),
+          indexConfirmed: confirmed,
+          indexConfirmations:
+            state.indexConfirmations + (confirmedAgain ? 1 : 0),
+        };
+        // The new epoch voided every row: the levels left with none go now.
+        return newEpoch ? boundCache(next) : next;
+      }),
+    );
+    if (TASK_STATE_SELECTION_SUPPORTED && refreshPins)
+      refreshPinAnswers("confirmation");
+    if (newEpoch || confirmedAgain || (confirmed && reanswers.size > 0))
+      scheduleFlush();
   }
 
-  /** An unchanged pin may receive no new answer on standing alone. */
-  function refreshHeldPinAnswers(): void {
+  /** A declaration before wire confirmation did not promise a pin answer. */
+  function refreshPinAnswers(reason: PinReanswer): void {
     const state = store.getState();
     for (const artifactId of wirePins.keys()) {
-      const pin = indexPinOf(state, artifactId);
       if (
-        pin !== null &&
-        pin.answer !== null &&
-        !pinAnswerConfirmed(artifactId)
+        reanswers.get(artifactId) !== "confirmation" &&
+        currentIndexPinAnswer(state, indexPinOf(state, artifactId)) === null
       )
-        reanswers.add(artifactId);
+        reanswers.set(artifactId, reason);
     }
   }
 
   function onStatus(connection: StreamConnectionStatus): void {
+    if (connection === "closed") {
+      for (const id of pinCoverageObservers.keys()) notifyPinCoverageLoss(id);
+    }
     update((state) =>
       state.connection === connection ? state : { ...state, connection },
     );
@@ -1172,17 +1248,23 @@ export function createArtifactIndexSession(
   /** What the ended subscription answered or was told is not in force any more. */
   function onSubscriptionEnded(): void {
     laneConfirmed = false;
+    confirmedInSubscription = false;
+    adapter.setPlanHeld(false);
     // The next subscription answers every level it declares afresh, so a
     // re-read the ended one asked for is owed by nobody.
     for (const level of holds.values()) level.dirty = false;
+    reanswers.clear();
     // Reply time is the connection's: the next one measures its own.
     replyTime = null;
     pageRows = STARTING_PAGE_ROWS;
     awaitedPages.clear();
     update(unconfirmIndex);
-    // Planned now, while the lane cannot send: the coverage it declares to the
-    // next subscription is then the starting plan, not the grown one.
-    if (!disposed) flushLevels();
+    // Plan against the current holders before declaring coverage to the next
+    // subscription. The old connection cannot send.
+    if (!disposed) {
+      flushLevels();
+      flushPins();
+    }
   }
 
   function onLevelUncovered(canonicalKey: string, levelId: string): void {
@@ -1193,10 +1275,13 @@ export function createArtifactIndexSession(
       level.sentRanges = [];
       awaitedPages.delete(canonicalKey);
     }
-    uncoverLevels([canonicalKey], []);
-    if (level === undefined) return;
-    if (level.refusals >= LEVEL_REFUSAL_RETRIES) return;
+    if (level === undefined || level.refusals >= LEVEL_REFUSAL_RETRIES) {
+      uncoverLevels([canonicalKey], []);
+      return;
+    }
     level.refusals += 1;
+    protectionChanged();
+    update((state) => setIndexLevelCoverage(state, canonicalKey, ACQUIRING));
     scheduleFlush();
   }
 
@@ -1288,17 +1373,34 @@ export function createArtifactIndexSession(
       case "level-uncovered":
         handleLevelEvent(event);
         return;
+      case "located":
+        settleLocate(event.requestId, { kind: "answer", answer: event.answer });
+        return;
+      default:
+        handlePinEvent(event);
+        return;
+    }
+  }
+
+  function handlePinEvent(
+    event: Extract<
+      EpicIndexLaneEvent,
+      { readonly kind: "pin-answer" | "pin-cancelled" | "pin-uncovered" }
+    >,
+  ): void {
+    switch (event.kind) {
       case "pin-answer":
         onPinAnswer(event);
+        return;
+      case "pin-cancelled":
+        notifyPinCoverageLoss(event.artifactId);
         return;
       case "pin-uncovered":
         wirePins.delete(event.artifactId);
         reanswers.delete(event.artifactId);
+        notifyPinCoverageLoss(event.artifactId);
         update((state) => clearIndexPinAnswer(state, event.artifactId));
         scheduleFlush();
-        return;
-      case "located":
-        settleLocate(event.requestId, { kind: "answer", answer: event.answer });
         return;
     }
   }
@@ -1314,20 +1416,15 @@ export function createArtifactIndexSession(
     event: Extract<EpicIndexLaneEvent, { readonly kind: "pin-answer" }>,
   ): void {
     const { artifactId, grade, answer } = event;
-    if (answer.state !== "live" && waitsForPinStanding()) {
-      // Keep the row and content named by the previous answer. Ask again
-      // once this task can use a negative answer to withdraw them.
-      reanswers.add(artifactId);
+    if (
+      (answer.state === "deleted" || answer.state === "unknownId") &&
+      waitsForPinStanding()
+    ) {
+      // Keep the drawable answer until the pin is read under fresh standing.
       return;
     }
-    // Stamp the answer before notifying subscribers.
-    update((state) => {
-      const next = applyIndexPinAnswer(state, artifactId, grade, answer);
-      const applied = indexPinOf(next, artifactId)?.answer ?? null;
-      if (next !== state && applied !== null && next.indexConfirmed)
-        answeredUnder.set(applied, next.indexConfirmations);
-      return next;
-    });
+    if (store.getState().indexConfirmed) reanswers.delete(artifactId);
+    update((state) => applyIndexPinAnswer(state, artifactId, grade, answer));
   }
 
   function settleLocate(requestId: string, outcome: IndexLocateOutcome): void {
@@ -1340,24 +1437,33 @@ export function createArtifactIndexSession(
     pending.resolve(outcome);
   }
 
+  function cancelLocate(purpose: string): void {
+    const pending = locates.get(purpose);
+    if (pending === undefined) return;
+    adapter.cancelLocate(pending.requestId);
+    settleLocate(pending.requestId, { kind: "cancelled" });
+  }
+
   // ─── Session ────────────────────────────────────────────────────────────
 
-  /** Pins again, at the grade each holds, the ids still on the wire. */
-  function flushReanswers(): void {
-    if (waitsForPinStanding()) return;
-    const pin = [...reanswers].flatMap((artifactId) => {
+  /** Fresh answers owed for unchanged pins, included in the next plan. */
+  function takeReanswers(): EpicIndexPinCoverage[] {
+    if (waitsForPinStanding()) return [];
+    const pin = [...reanswers].flatMap(([artifactId, reason]) => {
       const grade = wirePins.get(artifactId);
-      return grade === undefined ? [] : [{ artifactId, grade }];
+      return grade === undefined ||
+        (reason === "requested" && adapter.isPinAnswerPending(artifactId))
+        ? []
+        : [{ artifactId, grade }];
     });
     reanswers.clear();
-    if (pin.length > 0) adapter.pin(pin);
+    return pin;
   }
 
   function flush(): void {
-    if (disposed) return;
+    if (disposed || adapter.isPlanHeld()) return;
     flushLevels();
     flushPins();
-    flushReanswers();
     // A window that moved or a holder that let go leaves rows to count.
     if (cachedRows === null) update(boundCache);
   }
@@ -1372,37 +1478,42 @@ export function createArtifactIndexSession(
       if (taskSelectionHeld === held) return;
       taskSelectionHeld = held;
       if (held) {
-        update((state) =>
-          state.indexConfirmed ? { ...state, indexConfirmed: false } : state,
+        publishWithPlanStanding(false, () =>
+          update((state) =>
+            state.indexConfirmed ? { ...state, indexConfirmed: false } : state,
+          ),
         );
       } else if (laneConfirmed) {
-        update((state) => ({
-          ...state,
-          indexConfirmed: true,
-          indexConfirmations: state.indexConfirmations + 1,
-        }));
-        for (const artifactId of wirePins.keys()) reanswers.add(artifactId);
+        const refreshPins = adapter.isDeclared();
+        publishWithPlanStanding(true, () =>
+          update((state) => ({
+            ...state,
+            indexConfirmed: true,
+            indexConfirmations: state.indexConfirmations + 1,
+          })),
+        );
+        if (refreshPins) refreshPinAnswers("requested");
         scheduleFlush();
       }
     },
     holdLevel,
     acquirePin,
+    observePinCoverageLoss,
     pinAnswerConfirmed,
     reanswerPin(artifactId) {
-      if (!wirePins.has(artifactId)) return;
-      reanswers.add(artifactId);
+      if (
+        reanswers.has(artifactId) ||
+        !wirePins.has(artifactId) ||
+        adapter.isPinAnswerPending(artifactId)
+      )
+        return;
+      reanswers.set(artifactId, "requested");
       scheduleFlush();
     },
     awaitPinAnswer,
 
     locate(purpose, artifactId, sort) {
-      const previous = locates.get(purpose);
-      if (previous !== undefined) {
-        adapter.cancelLocate(previous.requestId);
-        purposeByRequest.delete(previous.requestId);
-        locates.delete(purpose);
-        previous.resolve({ kind: "cancelled" });
-      }
+      cancelLocate(purpose);
       if (disposed) {
         return Promise.resolve<IndexLocateOutcome>({ kind: "cancelled" });
       }
@@ -1415,6 +1526,7 @@ export function createArtifactIndexSession(
       });
     },
 
+    cancelLocate,
     flush,
     memory: measureMemory,
     subscribeMemory(listener) {
@@ -1432,12 +1544,9 @@ export function createArtifactIndexSession(
       // Nothing a disposed session holds is confirmed any more: a reader
       // that still holds it asks nothing of the computer.
       update(unconfirmIndex);
-      for (const pending of locates.values()) {
-        pending.resolve({ kind: "cancelled" });
-      }
-      locates.clear();
-      purposeByRequest.clear();
+      for (const purpose of locates.keys()) cancelLocate(purpose);
       for (const cancel of [...pinWaits]) cancel();
+      for (const id of pinCoverageObservers.keys()) notifyPinCoverageLoss(id);
     },
   };
 }

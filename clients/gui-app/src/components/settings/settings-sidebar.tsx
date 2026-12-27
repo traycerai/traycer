@@ -29,6 +29,7 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
+import { useConnectorSearchEntries } from "./environment/use-connector-search-entries";
 import { SettingsSearch } from "@/components/settings/settings-search-box";
 import { isSettingsSearchActive } from "@/lib/settings-search/settings-search";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
@@ -96,6 +97,9 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
   const sections = visibleSettingsSections();
   const environmentPick = useEnvironmentPick();
   const canReviewMessages = useCanReviewMessages(environmentPick);
+  const connectorEntries = useConnectorSearchEntries(
+    searching ? environmentPick : null,
+  );
   const guideComplete = useGettingStartedGuideIsComplete();
   const groups = guideComplete
     ? SETTINGS_SECTION_GROUPS.filter((group) => group.id !== "guide")
@@ -114,6 +118,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
     >
       <SidebarArtwork />
       <SettingsSearch
+        connectorEntries={connectorEntries}
         canReviewMessages={canReviewMessages}
         query={query}
         onQueryChange={setQuery}
@@ -232,13 +237,19 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
       </AnimatePresence>
     </span>
   );
-  const label = (
-    <>
-      <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
-      {section.id === "host" ? <HostsSidebarMeta /> : null}
-      {section.id === "skills" ? <SkillsSidebarCount /> : null}
-    </>
-  );
+  const label =
+    section.id === "host" && environmentPick.kind === "local" ? (
+      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1">
+        <span>{displayLabel}</span>
+        <HostsSidebarMeta />
+      </span>
+    ) : (
+      <>
+        <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
+        {section.id === "host" ? <HostsSidebarMeta /> : null}
+        {section.id === "skills" ? <SkillsSidebarCount /> : null}
+      </>
+    );
   const active = mode.activeSection === section.id;
   if (mode.kind === "modal") {
     return (

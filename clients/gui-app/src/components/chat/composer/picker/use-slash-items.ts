@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCallback, useEffect, useMemo } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -83,7 +84,7 @@ export function useSlashItems(params: UseSlashItemsParams): void {
 
   // Nothing reads a sleeping sandbox's commands: none are loading, and there
   // is no read to try again.
-  const asleep = useHostAsleep(hostClient?.getActiveHostId() ?? null);
+  const asleep = useHostAsleep(useRequesterHostId(hostClient));
   const loading = (isLoading && !asleep) || Boolean(params.sandboxPending);
   const loadFailed = error !== null && !asleep;
 

@@ -121,10 +121,9 @@ export class AgentActivityStreamClient {
   }
 
   private handleServerFrame(envelope: StreamFrameEnvelope): void {
-    // The newest frame shape reads every older minor's frame as well (`doing`
-    // and `since` are optional, `cloudSyncStatus` defaults), so one parse
-    // serves whatever minor was negotiated. An older shape would strip a
-    // `@1.5` host's `since`.
+    // The newest frame shape reads every older minor's frame as well (`since`
+    // is optional, `cloudSyncStatus` defaults), so one parse serves whatever
+    // minor was negotiated. An older shape would strip a `@1.5` host's `since`.
     const parsed =
       agentActivitySubscribeServerFrameSchemaV15.safeParse(envelope);
     if (!parsed.success) return;

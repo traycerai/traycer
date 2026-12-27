@@ -7,6 +7,8 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -16,7 +18,41 @@ import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fix
 import { createFakeEnvironmentCloudTransport } from "../../../__tests__/create-fake-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-const USER = createAuthenticatedUserFixture(undefined);
+const FIXTURE_AT = new Date("2024-01-01T00:00:00Z");
+const USER = createAuthenticatedUserFixture({
+  teamSubscriptions: [
+    {
+      id: "sub-team-a",
+      userID: null,
+      orgID: "team-a",
+      teamID: "team-a",
+      customerId: "cus-team-a",
+      createdAt: FIXTURE_AT,
+      updatedAt: FIXTURE_AT,
+      subscriptionExpiry: null,
+      trialEndsAt: null,
+      subscriptionStatus: "PRO",
+      hasPaymentMethod: true,
+      isInTrial: false,
+      rechargeRateSeconds: 3600,
+      totalPlanCredits: 0,
+      hasActiveBundle: false,
+      bundleSummary: {
+        bundleTotal: 0,
+        bundleConsumed: 0,
+        bundleRemaining: 0,
+      },
+      team: {
+        id: "team-a",
+        slug: "handle-a",
+        avatarUrl: null,
+        privacyMode: false,
+        createdAt: FIXTURE_AT,
+        updatedAt: FIXTURE_AT,
+      },
+    },
+  ],
+});
 
 function base64url(value: object): string {
   return btoa(JSON.stringify(value))
@@ -42,9 +78,12 @@ export class ConnectorPageRunner extends MockRunnerHost {
   private readonly answerBots: (
     request: BotConnectorSettingsRequest,
   ) => Promise<BotConnectorSettingsResult>;
+  private readonly environments: readonly EnvironmentDescriptorV11[];
 
   constructor(options: {
+    /** The person's environments, as the app's own list names them. */
     readonly localHost: LocalHostSnapshot | null;
+    readonly environments: readonly EnvironmentDescriptorV11[];
     readonly onRequest: AnswerRequest;
     readonly answerBots: (
       request: BotConnectorSettingsRequest,
@@ -64,6 +103,7 @@ export class ConnectorPageRunner extends MockRunnerHost {
       onRequest: options.onRequest,
     });
     this.answerBots = options.answerBots;
+    this.environments = options.environments;
   }
 
   override botConnectorSettings(
@@ -76,7 +116,16 @@ export class ConnectorPageRunner extends MockRunnerHost {
   override listEnvironments(
     _token: string,
   ): Promise<EnvironmentDirectoryResult> {
-    return Promise.resolve({ kind: "ok", list: { environments: [] } });
+    return Promise.resolve({
+      kind: "ok",
+      list: { environments: [...this.environments] },
+    });
+  }
+
+  override listRegisteredHosts(
+    _bearerToken: string,
+  ): Promise<HostListFetchResult> {
+    return Promise.resolve({ kind: "ok", response: { hosts: [] } });
   }
 
   override validateAuthTokenIdentity(
@@ -97,7 +146,7 @@ export class ConnectorPageRunner extends MockRunnerHost {
         email: "fixture@example.invalid",
       },
       { userId: USER.user.id, username: "Fixture" },
-      [],
+      [{ teamId: "team-a", slug: "handle-a", avatarUrl: null }],
     );
     return signedIn;
   }

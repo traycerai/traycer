@@ -15,7 +15,9 @@ import { useCourierNames } from "@/components/courier/use-courier-names";
 import {
   chatProjection,
   coolAllEpics,
+  rowAhead,
   warmEpic,
+  warmEpicAhead,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   __getOpenEpicRegistryForTests,
@@ -67,6 +69,10 @@ function idsNamedIn(
   chats: ReadonlyArray<ChatProjection>,
 ): (query: string, matchCase: boolean) => string[] {
   warmEpic(TASK, [bot(BOT, "Deploy bot", {}), ...chats]);
+  return idsNamedInOpenTask();
+}
+
+function idsNamedInOpenTask(): (query: string, matchCase: boolean) => string[] {
   const handle = __getOpenEpicRegistryForTests().peek(TASK);
   if (handle === null) throw new Error("task is not warm");
   const { result } = renderHook(() => useCourierNames(), {
@@ -112,6 +118,15 @@ describe("idsNamed", () => {
       "message-1",
       "again",
     ]);
+  });
+
+  it("finds a chat that came ahead of the task's list", () => {
+    warmEpicAhead(TASK, [
+      rowAhead(BOT, { title: "Deploy bot" }),
+      rowAhead("release-bot", { title: "Release helper" }),
+    ]);
+
+    expect(idsNamedInOpenTask()("release", false)).toEqual(["release-bot"]);
   });
 
   it("finds a chat by a name of two letters", () => {

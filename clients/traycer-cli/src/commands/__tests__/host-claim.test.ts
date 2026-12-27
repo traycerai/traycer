@@ -1411,6 +1411,7 @@ async function runClaimThroughRunner(): Promise<{
       process.exitCode = undefined;
       // The runner keeps the first failing code it records; a fresh copy per run.
       vi.resetModules();
+      await import("../../internal/__tests__/credentials-reserve-test-support");
       const { runCommand } = await import("../../runner/runner");
       // Loaded after the reset too, so its errors are the runner's own class.
       const { buildHostClaimCommand: freshClaimCommand } =

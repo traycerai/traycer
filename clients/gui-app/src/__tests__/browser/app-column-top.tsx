@@ -45,9 +45,9 @@ import { seedTaskLabelNames } from "./organization-seed";
 import { ViewerContext } from "./viewer-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
-import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
+import { holdWaitingPrompts } from "@/stores/notifications/__tests__/waiting-prompts-fixture";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -66,8 +66,6 @@ import { createPageQueryClient } from "./page-query-client";
  * the user menu. `?history=1` gives the router the desktop shell's own
  * history, which draws the back and forward arrows. Until
  * `__appColumnTopProbe.openTabs` the tab strip is empty,
- * `?home=1` turns Home on, which draws its fixed row over the task list (and
- * its tile on the rail), and
  * `__appColumnTopProbe.setStripWidth` sets the task list's width, and
  * `__appColumnTopProbe.setNeedsYouCount` the tasks the bell counts, and
  * `__appColumnTopProbe.openNewTaskDraft` opens a new-task draft as the front
@@ -212,10 +210,6 @@ if (search.get("account") === "1") {
 
 useSettingsStore.getState().setTracyEnabled(true);
 
-if (search.get("home") === "1") {
-  useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-}
-
 const WINDOWS_BRIDGE = { bridge: null, hasHydrated: true } as const;
 
 const queryClient = createPageQueryClient();
@@ -268,7 +262,9 @@ window.__appColumnTopProbe = {
     useSideTabStripStore.getState().setWidthPx(widthPx);
   },
   setNeedsYouCount: (count) => {
-    useNeedsYouTaskCountStore.setState({ count });
+    holdWaitingPrompts(count, { unreadCount: 0, attentionCount: 0 });
+    // No host summary: with nothing waiting the bell's state is unknown.
+    useHostNotificationsStore.getState().markSummaryUnknown();
   },
   openTabs: (count) => {
     const tasks = Array.from({ length: count }, (_, index) =>

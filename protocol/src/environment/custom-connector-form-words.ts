@@ -1,5 +1,6 @@
 import {
   savedKeyHeader,
+  type CommandStart,
   type CustomConnectorOutcome,
 } from "./custom-connector-form-body";
 import {
@@ -55,6 +56,7 @@ export const CUSTOM_CONNECTOR_WORDS = {
   addAsCustom: "Add as custom",
   cancel: "Cancel",
   openAgain: "Open again",
+  edit: "Edit",
   done: "Done",
 } as const;
 
@@ -99,6 +101,8 @@ function boxOffer(form: CustomConnectorForm): BoxLine["action"] {
     : null;
 }
 
+const NOT_CHECKED_YET = "Not checked yet";
+
 export function boxLines(form: CustomConnectorForm): readonly BoxLine[] {
   const { target } = form;
   const lines: BoxLine[] = [];
@@ -118,6 +122,8 @@ export function boxLines(form: CustomConnectorForm): readonly BoxLine[] {
       busy: true,
       action: null,
     });
+  if (target?.kind === "web" && target.check.kind === "local")
+    lines.push(plainLine("muted", NOT_CHECKED_YET));
   if (target?.kind === "web" && target.check.kind === "failed")
     lines.push({
       tone: "warning",
@@ -173,7 +179,7 @@ export function signInStatus(
   };
 }
 
-/** Whether a sandbox can send headers to this address. */
+/** Whether a sandbox can send headers to this web address. */
 function takesHeadersInSandbox(address: string): boolean {
   const { protocol, username, password, hash } = new URL(address);
   return (
@@ -181,32 +187,64 @@ function takesHeadersInSandbox(address: string): boolean {
   );
 }
 
-/**
- * The line under the sign-in choices: what this choice can't do. A team's key
- * and headers never reach a computer. A sandbox sends headers only to some
- * addresses, but sends the default key to any, and a browser login's headers go
- * by another way.
- */
+/** Whether a sandbox can send this sign-in. It sends headers only to some
+ * addresses, the default key to any, and neither to a server on a computer. */
+function sandboxSends(form: CustomConnectorForm): boolean {
+  const { target, signIn } = form;
+  const hasHeaders = form.headers.length > 0;
+  if (target?.kind !== "web" || (signIn !== "key" && !hasHeaders)) return true;
+  if (target.check.kind === "local") return false;
+  return (
+    (!hasHeaders && savedKeyHeader(form) === null) ||
+    takesHeadersInSandbox(target.url)
+  );
+}
+
+/** Where the sign-in works. A team's key and headers never reach a computer. */
+function signInReach(form: CustomConnectorForm, team: boolean) {
+  const { signIn, target } = form;
+  if (signIn !== "key" && signIn !== "none") {
+    const strandedHeaders =
+      team &&
+      form.headers.length > 0 &&
+      target?.kind === "web" &&
+      target.check.kind === "local";
+    return strandedHeaders ? "neither" : "both";
+  }
+  const computers = !team || (signIn === "none" && form.headers.length === 0);
+  const sandboxes = sandboxSends(form);
+  if (computers) return sandboxes ? "both" : "computers";
+  return sandboxes ? "sandboxes" : "neither";
+}
+
+export function signInBlocked(
+  form: CustomConnectorForm,
+  team: boolean,
+): boolean {
+  return (
+    fieldsOpen(form) &&
+    lockedChange(form) !== "signIn" &&
+    signInReach(form, team) === "neither"
+  );
+}
+
+/** The line under the sign-in choices. */
 export function signInLine(
   form: CustomConnectorForm,
   team: boolean,
 ): string | null {
-  const { target, signIn } = form;
   if (lockedChange(form) === "signIn")
-    // The same words stand as the error once Save was pressed.
     return form.errors.signIn === undefined ? DISCONNECT_FIRST.signIn : null;
-  if (signIn !== "key" && signIn !== "none") return null;
-  const hasHeaders = form.headers.length > 0;
-  const computers = !team || (signIn === "none" && !hasHeaders);
-  const sandboxes =
-    target?.kind !== "web" ||
-    !(hasHeaders || (signIn === "key" && savedKeyHeader(form) !== null)) ||
-    takesHeadersInSandbox(target.url);
-  if (computers)
-    return sandboxes ? null : "Works on computers, not in sandboxes";
-  return sandboxes
-    ? "Works in sandboxes, not on computers"
-    : "Won’t work with this address";
+  switch (signInReach(form, team)) {
+    case "both":
+      return null;
+    case "computers":
+      return "Works on computers, not in sandboxes";
+    case "sandboxes":
+      return "Works in sandboxes, not on computers";
+    case "neither":
+      return "Won’t work with this address";
+  }
 }
 
 /** What a header does to the sign-in, under its row. */
@@ -312,6 +350,27 @@ export function waitingForBrowser(name: string): string {
   return `Finish signing in to ${name} in your browser`;
 }
 
+function toolCount(tools: number): string {
+  return `${tools} ${tools === 1 ? "tool" : "tools"}`;
+}
+
+const NOT_STARTED_WORDS: Readonly<
+  Record<Exclude<CommandStart["kind"], "started">, string>
+> = {
+  "needs-key": "Needs a key",
+  "needs-sign-in": "Needs sign-in",
+  "not-checked": NOT_CHECKED_YET,
+};
+
+/** Whether the last screen leads back to the form, where the person can repair it. */
+export function outcomeEdits(outcome: CustomConnectorOutcome): boolean {
+  return (
+    outcome.kind === "command" &&
+    (outcome.start.kind === "needs-key" ||
+      outcome.start.kind === "needs-sign-in")
+  );
+}
+
 /** The form's last screen. `settled` is false while something is left to look at. */
 export function outcomeWords(
   name: string,
@@ -329,12 +388,23 @@ export function outcomeWords(
     case "connected":
       return {
         title: `${name} connected`,
-        detail:
-          outcome.tools === null
-            ? null
-            : `${outcome.tools} ${outcome.tools === 1 ? "tool" : "tools"}`,
+        detail: outcome.tools === null ? null : toolCount(outcome.tools),
         settled: true,
       };
+    case "command": {
+      const { start, edited } = outcome;
+      if (start.kind === "started")
+        return {
+          title: `${name} connected`,
+          detail: toolCount(start.tools),
+          settled: true,
+        };
+      return {
+        title: `${name} ${edited ? "saved" : "added"}`,
+        detail: NOT_STARTED_WORDS[start.kind],
+        settled: false,
+      };
+    }
     case "key-refused":
       return { title: `${name} added`, detail: "Key refused", settled: false };
     case "headers-refused":
@@ -346,7 +416,7 @@ export function outcomeWords(
     case "not-checked":
       return {
         title: `${name} added`,
-        detail: "Not checked yet",
+        detail: NOT_CHECKED_YET,
         settled: false,
       };
   }

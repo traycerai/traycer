@@ -17,6 +17,7 @@ import type {
   ChatRunSettings,
   ChatSubscribeClientFrame,
   ChatQueuedPromptItem,
+  ChatQueueSteerMode,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatSubscribeWindowedClientFrameSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -288,6 +289,19 @@ function queuedPromptItem(messageId: string): ChatQueuedPromptItem {
     fallbackReason: null,
     createdAt: 1000,
     updatedAt: 1000,
+  };
+}
+
+function steeredPrompt(
+  messageId: string,
+  mode: ChatQueueSteerMode,
+): ChatQueuedPromptItem {
+  return {
+    ...queuedPromptItem(messageId),
+    delivery: mode === "safe_point" ? "same_turn" : "next_turn",
+    status: "steer_requested",
+    targetTurnId: "turn-review",
+    steerRequest: { mode, targetTurnId: "turn-review", requestedAt: 6000 },
   };
 }
 
@@ -881,6 +895,193 @@ describe("pendingTurn lifecycle", () => {
   });
 });
 
+describe("composer Stop during an incoming batch", () => {
+  function externalSteer(id: string): ChatQueuedPromptItem {
+    return {
+      ...queuedPromptItem(id),
+      delivery: "same_turn",
+      targetTurnId: "turn-review",
+      message: {
+        kind: "external",
+        sender: { displayName: "Priya", provider: "slack" },
+        content: CONTENT,
+        replyable: true,
+        late: false,
+      },
+    };
+  }
+
+  const own = queuedPromptItem("from-queue");
+  const inbound: readonly ChatQueuedPromptItem[] = [
+    { ...externalSteer("outside"), delivery: "next_turn", targetTurnId: null },
+    { ...own, delivery: "same_turn", targetTurnId: "turn-review" },
+    {
+      ...own,
+      sender: {
+        type: "agent",
+        agentId: "helper",
+        displayName: "Helper",
+        harnessId: "claude",
+        inReplyTo: null,
+        reply: { expectsReply: false },
+      },
+    },
+    { ...own, sender: { type: "user", userId: "another-person" } },
+  ];
+
+  it.each(inbound)(
+    "does not promote an inbound or steered prompt to the Stop target (%#)",
+    (item) => {
+      const opened = openHarness(IDLE_HOST);
+      emitQueueChanged(opened.callbacks(), [item]);
+      emitMessageAccepted(opened.callbacks(), {
+        ...acceptedMessage(item.messageId, 8000),
+        sender: item.sender,
+        message: item.message,
+      });
+      expect(stateOf(opened).pendingTurn).toBeNull();
+    },
+  );
+
+  function sendAtSafePoint() {
+    const opened = openHarness(IDLE_HOST);
+    const callbacks = opened.callbacks();
+    emitTurnState(callbacks, {
+      runStatus: "running",
+      turnInProgress: true,
+      sendWouldQueue: true,
+      activeTurn: {
+        ...turnFor("review", "turn-review"),
+        status: "running",
+        sameTurnSteeringSupported: true,
+      },
+    });
+    const sent = stateOf(opened).sendMessage({
+      content: sendable(CONTENT),
+      sender: { type: "user", userId: OWNER_ID },
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "after_safe_point",
+      restore: { content: CONTENT, browserAnnotations: [] },
+    });
+    if (sent === null) throw new Error("sendMessage was refused");
+    return { opened, sent, callbacks };
+  }
+
+  it("holds Stop for a local prompt the host deferred to the next turn", () => {
+    const { opened, sent, callbacks } = sendAtSafePoint();
+    emitQueueChanged(callbacks, [
+      {
+        ...queuedPromptItem(sent.messageId),
+        status: "fallback",
+        fallbackReason: "The turn finished.",
+      },
+    ]);
+    emitAck(opened, sent.clientActionId, "accepted");
+    emitQueueChanged(callbacks, []);
+    emitMessageAccepted(callbacks, acceptedMessage(sent.messageId, 8000));
+
+    stateOf(opened).stopTurn();
+
+    expect(stateOf(opened).heldStop?.messageId).toBe(sent.messageId);
+    expect(framesOfKind(opened, "stop")).toEqual([]);
+  });
+
+  it.each([
+    { acknowledged: true, removed: false },
+    { acknowledged: false, removed: true },
+    { acknowledged: true, removed: true },
+    { acknowledged: false, removed: false },
+  ])(
+    "stops the running turn when a local steer is saved before the snapshot (%j)",
+    ({ acknowledged, removed }) => {
+      const { opened, sent, callbacks } = sendAtSafePoint();
+      emitQueueChanged(callbacks, [
+        steeredPrompt(sent.messageId, "safe_point"),
+      ]);
+      if (acknowledged) emitAck(opened, sent.clientActionId, "accepted");
+      if (removed) emitQueueChanged(callbacks, []);
+      emitMessageAccepted(callbacks, acceptedMessage(sent.messageId, 8000));
+      if (!acknowledged) emitAck(opened, sent.clientActionId, "accepted");
+
+      stateOf(opened).stopTurn();
+
+      expect(framesOfKind(opened, "stop")).toMatchObject([
+        { turnId: "turn-review", fromStopButton: true },
+      ]);
+      expect(framesOfKind(opened, "queueCancel")).toEqual([]);
+      expect(stateOf(opened).heldStop).toBeNull();
+      expect(stateOf(opened).pendingTurn).toBeNull();
+    },
+  );
+
+  it.each(["live", "restart", "second window"])(
+    "stops the named response while ten arrivals are being steered (%s)",
+    (mode) => {
+      const opened = openHarness(IDLE_HOST);
+      const callbacks = opened.callbacks();
+      const activeTurn: ChatActiveTurn = {
+        ...turnFor("review", "turn-review"),
+        status: "running",
+        sameTurnSteeringSupported: true,
+      };
+      const running: HostFacts = {
+        runStatus: "running",
+        turnInProgress: true,
+        sendWouldQueue: false,
+      };
+      if (mode === "live") {
+        callbacks.onEventAppended({
+          kind: "eventAppended",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            eventId: "review-begun",
+            type: "turn.started",
+            timestamp: 5000,
+            clientActionId: null,
+            actor: null,
+            message: null,
+            turnId: activeTurn.turnId,
+            messageId: "review",
+            queueItemId: null,
+            approvalId: null,
+            blockId: null,
+            severity: "info",
+            metadata: {},
+          },
+        });
+        emitTurnState(callbacks, { ...running, activeTurn });
+      } else {
+        if (mode === "restart")
+          callbacks.onConnectionStatus("reconnecting", null, null, null);
+        emitSnapshotWith(callbacks, running, ["review"], activeTurn);
+      }
+      const arrivals = Array.from({ length: 10 }, (_, i) =>
+        externalSteer("arrival-" + i),
+      );
+      emitQueueChanged(callbacks, arrivals);
+      for (const item of arrivals) {
+        emitMessageAccepted(callbacks, {
+          ...acceptedMessage(item.messageId, 8000),
+          sender: item.sender,
+          message: item.message,
+        });
+      }
+      stateOf(opened).stopTurn();
+      expect(
+        opened.sent.filter(
+          (frame) => frame.kind === "stop" || frame.kind === "queueCancel",
+        ),
+      ).toMatchObject([
+        { kind: "stop", turnId: "turn-review", fromStopButton: true },
+      ]);
+      expect(stateOf(opened).heldStop).toBeNull();
+    },
+  );
+});
+
 describe("Stop while the send owns its turn", () => {
   function stopFrames(opened: Harness) {
     return framesOfKind(opened, "stop");
@@ -1053,6 +1254,112 @@ describe("a held Stop whose send the host queues and then starts before the canc
       sendWouldQueue: false,
     });
   }
+
+  function rejectCancellation(
+    opened: Harness,
+    clientActionId: string,
+    code: string,
+  ) {
+    const message =
+      code === "QUEUE_ITEM_STEERING"
+        ? "The queued prompt is already being submitted."
+        : "The queued prompt is no longer pending.";
+    opened.callbacks().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      clientActionId,
+      action: "queueCancel",
+      status: "rejected",
+      reason: message,
+      code,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+    opened.callbacks().onErrorNotice({
+      kind: "errorNotice",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      notice: { code, message, severity: "warning", clientActionId },
+    });
+  }
+
+  it.each(["cancel first", "turn first", "host restart"])(
+    "stops the newly named turn without a stale queue warning (%s)",
+    (order) => {
+      const { opened, sent, cancelActionId } = cancelOutstanding();
+      if (order === "turn first") startTurn(opened, sent.messageId, "turn-b");
+      rejectCancellation(opened, cancelActionId, "QUEUE_ITEM_NOT_FOUND");
+      if (order === "host restart") {
+        opened.callbacks().onConnectionStatus("reconnecting", null, null, null);
+        emitSnapshotWith(
+          opened.callbacks(),
+          { ...IDLE_HOST, runStatus: "running", turnInProgress: true },
+          [sent.messageId],
+          turnFor(sent.messageId, "turn-b"),
+        );
+      } else if (order === "cancel first")
+        startTurn(opened, sent.messageId, "turn-b");
+      expect(stopFrames(opened)).toMatchObject([
+        { turnId: "turn-b", fromStopButton: true },
+      ]);
+      expect(stateOf(opened).errorNotices).toEqual([]);
+    },
+  );
+
+  it("does not stop another turn when a canceled prompt is missing", () => {
+    const { opened, cancelActionId } = cancelOutstanding();
+    rejectCancellation(opened, cancelActionId, "QUEUE_ITEM_NOT_FOUND");
+    emitQueueChanged(opened.callbacks(), []);
+    startTurn(opened, "other", "turn-other");
+    expect(stopFrames(opened)).toEqual([]);
+    expect(stateOf(opened).errorNotices).toEqual([]);
+  });
+
+  const steerModes: ChatQueueSteerMode[] = ["safe_point", "interrupt_restart"];
+  it.each(steerModes)(
+    "keeps a Stop cancellation quiet when another window steers the prompt (%s)",
+    (mode) => {
+      const { opened, sent, cancelActionId } = cancelOutstanding();
+      startTurn(opened, "review", "turn-review");
+      emitQueueChanged(opened.callbacks(), [
+        steeredPrompt(sent.messageId, mode),
+      ]);
+      rejectCancellation(opened, cancelActionId, "QUEUE_ITEM_STEERING");
+      expect(stateOf(opened).errorNotices).toEqual([]);
+      expect(stopFrames(opened)).toEqual([]);
+      if (mode === "interrupt_restart") {
+        startTurn(opened, sent.messageId, "turn-b");
+        expect(stopFrames(opened)).toMatchObject([{ turnId: "turn-b" }]);
+      } else {
+        emitQueueChanged(opened.callbacks(), []);
+        emitMessageAccepted(
+          opened.callbacks(),
+          acceptedMessage(sent.messageId, 8000),
+        );
+        startTurn(opened, "review", "turn-review");
+        expect(stopFrames(opened)).toEqual([]);
+        expect(stateOf(opened).heldStop).toBeNull();
+      }
+    },
+  );
+
+  it.each(["QUEUE_ITEM_NOT_FOUND", "QUEUE_ITEM_STEERING"])(
+    "still reports a refused manual cancellation (%s)",
+    (code) => {
+      const opened = openHarness(IDLE_HOST);
+      const item = queuedPromptItem("manual");
+      emitQueueChanged(opened.callbacks(), [item]);
+      const action = stateOf(opened).queueCancel(item.queueItemId);
+      if (!action) throw new Error("Expected a manual cancellation");
+      rejectCancellation(opened, action, code);
+      expect(stateOf(opened).errorNotices).toContainEqual(
+        expect.objectContaining({ code, clientActionId: action }),
+      );
+    },
+  );
 
   it("stops the send's turn when the turn is named first and the stale cancel is rejected after", () => {
     const { opened, sent, cancelActionId } = cancelOutstanding();

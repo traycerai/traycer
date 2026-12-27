@@ -5,7 +5,10 @@ import {
   FrameCommentsUnavailable,
 } from "@/components/comments/frame-comments";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
-import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
+import {
+  useActivateCommentThread,
+  useOpenArtifactComments,
+} from "@/hooks/comments/use-activate-comment-thread";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import { useFrameCommentThreads } from "@/hooks/comments/use-frame-comment-threads";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -144,6 +147,7 @@ export function CommentablePresentation({
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
   const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
   const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
+  const openComments = useOpenArtifactComments(scope);
   const active = useActiveThreadId(epicId);
   const inActiveTile = useIsActiveTileOwner(tileId);
   const focused = usePaneFocused();
@@ -261,9 +265,16 @@ export function CommentablePresentation({
     activate,
   ]);
 
+  const openThreads = (threads ?? []).filter((thread) => !thread.resolved);
   function toggle() {
     if (ownDraft !== null && !yieldOpenDraft(epicId, false)) return;
     setRequested(!commenting);
+    // One without a place on this file has no mark to open it by.
+    if (
+      !commenting &&
+      openThreads.some(({ threadId }) => !targets.has(threadId))
+    )
+      openComments();
   }
   return (
     <>
@@ -275,7 +286,7 @@ export function CommentablePresentation({
             {available ? (
               <FrameCommentsToolbar
                 active={commenting}
-                openCount={threads.filter((thread) => !thread.resolved).length}
+                openCount={openThreads.length}
                 onToggle={toggle}
               />
             ) : (

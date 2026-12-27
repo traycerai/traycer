@@ -11,7 +11,7 @@ import { getClientAppVersion, getClientBuildRevision } from "@/lib/app-version";
 import type { IRendererCrashTelemetryHost } from "@traycer-clients/shared/platform/runner-host";
 
 interface RootErrorBoundaryProps {
-  /** Router instance used to navigate home from outside `RouterProvider`. */
+  /** Router instance used to navigate to the start page from outside `RouterProvider`. */
   readonly router: AppRouter;
   readonly crashTelemetry?: IRendererCrashTelemetryHost | undefined;
   readonly children: ReactNode;
@@ -27,9 +27,9 @@ interface RootErrorBoundaryState {
  * covers everything inside the route tree; this boundary sits ABOVE
  * `RouterProvider` so a crash in an app-wide provider (host stream, auth
  * lifecycle bridges) or in `RouterProvider` itself still lands on the shared
- * error card rather than a blank canvas. "Return to Home" drives the router
+ * error card rather than a blank canvas. "Return to Start Page" drives the router
  * imperatively (the boundary renders outside React Router's context) and
- * clears the error so the home route can mount.
+ * clears the error so the root route can mount.
  */
 export class RootErrorBoundary extends Component<
   RootErrorBoundaryProps,
@@ -79,7 +79,7 @@ export class RootErrorBoundary extends Component<
     );
   }
 
-  private handleReturnHome = (): void => {
+  private handleReturnToStart = (): void => {
     void this.props.router.navigate({ to: "/" });
     this.setState({ error: null });
   };
@@ -97,7 +97,7 @@ export class RootErrorBoundary extends Component<
         error={this.state.error}
         capture={this.state.capture}
         onRefresh={this.handleRefresh}
-        onReturnHome={this.handleReturnHome}
+        onReturnToStart={this.handleReturnToStart}
       />
     );
   }

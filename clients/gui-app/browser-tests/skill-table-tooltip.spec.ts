@@ -8,7 +8,7 @@ import { boxOf, fixture } from "./support/fixtures.ts";
 
 test.use({ viewport: { width: 1200, height: 800 } });
 
-test("a filter's hover label in the Settings window lets a press through to what is under it", async ({
+test("a sorted column's hover label in the Settings window lets a press through to what is under it", async ({
   page,
 }) => {
   await page.goto(
@@ -57,11 +57,15 @@ test("a filter's hover label in the Settings window lets a press through to what
     openSkillsNeedsApproval(environment);
   })()`);
   const dialog = page.locator('[data-slot="dialog-content"]');
-  await dialog.getByRole("tab", { name: "Skills" }).click();
+  await dialog.getByRole("tab", { name: "Shared" }).click();
 
-  await dialog.getByRole("button", { name: "Filter Who gets it" }).hover();
+  // Only a sorted column says its order, and the press that sorts closes it.
+  const head = dialog.getByRole("button", { name: "Skill", exact: true });
+  await head.click();
+  await page.mouse.move(0, 0);
+  await head.hover();
   const label = page.locator('[data-slot="tooltip-content"]');
-  await expect(label).toContainText("Filter");
+  await expect(label).toContainText("A → Z");
   // The label grows into place.
   await label.evaluate((element) =>
     Promise.all(element.getAnimations().map((animation) => animation.finished)),

@@ -30,6 +30,7 @@ export function Fixture(): ReactElement {
   return (
     <div style={{ padding: 16 }}>
       <SkillModeSelect
+        look="boxed"
         value={value}
         options={[
           {
@@ -61,6 +62,7 @@ export function Fixture(): ReactElement {
         memberReadOnly={false}
         pending={false}
         ariaLabel="Skill setting"
+        paused={null}
         onChange={setValue}
       />
       {reviewed ? <p>The review opened.</p> : null}

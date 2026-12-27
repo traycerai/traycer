@@ -1,13 +1,31 @@
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { useTranscriptOnScreen } from "../use-transcript-on-screen";
+import { createPublishedChatSessionHandle } from "@/lib/chats/published-chat-session";
+import {
+  evictChatTabState,
+  evictChatTabStateForChat,
+} from "../chat-tab-state-cache";
+import {
+  noteShownTranscript,
+  releaseHiddenScreens,
+  rememberDrawnScreen,
+} from "../drawn-screen";
+import { model } from "./transcript-list-rows-fixtures";
+import { transcriptListRows } from "../transcript-list-rows";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoreApi } from "zustand";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionState,
+} from "@/stores/chats/chat-session-store";
 import {
   transcriptIndexOf,
   type TranscriptIndex,
 } from "@/stores/chats/transcript-window";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import {
+  canResumeTranscript,
   useFirstScreenLoaded,
   type FirstScreenView,
   type HeldRowsStanding,
@@ -16,6 +34,8 @@ import { AT_THE_NEWEST } from "./background-transcript-fixtures";
 import {
   answer,
   createHarness,
+  fakeStreams,
+  storeOptions,
   inIndex,
   oneRow,
   streamAt,
@@ -29,11 +49,16 @@ import {
   answerLastAsk,
   askAt,
   chatOf,
+  chatWithLongTexts,
   deliver,
   snapshotOf,
   weighing,
 } from "./focused-exchange-chat-fixtures";
 import {
+  userMessage,
+  hostTranscript,
+  oldTurnOf,
+  snapshot,
   hostAnswer,
   hostSkeleton,
   hostSnapshot,
@@ -125,17 +150,220 @@ function askedOrdinals(stream: FakeStream): readonly number[] {
 }
 
 describe("useFirstScreenLoaded", () => {
-  it("is true at once for a Detailed window, and asks for nothing", () => {
-    const { harness, stream } = opened(
-      "detailed",
-      chatOf(60, () => false),
-      59,
+  function silentTail(positional: boolean): SnapshotFrame {
+    const template = oldTurnOf(hostTranscript("none", 100));
+    if (template.role !== "assistant")
+      throw new Error("Expected assistant fixture");
+    const tailMessages = Array.from({ length: 20 }, (_, at) => ({
+      ...template,
+      messageId: "work-" + at,
+      turnId: "turn-" + at,
+      startedAt: 100 + at,
+      timestamp: 101 + at,
+      blocks: [
+        {
+          type: "text" as const,
+          blockId: "step-" + at,
+          text: "internal",
+          status: "completed" as const,
+          timestamp: 101 + at,
+          providerNotice: null,
+        },
+      ],
+    }));
+    const frame = snapshot({
+      rowCount: 200,
+      tailFromOrdinal: 180,
+      tailMessages,
+    });
+    if (positional) return frame;
+    const tail = {
+      ...frame.snapshot.tail,
+      rowIds: tailMessages.map((m) => "assistant:" + m.turnId),
+    };
+    return { ...frame, snapshot: { ...frame.snapshot, tail } };
+  }
+
+  function singleWindow(pool: boolean): Harness {
+    if (!pool) return createHarness("detailed", false);
+    const session = fakeStreams(true, null);
+    return {
+      handle: createChatSessionStore(storeOptions(session)),
+      session,
+      beside: fakeStreams(true, null),
+    };
+  }
+
+  it.each([
+    { positional: false, disconnect: false, pool: false },
+    { positional: false, disconnect: true, pool: false },
+    { positional: true, disconnect: false, pool: false },
+    { positional: true, disconnect: true, pool: false },
+    { positional: false, disconnect: false, pool: true },
+    { positional: true, disconnect: true, pool: true },
+  ])(
+    "keeps Detailed until shared Focused rows arrive (positional $positional, disconnect $disconnect, pool $pool)",
+    ({ positional, disconnect, pool }) => {
+      const harness = singleWindow(pool);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      answer(stream, silentTail(positional));
+      const { result, rerender } = renderHook(
+        (wanted: TranscriptIndex) =>
+          useTranscriptOnScreen(harness.handle, wanted, null, {
+            opening: AT_THE_NEWEST,
+            newestFirst: false,
+          }),
+        { initialProps: "detailed" as TranscriptIndex },
+      );
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      rerender("focused");
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      expect(stream.ranges).toHaveLength(1);
+      act(() => {
+        vi.advanceTimersByTime(3_500);
+      });
+      expect(result.current).toMatchObject({ index: "detailed", loaded: true });
+      if (disconnect) {
+        act(() =>
+          stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+        );
+        expect(result.current).toMatchObject({
+          index: "detailed",
+          loaded: true,
+        });
+      } else {
+        act(() =>
+          answerLastAsk(
+            stream,
+            chatOf(180, () => false),
+          ),
+        );
+        expect(result.current).toMatchObject({
+          index: "focused",
+          loaded: true,
+        });
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "reads above silent work before the first chunk and protects only the screen (heavy prefix %s)",
+    (heavy) => {
+      vi.stubGlobal("innerHeight", 844);
+      const harness = createHarness("focused", true);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      answer(stream, inIndex("focused", silentTail(false)));
+      const { result } = draw(harness, AT_THE_NEWEST);
+      expect(result.current).toBe(false);
+      expect(stream.ranges).toHaveLength(1);
+      expect(stream.ranges[0]).toMatchObject({
+        fromOrdinal: 100,
+        toOrdinal: 179,
+      });
+      const earlier = heavy
+        ? chatWithLongTexts(180, (at) =>
+            at >= 100 && at < 160 ? 200 * 1024 : 20,
+          )
+        : chatOf(180, () => false);
+      act(() => answerLastAsk(stream, earlier));
+      if (heavy) {
+        expect(result.current).toBe(false);
+        expect(stream.ranges[1]).toMatchObject({
+          fromOrdinal: 160,
+          toOrdinal: 179,
+        });
+        expect(
+          harness.handle.store.getState().transcriptWindow.hydratedBytes,
+        ).toBeLessThan(8 * 1024 * 1024);
+        act(() => answerLastAsk(stream, earlier));
+      }
+      expect(stream.ranges).toHaveLength(heavy ? 2 : 1);
+      expect(result.current).toBe(true);
+      expect(
+        harness.handle.store.getState().transcriptWindow.skeletonComplete,
+      ).toBe(false);
+    },
+  );
+
+  function firstFocusedPage(harness: Harness, visible: () => boolean) {
+    return renderHook(
+      () =>
+        useTranscriptOnScreen(harness.handle, "focused", null, {
+          opening: AT_THE_NEWEST,
+          newestFirst: false,
+          waitForFirstPage: true,
+        }).loaded,
+      {
+        wrapper: ({ children }) => (
+          <TabBodySelectedContext value={visible()}>
+            {children}
+          </TabBodySelectedContext>
+        ),
+      },
     );
+  }
 
-    const { renders } = draw(harness, AT_THE_NEWEST);
+  it("leaves paging to the list when the second stream answers with a full index", () => {
+    const harness = createHarness("detailed", true);
+    harnesses.push(harness);
+    const stream = streamAt(harness.session, 0);
+    answer(stream, silentTail(false));
+    const { result } = firstFocusedPage(harness, () => true);
+    expect(result.current).toBe(false);
+    act(() => answer(streamAt(harness.beside, 0), silentTail(false)));
+    expect(result.current).toBe(true);
+  });
 
-    expect(renders[0]).toBe(true);
-    expect(stream.ranges).toEqual([]);
+  it.each([false, true])(
+    "reads past silent work only when the first Focused page is visible (starts visible %s)",
+    (visible) => {
+      const harness = createHarness("detailed", true);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      answer(stream, silentTail(false));
+      let shown = visible;
+      const { result, rerender } = firstFocusedPage(harness, () => shown);
+      if (!shown) {
+        expect(stream.ranges).toHaveLength(0);
+        shown = true;
+        rerender();
+      }
+      expect(result.current).toBe(false);
+      expect(stream.ranges).toHaveLength(1);
+      act(() =>
+        answerLastAsk(
+          stream,
+          chatOf(180, () => false),
+        ),
+      );
+      expect(result.current).toBe(true);
+    },
+  );
+
+  it.each([true, false])(
+    "accepts a complete first Focused page from a full window without asking for more (visible %s)",
+    (shown) => {
+      const { harness, stream } = opened(
+        "detailed",
+        chatOf(60, () => false),
+        40,
+      );
+      const { result } = firstFocusedPage(harness, () => shown);
+      expect(result.current).toBe(true);
+      expect(stream.ranges).toHaveLength(0);
+    },
+  );
+
+  it("withholds a Detailed mount with only its newest reply until the screen is drawn", () => {
+    const chat = chatOf(60, () => false);
+    const { harness, stream } = opened("detailed", chat, 59);
+    const { result } = draw(harness, AT_THE_NEWEST);
+    expect(result.current).toBe(false);
+    expect(stream.ranges).toHaveLength(1);
+    answerWhileWaiting(stream, chat, () => !result.current);
+    expect(result.current).toBe(true);
   });
 
   it("waits for the rows of the screen above the newest one, then turns true on their answer", () => {
@@ -157,7 +385,27 @@ describe("useFirstScreenLoaded", () => {
     expect(screen.fromOrdinal).toBeGreaterThanOrEqual(40);
   });
 
-  it("stops waiting two seconds after the chat loaded", () => {
+  it.each(["focused", "detailed"] as const)(
+    "keeps the first %s screen covered past two seconds until its bodies arrive",
+    (index) => {
+      const chat = chatOf(60, () => false);
+      const { harness, stream } = opened(index, chat, 59);
+      const { result } = drawView(harness.handle.store, {
+        index,
+        opening: AT_THE_NEWEST,
+        replaces: false,
+        firstPresentation: true,
+      });
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(result.current).toBe(false);
+      answerWhileWaiting(stream, chat, () => !result.current);
+      expect(result.current).toBe(true);
+    },
+  );
+
+  it("does not expose holes at two seconds while the screen read is in flight", () => {
     const chat = chatOf(60, () => false);
     // An empty tail: the chat counts as loaded once the newest row is in.
     const { harness, stream } = opened("focused", chat, 60);
@@ -186,6 +434,213 @@ describe("useFirstScreenLoaded", () => {
     act(() => {
       vi.advanceTimersByTime(1);
     });
+    expect(result.current).toBe(false);
+    answerWhileWaiting(stream, chat, () => !result.current);
+    expect(result.current).toBe(true);
+  });
+
+  it.each(["focused", "detailed"] as const)(
+    "draws the same %s tile's held screen on remount through repeated resets",
+    (index) => {
+      const chat = chatOf(60, () => false);
+      const { harness, stream } = opened(index, chat, 40);
+      const { store } = harness.handle;
+      const window = store.getState().transcriptWindow;
+      const identity = {
+        tileInstanceId: "tile",
+        epicId: "task",
+        chatId: "chat",
+      };
+      if (!window.screenScope) throw new Error("Expected session identity");
+      const rows = transcriptListRows({
+        window,
+        rendered: chat.entries.slice(40).map((e) => model(e.rowId)),
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      expect(rows.at(-1)?.kind).toBe("hydrated");
+      rememberDrawnScreen({
+        owner: window.screenScope,
+        stream: window.screenStream,
+        identity,
+        rows,
+        first: 54,
+        last: 59,
+        epoch: window.epoch,
+        atEnd: true,
+      });
+      for (const epoch of [2, 3]) {
+        act(() =>
+          stream.callbacks.onIndexChanged(
+            indexChanged({
+              epoch,
+              rowCount: 61,
+              indexRevision: 1,
+              changes: [{ type: "reindexed" }],
+            }),
+          ),
+        );
+        const warm = draw(harness, { ...AT_THE_NEWEST, identity });
+        expect(warm.result.current).toBe(true);
+        warm.unmount();
+      }
+      const cold = draw(harness, {
+        ...AT_THE_NEWEST,
+        identity: { ...identity, tileInstanceId: "other" },
+      });
+      act(() => {
+        vi.advanceTimersByTime(2300);
+      });
+      expect(cold.result.current).toBe(false);
+    },
+  );
+
+  it.each(["focused", "detailed"] as const)(
+    "resumes only a revealed %s screen in the same pane while its rows are held",
+    (index) => {
+      const chat = chatOf(8, () => false);
+      const { harness } = opened(index, chat, 0);
+      const { store } = harness.handle;
+      const window = store.getState().transcriptWindow;
+      const owner = window.screenScope;
+      if (!owner) throw new Error("Expected session identity");
+      const identity = {
+        tileInstanceId: "first",
+        epicId: "task",
+        chatId: "chat",
+        hostId: "host",
+      };
+      const opening = { ...AT_THE_NEWEST, identity };
+      const rows = transcriptListRows({
+        window,
+        rendered: chat.entries.map((entry) => model(entry.rowId)),
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      rememberDrawnScreen({
+        owner,
+        identity,
+        rows,
+        first: 1,
+        last: 7,
+        atEnd: true,
+        epoch: window.epoch,
+        stream: window.screenStream,
+      });
+      expect(canResumeTranscript(store, opening)).toBe(false);
+      noteShownTranscript(owner, identity, store);
+      expect(canResumeTranscript(store, opening)).toBe(true);
+      expect(
+        canResumeTranscript(store, {
+          ...opening,
+          identity: { ...identity, tileInstanceId: "second" },
+        }),
+      ).toBe(false);
+      expect(
+        canResumeTranscript(store, {
+          ...opening,
+          identity: { ...identity, hostId: "other" },
+        }),
+      ).toBe(false);
+      releaseHiddenScreens(owner);
+      expect(canResumeTranscript(store, opening)).toBe(false);
+    },
+  );
+
+  it("forgets a published copy on close, access loss or a new session even with identical messages", () => {
+    const identity = { tileInstanceId: "copy", epicId: "task", chatId: "chat" };
+    const opening = { ...AT_THE_NEWEST, identity };
+    const messages = [userMessage("first", 1)];
+    const copy = () =>
+      createPublishedChatSessionHandle({
+        ...identity,
+        ownerUserId: "owner",
+        title: "Published",
+        createdAt: 1,
+        updatedAt: 2,
+        conversion: {
+          messages,
+          events: [],
+          unreadableCount: 0,
+          settings: null,
+        },
+      }).store;
+    const store = copy();
+    noteShownTranscript(store.getState().messages, identity, store);
+    expect(canResumeTranscript(store, opening)).toBe(true);
+    expect(canResumeTranscript(copy(), opening)).toBe(false);
+    evictChatTabState([identity.tileInstanceId]);
+    expect(canResumeTranscript(store, opening)).toBe(false);
+    noteShownTranscript(store.getState().messages, identity, store);
+    evictChatTabStateForChat(identity);
+    expect(canResumeTranscript(store, opening)).toBe(false);
+  });
+
+  it("does not let the timer expose an old host's missing Detailed bodies", () => {
+    const chat = chatOf(60, () => false);
+    const harness = createHarness("detailed", false);
+    harnesses.push(harness);
+    const stream = streamAt(harness.session, 0);
+    deliver(stream, "detailed", chat, 59);
+    const { result, rerender } = draw(harness, AT_THE_NEWEST);
+    expect(harness.handle.store.getState().transcriptReadsSettled).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(result.current).toBe(false);
+    rerender({ standing: "behind" });
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(result.current).toBe(false);
+    rerender({ standing: "current" });
+    answerWhileWaiting(stream, chat, () => !result.current);
+    expect(result.current).toBe(true);
+  });
+
+  it("rechecks the newest screen after a bodyless append to an unmounted chat", () => {
+    const { harness, stream } = opened(
+      "detailed",
+      chatOf(10, () => false),
+      0,
+    );
+    const window = harness.handle.store.getState().transcriptWindow;
+    const identity = {
+      tileInstanceId: "append",
+      epicId: "task",
+      chatId: "chat",
+    };
+    if (!window.screenScope) throw new Error("Expected session identity");
+    const chat = chatOf(11, () => false);
+    const rows = transcriptListRows({
+      window,
+      rendered: chat.entries.slice(0, 10).map((entry) => model(entry.rowId)),
+      oldHistory: null,
+      splitLongTurns: true,
+    });
+    rememberDrawnScreen({
+      owner: window.screenScope,
+      stream: window.screenStream,
+      identity,
+      rows,
+      first: 2,
+      last: 9,
+      epoch: 1,
+      atEnd: true,
+    });
+    act(() =>
+      stream.callbacks.onIndexChanged(
+        indexChanged({
+          epoch: 1,
+          rowCount: 11,
+          indexRevision: 1,
+          changes: [{ type: "appended", entries: [chat.entries[10]] }],
+        }),
+      ),
+    );
+    const { result } = draw(harness, { ...AT_THE_NEWEST, identity });
+    expect(result.current).toBe(false);
+    answerWhileWaiting(stream, chat, () => !result.current);
     expect(result.current).toBe(true);
   });
 
@@ -224,6 +679,43 @@ describe("useFirstScreenLoaded", () => {
     // The newest screen is further down, and is not waited for.
     expect(Math.max(...askedOrdinals(stream))).toBeLessThan(30);
   });
+
+  it.each([true, false])(
+    "keeps the Focused fold on a shared window while Detailed lacks earlier rows (pool %s)",
+    (pool) => {
+      const chat = chatOf(40, () => false);
+      const harness = singleWindow(pool);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      deliver(stream, "detailed", chat, 38);
+      const folded: ViewOpening = {
+        ...AT_THE_NEWEST,
+        oldHistory: {
+          version: 1,
+          state: "folded",
+          messageId: "u-38",
+          at: chat.entries[38].createdAt,
+        },
+      };
+      const { result, rerender } = renderHook(
+        (wanted: TranscriptIndex) =>
+          useTranscriptOnScreen(harness.handle, wanted, null, {
+            opening: wanted === "focused" ? folded : AT_THE_NEWEST,
+            newestFirst: false,
+          }),
+        { initialProps: "focused" as TranscriptIndex },
+      );
+      expect(result.current).toMatchObject({ index: "focused", loaded: true });
+      act(() =>
+        stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+      );
+      rerender("detailed");
+      act(() => {
+        vi.advanceTimersByTime(3_500);
+      });
+      expect(result.current).toMatchObject({ index: "focused", loaded: true });
+    },
+  );
 
   it("neither asks nor waits for the rows a closed fold holds", () => {
     const chat = chatOf(40, () => false);

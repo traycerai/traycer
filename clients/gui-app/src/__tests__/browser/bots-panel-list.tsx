@@ -3,6 +3,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
+import { BotsDepthView } from "@/components/task-bots/bots-depth/bots-depth-view";
 import { TaskPanel } from "@/components/task-bots/task-panel/task-panel";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import {
@@ -80,6 +81,9 @@ import { createPageQueryClient } from "./page-query-client";
  * replies, a worker's failure and a bot's approval; or `hidden`, an unread
  * archived thread and 24 unread workers, none of which the unfiltered list
  * draws.
+ *
+ * `?depth=1` draws the task's bots in 3D (`BotsDepthView`) beside the column,
+ * over the same task.
  */
 interface BotsPanelProbe {
   readonly ready: true;
@@ -110,9 +114,11 @@ const runnerHost = createFixtureRunnerHost();
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
+  "epic.listCloudChats": { major: 1, minor: 6 },
   "epic.setChatArchived": { major: 1, minor: 0 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "epic.listCloudChats": () => ({ chats: [] }),
   "terminal.list": () => ({
     sessions: [
       {
@@ -242,6 +248,8 @@ function makeMeta(): EarlyMetaEpic {
 // A thread row is the person's once someone is signed in. The chats name no
 // owner and no starter, so each counts as theirs through the viewer owning it.
 useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
   profile: {
     userId: VIEWER_ID,
     userName: "Person",
@@ -573,9 +581,7 @@ useAgentActivityStore.setState((state) => {
     servedBy: null,
     connectionStatus: "open",
     cloudSyncStatus: null,
-    byEpic: new Map([
-      [EPIC_ID, { working: WORKING, turn: WORKING, doing: new Map() }],
-    ]),
+    byEpic: new Map([[EPIC_ID, { working: WORKING, turn: WORKING }]]),
     stateFrameSeenThisEpoch: true,
     settled: true,
   });
@@ -583,6 +589,8 @@ useAgentActivityStore.setState((state) => {
 });
 
 SESSION.store.setState({
+  chatRecordListAuthoritative: true,
+  snapshotLoaded: true,
   tree: TREE,
   artifacts: ARTIFACTS_SLICE,
   chats: CHATS_SLICE,
@@ -677,6 +685,7 @@ useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
+const DEPTH = new URLSearchParams(window.location.search).get("depth") === "1";
 useLeftPanelStore.getState().setActivePanelIdAndExpand(VIEW_TAB_ID, "bots");
 if (!DRAWER)
   useLeftPanelStore.getState().togglePanelSectionCollapsed("artifacts");
@@ -754,7 +763,11 @@ export function Column(): ReactNode {
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
-        <main data-testid="bots-panel-main" className="min-w-0 flex-1" />
+        <main data-testid="bots-panel-main" className="min-w-0 flex-1">
+          {DEPTH ? (
+            <BotsDepthView epicId={EPIC_ID} viewTabId={VIEW_TAB_ID} />
+          ) : null}
+        </main>
       </RootDndProvider>
     </div>
   );

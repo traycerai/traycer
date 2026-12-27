@@ -34,7 +34,7 @@ import {
   epicStatusSubscribeClientFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV11,
-  EPIC_STATUS_CONVERSION_LOSS_MINOR,
+  EPIC_STATUS_LESSON_MINOR,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   epicCloudSyncStatusSchema,
@@ -100,7 +100,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // for records that could not be read.
     for (const [method, latestMinor] of [
       ["epic.state.subscribe", 9],
-      ["epic.status.subscribe", 5],
+      ["epic.status.subscribe", 6],
       ["artifact.subscribe", 10],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
@@ -118,7 +118,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // correct way for a shipped lane to grow, so the table above pins each
     // line's top rather than a flat `latestMinor: 0`.
     expect(hostStreamRpcRegistry["epic.status.subscribe"][1].latestMinor).toBe(
-      EPIC_STATUS_CONVERSION_LOSS_MINOR,
+      EPIC_STATUS_LESSON_MINOR,
     );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
       ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
@@ -239,6 +239,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       "epic.getWorkspaceContext",
       "epic.retryMigration",
       "epic.retryChatMigration",
+      "epic.closeMigrationLesson",
+      "epic.migrationLessonSettings",
+      "epic.listChatsDuringMigration",
     ] as const) {
       const registryEntry = hostRpcRegistry[method];
       expect(registryEntry[1].latestMinor).toBe(0);
@@ -253,9 +256,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords through by-id minor 17", () => {
+  it("installs epic.listChatRecords through without-agents minor 18", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(17);
+    expect(majorLine.latestMinor).toBe(18);
     expect(Object.keys(majorLine.versions)).toEqual([
       "7",
       "8",
@@ -268,6 +271,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       "15",
       "16",
       "17",
+      "18",
     ]);
     expect(majorLine.versions[7]?.contract.schemaVersion).toEqual({
       major: 1,

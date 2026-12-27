@@ -15,6 +15,7 @@ test.use({
   viewport: { width: 1280, height: 800 },
 });
 
+const REASON = "Send a message to switch to Focused view";
 const OLD_ROW = "Thanks. Summarise what we did.";
 const NEW_ROW = "Now add a tag to it";
 const CHAT_ID = "chat-old-chat-eye";
@@ -91,22 +92,36 @@ function paneTopPadding(page: Page): Promise<number> {
     .evaluate((pane) => Number.parseFloat(getComputedStyle(pane).paddingTop));
 }
 
-test("unfolded opens as the conversation with every old row drawn: no eye, and the pane keeps no top inset for it", async ({
+test("unfolded opens as the conversation with every old row drawn: disabled eye, and the pane keeps no top inset for it", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "unfolded", OLD_ROW, "");
 
-  await expect(eye(page)).toHaveCount(0);
+  await expect(eye(page)).toBeDisabled();
+  await expect(eye(page)).toHaveAccessibleName(REASON);
+  await eye(page).focus();
+  await expect(eye(page)).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveText(REASON);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Space");
+  await eye(page).click({ force: true });
+  await expect(eye(page)).toBeDisabled();
+  // The click leaves the pointer on the eye. Move beyond the tooltip’s hover
+  // area so the next hover must open a new hint.
+  await page.mouse.move(0, 0, { steps: 5 });
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await eye(page).hover();
+  await expect(page.getByRole("tooltip")).toHaveText(REASON);
   await expectDrawn(page, OLD_ROW);
   await expect.poll(() => paneTopPadding(page)).toBe(0);
   await shot(page, testInfo, "unfolded-default");
 });
 
-test("unfolded, then her first message folds it: the eye comes and switches the view both ways", async ({
+test("unfolded, then her first message folds it: the eye enables and switches the view both ways", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "unfolded", OLD_ROW, "");
-  await expect(eye(page)).toHaveCount(0);
+  await expect(eye(page)).toBeDisabled();
 
   await page.evaluate(() =>
     window.__eyeProbe?.hostRecordsSend("Now add a tag to it"),
@@ -140,7 +155,17 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
   await shot(page, testInfo, "after-send-back-in-bots-view");
 });
 
-test("unfolded kept in Detailed view by the person: the pill is there, and leaving it drops the eye", async ({
+test("a card answer enables the eye and its sent reply is visible", async ({
+  page,
+}) => {
+  await openOldChat(page, "unfolded", OLD_ROW, "&card");
+  await expect(eye(page)).toBeDisabled();
+  await page.evaluate(() => window.__eyeProbe?.hostRecordsSend("MySQL"));
+  await expect(eye(page)).toBeEnabled();
+  await expect(page.getByText("Noted: MySQL", { exact: true })).toBeVisible();
+});
+
+test("unfolded kept in Detailed view by the person: the pill is there, and leaving it disables the eye", async ({
   page,
 }, testInfo) => {
   await openOldChat(page, "unfolded", OLD_ROW, "");
@@ -152,7 +177,7 @@ test("unfolded kept in Detailed view by the person: the pill is there, and leavi
 
   await eye(page).click();
 
-  await expect(eye(page)).toHaveCount(0);
+  await expect(eye(page)).toBeDisabled();
   await expectDrawn(page, OLD_ROW);
   await expect.poll(() => paneTopPadding(page)).toBe(0);
   await shot(page, testInfo, "stored-detailed-left");
@@ -231,6 +256,21 @@ test.describe("the phone drawer's Detailed view row, read from the tile's own se
       newBotsDetailed: typeof detailed === "boolean" ? detailed : null,
     };
   }
+
+  test("the disabled drawer row explains how to switch", async ({ page }) => {
+    await openOldChat(page, "unfolded", OLD_ROW, "&menu");
+    const row = item(page, REASON);
+    await expect(row).toBeDisabled();
+    await expect(row).toContainText(REASON);
+    await expect(row).toBeInViewport();
+    await row.focus();
+    await expect(row).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await row.click({ force: true });
+    await expect(row).toBeDisabled();
+    expect((await stored(page)).chat).toBeNull();
+  });
 
   /** Chooses the row from the keyboard, as a person without a pointer does. */
   async function chooseByKeyboard(page: Page, name: string): Promise<void> {

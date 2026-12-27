@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,6 +26,7 @@ import {
 import { nameReason } from "./released-memory-test-support";
 import { SIGN_OUT_ARMS, standSignOutArm } from "./sign-out-arms-test-support";
 import { nextCasePerson } from "./case-person-test-support";
+import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
 
 // Model P, J, L and N through the CLI's real token path: a token session that
 // has ended starts no authn request; a terminal effect is re-checked against the
@@ -78,6 +79,8 @@ const injected = vi.hoisted(() => ({
   onRefresh: null as (() => void) | null,
 }));
 
+const createdStores = vi.hoisted(() => [] as CredentialsMutationStore[]);
+
 vi.mock("../../store/credentials-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../store/credentials-store")>();
@@ -85,6 +88,7 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
     ...actual,
     createCliCredentialsStore: () => {
       const real = actual.createCliCredentialsStore();
+      createdStores.push(real);
       return injected.wrapStore === null ? real : injected.wrapStore(real);
     },
     createStoreBackedRevalidator: (
@@ -279,19 +283,19 @@ const UNREACHABLE_AUTHN = async (): Promise<SignInRotationResult> => ({
 });
 
 afterEach(async () => {
-  for (const handle of handles.splice(0)) handle.dispose();
+  const dir = workDir;
+  workDir = "";
+  const disposables = [...handles.splice(0), ...createdStores.splice(0)];
   injected.wrapStore = null;
   injected.rotate = null;
   injected.onAdopt = null;
   injected.onRefresh = null;
   processReleasedHosts.forgetAll();
-  credentialsFile.path = "";
-  await rm(workDir, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 50,
-  });
+  try {
+    await disposeAndRemoveCredentialsDirectory(dir, disposables);
+  } finally {
+    credentialsFile.path = "";
+  }
 });
 
 describe("a person's sign-in is acquired once their stored host tokens are read", () => {

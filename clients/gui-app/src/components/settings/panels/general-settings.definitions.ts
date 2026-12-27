@@ -241,19 +241,25 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: isAgentFeedbackRowAvailable,
     keywords: ["feedback", "suggestions", "telemetry", "privacy", "sentry"],
   },
-  // Gated on the SELECTED HOST (both `chatAutoArchive.*` methods advertised),
-  // which no shell-level predicate can decide, so it has no entry of its own:
-  // its label and keywords fold into the Agents group, a destination drawn in
-  // every shell (SETTINGS.md, "A result must land somewhere").
-  chatAutoArchive: {
+  askBeforeArchivingBot: {
     kind: "row",
     group: "agents",
-    search: { contributesTo: "agents" },
-    label: "Archive idle agents automatically",
+    search: { anchor: "general-ask-before-archiving-bot" },
+    label: "Ask before archiving a bot",
     description:
-      "Tidy up agents created by other agents once they go quiet. Applies on all your hosts.",
+      "When off, one press archives the bot and removes its triggers and channels.",
     availableWhen: alwaysAvailable,
-    keywords: ["archive", "idle", "inactive", "auto", "cleanup", "timer"],
+    keywords: ["archive", "confirm", "don't ask again"],
+  },
+  askBeforeDeletingBot: {
+    kind: "row",
+    group: "agents",
+    search: { anchor: "general-ask-before-deleting-bot" },
+    label: "Ask before deleting a bot",
+    description:
+      "When off, one press deletes the bot for good and removes its triggers and channels.",
+    availableWhen: alwaysAvailable,
+    keywords: ["delete", "remove", "confirm", "don't ask again"],
   },
   beta: {
     kind: "group",
