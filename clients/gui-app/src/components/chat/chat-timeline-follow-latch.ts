@@ -13,6 +13,7 @@ import type {
   LegendListState,
 } from "@legendapp/list/react";
 import { VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
+import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import type { AppLogFields } from "@/lib/logger";
 import { LIVE_ASSISTANT_ROW_ID } from "@/stores/chats/rendered-messages";
 import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
@@ -827,6 +828,7 @@ type ChatTimelineFollowGrantCause =
   | "reader-end-candidate"
   | "reader-momentum-arrival"
   | "reader-end-reached-before-settle"
+  | "typed-field-left"
   | PassiveReplayCause;
 
 type PassiveReplayCause = "visibility-replay" | "saved-anchor-gone";
@@ -1268,6 +1270,79 @@ function isInFullView(
   const box = target.getBoundingClientRect();
   const top = scrollNode.getBoundingClientRect().top + scrollNode.clientTop;
   return box.top >= top && box.bottom <= top + scrollNode.clientHeight;
+}
+
+/** What the latch keeps of the text field in the transcript that last took
+ *  the caret. Never the field: it can be a secret's, and must go from memory
+ *  with its card. */
+interface TypedField {
+  /** The request card the field answers, or the field itself when it is in
+   *  none. The person is done with the field once this leaves the page. */
+  readonly owner: WeakRef<Element>;
+  /** The content below it when it took the caret, or when the reader last
+   *  started to follow (`contentBelowField`). Taking the caret in a held view,
+   *  only what fits below it in the view. */
+  readonly contentBelowPx: number;
+  /** Follow stopped to keep it in place, and the reader has not moved the
+   *  view since. */
+  readonly held: boolean;
+}
+
+/** How far the foot of `field` stands above the end of the content, less the
+ *  space kept for the message box: the field growing as it is typed in, or
+ *  the message box growing, leaves it unchanged. */
+function contentBelowField(field: HTMLElement, node: HTMLElement): number {
+  return node.scrollHeight - node.scrollTop - fieldFootFromEdge(field, node);
+}
+
+/** From the top of the view to the foot of `field`, plus the space kept for
+ *  the message box at the foot of the view. */
+function fieldFootFromEdge(field: HTMLElement, node: HTMLElement): number {
+  const messageBoxPx = Number.parseFloat(
+    getComputedStyle(node).scrollPaddingBottom,
+  );
+  return (
+    field.getBoundingClientRect().bottom -
+    node.getBoundingClientRect().top -
+    node.clientTop +
+    (Number.isNaN(messageBoxPx) ? 0 : messageBoxPx)
+  );
+}
+
+/** The field `typed` is about, while it has the caret. */
+function focusedField(typed: TypedField | null): HTMLElement | null {
+  const active = document.activeElement;
+  return active instanceof HTMLElement &&
+    isEditableEventTarget(active) &&
+    typed?.owner.deref()?.contains(active) === true
+    ? active
+    : null;
+}
+
+/** Whether content came in below a field the person is typing in, which
+ *  going to the end would carry away: the field is on screen. */
+function endLeavesTypedField(
+  typed: TypedField,
+  field: HTMLElement,
+  node: HTMLElement,
+): boolean {
+  const box = field.getBoundingClientRect();
+  const top = node.getBoundingClientRect().top + node.clientTop;
+  return (
+    box.bottom > top &&
+    box.top < top + node.clientHeight &&
+    contentBelowField(field, node) >
+      typed.contentBelowPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  );
+}
+
+/** Whether the person is done with the field: its card was answered, its
+ *  editor closed, or the caret is outside the transcript. A press on the
+ *  transcript's own text leaves the caret nowhere, which is none of these. */
+function isTypedFieldLeft(typed: TypedField, node: HTMLElement): boolean {
+  if (typed.owner.deref()?.isConnected !== true) return true;
+  const active = document.activeElement;
+  return active !== null && active !== document.body && !node.contains(active);
 }
 
 /** Whether a nested scroller between the wheel's target and the transcript
@@ -2361,6 +2436,7 @@ export function useChatTimelineFollowLatch(
   // The press's own release is not reliable evidence on its own: it can be
   // delivered to another element entirely, so every clear below stands for it.
   const pressIsDownRef = useRef(false);
+  const typedFieldRef = useRef<TypedField | null>(null);
   const readerEndCandidateRef = useRef<ReaderEndCandidate | null>(null);
   const shortReaderGestureRef = useRef<number | null>(null);
   // From a touch lift until the next reader input or owned navigation: the
@@ -2656,6 +2732,9 @@ export function useChatTimelineFollowLatch(
       const keepLanding =
         reason === "touch-contact" ? readerLandingOffsetRef.current : null;
       if (permissionRef.current) return false;
+      if (reason === "move" && typedFieldRef.current !== null) {
+        typedFieldRef.current = { ...typedFieldRef.current, held: false };
+      }
       const cancelled = hasCurrentReaderAnchor() && moveOwnerGeneration();
       readerLandingOffsetRef.current = keepLanding;
       noteReaderAnchorActivity();
@@ -2938,6 +3017,17 @@ export function useChatTimelineFollowLatch(
       if (isFollowing) {
         readerAnchorTravelRef.current = null;
         moveOwnerGeneration();
+        const typed = typedFieldRef.current;
+        const field = focusedField(typed);
+        const node = listRef.current?.getScrollableNode();
+        typedFieldRef.current =
+          typed !== null && field !== null && node
+            ? {
+                ...typed,
+                contentBelowPx: contentBelowField(field, node),
+                held: false,
+              }
+            : null;
       }
       readerAnchorStore.publish({ detached: !isFollowing, capture: null });
       if (!isFollowing) noteReaderAnchorActivity();
@@ -2947,6 +3037,7 @@ export function useChatTimelineFollowLatch(
     [
       cancelActiveCorrection,
       isTailOutsideList,
+      listRef,
       moveOwnerGeneration,
       noteReaderAnchorActivity,
       readerAnchorStore,
@@ -3506,6 +3597,25 @@ export function useChatTimelineFollowLatch(
     [isReattachSuppressed, isTailOutsideList, listRef],
   );
 
+  // Puts a field the person types in back where it stood with the view at the
+  // end and nothing yet come in below it.
+  const keepTypedFieldInPlace = useCallback(
+    (typed: TypedField, field: HTMLElement, node: HTMLElement): void => {
+      const moved =
+        fieldFootFromEdge(field, node) +
+        typed.contentBelowPx -
+        node.clientHeight;
+      if (Math.abs(moved) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX) return;
+      const top = node.scrollTop + moved;
+      moveChatTimelineScroller(node, top, () => {
+        node.scrollTop = top;
+      });
+      // The write is announced as the app's, which ends a hold.
+      typedFieldRef.current = typed;
+    },
+    [],
+  );
+
   const startEndCorrection = useCallback(
     (list: LegendListRef, node: HTMLElement): void => {
       // Every automatic correction starts here, after its caller has judged
@@ -3513,6 +3623,28 @@ export function useChatTimelineFollowLatch(
       // is written or queued, and the correction is owed.
       if (isLayoutHeld()) {
         owedCorrectionRef.current = true;
+        return;
+      }
+      // A person typing in the transcript stays where they type, as a reader
+      // who scrolled up does.
+      const typed = typedFieldRef.current;
+      const field = focusedField(typed);
+      if (
+        typed !== null &&
+        field !== null &&
+        endLeavesTypedField(typed, field, node)
+      ) {
+        // The list may hold an end command, or still be opening at the end:
+        // both are retired before they can write. Finishing the opening
+        // releases a scroll report, which is not the reader's.
+        const retired = ownerGenerationRef.current;
+        moveOwnerGeneration();
+        publishingDepartureRef.current = true;
+        list.retireReaderAnchor(retired);
+        publishingDepartureRef.current = false;
+        keepTypedFieldInPlace(typed, field, node);
+        setExplicitFollowIntent(false);
+        typedFieldRef.current = { ...typed, held: true };
         return;
       }
       const correction = createActiveCorrection();
@@ -3619,9 +3751,12 @@ export function useChatTimelineFollowLatch(
       cancelActiveCorrection,
       createActiveCorrection,
       isLayoutHeld,
+      keepTypedFieldInPlace,
+      moveOwnerGeneration,
       noteViewRead,
       noteViewportGrowthClamp,
       publishUnannouncedDeparture,
+      setExplicitFollowIntent,
       supersedePendingEndCorrection,
     ],
   );
@@ -4738,6 +4873,31 @@ export function useChatTimelineFollowLatch(
     ],
   );
 
+  // A held field the person is done with lets the chat follow again. Until
+  // then the reader's anchor holds the view, once it can be taken: the rows
+  // that came in may still be being measured.
+  const maintainTypedFieldHold = useCallback(
+    (node: HTMLElement): void => {
+      const typed = typedFieldRef.current;
+      if (typed?.held !== true || isLayoutHeld()) return;
+      if (isTypedFieldLeft(typed, node)) {
+        if (isReattachSuppressed?.() !== true) grantFollow("typed-field-left");
+        return;
+      }
+      const field = focusedField(typed);
+      if (field !== null && !hasCurrentReaderAnchor()) {
+        keepTypedFieldInPlace(typed, field, node);
+      }
+    },
+    [
+      grantFollow,
+      hasCurrentReaderAnchor,
+      isLayoutHeld,
+      isReattachSuppressed,
+      keepTypedFieldInPlace,
+    ],
+  );
+
   const maintainFollow = useCallback((): void => {
     const list = listRef.current;
     const node = list?.getScrollableNode();
@@ -4776,8 +4936,9 @@ export function useChatTimelineFollowLatch(
     if (followReaderEndArrivalOnRead(node, geometry)) return;
     if (followReachedReaderEnd(list, node)) return;
     if (followReaderMomentumArrival(node, momentumArrived)) return;
-    if (!permissionRef.current) return;
     if (isCorrectionSuppressed?.() === true) return;
+    maintainTypedFieldHold(node);
+    if (!permissionRef.current) return;
     // Reader/free-navigation intent published before its native scroll
     // report, or a finger still on the transcript: starting a correction here
     // would inherit that gesture's generation and then mask the departure as
@@ -4811,6 +4972,7 @@ export function useChatTimelineFollowLatch(
     forgetCollapsedView,
     isCorrectionSuppressed,
     listRef,
+    maintainTypedFieldHold,
     noteOwedDeparture,
     noteObservedTravel,
     noteReaderMomentum,
@@ -5499,6 +5661,18 @@ export function useChatTimelineFollowLatch(
       tabPendingTimer = window.setTimeout(clearTabPending, 0);
     };
     const handleFocusIn = (event: FocusEvent): void => {
+      const { target } = event;
+      if (target instanceof HTMLElement && isEditableEventTarget(target)) {
+        const held = typedFieldRef.current?.held === true;
+        typedFieldRef.current = {
+          owner: new WeakRef(target.closest("[data-request-card]") ?? target),
+          // A held view stands above the end, and stays there.
+          contentBelowPx: held
+            ? node.clientHeight - fieldFootFromEdge(target, node)
+            : contentBelowField(target, node),
+          held,
+        };
+      }
       if (!tabPending) return;
       clearTabPending();
       if (concealedRef.current || node.clientHeight <= 0) return;
