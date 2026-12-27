@@ -47,7 +47,7 @@ export function WebhookCard(props: {
         <Zap aria-hidden className="size-3.5" />
         {props.heading}
       </p>
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3 @max-[8rem]:flex-col @max-[8rem]:items-start @max-[8rem]:gap-1">
         <span
           aria-hidden
           className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-foreground/8"
@@ -56,7 +56,7 @@ export function WebhookCard(props: {
         </span>
         <div
           data-chat-find-unit={proposalFindUnitId(props.blockId)}
-          className="min-w-0 flex-1 wrap-anywhere"
+          className="min-w-0 flex-1 wrap-anywhere @max-[8rem]:w-full"
         >
           <p className="m-0 flex min-w-0 flex-wrap items-baseline gap-x-2">
             <span className="min-w-0 font-medium">{props.name}</span>
