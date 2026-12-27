@@ -9440,14 +9440,14 @@ function buildChatSessionStore(
       /** Rows rewritten since that joined the running turn. */
       joinedRewrites: Set<number> | null;
       wait: HydrationRequest | null;
-      partDeadline?: number;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
-    // Byte progress extends only this wait. Keep sentAt and the original
+    // The admission or transfer lease owns a parts read. Keep sentAt and the original
     // write marks for judging whether the answer is still authoritative.
     const deadlineOf = (request: HydrationRequest): number =>
-      hydrationRequestMarks.get(request.requestId)?.partDeadline ??
-      request.deadline;
+      partLease && hydrationRequestMarks.has(request.requestId)
+        ? Infinity
+        : request.deadline;
 
     // The answer can still come, and the index can judge it. What tracked its
     // rows is gone.
@@ -9563,6 +9563,7 @@ function buildChatSessionStore(
       requestId: string,
     ): HydrationRequestMark | undefined => {
       const mark = hydrationRequestMarks.get(requestId);
+      partRetries.done(requestId);
       hydrationRequestMarks.delete(requestId);
       return mark;
     };
@@ -9918,6 +9919,12 @@ function buildChatSessionStore(
      * which is no worse than the behaviour this replaces.
      */
     type PartChannel = "skeletonChunk" | "accumulatedChanges";
+    // A successor already received can wait behind a large state change.
+    // Its bytes and any missing predecessor have their own bounded leases.
+    const partChannels = new Map<
+      number,
+      { epoch: number; kind: PartChannel }
+    >();
     const partDeadlines = new Map<PartChannel, number>();
     const partWait = (
       channel: PartChannel | undefined,
@@ -9926,13 +9933,18 @@ function buildChatSessionStore(
       if (!partLease) return completionWait();
       const now = performance.now();
       const until = now + completionWait();
-      let deadline = until;
+      let deadline = Infinity;
       for (const key of ["skeletonChunk", "accumulatedChanges"] as const) {
         const missing =
           key === "skeletonChunk"
             ? !get().transcriptWindow.skeletonComplete
             : summariesIncomplete();
-        if (!missing) {
+        if (
+          !missing ||
+          Array.from(partChannels.values()).some(
+            (c) => c.kind === key && c.epoch === get().transcriptWindow.epoch,
+          )
+        ) {
           partDeadlines.delete(key);
           continue;
         }
@@ -9943,6 +9955,9 @@ function buildChatSessionStore(
           partDeadlines.set(key, until);
         deadline = Math.min(deadline, partDeadlines.get(key) ?? until);
       }
+      // A deferred snapshot can still owe its first completeness check.
+      if (!Number.isFinite(deadline) && !chunkedDeliveryIncomplete())
+        return completionWait();
       return Math.max(0, deadline - now);
     };
     const armStreamCompletionWatchdog = (input: {
@@ -9994,42 +10009,41 @@ function buildChatSessionStore(
       // The open repair owns the timeout. Otherwise a still-expired summary
       // re-arms on every skeleton fragment and exhausts the entire budget.
       if (partLease && recovery.hasOpenResnapshot(epoch)) return;
-      streamCompletionTimer = window.setTimeout(
-        () => {
-          streamCompletionTimer = null;
-          if (disposed || !windowedLine) return;
-          // A stream belonging to a coordinate space this client has left says
-          // nothing about the one it is in now.
-          if (get().transcriptWindow.epoch !== epoch) return;
-          if (!chunkedDeliveryIncomplete()) return;
-          if (
-            partLease &&
-            (streamClient === null || recovery.hasOpenResnapshot(epoch))
-          )
-            return;
-          const spent =
-            watchdogRestreamsForEpoch?.epoch === epoch
-              ? watchdogRestreamsForEpoch.count
-              : 0;
-          if (spent >= MAX_WATCHDOG_RESTREAMS_PER_EPOCH) {
-            // Past the budget it stops asking and leaves the partial state -
-            // and the ledger says so: the epoch's open recovery entries move to
-            // the ABANDONED terminal, rendered-but-degraded via the existing
-            // surfaces rather than silently reading as still-in-flight. The
-            // planner keeps running over whatever the partial skeleton
-            // delivered; abandonment is about streams nothing will re-ask for.
-            recovery.abandonEpochRecovery(epoch);
-            return;
-          }
-          if (!partLease) {
-            watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
-            requestResnapshotOnceForEpoch(epoch);
-          } else if (requestResnapshotOnceForEpoch(epoch)) {
-            watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
-          }
-        },
-        partWait(input.channel, input.restartDeadline),
-      );
+      const delay = partWait(input.channel, input.restartDeadline);
+      if (!Number.isFinite(delay)) return;
+      streamCompletionTimer = window.setTimeout(() => {
+        streamCompletionTimer = null;
+        if (disposed || !windowedLine) return;
+        // A stream belonging to a coordinate space this client has left says
+        // nothing about the one it is in now.
+        if (get().transcriptWindow.epoch !== epoch) return;
+        if (!chunkedDeliveryIncomplete()) return;
+        if (
+          partLease &&
+          (streamClient === null || recovery.hasOpenResnapshot(epoch))
+        )
+          return;
+        const spent =
+          watchdogRestreamsForEpoch?.epoch === epoch
+            ? watchdogRestreamsForEpoch.count
+            : 0;
+        if (spent >= MAX_WATCHDOG_RESTREAMS_PER_EPOCH) {
+          // Past the budget it stops asking and leaves the partial state -
+          // and the ledger says so: the epoch's open recovery entries move to
+          // the ABANDONED terminal, rendered-but-degraded via the existing
+          // surfaces rather than silently reading as still-in-flight. The
+          // planner keeps running over whatever the partial skeleton
+          // delivered; abandonment is about streams nothing will re-ask for.
+          recovery.abandonEpochRecovery(epoch);
+          return;
+        }
+        if (!partLease) {
+          watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
+          requestResnapshotOnceForEpoch(epoch);
+        } else if (requestResnapshotOnceForEpoch(epoch)) {
+          watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
+        }
+      }, delay);
     };
 
     let hydrationRequestTimer: number | null = null;
@@ -10056,7 +10070,7 @@ function buildChatSessionStore(
       mark: HydrationRequestMark,
       now: number,
     ): RecoveryRangeEntry | undefined =>
-      now < (mark.partDeadline ?? mark.sentAt + readWait())
+      partLease !== null || now < mark.sentAt + readWait()
         ? recovery.range(id)
         : undefined;
 
@@ -10451,6 +10465,7 @@ function buildChatSessionStore(
         }
         if (interviewEpoch !== null)
           retireRangeRead(id, "reset", recovery.range(id)?.declaration ?? null);
+        partRetries.done(id);
         hydrationRequestMarks.delete(id);
       }
       if (keep.size === 0) observedTurnWriteMarks.clear();
@@ -10550,6 +10565,8 @@ function buildChatSessionStore(
       }
       clearInFlightHydration();
       inFlightHydrationRequest = request;
+      // Parts use admission followed by the shared transfer or gap lease.
+      if (partLease) return;
       const deadline = deadlineOf(request);
       hydrationRequestTimer = window.setTimeout(
         () => {
@@ -10622,6 +10639,10 @@ function buildChatSessionStore(
       return true;
     };
 
+    const overlapExpiry = (wait: HydrationRequest, sentAt: number): number =>
+      partLease
+        ? Infinity
+        : Math.min(wait.deadline, sentAt + UPCOMING_READ_SUPPRESS_MS);
     const upcomingReadOverlap = (
       id: string,
       mark: HydrationRequestMark,
@@ -10634,10 +10655,7 @@ function buildChatSessionStore(
       const { range, transcript, now } = target;
       const { sentAt, write, partialRewrites, wait } = mark;
       if (wait === null) return null;
-      const expiresAt = Math.min(
-        wait.deadline,
-        sentAt + UPCOMING_READ_SUPPRESS_MS,
-      );
+      const expiresAt = overlapExpiry(wait, sentAt);
       if (
         partialRewrites !== null ||
         expiresAt <= now ||
@@ -10705,7 +10723,7 @@ function buildChatSessionStore(
       // Wake for a covering read or work still unsent. When this send
       // completes coverage, its normal deadline owns recovery. Repeatedly
       // waking for each other's expiry would alternate lost reads forever.
-      if (visibleGaps.length !== 1) {
+      if (visibleGaps.length !== 1 && Number.isFinite(suppressUntil)) {
         clearUpcomingRead();
         upcomingReadTimer = window.setTimeout(
           () => {
@@ -11339,8 +11357,9 @@ function buildChatSessionStore(
             !disposed &&
             mark.connectionEpoch === connectionEpoch &&
             hydrationRequestMarks.get(request.requestId) === mark &&
-            mark.partDeadline === undefined,
+            recovery.range(request.requestId) !== undefined,
           () => client.requestTranscriptRange(payload),
+          () => get().retryKeepingTranscript(),
         );
       }
       client.requestTranscriptRange(payload);
@@ -11436,6 +11455,7 @@ function buildChatSessionStore(
           if (evicted?.viewportRead === true) evictedViewportRead = true;
           if (evicted?.followsRunningTurn !== true) evictedFollowTurn = false;
           retireRangeRead(entry.requestId, "evicted", entry.declaration);
+          partRetries.done(entry.requestId);
           hydrationRequestMarks.delete(entry.requestId);
           clearPassiveRetry(entry.requestId);
           reconsiderPassiveRead(entry);
@@ -11501,7 +11521,7 @@ function buildChatSessionStore(
         status: "awaiting",
         interviewProgress: undefined,
       });
-      if (previousAttempts === 0) armPassiveRetry(request);
+      if (!partLease && previousAttempts === 0) armPassiveRetry(request);
       // A contiguous replacement spends the retry for every pending row it
       // covers. Losing this request must not grant an extra read to a sibling.
       for (
@@ -18621,7 +18641,12 @@ function buildChatSessionStore(
                 confirmParts = ack;
                 confirmSeatedParts();
               },
-              continuation: (epoch, kind) => {
+              taking: (through) => {
+                for (const key of partChannels.keys())
+                  if (key <= through) partChannels.delete(key);
+              },
+              continuation: (epoch, kind, through) => {
+                partChannels.set(through, { epoch, kind });
                 if (get().transcriptWindow.epoch === epoch)
                   armStreamCompletionWatchdog({
                     channel: kind,
@@ -18629,18 +18654,25 @@ function buildChatSessionStore(
                     restartDeadline: true,
                   });
               },
-              progress: (id) => {
-                partRetries.done(id);
-                const mark = hydrationRequestMarks.get(id);
-                if (mark?.connectionEpoch === connectionEpoch)
-                  mark.partDeadline = performance.now() + readWait();
-              },
+              progress: (id) => partRetries.done(id),
+              repairStarted: clearResnapshotRequestTimer,
+              cancelled: guarded((id: string) => {
+                const mark = takeHydrationRequestMark(id);
+                if (!mark) return;
+                const entry = recovery.closeRange(id);
+                if (inFlightHydrationRequest?.requestId === id)
+                  clearInFlightHydration();
+                if (pendingTail?.requestId === id) pendingTail = null;
+                reconsiderPassiveRead(entry);
+                requestPlannedHydration();
+              }),
               closed: (lease) => {
                 if (partLease === lease) {
                   partLease = null;
                   confirmParts = null;
                   partRetries.close();
                   partDeadlines.clear();
+                  partChannels.clear();
                 }
               },
               opened: (lease) => {

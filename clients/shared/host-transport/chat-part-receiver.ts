@@ -25,6 +25,7 @@ export interface ChatPartDestination {
   // and schema copies for the full projected size, including held pieces.
   readonly reserveDecode: (projectedBytes: number) => (() => void) | null;
   readonly afterCommit?: (ack: () => void) => void;
+  readonly cancelled?: (requestId: string) => void;
   readonly progress?: (purpose: ChatPartPurpose) => void;
   // Returning true acknowledges the store transaction, not just byte receipt.
   readonly commit: (
@@ -134,6 +135,9 @@ class ChatPartReceiver implements ChatPartReservation {
           throw new Error("Missing chat state");
         this.transfers.delete(packet.transfer);
         this.send({ type: "cancelAck", generation, transfer: packet.transfer });
+        const purpose = pending?.assembly.begin.purpose;
+        if (!this.dead && purpose && "requestId" in purpose)
+          this.destination.cancelled?.(purpose.requestId);
         break;
       }
     }
@@ -235,8 +239,9 @@ class ChatPartReceiver implements ChatPartReservation {
     const purpose = t.assembly.begin.purpose;
     if (
       t.assembly.contiguous > previous &&
-      (purpose.type !== "state" ||
-        (this.staged !== null && purpose.first === this.staged + 1))
+      (!("through" in purpose) ||
+        this.staged === null ||
+        purpose.through > this.staged)
     )
       this.destination.progress?.(purpose);
     this.send({

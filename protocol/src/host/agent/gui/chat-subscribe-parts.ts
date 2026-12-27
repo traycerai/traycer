@@ -51,7 +51,12 @@ const purpose = lazySchema(() =>
     // Every subsequent snapshot, including an auxiliary refresh, is a
     // single state effect captured after through - 1. It cannot skip an
     // independent action or overwrite a later publication.
-    z.strictObject({ type: z.literal("resnapshot"), through: id }),
+    z.strictObject({
+      type: z.literal("resnapshot"),
+      through: id,
+      // Only a promised index rebuild can assume the pending repair lease.
+      rebuild: z.literal(true).optional(),
+    }),
     z.strictObject({ type: z.literal("opening"), at: count }),
     // The store must own the correct deadline before the answer is complete.
     z.strictObject({

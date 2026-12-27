@@ -443,3 +443,75 @@ it("keeps a successor encoded until ordered and reserves the expanded size even 
   expect(c.restart).toHaveBeenCalledOnce();
   c.chat.close();
 });
+
+it("recovers a seeded mix of lost, late and duplicate fragments or restarts once", () => {
+  vi.useFakeTimers();
+  try {
+    let seed = 24791,
+      complete = 0,
+      restarted = 0;
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let trial = 0; trial < 48; trial++) {
+      const c = client(true);
+      const transfers = [0, 1, 2, 3].map((i) =>
+        parts(
+          i + 1,
+          i === 0
+            ? { type: "snapshot", through: 0 }
+            : { type: "state", first: i, through: i },
+          [
+            {
+              slot: i + 1,
+              held: false,
+              bytes: encoder.encode(
+                JSON.stringify(i === 0 ? snapshot() : change),
+              ),
+            },
+          ],
+        ),
+      );
+      const schedule = transfers
+        .flatMap((t) => t.frames)
+        .flatMap((f) =>
+          random() < 0.23
+            ? []
+            : Array.from({ length: random() < 0.5 ? 2 : 1 }, () => ({
+                f,
+                at: random(),
+              })),
+        )
+        .sort((a, b) => a.at - b.at);
+      for (const item of schedule) c.deliver({ frames: [item.f] });
+      vi.advanceTimersByTime(40000);
+      // Retry the immutable transfer on one half of schedules. In the
+      // other half a final probe must expose even a wholly lost last state.
+      if (trial % 2 === 0) for (const t of transfers) c.deliver(t);
+      c.signal({ type: "probe", bootstrap: 1, through: 3 });
+      vi.advanceTimersByTime(300001);
+      const expected = [
+        "snapshot",
+        "skeletonChunk1",
+        "skeletonChunk2",
+        "skeletonChunk3",
+      ];
+      expect(c.committed).toEqual(expected.slice(0, c.committed.length));
+      if (c.committed.length === 4) {
+        expect(c.restart).not.toHaveBeenCalled();
+        expect(c.controls()).toContainEqual({ ...applied, through: 3 });
+        complete++;
+      } else {
+        expect(c.restart).toHaveBeenCalledOnce();
+        expect(c.close).toHaveBeenCalledOnce();
+        restarted++;
+      }
+      c.chat.close();
+    }
+    expect(complete).toBeGreaterThanOrEqual(24);
+    expect(restarted).toBeGreaterThan(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

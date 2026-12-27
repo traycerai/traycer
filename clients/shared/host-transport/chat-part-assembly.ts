@@ -143,6 +143,12 @@ function decode(
       requireProof(
         frame.kind === "snapshot" && frame.snapshot.chat.id === scope.chatId,
       );
+      // A producer must decline before begin if the bootstrap would
+      // need its own post-Applied continuation to seat the tail.
+      if (begin.purpose.type === "snapshot" && frame.snapshot.rowCount > 0)
+        requireProof(frame.snapshot.tail.fromOrdinal < frame.snapshot.rowCount);
+      if (begin.purpose.type === "resnapshot" && begin.purpose.rebuild)
+        requireProof(frame.snapshot.indexRevision === null);
       break;
     case "opening":
       requireProof(

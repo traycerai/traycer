@@ -18,11 +18,15 @@ interface Owner {
   readonly accepted: () => number;
   readonly opened: (lease: ChatPartLease) => void;
   readonly closed: (lease: ChatPartLease) => void;
+  readonly cancelled: (id: string) => void;
+  readonly repairStarted: () => void;
   readonly progress: (requestId: string) => void;
   readonly afterCommit: (ack: () => void) => void;
+  readonly taking: (through: number) => void;
   readonly continuation: (
     epoch: number,
     kind: "skeletonChunk" | "accumulatedChanges",
+    through: number,
   ) => void;
 }
 
@@ -32,6 +36,7 @@ function admit(owner: Owner): ChatPartDestination["commit"] {
   return (frame, purpose, apply) => {
     if (!owner.current()) return false;
     const before = owner.accepted();
+    if ("through" in purpose) owner.taking(purpose.through);
     apply();
     if (!owner.current()) return false;
     return (
@@ -53,10 +58,16 @@ export function bindChatPartDelivery(owner: Owner): ChatPartReader {
       reserveDecode: lease.reserveDecode,
       commit,
       afterCommit: owner.afterCommit,
+      cancelled: owner.cancelled,
       progress: (p) => {
         if (!owner.current()) return;
+        if (p.type === "resnapshot" && p.rebuild) owner.repairStarted();
         if (p.type === "state" && p.continuation)
-          owner.continuation(p.continuation.epoch, p.continuation.kind);
+          owner.continuation(
+            p.continuation.epoch,
+            p.continuation.kind,
+            p.through,
+          );
         if (p.type === "range" || p.type === "repair")
           owner.progress(p.requestId);
       },
@@ -72,16 +83,26 @@ export function bindChatPartDelivery(owner: Owner): ChatPartReader {
 // owns repairs. Closing the lease also cancels unadmitted requests.
 export class ChatReadRetries {
   private readonly timers = new Map<string, number>();
-  watch(id: string, valid: () => boolean, send: () => void): void {
+  watch(
+    id: string,
+    valid: () => boolean,
+    send: () => void,
+    expire: () => void,
+  ): void {
     let attempts = 0;
     const retry = () => {
       this.timers.delete(id);
       if (!valid()) return;
-      if (++attempts < 2) this.timers.set(id, window.setTimeout(retry, 30_000));
+      if (++attempts === 3) {
+        expire();
+        return;
+      }
+      this.timers.set(id, window.setTimeout(retry, 30_000));
       send();
     };
     this.done(id);
-    this.timers.set(id, window.setTimeout(retry, 30_000));
+    // The first wait includes ten seconds of queueing as well as one RTT.
+    this.timers.set(id, window.setTimeout(retry, 40_000));
   }
   done(id: string): void {
     const timer = this.timers.get(id);
