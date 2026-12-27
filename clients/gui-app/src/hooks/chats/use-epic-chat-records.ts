@@ -368,6 +368,26 @@ function applyChatRecordAnswer(
   }
 }
 
+// Match the computer's listCloudChats projection. Only a known unwritten
+// thread with a parent and no anchor evidence can state that it has no
+// anchor. Older rows may leave either fact unknown.
+function poolAnchorMessageId(
+  row: ChatRecordSummaryV116,
+): string | null | undefined {
+  if (row.anchorMessageId !== undefined) return row.anchorMessageId;
+  if (
+    row.firstMessageAt === null &&
+    row.chatKind === "thread" &&
+    row.threadOf !== undefined &&
+    (row.external
+      ? row.threadOf === row.parentChatId
+      : Boolean(row.parentChatId)) &&
+    row.anchorAt === undefined
+  )
+    return null;
+  return undefined;
+}
+
 /**
  * Feeds the epic session's record table from the host's chat registry.
  *
@@ -743,7 +763,7 @@ export function useEpicSyncChatRecords(
       threadOf: row.threadOf,
       oldHistory: row.oldHistory,
       firstMessageAt: row.firstMessageAt,
-      anchorMessageId: row.anchorMessageId,
+      anchorMessageId: poolAnchorMessageId(row),
       identity: {
         taskId: epicId,
         chatId: row.chatId,

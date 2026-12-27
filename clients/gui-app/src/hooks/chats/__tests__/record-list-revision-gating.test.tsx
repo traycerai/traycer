@@ -2636,6 +2636,16 @@ describe("publication targets follow the real chat-record revision", () => {
     fixture.handle.dispose();
     fixture = createFixture(false, pool);
     handleHostIds.set(fixture.handle, pool.hostId);
+    const thread = (fields: Partial<ChatRow>) =>
+      chatRow({
+        chatKind: "thread",
+        threadOf: "shared",
+        parentChatId: "shared",
+        ownerUserId: "teammate",
+        origin: "foreign",
+        visibility: "task",
+        ...fields,
+      });
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: null,
@@ -2649,6 +2659,16 @@ describe("publication targets follow the real chat-record revision", () => {
           ownerUserId: "teammate",
           origin: "foreign",
         }),
+        thread({ chatId: "empty", firstMessageAt: null }),
+        thread({ chatId: "written", firstMessageAt: 2 }),
+        thread({
+          chatId: "anchored",
+          firstMessageAt: null,
+          anchorMessageId: "message",
+          anchorAt: 1,
+        }),
+        thread({ chatId: "legacy" }),
+        thread({ chatId: "time-only", firstMessageAt: null, anchorAt: 1 }),
       ],
     });
     const { result } = renderHook(
@@ -2660,7 +2680,7 @@ describe("publication targets follow the real chat-record revision", () => {
       { wrapper: fixture.Wrapper },
     );
     await vi.waitFor(() => {
-      expect(result.current.records).toHaveLength(2);
+      expect(result.current.records).toHaveLength(7);
       expect(result.current.team.status).not.toBe("pending");
     });
     expect(
@@ -2670,6 +2690,11 @@ describe("publication targets follow the real chat-record revision", () => {
     expect(
       result.current.team.bots.map((bot) => bot.chat.identity.chatId),
     ).toEqual(["shared"]);
+    expect(
+      result.current.team.bots[0]?.threads
+        .map((row) => row.identity.chatId)
+        .sort(),
+    ).toEqual(["anchored", "legacy", "time-only", "written"]);
   });
 
   it("withholds the cached pool rows after a viewer change and failed refresh", async () => {
