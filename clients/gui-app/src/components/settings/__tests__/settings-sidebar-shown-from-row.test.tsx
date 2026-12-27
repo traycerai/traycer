@@ -401,6 +401,13 @@ vi.mock("@/hooks/environment/use-host-environment-labels", async () => {
 vi.mock("@/components/layout/sidebar-artwork", () => ({
   SidebarArtwork: () => null,
 }));
+// This harness has no search box or connector session.
+vi.mock(
+  "@/components/settings/environment/use-connector-search-entries",
+  () => ({
+    useConnectorSearchEntries: () => null,
+  }),
+);
 vi.mock("@/components/settings/settings-search-box", () => ({
   SettingsSearch: () => null,
 }));
