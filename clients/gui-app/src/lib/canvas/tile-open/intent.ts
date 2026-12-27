@@ -291,6 +291,7 @@ const TILE_CATEGORY_BY_KIND: Record<TileKindId, TileCategory> = {
   "snapshot-diff": "content",
   "managed-command-output": "content",
   "comm-graph": "content",
+  "bots-depth": "content",
   "published-chat": "content",
   "pr-detail": "content",
   "pr-diff": "content",

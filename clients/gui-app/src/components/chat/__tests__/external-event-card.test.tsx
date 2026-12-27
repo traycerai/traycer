@@ -192,7 +192,7 @@ describe("<UserMessageBody /> on an event a trigger brought", () => {
 
     expect(openLink).toHaveBeenCalledExactlyOnceWith(
       "https://sentry.example/issues/42",
-      "markdown",
+      "service",
       expect.anything(),
     );
   });
@@ -349,7 +349,7 @@ describe("<UserMessageBody /> on a PagerDuty incident", () => {
 
     expect(openLink).toHaveBeenCalledExactlyOnceWith(
       INCIDENT.url,
-      "markdown",
+      "service",
       expect.anything(),
     );
     expect(screen.queryByText(/^Trigger/)).toBeNull();

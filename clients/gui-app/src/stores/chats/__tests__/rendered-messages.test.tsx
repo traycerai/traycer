@@ -26,6 +26,7 @@ import type {
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import { collectAssistantReplyText } from "@/lib/chat/collect-assistant-reply-text";
 import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
+import { courierBotDoing } from "@/components/courier/courier-bot-doing";
 import {
   transcriptShowsWorkingRow,
   useRenderedMessages,
@@ -859,6 +860,184 @@ describe("useRenderedMessages", () => {
     ]);
     expect(notice.parentId).toBeNull();
   });
+
+  function renderBotStep(
+    harnessId: AgentSender["harnessId"],
+    block: ContentBlock,
+  ) {
+    const turnId = "turn1";
+    const assistant = {
+      ...assistantMessage(turnId, 1000),
+      sender: { ...ASSISTANT_SENDER, harnessId },
+      blocks: [block],
+    };
+    const driver = renderRenderedMessages({
+      messages: [assistant],
+      activeTurn: { ...RUNNING_ACTIVE_TURN, harnessId, turnId },
+      runStatus: "running",
+    });
+    return {
+      step: () => courierBotDoing(driver.result.current, turnId, () => "agent"),
+      detail: () => driver.result.current[0].segments[0],
+      replace: (next: ContentBlock) =>
+        driver.patch({ messages: [{ ...assistant, blocks: [next] }] }),
+      endTurn: () =>
+        driver.patch({
+          activeTurn: null,
+          runStatus: "idle",
+          events: [
+            {
+              eventId: `event:turn.completed:${turnId}`,
+              type: "turn.completed",
+              timestamp: 1002,
+              clientActionId: null,
+              actor: null,
+              message: "Turn completed.",
+              turnId,
+              messageId: null,
+              queueItemId: null,
+              approvalId: null,
+              blockId: null,
+              severity: "info",
+              metadata: null,
+            },
+          ],
+        }),
+    };
+  }
+
+  it.each([
+    {
+      harnessId: "opencode",
+      blockId: "opencode-retry:sess-1",
+      retryTitle: "The model is retrying",
+      retryMessage:
+        "The model did not accept the request, so it is being sent again (attempt 1). The reply starts once it goes through.",
+      finishedTitle: "The retry has ended",
+      finishedMessage: "The request went through, or the turn ended.",
+    },
+    {
+      harnessId: "claude",
+      blockId: "claude-api-retry:turn1",
+      retryTitle: "Claude Code is retrying the API request",
+      retryMessage: "Attempt 1 of 3 after HTTP 529; retrying in 500 ms.",
+      finishedTitle: "Claude Code API retry finished",
+      finishedMessage: "The request resumed or the turn ended.",
+    },
+  ] as const)(
+    "shows a streaming $harnessId retry in the bot window and stops when it completes",
+    ({
+      harnessId,
+      blockId,
+      retryTitle,
+      retryMessage,
+      finishedTitle,
+      finishedMessage,
+    }) => {
+      const block = {
+        type: "text" as const,
+        blockId,
+        status: "streaming" as const,
+        timestamp: 1000,
+        parentBlockId: null,
+        text: `${retryTitle}\n\n${retryMessage}`,
+        providerNotice: {
+          harnessId,
+          noticeKind: "harness_message" as const,
+          tone: "warning" as const,
+          title: retryTitle,
+          message: retryMessage,
+          details: [],
+          metadata: null,
+        },
+      };
+      const bot = renderBotStep(harnessId, block);
+      expect(bot.detail()).toMatchObject({
+        kind: "provider_notice",
+        status: "streaming",
+        tone: "warning",
+        title: retryTitle,
+        message: retryMessage,
+        details: [],
+      });
+      expect(bot.detail()).not.toHaveProperty("presentation");
+      expect(bot.step()).toBe("retrying");
+
+      bot.replace({
+        ...block,
+        status: "completed",
+        timestamp: 1001,
+        text: `${finishedTitle}\n\n${finishedMessage}`,
+        providerNotice: {
+          ...block.providerNotice,
+          tone: "info",
+          title: finishedTitle,
+          message: finishedMessage,
+        },
+      });
+      expect(bot.detail()).toMatchObject({
+        kind: "provider_notice",
+        status: "completed",
+        title: finishedTitle,
+        message: finishedMessage,
+      });
+      expect(bot.step()).toBe("working");
+    },
+  );
+
+  it.each([
+    {
+      harnessId: "pi",
+      retryMessage:
+        "Provider overloaded — Pi is retrying automatically (attempt 1/3, next in 1s): Rate limited",
+    },
+    {
+      harnessId: "omp",
+      retryMessage:
+        "Provider error — omp is retrying automatically (attempt 1/3, next in 1s): Rate limited",
+    },
+  ] as const)(
+    "shows $harnessId retry progress in the bot window and keeps the detailed error",
+    ({ harnessId, retryMessage }) => {
+      const block = {
+        type: "error" as const,
+        blockId: "retry:turn1:1",
+        status: "errored" as const,
+        timestamp: 1000,
+        message: retryMessage,
+        recoverable: true,
+        code: RETRY_IN_PROGRESS_ERROR_CODE,
+        failure: null,
+      };
+      const bot = renderBotStep(harnessId, block);
+      expect(bot.detail()).toMatchObject({
+        kind: "error",
+        message: retryMessage,
+        code: RETRY_IN_PROGRESS_ERROR_CODE,
+      });
+      expect(bot.step()).toBe("retrying");
+
+      bot.replace({
+        ...block,
+        timestamp: 1001,
+        message: "Provider recovered after 1 attempt.",
+        code: RETRY_RECOVERED_ERROR_CODE,
+      });
+      expect(bot.detail()).toMatchObject({
+        kind: "error",
+        code: RETRY_RECOVERED_ERROR_CODE,
+      });
+      expect(bot.step()).toBe("working");
+
+      const endedBot = renderBotStep(harnessId, block);
+      endedBot.endTurn();
+      expect(endedBot.detail()).toMatchObject({
+        kind: "error",
+        code: RETRY_IN_PROGRESS_ERROR_CODE,
+      });
+      expect(endedBot.step()).toBe("working");
+    },
+  );
 
   it.each([true, false])(
     "projects a live Codex retry as an informational harness provider notice when activeTurn is present: %s",

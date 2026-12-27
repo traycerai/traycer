@@ -344,7 +344,6 @@ describe("GettingStartedSettingsPanel", () => {
       screen.queryByRole("button", { name: /Browser sign-ins/ }),
     ).toBeNull();
     expect(screen.queryByRole("button", { name: /Add credits/ })).toBeNull();
-    expect(screen.queryByTestId("set-up-team-group")).toBeNull();
   });
 
   it("completes Install on another computer from two Personal computers, not a computer and a sandbox", () => {

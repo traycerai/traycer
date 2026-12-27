@@ -39,6 +39,8 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
+import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -741,9 +743,21 @@ describe("TabGroupView with the live and published chat renderers", () => {
       environments.list ??= { environments: [] };
       createCanvasAuthority("dead");
       await clearChatPartCache(undefined);
-      openCanvasChat(publishedCanvasChat("host-1"));
+      const copy = publishedCanvasChat("host-1");
+      openCanvasChat(copy);
       renderCanvas();
       await advanceLegendListTime(0);
+      // WebCrypto runs outside the fake list clock, which can advance
+      // past waitFor's deadline before transcript verification finishes.
+      const read = fixtureState.queryClient.getQueryCache().find({
+        queryKey: cloudChatQueryKeys.scope(
+          copy.hostId,
+          readCloudChatViewerId(),
+        ),
+        exact: false,
+      });
+      if (!read?.promise) throw new Error("Expected the saved chat read");
+      await read.promise;
     }
 
     it("becomes the chat itself, as its row opens it, for a teammate's chat", async () => {

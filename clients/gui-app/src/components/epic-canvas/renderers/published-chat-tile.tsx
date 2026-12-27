@@ -18,6 +18,7 @@ import {
   TriggerProposalContext,
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
+import { useThreadBot } from "@/components/chat/segments/webhook/use-thread-bot";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import {
   useChatSandboxStart,
@@ -466,13 +467,19 @@ function useCopyTriggerSession(
     cloudChat === null
       ? node.ownerUserId === viewerUserId
       : cloudChatBelongsToViewer(cloudChat, viewerUserId);
+  const bot = useMemo(
+    () => ({
+      taskId: node.taskId,
+      botOwnerKey: node.ownerUserId,
+      botChatId: node.chatId,
+    }),
+    [node.taskId, node.ownerUserId, node.chatId],
+  );
+  const threadBot = useThreadBot(bot, node.ownerUserId);
   return useMemo(
     () => ({
-      bot: {
-        taskId: node.taskId,
-        botOwnerKey: node.ownerUserId,
-        botChatId: node.chatId,
-      },
+      bot,
+      threadBot,
       hostId: node.ownerHostId,
       canEdit: ownedByViewer && canEditTask,
       publishedCopy: true,
@@ -480,14 +487,7 @@ function useCopyTriggerSession(
       connect: () => undefined,
       confirmation: () => null,
     }),
-    [
-      node.taskId,
-      node.ownerUserId,
-      node.chatId,
-      node.ownerHostId,
-      ownedByViewer,
-      canEditTask,
-    ],
+    [bot, threadBot, node.ownerHostId, ownedByViewer, canEditTask],
   );
 }
 

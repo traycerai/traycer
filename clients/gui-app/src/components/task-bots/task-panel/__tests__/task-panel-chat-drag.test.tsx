@@ -8,6 +8,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -68,6 +69,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import {
+  OpenChatRowsContext,
+  type OpenChatRows,
+} from "@/providers/open-chat-rows-context";
 import type { OpenedChatRow, TaskChatRow } from "../task-bots-model";
 import {
   useTaskChatNameDrag,
@@ -121,6 +126,7 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   messageBoxHostId = HOST_ID;
+  rowsAhead = false;
   touch.pointer = false;
   useEpicDndStore.getState().dragEnded();
 });
@@ -166,6 +172,9 @@ function keptSourceForLastActive(): EpicCanvasDragSourceData | null {
 
 /** The host the message box is on: the rows' own unless a case says not. */
 let messageBoxHostId = HOST_ID;
+
+/** Whether the rows are drawn ahead of the task's own list of chats. */
+let rowsAhead = false;
 
 async function renderHarness(): Promise<Harness> {
   warmEpic(EPIC_ID, [
@@ -240,12 +249,20 @@ function Panel(): ReactNode {
   }, []);
   const bot = rows.get(BOT_ID);
   const thread = rows.get(THREAD_ID);
+  const openRows = useMemo(
+    (): OpenChatRows => ({ aheadOfList: rowsAhead, read: (state) => state }),
+    [],
+  );
   return (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}>
         <RootDndProvider>
-          {bot === undefined ? null : <Row chat={bot} rowKind="bot" />}
-          {thread === undefined ? null : <Row chat={thread} rowKind="thread" />}
+          <OpenChatRowsContext value={openRows}>
+            {bot === undefined ? null : <Row chat={bot} rowKind="bot" />}
+            {thread === undefined ? null : (
+              <Row chat={thread} rowKind="thread" />
+            )}
+          </OpenChatRowsContext>
           <MessageBox />
           <TargetProbe />
         </RootDndProvider>
@@ -475,6 +492,15 @@ describe("a task panel row dragged to a message box", () => {
       });
     },
   );
+
+  it("does not drag a row drawn ahead of the task's own list", async () => {
+    rowsAhead = true;
+    await renderHarness();
+
+    startDrag(BOT_ID, "mouse");
+
+    expect(screen.queryByTestId("drag-overlay-marker")).toBeNull();
+  });
 
   it("mentions the row's chat, with the drag overlay up while it moves", async () => {
     const { editor } = await renderHarness();

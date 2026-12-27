@@ -13,8 +13,19 @@ import {
   openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import type { OpeningTaskChats } from "@/stores/chats/opening-transcript";
+import {
+  chatsAheadOf,
+  type ChatRowsAhead,
+} from "@/stores/epics/open-epic/chats-ahead";
+import {
+  chatRowAhead,
+  listChatRecords,
+  listedChatRecord,
+  silentLaneFactories,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { createStore } from "zustand/vanilla";
 
 export function chatProjection(
   id: string,
@@ -97,6 +108,68 @@ function registerWarmEpic(
   act(() => {
     __getOpenEpicRegistryForTests().acquire(epicId, () => handle);
   });
+}
+
+/** A bot of "viewer"'s on "host-a", or as `patch` has it, for {@link warmEpicAhead}. */
+export function rowAhead(
+  chatId: string,
+  patch: Partial<ChatRowsAhead[number]>,
+): ChatRowsAhead[number] {
+  return chatRowAhead(
+    listedChatRecord({
+      chatId,
+      title: `The ${chatId}`,
+      parentChatId: null,
+      ownerUserId: "viewer",
+      originHostId: "host-a",
+      docResident: false,
+    }),
+    patch,
+  );
+}
+
+/**
+ * Registers a session for `epicId` that draws `rows`, all of one person's and
+ * of one computer's, ahead of its own list of them. The streams of two of its
+ * chats bring them, and the second one goes on saying that they stand.
+ */
+export function warmEpicAhead(
+  epicId: string,
+  rows: ChatRowsAhead,
+): {
+  /** The computer's word on `rows` by the first stream. */
+  readonly say: (word: OpeningTaskChats["word"]) => void;
+  /** The task's own list, saying the same. */
+  readonly listed: () => void;
+} {
+  warmEpic(epicId, []);
+  const handle = handles.find((opened) => opened.epicId === epicId);
+  const [{ ownerUserId, originHostId }] = rows;
+  if (handle === undefined) throw new Error(`${epicId} is not warm`);
+  const [first] = [rows, [...rows]].map((brought) => {
+    const ahead = chatsAheadOf(brought, true, ownerUserId, originHostId);
+    if (ahead === null) throw new Error("the rows are of one person");
+    const stream = createStore<OpeningTaskChats["word"]>(() => "open");
+    act(() => {
+      handle.store.getState().showChatsAhead(ahead, {
+        word: stream.getState,
+        subscribe: stream.subscribe,
+      });
+    });
+    return stream;
+  });
+  return {
+    say: (word) => {
+      act(() => {
+        first.setState(word, true);
+      });
+    },
+    listed: () => {
+      act(() => {
+        listChatRecords(handle, rows);
+      });
+    },
+  };
 }
 
 /** Replaces one chat of a task `warmEpic` registered, as its session would. */

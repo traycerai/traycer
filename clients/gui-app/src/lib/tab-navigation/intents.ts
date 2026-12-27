@@ -64,7 +64,6 @@ export type TabNavigationIntent =
   | { readonly kind: "draft"; readonly draftId: string }
   | { readonly kind: "history" }
   | { readonly kind: "settings"; readonly section: SettingsSectionId }
-  | { readonly kind: "home" }
   | { readonly kind: "sample-workspace" };
 
 /**
@@ -317,13 +316,6 @@ export function historyTabIntent(): Extract<
   { kind: "history" }
 > {
   return { kind: "history" };
-}
-
-export function homeTabIntent(): Extract<
-  TabNavigationIntent,
-  { kind: "home" }
-> {
-  return { kind: "home" };
 }
 
 export function promoteSettingsTabIntent(

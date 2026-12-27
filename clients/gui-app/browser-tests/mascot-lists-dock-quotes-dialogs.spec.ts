@@ -7,7 +7,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // `src/__tests__/browser/mascot-lists-dock-quotes-dialogs.tsx`): every
 // mark keeps the slot its row already had: 14px in the hover card, strip rows,
 // search results, active dock, reply bar and quote strip, and in the usage
-// table for a thread or worker (a bot's is 16px there); 16px on Home and in the
+// table for a thread or worker (a bot's is 16px there); 16px in the
 // Chat usage dialog title; 12px in the queued chip; 14px in the Archive bot
 // confirm. Each is centred on the line of its label and kept inside
 // the row or chip that holds it, on a desktop and a phone viewport. The Chat
@@ -117,19 +117,6 @@ const CASES: ReadonlyArray<MarkCase> = [
     })),
   ),
   ...KINDS.map((kind): MarkCase => ({
-    where: `n24-home-focus ${kind}`,
-    mark: MARKS[kind],
-    size: 16,
-    row: (page) =>
-      surface(page, "n24-home-focus")
-        .locator(
-          '[data-testid="home-focus-task-group"][data-epic-id="mascot-lists-epic"] [data-testid="home-focus-task-group-agent"]',
-        )
-        .filter({ hasText: TITLES[kind] }),
-    label: (row) => row.getByTestId("home-focus-row-name"),
-    container: selfContainer,
-  })),
-  ...KINDS.map((kind): MarkCase => ({
     where: `d3-queued-chip ${kind}`,
     mark: MARKS[kind],
     size: 12,
@@ -188,15 +175,6 @@ interface BareCase {
   readonly instead: ((row: Locator) => Locator) | null;
 }
 
-const bareHomeRow =
-  (epicId: string, title: string) =>
-  (page: Page): Locator =>
-    surface(page, "n24-home-focus")
-      .locator(
-        `[data-testid="home-focus-task-group"][data-epic-id="${epicId}"] [data-testid="home-focus-task-group-agent"]`,
-      )
-      .filter({ hasText: title });
-
 const BARE: ReadonlyArray<BareCase> = [
   ...(["Search", "Hit"] as const).map((prefix): BareCase => ({
     where: `n22-search-results ${prefix} closed`,
@@ -207,16 +185,6 @@ const BARE: ReadonlyArray<BareCase> = [
         .last(),
     instead: null,
   })),
-  {
-    where: "n24-home-focus closed",
-    row: bareHomeRow("mascot-lists-closed-epic", "Closed task bot"),
-    instead: (row) => row.getByTestId("home-focus-agent-glyph"),
-  },
-  {
-    where: "n24-home-focus unknown surface",
-    row: bareHomeRow("mascot-lists-epic", "Unknown surface"),
-    instead: (row) => row.getByTestId("home-focus-agent-glyph"),
-  },
   {
     where: "d3-queued-chip elsewhere",
     row: (page) =>
@@ -247,7 +215,7 @@ async function openFixture(page: Page, mode: string | null): Promise<void> {
 
 async function openGallery(page: Page): Promise<void> {
   await openFixture(page, null);
-  await expect(page.locator("section[data-surface]")).toHaveCount(9);
+  await expect(page.locator("section[data-surface]")).toHaveCount(8);
   await nextFrames(page, 3);
 }
 

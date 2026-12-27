@@ -27,15 +27,6 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   };
 });
 
-// `HostRestartSessions` (mounted inside `RestartHostConfirmDialog` and
-// `HostBusyForceDeferDialog`, both reachable from this suite's restart
-// confirms) calls `useFocusModel()` -> `useConnectableHostIds()` ->
-// `useHostDirectoryList()`, which reads `binding.directory` unconditionally
-// at render time and subscribes via `directory.onChange` in an effect. A
-// binding mock with no `directory` throws ("Invalid value used as weak map
-// key" / "directory.onChange is not a function") the moment the confirm
-// dialog opens, so every fixture below needs one even though this suite
-// never reads its answer.
 interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
@@ -102,6 +93,7 @@ import { HostSettingsPanel } from "@/components/settings/panels/host-settings-pa
 import {
   buildOverviewHostFixture,
   buildOverviewManagement,
+  openHostHeaderMenu,
   openHostOverviewMenu,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -762,7 +754,9 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
     // And the orthogonal rule holds too: an unusable scope withdraws the
     // controls rather than merely disabling them.
     expect(screen.queryByTestId("host-overview-edit-name")).toBeNull();
-    expect(screen.queryByTestId("host-overview-menu")).toBeNull();
+    await openHostHeaderMenu();
+    expect(screen.queryByTestId("host-overview-restart")).toBeNull();
+    expect(screen.queryByTestId("host-overview-run-doctor")).toBeNull();
 
     // `describeLastSeenUpdateClause` (the offline notice's clause) reads the
     // live kind OR a retained `lastKnownKind` through the identical phrase

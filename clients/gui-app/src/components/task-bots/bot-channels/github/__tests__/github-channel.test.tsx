@@ -11,7 +11,10 @@ import {
   githubFinishMessage,
   githubOwnerMessage,
 } from "@traycer/protocol/environment/connector-list";
-import { opsOf } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  BOT,
+  opsOf,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   ACME,
   ADDRESS,
@@ -254,6 +257,84 @@ describe("the menu of the row", () => {
     await choose(user, `Copy ${ADDRESS}`);
 
     expect(await navigator.clipboard.readText()).toBe(ADDRESS);
+  });
+
+  it("uses one service-name write for all connected GitHub accounts", async () => {
+    world.state.accounts = [ACME, LABS];
+    const server = githubServer([ACME, LABS], {
+      serviceNameByInstall: {
+        [`github:${installKeyOf(ACME)}`]: {
+          name: "Reviewer",
+          followsDisplayName: false,
+          version: "acme-name-v1",
+          workspaceLabel: "acme",
+          maxLength: 500,
+          username: "traycerai",
+        },
+        [`github:${installKeyOf(LABS)}`]: {
+          name: "Reviewer",
+          followsDisplayName: false,
+          version: "labs-name-v1",
+          workspaceLabel: "acme-labs",
+          maxLength: 500,
+          username: "traycerai",
+        },
+      },
+    });
+    const user = userEvent.setup();
+    world.mount(server, {});
+    await rowSaying(ADDRESS);
+    await choose(user, "Change name");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Name in GitHub",
+    });
+    const field = within(dialog).getByRole("textbox", {
+      name: "Name in GitHub",
+    });
+    await user.clear(field);
+    await user.type(field, "Release");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.update")).toEqual([
+        {
+          op: "service-name.update",
+          write: {
+            ...BOT,
+            provider: "github",
+            name: "Release",
+            targets: [
+              { installKey: installKeyOf(ACME), version: "acme-name-v1" },
+              { installKey: installKeyOf(LABS), version: "labs-name-v1" },
+            ],
+          },
+        },
+      ]),
+    );
+    expect(opsOf(server, "mention-name.update")).toEqual([]);
+  });
+
+  it("does not use the legacy editor when a cached unsupported read later fails", async () => {
+    const server = githubServer([ACME], {});
+    const user = userEvent.setup();
+    world.mount(server, {});
+    await rowSaying(ADDRESS);
+
+    await choose(user, "Change name");
+    const legacy = await screen.findByRole("dialog", {
+      name: "Name on GitHub",
+    });
+    await user.click(within(legacy).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    server.state.serviceNameReadFailure = { kind: "unavailable" };
+    await choose(user, "Change name");
+
+    const retry = await screen.findByRole("dialog", { name: "Name in GitHub" });
+    expect(
+      await within(retry).findByRole("button", { name: "Retry" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Name on GitHub" })).toBeNull();
   });
 
   it("saves a new name in both accounts that share it, once for two quick presses", async () => {

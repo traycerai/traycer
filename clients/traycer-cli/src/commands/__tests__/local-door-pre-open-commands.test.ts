@@ -1,9 +1,10 @@
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import type { StoredCredentials } from "@traycer/protocol/config/credentials";
+import type { CredentialsMutationStore } from "@traycer/protocol/config/credentials-mutation";
 import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { nameReason } from "../../internal/__tests__/released-memory-test-support";
@@ -12,7 +13,10 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 import { buildWorktreeDeleteCommand } from "../worktree-delete";
 import { makeCtx } from "./command-test-support";
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
-import { completeCredentialsReserve } from "../../internal/__tests__/credentials-reserve-test-support";
+import {
+  completeCredentialsReserve,
+  disposeAndRemoveCredentialsDirectory,
+} from "../../internal/__tests__/credentials-reserve-test-support";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import type { Environment } from "../../runner/environment";
 
@@ -230,6 +234,8 @@ vi.mock("../../store/paths", async (importOriginal) => {
   };
 });
 
+const createdStores = vi.hoisted(() => [] as CredentialsMutationStore[]);
+
 vi.mock("../../store/credentials-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../store/credentials-store")>();
@@ -238,7 +244,9 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
     createCliCredentialsStore: () => {
       if (harness.state.credentialsPath === "")
         return { dispose: () => undefined };
-      return actual.createCliCredentialsStore();
+      const real = actual.createCliCredentialsStore();
+      createdStores.push(real);
+      return real;
     },
     createStoreBackedRevalidator: (
       args: Parameters<typeof actual.createStoreBackedRevalidator>[0],
@@ -377,14 +385,17 @@ beforeEach(() => {
 
 afterEach(async () => {
   harness.state.onSocketCreated = null;
-  harness.state.credentialsPath = "";
   harness.state.beforePostCloseSignInRead = null;
   processReleasedHosts.forgetAll();
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  if (credentialsDir !== "") {
-    await rm(credentialsDir, { recursive: true, force: true });
-    credentialsDir = "";
+  const dir = credentialsDir;
+  credentialsDir = "";
+  const stores = createdStores.splice(0);
+  try {
+    await disposeAndRemoveCredentialsDirectory(dir, stores);
+  } finally {
+    harness.state.credentialsPath = "";
   }
 });
 

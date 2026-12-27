@@ -1,6 +1,13 @@
-import "./environment-mcp-servers-test-support";
-import { act, screen, waitFor } from "@testing-library/react";
+import { authnWritesSince } from "./environment-mcp-servers-test-support";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { toast } from "sonner";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { LINEAR_ADMIN_NEEDED } from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -11,6 +18,12 @@ import {
   rowSnapshot,
 } from "./connector-switch-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { EnvironmentMcpServersPage } from "../environment-mcp-servers";
+import { configurationMcpServersKey } from "@/hooks/environment/team/use-mcp-servers";
+import {
+  controlTeamSignIn,
+  TEAM_TEST_VIEWER,
+} from "./team-configuration-test-support";
 import {
   choose,
   connectorNamed,
@@ -155,6 +168,9 @@ function mountCustomWithTools(signedOutOAuth: boolean) {
           ? startedOAuthAuthnServer(makeServer())
           : pastedTokenServer(makeServer()),
       }),
+  );
+  harness.cloudResponses.set(`PUT ${ITEMS_PATH}`, () =>
+    json(200, { item: null, replayed: false, revision: 2 }),
   );
   harness.cloudResponses.set(`DELETE ${ITEMS_PATH}`, () => {
     enabled = false;
@@ -361,16 +377,150 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     await settled(harness);
   });
 
-  it("disables open ConnectorToolsPanel edits while Turn off is in flight", async () => {
+  it("keeps tools available and holds server actions while an item save is pending", async () => {
     const harness = mountCustomWithTools(false);
     await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
 
     choose(connectorNamed(CUSTOM_NAME), "Tools");
     const toolSwitch = await screen.findByRole("switch", {
-      name: `${CUSTOM_NAME} list_issues`,
+      name: `${CUSTOM_NAME} List issues`,
     });
     expect(toolSwitch).toHaveProperty("disabled", false);
-    expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
+    const write = holdNext(harness, `PUT ${ITEMS_PATH}`);
+    fireEvent.click(toolSwitch);
+    await write.asked();
+    expect(
+      screen.getByRole("switch", { name: `${CUSTOM_NAME} List issues` }),
+    ).toHaveProperty("disabled", false);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.keyDown(moreOf(CUSTOM_NAME), { key: "Enter" });
+    const turnOff = screen.getByRole("menuitem", { name: "Turn off" });
+    const remove = screen.getByRole("menuitem", { name: "Remove" });
+    expect(turnOff.getAttribute("aria-disabled")).toBe("true");
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    const read = holdNext(harness, SERVERS_READ);
+    write.release(null);
+    await read.asked();
+    expect(turnOff.getAttribute("aria-disabled")).toBe("true");
+    read.release(null);
+    await waitFor(() =>
+      expect(turnOff.hasAttribute("aria-disabled")).toBe(false),
+    );
+    expect(remove.hasAttribute("aria-disabled")).toBe(false);
+    fireEvent.keyDown(turnOff, { key: "Escape" });
+    choose(connectorNamed(CUSTOM_NAME), "Tools");
+    expect(
+      (
+        await screen.findByRole("switch", {
+          name: `${CUSTOM_NAME} List issues`,
+        })
+      ).getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("keeps the first save when a second press during its reread is refused", async () => {
+    const harness = mountCustomWithTools(false);
+    await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
+    choose(connectorNamed(CUSTOM_NAME), "Tools");
+    const first = await screen.findByRole("switch", {
+      name: `${CUSTOM_NAME} List issues`,
+    });
+    const second = screen.getByRole("switch", {
+      name: `${CUSTOM_NAME} Create issue`,
+    });
+    const read = holdNext(harness, SERVERS_READ);
+    fireEvent.click(first);
+    const states = drawnFromNow(
+      () => first.getAttribute("aria-checked") ?? "missing",
+    );
+    await read.asked();
+    const write = holdNext(harness, `PUT ${ITEMS_PATH}`);
+    fireEvent.click(second);
+    await write.asked();
+    expect(authnWritesSince(harness, 0).at(-1)?.body).toMatchObject({
+      revision: 2,
+      value: {
+        toolToggles: { codex: { list_issues: false, create_issue: false } },
+      },
+    });
+    write.release(json(403, {}));
+    read.release(null);
+    await settled(harness);
+    await waitFor(() =>
+      expect(second.getAttribute("aria-checked")).toBe("true"),
+    );
+    expect(states).toEqual(["false"]);
+    expect(
+      screen.getByText("You no longer have access to change these settings."),
+    ).toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(authnWritesSince(harness, 0)).toHaveLength(2);
+  });
+
+  it("holds tools until a successful removal's server reread has been drawn", async () => {
+    const harness = mountCustomWithTools(false);
+    await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
+    choose(connectorNamed(CUSTOM_NAME), "Tools");
+    const tool = await screen.findByRole("switch", {
+      name: `${CUSTOM_NAME} List issues`,
+    });
+    choose(connectorNamed(CUSTOM_NAME), "Remove");
+    const remove = await screen.findByRole("button", { name: "Remove server" });
+    await waitFor(() => expect(remove).toHaveProperty("disabled", false));
+    const read = holdNext(harness, SERVERS_READ);
+    fireEvent.click(remove);
+    await read.asked();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(tool).toHaveProperty("disabled", true);
+    fireEvent.click(tool);
+    expect(
+      authnWritesSince(harness, 0).some((write) => write.method === "PUT"),
+    ).toBe(false);
+    read.release(json(200, { servers: [] }));
+    await settled(harness);
+    await waitFor(() => expect(tool.isConnected).toBe(false));
+  });
+
+  it("does not offer the old item when Turn off finished with Settings closed", async () => {
+    const harness = mountCustomWithTools(false);
+    const key = configurationMcpServersKey("env-a", TEAM_TEST_VIEWER);
+    harness.queryClient.setQueryDefaults(key, { gcTime: Infinity });
+    const page = render(<EnvironmentMcpServersPage />, {
+      wrapper: harness.Wrapper,
+    });
+    await waitFor(() => connectorNamed(CUSTOM_NAME));
+    await settled(harness);
+    const write = await pressHeld(
+      harness,
+      `DELETE ${ITEMS_PATH}`,
+      CUSTOM_NAME,
+      "Turn off",
+    );
+    page.unmount();
+    expect(harness.queryClient.getQueryData(key)).toBeDefined();
+    write.release(null);
+    await waitFor(() =>
+      expect(harness.queryClient.getQueryData(key)).toBeUndefined(),
+    );
+    const read = holdNext(harness, SERVERS_READ);
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await read.asked();
+    expect(
+      screen.queryByRole("button", { name: `More for ${CUSTOM_NAME}` }),
+    ).toBeNull();
+    read.release(null);
+    await screen.findByRole("button", { name: `Turn on ${CUSTOM_NAME}` });
+  });
+
+  it("disables open Tools edits while Turn off is in flight", async () => {
+    const harness = mountCustomWithTools(false);
+    await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
+
+    choose(connectorNamed(CUSTOM_NAME), "Tools");
+    const toolSwitch = await screen.findByRole("switch", {
+      name: `${CUSTOM_NAME} List issues`,
+    });
+    expect(toolSwitch).toHaveProperty("disabled", false);
 
     const write = await pressHeld(
       harness,
@@ -379,15 +529,15 @@ describe("connector switch guards, ordering, and sibling controls", () => {
       "Turn off",
     );
 
-    // Tool switch is disabled and Save changes is hidden while Turn off is in flight.
     expect(
-      screen.getByRole("switch", { name: `${CUSTOM_NAME} list_issues` }),
+      screen.getByRole("switch", { name: `${CUSTOM_NAME} List issues` }),
     ).toHaveProperty("disabled", true);
-    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
 
     write.release(null);
     await waitFor(() =>
-      expect(screen.getByText("No tools listed yet")).toBeTruthy(),
+      expect(
+        screen.getByText("Enable this server to discover tools."),
+      ).toBeTruthy(),
     );
     await settled(harness);
   });
@@ -412,5 +562,32 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     write.release(null);
     await settled(harness);
     expect(screen.queryByRole("listitem")).toBeNull();
+  });
+
+  it("does not carry a pending tool save across a sign-in change", async () => {
+    const harness = mountCustomWithTools(false);
+    const signIn = controlTeamSignIn(harness);
+    await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
+    choose(connectorNamed(CUSTOM_NAME), "Tools");
+    const write = holdNext(harness, `PUT ${ITEMS_PATH}`);
+    fireEvent.click(
+      await screen.findByRole("switch", {
+        name: `${CUSTOM_NAME} List issues`,
+      }),
+    );
+    await write.asked();
+    fireEvent.click(
+      screen.getByRole("switch", {
+        name: `${CUSTOM_NAME} Create issue`,
+      }),
+    );
+
+    signIn.switchTo("other-user");
+    write.release(null);
+    await settled(harness);
+
+    expect(authnWritesSince(harness, 0)).toHaveLength(1);
+    expect(screen.queryByRole("listitem")).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

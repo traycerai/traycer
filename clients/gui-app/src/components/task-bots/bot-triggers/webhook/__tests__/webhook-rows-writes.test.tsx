@@ -594,7 +594,11 @@ describe("opened to add one", () => {
       closeBotSettings();
     });
     act(() => {
-      openBotWebhook(EPIC_ID, BOT_ID, { kind: "add" }, null);
+      openBotWebhook(
+        { taskId: EPIC_ID, botOwnerKey: OWNER_ID, botChatId: BOT_ID },
+        { kind: "add" },
+        null,
+      );
     });
     await rowNamed("Webhook");
     await settled();

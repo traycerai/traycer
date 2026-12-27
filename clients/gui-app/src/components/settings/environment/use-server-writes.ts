@@ -22,14 +22,19 @@ import {
   type EnvironmentMcpServer,
   type GuardedConnectorFence,
 } from "@/hooks/environment/team/use-mcp-servers";
+import { createStore, useStore } from "zustand";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { answersShown } from "@/lib/query/answers-shown";
-import { useConfigurationSource } from "./configuration-source";
+import {
+  useConfigurationSource,
+  useConfigurationEnvironmentId,
+} from "./configuration-source";
 import {
   typedWriteIssue,
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
+import { dismissToolUndo } from "./connector-tool-undo";
 import { useConfigurationName } from "./mcp-servers-model";
 import { serverSwitchFailed, serverSwitchRefusal } from "./mcp-skills-copy";
 
@@ -40,6 +45,71 @@ interface ServerWrites {
   readonly displayName: string;
   readonly fence: GuardedConnectorFence | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
+}
+
+interface ServerWrite {
+  readonly queries: QueryClient;
+  readonly environmentId: string;
+  readonly serverId: string;
+}
+
+// The menu belongs to a row. Its write can outlive the row and its mutation
+// can finish before the list has stopped offering the old item.
+const serverWrites = createStore<readonly ServerWrite[]>(() => []);
+
+export function useServerWritePending(
+  environmentId: string | null,
+  serverId: string,
+): boolean {
+  const queries = useQueryClient();
+  return useStore(serverWrites, (writes) =>
+    writes.some(
+      (write) =>
+        write.queries === queries &&
+        write.environmentId === environmentId &&
+        write.serverId === serverId,
+    ),
+  );
+}
+
+export function useServerWriteSlot(kind: "switch" | "remove" | "disconnect") {
+  const queries = useQueryClient();
+  const environmentId = useConfigurationEnvironmentId();
+  const viewerId = useCloudChatViewerId();
+  const slot = useWriteSlot<typeof kind>();
+  const take = (serverId: string | null): (() => void) | null => {
+    const release = slot.take(kind);
+    if (!release || environmentId === null || serverId === null) return release;
+    dismissToolUndo(serverId);
+    const write = { queries, environmentId, serverId };
+    serverWrites.setState((writes) => [...writes, write], true);
+    const done = (): void => {
+      // A closed page has no active reread to join. Do not let reopening
+      // offer the old item while a fresh list is still on its way.
+      queries.removeQueries({
+        queryKey: configurationMcpServersKey(environmentId, viewerId),
+        exact: true,
+        type: "inactive",
+      });
+      serverWrites.setState(
+        (writes) => writes.filter((other) => other !== write),
+        true,
+      );
+    };
+    return () => {
+      release();
+      // The switch already waits for both reads in settleSwitchReads.
+      if (kind === "switch") done();
+      else
+        void joinActiveConnectorReads(
+          queries,
+          environmentId,
+          viewerId,
+          false,
+        ).finally(done);
+    };
+  };
+  return { holder: slot.holder, take };
 }
 
 interface PressedSwitch {
@@ -75,7 +145,7 @@ function switchIssue(
  * reads started right after a cancel (`useRereadOnRevision`), then waits one
  * notification turn so React has drawn the new list before the switch unlocks.
  */
-async function joinActiveConnectorReads(
+export async function joinActiveConnectorReads(
   queries: QueryClient,
   environmentId: string,
   viewerId: string,
@@ -151,7 +221,7 @@ export function useServerSwitch(row: ServerWrites) {
   const name = useConfigurationName();
   const { setEnabled } = useConfigurationMcpServerMutations();
   const fencedSetEnabled = useFencedMcpServerSetEnabled();
-  const slot = useWriteSlot<"switch">();
+  const slot = useServerWriteSlot("switch");
   const [pressed, setPressed] = useState<PressedSwitch | null>(null);
   const sameScope =
     pressed !== null &&
@@ -161,7 +231,7 @@ export function useServerSwitch(row: ServerWrites) {
   const shown = sameScope ? pressed.enabled : row.server.item !== null;
   const setServerEnabled = (next: boolean): void => {
     if (environmentId === null) return;
-    const release = slot.take("switch");
+    const release = slot.take(row.server.serverId);
     if (release === null) return;
     const press: PressedSwitch = { environmentId, viewerId, enabled: next };
     setPressed(press);
@@ -222,11 +292,11 @@ export function useServerRemoval(row: ServerWrites) {
   const source = useConfigurationSource();
   const { remove } = useConfigurationMcpServerMutations();
   const fencedRemove = useFencedMcpServerRemove();
-  const slot = useWriteSlot<"remove">();
+  const slot = useServerWriteSlot("remove");
   /** `disconnects` where the press was the connector's Disconnect. */
   const removeServer = (disconnects: boolean, onSettled: () => void): void => {
     if (source.kind !== "pool") return;
-    const release = slot.take("remove");
+    const release = slot.take(row.server.serverId);
     if (release === null) return;
     const { fence } = row;
     const failedLine = disconnects

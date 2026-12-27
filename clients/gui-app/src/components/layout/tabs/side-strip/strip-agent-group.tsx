@@ -13,7 +13,7 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   type RegisteredEpicLiveAgent,
-  useRegisteredEpicLiveAgents,
+  useRegisteredEpicDrawnAgents,
   useRegisteredEpicSessionHostId,
 } from "@/lib/epic-selectors";
 import { activateTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
@@ -215,7 +215,7 @@ function OpenAgentRow(props: {
     ],
     [epicId, agent.id, agent.openId],
   );
-  const [live, opened] = useRegisteredEpicLiveAgents(refs);
+  const [live, opened] = useRegisteredEpicDrawnAgents(refs);
   // The row opens its waiting worker, under that worker's own name and host.
   const opensOwn = agent.openId === agent.id;
   const sessionHostId = useRegisteredEpicSessionHostId(epicId);

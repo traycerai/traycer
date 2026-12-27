@@ -102,19 +102,23 @@ export function useConfigurationMcpServersQuery(
   poll: boolean,
 ): UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError> {
   const source = useConfigurationSource();
+  return useEnvironmentMcpServersQuery(
+    source.kind === "pool" ? source.environmentId : null,
+    poll,
+  );
+}
+
+/** The same list for Settings search, outside the page's source boundary. */
+export function useEnvironmentMcpServersQuery(
+  environmentId: string | null,
+  poll: boolean,
+): UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError> {
   return useEnvironmentCloudOwnRead({
     method: MCP_SERVERS_LIST_METHOD,
-    params: {
-      environmentId: source.kind === "pool" ? source.environmentId : "",
-    },
+    params: { environmentId: environmentId ?? "" },
     read: async (cloud) =>
-      (
-        await listConfigurationMcpServers(
-          cloud,
-          source.kind === "pool" ? source.environmentId : "",
-        )
-      ).servers,
-    enabled: source.kind === "pool",
+      (await listConfigurationMcpServers(cloud, environmentId ?? "")).servers,
+    enabled: environmentId !== null,
     poll,
   });
 }
@@ -438,6 +442,30 @@ function noteServerSwitched(
     );
 }
 
+export const MCP_ITEM_SAVE_FAILED = "Couldn't save these settings.";
+
+export function useMcpServerItemPut(options: {
+  readonly errorMessage: string | null;
+  readonly takeOrigin: (() => EnvironmentCloud | null) | undefined;
+}) {
+  const queries = useQueryClient();
+  return useEnvironmentCloudMutation({
+    method: "environment.configuration.items.put",
+    mutationKey: environmentMutationKeys.configurationItemsPut(),
+    ...options,
+    invalidateMethods: [],
+    onSuccess: ({ outcome, movedTo }, request) => {
+      noteItemSaved(queries, request, movedTo);
+      void refreshReadsAfterItemWrite(
+        queries,
+        request.environmentId,
+        outcome === "saved",
+        MCP_SERVER_READS,
+      );
+    },
+  });
+}
+
 /**
  * A server's removal (`delete`), its Enabled switch (`setEnabled`), and its
  * item (`putItem`: the per-provider and per-tool switches).
@@ -448,13 +476,6 @@ export function useConfigurationMcpServerMutations() {
   // list, including readers mounted under another host scope.
   const reread = (environmentId: string): void =>
     invalidateConfigurationReads(queries, environmentId, MCP_SERVER_READS);
-  const rereadAfterItemWrite = (environmentId: string, stored: boolean): void =>
-    void refreshReadsAfterItemWrite(
-      queries,
-      environmentId,
-      stored,
-      MCP_SERVER_READS,
-    );
   const remove = useEnvironmentCloudMutation({
     method: "environment.configuration.mcpServers.delete",
     mutationKey: environmentMutationKeys.configurationMcpServersDelete(),
@@ -462,15 +483,9 @@ export function useConfigurationMcpServerMutations() {
     invalidateMethods: [],
     onSuccess: (_result, request) => reread(request.environmentId),
   });
-  const putItem = useEnvironmentCloudMutation({
-    method: "environment.configuration.items.put",
-    mutationKey: environmentMutationKeys.configurationItemsPut(),
-    errorMessage: "Couldn't save these settings.",
-    invalidateMethods: [],
-    onSuccess: ({ outcome, movedTo }, request) => {
-      noteItemSaved(queries, request, movedTo);
-      rereadAfterItemWrite(request.environmentId, outcome === "saved");
-    },
+  const putItem = useMcpServerItemPut({
+    errorMessage: MCP_ITEM_SAVE_FAILED,
+    takeOrigin: undefined,
   });
   const setEnabled = useEnvironmentCloudMutation({
     method: "environment.configuration.mcpServers.setEnabled",
@@ -494,6 +509,7 @@ const SET_ENABLED_METHOD = "environment.configuration.mcpServers.setEnabled";
  * item is written or removed.
  */
 export function useFencedMcpServerSetEnabled() {
+  const handOver = useEnvironmentHandOver();
   const queries = useQueryClient();
   const press = useCloudSavePress();
   return usePressCapturedMutation<
@@ -522,6 +538,7 @@ export function useFencedMcpServerSetEnabled() {
               { environmentId, serverId, enabled },
               fence.stamp,
             );
+            if (answer.outcome === "saved") handOver(environmentId);
             noteServerSwitched(queries, environmentId, answer, knownWhenSent);
             return answer;
           } catch (error) {
@@ -534,6 +551,7 @@ export function useFencedMcpServerSetEnabled() {
 
 /** One DELETE of the selected tools row. Items stay until that request's fence passes. */
 export function useFencedMcpServerRemove() {
+  const handOver = useEnvironmentHandOver();
   const queries = useQueryClient();
   const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
@@ -566,11 +584,13 @@ export function useFencedMcpServerRemove() {
                 );
               }
               try {
-                return await deleteConfigurationMcpServer(
+                const answer = await deleteConfigurationMcpServer(
                   cloud,
                   { environmentId, serverId },
                   fence.stamp,
                 );
+                if (answer.outcome === "saved") handOver(environmentId);
+                return answer;
               } catch (error) {
                 throw environmentCloudHostError(
                   "environment.configuration.mcpServers.delete",

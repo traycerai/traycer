@@ -199,12 +199,30 @@ export function useCourierViewWait(chatId: string): "list" | "answer" | null {
  * keeps the way back.
  */
 export function useCourierViewSwitchOffered(chatId: string): boolean {
+  return useCourierViewSwitch(chatId) === "enabled";
+}
+
+/** Accessible name of the eye and the text of the matching drawer item. */
+export function courierViewSwitchLabel(view: {
+  readonly disabled: boolean;
+  readonly detailed: boolean;
+}): string {
+  if (view.disabled) return "Send a message to switch to Focused view";
+  return view.detailed ? "Leave detailed view" : "Detailed view";
+}
+
+/** An old bot explains the unavailable switch. Commands still require "enabled". */
+export function useCourierViewSwitch(
+  chatId: string,
+): "enabled" | "disabled" | "hidden" {
   const courierChat = useIsCourierChat(chatId);
+  const bot = useIsBotChat(chatId);
   const detailed = useCourierDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
   const chosen = useCourierViewChoice(chatId) !== null;
-  if (!viewSelectable(history, chosen)) return false;
-  return courierChat && (detailed || history?.state !== "unfolded");
+  if (!courierChat || !viewSelectable(history, chosen)) return "hidden";
+  if (detailed || history?.state !== "unfolded") return "enabled";
+  return bot ? "disabled" : "hidden";
 }
 
 /**
@@ -219,49 +237,30 @@ function viewSelectable(
   return history?.state !== "pending" || chosen;
 }
 
-/**
- * Whether this is a bot's chat that, as loaded here, holds nothing yet: a
- * view picked in it is also this device's default view. A published copy whose
- * record the task does not hold is a bot's when its summary says so.
- */
-export function useIsUnwrittenBot(
-  chatId: string,
-  loaded: boolean,
-  hasMessages: boolean,
-): boolean {
+/** A published copy whose record the task does not hold is a bot when its summary says so. */
+function useIsBotChat(chatId: string): boolean {
   const cloudContext = use(PublishedCloudChatHistoryContext);
   const cloudBot =
     cloudContext !== null &&
     cloudContext.chatId === chatId &&
     cloudContext.chatKind === "bot" &&
     cloudContext.threadOf === undefined;
-  const bot = useMaybeEpicStore(
+  return useMaybeEpicStore(
     (s) =>
       Object.hasOwn(s.chats.byId, chatId)
         ? taskChatRole(s, chatId) === "bot"
         : cloudBot,
     cloudBot,
   );
-  return bot && loaded && !hasMessages;
 }
 
-/**
- * Whether the eye floating over this chat's conversation is drawn
- * (`CourierFloatingEye`): where the switch is
- * offered, once the chat is loaded, and the chat holds messages or is a bot
- * nothing has been written in yet, and always while it is in Detailed view,
- * which the eye is the way out of. The same on a phone, the chat its header
- * is for included: the drawer's menu holds the switch as well.
- */
-export function useCourierViewEyeShown(
+/** A view picked before the bot has any messages is also this device's default. */
+export function useIsUnwrittenBot(
   chatId: string,
   loaded: boolean,
   hasMessages: boolean,
 ): boolean {
-  const offered = useCourierViewSwitchOffered(chatId);
-  const detailed = useCourierDetailedView(chatId);
-  const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
-  return offered && loaded && (hasMessages || detailed || unwrittenBot);
+  return useIsBotChat(chatId) && loaded && !hasMessages;
 }
 
 /**

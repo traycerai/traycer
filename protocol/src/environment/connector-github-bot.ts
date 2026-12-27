@@ -79,6 +79,14 @@ export function githubBotRemoveLine(
   return `${removed} and ${silent}.`;
 }
 
+/** With a single connected owner the repository name is unambiguous. */
+export function githubRepositoryLabel(
+  label: string,
+  severalOwners: boolean,
+): string {
+  return severalOwners ? label : label.slice(label.lastIndexOf("/") + 1);
+}
+
 /** A repository whose name can't be read, by its number on GitHub. */
 export function unnamedGithubRepository(id: string): string {
   return `Repository ${id}`;

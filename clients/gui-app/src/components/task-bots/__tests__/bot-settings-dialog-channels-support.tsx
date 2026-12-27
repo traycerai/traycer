@@ -361,9 +361,6 @@ export function openDialogAtTab(
   openWindow(server, ownerId);
   // A bot with no key has no tabs: its window is the Profile fields alone.
   if (screen.queryByRole("tablist") === null) return;
-  // Pressing the tab already shown picks nothing, and the window would still
-  // choose its own once the reads answer: Profile is picked from another tab.
-  if (tab === "profile") pickTab("Channels");
   pickTab(
     { profile: "Profile", channels: "Channels", triggers: "Triggers" }[tab],
   );

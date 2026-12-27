@@ -1,11 +1,4 @@
-import {
-  createContext,
-  useContext,
-  useId,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { SESSION_NAME_TEMPLATE_MAX_LENGTH } from "@traycer/protocol/config/session-name-template";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import {
@@ -16,7 +9,6 @@ import type {
   HostOverrideRow,
   HostOverrideWriteAnswer,
 } from "@traycer-clients/shared/environment/host-overrides";
-import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
@@ -24,6 +16,13 @@ import { catalogTimeoutOptions } from "@/components/settings/panels/providers-ca
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
@@ -41,18 +40,23 @@ import {
 import { useEnvironmentHostOverridesOfKindQuery } from "@/hooks/environment/use-host-overrides-query";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { SaveAndNextButton } from "@/components/settings/hosts/save-and-next";
-import { cn } from "@/lib/utils";
+import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import {
   configurationWriteIssue,
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
-import { UsedByHostsLabel } from "./environment-host-controls";
 import { useConfigurationName } from "./team-pick-label";
 import { HostValueSource, UseDefaultButton } from "./host-value-source";
-import type { EnvironmentOverrideHost } from "./environment-host-controls-model";
+import { HostsDifferMenu, type DifferingHost } from "./hosts-differ-menu";
+import {
+  EnvironmentHostsCompleteContext,
+  firstByHostId,
+  type EnvironmentOverrideHost,
+} from "./environment-host-controls-model";
 
-const DEFAULT_TIMEOUT_SECONDS = 60;
+/** The timeout all of a host's providers share, unless one has its own. */
+const SAME_FOR_ALL_LABEL = "Same for all providers (60 s)";
 
 const NATIVE_SUBAGENTS_PROVIDERS: ReadonlySet<ProviderId> = new Set([
   "claude-code",
@@ -66,10 +70,13 @@ const NATIVE_MEMORY_PROVIDERS: ReadonlySet<ProviderId> = new Set([
 ]);
 
 type ProviderOptionKey = keyof ProviderOptionsValue;
-type OptionAction = ProviderOptionKey | "sameForAll" | "next";
+type SwitchOptionKey = Exclude<
+  ProviderOptionKey,
+  "claudeSessionNameTemplate" | "catalogProbeTimeoutSeconds"
+>;
+type OptionAction = ProviderOptionKey | "next";
 type OptionWrite = OptionAction | `reset:${ProviderOptionKey}`;
-type ResetKeys = readonly [ProviderOptionKey, ...ProviderOptionKey[]];
-type ResetOptions = (keys: ResetKeys) => Promise<boolean>;
+type ResetOption = (key: ProviderOptionKey) => Promise<boolean>;
 type WriteOptions = (
   action: OptionAction,
   patch: Partial<ProviderOptionsValue>,
@@ -91,7 +98,7 @@ function stripUndefinedFields(
   const entries: [string, unknown][] = [];
   for (const key of OPTION_KEYS) {
     // Absent and null are the same on the wire: the key is not sent.
-    // A cleared template and "Same for all" both omit their key.
+    // A cleared template and "Same for all providers" both omit their key.
     const val: unknown = value[key];
     if (val === undefined || val === null) continue;
     entries.push([key, val]);
@@ -115,13 +122,19 @@ function omitOptionKeys(
 }
 
 /** What a switch reads when no value is stored. */
-const SWITCH_DEFAULTS: Partial<Readonly<Record<ProviderOptionKey, boolean>>> = {
+const SWITCH_DEFAULTS: Readonly<Record<SwitchOptionKey, boolean>> = {
   nativeSubagents: true,
   nativeMemory: true,
   claudeArtifacts: true,
   claudeAgentLaunchNativeMemory: true,
   claudeAgentLaunchLeanSkills: false,
 };
+
+function isSwitchOption(key: ProviderOptionKey): key is SwitchOptionKey {
+  return (
+    key !== "claudeSessionNameTemplate" && key !== "catalogProbeTimeoutSeconds"
+  );
+}
 
 /**
  * A host value set back to what the environment says stops overriding it,
@@ -134,7 +147,9 @@ function withoutValuesMatchingEnvironment(
 ): ProviderOptionsValue {
   const matching = OPTION_KEYS.filter((key) => {
     if (written[key] === undefined) return false;
-    return written[key] === (environment[key] ?? SWITCH_DEFAULTS[key]);
+    return isSwitchOption(key)
+      ? written[key] === (environment[key] ?? SWITCH_DEFAULTS[key])
+      : written[key] === environment[key];
   });
   return matching.length === 0 ? next : omitOptionKeys(next, matching);
 }
@@ -165,6 +180,8 @@ export type CloudProviderOptionsMode =
   | {
       readonly kind: "environment";
       readonly hosts: readonly EnvironmentOverrideHost[];
+      /** Opens one host's options; null when no host can be opened. */
+      readonly onOpenHost: ((hostId: string) => void) | null;
     }
   | {
       readonly kind: "host";
@@ -188,302 +205,328 @@ const OPTION_NAMES: Readonly<Record<ProviderOptionKey, string>> = {
   claudeArtifacts: "Allow Claude artifacts",
   claudeAgentLaunchNativeMemory:
     "Use memories in agents started by another agent",
-  claudeAgentLaunchLeanSkills: "Use a shorter skill list",
+  claudeAgentLaunchLeanSkills:
+    "Use a shorter skill list in agents started by another agent",
   claudeSessionNameTemplate: "Session name template",
   catalogProbeTimeoutSeconds: "Model list timeout",
 };
 
-const GROUP_NAMES: Partial<Readonly<Record<ProviderOptionKey, string>>> = {
-  claudeAgentLaunchNativeMemory: "Agents started by another agent",
-};
+interface OptionsView {
+  readonly mode: CloudProviderOptionsMode;
+  readonly canEdit: boolean;
+  readonly pending: OptionWrite | null;
+  readonly environment: ProviderOptionsValue;
+  /** The host's own values; empty on the Environment view. */
+  readonly host: ProviderOptionsValue;
+  /** What the view shows: the host's values over the environment's. */
+  readonly effective: ProviderOptionsValue;
+  /** Per option, the hosts whose value differs from the environment's. */
+  readonly differing: ReadonlyMap<ProviderOptionKey, readonly DifferingHost[]>;
+  readonly write: WriteOptions;
+  readonly reset: ResetOption;
+}
+
+const NO_DIFFERING_HOSTS: OptionsView["differing"] = new Map();
+
+const OptionsViewContext = createContext<OptionsView | null>(null);
+
+function useOptionsView(): OptionsView {
+  const view = useContext(OptionsViewContext);
+  if (view === null) throw new Error("A provider option row needs its view");
+  return view;
+}
 
 /**
- * The environment's options and the options this view shows, for a reset
- * preview; on the Environment view, the hosts that set each option themselves
- * (null until authn answers).
+ * What an option amounts to: the stored value, or a switch's default. Null is
+ * no template, or the timeout shared by all providers, which a stored 60 s is
+ * not: it stays when the shared one changes.
  */
-const OptionValuesContext = createContext<{
-  readonly environment: ProviderOptionsValue;
-  readonly effective: ProviderOptionsValue;
-  readonly hostsSettingOption: ReadonlyMap<
-    ProviderOptionKey,
-    readonly string[]
-  > | null;
-}>({ environment: {}, effective: {}, hostsSettingOption: null });
-
-/** Per option, the hosts whose own `provider_options` value sets it. */
-function hostsSettingEachOption(
-  rows: readonly HostOverrideRow[],
-  harnessId: string,
-): ReadonlyMap<ProviderOptionKey, readonly string[]> {
-  const byKey = new Map<ProviderOptionKey, string[]>();
-  for (const row of rows) {
-    if (row.kind !== "provider_options" || row.key !== harnessId) continue;
-    const options = parseOverrideOptions(row);
-    for (const key of OPTION_KEYS) {
-      if (options[key] === undefined) continue;
-      const ids = byKey.get(key) ?? [];
-      ids.push(row.hostId);
-      byKey.set(key, ids);
-    }
-  }
-  return byKey;
+function optionValue(
+  key: ProviderOptionKey,
+  value: ProviderOptionsValue,
+): boolean | number | string | null {
+  if (isSwitchOption(key)) return value[key] ?? SWITCH_DEFAULTS[key];
+  return value[key] ?? null;
 }
 
 function describeOption(
   key: ProviderOptionKey,
   value: ProviderOptionsValue,
 ): string {
-  switch (key) {
-    case "claudeSessionNameTemplate":
-      return value.claudeSessionNameTemplate ?? "Not set";
-    case "catalogProbeTimeoutSeconds":
-      return `${value.catalogProbeTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS} s`;
-    case "claudeAgentLaunchLeanSkills":
-      return value.claudeAgentLaunchLeanSkills === true ? "On" : "Off";
-    default:
-      return value[key] === false ? "Off" : "On";
-  }
+  const effective = optionValue(key, value);
+  if (typeof effective === "boolean") return effective ? "On" : "Off";
+  if (typeof effective === "number") return `${effective} s`;
+  if (effective !== null) return effective;
+  return key === "claudeSessionNameTemplate" ? "Not set" : SAME_FOR_ALL_LABEL;
 }
 
-function describeOptions(keys: ResetKeys, value: ProviderOptionsValue): string {
-  if (keys.length === 1) return describeOption(keys[0], value);
-  return keys
-    .map((key) => `${OPTION_NAMES[key]}: ${describeOption(key, value)}`)
-    .join(" · ");
+/** A host that stores the environment's own value is not a difference. */
+function differingHostsByOption(args: {
+  readonly rows: readonly HostOverrideRow[];
+  readonly hosts: readonly EnvironmentOverrideHost[];
+  readonly harnessId: string;
+  readonly environment: ProviderOptionsValue;
+}): ReadonlyMap<ProviderOptionKey, readonly DifferingHost[]> {
+  const optionsByHost = new Map<string, ProviderOptionsValue>();
+  for (const row of args.rows) {
+    if (row.kind !== "provider_options" || row.key !== args.harnessId) continue;
+    optionsByHost.set(row.hostId, parseOverrideOptions(row));
+  }
+  const byKey = new Map<ProviderOptionKey, DifferingHost[]>();
+  for (const host of firstByHostId(args.hosts).values()) {
+    const options = optionsByHost.get(host.hostId);
+    if (options === undefined) continue;
+    for (const key of OPTION_KEYS) {
+      if (options[key] === undefined) continue;
+      if (optionValue(key, options) === optionValue(key, args.environment)) {
+        continue;
+      }
+      const differing = byKey.get(key) ?? [];
+      differing.push({
+        host,
+        // A switch's menu heading says the value for all of them.
+        value: isSwitchOption(key) ? "" : describeOption(key, options),
+      });
+      byKey.set(key, differing);
+    }
+  }
+  return byKey;
+}
+
+/** Hosts that differ on a switch all have the environment's opposite. */
+function differingHeading(
+  key: ProviderOptionKey,
+  environment: ProviderOptionsValue,
+): string {
+  if (!isSwitchOption(key)) return "Different on these hosts";
+  return describeOption(key, environment) === "On"
+    ? "Off on these hosts"
+    : "On for these hosts";
 }
 
 function resetConfirmLabel(args: {
-  readonly keys: ResetKeys;
-  readonly isSwitch: boolean;
+  readonly option: ProviderOptionKey;
   readonly fallback: string;
   readonly hostName: string;
   readonly environmentName: string;
 }): string | null {
-  if (args.isSwitch) {
+  if (isSwitchOption(args.option)) {
     return `Turn ${args.fallback === "On" ? "on" : "off"} for ${args.hostName}`;
   }
-  if (args.keys.length > 1) {
-    return `Use ${args.environmentName}’s settings on ${args.hostName}`;
-  }
   // A template is free text: the preview shows it, the button names whose it is.
-  if (args.keys[0] === "claudeSessionNameTemplate") {
+  if (args.option === "claudeSessionNameTemplate") {
     return `Use ${args.environmentName}’s template on ${args.hostName}`;
+  }
+  if (args.fallback === SAME_FOR_ALL_LABEL) {
+    return `Use the shared timeout on ${args.hostName}`;
   }
   return null;
 }
 
-function OptionGroupFrame(props: {
-  readonly overridden: boolean;
-  readonly mode: CloudProviderOptionsMode;
-  readonly canEdit: boolean;
-  readonly pending: OptionWrite | null;
-  readonly resetKeys: ResetKeys;
-  readonly onReset: ResetOptions;
-  readonly children: ReactNode;
+function ResetToEnvironment(props: {
+  readonly option: ProviderOptionKey;
+  readonly hostName: string;
+  readonly environmentName: string;
+  readonly onReset: ResetOption;
 }): ReactNode {
-  const { overridden, mode, canEdit, pending, resetKeys } = props;
-  const values = useContext(OptionValuesContext);
-  const setting = values.hostsSettingOption;
-  const resetting = pending === `reset:${resetKeys[0]}`;
-  const showHostBar = mode.kind === "host" && overridden;
-  const fallback = describeOptions(resetKeys, values.environment);
-  const isSwitch =
-    resetKeys.length === 1 &&
-    resetKeys[0] !== "claudeSessionNameTemplate" &&
-    resetKeys[0] !== "catalogProbeTimeoutSeconds";
+  const { option, hostName, environmentName } = props;
+  const view = useOptionsView();
+  const fallback = describeOption(option, view.environment);
+  const mono = option === "claudeSessionNameTemplate";
   return (
-    <div
-      data-host-override-row={showHostBar ? "" : undefined}
-      className={cn(showHostBar && "pl-3")}
-    >
-      {props.children}
-      {mode.kind === "environment" ? (
-        <UsedByHostsLabel
-          hosts={mode.hosts}
-          diffingHostIds={
-            setting === null
-              ? null
-              : resetKeys.flatMap((key) => setting.get(key) ?? [])
-          }
-          row={null}
-          className="pt-1"
-        />
-      ) : null}
-      {mode.kind === "host" ? (
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <HostValueSource
-            kind={overridden ? "overridden" : "inherited"}
-            environmentName={mode.environmentName}
-            className={undefined}
-          />
-          {canEdit && overridden ? (
-            <>
-              {resetting ? <MutedAgentSpinner /> : null}
-              <UseDefaultButton
-                hostName={mode.hostDisplayName}
-                environmentName={mode.environmentName}
-                settingName={
-                  GROUP_NAMES[resetKeys[0]] ?? OPTION_NAMES[resetKeys[0]]
-                }
-                current={{
-                  text: describeOptions(resetKeys, values.effective),
-                  mono: resetKeys[0] === "claudeSessionNameTemplate",
-                }}
-                fallback={{
-                  text: fallback,
-                  mono: resetKeys[0] === "claudeSessionNameTemplate",
-                }}
-                confirmLabel={resetConfirmLabel({
-                  keys: resetKeys,
-                  isSwitch,
-                  fallback,
-                  hostName: mode.hostDisplayName,
-                  environmentName: mode.environmentName,
-                })}
-                disabled={pending !== null}
-                onConfirm={() => {
-                  void props.onReset(resetKeys);
-                }}
-              />
-            </>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
+    <>
+      {view.pending === `reset:${option}` ? <MutedAgentSpinner /> : null}
+      <UseDefaultButton
+        hostName={hostName}
+        environmentName={environmentName}
+        settingName={OPTION_NAMES[option]}
+        current={{ text: describeOption(option, view.effective), mono }}
+        fallback={{ text: fallback, mono }}
+        confirmLabel={resetConfirmLabel({
+          option,
+          fallback,
+          hostName,
+          environmentName,
+        })}
+        disabled={view.pending !== null}
+        onConfirm={() => {
+          void props.onReset(option);
+        }}
+      />
+    </>
   );
 }
 
-function NativeToggleOptionGroups(props: {
-  readonly providerId: ProviderId;
-  readonly providerName: string;
-  readonly effective: ProviderOptionsValue;
-  readonly hostOptions: ProviderOptionsValue;
-  readonly hasHostOverride: boolean;
-  readonly mode: CloudProviderOptionsMode;
-  readonly canEdit: boolean;
-  readonly pending: OptionWrite | null;
-  readonly writeOptions: WriteOptions;
-  readonly onReset: ResetOptions;
+/**
+ * One option. It mentions hosts only where they matter: on the Environment
+ * view when some differ, on a host's view when that host overrides it.
+ */
+function OptionRow(props: {
+  readonly option: ProviderOptionKey;
+  readonly row: SettingsRowDefinition;
+  readonly status: string | undefined;
+  readonly nested: boolean;
+  readonly testId: string;
+  readonly onReset: ResetOption;
+  readonly control: ReactNode;
 }): ReactNode {
-  const {
-    providerId,
-    providerName,
-    effective,
-    hostOptions,
-    hasHostOverride,
-    mode,
-    canEdit,
-    pending,
-    writeOptions,
-    onReset,
-  } = props;
-  const nativeSubagents = effective.nativeSubagents ?? true;
-  const nativeMemory = effective.nativeMemory ?? true;
-  const subagentsOverridden =
-    hasHostOverride && hostOptions.nativeSubagents !== undefined;
-  const memoryOverridden =
-    hasHostOverride && hostOptions.nativeMemory !== undefined;
+  const { option } = props;
+  const view = useOptionsView();
+  const { mode } = view;
+  const overridden = mode.kind === "host" && view.host[option] !== undefined;
+  return (
+    <SettingsRow
+      row={props.row}
+      status={props.status}
+      nested={props.nested}
+      dataTestId={props.testId}
+      labelStatus={
+        overridden ? (
+          <HostValueSource
+            kind="overridden"
+            environmentName={mode.environmentName}
+            className={undefined}
+          />
+        ) : null
+      }
+      control={
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {mode.kind === "environment" && mode.onOpenHost !== null ? (
+            <HostsDifferMenu
+              settingName={OPTION_NAMES[option]}
+              heading={differingHeading(option, view.environment)}
+              differing={view.differing.get(option) ?? []}
+              onOpenHost={mode.onOpenHost}
+            />
+          ) : null}
+          {overridden && view.canEdit ? (
+            <ResetToEnvironment
+              option={option}
+              hostName={mode.hostDisplayName}
+              environmentName={mode.environmentName}
+              onReset={props.onReset}
+            />
+          ) : null}
+          {props.control}
+        </div>
+      }
+    />
+  );
+}
 
+function SwitchOptionRow(props: {
+  readonly option: SwitchOptionKey;
+  readonly row: SettingsRowDefinition;
+  readonly status: string | undefined;
+  readonly nested: boolean;
+  readonly ariaLabel: string;
+  readonly testId: string;
+  readonly patch: (checked: boolean) => Partial<ProviderOptionsValue>;
+}): ReactNode {
+  const { option } = props;
+  const view = useOptionsView();
+  return (
+    <OptionRow
+      option={option}
+      row={props.row}
+      status={props.status}
+      nested={props.nested}
+      testId={`${props.testId}-row`}
+      onReset={view.reset}
+      control={
+        <>
+          {view.pending === option ? <MutedAgentSpinner /> : null}
+          <Switch
+            checked={view.effective[option] ?? SWITCH_DEFAULTS[option]}
+            disabled={view.pending !== null || !view.canEdit}
+            aria-label={props.ariaLabel}
+            data-testid={`${props.testId}-switch`}
+            onCheckedChange={(checked) => {
+              void view.write(option, props.patch(checked));
+            }}
+          />
+        </>
+      }
+    />
+  );
+}
+
+function AgentOptionRows(props: {
+  readonly providerId: ProviderId;
+}): ReactNode {
+  const { providerId } = props;
+  const providerName = PROVIDER_DISPLAY_NAMES[providerId];
+  const claude = providerId === "claude-code";
   return (
     <>
       {NATIVE_SUBAGENTS_PROVIDERS.has(providerId) ? (
-        <OptionGroupFrame
-          overridden={subagentsOverridden}
-          mode={mode}
-          canEdit={canEdit}
-          pending={pending}
-          resetKeys={["nativeSubagents"]}
-          onReset={onReset}
-        >
-          <SettingsGroup
-            group={PROVIDERS.definitions.nativeSubagents}
-            showTitle
-            tone="default"
-            dataTestId="cloud-provider-native-subagents-group"
-            fill={false}
-          >
-            <SettingsRow
-              row={PROVIDERS.definitions.nativeSubagentsEnabled}
-              status={
-                providerId === "antigravity"
-                  ? "When off, accounts added in Traycer use Traycer agents instead of native subagents."
-                  : undefined
-              }
-              control={
-                <div className="flex items-center gap-2">
-                  {pending === "nativeSubagents" ? <MutedAgentSpinner /> : null}
-                  <Switch
-                    checked={nativeSubagents}
-                    disabled={pending !== null || !canEdit}
-                    aria-label={`Allow ${providerName}'s native subagents`}
-                    data-testid="cloud-provider-native-subagents-switch"
-                    onCheckedChange={(checked) => {
-                      void writeOptions("nativeSubagents", {
-                        nativeSubagents: checked,
-                      });
-                    }}
-                  />
-                </div>
-              }
-            />
-          </SettingsGroup>
-        </OptionGroupFrame>
+        <SwitchOptionRow
+          option="nativeSubagents"
+          row={PROVIDERS.definitions.agentOptionsNativeSubagents}
+          status={
+            providerId === "antigravity"
+              ? "When off, accounts added in Traycer delegate through Traycer agents."
+              : undefined
+          }
+          nested={false}
+          ariaLabel={`Allow ${providerName}'s native subagents`}
+          testId="cloud-provider-native-subagents"
+          patch={(nativeSubagents) => ({ nativeSubagents })}
+        />
       ) : null}
-
       {NATIVE_MEMORY_PROVIDERS.has(providerId) ? (
-        <OptionGroupFrame
-          overridden={memoryOverridden}
-          mode={mode}
-          canEdit={canEdit}
-          pending={pending}
-          resetKeys={["nativeMemory"]}
-          onReset={onReset}
-        >
-          <SettingsGroup
-            group={PROVIDERS.definitions.nativeMemory}
-            showTitle
-            tone="default"
-            dataTestId="cloud-provider-native-memory-group"
-            fill={false}
-          >
-            <SettingsRow
-              row={PROVIDERS.definitions.nativeMemoryEnabled}
-              control={
-                <div className="flex items-center gap-2">
-                  {pending === "nativeMemory" ? <MutedAgentSpinner /> : null}
-                  <Switch
-                    checked={nativeMemory}
-                    disabled={pending !== null || !canEdit}
-                    aria-label={`Use ${providerName}'s memories`}
-                    data-testid="cloud-provider-native-memory-switch"
-                    onCheckedChange={(checked) => {
-                      void writeOptions("nativeMemory", {
-                        nativeMemory: checked,
-                      });
-                    }}
-                  />
-                </div>
-              }
-            />
-          </SettingsGroup>
-        </OptionGroupFrame>
+        <SwitchOptionRow
+          option="nativeMemory"
+          row={PROVIDERS.definitions.agentOptionsNativeMemory}
+          status={undefined}
+          nested={false}
+          ariaLabel={`Use ${providerName}'s memories`}
+          testId="cloud-provider-native-memory"
+          patch={(nativeMemory) => ({ nativeMemory })}
+        />
+      ) : null}
+      {claude ? (
+        <>
+          <SwitchOptionRow
+            option="claudeAgentLaunchNativeMemory"
+            row={PROVIDERS.definitions.agentOptionsLaunchMemory}
+            status={undefined}
+            nested
+            ariaLabel={OPTION_NAMES.claudeAgentLaunchNativeMemory}
+            testId="cloud-claude-launch-memory"
+            patch={(claudeAgentLaunchNativeMemory) => ({
+              claudeAgentLaunchNativeMemory,
+            })}
+          />
+          <SwitchOptionRow
+            option="claudeArtifacts"
+            row={PROVIDERS.definitions.agentOptionsClaudeArtifacts}
+            status={undefined}
+            nested={false}
+            ariaLabel={OPTION_NAMES.claudeArtifacts}
+            testId="cloud-claude-artifacts"
+            patch={(claudeArtifacts) => ({ claudeArtifacts })}
+          />
+          <SwitchOptionRow
+            option="claudeAgentLaunchLeanSkills"
+            row={PROVIDERS.definitions.agentOptionsLeanSkills}
+            status={undefined}
+            nested={false}
+            ariaLabel={OPTION_NAMES.claudeAgentLaunchLeanSkills}
+            testId="cloud-claude-launch-lean-skills"
+            patch={(claudeAgentLaunchLeanSkills) => ({
+              claudeAgentLaunchLeanSkills,
+            })}
+          />
+        </>
       ) : null}
     </>
   );
 }
 
-function ClaudeSessionNameOptionGroup(props: {
-  readonly effectiveTemplate: string;
-  readonly overridden: boolean;
-  readonly mode: CloudProviderOptionsMode;
-  readonly canEdit: boolean;
-  readonly pending: OptionWrite | null;
-  readonly writeOptions: WriteOptions;
-  readonly onReset: ResetOptions;
-}): ReactNode {
-  const { effectiveTemplate, mode, canEdit, pending, writeOptions } = props;
-  const sessionTemplateInputId = useId();
+function SessionNameTemplateRow(): ReactNode {
+  const { mode, canEdit, pending, effective, write, reset } = useOptionsView();
+  const effectiveTemplate = effective.claudeSessionNameTemplate ?? "";
   const environmentName = useConfigurationName();
   const target = mode.kind === "host" ? mode.hostDisplayName : environmentName;
   const [templateDraft, setTemplateDraft] = useState<string | null>(null);
@@ -501,7 +544,7 @@ function ClaudeSessionNameOptionGroup(props: {
     action: "claudeSessionNameTemplate" | "next",
   ): Promise<boolean> => {
     if (!canSave) return false;
-    const ok = await writeOptions(action, {
+    const ok = await write(action, {
       claudeSessionNameTemplate: trimmed.length === 0 ? undefined : trimmed,
     });
     if (ok) setTemplateDraft(null);
@@ -509,333 +552,133 @@ function ClaudeSessionNameOptionGroup(props: {
   };
 
   return (
-    <OptionGroupFrame
-      overridden={props.overridden}
-      mode={mode}
-      canEdit={canEdit}
-      pending={pending}
-      resetKeys={["claudeSessionNameTemplate"]}
-      onReset={async (keys) => {
-        const ok = await props.onReset(keys);
+    <OptionRow
+      option="claudeSessionNameTemplate"
+      row={PROVIDERS.definitions.sessionOptionsNameTemplate}
+      status={undefined}
+      nested={false}
+      testId="cloud-claude-session-name-row"
+      onReset={async (key) => {
+        const ok = await reset(key);
         if (ok) setTemplateDraft(null);
         return ok;
       }}
-    >
-      <SettingsGroup
-        group={PROVIDERS.definitions.sessionName}
-        showTitle
-        tone="default"
-        dataTestId="cloud-claude-session-name-group"
-        fill={false}
-      >
-        <SettingsRow
-          row={PROVIDERS.definitions.sessionNameTemplate}
-          control={
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                id={sessionTemplateInputId}
-                type="text"
-                value={displayedTemplate}
-                onChange={(event) => setTemplateDraft(event.target.value)}
-                maxLength={SESSION_NAME_TEMPLATE_MAX_LENGTH}
-                placeholder={clearingInherited ? effectiveTemplate : "{task}"}
-                aria-label="Session name template"
-                autoComplete="off"
-                spellCheck={false}
-                disabled={pending !== null || !canEdit}
+      control={
+        <>
+          <Input
+            type="text"
+            value={displayedTemplate}
+            onChange={(event) => setTemplateDraft(event.target.value)}
+            maxLength={SESSION_NAME_TEMPLATE_MAX_LENGTH}
+            placeholder={clearingInherited ? effectiveTemplate : "{task}"}
+            aria-label={OPTION_NAMES.claudeSessionNameTemplate}
+            autoComplete="off"
+            spellCheck={false}
+            disabled={pending !== null || !canEdit}
+            size="sm"
+            className="w-48 max-w-full"
+            data-testid="cloud-claude-session-name-input"
+          />
+          {canSave ? (
+            <>
+              <Button
+                className="max-w-full min-w-0 shrink"
+                type="button"
                 size="sm"
-                className="w-48 max-w-full"
-                data-testid="cloud-claude-session-name-input"
-              />
-              {canSave ? (
-                <>
-                  <Button
-                    className="max-w-full min-w-0 shrink"
-                    type="button"
-                    size="sm"
-                    disabled={pending !== null}
-                    aria-busy={saving}
-                    onClick={() => {
-                      void saveTemplate("claudeSessionNameTemplate");
-                    }}
-                  >
-                    {saving ? <MutedAgentSpinner /> : null}
-                    <span className="truncate">Save for {target}</span>
-                  </Button>
-                  {mode.kind === "host" ? (
-                    <SaveAndNextButton
-                      hasField={() => true}
-                      disabled={pending !== null}
-                      save={() => saveTemplate("next")}
-                    />
-                  ) : null}
-                </>
+                disabled={pending !== null}
+                aria-busy={saving}
+                onClick={() => {
+                  void saveTemplate("claudeSessionNameTemplate");
+                }}
+              >
+                {saving ? <MutedAgentSpinner /> : null}
+                <span className="truncate">Save for {target}</span>
+              </Button>
+              {mode.kind === "host" ? (
+                <SaveAndNextButton
+                  hasField={() => true}
+                  disabled={pending !== null}
+                  save={() => saveTemplate("next")}
+                />
               ) : null}
-            </div>
-          }
-        />
-      </SettingsGroup>
-    </OptionGroupFrame>
+            </>
+          ) : null}
+        </>
+      }
+    />
   );
 }
 
-function ClaudeOnlyOptionsGroups(props: {
-  readonly effective: ProviderOptionsValue;
-  readonly hostOptions: ProviderOptionsValue;
-  readonly hasHostOverride: boolean;
-  readonly mode: CloudProviderOptionsMode;
-  readonly canEdit: boolean;
-  readonly pending: OptionWrite | null;
-  readonly writeOptions: WriteOptions;
-  readonly onReset: ResetOptions;
-}): ReactNode {
-  const {
-    effective,
-    hostOptions,
-    hasHostOverride,
-    mode,
-    canEdit,
-    pending,
-    writeOptions,
-    onReset,
-  } = props;
+const SAME_FOR_ALL = "same-for-all";
 
-  const claudeArtifacts = effective.claudeArtifacts ?? true;
-  const launchNativeMemory = effective.claudeAgentLaunchNativeMemory ?? true;
-  const launchLeanSkills = effective.claudeAgentLaunchLeanSkills ?? false;
-  const artifactsOverridden =
-    hasHostOverride && hostOptions.claudeArtifacts !== undefined;
-  const launchOverridden =
-    hasHostOverride &&
-    (hostOptions.claudeAgentLaunchNativeMemory !== undefined ||
-      hostOptions.claudeAgentLaunchLeanSkills !== undefined);
-  const sessionOverridden =
-    hasHostOverride && hostOptions.claudeSessionNameTemplate !== undefined;
-
+function ModelListTimeoutRow(): ReactNode {
+  const view = useOptionsView();
+  const { mode, canEdit, pending, effective, write } = view;
+  const ownTimeout = effective.catalogProbeTimeoutSeconds ?? null;
+  // A host that stores nothing follows the environment, so it cannot return to
+  // the shared default while the environment sets a timeout of its own.
+  const offersSameForAll =
+    mode.kind === "environment" ||
+    view.environment.catalogProbeTimeoutSeconds === undefined;
   return (
-    <>
-      <OptionGroupFrame
-        overridden={artifactsOverridden}
-        mode={mode}
-        canEdit={canEdit}
-        pending={pending}
-        resetKeys={["claudeArtifacts"]}
-        onReset={onReset}
-      >
-        <SettingsGroup
-          group={PROVIDERS.definitions.claudeArtifacts}
-          showTitle
-          tone="default"
-          dataTestId="cloud-claude-artifacts-group"
-          fill={false}
-        >
-          <SettingsRow
-            row={PROVIDERS.definitions.claudeArtifactsAllowed}
-            control={
-              <div className="flex items-center gap-2">
-                {pending === "claudeArtifacts" ? <MutedAgentSpinner /> : null}
-                <Switch
-                  checked={claudeArtifacts}
-                  disabled={pending !== null || !canEdit}
-                  aria-label={
-                    PROVIDERS.definitions.claudeArtifactsAllowed.label
-                  }
-                  data-testid="cloud-claude-artifacts-switch"
-                  onCheckedChange={(checked) => {
-                    void writeOptions("claudeArtifacts", {
-                      claudeArtifacts: checked,
-                    });
-                  }}
-                />
-              </div>
-            }
-          />
-        </SettingsGroup>
-      </OptionGroupFrame>
-
-      <OptionGroupFrame
-        overridden={launchOverridden}
-        mode={mode}
-        canEdit={canEdit}
-        pending={pending}
-        resetKeys={[
-          "claudeAgentLaunchNativeMemory",
-          "claudeAgentLaunchLeanSkills",
-        ]}
-        onReset={onReset}
-      >
-        <SettingsGroup
-          group={PROVIDERS.definitions.claudeAgentLaunch}
-          showTitle
-          tone="default"
-          dataTestId="cloud-claude-agent-launch-group"
-          fill={false}
-        >
-          <SettingsRow
-            row={PROVIDERS.definitions.claudeAgentLaunchNativeMemory}
-            control={
-              <div className="flex items-center gap-2">
-                {pending === "claudeAgentLaunchNativeMemory" ? (
-                  <MutedAgentSpinner />
-                ) : null}
-                <Switch
-                  checked={launchNativeMemory}
-                  disabled={pending !== null || !canEdit}
-                  aria-label={
-                    PROVIDERS.definitions.claudeAgentLaunchNativeMemory.label
-                  }
-                  data-testid="cloud-claude-launch-memory-switch"
-                  onCheckedChange={(checked) => {
-                    void writeOptions("claudeAgentLaunchNativeMemory", {
-                      claudeAgentLaunchNativeMemory: checked,
-                    });
-                  }}
-                />
-              </div>
-            }
-          />
-          <SettingsRow
-            row={PROVIDERS.definitions.claudeAgentLaunchLeanSkills}
-            control={
-              <div className="flex items-center gap-2">
-                {pending === "claudeAgentLaunchLeanSkills" ? (
-                  <MutedAgentSpinner />
-                ) : null}
-                <Switch
-                  checked={launchLeanSkills}
-                  disabled={pending !== null || !canEdit}
-                  aria-label={
-                    PROVIDERS.definitions.claudeAgentLaunchLeanSkills.label
-                  }
-                  data-testid="cloud-claude-launch-lean-skills-switch"
-                  onCheckedChange={(checked) => {
-                    void writeOptions("claudeAgentLaunchLeanSkills", {
-                      claudeAgentLaunchLeanSkills: checked,
-                    });
-                  }}
-                />
-              </div>
-            }
-          />
-        </SettingsGroup>
-      </OptionGroupFrame>
-
-      <ClaudeSessionNameOptionGroup
-        effectiveTemplate={effective.claudeSessionNameTemplate ?? ""}
-        overridden={sessionOverridden}
-        mode={mode}
-        canEdit={canEdit}
-        pending={pending}
-        writeOptions={writeOptions}
-        onReset={onReset}
-      />
-    </>
-  );
-}
-
-function ModelListTimeoutGroup(props: {
-  readonly customTimeout: number | null;
-  readonly environmentTimeout: number | undefined;
-  readonly overridden: boolean;
-  readonly mode: CloudProviderOptionsMode;
-  readonly canEdit: boolean;
-  readonly pending: OptionWrite | null;
-  readonly writeOptions: WriteOptions;
-  readonly onReset: ResetOptions;
-}): ReactNode {
-  const { customTimeout, canEdit, pending, writeOptions } = props;
-  const sameForAll = customTimeout === null;
-  // Omitting a host field inherits the environment's timeout. There is no
-  // separate wire value for bypassing it in favour of the shared default.
-  const environmentTimeout =
-    props.mode.kind === "host" ? props.environmentTimeout : undefined;
-  const shownTimeout = customTimeout ?? DEFAULT_TIMEOUT_SECONDS;
-  const timeoutOptions = catalogTimeoutOptions(null, shownTimeout);
-
-  return (
-    <OptionGroupFrame
-      overridden={props.overridden}
-      mode={props.mode}
-      canEdit={canEdit}
-      pending={pending}
-      resetKeys={["catalogProbeTimeoutSeconds"]}
-      onReset={props.onReset}
-    >
-      <SettingsGroup
-        group={PROVIDERS.definitions.modelList}
-        showTitle
-        tone="default"
-        dataTestId="cloud-provider-model-list-group"
-        fill={false}
-      >
-        <SettingsRow
-          row={PROVIDERS.definitions.modelListTimeout}
-          control={
-            <div className="flex items-center gap-2">
-              {pending === "catalogProbeTimeoutSeconds" ? (
-                <MutedAgentSpinner />
+    <OptionRow
+      option="catalogProbeTimeoutSeconds"
+      row={PROVIDERS.definitions.sessionOptionsModelListTimeout}
+      status={undefined}
+      nested={false}
+      testId="cloud-provider-model-list-timeout-row"
+      onReset={view.reset}
+      control={
+        <>
+          {pending === "catalogProbeTimeoutSeconds" ? (
+            <MutedAgentSpinner />
+          ) : null}
+          <Select
+            value={ownTimeout === null ? SAME_FOR_ALL : String(ownTimeout)}
+            disabled={pending !== null || !canEdit}
+            onValueChange={(value) => {
+              void write("catalogProbeTimeoutSeconds", {
+                catalogProbeTimeoutSeconds:
+                  value === SAME_FOR_ALL ? undefined : Number(value),
+              });
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              aria-label={OPTION_NAMES.catalogProbeTimeoutSeconds}
+              data-testid="cloud-provider-model-list-timeout-select"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {offersSameForAll ? (
+                <SelectItem value={SAME_FOR_ALL}>
+                  {SAME_FOR_ALL_LABEL}
+                </SelectItem>
               ) : null}
-              <SettingsSegmentedControl
-                value={String(shownTimeout)}
-                options={timeoutOptions.map((opt) => ({
-                  value: String(opt.seconds),
-                  label: opt.label,
-                }))}
-                disabled={pending !== null || !canEdit || sameForAll}
-                ariaLabel="Model list timeout"
-                onChange={(value) => {
-                  const parsed = Number.parseInt(value, 10);
-                  if (!Number.isFinite(parsed) || parsed <= 0) return;
-                  void writeOptions("catalogProbeTimeoutSeconds", {
-                    catalogProbeTimeoutSeconds: parsed,
-                  });
-                }}
-              />
-            </div>
-          }
-        />
-        <SettingsRow
-          row={PROVIDERS.definitions.modelListSameForAll}
-          control={
-            <div className="flex items-center gap-2">
-              {pending === "sameForAll" ? <MutedAgentSpinner /> : null}
-              <Switch
-                checked={sameForAll}
-                disabled={
-                  pending !== null ||
-                  !canEdit ||
-                  environmentTimeout !== undefined
-                }
-                aria-label="Same for all providers"
-                data-testid="cloud-provider-timeout-same-for-all"
-                onCheckedChange={(checked) => {
-                  void writeOptions("sameForAll", {
-                    catalogProbeTimeoutSeconds: checked
-                      ? undefined
-                      : shownTimeout,
-                  });
-                }}
-              />
-            </div>
-          }
-        />
-      </SettingsGroup>
-    </OptionGroupFrame>
+              {catalogTimeoutOptions(null, ownTimeout).map((option) => (
+                <SelectItem key={option.seconds} value={String(option.seconds)}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </>
+      }
+    />
   );
 }
 
 /**
- * All 6 cloud-synced `provider_options` groups (`Native subagents`,
- * `Provider memories`, `Claude artifacts`, `Agents started by another agent`,
- * `Session name`, `Model list`), working with zero host RPCs in both
- * Environment `Providers ▸ CLI & Args` and Host `Providers ▸ CLI & Args`.
+ * The cloud-synced `provider_options` of one provider, as an Agents card and a
+ * Sessions card. Needs no host connection, in both the Environment view and a
+ * host's view of CLI & Args.
  */
 export function CloudProviderOptionsGroups(
   props: CloudProviderOptionsGroupsProps,
 ): ReactNode {
   const { environmentId, providerId, items, canEdit, mode } = props;
   const harnessId = harnessIdOfProvider(providerId);
-  const providerName = PROVIDER_DISPLAY_NAMES[providerId];
   const envRead = readProviderOptions(items, providerId);
   const envOptions = envRead.value;
   const hostOverrideRow = mode.kind === "host" ? mode.overrideRow : null;
@@ -923,15 +766,15 @@ export function CloudProviderOptionsGroups(
     }
   };
 
-  const resetHostOptions: ResetOptions = async (keys) => {
+  const resetHostOption: ResetOption = async (key) => {
     if (!canEdit || mode.kind !== "host" || hostOverrideRow === null) {
       return false;
     }
-    const release = write.take(`reset:${keys[0]}`);
+    const release = write.take(`reset:${key}`);
     if (release === null) return false;
     setIssue(null);
     try {
-      const remaining = omitOptionKeys(hostOptions, keys);
+      const remaining = omitOptionKeys(hostOptions, [key]);
       if (Object.keys(remaining).length > 0) {
         return await putHostOptionsValue(
           mode.hostId,
@@ -961,62 +804,58 @@ export function CloudProviderOptionsGroups(
     kind: "provider_options",
     enabled: mode.kind === "environment",
   }).data;
-  const hostsSettingOption = useMemo(
-    () =>
-      hostRows === undefined
-        ? null
-        : hostsSettingEachOption(hostRows, harnessId),
-    [harnessId, hostRows],
-  );
-
-  const hasHostOverride = mode.kind === "host" && hostOverrideRow !== null;
-  const timeoutOverridden =
-    hasHostOverride && hostOptions.catalogProbeTimeoutSeconds !== undefined;
+  const environmentHosts = mode.kind === "environment" ? mode.hosts : null;
+  const hostsComplete = useContext(EnvironmentHostsCompleteContext);
+  // Until both lists are complete, the count would be too low.
+  const differing =
+    environmentHosts === null || !hostsComplete || hostRows === undefined
+      ? NO_DIFFERING_HOSTS
+      : differingHostsByOption({
+          rows: hostRows,
+          hosts: environmentHosts,
+          harnessId,
+          environment: envOptions,
+        });
 
   return (
-    <OptionValuesContext.Provider
-      value={{ environment: envOptions, effective, hostsSettingOption }}
+    <OptionsViewContext.Provider
+      value={{
+        mode,
+        canEdit,
+        pending,
+        environment: envOptions,
+        host: hostOptions,
+        effective,
+        differing,
+        write: writeOptions,
+        reset: resetHostOption,
+      }}
     >
       <div className="flex flex-col gap-4" data-testid="cloud-provider-options">
         <ConfigurationWriteFeedback issue={issue} />
-
-        <NativeToggleOptionGroups
-          providerId={providerId}
-          providerName={providerName}
-          effective={effective}
-          hostOptions={hostOptions}
-          hasHostOverride={hasHostOverride}
-          mode={mode}
-          canEdit={canEdit}
-          pending={pending}
-          writeOptions={writeOptions}
-          onReset={resetHostOptions}
-        />
-
-        {providerId === "claude-code" ? (
-          <ClaudeOnlyOptionsGroups
-            effective={effective}
-            hostOptions={hostOptions}
-            hasHostOverride={hasHostOverride}
-            mode={mode}
-            canEdit={canEdit}
-            pending={pending}
-            writeOptions={writeOptions}
-            onReset={resetHostOptions}
-          />
+        {NATIVE_SUBAGENTS_PROVIDERS.has(providerId) ||
+        NATIVE_MEMORY_PROVIDERS.has(providerId) ? (
+          <SettingsGroup
+            group={PROVIDERS.definitions.agentOptions}
+            showTitle
+            tone="default"
+            dataTestId="cloud-provider-agents-group"
+            fill={false}
+          >
+            <AgentOptionRows providerId={providerId} />
+          </SettingsGroup>
         ) : null}
-
-        <ModelListTimeoutGroup
-          customTimeout={effective.catalogProbeTimeoutSeconds ?? null}
-          environmentTimeout={envOptions.catalogProbeTimeoutSeconds}
-          overridden={timeoutOverridden}
-          mode={mode}
-          canEdit={canEdit}
-          pending={pending}
-          writeOptions={writeOptions}
-          onReset={resetHostOptions}
-        />
+        <SettingsGroup
+          group={PROVIDERS.definitions.sessionOptions}
+          showTitle
+          tone="default"
+          dataTestId="cloud-provider-sessions-group"
+          fill={false}
+        >
+          {providerId === "claude-code" ? <SessionNameTemplateRow /> : null}
+          <ModelListTimeoutRow />
+        </SettingsGroup>
       </div>
-    </OptionValuesContext.Provider>
+    </OptionsViewContext.Provider>
   );
 }

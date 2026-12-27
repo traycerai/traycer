@@ -628,7 +628,7 @@ describe("browser sessions coordinator registry", () => {
   });
 
   /**
-   * The cross-epic reader Home lists browsers through. Its two properties are
+   * The cross-epic reader of browser sessions. Its two properties are
    * the ones a per-epic reader cannot be asked about: which scopes it admits,
    * and whether an entry survives the last release.
    */
@@ -682,7 +682,7 @@ describe("browser sessions coordinator registry", () => {
       expect(browserSessionsCoordinatorEntries()).toHaveLength(1);
 
       // A reader of this list holds no consumer of its own, so it cannot keep
-      // one alive - which is what makes Home's rows honestly window-local.
+      // one alive - keeping the list window-local.
       canvas.release();
       expect(browserSessionsCoordinatorEntries()).toHaveLength(1);
 

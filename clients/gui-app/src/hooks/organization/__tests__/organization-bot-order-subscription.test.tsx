@@ -23,6 +23,7 @@ import { OrganizationProvider } from "@/hooks/organization/organization-provider
 import { useOrganizationView } from "@/hooks/organization/organization-context";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -449,6 +450,107 @@ describe("organization bot order subscriptions", () => {
     await waitFor(() =>
       expect(screen.getByTestId("order").textContent).toBe("not served"),
     );
+  });
+
+  it("lists a task by the order this device was last served until it is served again", async () => {
+    enableBotOrderGate(2, 2);
+    openTask("task-a");
+    const before = render(<Harness />);
+    deliver(
+      await readyOrderSession(),
+      view([], [], [{ taskId: "task-a", version: "3", entries: ["me:x"] }]),
+    );
+    before.unmount();
+    queryClient.clear();
+
+    render(<Harness />);
+    expect(screen.getByTestId("order").textContent).toBe("me:x");
+    const session = await readyOrderSession();
+    // The computer has not read the order from the cloud yet.
+    deliver(session, view([], [], []));
+    expect(screen.getByTestId("order").textContent).toBe("me:x");
+    deliver(
+      session,
+      view([], [], [{ taskId: "task-a", version: "4", entries: ["me:y"] }]),
+    );
+    expect(screen.getByTestId("order").textContent).toBe("me:y");
+  });
+
+  it("lists a task by the newest order it was served, not by an older one that came after it", async () => {
+    enableBotOrderGate(2, 2);
+    openTask("task-a");
+    const before = render(<Harness />);
+    const session = await readyOrderSession();
+    deliver(
+      session,
+      view([], [], [{ taskId: "task-a", version: "3", entries: ["me:x"] }]),
+    );
+    deliver(
+      session,
+      view([], [], [{ taskId: "task-a", version: "2", entries: ["me:old"] }]),
+    );
+    before.unmount();
+    queryClient.clear();
+
+    render(<Harness />);
+    expect(screen.getByTestId("order").textContent).toBe("me:x");
+  });
+
+  it("forgets an order that is taken back, and one the person emptied", async () => {
+    enableBotOrderGate(2, 2);
+    openTask("task-a");
+    render(<Harness />);
+    const session = await readyOrderSession();
+    const served = view(
+      [],
+      [],
+      [{ taskId: "task-a", version: "3", entries: ["me:x"] }],
+    );
+    deliver(session, served);
+    deliver(session, view([], [], []));
+    expect(screen.getByTestId("order").textContent).toBe("not served");
+    deliver(session, served);
+    deliver(
+      session,
+      view([], [], [{ taskId: "task-a", version: "4", entries: [] }]),
+    );
+    cleanup();
+    queryClient.clear();
+
+    render(<Harness />);
+    expect(screen.getByTestId("order").textContent).toBe("not served");
+  });
+
+  it("leaves what another window kept of a task when another task's order changes", async () => {
+    enableBotOrderGate(2, 2);
+    openTask("task-a");
+    openTask("task-b");
+    render(<Harness />);
+    const session = await readyOrderSession();
+    const served = (version: string, entries: string[]) =>
+      view(
+        [],
+        [],
+        [
+          { taskId: "task-a", version: "2", entries: ["me:x"] },
+          { taskId: "task-b", version, entries },
+        ],
+      );
+    deliver(session, served("1", ["me:b"]));
+
+    // The person emptied task-a's order in that window.
+    const key = persistKey(STORE_KEYS.botOrderMemory);
+    const newValue = JSON.stringify({ state: { orders: {} }, version: 1 });
+    localStorage.setItem(key, newValue);
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+    });
+    deliver(session, served("2", ["me:c"]));
+    cleanup();
+    queryClient.clear();
+
+    render(<Harness />);
+    expect(screen.getByTestId("order").textContent).toBe("not served");
   });
 
   it("ignores catalog changes on an order frame and retains the held order", async () => {

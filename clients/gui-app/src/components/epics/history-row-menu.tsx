@@ -14,86 +14,129 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
+import {
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 
-/** A row's menu, the same from its ⋯ button and from a right click. */
+/**
+ * A task row's menu: the desktop row's ⋯ button and right click, and the held
+ * row of the phone's task list. An action that is null is one the list does not
+ * offer.
+ */
 export function HistoryRowMenuItems(props: {
   readonly item: HistoryItem;
   readonly rights: HistoryRowRights;
   readonly isOpen: boolean;
   readonly isRenameBlocked: boolean;
   readonly isPinPending: boolean;
-  readonly onRename: () => void;
-  readonly onSelect: () => void;
-  readonly onSetPinned: (epicId: string, pinned: boolean) => void;
+  /** Drawn in a dropdown menu rather than a context menu. */
+  readonly dropdown: boolean;
+  readonly onRename: (() => void) | null;
+  readonly onSelect: (() => void) | null;
+  readonly onSetPinned: ((epicId: string, pinned: boolean) => void) | null;
   /** Null where this app opens no second window. */
   readonly onOpenInNewWindow: (() => void) | null;
   /** Null for a task with no worktrees to sweep. */
   readonly onSweep: (() => void) | null;
-  readonly onDelete: () => void;
+  readonly onDelete: (() => void) | null;
 }): ReactNode {
-  const { item, rights } = props;
+  const { item, rights, dropdown, onSetPinned } = props;
   const isPhase = item.taskType === "phase";
+  const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
   const pin = useHistoryRowPin(item);
   return (
     <>
-      {isPhase ? null : (
-        <ContextMenuItem
+      {isPhase || props.onRename === null ? null : (
+        <Item
           disabled={!rights.canEditTitle || props.isRenameBlocked}
           onSelect={props.onRename}
           data-testid="epics-list-row-rename-menu"
         >
           <Pencil />
           Rename
-        </ContextMenuItem>
+        </Item>
       )}
-      <ContextMenuItem
-        disabled={!rights.canDeleteItem}
-        onSelect={props.onSelect}
-        data-testid="epics-list-row-select-menu"
-      >
-        <SquareCheck />
-        Select
-      </ContextMenuItem>
-      {isPhase ? null : (
-        <ContextMenuItem
+      {props.onSelect === null ? null : (
+        <Item
+          disabled={!rights.canDeleteItem}
+          onSelect={props.onSelect}
+          data-testid="epics-list-row-select-menu"
+        >
+          <SquareCheck />
+          Select
+        </Item>
+      )}
+      {isPhase || onSetPinned === null ? null : (
+        <Item
           disabled={pin.unavailable !== null || props.isPinPending}
-          onSelect={() => props.onSetPinned(item.epicId, !item.isPinned)}
+          onSelect={() => onSetPinned(item.epicId, !item.isPinned)}
           data-testid="epics-list-row-pin-menu"
         >
           <Pin />
           <MenuItemText reason={pin.unavailable}>
             {item.isPinned ? "Unpin" : "Pin"}
           </MenuItemText>
-        </ContextMenuItem>
+        </Item>
       )}
-      <HistoryTaskOrganizationMenu item={item} canEdit={rights.canEditTitle} />
-      <HistoryOpenInBackgroundMenuItem item={item} isOpen={props.isOpen} />
+      <HistoryTaskOrganizationMenu
+        item={item}
+        canEdit={rights.canEditTitle}
+        dropdown={dropdown}
+      />
+      <HistoryOpenInBackgroundMenuItem
+        item={item}
+        isOpen={props.isOpen}
+        dropdown={dropdown}
+      />
       {props.onOpenInNewWindow === null ? null : (
         <HistoryOpenInNewWindowMenuItem onSelect={props.onOpenInNewWindow} />
       )}
-      <ContextMenuSeparator />
-      {props.onSweep === null ? null : (
-        <ContextMenuItem
-          onSelect={props.onSweep}
-          data-testid="epics-list-row-sweep-menu"
-        >
+      <RemovalItems
+        rights={rights}
+        dropdown={dropdown}
+        onSweep={props.onSweep}
+        onDelete={props.onDelete}
+      />
+    </>
+  );
+}
+
+/** What takes something away, set apart at the end of the menu. */
+function RemovalItems(props: {
+  readonly rights: HistoryRowRights;
+  readonly dropdown: boolean;
+  readonly onSweep: (() => void) | null;
+  readonly onDelete: (() => void) | null;
+}): ReactNode {
+  const { rights, dropdown, onSweep, onDelete } = props;
+  if (onSweep === null && onDelete === null) return null;
+  const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
+  const Separator = dropdown ? DropdownMenuSeparator : ContextMenuSeparator;
+  return (
+    <>
+      <Separator />
+      {onSweep === null ? null : (
+        <Item onSelect={onSweep} data-testid="epics-list-row-sweep-menu">
           <Paintbrush />
           Sweep Worktrees…
-        </ContextMenuItem>
+        </Item>
       )}
-      <ContextMenuItem
-        variant="destructive"
-        disabled={!rights.canDeleteItem}
-        onSelect={props.onDelete}
-        data-testid="epics-list-row-delete-menu"
-      >
-        <Trash2 />
-        <MenuItemText
-          reason={rights.canDeleteItem ? null : rights.deleteDisabledTooltip}
+      {onDelete === null ? null : (
+        <Item
+          variant="destructive"
+          disabled={!rights.canDeleteItem}
+          onSelect={onDelete}
+          data-testid="epics-list-row-delete-menu"
         >
-          Delete
-        </MenuItemText>
-      </ContextMenuItem>
+          <Trash2 />
+          <MenuItemText
+            reason={rights.canDeleteItem ? null : rights.deleteDisabledTooltip}
+          >
+            Delete
+          </MenuItemText>
+        </Item>
+      )}
     </>
   );
 }

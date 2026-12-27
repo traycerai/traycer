@@ -1,5 +1,6 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { CommGraphOpenAction } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
+import { BotsDepthOpenAction } from "@/components/task-bots/bots-depth/bots-depth-open-action";
 import {
   createContext,
   use,
@@ -92,14 +93,7 @@ import {
 import { TaskPanelSection } from "./task-panel-sections";
 
 import { TaskPanelArtifactsTreeTab } from "./task-panel-tree-tabs";
-import { TaskRailBotsScope } from "./task-rail-scope";
-import { TaskAttentionScope } from "./task-attention-scope";
-
-import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
-import {
-  TaskPanelCanvasScreenProvider,
-  useOpenTaskChatRows,
-} from "./use-task-bots";
+import { TaskBotsScope } from "./task-rail-scope";
 
 /**
  * The "In this task" panel: the task's bots, what they made, and what runs in
@@ -110,17 +104,10 @@ export function TaskPanel(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
-  const chats = useOpenTaskChatRows();
   return (
-    <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <TaskPanelCanvasScreenProvider>
-        <TaskAttentionScope epicId={props.epicId} tabId={props.tabId}>
-          <TaskRailBotsScope {...props}>
-            <TaskPanelBody {...props} />
-          </TaskRailBotsScope>
-        </TaskAttentionScope>
-      </TaskPanelCanvasScreenProvider>
-    </TaskChatIndicatorScope>
+    <TaskBotsScope {...props}>
+      <TaskPanelBody {...props} />
+    </TaskBotsScope>
   );
 }
 
@@ -638,6 +625,8 @@ function PinnableTaskAction(props: {
       );
     case "workerOffice":
       return <CommGraphOpenAction surface={surface} epicId={epicId} />;
+    case "botsDepth":
+      return <BotsDepthOpenAction surface={surface} epicId={epicId} />;
     case "cleanUpWorktrees":
       return (
         <EpicSweepAction
@@ -826,6 +815,7 @@ function TaskPanelMoreMenuBody(props: {
                 }}
               />
               {pinnableRow("workerOffice")}
+              {pinnableRow("botsDepth")}
               {pinnableRow("cleanUpWorktrees")}
             </>
           ) : null}

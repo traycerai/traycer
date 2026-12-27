@@ -21,7 +21,13 @@ import type {
   UpdateArtifactShareResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { ArtifactShareDialog } from "@/components/epic-canvas/artifact-share/artifact-share-dialog";
-import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
+import {
+  addSeededArtifacts,
+  addSeededFileOfType,
+  openSeededArtifactStore,
+  seededFile,
+  seededSpec,
+} from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { serveArtifactShare, SHARE_METHODS } from "./artifact-share-rig";
 import { createArtifactShareServer } from "../test-support/artifact-share-server";
@@ -133,6 +139,21 @@ function openServedDialog(
   };
 }
 
+/** A change the host itself answered with `code`. */
+function answeredRefusal(
+  code: "ARTIFACT_SHARE_INVITE_LIMIT" | "TASK_CHANGED",
+): HostRpcError {
+  const refusal = new HostRpcError({
+    code,
+    message: code,
+    requestId: "r",
+    method: "epic.updateArtifactShare",
+    fatalDetails: null,
+  });
+  markTargetAnswer(refusal);
+  return refusal;
+}
+
 const publicLink = (): Promise<HTMLElement> =>
   screen.findByRole("switch", { name: "Public link" });
 const button = (name: string | RegExp): HTMLElement =>
@@ -207,10 +228,10 @@ describe("a personal task's public link", () => {
     expect(writeText).toHaveBeenLastCalledWith("https://example.com/s/1");
   });
 
-  it("has no switch where the cloud cannot make links, and still invites", async () => {
+  it("has no link switch where the cloud cannot make links, and still invites", async () => {
     const host = openServedDialog({ publicLinkAvailable: false });
     await screen.findByRole("textbox", { name: "Email address" });
-    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Public link" })).toBeNull();
 
     queueInvite("ada@example.com");
     fireEvent.click(button("Invite 1 person"));
@@ -218,6 +239,125 @@ describe("a personal task's public link", () => {
     await screen.findByRole("button", { name: "Remove ada@example.com" });
     expect(host.updates).toEqual([change({ addInvites: ["ada@example.com"] })]);
   });
+});
+
+const commentsSwitch = (): HTMLElement =>
+  screen.getByRole("switch", { name: "Comments" });
+
+describe("a personal task's Comments switch", () => {
+  it("shows the stored setting, and turning it off and on sends only that", async () => {
+    addSeededArtifacts(handle, [seededSpec(ARTIFACT_ID, 1, null)]);
+    const host = openServedDialog({ commentingEnabled: true });
+    await publicLink();
+    expect(commentsSwitch().getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(commentsSwitch());
+    await waitFor(() =>
+      expect(commentsSwitch().getAttribute("aria-checked")).toBe("false"),
+    );
+    await waitFor(() =>
+      expect(commentsSwitch()).toHaveProperty("disabled", false),
+    );
+    fireEvent.click(commentsSwitch());
+
+    await waitFor(() =>
+      expect(commentsSwitch().getAttribute("aria-checked")).toBe("true"),
+    );
+    expect(host.updates).toEqual([
+      change({ commentingEnabled: false }),
+      change({ commentingEnabled: true }),
+    ]);
+  });
+
+  it("is locked while the change is pending, and stays off when it fails", async () => {
+    addSeededArtifacts(handle, [seededSpec(ARTIFACT_ID, 1, null)]);
+    const host = openServedDialog({});
+    await publicLink();
+    host.server.hold("update");
+    host.server.refuseNext("update", {
+      kind: "throw",
+      error: answeredRefusal("TASK_CHANGED"),
+    });
+
+    fireEvent.click(commentsSwitch());
+
+    await screen.findByTestId("artifact-share-comments-pending");
+    expect(commentsSwitch()).toHaveProperty("disabled", true);
+    act(() => host.server.release("update"));
+    await waitFor(() =>
+      expect(commentsSwitch()).toHaveProperty("disabled", false),
+    );
+    expect(commentsSwitch().getAttribute("aria-checked")).toBe("false");
+    expect(screen.queryByTestId("artifact-share-comments-pending")).toBeNull();
+    expect(toasts.errors).toEqual([
+      "This task changed, so its sharing wasn't updated.",
+    ]);
+  });
+
+  it.each([
+    { name: "report.pdf", offered: true },
+    { name: "REPORT.PDF", offered: true },
+    { name: "slides.pptx", offered: true },
+    { name: "Slides.PPTX", offered: true },
+    { name: "figures.xlsx", offered: false },
+  ])("is offered for the file $name: $offered", async ({ name, offered }) => {
+    addSeededArtifacts(handle, [seededFile(ARTIFACT_ID, name, 1, null)]);
+    openServedDialog({});
+
+    await publicLink();
+
+    expect(screen.queryByRole("switch", { name: "Comments" }) !== null).toBe(
+      offered,
+    );
+  });
+
+  it.each([
+    {
+      what: "a Markdown artifact",
+      artifact: seededSpec(ARTIFACT_ID, 1, null),
+    },
+    {
+      what: "a PDF",
+      artifact: seededFile(ARTIFACT_ID, "report.pdf", 1, null),
+    },
+  ])("says who a comment on $what reaches", async ({ artifact }) => {
+    addSeededArtifacts(handle, [artifact]);
+    openServedDialog({});
+
+    await publicLink();
+
+    const describedBy = commentsSwitch().getAttribute("aria-describedby");
+    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
+      "Anyone signed in who opens the link can comment. Their comments reach this task's agents.",
+    );
+  });
+
+  it("is not offered while the artifact is unknown", async () => {
+    openServedDialog({});
+
+    await publicLink();
+
+    expect(screen.queryByRole("switch", { name: "Comments" })).toBeNull();
+  });
+
+  it.each([
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ])(
+    "is not offered for a file known as %s by its media type alone",
+    async (mediaType) => {
+      addSeededFileOfType(
+        handle,
+        seededFile(ARTIFACT_ID, "upload.bin", 1, null),
+        mediaType,
+      );
+      openServedDialog({});
+
+      await publicLink();
+
+      expect(screen.queryByRole("switch", { name: "Comments" })).toBeNull();
+    },
+  );
 });
 
 describe("invitations by email", () => {
@@ -264,15 +404,10 @@ describe("invitations by email", () => {
 
   it("keeps the queue and says why when the host refuses the send", async () => {
     const host = openServedDialog({});
-    const refusal = new HostRpcError({
-      code: "ARTIFACT_SHARE_INVITE_LIMIT",
-      message: "limit",
-      requestId: "r",
-      method: "epic.updateArtifactShare",
-      fatalDetails: null,
+    host.server.refuseNext("update", {
+      kind: "throw",
+      error: answeredRefusal("ARTIFACT_SHARE_INVITE_LIMIT"),
     });
-    markTargetAnswer(refusal);
-    host.server.refuseNext("update", { kind: "throw", error: refusal });
     await publicLink();
 
     queueInvite("ada@example.com");

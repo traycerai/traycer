@@ -2116,6 +2116,7 @@ describe("a command still running when the credentials file no longer holds its 
         // person in memory. The file is gone before its forget runs.
         await rm(madeUpCredentialsPath());
         vi.resetModules();
+        await import("../../internal/__tests__/credentials-reserve-test-support");
         const otherProcess = await vi.importActual<
           typeof import("../../internal/cli-host-tokens")
         >("../../internal/cli-host-tokens");

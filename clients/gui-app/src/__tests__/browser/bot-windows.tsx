@@ -7,6 +7,9 @@ import type {
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ConnectorInUseItem } from "@traycer/protocol/environment/connector-in-use";
+import type { ConnectorServiceName } from "@traycer/protocol/environment/connector-service-name";
+import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -263,6 +266,34 @@ const ON_GITLAB: GitlabBotResponse = {
   },
 };
 
+let slackName = "Incident triage";
+const serviceName = (name: string): ConnectorServiceName => ({
+  name,
+  followsDisplayName: name === BOT_TITLE,
+  version: "service-name-v1",
+  workspaceLabel: "Acme",
+  maxLength: 35,
+  username: null,
+});
+const SLACK_INSTALL_KEY = "00000000-0000-4000-8000-000000000010";
+const slackApp = (): SlackAppState => ({
+  state: "connected",
+  installKey: SLACK_INSTALL_KEY,
+  name: slackName,
+  openUrl: "https://slack.com/app_redirect?app=A_FIXTURE",
+});
+const channels: readonly BotChannel[] = [
+  {
+    provider: "slack",
+    state: "connected",
+    installKey: SLACK_INSTALL_KEY,
+    enabled: true,
+    handle: "incident-triage",
+    groupId: "slack-workspace",
+    refusal: null,
+  },
+];
+
 function answer(
   request: BotConnectorSettingsRequest,
 ): Promise<BotConnectorSettingsResult> {
@@ -294,6 +325,37 @@ function answer(
           canEdit: true,
         },
       });
+    case "channels.list":
+      return Promise.resolve({
+        kind: "ok",
+        answer: { op: request.op, channels, mayChange: true },
+      });
+    case "slack-app.get":
+      return Promise.resolve({
+        kind: "ok",
+        answer: { op: request.op, slackApp: slackApp() },
+      });
+    case "service-name.get":
+      return Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: request.op,
+          name:
+            request.query.provider === "slack" ? serviceName(slackName) : null,
+        },
+      });
+    case "service-name.update": {
+      if (request.write.name === "Already used")
+        return Promise.resolve({
+          kind: "service_name_refused",
+          code: "SERVICE_NAME_CONFLICT",
+        });
+      slackName = request.write.name ?? BOT_TITLE;
+      return Promise.resolve({
+        kind: "ok",
+        answer: { op: request.op, name: serviceName(slackName) },
+      });
+    }
     case "gitlab.get":
       return Promise.resolve({
         kind: "ok",

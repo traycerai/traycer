@@ -33,7 +33,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Cloud, Laptop, Users } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
@@ -55,6 +54,10 @@ import {
   hostSettingsRowModel,
   type HostSettingsRowModel,
 } from "@/components/settings/panels/host-overview-settings-card-model";
+import {
+  EnvironmentKindIcon,
+  HostOverviewRow,
+} from "@/components/settings/panels/host-overview-row";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
 import { SettingsRow } from "@/components/settings/settings-row";
 import {
@@ -121,24 +124,6 @@ export interface RailFollowOwner {
   readonly act: number;
 }
 
-function EnvironmentKindIcon(props: {
-  readonly kind: "local" | "personal" | "team";
-}): ReactNode {
-  if (props.kind === "local") {
-    return (
-      <Laptop className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-    );
-  }
-  if (props.kind === "team") {
-    return (
-      <Users className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-    );
-  }
-  return (
-    <Cloud className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-  );
-}
-
 /** The named host's Environment row on its Overview tab. */
 export function HostOverviewSettingsCard(props: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -187,16 +172,20 @@ export function HostOverviewSettingsCard(props: {
   if (model.kind === "loading" || props.status === null) {
     return (
       <>
-        <SettingsRow
+        <HostOverviewRow
           row={HOST_OVERVIEW.definitions.settingsRow}
-          control={
-            <Skeleton
-              className="h-7 w-[18ch]"
-              role="status"
-              aria-label="Reading"
+          icon={
+            <EnvironmentKindIcon
+              kind={teamOwner === null ? "personal" : "team"}
             />
           }
-        />
+        >
+          <Skeleton
+            className="h-7 w-[18ch]"
+            role="status"
+            aria-label="Reading"
+          />
+        </HostOverviewRow>
         <TransferReceipt value={props.receipt.line} />
       </>
     );
@@ -310,17 +299,14 @@ function PersonalOrLocalHostSettingsRow(props: {
   }
   return (
     <div className="shrink-0" data-testid="host-settings-source">
-      <SettingsRow
+      <HostOverviewRow
         row={HOST_OVERVIEW.definitions.settingsRow}
-        status={
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <EnvironmentKindIcon kind={isLocal ? "local" : "personal"} />
-            <span>{statusText}</span>
-            <OverviewCardDetailsLine {...lineProps} />
-          </div>
-        }
-        control={control}
-      />
+        icon={<EnvironmentKindIcon kind={isLocal ? "local" : "personal"} />}
+      >
+        <span className="min-w-0 wrap-anywhere">{statusText}</span>
+        <OverviewCardDetailsLine {...lineProps} />
+        {control}
+      </HostOverviewRow>
     </div>
   );
 }
@@ -332,6 +318,13 @@ function MoveProgressRow(
   return (
     <SettingsRow
       row={HOST_OVERVIEW.definitions.settingsRow}
+      icon={
+        <EnvironmentKindIcon
+          kind={
+            movingRunsPersonal(progress, props.status) ? "personal" : "local"
+          }
+        />
+      }
       status={
         <div className="flex flex-wrap items-center gap-1">
           <MoveProgressLine {...lineProps} progress={progress} />
@@ -417,51 +410,44 @@ function TeamOwnedHostSettingsRow(props: {
   const teamLabel = props.owner?.name ?? props.fallback?.label ?? "Team";
   return (
     <div className="shrink-0" data-testid="host-settings-source">
-      <SettingsRow
+      <HostOverviewRow
         row={HOST_OVERVIEW.definitions.settingsRow}
-        status={
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <EnvironmentKindIcon kind="team" />
-            <span>{teamLabel}</span>
-            <OverviewCardDetailsLine
-              client={props.client}
-              hostId={props.hostId}
-              hostName={props.hostName}
-              status={props.status}
-            />
-          </div>
-        }
-        control={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={!props.canEdit}
-              data-testid="host-environment-move-to"
-              onClick={() =>
-                openMoveDialog({
-                  hostId: props.hostId,
-                  from: "team",
-                  to: null,
-                })
-              }
-            >
-              Move to…
-            </Button>
-            {props.isLocalMachine &&
-            props.owner !== null &&
-            props.binding !== null ? (
-              <ClaimLocalTeamComputer
-                environmentId={props.binding.environment.environmentId}
-                hostId={props.hostId}
-                hostName={props.hostName}
-                onClaimed={props.onClaimed}
-              />
-            ) : null}
-          </div>
-        }
-      />
+        icon={<EnvironmentKindIcon kind="team" />}
+      >
+        <span className="min-w-0 wrap-anywhere">{teamLabel}</span>
+        <OverviewCardDetailsLine
+          client={props.client}
+          hostId={props.hostId}
+          hostName={props.hostName}
+          status={props.status}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!props.canEdit}
+          data-testid="host-environment-move-to"
+          onClick={() =>
+            openMoveDialog({
+              hostId: props.hostId,
+              from: "team",
+              to: null,
+            })
+          }
+        >
+          Move to…
+        </Button>
+        {props.isLocalMachine &&
+        props.owner !== null &&
+        props.binding !== null ? (
+          <ClaimLocalTeamComputer
+            environmentId={props.binding.environment.environmentId}
+            hostId={props.hostId}
+            hostName={props.hostName}
+            onClaimed={props.onClaimed}
+          />
+        ) : null}
+      </HostOverviewRow>
     </div>
   );
 }

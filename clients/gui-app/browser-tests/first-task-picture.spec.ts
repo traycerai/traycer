@@ -76,7 +76,7 @@ async function watchPane(page: Page) {
         (el) => visible(el) && el.textContent.includes("Loading conversation"),
       );
       const text = document.createRange();
-      if (line) text.selectNodeContents(line);
+      if (line) text.selectNodeContents(line.querySelector("p") ?? line);
       const rect = line ? text.getBoundingClientRect() : null;
       const editor = document.querySelector(
         "[data-chat-composer] [contenteditable=true]",
@@ -110,13 +110,27 @@ for (const width of [960, 390])
       const film = await waitForTask(page, width, click, "");
       const title = page.getByText("An older chat", { exact: true }).first();
       await expect(title).toBeInViewport({ timeout: 1000 });
+      // Compare the same highlight position. chat-restore checks both
+      // animations across the handoff with a controlled clock.
+      const style =
+        ".working-text-shimmer { background-position: 50% center !important }";
+      const mask = [
+        page
+          .getByRole("status")
+          .filter({ hasText: "Loading conversation…" })
+          .locator('[aria-hidden="true"]'),
+      ];
       const waiting = await page.screenshot({
+        mask,
+        style,
         path: info.outputPath("waiting.png"),
       });
       await releaseTask(page);
       const cover = page.getByTestId("first-chat-cover");
       await expect(cover).toBeVisible();
       const loading = await page.screenshot({
+        mask,
+        style,
         path: info.outputPath("loading.png"),
       });
 

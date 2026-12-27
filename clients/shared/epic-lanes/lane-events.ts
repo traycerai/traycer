@@ -97,5 +97,6 @@ export type ArtifactLaneRequest =
       readonly update: Uint8Array;
       /** What `update` places again of earlier documents, or null. */
       readonly placed: ArtifactPlacing | null;
+      readonly placingExpires?: number;
     }
   | { readonly kind: "awareness"; readonly frame: Uint8Array };

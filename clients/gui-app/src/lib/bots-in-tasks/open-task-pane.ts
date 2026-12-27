@@ -10,6 +10,7 @@ import {
   otherOwnerHoldsAddress,
 } from "@/lib/canvas/tile-open/chat-open-gate";
 import { settleChatTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import { tileToSave } from "@/lib/canvas/tile-open/tile-to-save";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type {
   RequestedChatTile,
@@ -305,8 +306,18 @@ export function openInMobileTile(
 }
 
 /** The open gate's tile for a pane's own open, which reuses an open tab. */
-function tileToPlace(tabId: string, tile: RequestedTile): EpicCanvasTileRef {
-  const placed = chatTileToOpen({ ...tile, tabId, fresh: false });
+function tileToPlace(
+  taskId: string,
+  tabId: string,
+  tile: RequestedTile,
+): EpicCanvasTileRef {
+  const placed = chatTileToOpen({
+    ...tile,
+    node: tileToSave(taskId, tile.node),
+    chatOwnerUserId: tile.chatOwnerUserId ?? null,
+    tabId,
+    fresh: false,
+  });
   settleChatTabs(tabId, placed, tile.publishedChatId);
   return placed;
 }
@@ -348,7 +359,10 @@ export function openInSidePane(taskId: string, tile: RequestedTile): void {
     return;
   }
   const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenSidePaneTileFocusTarget(tabId, tileToPlace(tabId, tile));
+    store.prepareOpenSidePaneTileFocusTarget(
+      tabId,
+      tileToPlace(taskId, tabId, tile),
+    );
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();
@@ -393,7 +407,10 @@ export function openInBotsPaneOnLeft(
     return;
   }
   const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenBotsPaneTileFocusTarget(tabId, tileToPlace(tabId, tile));
+    store.prepareOpenBotsPaneTileFocusTarget(
+      tabId,
+      tileToPlace(taskId, tabId, tile),
+    );
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();

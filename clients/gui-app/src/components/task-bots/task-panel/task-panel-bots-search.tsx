@@ -80,9 +80,11 @@ import {
 } from "./task-bots-search-model";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openAgentChat, openBotTab } from "./task-panel-open";
-import { PanelGroupHeading } from "./task-panel-parts";
+import { PanelGroupHeading, PanelLoadingRows } from "./task-panel-parts";
 import {
   BotListStatusContext,
+  BotsAheadContext,
+  TaskRailBotsContext,
   TaskBotsSearchDraftContext,
   ListNamedByPanelHeaderContext,
 } from "./task-rail-context";
@@ -102,7 +104,10 @@ import {
   usePanelSetAside,
   type PanelChatIdentity,
 } from "./use-panel-set-aside";
-import { useTaskBotsSearch } from "./use-task-bots-search";
+import {
+  useTaskBotsSearch,
+  type TaskBotsMessageSearch,
+} from "./use-task-bots-search";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
@@ -423,9 +428,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       pendingActivation,
       result,
       requestIsSettled,
-      messageSearchStillLoading:
-        messages.kind === "loading" ||
-        (messages.kind === "ready" && messages.loadingMore),
+      messageSearchStillLoading: messageSearchWaiting(messages),
       messageResultsRequestKey: search.messageResultsRequestKey,
       isSetAside,
     });
@@ -455,14 +458,18 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   ]);
 
   const total = inBots.length + other.length;
-  const complete = use(BotListStatusContext) === "complete";
+  const waiting = messageSearchWaiting(messages);
+  const { complete, pending } = useBotSearchListState(
+    total,
+    waiting,
+    query,
+    showArchived,
+  );
+  if (pending) return <PanelLoadingRows />;
   const groups = [
     { label: "Results", results: inBots },
     { label: "Other bots and threads in this task", results: other },
   ].filter((group) => group.results.length > 0);
-  const waiting =
-    messages.kind === "loading" ||
-    (messages.kind === "ready" && messages.loadingMore);
   const failing = messages.kind === "loading" && messages.failing;
   const rows: PanelVirtualRow[] = [];
   const places = new Map<string, SearchRowPlace>();
@@ -822,6 +829,39 @@ function opensFromList(
 }
 
 const NO_MATCHES = "No bots or threads match your search.";
+
+/** A search asks the task itself, even when we can already show early bots. */
+function useBotSearchListState(
+  total: number,
+  waiting: boolean,
+  query: string,
+  showArchived: boolean,
+) {
+  const ahead = use(BotsAheadContext) !== null;
+  const status = use(BotListStatusContext);
+  // A remembered count belongs to this task and viewer, but cannot tell us
+  // whether a missing teammate row matched. Keep only a confirmed empty result.
+  const refreshing = typeof use(TaskRailBotsContext)?.lastCount === "number";
+  const [empty, setEmpty] = useState<{
+    query: string;
+    showArchived: boolean;
+  } | null>(null);
+  const same = empty?.query === query && empty.showArchived === showArchived;
+  const complete =
+    !ahead && (status === "complete" || (refreshing && same && total === 0));
+  if (showNoMatches(total, waiting, complete)) {
+    if (!same) setEmpty({ query, showArchived });
+  } else if (empty !== null) setEmpty(null);
+  const pending = total === 0 && !complete && status !== "failed";
+  return { complete, pending };
+}
+
+function messageSearchWaiting(messages: TaskBotsMessageSearch): boolean {
+  return (
+    messages.kind === "loading" ||
+    (messages.kind === "ready" && messages.loadingMore)
+  );
+}
 
 function showNoMatches(total: number, waiting: boolean, complete: boolean) {
   return complete && total === 0 && !waiting;

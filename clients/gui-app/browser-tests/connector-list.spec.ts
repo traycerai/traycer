@@ -48,6 +48,14 @@ async function open(page: Page, scene: string): Promise<void> {
   await ready(page);
 }
 
+async function openSettingsDialog(page: Page, scene: string): Promise<void> {
+  await page.goto(
+    `${fixture("connector-settings-dialog")}?scene=${scene}&environment=Studio`,
+  );
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await ready(page);
+}
+
 /** The connectors of one part of the list, open or not, top to bottom. */
 function listed(page: Page, part: "yours" | "add"): Locator {
   return region(page).locator(
@@ -101,7 +109,7 @@ async function connectByKeyboard(
 ): Promise<void> {
   await buttonIn(page, id, `Connect ${name}`).press("Enter");
   await expect(
-    connector(page, id).getByText(`Waiting for ${name}`).first(),
+    connector(page, id).getByText("Finish connecting in your browser").first(),
   ).toBeVisible();
 }
 
@@ -168,6 +176,114 @@ test("a search looks through rows and tiles, past the category", async ({
   expect((await ids(rows(page)))[0]).toBe("github");
   await expect(connector(page, "slack")).toHaveCount(0);
   await expect(page.getByRole("group", { name: "Category" })).toHaveCount(0);
+});
+
+test("Escape clears connector search before the Settings dialog closes", async ({
+  page,
+}) => {
+  await openSettingsDialog(page, "settled");
+  const dialog = page.getByRole("dialog");
+  const searchBox = search(page);
+  await searchBox.fill("slack");
+
+  await searchBox.press("Escape");
+
+  await expect(searchBox).toHaveValue("");
+  await expect(dialog).toBeVisible();
+
+  await searchBox.press("Escape");
+
+  await expect(dialog).toHaveCount(0);
+});
+
+for (const width of [610, 475, 425, 390, 320]) {
+  test(`Settings Connectors keeps its heading and counted tabs clear at ${String(width)} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openSettingsDialog(page, "slackOnly");
+    const dialog = page.getByRole("dialog");
+    const connectorHeader = heading(page, /^Connectors/).locator(
+      "xpath=ancestor::header[1]",
+    );
+    const searchBox = search(page);
+
+    const headerText = (await connectorHeader.textContent()) ?? "";
+    expect(headerText.match(/Studio/gu)).toHaveLength(1);
+    expect((await boxOf(connectorHeader)).y).toBeLessThan(
+      (await boxOf(searchBox)).y,
+    );
+    await expectOpen(page, "yours");
+    const tabs = dialog.getByRole("tab");
+    await expect(tabs).toHaveCount(2);
+    for (const tab of await tabs.all()) {
+      expect(
+        await tab.evaluate(
+          (element) => element.scrollWidth <= element.clientWidth,
+        ),
+      ).toBe(true);
+    }
+    await expect(tabs.nth(0)).toHaveAccessibleName("Your connectors 1");
+    await expect(tabs.nth(1)).toHaveAccessibleName(/^Add a connector \d+$/u);
+    await expectNothingBeyond(page);
+  });
+}
+
+test("Add custom restores keyboard-visible focus for Escape and Cancel only", async ({
+  page,
+}) => {
+  await openSettingsDialog(page, "settled");
+  const addCustom = page.getByRole("button", {
+    name: "Add custom",
+    exact: true,
+  });
+  const dialogs = page.locator('[role="dialog"]');
+  const tabTo = async (target: Locator): Promise<void> => {
+    for (let count = 0; count < 60; count += 1) {
+      if (
+        await target.evaluate((element) => element === document.activeElement)
+      )
+        return;
+      await page.keyboard.press("Tab");
+    }
+    throw new Error(`Tab did not reach ${target.toString()}`);
+  };
+  const keyboardVisible = (target: Locator): Promise<boolean> =>
+    target.evaluate((element) => element.matches(":focus-visible"));
+
+  await search(page).focus();
+  await page.keyboard.press("Tab");
+  await expect(addCustom).toBeFocused();
+  expect(await keyboardVisible(addCustom)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(dialogs).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(dialogs).toHaveCount(1);
+  await expect(addCustom).toBeFocused();
+  expect(await keyboardVisible(addCustom)).toBe(true);
+
+  await page.keyboard.press("Enter");
+  const nested = dialogs.last();
+  const cancel = nested.getByRole("button", { name: "Cancel", exact: true });
+  await tabTo(cancel);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await expect(addCustom).toBeFocused();
+  expect(await keyboardVisible(addCustom)).toBe(true);
+
+  await addCustom.click();
+  await expect(dialogs).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(dialogs).toHaveCount(1);
+  await expect(addCustom).toBeFocused();
+  expect(await keyboardVisible(addCustom)).toBe(false);
+
+  await page.keyboard.press("Enter");
+  await expect(dialogs).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(dialogs).toHaveCount(1);
+  await expect(addCustom).toBeFocused();
+  expect(await keyboardVisible(addCustom)).toBe(true);
 });
 
 test("bots that couldn't be read show as unknown, with nothing to open", async ({
@@ -458,7 +574,7 @@ test("focus goes from a pressed tile to its row, and back on Cancel", async ({
 
   await connectByKeyboard(page, "sentry", "Sentry");
 
-  await expect(buttonIn(page, "sentry", "Having trouble?")).toBeFocused();
+  await expect(buttonIn(page, "sentry", "Open the page again")).toBeFocused();
   await expect(connector(page, "sentry")).toBeInViewport();
   await buttonIn(page, "sentry", "Cancel").press("Enter");
   await expect(buttonIn(page, "sentry", "Connect Sentry")).toBeFocused();
@@ -521,17 +637,20 @@ test("Having trouble? works from the keyboard, and Enter return code puts focus 
   await open(page, "empty");
   await connectByKeyboard(page, "sentry", "Sentry");
   const trouble = buttonIn(page, "sentry", "Having trouble?");
+  const openAgain = buttonIn(page, "sentry", "Open the page again");
+  await expect(openAgain).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(trouble).toBeFocused();
+  await expect(openAgain).toBeVisible();
 
   await page.keyboard.press("Enter");
-  await expect(item(page, "Open again")).toBeFocused();
+  await expect(item(page, "Open again")).toHaveCount(0);
+  await expect(item(page, "Copy link")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(trouble).toBeFocused();
   await expect(page.getByRole("menu")).toHaveCount(0);
 
   await page.keyboard.press("Enter");
-  await expect(item(page, "Open again")).toBeFocused();
-  await page.keyboard.press("ArrowDown");
   await expect(item(page, "Copy link")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(item(page, "Enter return code")).toBeFocused();
@@ -584,7 +703,9 @@ test("closing the list GitHub came back with leaves your connectors open", async
 }) => {
   await open(page, "githubTripBeside");
   await buttonIn(page, "github", "Add account").click();
-  await expect(connector(page, "github")).toContainText("Waiting for GitHub");
+  await expect(connector(page, "github")).toContainText(
+    "Finish connecting in your browser",
+  );
   await addTab(page).click();
   await expect(addTab(page)).toBeFocused();
 
@@ -1035,7 +1156,7 @@ for (const [address, how] of [
     // A browser sign-in leaves for the browser; a save ends with a dialog.
     if (address.includes("oauth"))
       await expect(dialog.getByRole("status")).toContainText(
-        "Finish signing in to Widgets",
+        "Finish connecting in your browser",
       );
     else await finishDialog(page, /connected/);
     // The dialog still holds the page, so the tab is read without its role.
@@ -1814,7 +1935,9 @@ async function refusePagerDuty(
 ): Promise<void> {
   await buttonIn(page, "pagerduty", "Connect PagerDuty").click();
   await expect(
-    connector(page, "pagerduty").getByText("Waiting for PagerDuty").first(),
+    connector(page, "pagerduty")
+      .getByText("Finish connecting in your browser")
+      .first(),
   ).toBeVisible();
   await page.evaluate((result) => {
     window.__connectorList?.answer("status", { kind: "result", result });

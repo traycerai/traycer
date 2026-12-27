@@ -9,12 +9,20 @@ import {
   CONNECTOR_ACCESS_ENDED,
   type ConnectorInstallSummary,
   type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
 } from "../connector-installs";
 import {
   connectorUsageBots,
   teamsUsage,
   webhookUsageBots,
 } from "../connector-usage";
+import {
+  githubGroups,
+  githubLines,
+  githubNameOnly,
+  githubUsageLoss,
+} from "../connector-github-usage";
+import { GITHUB_SELECTION_VERSION, githubAccount } from "./github-fixtures";
 
 const ENVIRONMENT_ID = "env_01J0000000000000000000000A";
 const INSTALL_KEY = "slack-install";
@@ -106,6 +114,22 @@ function usage(installs: unknown) {
     environmentId: ENVIRONMENT_ID,
     installs,
   });
+}
+
+function githubService(
+  accounts: readonly GithubConnectorAccount[],
+): EnvironmentConnectorSummary {
+  return {
+    catalogueId: "github",
+    tools: null,
+    events: { kind: "github_accounts", status: "connected", installs: [] },
+    actionSnapshot: { tools: null, install: null },
+    github: {
+      selectionVersion: GITHUB_SELECTION_VERSION,
+      personLinked: true,
+      accounts: [...accounts],
+    },
+  };
 }
 
 describe("connector usage projection", () => {
@@ -305,6 +329,323 @@ describe("connector usage projection", () => {
     expect(
       connectorUsageBots(service("github", "connected"), incomplete),
     ).toBeNull();
+  });
+
+  it("keeps one GitHub row with every name and trigger when another account only knows its name", () => {
+    const mention = { name: "QA Web", repositories: [] };
+    const rule = {
+      bindingId: "a",
+      repository: "acme/web",
+      events: ["New issues"],
+      paused: true,
+    };
+    const named = { ...BOT, github: { mentions: [mention], triggers: [] } };
+    const configured = {
+      ...BOT,
+      github: {
+        mentions: [{ ...mention, name: "Other" }],
+        triggers: [rule],
+      },
+    };
+    const first = {
+      provider: "github",
+      installKey: "a",
+      complete: true,
+      total: 1,
+      bots: [configured],
+      githubNamedBots: [],
+    };
+    const second = {
+      ...first,
+      installKey: "b",
+      total: 0,
+      bots: [],
+      githubNamedBots: [named],
+    };
+    const answer = usage([first, second, { ...second, installKey: "c" }]);
+    const bots = connectorUsageBots(service("github", "connected"), answer);
+    expect(bots).toHaveLength(1);
+    expect(bots?.[0]?.github).toEqual({
+      mentions: [{ ...mention, name: "Other" }, mention],
+      triggers: [rule],
+    });
+    expect(githubNameOnly(bots?.[0] ?? BOT)).toBe(false);
+  });
+
+  it("keeps a 1,001 name-only bot directory searchable after folding", () => {
+    const namedBots = Array.from({ length: 1_001 }, (_, index) => ({
+      ...BOT,
+      botChatId: `chat-${index}`,
+      title: `Helper ${index}`,
+      github: {
+        mentions: [{ name: `Alias ${index}`, repositories: [] }],
+        triggers: [],
+      },
+    }));
+    const projected = connectorUsageBots(
+      service("github", "connected"),
+      usage([
+        {
+          provider: "github",
+          installKey: "account-a",
+          complete: true,
+          total: 0,
+          bots: [],
+          githubNamedBots: namedBots,
+        },
+      ]),
+    );
+
+    if (projected === null) throw new Error("Expected a complete GitHub list");
+    const grouped = githubGroups(projected, "alias 1000");
+
+    expect(grouped.configured).toEqual([]);
+    expect(grouped.fold).toBe("1001 more bots answer when named");
+    expect(grouped.named).toHaveLength(1);
+    expect(grouped.named[0]?.title).toBe("Helper 1000");
+  });
+
+  it("keeps a bot with unread rules configured when another account only knows its name", () => {
+    const unread = {
+      ...BOT,
+      github: {
+        mentions: [{ name: "QA Web", repositories: [] }],
+        triggers: null,
+      },
+    };
+    const nameOnly = {
+      ...BOT,
+      github: {
+        mentions: [{ name: "QA Web", repositories: [] }],
+        triggers: [],
+      },
+    };
+    const answer = usage([
+      {
+        provider: "github",
+        installKey: "account-a",
+        complete: true,
+        total: 1,
+        bots: [unread],
+        githubNamedBots: [],
+      },
+      {
+        provider: "github",
+        installKey: "account-b",
+        complete: true,
+        total: 0,
+        bots: [],
+        githubNamedBots: [nameOnly],
+      },
+    ]);
+    const projected = connectorUsageBots(
+      service("github", "connected"),
+      answer,
+    );
+
+    if (projected === null) throw new Error("Expected a complete GitHub list");
+    expect(projected).toHaveLength(1);
+    expect(githubNameOnly(projected[0] ?? BOT)).toBe(false);
+    expect(githubGroups(projected, "").configured).toHaveLength(1);
+  });
+
+  it("describes the exact GitHub account disconnect and only its running alerts", () => {
+    const accountUsage = usage([
+      {
+        provider: "github",
+        installKey: "account-a",
+        complete: true,
+        total: 1,
+        bots: [
+          {
+            ...BOT,
+            github: {
+              mentions: [{ name: "QA Web", repositories: ["acme/web"] }],
+              triggers: [
+                {
+                  bindingId: "running",
+                  repository: "acme/api",
+                  events: ["New issues"],
+                  paused: false,
+                },
+                {
+                  bindingId: "paused",
+                  repository: "acme/private",
+                  events: ["New issues"],
+                  paused: true,
+                },
+                {
+                  bindingId: "abbreviation",
+                  repository: null,
+                  events: ["New CI failures"],
+                  paused: false,
+                },
+              ],
+            },
+          },
+        ],
+        githubNamedBots: [
+          {
+            ...BOT,
+            botChatId: "chat-name-only",
+            title: "Named bot",
+            github: {
+              mentions: [{ name: "QA Named", repositories: [] }],
+              triggers: [],
+            },
+          },
+        ],
+      },
+      {
+        provider: "github",
+        installKey: "account-b",
+        complete: true,
+        total: 0,
+        bots: [],
+        githubNamedBots: [],
+      },
+    ]);
+
+    expect(
+      githubUsageLoss(accountUsage, {
+        status: "connected",
+        installKey: "account-a",
+        accountLogin: "acme",
+      }),
+    ).toEqual({
+      sentence: "2 bots stop answering in acme.",
+      alerts: [
+        "Build bot: new issues in acme/api and new CI failures in all repositories",
+      ],
+    });
+  });
+
+  it("uses the general disconnect sentence when GitHub usage is incomplete", () => {
+    const answer = usage([
+      {
+        provider: "github",
+        installKey: "account-a",
+        complete: true,
+        total: 1,
+        bots: [BOT],
+        githubNamedBots: null,
+      },
+    ]);
+
+    expect(
+      githubUsageLoss(answer, {
+        status: "connected",
+        installKey: "account-a",
+        accountLogin: "acme",
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps GitHub event abbreviations intact in row labels", () => {
+    expect(
+      githubLines(
+        {
+          mentions: [],
+          triggers: [
+            {
+              bindingId: "ci",
+              repository: "acme/web",
+              events: ["New CI failures"],
+              paused: false,
+            },
+          ],
+        },
+        true,
+      ).triggers,
+    ).toEqual([{ bindingId: "ci", line: "acme/web · New CI failures" }]);
+  });
+
+  it.each([
+    ["acme then beta", false],
+    ["beta then acme", true],
+  ])(
+    "keeps GitHub names and trigger owners when the accounts arrive %s",
+    (_label, reverse) => {
+      const acmeInstall = "account-acme";
+      const betaInstall = "account-beta";
+      const acmeBot = {
+        ...BOT,
+        github: {
+          mentions: [{ name: "Alpha", repositories: [] }],
+          triggers: [
+            {
+              bindingId: "acme-all",
+              repository: null,
+              events: ["New issues"],
+              paused: false,
+            },
+          ],
+        },
+      };
+      const betaBot = {
+        ...BOT,
+        github: {
+          mentions: [{ name: "Beta", repositories: [] }],
+          triggers: [],
+        },
+      };
+      const rows = [
+        {
+          provider: "github",
+          installKey: acmeInstall,
+          complete: true,
+          total: 1,
+          bots: [acmeBot],
+          githubNamedBots: [],
+        },
+        {
+          provider: "github",
+          installKey: betaInstall,
+          complete: true,
+          total: 1,
+          bots: [betaBot],
+          githubNamedBots: [],
+        },
+      ];
+      const accounts = [
+        { ...githubAccount, installKey: acmeInstall, accountLogin: "acme" },
+        { ...githubAccount, installKey: betaInstall, accountLogin: "beta" },
+      ];
+      const projected = connectorUsageBots(
+        githubService(accounts),
+        usage(reverse ? [...rows].reverse() : rows),
+      );
+
+      if (projected === null) throw new Error("Expected complete GitHub usage");
+      expect(projected).toHaveLength(1);
+      const github = projected[0]?.github;
+      if (!github) throw new Error("Expected GitHub bot details");
+      expect(githubLines(github, true)).toEqual({
+        addresses: expect.arrayContaining([
+          {
+            address: "@traycerai Alpha",
+            line: "@traycerai Alpha · only in acme",
+          },
+          {
+            address: "@traycerai Beta",
+            line: "@traycerai Beta · only in beta",
+          },
+        ]),
+        triggers: [{ bindingId: "acme-all", line: "All in acme · New issues" }],
+      });
+    },
+  );
+
+  it("shows the repository label when a GitHub name is unknown to one owner", () => {
+    expect(
+      githubLines(
+        {
+          mentions: [{ name: null, repositories: ["acme/web"] }],
+          triggers: [],
+        },
+        false,
+      ).addresses,
+    ).toEqual([{ address: null, line: "only in web" }]);
   });
 
   it("keeps disconnected and unread usage unknown", () => {

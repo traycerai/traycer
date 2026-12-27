@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
-import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+import { appendBlocksToChatDraft } from "@/components/chat/quote/append-quote-to-draft";
 import {
   sameChatIdentity,
   taskChatIdentity,
@@ -33,10 +33,6 @@ import {
 import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import type { EpicCanvasSidebarNodeDragData } from "@/components/epic-canvas/dnd/dnd";
 import { displayTitle } from "@/lib/display-title";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   isOpenableEpicNodeKind,
@@ -63,11 +59,13 @@ import {
   type TaskPanelView,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import {
-  taskChatRowOf,
-  type OpenedChatRow,
-  type TaskChatRow,
-} from "./task-bots-model";
+import { type OpenedChatRow, type TaskChatRow } from "./task-bots-model";
+
+/** What a chat's row gives to open it. */
+type ChatRowToOpen = Pick<
+  OpenedChatRow,
+  "id" | "title" | "hostId" | "userId" | "pendingMove" | "publishedChatId"
+>;
 
 /**
  * Opens a bot's chat as its tab in the task: focused where it already is,
@@ -82,7 +80,7 @@ import {
  */
 export function openBotTab(
   taskId: string,
-  bot: OpenedChatRow,
+  bot: ChatRowToOpen,
   sessionHostId: string,
   mobileTarget: MobileTileOpenTarget | null,
 ): void {
@@ -229,18 +227,9 @@ export function openBotWithDraft(
   sessionHostId: string,
   text: string,
 ): void {
-  const address = { epicId: taskId, chatId: bot.id };
-  const current = readComposerDraftSnapshot(address);
-  // A null selection puts the caret at the end of the new content.
-  useComposerDraftStore
-    .getState()
-    .replaceDraft(
-      address,
-      appendBlocks(current.content, [
-        { type: "paragraph", content: [{ type: "text", text }] },
-      ]),
-      null,
-    );
+  appendBlocksToChatDraft({ epicId: taskId, chatId: bot.id }, [
+    { type: "paragraph", content: [{ type: "text", text }] },
+  ]);
   openBotTab(taskId, bot, sessionHostId, null);
 }
 
@@ -385,7 +374,7 @@ export function openTaskChat(
 /** {@link openTaskChat} for a row of the chat, which says whose it is. */
 export function openTaskChatRow(
   taskId: string,
-  chat: ChatProjection,
+  chat: ChatRowToOpen,
   mobileTarget: MobileTileOpenTarget | null,
 ): boolean {
   const handle = getOpenEpicRegistry().peek(taskId);
@@ -394,8 +383,7 @@ export function openTaskChatRow(
   const role = taskChatRole(state, chat.id);
   if (role === null) return false;
   if (role === "bot") {
-    const bot = taskChatRowOf(chat, state.chatRecordStarters);
-    openBotTab(taskId, bot, handle.hostId, null);
+    openBotTab(taskId, chat, handle.hostId, null);
     return true;
   }
   const tile = taskChatTileRef({
@@ -405,6 +393,7 @@ export function openTaskChatRow(
     ownerHostId: chat.hostId,
     ownerUserId: chat.userId,
     sessionHostId: handle.hostId,
+    publishedChatId: chat.publishedChatId,
   });
   openChatTile(taskId, tile, mobileTarget);
   return true;

@@ -21,6 +21,7 @@ import { browserSessionTileSchema } from "./browser-tile";
 import { gitDiffTileSchema } from "./git-diff-tile";
 import { snapshotDiffTileSchema } from "./snapshot-diff-tile";
 import { managedCommandOutputTileSchema } from "./managed-command-output-tile";
+import { botsDepthTileSchema } from "./bots-depth-tile";
 import { commGraphTileSchema } from "./comm-graph-tile";
 import { dashboardTileSchema } from "./dashboard-tile";
 import { deletedArtifactsTileSchema } from "./deleted-artifacts-tile";
@@ -82,6 +83,7 @@ const TILE_SCHEMAS: TileSchemaRegistry = {
   "snapshot-diff": snapshotDiffTileSchema,
   "managed-command-output": managedCommandOutputTileSchema,
   "comm-graph": commGraphTileSchema,
+  "bots-depth": botsDepthTileSchema,
   dashboard: dashboardTileSchema,
   "deleted-artifacts": deletedArtifactsTileSchema,
   "published-chat": publishedChatTileSchema,

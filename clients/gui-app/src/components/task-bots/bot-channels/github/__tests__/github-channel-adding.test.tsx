@@ -475,7 +475,9 @@ describe("a bot's owner who may not change what it is connected to", () => {
     returnFromGithub({ wire, runtime });
 
     await waitFor(() =>
-      expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+      expect(
+        screen.queryByText("Finish connecting in your browser"),
+      ).toBeNull(),
     );
     await waitFor(() =>
       expect(

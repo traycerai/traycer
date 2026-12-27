@@ -91,6 +91,7 @@ import {
 import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
@@ -433,7 +434,7 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     );
   });
 
-  it("shows the loading state instead of the notice while the replica read is enabled and still pending", () => {
+  it("shimmers only once the serving host is ready while the replica read is pending", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
     mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
 
@@ -452,9 +453,30 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     // lease, the pending read takes the connecting path.
     const loadState = screen.getByTestId(`published-chat-tile-load-${NODE.id}`);
     expect(loadState.getAttribute("data-load-kind")).toBe("connecting");
-    expect(
-      within(loadState).getByText("Loading a copy of this chat…"),
-    ).toBeDefined();
+    const copyLine = () =>
+      within(loadState).getByText("Loading a copy of this chat…");
+    expect(copyLine().closest(".working-text-shimmer")).toBeNull();
+
+    expect(screen.queryByTestId("published-chat-notice")).toBeNull();
+    expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
+
+    act(() => {
+      useSelectionAuthorityStore.setState({
+        attached: true,
+        leases: [
+          {
+            hostId: transcriptQueryTestState.defaultTabHostId,
+            status: "ready",
+            dead: null,
+          },
+        ],
+      });
+    });
+    expect(loadState.getAttribute("data-load-kind")).toBe("loading");
+    expect(copyLine().closest(".working-text-shimmer")).not.toBeNull();
+    expect(loadState.getAttribute("role")).toBe("status");
+    expect(within(loadState).queryByRole("status")).toBeNull();
+    expect(loadState.querySelectorAll('[aria-hidden="true"]')).toHaveLength(1);
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
     expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
   });

@@ -368,10 +368,6 @@ function createBaseRunnerHost(): IRunnerHost {
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
     cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
-    getTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -630,6 +626,8 @@ function createDirtyEpicHandle(
     outboundSyncBlocked: false,
     refusedChanges: [],
     conversionLoss: null,
+    lesson: null,
+    hasCurrentStatusSnapshot: false,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,
@@ -723,6 +721,10 @@ function createDirtyEpicHandle(
       });
       chatRecordListAnswerSequence.setState(answerSequence);
     },
+    chatsAhead: null,
+    aheadTakenBack: null,
+    aloneInTask: false,
+    showChatsAhead: () => undefined,
     applyChatRecordDeltas: () => undefined,
     applyChatRecordRefDeltas: () => undefined,
     refusesChatRow: () => false,

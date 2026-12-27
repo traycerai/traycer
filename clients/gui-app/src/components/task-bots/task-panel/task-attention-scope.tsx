@@ -36,6 +36,7 @@ import {
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import {
@@ -216,7 +217,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
         return true;
       }
       if (handle === null) return false;
-      const state = handle.store.getState();
+      const state = taskAsDrawn(handle.store.getState());
       let tile: RequestedTile;
       if (item.kind === "artifact") {
         const artifact = state.artifacts.byId[id];

@@ -36,6 +36,7 @@ import {
 } from "@traycer/protocol/environment/custom-connector-form-body";
 import {
   busyLabel,
+  signInBlocked,
   submitOpensBrowser,
 } from "@traycer/protocol/environment/custom-connector-form-words";
 import {
@@ -127,6 +128,7 @@ export type FormControl =
   | "addHeader";
 
 export interface CustomConnectorFormWork {
+  readonly blocked: boolean;
   readonly form: CustomConnectorForm;
   readonly screen: ConnectorFormScreen;
   /** Where the cursor was last sent. Each request is a new object. */
@@ -467,13 +469,13 @@ export function useCustomConnectorForm(
     pressOn(anyway, pressNow(null));
   };
   const pressOn = (anyway: boolean, pressed: PressedCloudSave): void => {
-    if (fence === "pending") return;
+    if (fence === "pending" || signInBlocked(latest.current, !personal)) return;
     const release = slot.take("save");
     if (release === null) return;
     window.clearTimeout(settling.current);
     const untried = anyway ? lastTrial(latest.current) : null;
     const { form: next, step } = submitCustomConnector(latest.current, taken);
-    if (step === "save") {
+    if (step === "save" && !signInBlocked(next, !personal)) {
       commit(next);
       setCursor({ at: "submit" });
       void attempt(next, { pressed, fence, untried }).then((end) => {
@@ -553,6 +555,7 @@ export function useCustomConnectorForm(
     busy: slot.holder === null ? null : busyLabel(form, testing),
     held: fence === "pending",
     team: !personal,
+    blocked: signInBlocked(form, !personal),
     secrets: {
       choices: savedSecretsFor(form, secrets.data ?? []),
       state: secretsState(secrets),

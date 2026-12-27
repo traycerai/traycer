@@ -78,7 +78,7 @@ const NO_DRAG_REGION_CLASS = "[-webkit-app-region:no-drag]";
  * column, the header's trailing actions in the foot, and a resize handle on
  * the content-facing edge.
  *
- * It never returns `null`: with no tabs, no Home and the landing route
+ * It never returns `null`: on the landing route with no tabs,
  * only the row list is empty, and before the windows bridge hydrates the rows
  * are placeholders while the top block and the foot are live.
  *
@@ -138,7 +138,7 @@ export function SideTabStrip(props: {
   );
   return (
     <ColumnEdgeContext.Provider value={edge}>
-      {/* One clock for every row's and tile's card, the home row's included.
+      {/* One clock for every row's and tile's card.
           The first waits for the pointer to rest, so one passing over the
           list on its way elsewhere opens none; the next one along replaces it. */}
       <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
@@ -185,9 +185,6 @@ export function SideTabStrip(props: {
                 variant={variant}
                 ownsTitleBar={ownsTitleBar}
                 dragClass={dragClass}
-                homeTabDrawn={controller.homeTabDrawn}
-                homeIsActive={controller.homeIsActive}
-                onHomeTab={controller.onHomeTab}
                 tracy={controller.tracy}
                 onNewTab={controller.onNewTab}
                 tabs={controller.tabs}

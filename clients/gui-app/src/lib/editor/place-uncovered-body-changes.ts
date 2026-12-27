@@ -182,7 +182,12 @@ interface Placing {
    * arrived. Where it does not, the seed's lines can be someone else's,
    * whatever they read like.
    */
-  readonly unanswered: { readonly all: Y.Snapshot["ds"] } | undefined;
+  readonly unanswered:
+    | {
+        readonly all: Y.Snapshot["ds"];
+        readonly skippedDeletes: Set<string>;
+      }
+    | undefined;
 }
 
 type Match = readonly [number, number];
@@ -719,7 +724,7 @@ function keepUnanswered(
   const placed =
     mergeContainer(base, authored, seed, placing) ??
     placeUnansweredInsertion(base, authored, seed, placing);
-  return placed ? [placed] : keepUnmerged(base, authored, seed);
+  return placed ? [placed] : keepUnmerged(base, authored, seed, placing);
 }
 
 // A cut with uncertain deletion targets can also reach keepUnanswered.
@@ -733,6 +738,7 @@ function placeUnansweredInsertion(
   if (
     !placing.matched ||
     placing.unanswered === undefined ||
+    placing.unanswered.skippedDeletes.has(base.id) ||
     seed.key === base.key
   )
     return null;
@@ -744,13 +750,19 @@ function keepUnmerged(
   base: Block,
   authored: Block,
   seed: Block,
+  placing: Placing,
 ): Block[] | null {
   if (authored.id === base.id && !typesIn(base, authored)) {
     if (!deletesIn(base, authored)) return null;
     // The seed's block may already be exactly the writer's: the same text,
     // formatting, kind, level and tick. Equality cannot settle typing.
-    if (seed.key === authored.key || onlyDeletesIn(base, authored))
+    if (seed.key === authored.key) return [seed];
+    if (onlyDeletesIn(base, authored)) {
+      // The next cut may look like a simple insertion only because its base
+      // already lacks the words we left on the peer's line.
+      placing.unanswered?.skippedDeletes.add(base.id);
       return [seed];
+    }
   }
   return [seed, authored];
 }

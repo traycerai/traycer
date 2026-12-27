@@ -499,7 +499,7 @@ describe("Webhook in Connectors", () => {
 
     expect(opened.newBot).toHaveBeenCalledExactlyOnceWith(
       TASK,
-      "Add a webhook: ",
+      "Add a webhook.",
       [WINDOW_HOST_ID, "host-a", "host-b"],
     );
     expect(opened.tabs).toHaveBeenCalledExactlyOnceWith({ epicId: TASK });
@@ -541,7 +541,7 @@ describe("Webhook in Connectors", () => {
 
     expect(opened.newBot).toHaveBeenCalledExactlyOnceWith(
       TASK,
-      "Add a webhook: ",
+      "Add a webhook.",
       [WINDOW_HOST_ID, "host-a"],
     );
   });
@@ -691,7 +691,7 @@ describe("Webhook in Connectors", () => {
       content: [
         {
           type: "paragraph",
-          content: [{ type: "text", text: "Add a webhook: " }],
+          content: [{ type: "text", text: "Add a webhook." }],
         },
       ],
     });

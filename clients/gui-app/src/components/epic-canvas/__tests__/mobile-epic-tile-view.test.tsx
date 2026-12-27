@@ -367,12 +367,14 @@ const epicHandleMock = vi.hoisted(() => {
     deletedArtifacts: { allIds: never[]; byId: Record<string, never> };
     readonly chatMigration: ChatMigrationSlice;
     readonly chatRetractions: Record<string, never>;
+    readonly chatsAhead: readonly [];
     readonly chatRecordRefs: ChatRecordRefs;
   } = {
     chats: { allIds: [], byId: {} },
     artifacts: { allIds: [], byId: {} },
     deletedArtifacts: { allIds: [], byId: {} },
     chatRetractions: {},
+    chatsAhead: [],
     get chatRecordRefs() {
       return EMPTY_CHAT_RECORD_REFS;
     },

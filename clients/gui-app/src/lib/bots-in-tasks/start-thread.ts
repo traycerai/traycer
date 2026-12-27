@@ -138,6 +138,7 @@ function openDraft(
     readonly startMessage: ThreadStartMessage | null;
     /** The computers a new bot may open on, best first and never none; null for any. */
     readonly hostIds: readonly string[] | null;
+    readonly selection?: { from: number; to: number };
   },
   start: JsonContent | null,
 ): void {
@@ -177,6 +178,7 @@ function openDraft(
         hostId,
         ...(thread === null && {
           hostChosenBy: target.hostIds === null ? "rule" : "person",
+          selection: target.selection ?? null,
         }),
         thread,
         fork,
@@ -399,7 +401,7 @@ export function createTaskBotWithDraft(
 ): void {
   openDraft(
     taskId,
-    { ...NEW_BOT, hostIds },
+    { ...NEW_BOT, hostIds, selection: { from: 1, to: text.length + 1 } },
     { type: "paragraph", content: [{ type: "text", text }] },
   );
 }

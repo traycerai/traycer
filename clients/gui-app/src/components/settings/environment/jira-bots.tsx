@@ -19,6 +19,8 @@ import {
   useJiraAppActions,
 } from "@/components/task-bots/bot-channels/jira-app-view";
 import { ServiceRowActions } from "@/components/task-bots/bot-channels/service-row";
+import { newBotMessage } from "@/lib/new-bot-message";
+import { connectorShownAccount } from "./connector-selection";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -44,6 +46,7 @@ import {
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { chatMascot } from "@/lib/task-bots/mascot-mark";
+import { NewBotLine } from "./add-to-bot-picker";
 import { useConfigurationIsPersonal } from "./configuration-source";
 import { StoppingBots } from "./connector-bots";
 import { canConnectTools, type ConnectorListing } from "./connector-list-model";
@@ -51,6 +54,7 @@ import { ConnectorLine } from "./connector-list-row";
 import { jiraBotsOf } from "./connector-selection";
 import { useConfigurationName } from "./mcp-servers-model";
 import { disconnectReach } from "./mcp-skills-copy";
+import { useNewBotWindow } from "./new-bot-context";
 import { TeamReadFailed } from "./team-read-failed";
 
 const MAY_CHANGE = { add: true, remove: true };
@@ -108,6 +112,7 @@ export function AskedJiraBot(props: {
   const listing = props.listings.find(({ key }) => key === asked.key);
   return (
     <AddBotToJiraDialog
+      place={connectorShownAccount(listing?.service)}
       environmentId={environmentId}
       opener={asked.opener}
       onConnectTools={
@@ -127,13 +132,15 @@ export function AskedJiraBot(props: {
 
 /** Asks which bot should be in Jira, then puts it there. */
 function AddBotToJiraDialog(props: {
+  readonly place: string | null;
   readonly environmentId: string;
   readonly opener: HTMLElement;
   /** Today's sign-in, for the tools alone. Null where they are connected. */
   readonly onConnectTools: (() => void) | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const { onClose } = props;
+  const { environmentId, opener, onClose } = props;
+  const newBot = useNewBotWindow();
   const [adding, setAdding] = useState<JiraAppBot | null>(null);
   return (
     <Dialog
@@ -148,7 +155,24 @@ function AddBotToJiraDialog(props: {
         className="sm:max-w-lg"
       >
         {adding === null ? (
-          <PickBot {...props} onPicked={setAdding} />
+          <PickBot
+            environmentId={environmentId}
+            onConnectTools={props.onConnectTools}
+            onPicked={setAdding}
+            onNewBot={
+              newBot === null
+                ? null
+                : () => {
+                    onClose();
+                    newBot.open({
+                      environmentId,
+                      message: newBotMessage("jira", props.place),
+                      opener,
+                    });
+                  }
+            }
+            onClose={onClose}
+          />
         ) : (
           <AddingBot bot={adding} onClose={onClose} />
         )}
@@ -161,14 +185,17 @@ function PickBot(props: {
   readonly environmentId: string;
   readonly onConnectTools: (() => void) | null;
   readonly onPicked: (bot: JiraAppBot) => void;
+  /** Null where a new bot can't be made from here. */
+  readonly onNewBot: (() => void) | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const { onConnectTools } = props;
+  const { onConnectTools, onNewBot } = props;
   const read = useJiraAppBotsQuery(props.environmentId);
   const bots = (read.data ?? []).filter(
     ({ canEdit, jiraApp: { state } }) =>
       canEdit && state !== "connected" && state !== "unavailable",
   );
+  const offersNew = onNewBot !== null && read.data !== undefined;
   return (
     <>
       <DialogHeader>
@@ -181,16 +208,27 @@ function PickBot(props: {
           onRetry={() => void read.refetch()}
         />
       ) : null}
-      {read.isSuccess && bots.length === 0 ? (
+      {read.isSuccess && bots.length === 0 && !offersNew ? (
         <p className="text-ui-sm text-muted-foreground">
           {JIRA_APP_COPY.noBots}
         </p>
       ) : null}
-      {bots.length === 0 ? null : (
+      {bots.length === 0 && !offersNew ? null : (
         <ul className="max-h-[50dvh] min-w-0 divide-y divide-border/60 overflow-y-auto rounded-lg border border-border/60">
           {bots.map((bot) => (
             <BotToAdd key={bot.botChatId} bot={bot} onPicked={props.onPicked} />
           ))}
+          {offersNew ? (
+            <li>
+              <button
+                type="button"
+                className="flex min-h-11 w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-foreground/8"
+                onClick={onNewBot}
+              >
+                <NewBotLine />
+              </button>
+            </li>
+          ) : null}
         </ul>
       )}
       <DialogFooter>
@@ -316,7 +354,7 @@ function AddingBotFooter(props: {
 }): ReactNode {
   const { bot, jiraApp, onClose } = props;
   const phone = useBotEditorSheet();
-  const actions = useJiraAppActions(jiraApp, MAY_CHANGE, () => undefined);
+  const actions = useJiraAppActions(jiraApp, MAY_CHANGE, () => undefined, []);
   const state = jiraApp.query.data?.state;
   const refused = jiraAppRefused(jiraApp);
   const next = jiraAppNext(jiraApp);

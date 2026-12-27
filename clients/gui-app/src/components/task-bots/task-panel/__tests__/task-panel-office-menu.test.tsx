@@ -1,6 +1,6 @@
 /**
- * The task's "..." menu offers the office between Usage and Clean up
- * worktrees, and choosing it opens the office tile; and the actions a person
+ * The task's "..." menu offers the office and then the bots in 3D between
+ * Usage and Clean up worktrees, and choosing the office opens its tile; and the actions a person
  * pins in it stand as buttons beside the title. The real menu over a real
  * open-epic store; only the tile opener is a spy.
  */
@@ -155,19 +155,21 @@ describe.each([
     resizeTo(width);
   });
 
-  it("offers Worker office after Usage and before Clean up worktrees", async () => {
+  it("offers Worker office then Bots in 3D between Usage and Clean up worktrees", async () => {
     mountMenu(true, "with-usage", true);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
 
     const labels = menuLabels();
     const usage = labels.findIndex((label) => label.startsWith("Usage"));
     const office = labels.indexOf("Worker office");
+    const bots = labels.indexOf("Bots in 3D");
     const sweep = labels.findIndex((label) =>
       label.startsWith("Clean up worktrees"),
     );
     expect(usage).toBeGreaterThanOrEqual(0);
     expect(office).toBe(usage + 1);
-    expect(sweep).toBe(office + 1);
+    expect(bots).toBe(office + 1);
+    expect(sweep).toBe(bots + 1);
   });
 
   it("opens the office tile when it is chosen", async () => {
@@ -297,7 +299,7 @@ describe("the pins in the title row's menu", () => {
     return user;
   }
 
-  it("stands on the three actions and no other row", async () => {
+  it("stands on the four actions and no other row", async () => {
     await openMenu("with-usage");
     // Usage is this host's in place of Dashboard, and is no button.
     expect(menuLabels().some((label) => label.startsWith("Usage"))).toBe(true);
@@ -307,6 +309,7 @@ describe("the pins in the title row's menu", () => {
         .map((control) => control.getAttribute("aria-label")),
     ).toEqual([
       "Show Worker office next to the title",
+      "Show Bots in 3D next to the title",
       "Show Clean up worktrees next to the title",
     ]);
   });
@@ -357,6 +360,12 @@ describe("the pins in the title row's menu", () => {
 
     act(() => {
       pin("Worker office").focus();
+    });
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(row("Bots in 3D")));
+
+    act(() => {
+      pin("Bots in 3D").focus();
     });
     await user.keyboard("{ArrowDown}");
     await waitFor(() =>

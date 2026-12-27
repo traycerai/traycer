@@ -16,6 +16,8 @@ const BROWSER_FRAME_MS = 16;
  * under the 1.5-viewport animated split). Call with `null` to restore default.
  */
 let scrollContainerScrollHeightOverridePx: number | null = null;
+// Uniform rows have no internal layout unless the scene supplies one.
+let dayHeadingHeightPx = 0;
 let messageRowHeightOverrides = new Map<string, number>();
 let syntheticScrollEventsEnabled = true;
 let legendListTestClockInstalled = false;
@@ -59,6 +61,13 @@ export function setLegendListScrollContainerScrollHeightOverride(
       scrollContainerScrollHeightOverridePx = null;
     });
   }
+}
+
+export function setLegendListDayHeadingHeight(heightPx: number): void {
+  dayHeadingHeightPx = heightPx;
+  onTestFinished(() => {
+    dayHeadingHeightPx = 0;
+  });
 }
 
 export function setLegendListMessageRowHeightOverrides(
@@ -164,6 +173,8 @@ function isEmptyBlock(element: HTMLElement): boolean {
 }
 
 function heightFor(element: HTMLElement): number {
+  if (element.hasAttribute("data-courier-day-heading"))
+    return dayHeadingHeightPx;
   // An empty block anchor is display:none in the browser. Giving it a
   // viewport-sized box makes the reading line select a block from another part.
   if (element.classList.contains("empty:hidden") && !element.hasChildNodes()) {
@@ -180,7 +191,10 @@ function heightFor(element: HTMLElement): number {
       const override = messageRowHeightOverrides.get(messageId);
       if (override !== undefined) return override;
     }
-    return ITEM_HEIGHT_PX;
+    return dayHeadingHeightPx > 0 &&
+      itemShell.querySelector("[data-courier-day-heading]")
+      ? ITEM_HEIGHT_PX + dayHeadingHeightPx
+      : ITEM_HEIGHT_PX;
   }
   if (isSpacerShell(element)) {
     return SPACER_HEIGHT_PX;
@@ -201,6 +215,15 @@ function topFor(element: HTMLElement): number {
   const rows = container?.parentElement;
   if (!container || !rows || listItemShellFor(container) === null) return 0;
   let top = Number.parseFloat(container.style.top) || 0;
+  // The message and its reading anchor start below the day label.
+  const row = dayHeadingHeightPx > 0 ? element.closest("[data-row-key]") : null;
+  if (
+    row &&
+    row !== element &&
+    !element.hasAttribute("data-courier-day-heading") &&
+    row.firstElementChild?.hasAttribute("data-courier-day-heading")
+  )
+    top += dayHeadingHeightPx;
   let above = rows.previousElementSibling;
   while (above instanceof HTMLElement) {
     if (isSpacerShell(above)) top += SPACER_HEIGHT_PX;

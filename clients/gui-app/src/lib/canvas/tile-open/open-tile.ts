@@ -20,6 +20,7 @@ import type {
 } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { isChatPendingMoveOnHost } from "@/stores/epics/open-epic/projection-helpers";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import {
@@ -63,6 +64,7 @@ import {
   resolveTileOpen,
 } from "./resolve-tile-open";
 import { markTileOpenRequested } from "./tile-open-provenance";
+import { tileToSave } from "./tile-to-save";
 
 /**
  * Runs the prepared focus target without a route write. For the two callers
@@ -266,11 +268,12 @@ function openTileThrough(
   if (tabId === null) return null;
   const store = useEpicCanvasStore.getState();
   const epicId = store.tabsById[tabId]?.epicId ?? null;
-  const intent = {
+  const requested = {
     ...asked,
-    node: tileToPlace(epicId, tabId, asked),
+    node: epicId === null ? asked.node : tileToSave(epicId, asked.node),
     chatOwnerUserId: asked.chatOwnerUserId ?? null,
   };
+  const intent = { ...requested, node: tileToPlace(epicId, tabId, requested) };
   // Recorded here rather than inside the executor because THIS is the seam a
   // request comes through - the executor also runs for placements that reuse
   // a tile, and the fact being recorded is that something asked for this tile
@@ -348,12 +351,12 @@ export function opensPendingMove(intent: TileOpenIntent): boolean {
 }
 
 /**
- * Whether the epic's open session lists this agent as pending its move into
- * chats, on the host the open names. A same-id agent moving on another host
- * is not this one, so it refuses nothing here. `hostId: null` and a record
- * with no host match any host. `false` when the epic has no open session: the
- * chat tile's own gate holds a pending chat's session closed once the tile
- * mounts.
+ * Whether the epic's open session, as it is drawn ({@link taskAsDrawn}), lists
+ * this agent as pending its move into chats, on the host the open names. A
+ * same-id agent moving on another host is not this one, so it refuses nothing
+ * here. `hostId: null` and a record with no host match any host. `false` when
+ * the epic has no open session: the chat tile's own gate holds a pending
+ * chat's session closed once the tile mounts.
  */
 export function isOpenEpicChatPendingMove(
   epicId: string,
@@ -362,7 +365,8 @@ export function isOpenEpicChatPendingMove(
 ): boolean {
   const handle = getOpenEpicRegistry().peek(epicId);
   if (handle === null) return false;
-  return isChatPendingMoveOnHost(handle.store.getState().chats, chatId, hostId);
+  const { chats } = taskAsDrawn(handle.store.getState());
+  return isChatPendingMoveOnHost(chats, chatId, hostId);
 }
 
 /**

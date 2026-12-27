@@ -577,6 +577,62 @@ export function chatWorkerRows(input: {
   return agentsUnder(rootIds, children, byId).map(({ chat }) => chat);
 }
 
+/** The workers started under one bot or thread row, its threads' workers aside. */
+export interface RowWorkers {
+  /** Not archived, oldest first, each worker's own workers after it. */
+  readonly live: ReadonlyArray<TaskChatRow>;
+  /** Archived, or under an archived worker; most recently archived first. */
+  readonly archived: ReadonlyArray<TaskChatRow>;
+}
+
+/**
+ * Each row of `rowIds` (a bot's chat or a thread's) with the workers started
+ * under it alone, at any depth, each once. A worker under an archived one is
+ * listed as archived with it, as every list of live workers leaves it out.
+ */
+export function workersByRow(input: {
+  readonly rowIds: ReadonlyArray<string>;
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
+}): ReadonlyMap<string, RowWorkers> {
+  const census = censusOf({
+    chatIds: input.chats.map((chat) => chat.id),
+    uncheckedChatIds: input.uncheckedChatIds,
+  });
+  const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
+  const children = childrenByParent(
+    input.chats
+      .filter((chat) => roleOf(chat, census) === "agent")
+      .sort((left, right) => left.createdAt - right.createdAt),
+  );
+  const archivedAtOf = (chat: TaskChatRow): number =>
+    chat.archivedAt ?? chat.updatedAt;
+  return new Map(
+    input.rowIds.map((rowId) => {
+      const live: TaskChatRow[] = [];
+      const archived: TaskChatRow[] = [];
+      const seen = new Set<string>([rowId]);
+      const visit = (parentId: string, underArchived: boolean): void => {
+        for (const id of children.get(parentId) ?? []) {
+          const chat = byId.get(id);
+          if (chat === undefined || seen.has(id)) continue;
+          seen.add(id);
+          const set = underArchived || chat.archivedAt !== null;
+          (set ? archived : live).push(chat);
+          visit(id, set);
+        }
+      };
+      visit(rowId, false);
+      archived.sort(
+        (left, right) =>
+          archivedAtOf(right) - archivedAtOf(left) ||
+          left.id.localeCompare(right.id),
+      );
+      return [rowId, { live, archived }];
+    }),
+  );
+}
+
 /**
  * The agents under `rootIds`, depth first, each agent's own agents after it:
  * each once, an archived agent left out with everything under it.
