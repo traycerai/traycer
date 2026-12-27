@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -123,6 +123,34 @@ describe("a write the list can't show, though the store made it", () => {
     expect(
       within(dialog).getByText("This name is in use. Rename it in the file."),
     ).toBeTruthy();
+  });
+
+  it("Add leaves the keyboard on Cancel, Add being off after it, and Escape gives it back to Add skill", async () => {
+    const shell = new SkillStoreShell();
+    shell.onWrite = () => {
+      shell.skills = [listedSkill({ skillId: "deploy-notes" })];
+      return answered({ outcome: "live", skillId: "deploy-notes" });
+    };
+    loseAnswersOnly(shell, "write");
+    const release = shell.hold("write");
+    const { user, dialog } = await giveDeployNotes(shell);
+    act(() => within(dialog).getByRole("button", { name: "Add" }).focus());
+    await user.keyboard("{Enter}");
+    // A browser takes the keyboard off a button that is turned off; jsdom does not.
+    act(() => dialog.focus());
+
+    release();
+
+    await saysNotKnown();
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Add skill" }),
+      );
+    });
   });
 
   it("Add as a pull request says it may have been made, and not that one opened", async () => {
