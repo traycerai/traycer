@@ -42,6 +42,16 @@ function canDismiss(jiraApp: BotJiraApp, may: JiraAppRights): boolean {
   );
 }
 
+function connectionName(
+  jiraApp: BotJiraApp,
+  siteShown: boolean,
+): string | null {
+  const { data } = jiraApp.query;
+  return data?.state === "connected" && siteShown
+    ? jiraSiteAddress(data.siteUrl)
+    : null;
+}
+
 /** Jira in the bot editor, for a bot that is there, or on its way, by its own name. */
 export function JiraAppChannel(props: {
   /** The bot's own computer. */
@@ -81,6 +91,7 @@ export function JiraAppChannel(props: {
     <div className="min-w-0">
       <ServiceRow
         provider="jira"
+        connection={connectionName(jiraApp, siteShown)}
         status={editor.pending ?? { text: line, tone: JIRA_ROW_TONE[tone] }}
         menu={props.menu}
         below={editor.refusal}

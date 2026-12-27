@@ -17,6 +17,8 @@ import {
   type ConnectorMenuSetting,
 } from "./connector-list-row";
 import type { ConnectorListPage } from "./connector-settled-row";
+import { connectorShownAccount } from "./connector-selection";
+import { useNewBotItem } from "./connector-row-actions";
 import { UsageBotMascot } from "./usage-bot-mascot";
 
 /** The setting ahead of what ends the connection. */
@@ -79,6 +81,10 @@ export function LinearMenu(props: {
   const { service } = listing;
   const { environmentId } = page;
   const connected = listing.standing === "connected";
+  const newBot = useNewBotItem(
+    "linear",
+    service === undefined ? null : connectorShownAccount(service),
+  );
   const read = useLinearUnnamedBotQuery(connected ? environmentId : null);
   const save = useLinearUnnamedBotSave();
   const slot = useWriteSlot<"save">();
@@ -111,7 +117,12 @@ export function LinearMenu(props: {
   return (
     <ConnectorMenu
       name={listing.name}
-      items={withSetting(props.items, setting)}
+      items={withSetting(
+        connected && page.canEdit && listing.need === null
+          ? [newBot, ...props.items]
+          : props.items,
+        setting,
+      )}
       pending={props.pending}
       held={props.held}
     />

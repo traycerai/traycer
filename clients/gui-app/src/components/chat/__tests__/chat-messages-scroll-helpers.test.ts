@@ -1,3 +1,4 @@
+import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
 import { describe, expect, it, vi } from "vitest";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { LegendListRef } from "@legendapp/list/react";
@@ -32,6 +33,8 @@ import {
   resolveReaderAnchorNode,
   savedCourierBodyInsetFor,
   savedReaderAnchorFields,
+  rememberClosedReading,
+  showsClosedReading,
 } from "@/components/chat/chat-reader-anchor";
 import type { ChatTimelineReaderAnchorCapture } from "@/components/chat/chat-timeline-follow-latch";
 import { makeMessageAt } from "./chat-message-fixtures";
@@ -825,6 +828,49 @@ describe("a saved reading's paragraph", () => {
       },
     });
   }
+
+  it("only recognizes the final close position in the same unchanged stream and layout", () => {
+    const layout = laidOut(38, 400);
+    const saved = {
+      mode: "free-scrolling" as const,
+      anchorMessageId: "row",
+      anchorIndex: 0,
+      offset: -12,
+      ...savedAt(layout, "row"),
+    };
+    const view = {
+      ...emptyTranscriptWindow(),
+      skeletonComplete: true,
+      rowCount: 10,
+    };
+    rememberClosedReading(saved, view, layout.list, 40);
+    const reopened = laidOut(38, 400);
+    expect(showsClosedReading(saved, view, reopened.list, 40)).toBe(true);
+    expect(showsClosedReading({ ...saved }, view, reopened.list, 40)).toBe(
+      false,
+    );
+    for (const changed of [
+      { screenStream: {} },
+      { rowCount: 11 },
+      { rowCount: 9 },
+      { indexRevision: 1 },
+      { records: { ...view.records, revision: 1 } },
+      { invalidated: true },
+      { skeletonComplete: false },
+    ])
+      expect(
+        showsClosedReading(saved, { ...view, ...changed }, reopened.list, 40),
+      ).toBe(false);
+    expect(showsClosedReading(saved, view, reopened.list, 60)).toBe(false);
+    expect(showsClosedReading(saved, view, laidOut(38, 300).list, 40)).toBe(
+      false,
+    );
+    expect(showsClosedReading(saved, view, laidOut(18, 400).list, 40)).toBe(
+      false,
+    );
+    placeAt(reopened.paragraph, 118, 400);
+    expect(showsClosedReading(saved, view, reopened.list, 40)).toBe(false);
+  });
 
   it("saves the reading while the paragraph stands where it was captured", () => {
     expect(savedAt(laidOut(38, 400), "row")).toEqual({

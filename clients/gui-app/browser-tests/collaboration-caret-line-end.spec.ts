@@ -11,6 +11,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 interface SelectionSnapshot {
   readonly from: number;
   readonly to: number;
+  readonly headBlock: number;
   readonly headOffset: number;
   readonly anchorOffset: number;
   readonly domSelectionText: string;
@@ -67,19 +68,26 @@ test("End, Shift+End, and line-boundary selection work when peer carets sit at c
     () => window.__collabCaretLineEndFixture !== undefined,
   );
 
-  const paragraphs = page.locator("#editor-host .ProseMirror p");
+  const editor = page.locator("#editor-host .ProseMirror");
+  const paragraphs = editor.locator("p");
   const target = paragraphs.nth(1);
   const carets = target.locator(".collaboration-carets__caret");
+
+  // ProseMirror reconciles selection after first focus. Give the editor focus
+  // before the peer arrives so that reconciliation cannot undo End.
+  await editor.focus();
 
   // 1. Single peer caret at column 0: click start -> End reaches line end.
   await setPeer(page, 0, 1, 0);
   await expect(carets).toHaveCount(1);
   await target.click({ position: { x: 5, y: 8 } });
-  await expect.poll(async () => (await readSelection(page)).headOffset).toBe(0);
+  await expect
+    .poll(() => readSelection(page))
+    .toMatchObject({ headBlock: 1, headOffset: 0 });
   await page.keyboard.press("End");
   await expect
-    .poll(async () => (await readSelection(page)).headOffset)
-    .toBe(LINE_ONE.length);
+    .poll(() => readSelection(page))
+    .toMatchObject({ headBlock: 1, headOffset: LINE_ONE.length });
 
   // 2. Click middle -> Home -> End, and Home -> Shift+End (no U+2060 in selection).
   await target.click({ position: { x: 60, y: 8 } });

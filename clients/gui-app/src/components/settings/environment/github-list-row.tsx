@@ -3,6 +3,7 @@ import type { ConfigurationConnectorServer } from "@traycer-clients/shared/envir
 import {
   GITHUB_ACCOUNT_COPY as COPY,
   GITHUB_CONNECT_COPY as CONNECT_COPY,
+  type GithubConnectorAccount,
   type GithubSignIn,
 } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -10,7 +11,9 @@ import {
   connectorAddress,
 } from "@traycer/protocol/environment/connector-list";
 import {
+  githubAccountView,
   githubHeadView,
+  type GithubAccountView,
   type GithubHeadView,
 } from "@traycer/protocol/environment/github-account-view";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -26,6 +29,7 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
+  type ConnectorUse,
   attemptInstalledAccount,
   canToggleConnector,
   connectorBots,
@@ -37,6 +41,7 @@ import {
   serverWithEnabled,
 } from "./connector-list-model";
 import {
+  type ConnectorMenuItem,
   ConnectorMenu,
   ConnectorRowHead,
   ConnectorRowPanel,
@@ -46,6 +51,7 @@ import { githubConnectLines } from "./connector-selection";
 import type { ConnectorRowPage } from "./connector-settled-row";
 import { DiffersOnLink } from "./environment-host-controls";
 import {
+  GithubAccountHeader,
   GithubAccountLine,
   GithubConnectLine,
   GithubLine,
@@ -53,6 +59,7 @@ import {
 import { GithubAgentsDialog } from "./github-agents-dialog";
 import { GithubAvatar } from "./github-avatar";
 import { OnGithub } from "./github-dialog";
+import { useNewBotItem, UNLINK_MY_ACCOUNT } from "./connector-row-actions";
 import { GithubUnlinkQuestion } from "./github-questions";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { focusConnectorMenu } from "./use-connector-focus";
@@ -64,7 +71,24 @@ interface GithubRowProps {
   readonly connection: GithubConnection;
 }
 
-/** GitHub's row, with a line under it for every account it holds. */
+/** A single account needs its own line only when it needs attention. */
+function singleAccount(connection: GithubConnection) {
+  const { row, connects, disconnecting, attempt } = connection;
+  if (
+    row === undefined ||
+    row.github.accounts.length !== 1 ||
+    connects.length > 0 ||
+    disconnecting !== null ||
+    attempt !== null
+  )
+    return null;
+  const account = row.github.accounts[0];
+  const view = githubAccountView(account, row.github, null);
+  return account.status === "connected" && view.tone === "done"
+    ? { account, view }
+    : null;
+}
+
 export function GithubListRow(
   props: GithubRowProps & {
     readonly managed: readonly ConfigurationConnectorServer[];
@@ -75,10 +99,22 @@ export function GithubListRow(
   const accounts = connection.row?.github.accounts ?? [];
   const { listed, added } = githubConnectLines(accounts, connection.connects);
   const alone = githubToolsAlone(connection, managed);
-  const lines = accounts.length + added.length + alone.length + legacy.length;
+  const single = singleAccount(connection);
+  const separate = single === null ? accounts : [];
+  const lines = separate.length + added.length + alone.length + legacy.length;
   return (
     <>
       <GithubHead
+        single={
+          single === null
+            ? null
+            : {
+                ...single,
+                toolsServer: managed.find(
+                  (server) => server.serverId === single.account.toolsServerId,
+                ),
+              }
+        }
         page={page}
         connection={connection}
         connecting={connection.connects.length > 0}
@@ -86,7 +122,7 @@ export function GithubListRow(
       />
       {lines === 0 ? null : (
         <ul className="ml-15 flex min-w-0 flex-col pb-1 @max-[420px]:ml-3">
-          {accounts.map((account) => (
+          {separate.map((account) => (
             <GithubAccountLine
               key={account.linkId}
               page={page}
@@ -128,7 +164,14 @@ export function GithubListRow(
   );
 }
 
+interface SingleAccount {
+  readonly account: GithubConnectorAccount;
+  readonly view: GithubAccountView;
+  readonly toolsServer: ConfigurationConnectorServer | undefined;
+}
+
 interface GithubHeadProps extends GithubRowProps {
+  readonly single: SingleAccount | null;
   /** A line below connects without a browser, or says why it couldn't. */
   readonly connecting: boolean;
   /** A server added by hand works. */
@@ -181,10 +224,28 @@ function GithubHead(props: GithubHeadProps): ReactNode {
         }
       />
     );
-  return <GithubSettledHead {...props} />;
+  return props.single === null ? (
+    <GithubSettledHead {...props} accountLine={null} accountItems={[]} />
+  ) : (
+    <GithubAccountHeader
+      key={props.single.account.linkId}
+      page={props.page}
+      connection={props.connection}
+      {...props.single}
+    >
+      {(line, items) => (
+        <GithubSettledHead {...props} accountLine={line} accountItems={items} />
+      )}
+    </GithubAccountHeader>
+  );
 }
 
-function GithubSettledHead(props: GithubHeadProps): ReactNode {
+function GithubSettledHead(
+  props: GithubHeadProps & {
+    readonly accountLine: ReactNode;
+    readonly accountItems: readonly ConnectorMenuItem[];
+  },
+): ReactNode {
   const { page, connection } = props;
   const { disconnecting } = connection;
   const usedBy = connectorBots(connection.row, useLastUsage(page.usage));
@@ -192,12 +253,11 @@ function GithubSettledHead(props: GithubHeadProps): ReactNode {
   const listed = open === "bots" ? listedBots(usedBy) : null;
   const github = connection.row?.github;
   const accounts = github?.accounts ?? [];
-  // An account on its way out no longer counts.
   const view: GithubHeadView = props.configured
     ? { tone: "done", line: COPY.connected, signsInFor: null }
     : githubHeadView({
         signIn: github?.signIn,
-        accounts: accounts.filter(({ linkId }) => linkId !== disconnecting),
+        accounts,
       });
   const moving =
     props.connecting ||
@@ -220,7 +280,7 @@ function GithubSettledHead(props: GithubHeadProps): ReactNode {
               tone={github === undefined ? "plain" : view.tone}
               line={github === undefined ? COPY.unavailable : view.line}
             >
-              {null}
+              {props.accountLine}
             </ConnectorStatus>
           )
         }
@@ -228,12 +288,16 @@ function GithubSettledHead(props: GithubHeadProps): ReactNode {
           <>
             <ConnectorBotsButton
               usedBy={usedBy}
-              whenNone={null}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
             {page.canEdit && github !== undefined && !moving ? (
-              <GithubHeadActions connection={connection} view={view} />
+              <GithubHeadActions
+                connection={connection}
+                view={view}
+                usedBy={listedBots(usedBy)}
+                accountItems={props.accountItems}
+              />
             ) : null}
           </>
         }
@@ -255,50 +319,72 @@ function GithubSettledHead(props: GithubHeadProps): ReactNode {
 function GithubHeadActions(props: {
   readonly connection: GithubConnection;
   readonly view: GithubHeadView;
+  readonly usedBy: ConnectorUse | null;
+  readonly accountItems: readonly ConnectorMenuItem[];
 }): ReactNode {
   const { connection, view } = props;
   const { scope } = connection;
-  const signIn = connection.row?.github.signIn;
   const signsIn = view.signsInFor !== null;
+  const connected = view.tone === "done";
+  const accounts = connection.row?.github.accounts;
+  const newBot = useNewBotItem(
+    "github",
+    accounts?.length === 1 ? accounts[0].accountLogin : null,
+  );
   return (
     <>
-      <Button
-        type="button"
-        variant={view.tone === "failed" ? "default" : "outline"}
-        size="default-touch"
-        disabled={connection.busy}
-        onClick={connection.connect}
-      >
-        {signsIn ? COPY.signIn : COPY.addAccount}
-        {signsIn ? <OnGithub /> : null}
-      </Button>
-      {scope !== null &&
-      (signIn?.status === "linked" || signIn?.status === "ended") ? (
+      {connected && props.usedBy?.bots.length === 0 ? (
+        <Button
+          data-connector-add=""
+          type="button"
+          variant="outline"
+          disabled={connection.busy}
+          onClick={(event) => newBot.onSelect(event.currentTarget)}
+        >
+          {newBot.label}
+        </Button>
+      ) : null}
+      {connected ? null : (
+        <Button
+          type="button"
+          variant={view.tone === "failed" ? "default" : "outline"}
+          size="default-touch"
+          disabled={connection.busy}
+          onClick={connection.connect}
+        >
+          {signsIn ? COPY.signIn : COPY.addAccount}
+          {signsIn ? <OnGithub /> : null}
+        </Button>
+      )}
+      {scope === null ? null : (
         <GithubUserMenu
           key={JSON.stringify([scope.environmentId, scope.viewerId])}
           connection={connection}
           scope={scope}
-          signIn={signIn}
+          newBot={connected ? newBot : null}
+          accountItems={props.accountItems}
         />
-      ) : null}
+      )}
     </>
   );
 }
 
-/** The person's own GitHub user here: another one, or none. */
 function GithubUserMenu(props: {
+  readonly accountItems: readonly ConnectorMenuItem[];
   readonly connection: GithubConnection;
   readonly scope: GithubOperationScope;
-  readonly signIn: GithubSignIn;
+  readonly newBot: ConnectorMenuItem | null;
 }): ReactNode {
-  const { connection, scope, signIn } = props;
-  const { login, version } = signIn;
+  const { connection, scope, newBot } = props;
+  const github = connection.row?.github;
+  const signIn = github?.signIn;
+  const linked = signIn?.status === "linked" || signIn?.status === "ended";
   const [opener, setOpener] = useState<HTMLElement | null>(null);
   const cost = useGithubUnlinkCostMutation(() => scope);
   const unlink = useGithubUnlinkMutation(() => scope);
   const slot = useWriteSlot<"unlink">();
   const close = (): void => cost.reset();
-  const ask = (menu: HTMLElement): void => {
+  const ask = (menu: HTMLElement, version: string): void => {
     setOpener(menu);
     connection.say(null);
     cost.mutate(version, {
@@ -321,32 +407,22 @@ function GithubUserMenu(props: {
       onSettled: release,
     });
   };
+  const items = githubMenu({
+    connection,
+    newBot,
+    signIn,
+    ask,
+    accountItems: props.accountItems,
+  });
   return (
     <>
       <ConnectorMenu
         name="GitHub"
         pending={cost.isPending}
         held={connection.busy}
-        items={[
-          {
-            label: COPY.switchUser,
-            opensPanel: false,
-            destructive: false,
-            onSelect: () => connection.start({ trip: "switch" }),
-          },
-          ...(login === null
-            ? []
-            : [
-                {
-                  label: COPY.unlinkUser(login),
-                  opensPanel: false,
-                  destructive: true,
-                  onSelect: ask,
-                },
-              ]),
-        ]}
+        items={items}
       />
-      {opener === null || cost.data === undefined ? null : (
+      {!linked || opener === null || cost.data === undefined ? null : (
         <GithubUnlinkQuestion
           loss={cost.data.loss}
           pending={slot.holder !== null}
@@ -357,6 +433,47 @@ function GithubUserMenu(props: {
       )}
     </>
   );
+}
+
+function githubMenu({
+  connection,
+  newBot,
+  signIn,
+  ask,
+  accountItems,
+}: {
+  readonly accountItems: readonly ConnectorMenuItem[];
+  readonly connection: GithubConnection;
+  readonly newBot: ConnectorMenuItem | null;
+  readonly signIn: GithubSignIn | undefined;
+  readonly ask: (menu: HTMLElement, version: string) => void;
+}): readonly ConnectorMenuItem[] {
+  const items: ConnectorMenuItem[] = [];
+  if (newBot !== null)
+    items.push({
+      label: COPY.addAccount,
+      opensPanel: false,
+      destructive: false,
+      onSelect: connection.connect,
+    });
+  items.push(...accountItems.filter((item) => !item.destructive));
+  if (newBot !== null) items.push(newBot);
+  if (signIn?.status === "linked" || signIn?.status === "ended") {
+    items.push({
+      label: COPY.switchUser,
+      opensPanel: false,
+      destructive: false,
+      onSelect: () => connection.start({ trip: "switch" }),
+    });
+    if (signIn.login !== null)
+      items.push({
+        label: UNLINK_MY_ACCOUNT,
+        opensPanel: false,
+        destructive: true,
+        onSelect: (menu) => ask(menu, signIn.version),
+      });
+  }
+  return [...items, ...accountItems.filter((item) => item.destructive)];
 }
 
 /** An account's tools while the accounts themselves can't be read. */

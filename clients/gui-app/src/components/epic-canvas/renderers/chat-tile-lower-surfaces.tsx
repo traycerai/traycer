@@ -1,3 +1,4 @@
+import { FirstComposerContext } from "@/components/chat/chat-first-paint";
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
@@ -15,6 +16,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -208,8 +210,8 @@ import {
 } from "@/stores/managed-commands/managed-commands-for-chat";
 import { cn } from "@/lib/utils";
 import {
-  CHAT_STREAM_RECONNECTING_COPY,
   ChatComposerDeliveryStatus,
+  ChatReconnectClock,
 } from "@/components/chat/composer/chat-composer-delivery-status";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
 import {
@@ -391,7 +393,7 @@ function chatSendDisabledHint(
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
     return `You have view-only access to this ${chatNoun(chatKind)}`;
-  return CHAT_STREAM_RECONNECTING_COPY;
+  return "Wait for the chat to reconnect, then try again.";
 }
 
 export interface ChatLowerTurnState {
@@ -2643,6 +2645,12 @@ function LiveChatComposer(props: {
   readonly liveMoveBanner: ChatLiveMoveComposerBanner | null;
 }) {
   const { model, liveMoveBanner } = props;
+  const report = useContext(FirstComposerContext);
+  useLayoutEffect(() => {
+    if (report === null) return;
+    report(true);
+    return () => report(false);
+  }, [report]);
   const tabHostId = useTabHostId();
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
@@ -2724,9 +2732,7 @@ function LiveChatComposer(props: {
           chatId={chatId}
           ownerUserId={model.access.ownerUserId ?? undefined}
         />
-        <ChatComposerDeliveryStatus
-          hideReconnecting={sandboxSays || isLiveMoving}
-        />
+        <ChatComposerDeliveryStatus />
         <ChatComposerOpencodeLineHeld />
       </>
     ),
@@ -2734,7 +2740,6 @@ function LiveChatComposer(props: {
       accessPending,
       chatId,
       focusLayout,
-      isLiveMoving,
       keptAutoLate,
       liveMoveBanner,
       model.access.ownerUserId,
@@ -2742,7 +2747,6 @@ function LiveChatComposer(props: {
       model.composer.currentEpicId,
       model.composer.onContinueOnTeamHosts,
       onRetryAccess,
-      sandboxSays,
       tabHostId,
     ],
   );
@@ -2811,7 +2815,12 @@ function LiveChatComposer(props: {
   );
   return (
     <QueueEditReplyQuoteContext value={queueEditReplyQuote}>
-      {composer}
+      <ChatReconnectClock
+        key={chatId}
+        hideReconnecting={sandboxSays || isLiveMoving}
+      >
+        {composer}
+      </ChatReconnectClock>
     </QueueEditReplyQuoteContext>
   );
 }

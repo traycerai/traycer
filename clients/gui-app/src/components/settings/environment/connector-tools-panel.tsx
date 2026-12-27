@@ -33,6 +33,7 @@ type ToolListQuery = UseQueryResult<McpListData, HostRpcError>;
 function ToolsPanelFrame(props: {
   /** "4 of 4", or null where there is nothing to count. */
   readonly count: string | null;
+  readonly saving: boolean;
   readonly actions: ReactNode;
   readonly onClose: () => void;
   readonly children: ReactNode;
@@ -46,7 +47,7 @@ function ToolsPanelFrame(props: {
       className="flex min-w-0 flex-col gap-2.5 outline-none"
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <h3 className="text-ui-sm font-semibold">
+        <h3 className="flex items-center gap-1 text-ui-sm font-semibold">
           {COPY.tools}
           {props.count === null ? null : (
             <span className="font-normal text-muted-foreground">
@@ -54,6 +55,7 @@ function ToolsPanelFrame(props: {
               {props.count}
             </span>
           )}
+          {props.saving ? <MutedAgentSpinner /> : null}
         </h3>
         <div className="ml-auto flex items-center gap-1.5">
           {props.actions}
@@ -129,7 +131,12 @@ export function ConnectorToolsPanel(
   const disabled =
     server.item === null || (providers.length > 0 && using.length === 0);
   const unlisted = (
-    <ToolsPanelFrame count={null} actions={null} onClose={props.onClose}>
+    <ToolsPanelFrame
+      saving={false}
+      count={null}
+      actions={null}
+      onClose={props.onClose}
+    >
       <ConnectorLine tone="plain">
         {disabled ? ENABLE_TOOLS : COPY.notConnected}
       </ConnectorLine>
@@ -193,7 +200,7 @@ function ListedTools(
 ): ReactNode {
   const { lists, using } = props;
   const hostId = useAddressableHostId();
-  const { shown, change, canEdit } = useConnectorToolSaves(props);
+  const { shown, change, canEdit, saving } = useConnectorToolSaves(props);
   const groups = groupServerTools(shown, using, lists);
   const unread = lists.filter((list) => list.isError);
   // `isLoading`, not `isPending`: a read disabled on purpose (Antigravity's)
@@ -205,6 +212,7 @@ function ListedTools(
   const editable = canEdit && groups.length > 0;
   return (
     <ToolsPanelFrame
+      saving={saving}
       count={groups.length === 0 ? null : `${enabled} of ${groups.length}`}
       onClose={props.onClose}
       actions={

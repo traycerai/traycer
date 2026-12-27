@@ -59,6 +59,7 @@ export function useServiceNameEditor(props: {
           {
             icon: Pencil,
             label: "Change name",
+            changesName: true,
             external: false,
             destructive: false,
             disabled: disabled || save.isPending,
@@ -69,6 +70,7 @@ export function useServiceNameEditor(props: {
     pending: save.isPending
       ? {
           tone: "waiting",
+          renaming: true,
           text: `Renaming in ${connectorProviderLabel(provider)}…`,
         }
       : null,

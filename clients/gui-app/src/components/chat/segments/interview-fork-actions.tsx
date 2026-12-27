@@ -1,3 +1,4 @@
+import { REQUEST_TARGET } from "./request-look";
 import { MessageSquareQuote, Split } from "lucide-react";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { Button } from "@/components/ui/button";
@@ -26,7 +27,13 @@ export function InterviewForkActions(props: InterviewForkActionsProps) {
       ? "Ask about this question"
       : `Fork on this ${chatNoun(kind)}'s folder from this Q&A checkpoint`;
   return (
-    <div className="flex shrink-0 items-center gap-1">
+    <div
+      className={
+        iconOnly
+          ? "flex shrink-0 items-center gap-1"
+          : "flex max-w-full flex-wrap items-center gap-1 @max-md:w-full"
+      }
+    >
       <TooltipWrapper
         label={crossQuestionLabel}
         side="top"
@@ -35,6 +42,7 @@ export function InterviewForkActions(props: InterviewForkActionsProps) {
       >
         <Button
           type="button"
+          className={iconOnly ? undefined : REQUEST_TARGET}
           size={iconOnly ? "icon-xs" : "sm"}
           variant="muted"
           aria-label="Cross Question"
@@ -53,6 +61,7 @@ export function InterviewForkActions(props: InterviewForkActionsProps) {
       >
         <Button
           type="button"
+          className={iconOnly ? undefined : REQUEST_TARGET}
           size={iconOnly ? "icon-xs" : "sm"}
           variant="muted"
           aria-label="A/B Fork"

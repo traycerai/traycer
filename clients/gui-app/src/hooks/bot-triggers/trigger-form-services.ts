@@ -140,8 +140,6 @@ export type TriggerServiceForm = {
   /** Said of a place the service no longer lists. Null says nothing. */
   readonly placeGone: ((place: string) => string) | null;
   readonly shared?: SharedTriggerFilters;
-  /** Add makes the trigger it starts with, which a person can edit after. */
-  readonly addsAtOnce?: boolean;
 };
 
 const URGENCIES: readonly TriggerChoice[] = [
@@ -335,7 +333,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
     },
     pagerduty: {
       ...PLAIN_FORM,
-      start: [{ kind: "incident.triggered", parameters: {} }],
+      start: pagerDutyTriggers(null),
       shared: {
         places: { parameter: "serviceIds", most: 64 },
         groups: [
@@ -353,9 +351,20 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
         },
         summary: pagerDutySummary,
       },
-      addsAtOnce: true,
     },
   };
+
+/** New incidents, at either urgency, on the service that was pressed. */
+export function pagerDutyTriggers(
+  serviceId: string | null,
+): readonly TriggerDraft[] {
+  return [
+    {
+      kind: "incident.triggered",
+      parameters: serviceId === null ? {} : { serviceIds: [serviceId] },
+    },
+  ];
+}
 
 /** The kind a service's places are listed by. */
 export function placeKind(descriptor: ConnectorBindingSchema): string {

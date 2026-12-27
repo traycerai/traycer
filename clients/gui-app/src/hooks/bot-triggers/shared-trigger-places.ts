@@ -31,6 +31,18 @@ export function chosenPlaces(
   return place === null ? values[shared.places.parameter] : [place];
 }
 
+/** A legacy PagerDuty label can be the scope key itself. */
+export function placeLabel(
+  kind: string,
+  id: string,
+  label: string | undefined,
+): string {
+  const text = shownLabel(label ?? "", "");
+  if (kind === "service" && (!text || text === id || text === `service:${id}`))
+    return "1 service";
+  return text || `${scopeLabels(kind).name} ${id}`;
+}
+
 export type NamedPlace = {
   readonly id: string;
   readonly label: string;
@@ -40,7 +52,7 @@ export type NamedPlace = {
 
 /**
  * The chosen places by name. Null while one of them isn't in the part of the
- * list that was read. One the service no longer has goes by its ID.
+ * list that was read.
  */
 export function namedPlaces(
   kind: string,
@@ -55,7 +67,7 @@ export function namedPlaces(
     if (label === undefined && whole === null) return null;
     return {
       id,
-      label: shownLabel(label ?? "", `${scopeLabels(kind).name} ${id}`),
+      label: placeLabel(kind, id, label),
       gone: label === undefined,
     };
   });
@@ -74,7 +86,11 @@ export function placesText(
   const { name, plural } = scopeLabels(kind);
   if (places === null) return `All ${plural}`;
   if (places.length === 0) return `Choose ${plural}`;
-  if (named !== null) return named.map(({ label }) => label).join(", ");
+  if (
+    named !== null &&
+    !(kind === "service" && named.some(({ label }) => label === "1 service"))
+  )
+    return named.map(({ label }) => label).join(", ");
   return places.length === 1
     ? `1 ${name.toLowerCase()}`
     : `${places.length} ${plural}`;

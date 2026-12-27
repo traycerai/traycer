@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { withRouter } from "@/__tests__/connector-router";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { notifyManager, type Query } from "@tanstack/react-query";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -22,6 +23,7 @@ import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-d
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  CONNECTOR_SERVICES_PATH,
   EMPTY_ACTION_SNAPSHOT,
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
@@ -33,8 +35,10 @@ import {
   SLACK_OWNERSHIP_GENERATION,
   catalogueEntryById,
   disconnectRoute,
+  holdNext,
   mountEnvPage,
   press,
+  rereadServices,
   serverDeclaration,
   settled,
   startedOAuthAuthnServer,
@@ -88,6 +92,8 @@ const SITE = "https://acme.atlassian.net";
 const SECOND_SITE = "https://acme-labs.atlassian.net";
 const PICKER = "Which bot should be in Jira?";
 const ROW = "Atlassian (Jira, Confluence)";
+const SERVICES_ROUTE = `GET ${CONNECTOR_SERVICES_PATH}`;
+const TOOLS_ALONE = "No bot, just let chats use Jira and Confluence";
 
 /** The bots' server over `world`, for whoever the app is signed in as. */
 class JiraClient implements BotConnectorSettingsClient {
@@ -174,7 +180,7 @@ function sharedUsage(
   };
 }
 
-type Tools = "none" | "disconnected";
+type Tools = "none" | "connected" | "disconnected";
 
 /** `ended` was disconnected on purpose; `broken` holds why it stopped. */
 type Shared = "none" | "working" | "awaiting_approval" | "broken" | "ended";
@@ -224,7 +230,7 @@ function atlassianRow(row: Atlassian): EnvironmentConnectorSummary {
     tools:
       row.tools === "none"
         ? null
-        : { status: "disconnected", serverId: SELECTED_TOOLS_SERVER_ID },
+        : { status: row.tools, serverId: SELECTED_TOOLS_SERVER_ID },
     events:
       row.shared === "none"
         ? { status: "disconnected", installs: [] }
@@ -243,6 +249,10 @@ function atlassianRow(row: Atlassian): EnvironmentConnectorSummary {
     },
     ...(row.jiraBots === null ? {} : { jiraBots: row.jiraBots }),
   };
+}
+
+function isServerList({ queryKey }: Pick<Query, "queryKey">): boolean {
+  return queryKey.includes("environment.configuration.mcpServers.list");
 }
 
 async function mountAtlassian(options: {
@@ -407,7 +417,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       jiraApp: { state: "unavailable" },
     });
     const page = await mountAtlassian({
-      row: { jiraBots: NO_BOTS, tools: "none", shared: "none" },
+      row: { jiraBots: NO_BOTS, tools: "disconnected", shared: "none" },
       world,
       role: "editor",
     });
@@ -426,6 +436,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       expect.stringContaining("ReviewerWaiting for a Jira adminContinue"),
       expect.stringContaining("TriageInstalled in acme.atlassian.netContinue"),
       "New bot",
+      TOOLS_ALONE,
     ]);
     await user.click(reviewer);
 
@@ -440,7 +451,7 @@ describe("Atlassian with no bot in Jira yet", () => {
     const world = new JiraAppWorld();
     world.bots.length = 0;
     const page = await mountAtlassian({
-      row: { jiraBots: NO_BOTS, tools: "none", shared: "none" },
+      row: { jiraBots: NO_BOTS, tools: "disconnected", shared: "none" },
       world,
       role: "editor",
     });
@@ -529,7 +540,7 @@ describe("Atlassian with no bot in Jira yet", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("starts today's sign-in from Connect tools, the events with it", async () => {
+  it("starts today's sign-in for the tools alone, the events with it", async () => {
     const page = await mountAtlassian({
       row: { jiraBots: NO_BOTS, tools: "disconnected", shared: "none" },
       world: new JiraAppWorld(),
@@ -538,9 +549,7 @@ describe("Atlassian with no bot in Jira yet", () => {
     const user = setupConnectorUser();
     pressTile();
 
-    await user.click(
-      await screen.findByRole("button", { name: "Connect tools" }),
-    );
+    await user.click(await screen.findByRole("button", { name: TOOLS_ALONE }));
 
     expect(await prepared(page.prepares)).toHaveProperty(
       "selection.continueTo",
@@ -565,7 +574,251 @@ describe("Atlassian with no bot in Jira yet", () => {
       await screen.findByRole("button", { name: "Add Triage to Jira" }),
     ).not.toBeNull();
     // Nothing is left for today's sign-in to bring.
-    expect(screen.queryByRole("button", { name: "Connect tools" })).toBeNull();
+    expect(screen.queryByRole("button", { name: TOOLS_ALONE })).toBeNull();
+  });
+
+  it("goes straight to a new bot when nothing else is left to choose", async () => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    const user = setupConnectorUser();
+    const add = screen.getByRole("button", { name: "Add a bot" });
+
+    await user.click(add);
+
+    const newBot = await screen.findByRole("dialog", {
+      name: "New bot: choose a task",
+    });
+    // It takes presses a moment after it is drawn, and no press opened it.
+    await waitFor(() => expect(newBot.style.pointerEvents).toBe("auto"));
+    expect(screen.queryByText(PICKER)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Ship the release" }));
+    expect(
+      screen.getByDisplayValue("Add yourself to Jira, in Acme."),
+    ).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(add);
+  });
+
+  it("asks with the bot that was made since the list was last read", async () => {
+    const world = new JiraAppWorld();
+    const made = world.bots.splice(0);
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    page.harness.queryClient.setQueryDefaults(
+      botConnectorQueryKeys.jiraAppBotsPrefix,
+      { gcTime: Infinity },
+    );
+    const user = setupConnectorUser();
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+    await screen.findByRole("dialog", { name: "New bot: choose a task" });
+    await user.keyboard("{Escape}");
+    world.bots.push(...made);
+    const read = Promise.withResolvers<void>();
+    page.client.botsAfter = read.promise;
+
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+
+    // The empty list from before is still known, and is not trusted.
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    await within(picker).findByRole("button", { name: "New bot" });
+    await act(() => {
+      read.resolve();
+      return read.promise;
+    });
+    await within(picker).findByRole("button", { name: "Add Reviewer to Jira" });
+    expect(screen.getByRole("dialog")).toBe(picker);
+  });
+
+  it("asks when a read under way makes the tools an answer", async () => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    const read = Promise.withResolvers<void>();
+    page.harness.cloudResponses.set(SERVICES_ROUTE, async () => {
+      await read.promise;
+      return {
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            atlassianRow({
+              jiraBots: NO_BOTS,
+              tools: "disconnected",
+              shared: "working",
+            }),
+          ],
+        }),
+      };
+    });
+    const reread = rereadServices(page.harness);
+    const user = setupConnectorUser();
+
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    await within(picker).findByRole("button", { name: "New bot" });
+    read.resolve();
+    await reread;
+    await within(picker).findByRole("button", { name: TOOLS_ALONE });
+    expect(screen.getByRole("dialog")).toBe(picker);
+  });
+
+  it("asks while the servers are read again, then goes straight on", async () => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    const bots = Promise.withResolvers<void>();
+    page.client.botsAfter = bots.promise;
+    const user = setupConnectorUser();
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    const servers = holdNext(page.harness, `GET ${MCP_SERVERS_PATH}`);
+    const reread = page.harness.queryClient.invalidateQueries({
+      predicate: isServerList,
+    });
+    await servers.asked();
+
+    await act(() => {
+      bots.resolve();
+      return bots.promise;
+    });
+
+    await within(picker).findByRole("button", { name: "New bot" });
+    expect(screen.getByRole("dialog")).toBe(picker);
+    await act(() => {
+      servers.release(null);
+      return reread;
+    });
+    await screen.findByRole("dialog", { name: "New bot: choose a task" });
+  });
+
+  it("asks when the servers' answer lands behind another read's", async () => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    const { queryClient } = page.harness;
+    const bots = Promise.withResolvers<void>();
+    page.client.botsAfter = bots.promise;
+    const user = setupConnectorUser();
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    const servers = holdNext(page.harness, `GET ${MCP_SERVERS_PATH}`);
+    const reread = queryClient.invalidateQueries({ predicate: isServerList });
+    await servers.asked();
+    await act(() => {
+      bots.resolve();
+      return bots.promise;
+    });
+
+    // Its notice is on its way when the read ends, before the page has drawn.
+    queryClient.setQueryData(["other-read"], 1);
+    servers.release({ status: 200, text: JSON.stringify({ servers: [] }) });
+    await reread;
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    await settled(page.harness);
+
+    expect(screen.getByRole("dialog")).toBe(picker);
+  });
+
+  it("asks when the servers' read ends before the page heard of it", async () => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    const { queryClient } = page.harness;
+    const bots = Promise.withResolvers<void>();
+    page.client.botsAfter = bots.promise;
+    const user = setupConnectorUser();
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    const botsRead = queryClient.getQueryCache().find({
+      queryKey: botConnectorQueryKeys.jiraAppBotsPrefix,
+      exact: false,
+      fetchStatus: "fetching",
+    })?.promise;
+    expect(botsRead).toBeDefined();
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    page.harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, async () => {
+      asked.resolve();
+      await answer.promise;
+      return { status: 200, text: JSON.stringify({ servers: [] }) };
+    });
+
+    // No turn in between, or the page would hear that the read has started.
+    const reread = queryClient.invalidateQueries({ predicate: isServerList });
+    await asked.promise;
+    bots.resolve();
+    await botsRead;
+    answer.resolve();
+    await reread;
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    await settled(page.harness);
+
+    expect(screen.getByRole("dialog")).toBe(picker);
+  });
+
+  it.each([
+    ["the connectors", SERVICES_ROUTE],
+    ["the servers", `GET ${MCP_SERVERS_PATH}`],
+  ])("asks when %s couldn't be read again", async (_read, route) => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    const { queryClient } = page.harness;
+    queryClient.setDefaultOptions({
+      ...queryClient.getDefaultOptions(),
+      queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
+    });
+    const bots = Promise.withResolvers<void>();
+    page.client.botsAfter = bots.promise;
+    const user = setupConnectorUser();
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    page.harness.cloudResponses.set(route, () => ({
+      status: 500,
+      text: JSON.stringify({ code: "server_error" }),
+    }));
+    await act(() =>
+      queryClient.invalidateQueries({
+        predicate: ({ queryKey }) => queryKey[0] !== "bot-connector-settings",
+      }),
+    );
+
+    await act(() => {
+      bots.resolve();
+      return bots.promise;
+    });
+
+    await within(picker).findByRole("button", { name: "New bot" });
+    expect(screen.getByRole("dialog")).toBe(picker);
   });
 
   it("offers no Add a bot to someone who can't edit", async () => {
