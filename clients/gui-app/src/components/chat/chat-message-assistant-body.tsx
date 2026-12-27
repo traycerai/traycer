@@ -20,6 +20,7 @@ import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ChannelRequest } from "./segments/channel-request";
 import { ConnectorPlaceLine } from "./segments/connector-place-line";
 import {
+  ConnectorPostDisclosure,
   ConnectorPostFiles,
   ConnectorPostMark,
 } from "./segments/connector-post-mark";
@@ -2191,14 +2192,13 @@ function PromotedSubagentItem(props: {
   );
 }
 
-/** A message the bot posted into a service, as the Detailed view draws it: its text, then what became of it. */
 function PostedMessage(props: {
   readonly blockId: string;
   readonly post: ConnectorPostStamp;
   readonly findUnitId: string;
 }): ReactNode {
   const { post } = props;
-  return (
+  const body = (
     <div className="flex min-w-0 flex-col gap-1">
       <TextSegment
         findUnitId={props.findUnitId}
@@ -2210,6 +2210,13 @@ function PostedMessage(props: {
       <ConnectorPostFiles files={post.files} />
       <ConnectorPostMark blockId={props.blockId} post={post} />
     </div>
+  );
+  return useOutsideFoldBox() === null ? (
+    <ConnectorPostDisclosure post={post} findUnitId={props.findUnitId}>
+      {body}
+    </ConnectorPostDisclosure>
+  ) : (
+    body
   );
 }
 

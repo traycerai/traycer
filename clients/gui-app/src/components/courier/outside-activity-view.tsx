@@ -1,0 +1,186 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { LegendList } from "@legendapp/list/react";
+import { ChatMessage } from "@/components/chat/chat-message";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { useSampledNow } from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
+import { A2AOpenStoreProvider } from "@/stores/chats/a2a-open-store";
+import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
+import { ChatFindForceStoreProvider } from "@/stores/chats/chat-find-force-store";
+import { ChatOpenStoreScopeProvider } from "@/stores/chats/open-store-scope";
+import type {
+  OutsideActivityFilter,
+  OutsideActivityTileRef,
+} from "@/stores/epics/canvas/types";
+import { courierDayLabel } from "./courier-time-label";
+import type { ActivityLine, Conversation } from "./outside-activity";
+import {
+  ConversationPreview,
+  OutsideConversationMessage,
+} from "./outside-fold-divider";
+
+const FILTERS: readonly [OutsideActivityFilter, string][] = [
+  ["all", "All"],
+  ["answered", "Answered"],
+  ["unanswered", "Not answered"],
+];
+const NO_BACKGROUND_TOOLS: ReadonlySet<string> = new Set();
+
+type HoldRows = (ordinals: readonly number[]) => () => void;
+
+function ConversationRow(props: {
+  readonly group: Conversation;
+  readonly heading: boolean;
+  readonly expanded: boolean;
+  readonly toggle: () => void;
+  readonly onDemand: HoldRows;
+}): ReactNode {
+  const { group, expanded, onDemand } = props;
+  // Only mounted previews hold rows. A thread can span disjoint parts of the chat.
+  const ordinals = useStableValue(
+    [
+      ...new Set(
+        group.parts.flatMap(({ row }) =>
+          row.ordinal === null ? [] : [row.ordinal],
+        ),
+      ),
+    ],
+    (a, b) => a.length === b.length && a.every((value, i) => value === b[i]),
+  );
+  useEffect(
+    () => (ordinals.length ? onDemand(ordinals) : undefined),
+    [onDemand, ordinals],
+  );
+  return (
+    <div className="min-w-0">
+      <ConversationPreview
+        group={group}
+        expanded={expanded}
+        heading={props.heading}
+        toggle={props.toggle}
+      />
+      {expanded
+        ? group.parts.map(({ row }) =>
+            row.kind === "hydrated" ? (
+              <OutsideConversationMessage key={row.key} message={row.model}>
+                <ChatMessage
+                  message={row.model}
+                  part={row.part}
+                  actions={null}
+                  backgroundToolBlockIds={NO_BACKGROUND_TOOLS}
+                  nextStepActions={null}
+                />
+              </OutsideConversationMessage>
+            ) : null,
+          )
+        : null}
+    </div>
+  );
+}
+
+function ActivityTitle({ line }: { readonly line: ActivityLine }): ReactNode {
+  const day = courierDayLabel(line.day, useSampledNow());
+  return (
+    <h2 className="flex h-10 min-w-0 shrink-0 items-center gap-2 border-b px-4 text-ui-sm font-semibold">
+      {line.providers.slice(0, 3).map((provider) => (
+        <ExternalProviderMark key={provider} provider={provider} />
+      ))}
+      <span className="truncate">
+        {line.name} · {day === "Today" ? "today" : day}
+      </span>
+    </h2>
+  );
+}
+
+export function ActivityGone(): ReactNode {
+  return (
+    <p role="status" className="p-4 text-ui-sm text-muted-foreground">
+      This activity is no longer available.
+    </p>
+  );
+}
+
+export function OutsideActivityView(props: {
+  readonly node: OutsideActivityTileRef;
+  readonly line: ActivityLine | null;
+  readonly onFilter: (filter: OutsideActivityFilter) => void;
+  readonly onDemand: HoldRows;
+}): ReactNode {
+  const { node, line, onFilter, onDemand } = props;
+  const { filter, instanceId } = node;
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  if (line === null) return <ActivityGone />;
+  // Keep an open thread in sight when its pending reply arrives.
+  const groups = line.conversations.filter(
+    (group) => filter === "all" || group[filter] > 0 || opened.has(group.id),
+  );
+  const severalPlaces = line.conversations.some(
+    (group) => group.place !== line.conversations[0].place,
+  );
+  const toggle = (id: string): void =>
+    setOpened((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  return (
+    <div className="flex h-full min-h-0 min-w-0 flex-col bg-canvas">
+      <ActivityTitle line={line} />
+      <div className="flex flex-wrap gap-1.5 px-4 py-3">
+        {FILTERS.map(([choice, label]) => {
+          const count = choice === "all" ? line.count : line[choice];
+          return (
+            <button
+              key={choice}
+              type="button"
+              aria-pressed={filter === choice}
+              className={cn(
+                "rounded-md border px-2 py-1 text-ui-xs hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11",
+                filter === choice
+                  ? "bg-foreground/8 text-foreground"
+                  : "text-muted-foreground",
+              )}
+              onClick={() => {
+                if (filter === choice) return;
+                setOpened(new Set());
+                onFilter(choice);
+              }}
+            >
+              {line.complete ? `${label} ${String(count)}` : label}
+            </button>
+          );
+        })}
+      </div>
+      <ChatOpenStoreScopeProvider value={instanceId}>
+        <ChatFindForceStoreProvider tileInstanceId={instanceId}>
+          <ActivityGroupOpenStoreProvider store={null}>
+            <A2AOpenStoreProvider store={null}>
+              <div className="mx-4 mb-4 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2">
+                <LegendList<Conversation>
+                  key={filter}
+                  data={groups}
+                  extraData={opened}
+                  keyExtractor={(group) => group.id}
+                  estimatedItemSize={52}
+                  maintainVisibleContentPosition={{ data: true, size: true }}
+                  renderItem={({ item, index }) => (
+                    <ConversationRow
+                      group={item}
+                      heading={
+                        severalPlaces && item.place !== groups[index - 1]?.place
+                      }
+                      expanded={opened.has(item.id)}
+                      toggle={() => toggle(item.id)}
+                      onDemand={onDemand}
+                    />
+                  )}
+                />
+              </div>
+            </A2AOpenStoreProvider>
+          </ActivityGroupOpenStoreProvider>
+        </ChatFindForceStoreProvider>
+      </ChatOpenStoreScopeProvider>
+    </div>
+  );
+}

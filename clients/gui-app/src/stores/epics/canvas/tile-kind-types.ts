@@ -1,5 +1,6 @@
 import type {
   AgentConversationTileRef,
+  OutsideActivityTileRef,
   BlankTileRef,
   BrowserSessionTileRef,
   BotsDepthTileRef,
@@ -51,6 +52,7 @@ export interface TileKindToRefMap {
   readonly "deleted-artifacts": DeletedArtifactsTileRef;
   readonly "published-chat": PublishedChatTileRef;
   readonly "agent-conversation": AgentConversationTileRef;
+  readonly "outside-activity": OutsideActivityTileRef;
   readonly "chat-opening": ChatOpeningTileRef;
   readonly "pr-detail": PrDetailTileRef;
   readonly "pr-diff": PrDiffTileRef;

@@ -1434,11 +1434,18 @@ function toolSearchUnits(
           { markdown: post.text ?? "", isStreaming: false },
           reading,
         );
+  const unitId = chatFindSegmentUnitId(segment.id);
   return compactUnits([
     chatFindUnit({
-      unitId: chatFindSegmentUnitId(segment.id),
+      unitId,
       text: text.join("\n"),
-      owningChain: parentChain,
+      owningChain:
+        post === undefined
+          ? parentChain
+          : [
+              ...parentChain,
+              deriveInterviewCollapsibleKey(reading.tileInstanceId, unitId),
+            ],
     }),
     genericToolImageGallerySearchUnit(segment, parentChain),
     connectorLineSearchUnit(
