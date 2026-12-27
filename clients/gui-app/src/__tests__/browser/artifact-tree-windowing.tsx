@@ -78,6 +78,8 @@ interface ArtifactTreeProbe {
   readonly indexWatches: () => IndexWatch[];
   readonly answerTotal: () => void;
   readonly answerIndex: () => void;
+  readonly confirmIndex: (confirmed: boolean) => void;
+  readonly disconnect: () => void;
   readonly indexPins: () => number;
   readonly reconnect: () => void;
   readonly sourceId: string;
@@ -217,6 +219,12 @@ if (INDEX)
     entryOf("folder-file", { kind: "file", relativePath: "docs/file.txt" }),
     entryOf("child", { parentId: "a00000", title: "Nested child" }),
   ]);
+if (INDEX && new URLSearchParams(window.location.search).has("add-child")) {
+  const parent = entryOf("a00000", {});
+  lane.upsert([
+    { ...parent, artifact: { ...parent.artifact, layout: "folder" } },
+  ]);
+}
 const indexSession = INDEX
   ? createArtifactIndexSession({
       epicId: EPIC_ID,
@@ -313,6 +321,8 @@ export function Toolbar(): ReactNode {
         });
       },
       answerIndex: () => lane.flush(),
+      confirmIndex: (confirmed) => lane.setIndexConfirmed(confirmed),
+      disconnect: () => SESSION.store.setState({ connectionStatus: "closed" }),
       indexPins: () => lane.session.sentOfKind("pin").length,
       reconnect: () => lane.session.requestReconnect(),
       sourceId: SOURCE_ID,

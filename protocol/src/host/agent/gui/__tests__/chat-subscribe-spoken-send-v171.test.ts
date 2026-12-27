@@ -11,6 +11,7 @@ import {
   chatSubscribeV174,
   chatSubscribeV175,
   chatSubscribeV176,
+  chatSubscribeV177,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   projectChatClientFrameForVersion,
@@ -34,6 +35,7 @@ const V173 = { major: 1, minor: 73 } as const;
 const V174 = { major: 1, minor: 74 } as const;
 const V175 = { major: 1, minor: 75 } as const;
 const V176 = { major: 1, minor: 76 };
+const V177 = { major: 1, minor: 77 };
 
 /** The line that brought the mark, and the ones above it, which keep it. */
 const MARKED_LINES = [
@@ -43,6 +45,7 @@ const MARKED_LINES = [
   { name: "1.74", version: V174, contract: chatSubscribeV174 },
   { name: "1.75", version: V175, contract: chatSubscribeV175 },
   { name: "1.76", version: V176, contract: chatSubscribeV176 },
+  { name: "1.77", version: V177, contract: chatSubscribeV177 },
 ];
 
 const envelope = {
