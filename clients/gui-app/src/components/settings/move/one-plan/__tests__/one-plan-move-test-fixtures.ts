@@ -1,5 +1,6 @@
 import {
   computeMovePlan,
+  type MoveSkills,
   type MoveCloudEnvironmentSnapshot,
   type MoveDirection,
   type MoveEnvironmentItem,
@@ -215,6 +216,7 @@ export function buildServerMovePlanResponse(input: {
   readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
   readonly isThisHost: boolean;
   readonly sourceOnline: boolean;
+  readonly skills: MoveSkills;
 }): {
   readonly response: OnePlanMovePlan;
   readonly operations: readonly MoveOperation[];
@@ -230,7 +232,7 @@ export function buildServerMovePlanResponse(input: {
     isThisHost: input.isThisHost,
     sourceOnline: input.sourceOnline,
     storedSourceTeamSnapshot: input.storedSourceTeamSnapshot,
-    skills: { before: [], after: [] },
+    skills: input.skills,
   });
   return {
     response: {

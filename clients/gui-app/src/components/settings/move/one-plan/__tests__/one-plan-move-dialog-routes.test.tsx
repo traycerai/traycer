@@ -27,6 +27,7 @@ import {
 import type {
   MoveCloudEnvironmentSnapshot,
   MoveDirection,
+  MoveSkills,
   MoveStoredTeamSource,
 } from "@traycer/protocol/environment/move-plan";
 import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
@@ -90,6 +91,8 @@ const boundary = vi.hoisted(
     registeredHosts: HostListItem[];
     scope: HostScope | null;
     openedHostTargets: HostPageTarget[];
+    /** What the store reads as in use before and after, for the plan it answers. */
+    moveSkills: MoveSkills;
   } => ({
     client: null,
     auth: null,
@@ -97,6 +100,7 @@ const boundary = vi.hoisted(
     registeredHosts: [],
     scope: null,
     openedHostTargets: [],
+    moveSkills: { before: [], after: [] },
   }),
 );
 
@@ -282,6 +286,7 @@ function handleRoutesMovePlan(
     storedSourceTeamSnapshot: ctx.storedSourceTeamSnapshot,
     isThisHost: body.isThisHost,
     sourceOnline: ctx.online,
+    skills: boundary.moveSkills,
   });
   return jsonEnvironmentAnswer(built.response);
 }
@@ -526,6 +531,7 @@ beforeEach(() => {
   });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   boundary.openedHostTargets = [];
+  boundary.moveSkills = { before: [], after: [] };
 });
 
 afterEach(() => {
@@ -891,6 +897,135 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       false,
     );
   });
+
+  // `reported` is the environment in the computer's own snapshot: none while it
+  // is offline, and no environment while it is Local. An offline computer of an
+  // unlisted team is planned from what the store holds of it (`storedTeamId`).
+  it.each([
+    {
+      computer: "a team computer",
+      from: "team" as const,
+      reported: {
+        environmentId: TEST_TEAM_A_ENV_ID,
+        teamId: TEST_TEAM_A_ID,
+      },
+      listedTeamId: TEST_TEAM_A_ID,
+      sourceName: "Alpha",
+      storedTeamId: null,
+    },
+    {
+      computer: "a computer listed under its old team",
+      from: "team" as const,
+      reported: {
+        environmentId: TEST_TEAM_B_ENV_ID,
+        teamId: TEST_TEAM_B_ID,
+      },
+      listedTeamId: TEST_TEAM_A_ID,
+      sourceName: "Beta",
+      storedTeamId: null,
+    },
+    {
+      computer: "an offline team computer",
+      from: "team" as const,
+      reported: null,
+      listedTeamId: TEST_TEAM_A_ID,
+      sourceName: "Alpha",
+      storedTeamId: null,
+    },
+    {
+      computer: "an offline computer of an unlisted team",
+      from: "team" as const,
+      reported: null,
+      listedTeamId: "66666666-6666-4666-8666-666666666666",
+      sourceName: "the team",
+      storedTeamId: "66666666-6666-4666-8666-666666666666",
+    },
+    {
+      computer: "a Local computer",
+      from: "local" as const,
+      reported: { environmentId: null, teamId: null },
+      listedTeamId: null,
+      sourceName: "Personal",
+      storedTeamId: null,
+    },
+  ])(
+    "says whose skill of a shared name is replaced, for $computer",
+    async ({ from, reported, listedTeamId, sourceName, storedTeamId }) => {
+      boundary.moveSkills = {
+        before: [{ key: "store:old", name: "triage-bugs" }],
+        after: [{ key: "store:new", name: "triage-bugs" }],
+      };
+      mountRoutesDialog({
+        snapshot:
+          reported === null
+            ? null
+            : makeEffectiveSnapshot({
+                hostId: TEST_HOST_ID,
+                hostOs: "macos",
+                bindingKind: from,
+                ...reported,
+                detectedPathVersions: {},
+                declarative: {},
+              }),
+        destSnapshot:
+          from === "team"
+            ? null
+            : makeCloudSnapshot({
+                kind: "team",
+                environmentId: TEST_TEAM_A_ENV_ID,
+                label: "Alpha",
+                teamId: TEST_TEAM_A_ID,
+              }),
+        storedSourceTeamSnapshot:
+          storedTeamId === null
+            ? null
+            : {
+                environment: makeCloudSnapshot({
+                  kind: "team",
+                  environmentId: "env-unlisted",
+                  teamId: storedTeamId,
+                }),
+                hostOverrides: [],
+              },
+        environments: [
+          personalDescriptor(1),
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_A_ENV_ID,
+            ownerId: TEST_TEAM_A_ID,
+            label: "Alpha",
+          }),
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_B_ENV_ID,
+            ownerId: TEST_TEAM_B_ID,
+            label: "Beta",
+          }),
+        ],
+        registeredOwner:
+          listedTeamId === null
+            ? undefined
+            : { kind: "team", id: listedTeamId, name: "Listed team" },
+        online: reported !== null,
+        handshook: reported !== null,
+        activeTurns: 0,
+      });
+
+      openFor({
+        hostId: TEST_HOST_ID,
+        from,
+        to:
+          from === "team"
+            ? { kind: "local" }
+            : { kind: "team", teamId: TEST_TEAM_A_ID },
+      });
+
+      const gain = await screen.findByTestId("one-plan-move-section-gain");
+      expect(
+        await within(gain).findByText(
+          `triage-bugs · instead of ${sourceName}'s`,
+        ),
+      ).toBeTruthy();
+    },
+  );
 
   it("waits for the Personal source before accepting a team move with a Local snapshot", async () => {
     let releaseDirectory = (): void => undefined;
