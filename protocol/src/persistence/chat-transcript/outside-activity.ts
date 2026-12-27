@@ -148,7 +148,11 @@ export function outsideArrival(
     category,
     count: followUp ? 0 : (event?.batch?.count ?? 1),
     replyable: message.replyable,
-    activity,
+    // Trigger deliveries also have IDs, but only held place messages get an end mark.
+    activity:
+      activity === "active" && (!place || event || webhook || note)
+        ? "unknown"
+        : activity,
     ...(incidents === undefined ? {} : { incidents }),
   };
 }
