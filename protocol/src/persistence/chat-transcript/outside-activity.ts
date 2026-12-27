@@ -290,20 +290,27 @@ export function outsideBlockRows(
   return result;
 }
 
+function firstInput(
+  first: string | null,
+  users: ReadonlyMap<string, OpenMessage>,
+): Inputs {
+  const exclusive =
+    first != null &&
+    first.length > 0 &&
+    first.length <= 255 &&
+    fromOutside(users.get(first));
+  return exclusive
+    ? { outsideOnly: true, target: first }
+    : { outsideOnly: false };
+}
+
 export function outsideTurnInputs(
   first: string | null,
   blocks: readonly OpenContentBlock[],
   users: ReadonlyMap<string, OpenMessage>,
   plan: AssistantTurnRowPlan,
 ): ReadonlyMap<number, Inputs> {
-  const exclusive =
-    first != null &&
-    first.length > 0 &&
-    first.length <= 255 &&
-    fromOutside(users.get(first));
-  let facts: Inputs = exclusive
-    ? { outsideOnly: true, target: first }
-    : { outsideOnly: false };
+  let facts = firstInput(first, users);
   const inputs = new Map<number, Inputs>();
   inputs.set(0, facts);
   for (const entry of plan.entries) {
@@ -330,26 +337,29 @@ function turnOf(source: Slice, lookup: Lookup): Turn {
     first != null && starts.every((event) => event?.messageId === first)
       ? first
       : null;
-  const blocks = source.split
-    ? source.messageIds.flatMap((id) => {
-        const record = lookup.messagesById.get(id);
-        return record?.role === "assistant" ? record.blocks : [];
-      })
-    : [];
-  const plan = planAssistantTurnRows(blocks);
-  const inputs = outsideTurnInputs(starter, blocks, lookup.messagesById, plan);
+  const stopped = outsideTurnStopped(events.filter((event) => event !== undefined));
+  const initial = firstInput(starter, lookup.messagesById);
+  if (!source.split)
+    return { inputs: new Map([[0, initial]]), homed: false, stopped };
+  const blocks = source.messageIds.flatMap((id) => {
+    const record = lookup.messagesById.get(id);
+    return record?.role === "assistant" ? record.blocks : [];
+  });
   const hasActivity =
-    inputs.get(0)?.outsideOnly === true ||
+    initial.outsideOnly ||
     blocks.some(
       (block) =>
         outsideBlockDisposition(block, false) === "fold" ||
         ((block.type === "tool_call" || block.type === "text") &&
           block.externalReply !== undefined),
     );
+  if (!hasActivity) return { inputs: new Map(), homed: false, stopped };
+  const plan = planAssistantTurnRows(blocks);
+  const inputs = outsideTurnInputs(starter, blocks, lookup.messagesById, plan);
   return {
     inputs,
-    homed: hasActivity && sliceBlockIndicesHomedToCards(plan, blocks).size > 0,
-    stopped: outsideTurnStopped(events.filter((event) => event !== undefined)),
+    homed: sliceBlockIndicesHomedToCards(plan, blocks).size > 0,
+    stopped,
   };
 }
 
