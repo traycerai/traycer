@@ -6,18 +6,25 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   waitFor,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { useArtifactTabAnswer } from "@/components/epic-canvas/canvas/use-artifact-tab-answer";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useConfirmedArtifactRow } from "../use-confirmed-artifact-row";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { TASK_ROOT } from "@/stores/epics/artifact-index/artifact-index-tree";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
+import { useArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
+import {
+  entryOf,
+  SORT_BY_NAME,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
   useDisplayedIndexArtifactContent,
   useIndexPagePlacement,
@@ -153,7 +160,21 @@ function mountHook() {
   });
 }
 
-function BoardBody(): ReactNode {
+type PageKind = "canvas" | "html" | "spec";
+
+function seedPage(kind: PageKind, title: string): void {
+  const entry = entryOf("page", { kind, title });
+  rig.lane.upsert([
+    kind === "spec"
+      ? entry
+      : {
+          artifact: { ...entry.artifact, layout: "folder" },
+          content: HEAD,
+        },
+  ]);
+}
+
+function ObjectBody(): ReactNode {
   const content = useDisplayedIndexArtifactContent("page");
   return content?.state === "shown" && content.shown.answered
     ? content.shown.row.artifact.title
@@ -173,7 +194,7 @@ function MarkdownBody(): ReactNode {
 function SelectedTab({
   kind,
 }: {
-  readonly kind: "canvas" | "spec" | "chat";
+  readonly kind: PageKind | "chat";
 }): ReactNode {
   const answer = useArtifactTabAnswer(
     { instanceId: kind, type: kind, id: kind === "chat" ? "chat" : "page" },
@@ -181,7 +202,37 @@ function SelectedTab({
   );
   if (kind === "chat") return "chat";
   if (answer !== "present") return answer;
-  return kind === "canvas" ? <BoardBody /> : <MarkdownBody />;
+  return kind === "spec" ? <MarkdownBody /> : <ObjectBody />;
+}
+
+const rootView = {
+  sort: SORT_BY_NAME,
+  expanded: new Set<string>(),
+  writes: NO_INDEX_WRITES,
+};
+
+function OpenTask(): ReactNode {
+  const [selected, select] = useState<PageKind | null>(null);
+  const tree = useArtifactIndexTree(
+    useArtifactIndexSession(),
+    rootView,
+    TASK_ROOT,
+  );
+  const { setWindow } = tree;
+  useEffect(() => {
+    setWindow({ start: 0, end: 1 });
+  }, [setWindow]);
+  const row = tree.rowAt(0);
+  if (selected !== null) return <SelectedTab kind={selected} />;
+  if (row?.kind !== "artifact") return null;
+  const { kind, title } = row.row.artifact;
+  if (kind !== "canvas" && kind !== "html" && kind !== "spec")
+    throw new Error("Unexpected page kind");
+  return (
+    <button type="button" onClick={() => select(kind)}>
+      {title}
+    </button>
+  );
 }
 
 describe("useDisplayedIndexArtifactContent on the index lane", () => {
@@ -205,15 +256,7 @@ describe("useDisplayedIndexArtifactContent on the index lane", () => {
   it.each(["canvas", "spec"] as const)(
     "mounts a restored %s body when its first row arrives after render",
     async (kind) => {
-      const entry = entryOf("page", { kind, title: "Restored" });
-      rig.lane.upsert([
-        kind === "canvas"
-          ? {
-              artifact: { ...entry.artifact, layout: "folder" },
-              content: HEAD,
-            }
-          : entry,
-      ]);
+      seedPage(kind, "Restored");
       rig.lane.mode = "queued";
       const tab = (type: typeof kind | "chat") => (
         <rig.Wrapper>
@@ -240,6 +283,40 @@ describe("useDisplayedIndexArtifactContent on the index lane", () => {
       expect(view.container.textContent).toBe("chat");
       view.rerender(tab(kind));
       await waitFor(() => expect(view.container.textContent).toBe("Restored"));
+    },
+  );
+
+  it.each(["canvas", "html", "spec"] as const)(
+    "opens %s on the first click in a confirmed task when the tab answer arrives after render",
+    async (kind) => {
+      seedPage(kind, "First page");
+      const view = render(
+        <rig.Wrapper>
+          <WhenSessionOpen>
+            <OpenTask />
+          </WhenSessionOpen>
+        </rig.Wrapper>,
+      );
+      const button = await view.findByRole("button", { name: "First page" });
+      const session =
+        getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+      expect(session?.store.getState().indexConfirmed).toBe(true);
+      expect(rig.lane.session.sentOfKind("pin")).toHaveLength(0);
+      rig.lane.mode = "queued";
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(rig.lane.session.sentOfKind("pin").at(-1)?.pins).toEqual([
+          { artifactId: "page", grade: "row" },
+        ]),
+      );
+      expect(view.container.textContent).toBe("pending");
+      act(() => {
+        rig.lane.mode = "sync";
+        rig.lane.flush();
+      });
+      await waitFor(() =>
+        expect(view.container.textContent).toBe("First page"),
+      );
     },
   );
 
