@@ -46,23 +46,25 @@ async function openReview(
   return review;
 }
 
-test('is on the Needs approval tab after "Replace & approve", as Accept goes with the last tick', async ({
+test('is on the Needs approval tab after "Replace & approve", as Approve goes with the last tick', async ({
   page,
 }) => {
   const waiting = await openNeedsApproval(page);
-  const accept = waiting.getByRole("button", { name: "Approve", exact: true });
+  const approve = page
+    .getByRole("group", { name: "Selected" })
+    .getByRole("button", { name: "Approve", exact: true });
   await waiting
     .getByRole("checkbox", { name: "Select imported-notes" })
     .click();
 
-  await press(page, accept);
+  await press(page, approve);
   await press(
     page,
     page.getByRole("button", { name: "Replace & approve", exact: true }),
   );
 
   await expect(openerOf(waiting, "imported-notes")).toHaveCount(0);
-  await expect(accept).toHaveCount(0);
+  await expect(approve).toHaveCount(0);
   await expect(
     page.getByRole("tab", { name: /^Needs approval/ }),
   ).toBeFocused();

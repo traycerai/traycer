@@ -31,6 +31,8 @@ export function SelectionBar(props: {
   return (
     <div
       ref={barRef}
+      role="group"
+      aria-label="Selected"
       className={cn(
         "@container/selection-bar z-30 flex flex-wrap items-center gap-3 rounded-lg border border-border/80 bg-popover shadow-2xl ring-1 ring-foreground/10",
         PLACEMENT[placement],
