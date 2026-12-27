@@ -187,11 +187,19 @@ describe("its time in the bubble", () => {
       marksAt(new Date(2026, 5, 10, 12, 0).getTime()),
     );
 
+    const now = Date.now();
+    const justNow = roomOf(text, marksAt(now));
+    const oneMinuteAgo = roomOf(text, marksAt(now - 60_000));
+    const tenMinutesAgo = roomOf(text, marksAt(now - 10 * 60_000));
+
     const expectedRoom = `${courierDayLabel(SENT_AT, Date.now())} at ${courierWidestClockLabel()}`;
     expect(sending).toBe(JSON.stringify(expectedRoom));
     expect(waiting).toBe(sending);
     expect(beforeNoon).toBe(sending);
     expect(atNoon).toBe(sending);
+    expect(justNow).toBe(JSON.stringify("59 minutes ago"));
+    expect(oneMinuteAgo).toBe(justNow);
+    expect(tenMinutesAgo).toBe(justNow);
   });
 
   it("is hidden by the Layout timestamps setting for sending and stored rows, with Waiting in its own room only while held", () => {
@@ -253,7 +261,7 @@ describe("its time in the bubble", () => {
     expect(waiting.label).not.toContain("waiting for");
     // A least width in the time's own em, so a typeface swap or a new
     // minute leaves the room as it was.
-    expect(taken.least).toBe("5.75em");
+    expect(taken.least).toBe("9em");
   });
 
   it("draws a waiting message's bar in full strength, and a send not yet acknowledged faded with its time", () => {

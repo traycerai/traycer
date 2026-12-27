@@ -22,12 +22,14 @@ import "./courier-bubble-stamp.css";
 
 /**
  * The least room the person's bubble keeps for its time, in the time's own
- * em: wider than the widest clock the app's typeface writes in this app's
- * locales, so the room does not change when that typeface replaces a
- * fallback one, whose clock is a different width. A label wider than this
- * (another locale's) widens the room to itself.
+ * em: wider than the widest relative label ("59 minutes ago") in this app's
+ * typeface and fallback fonts, so the room does not change when that typeface
+ * replaces a fallback one nor as a recent message ages from "Just now" through
+ * "59 minutes ago". A label wider than this (a day-and-clock label or another
+ * locale's) widens the room to itself.
  */
-const PERSON_STAMP_MIN = "5.75em";
+const PERSON_STAMP_MIN = "9em";
+const WIDEST_RELATIVE_LABEL = "59 minutes ago";
 
 /**
  * A bubble's content with its time in the bubble's bottom-right corner, in
@@ -173,7 +175,7 @@ function clockRoom(side: "bot" | "person", at: number, label: string): string {
   if (label.endsWith(` at ${clock}`)) {
     return `${label.slice(0, -clock.length)}${courierWidestClockLabel()}`;
   }
-  return label;
+  return WIDEST_RELATIVE_LABEL;
 }
 
 /** How far down `courier-bubble-stamp.css` writes the copy. */
