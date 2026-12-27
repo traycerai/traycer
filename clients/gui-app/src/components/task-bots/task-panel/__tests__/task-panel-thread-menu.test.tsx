@@ -747,7 +747,9 @@ describe.each<MenuKind>(["more", "context"])(
       expect(sends.deleteChat).not.toHaveBeenCalled();
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText(/Live thread/)).not.toBeNull();
-      await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+      await user.click(
+        within(dialog).getByRole("button", { name: "Delete thread" }),
+      );
 
       await waitFor(() => {
         expect(sends.deleteChat).toHaveBeenCalledTimes(1);

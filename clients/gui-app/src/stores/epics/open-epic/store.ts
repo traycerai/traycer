@@ -1,3 +1,4 @@
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { checkedPlacing, type CheckedPlacing } from "./runtime/held-deletion";
 import { statePlacing } from "./runtime/worker/own-body-edits";
 import type {
@@ -630,6 +631,11 @@ export interface OpenEpicState {
   readonly chatRecordListReaders: number;
   /** The chat list exhausted its retries; cleared by its next settled answer. */
   readonly chatRecordListFailed: boolean;
+  /** The pool's full list for this viewer, including the chats absent from the editable projection. */
+  readonly poolChatList: {
+    readonly viewerUserId: string;
+    readonly chats: readonly CloudChatSummaryV14[];
+  } | null;
   /**
    * The task's chats as the streams of its drawn chats brought them ahead of
    * that list, in the order they came. The first is drawn (`useChatsAhead`);
@@ -7860,6 +7866,7 @@ export function createOpenEpicStore(
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatRecordListReaders: 0,
           chatRecordListFailed: false,
+          poolChatList: null,
           chatsAhead: [],
           aheadTakenBack: null,
           aloneInTask: false,
@@ -8959,6 +8966,7 @@ export function createOpenEpicStore(
     chatRecordListAnswerSequence.setState(0);
     store.setState({
       chatRecordListFailed: false,
+      poolChatList: null,
       chatPublicationRedirectRevision: null,
       chatPublicationRedirectRevisionSupported: null,
       chatPublicationTargetCoverage: [],

@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import { BrandEntrance } from "@/components/auth/brand-entrance";
+import { BrandWordmark } from "@/components/auth/cinematic-backdrop";
 import { useBootWaitElapsedMs } from "@/components/host/use-boot-wait";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
@@ -26,12 +27,7 @@ export function HostBootSurface(props: { readonly testId: string }): ReactNode {
     <div data-testid={props.testId} style={arrivalStyle} role="status">
       <span className="sr-only">{HOST_PROGRESS_IDLE_HEADING}</span>
       <BrandEntrance size="boot">
-        <p
-          aria-hidden
-          className="brand-entrance-copy font-heading text-title-xs font-medium tracking-tight text-foreground"
-        >
-          traycer
-        </p>
+        <BrandWordmark className="brand-entrance-copy h-auto w-15 text-foreground" />
       </BrandEntrance>
     </div>
   );

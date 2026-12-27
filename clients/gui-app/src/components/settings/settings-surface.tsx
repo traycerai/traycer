@@ -3,7 +3,9 @@ import {
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
 import { useEffect, useRef } from "react";
-import { useRouterState } from "@tanstack/react-router";
+import { ChevronLeft } from "lucide-react";
+import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { SettingsPaneContext } from "@/components/settings/settings-pane-context";
 import { useAdoptRetiredLayout } from "@/components/settings/appearance/use-adopt-retired-layout";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
@@ -62,6 +64,7 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
   // Desktop (>=768px) is unaffected: the rail already lists every section, and
   // the index falls through to General exactly as its `<Navigate>` did.
   const isMobile = useIsMobileViewport();
+  const mobileHeader = useMobileHeaderActive();
 
   const held = useOpenSettingsHost();
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -84,6 +87,16 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
           variant="rail"
         />
       )}
+      {/* With a native desktop menu the phone header's Settings link is absent. */}
+      {isMobile && !mobileHeader && section !== null ? (
+        <Link
+          to="/settings"
+          className="flex min-h-11 shrink-0 items-center gap-1 self-start px-4 text-ui-sm font-medium text-muted-foreground hover:text-foreground"
+        >
+          <ChevronLeft aria-hidden className="size-4" />
+          Settings
+        </Link>
+      ) : null}
       {/* The pane a page result scrolls to the top: see
           `useSettingsAnchorReveal`. Marked here, by the surface, rather than
           by each panel, so a bespoke panel cannot opt out of it. */}
