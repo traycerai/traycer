@@ -120,6 +120,7 @@ describe("outside activity intervals", () => {
 
   it.each([
     { part: "untimed words", start: before, blocks: [words("words", midnight + 1_000, null)], focused: 1, worker: 1 },
+    { part: "unposted words", start: after, blocks: [words("words", midnight + 1_000, null)], focused: 2, worker: 2 },
     { part: "a private tool", start: before, blocks: [read], focused: 1, worker: 2 },
     { part: "reasoning", start: after, blocks: [reasoning], focused: 1, worker: 2 },
     { part: "reasoning and a private tool", start: after, blocks: [reasoning, read], focused: 1, worker: 2 },

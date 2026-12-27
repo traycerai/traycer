@@ -10,6 +10,7 @@ import {
   type TranscriptRowDescriptor,
   type TranscriptRowSource,
 } from "./row-projection";
+import { isOutsideProse } from "./focused-outside";
 import type { TranscriptRecordLookup } from "./read-range";
 import type { OpenMessage, OpenChatEvent } from "../epic/open-harness-records";
 import { OUTSIDE_POST_LIMIT, type OutsideRow } from "./row-skeleton";
@@ -417,7 +418,13 @@ function workOf(
     else if (disposition === "quiet") quiet = true;
     else {
       fold = true;
-      if (focusedWorkDraws(block)) visibleInFocused = true;
+      // Focused may keep the last words on a finished outside message
+      // even when the block itself has no answersEvent stamp.
+      if (
+        focusedWorkDraws(block) ||
+        (inputs.target !== undefined && isOutsideProse(block))
+      )
+        visibleInFocused = true;
       at ??= time;
       // The reader's local midnight can fall on any quarter hour in UTC.
       if (block.type !== "tool_call" || block.connectorPost === undefined)

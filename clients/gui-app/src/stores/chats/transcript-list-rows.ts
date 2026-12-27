@@ -2432,9 +2432,8 @@ export function transcriptRowsForView(
     const entry = row.entry;
     if (entry?.outside?.kind === "arrival") return false;
     if (entry?.outside?.kind === "work") {
-      // A switch to Focused can still be using the ordinary index.
-      return entry.outside.workerOnly === true ||
-        (entry.focusedClass === "decoration" && !entry.outside.posts);
+      // A decoration can still supply the last unposted words of a turn.
+      return entry.outside.workerOnly === true;
     }
     return view.withheldRowIds.has(row.key) ||
       view.hidesUnloadedRow(entry, row.ordinal);
