@@ -162,10 +162,10 @@ import type {
 } from "@/stores/chats/transcript-window";
 import { ChatListHandoff } from "./chat-list-handoff";
 import { needsFreshChatList } from "./chat-pane-transition";
-import { useResolvedChatHistoryFact } from "@/components/courier/chat-history-fact";
+import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
 import {
-  useCourierViewChoice,
-  useDefaultDetailedView,
+  useCourierViewChoiceWhen,
+  useDefaultDetailedViewWhen,
   subscribeCourierViewPick,
 } from "@/stores/courier/courier-detailed-view-store";
 import { captureChatFreeScrollingOffset } from "@/components/chat/chat-scroll-restoration";
@@ -451,6 +451,9 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 
 interface ChatMessagesProps {
+  /** Only the tile can switch view or draw a history notice above this list. */
+  readonly canSwitchView?: boolean;
+  readonly historyState?: ChatHistoryFact["state"];
   readonly firstMessageHeader?: ReactNode;
   taskTitle: string;
   /** Chat tab identity; keys the composer draft the quote affordance appends to.
@@ -2561,8 +2564,9 @@ export function ChatMessages(props: ChatMessagesProps) {
   );
   const container = useRef<HTMLDivElement>(null);
   const committedPane = useRef(0);
-  const choice = useCourierViewChoice(props.taskId);
-  const detailed = useDefaultDetailedView();
+  const canSwitchView = props.canSwitchView ?? false;
+  const choice = useCourierViewChoiceWhen(props.taskId, canSwitchView);
+  const detailed = useDefaultDetailedViewWhen(canSwitchView && choice === null);
   const preference = choice ?? (detailed ? "detailed" : "conversation");
   const [pane, setPane] = useState({
     focused: courierSkin,
@@ -5332,7 +5336,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // A history notice leaving above the pane changes the viewport origin.
   // Keep a detached reader at the same screen coordinate, not merely the
   // same distance from the new top. The end latch owns bottom readers.
-  const historyState = useResolvedChatHistoryFact(taskId)?.state;
+  const { historyState } = props;
   const priorHistory = useRef(historyState);
   const origin = readerCapture?.view;
   const [rebase, setRebase] = useState<{

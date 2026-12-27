@@ -1,3 +1,4 @@
+import { useStoreWhen } from "@/hooks/use-store-when";
 import { create } from "zustand";
 
 /**
@@ -24,8 +25,10 @@ export const useCourierGroupChatStore = create<CourierGroupChatState>()(
 );
 
 /** Whether this window has shown another person's message in the chat. */
-export function useCourierGroupChat(chatId: string): boolean {
-  return useCourierGroupChatStore((state) =>
-    Object.hasOwn(state.chatIds, chatId),
+export function useCourierGroupChat(chatId: string, enabled: boolean): boolean {
+  return useStoreWhen(
+    enabled,
+    useCourierGroupChatStore,
+    (state) => enabled && Object.hasOwn(state.chatIds, chatId),
   );
 }

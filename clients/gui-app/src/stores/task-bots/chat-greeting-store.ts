@@ -1,3 +1,4 @@
+import { useStoreWhen } from "@/hooks/use-store-when";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import {
@@ -135,8 +136,10 @@ export function readChatGreeting(chatId: string): ChatGreeting | null {
   return greetingIn(useChatGreetingStore.getState().byChatId, chatId);
 }
 
-export function useChatGreeting(chatId: string): ChatGreeting | null {
-  return useChatGreetingStore((state) => greetingIn(state.byChatId, chatId));
+export function useChatGreeting(chatId: string | null): ChatGreeting | null {
+  return useStoreWhen(chatId !== null, useChatGreetingStore, (state) =>
+    chatId === null ? null : greetingIn(state.byChatId, chatId),
+  );
 }
 
 function greetingIn(
