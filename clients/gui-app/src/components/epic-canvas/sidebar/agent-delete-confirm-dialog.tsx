@@ -135,11 +135,24 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       .join(" ");
   });
   const pending = props.isPending || deletion.mutation.isPending;
-  if (checked && (!canChoose || (!pending && blockedReason !== null))) {
+  if (!pending && checked && (!canChoose || blockedReason !== null)) {
     setChecked(false);
   }
   const cascadeAction =
     ids.length === 2 ? "Delete both" : `Delete all ${ids.length}`;
+  const question = {
+    description: withReturns(goesBack, description, returning),
+    actionLabel: includeNestedAgents ? cascadeAction : props.actionLabel,
+    actionKey: JSON.stringify([mode, includeNestedAgents, ...confirmed]),
+    actionBlock,
+    checked,
+    nestedCount: canChoose ? ids.length - 1 : 0,
+    optionBlock: canChoose ? blockedReason : null,
+  };
+  // The registry or tree can change while a host answers. Keep showing
+  // what was sent, but let the next attempt use the live plan.
+  const [pressed, setPressed] = useState<typeof question | null>(null);
+  const shown = pending && pressed !== null ? pressed : question;
   return (
     <ConfirmDestructiveDialog
       {...props}
@@ -147,13 +160,14 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
         if (!open) deletion.mutation.reset();
         props.onOpenChange(open);
       }}
-      description={withReturns(goesBack, description, returning)}
-      actionLabel={includeNestedAgents ? cascadeAction : props.actionLabel}
+      description={shown.description}
+      actionLabel={shown.actionLabel}
       isPending={pending}
       cascadeSummary={null}
-      actionKey={JSON.stringify([mode, includeNestedAgents, ...confirmed])}
-      blockedReason={actionBlock}
+      actionKey={shown.actionKey}
+      blockedReason={shown.actionBlock}
       onConfirm={() => {
+        setPressed(question);
         const recheck = recheckThreadDelete(props.nodeId, confirmed);
         if (!includeNestedAgents) {
           const now = handle.store.getState();
@@ -199,10 +213,10 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
     >
       <AgentSubtreeDeleteOption
         checkboxId={checkboxId}
-        checked={checked}
-        nestedCount={canChoose ? ids.length - 1 : 0}
+        checked={shown.checked}
+        nestedCount={shown.nestedCount}
         pending={pending}
-        blockedReason={canChoose ? blockedReason : null}
+        blockedReason={shown.optionBlock}
         error={deletion.mutation.error}
         onCheckedChange={(value) => {
           setChecked(value);

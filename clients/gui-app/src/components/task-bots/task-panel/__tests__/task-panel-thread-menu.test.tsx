@@ -44,7 +44,11 @@ import {
   setRunningChats,
 } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import { SET_CLOUD_CHAT_VISIBILITY_METHOD } from "@/hooks/epic/use-chat-sharing-support";
-import type { ArchiveChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import type {
+  ArchiveChatMutationInput,
+  DeleteChatMutationInput,
+} from "@/hooks/epic/use-epic-chat-mutations";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { displayTitle } from "@/lib/display-title";
@@ -181,7 +185,12 @@ const sends = vi.hoisted(() => ({
   archive: vi.fn<(input: ArchiveChatMutationInput) => Promise<void>>(),
   rename: vi.fn(),
   placement: vi.fn(),
-  deleteChat: vi.fn(),
+  deleteChat:
+    vi.fn<
+      (
+        input: DeleteChatMutationInput,
+      ) => Promise<{ deleted: boolean; publicationChatId: null }>
+    >(),
   visibility: vi.fn(),
 }));
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
@@ -197,10 +206,11 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
     }),
   useThreadPlacement: () => ({ mutate: sends.placement, isPending: false }),
   useEpicRenameChat: () => ({ mutateAsync: sends.rename, isPending: false }),
-  useEpicDeleteChat: () => ({
-    mutateAsync: sends.deleteChat,
-    isPending: false,
-  }),
+  useEpicDeleteChat: () =>
+    useMutation({
+      mutationFn: (input: DeleteChatMutationInput) => sends.deleteChat(input),
+      retry: false,
+    }),
 }));
 vi.mock(
   "@/hooks/epic/use-epic-chat-visibility-mutations",
@@ -1623,6 +1633,60 @@ describe("an open delete confirmation in the bots tab", () => {
       .click(await screen.findByTestId(`epic-sidebar-delete-${LIVE}`));
     expect(await screen.findByRole("dialog")).not.toBeNull();
   }
+
+  it("keeps the thread-only question while a worker computer returns, then refreshes on failure", async () => {
+    const remote = "worker-computer";
+    warmTaskWith([
+      chatProjection("worker", {
+        title: "Release reviewer",
+        chatKind: "agent",
+        hostId: remote,
+        userId: ME,
+        parentId: LIVE,
+      }),
+    ]);
+    const authority = mountTestSelectionAuthority({
+      accountId: ME,
+      localHostId: HOST,
+      hosts: [
+        { hostId: HOST, kind: "local", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: [HOST],
+    });
+    authority.publishRegistry([HOST]);
+    const held = Promise.withResolvers<never>();
+    sends.deleteChat.mockReturnValueOnce(held.promise);
+    await openConfirmation();
+    const dialog = within(screen.getByRole("dialog"));
+    const kept = dialog.getByText(/will be kept/).textContent;
+    await userEvent
+      .setup()
+      .click(dialog.getByRole("button", { name: "Delete thread" }));
+    await waitFor(() =>
+      expect(
+        dialog.getByTestId("confirm-action").getAttribute("aria-disabled"),
+      ).toBe("true"),
+    );
+    act(() => {
+      authority.publishRegistry([HOST, remote]);
+    });
+    expect(dialog.getByRole("button", { name: "Delete thread" })).toBeTruthy();
+    expect(dialog.getByText(/will be kept/).textContent).toBe(kept);
+    expect(dialog.getByRole("checkbox").getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    held.reject(new Error("Delete failed"));
+    expect(
+      await dialog.findByRole("button", { name: "Delete both" }),
+    ).toBeTruthy();
+    expect(dialog.getByText(/the worker "Release reviewer"/)).toBeTruthy();
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    expect(sends.deleteChat).toHaveBeenCalledExactlyOnceWith({
+      epicId: EPIC_ID,
+      chatId: LIVE,
+      hostId: HOST,
+    });
+  });
 
   it("closes when the person is demoted to a viewer, and sends no delete", async () => {
     await openConfirmation();
