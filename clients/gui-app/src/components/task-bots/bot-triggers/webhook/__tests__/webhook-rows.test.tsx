@@ -42,6 +42,7 @@ import {
   cancelForm,
   openService,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 import {
@@ -487,14 +488,16 @@ describe("a webhook's text", () => {
   });
 });
 
-/** The clipboard takes nothing until the test ends. */
-function refuseClipboard(): void {
+/** The clipboard takes nothing until what this returns is called, or the test ends. */
+function refuseClipboard(): () => void {
   const refused = () => Promise.reject(new Error("refused"));
   const spies = [
     vi.spyOn(navigator.clipboard, "writeText").mockImplementation(refused),
     vi.spyOn(navigator.clipboard, "write").mockImplementation(refused),
   ];
-  onTestFinished(() => spies.forEach((spy) => spy.mockRestore()));
+  const allow = () => spies.forEach((spy) => spy.mockRestore());
+  onTestFinished(allow);
+  return allow;
 }
 
 describe("copying", () => {
@@ -540,12 +543,17 @@ describe("copying", () => {
 });
 
 describe("copying an example request", () => {
-  async function menuOf(webhook: ConnectorWebhook): Promise<UserEvent> {
-    const user = open(serverWith([webhook]));
+  async function openMenu(user: UserEvent): Promise<void> {
     await user.click(
       await screen.findByRole("button", { name: "More for Alerts" }),
     );
-    return user;
+  }
+
+  async function copyExample(user: UserEvent): Promise<void> {
+    await openMenu(user);
+    await user.click(
+      screen.getByRole("menuitem", { name: "Copy example request" }),
+    );
   }
 
   it.each<{
@@ -565,11 +573,9 @@ describe("copying an example request", () => {
     },
   ])("copies the webhook's address $when", async ({ changes, lines }) => {
     const success = vi.spyOn(toast, "success");
-    const user = await menuOf({ ...ALERTS, ...changes });
+    const server = serverWith([{ ...ALERTS, ...changes }]);
 
-    await user.click(
-      screen.getByRole("menuitem", { name: "Copy example request" }),
-    );
+    await copyExample(open(server));
 
     await waitFor(() =>
       expect(success).toHaveBeenCalledWith("Example request copied"),
@@ -582,22 +588,32 @@ describe("copying an example request", () => {
         `  -d '{"text": "Build failed"}'`,
       ].join("\n"),
     );
+    expect(opsOf(server, "webhooks.key.reveal")).toHaveLength(0);
   });
 
-  it("says Couldn’t copy when the clipboard refuses", async () => {
-    const user = await menuOf(ALERTS);
-    refuseClipboard();
-
-    await user.click(
-      screen.getByRole("menuitem", { name: "Copy example request" }),
-    );
-
+  it("says Couldn’t copy until a copy works, and still offers the address first", async () => {
+    const user = open(serverWith([ALERTS]));
+    act(() => useWebhookPressStore.getState().offerNew(ALERTS_ID));
     const row = await rowNamed("Alerts");
+    const allow = refuseClipboard();
+
+    await copyExample(user);
     await waitFor(() => expect(announced(row)).toBe("Couldn’t copy"));
+
+    allow();
+    await copyExample(user);
+    await within(row).findByText("No requests yet");
+    expect(within(row).queryByText("Couldn’t copy")).toBeNull();
+    expect(useWebhookPressStore.getState().toCopy[ALERTS_ID]?.parts).toEqual([
+      "address",
+      "key",
+    ]);
   });
 
   it("offers none where only the tool can sign", async () => {
-    await menuOf({ ...ALERTS, keyKind: "tool", keyHint: null });
+    await openMenu(
+      open(serverWith([{ ...ALERTS, keyKind: "tool", keyHint: null }])),
+    );
 
     expect(screen.getByRole("menuitem", { name: "Key" })).toBeTruthy();
     expect(

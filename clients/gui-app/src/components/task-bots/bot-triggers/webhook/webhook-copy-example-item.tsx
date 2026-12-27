@@ -3,6 +3,7 @@ import { Terminal } from "lucide-react";
 import { toast } from "sonner";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import type { WebhookActions } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
+import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 
@@ -24,9 +25,13 @@ export function WebhookCopyExampleItem(props: {
   readonly actions: WebhookActions;
 }): ReactNode {
   const { webhook, actions } = props;
+  const markCopied = useWebhookPressStore((state) => state.markCopied);
   const clipboard = useClipboardCopy({
     resetMs: 0,
-    onSuccess: () => toast.success("Example request copied"),
+    onSuccess: () => {
+      markCopied(webhook.bindingId, null);
+      toast.success("Example request copied");
+    },
     onError: () => actions.copyFailed(false),
   });
   const example = exampleRequest(webhook);
