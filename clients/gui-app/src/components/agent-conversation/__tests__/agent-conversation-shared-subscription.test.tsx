@@ -68,7 +68,12 @@ vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
   useRemoteSessionsPollReadiness: () => () => false,
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
-  useEnvironmentArmGraphEvents: () => ({ events: [], historySettled: true }),
+  useEnvironmentArmGraphEvents: () => ({
+    events: [],
+    historySettled: true,
+    historyRead: true,
+    arrivals: [],
+  }),
   useEnvironmentArmChats: () => [],
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({

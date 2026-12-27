@@ -29,6 +29,7 @@ import type { CommGraphRelayReconciliation } from "@/lib/comm-graph/comm-graph-c
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
 import {
   commGraphFeedsOf,
+  isPersonCommGraphFeed,
   type CommGraphDirectory,
 } from "@/lib/comm-graph/comm-graph-feed";
 import {
@@ -53,6 +54,7 @@ import {
   isRemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useHostDiscoveryFailed } from "@/hooks/host/use-host-discovery-concluded";
 import { useListedHosts } from "@/hooks/host/use-listed-hosts";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
@@ -241,6 +243,55 @@ export function useCommGraphRelays(
 }
 
 /**
+ * Who relays the shared graph, of all that could. In a build with a pool its
+ * arms bring every team's messages (`useEnvironmentArmGraphEvents`), so the
+ * relay reads the person's feed alone: through the person's own computers, and
+ * the pool behind them where it does not lead. A team's computer would bring
+ * another feed, in which the cursor of this one means nothing.
+ */
+function sharedGraphRelays(
+  relays: CommGraphRelayReconciliation,
+  awaitsList: boolean,
+): CommGraphRelayReconciliation {
+  if (readProcessHostRpcTierPlan().pool === null) return relays;
+  const hostIds = relays.hostIds.filter((hostId) =>
+    isPersonCommGraphFeed(relays.feeds.get(hostId) ?? ""),
+  );
+  return {
+    ...relays,
+    // Where the pool leads, its second place counts for nothing.
+    hostIds: awaitsList ? hostIds : [...hostIds, POOL_HOST_ID],
+  };
+}
+
+/**
+ * The newest of `arrivals`, each the last of one feed, by when it got here. When
+ * it was sent does not say: a message can be brought after a later one of
+ * another feed. One that goes with its feed leaves none, as an older one of
+ * another feed would read as having just happened.
+ */
+function useNewestArrival(
+  arrivals: ReadonlyArray<CommGraphEvent | null>,
+): CommGraphEvent | null {
+  const [known, setKnown] = useState(() => ({
+    arrivals,
+    newest: arrivals.find((arrival) => arrival !== null) ?? null,
+  }));
+  if (
+    known.arrivals.length === arrivals.length &&
+    known.arrivals.every((arrival, index) => arrival === arrivals[index])
+  ) {
+    return known.newest;
+  }
+  const newest =
+    arrivals.find(
+      (arrival) => arrival !== null && !known.arrivals.includes(arrival),
+    ) ?? (arrivals.includes(known.newest) ? known.newest : null);
+  setKnown({ arrivals, newest });
+  return newest;
+}
+
+/**
  * The task's graph as `useCommGraphSnapshot` reads it, and where its history
  * stands (`CommGraphHistoryState`). The graph's own readiness is the viewer
  * feed's alone, so an arm that never answers cannot hold it.
@@ -289,7 +340,14 @@ export function useCommGraphComposition(
     [cloudTask],
   );
 
-  const { relays, awaitsList } = useCommGraphRelays(hostIds, tabHostId);
+  const { relays: everyRelay, awaitsList } = useCommGraphRelays(
+    hostIds,
+    tabHostId,
+  );
+  const relays = useMemo(
+    () => sharedGraphRelays(everyRelay, awaitsList),
+    [awaitsList, everyRelay],
+  );
 
   // Read through a ref so acquiring does not re-run (and re-claim) every time
   // the host set changes - the claim only needs the set that is current at the
@@ -366,13 +424,20 @@ export function useCommGraphComposition(
   // The task's team environments' events, which only the pool serves to a
   // member (`COMM_GRAPH_COMPOSED_VIEW`).
   const arm = useEnvironmentArmGraphEvents(epicId);
+  const lastArrival = useNewestArrival([
+    cloudSnapshot.lastArrival,
+    ...arm.arrivals,
+  ]);
   const snapshot = useMemo(
-    () => withEnvironmentArmGraphEvents(cloudSnapshot, arm.events),
-    [arm.events, cloudSnapshot],
+    () => ({
+      ...withEnvironmentArmGraphEvents(cloudSnapshot, arm.events),
+      lastArrival,
+    }),
+    [arm.events, cloudSnapshot, lastArrival],
   );
   const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
   const isComplete = caughtUp && !arm.pending;
-  const isWhole = historyRead && arm.historySettled && !arm.pending;
+  const isWhole = historyRead && arm.historyRead && !arm.pending;
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
     // them only after the cloud relay has accounted for its initial history;
@@ -403,7 +468,7 @@ export function useCommGraphComposition(
   // A list still loading has not yet said which hosts can relay.
   const noRelay = !awaitsList && relays.hostIds.length === 0;
   const history = commGraphHistoryState(
-    caughtUp,
+    isComplete,
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
   return useMemo(
@@ -443,11 +508,11 @@ export function useHeldCommGraphEvents(
  * rows stay, but nothing new reaches them until it recovers.
  */
 function commGraphHistoryState(
-  caughtUp: boolean,
+  isComplete: boolean,
   undeliverable: boolean,
 ): CommGraphHistoryState {
   if (undeliverable) return "unavailable";
-  return caughtUp ? "complete" : "loading";
+  return isComplete ? "complete" : "loading";
 }
 
 function dialableHostIdsOf(
