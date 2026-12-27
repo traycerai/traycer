@@ -143,6 +143,7 @@ import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
+import { ActivityTabContentContext } from "@/components/courier/outside-activity-context";
 import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import { ConversationWords } from "@/components/chat/conversation-words";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
@@ -630,17 +631,14 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
       )}
     </div>
   );
-  if (courierSkin || line || !isOutsidePerson(external.sender)) return row;
-  return <DetailedOutsideWriter message={message}>{row}</DetailedOutsideWriter>;
+  // The focused timeline supplies its own face at the start of each run.
+  const hasRowAuthor = courierSkin && !use(ActivityTabContentContext);
+  if (hasRowAuthor || line || !isOutsidePerson(external.sender)) return row;
+  return <OutsideWriter message={message}>{row}</OutsideWriter>;
 }
 
-/**
- * In the Detailed view, a message a person wrote outside Traycer: their
- * picture, as a bot's conversation draws it, beside their name line and the
- * message under it, all at the start. Only the reader's own messages and
- * their teammates' stand at the end there.
- */
-function DetailedOutsideWriter(props: {
+/** In Detailed and the activity tab, a person's message starts beside their picture. */
+function OutsideWriter(props: {
   readonly message: ChatMessageModel;
   readonly children: ReactNode;
 }): ReactNode {

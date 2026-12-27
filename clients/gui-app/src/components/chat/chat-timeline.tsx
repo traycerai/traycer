@@ -1573,8 +1573,17 @@ function CourierRowContent(props: {
       part={part}
     />
   );
+  const authored = (
+    <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
+      {said}
+    </CourierRowAuthor>
+  );
   if (activity !== null) {
-    return <OutsideActivityRow item={activity} message={message}>{said}</OutsideActivityRow>;
+    return (
+      <OutsideActivityRow item={activity} message={message}>
+        {marks.otherPersonRows.has(rowKey) ? authored : said}
+      </OutsideActivityRow>
+    );
   }
   return (
     <>
@@ -1588,11 +1597,7 @@ function CourierRowContent(props: {
         />
       )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider hidden={false} /> : null}
-      {linesOnly ? null : (
-        <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
-          {said}
-        </CourierRowAuthor>
-      )}
+      {linesOnly ? null : authored}
     </>
   );
 }
