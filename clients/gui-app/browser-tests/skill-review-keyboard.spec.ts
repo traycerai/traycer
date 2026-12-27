@@ -261,6 +261,29 @@ async function pressWhereDrawn(page: Page, control: Locator): Promise<void> {
   await page.mouse.click(at.x, at.y);
 }
 
+test('goes round to Apply, or to Cancel while Apply is off, on Shift+Tab from the choices of "Who gets it", which stays open', async ({
+  page,
+}) => {
+  await press(page, await openAppliesTo(page));
+  const panel = page.getByRole("dialog", { name: PICKER_NAME });
+  const apply = panel.getByRole("button", { name: "Apply" });
+  await expect(apply).toBeDisabled();
+  await choiceOf(panel, "environment").focus();
+
+  await page.keyboard.press("Shift+Tab");
+
+  await expect(panel.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await tick(page, choiceOf(panel, "only"));
+  const bot = panel.getByRole("checkbox", { name: "Release bot" });
+  await tick(page, bot);
+  await choiceOf(panel, "only").focus();
+
+  await page.keyboard.press("Shift+Tab");
+
+  await expect(apply).toBeFocused();
+  await expect(bot).toBeChecked();
+});
+
 test("goes from the search to Cancel while its answer is on its way, past the rows of the search before", async ({
   page,
 }) => {
