@@ -584,6 +584,8 @@ interface HostEvidence {
   provedAliveAtLeastOnce: boolean;
   /** Set by a last session loss, never by discovery, selection or a dial. */
   sessionDeadline: number | null;
+  /** A restarting local host may briefly be listed only by its relay route. */
+  sessionWasLocal: boolean;
   /** The host's last answer was that nobody is signed in on it. */
   nobodySignedIn: boolean;
 }
@@ -599,6 +601,7 @@ function emptyHostEvidence(): HostEvidence {
     stoppedHostInstanceIds: new Set(),
     provedAliveAtLeastOnce: false,
     sessionDeadline: null,
+    sessionWasLocal: false,
     nobodySignedIn: false,
   };
 }
@@ -1497,6 +1500,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (host === undefined || host.kind === "sandbox") return;
     }
     const evidence = this.hostEvidence(hostId);
+    if (hostId === this.fleet.localHostId) evidence.sessionWasLocal = true;
     evidence.sessionDeadline ??=
       this.options.clock.now() + EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
   }
@@ -1573,6 +1577,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // no session follow it. Neither extends an open chat's wait.
     if (sessionEstablished && !evidence.awaitingAuthenticatedSession) {
       evidence.sessionDeadline = null;
+      evidence.sessionWasLocal = hostId === this.fleet.localHostId;
     }
     evidence.nobodySignedIn = false;
     if (hostId !== this.fleet.localHostId) return true;
@@ -3929,12 +3934,21 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // independently of the serving peer and the renderer's directory.
     const recoveringHostIds = leases.flatMap((lease) => {
       const evidence = this.evidence.get(lease.hostId);
+      // A sibling window can establish the replacement before this window
+      // receives its lease or even rediscovers the row. Keep the permission
+      // for an already open editor while the replacement is live.
+      if (
+        lease.status === "ready" &&
+        this.selection.recoveringHostIds?.includes(lease.hostId)
+      )
+        return [lease.hostId];
       return evidence !== undefined &&
         evidence.sessionDeadline !== null &&
         now < evidence.sessionDeadline &&
         !evidence.nobodySignedIn &&
         lease.dead?.reason !== "incompatible" &&
-        (lease.hostId === this.fleet.localHostId ||
+        (evidence.sessionWasLocal ||
+          lease.hostId === this.fleet.localHostId ||
           evidence.refusalStreak < CONFIRMED_DEATH_REFUSAL_STREAK)
         ? [lease.hostId]
         : [];

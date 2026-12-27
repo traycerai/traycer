@@ -106,7 +106,7 @@ function useHoldsShown(
   shown: AcquiredChatSessionBinding | null,
 ): boolean {
   const { chat, next } = input;
-  const stands = useSessionStands(chat, shown);
+  const stands = useSessionStands(chat, shown, input.keepOwner);
   // A session lost with no other peer to ask: only a sandbox has a copy
   // elsewhere that comes for sure.
   const comesElsewhere =
@@ -234,6 +234,7 @@ function leaseShownSession(
 function useSessionStands(
   chat: TileChat,
   shown: AcquiredChatSessionBinding | null,
+  keepOwner: boolean,
 ): boolean {
   const { epicId, hostId } = chat;
   const viewer = useAuthStore((state) => state.profile?.userId ?? null);
@@ -247,7 +248,13 @@ function useSessionStands(
   );
   const handle = shown?.handle ?? null;
   const readable = useSessionFact(handle, hasReadableContent);
-  return registered && readable && handle?.userId === viewer && !newIdentity;
+  // The caller checks whether this owner's transient close can be retried.
+  return (
+    registered &&
+    (readable || keepOwner) &&
+    handle?.userId === viewer &&
+    !newIdentity
+  );
 }
 
 function hasReadableContent(handle: ChatSessionStoreHandle): boolean {

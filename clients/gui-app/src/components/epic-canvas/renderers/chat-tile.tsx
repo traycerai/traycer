@@ -1244,6 +1244,41 @@ function useRoutingHeldWhileComposing(
   return routed;
 }
 
+// The restart announcement may outlive the third confirmed refusal.
+// Only a tile that actually waited can observe the end of this hold.
+function useReturningRoute(
+  hostId: string | null,
+  waiting: boolean,
+  peer: ChatPeerState,
+): ChatPeerState {
+  const lease = useHostLease(hostId);
+  const [held, setHeld] = useState<string | null>(null);
+  const ended =
+    hostId !== null &&
+    !waiting &&
+    held === hostId &&
+    peer === "holding" &&
+    lease?.status === "restarting-expected";
+  const next = waiting || ended ? hostId : null;
+  if (next !== held) setHeld(next);
+  if (ended) return "offline";
+  return waiting && peer === "offline" ? "connecting" : peer;
+}
+
+function sameChatOwner(
+  handle: ChatSessionStoreHandle | null,
+  chat: ChatServingKey,
+  viewer: string | null,
+): boolean {
+  return (
+    handle?.epicId === chat.epicId &&
+    handle.chatId === chat.chatId &&
+    handle.servingHostId === chat.hostId &&
+    viewer !== null &&
+    handle.userId === viewer
+  );
+}
+
 // A cold tile never borrows a warm registry entry to postpone the copy.
 function useReturningChatOwner(
   servingKey: ChatServingKey,
@@ -1251,7 +1286,7 @@ function useReturningChatOwner(
   ownerPoolState: ChatPeerState,
   parked: boolean,
 ) {
-  const { hostId, chatId } = servingKey;
+  const { hostId } = servingKey;
   const viewer = useAuthStore(signedInUserId);
   const recovering = useRecoveringComputer(hostId);
   const returningOwner = useLiveEditorCanWait(previous);
@@ -1259,20 +1294,18 @@ function useReturningChatOwner(
   const liveOwner =
     !parked &&
     returningOwner &&
-    previous?.epicId === servingKey.epicId &&
-    previous.chatId === chatId &&
-    previous.servingHostId === hostId &&
-    viewer !== null &&
-    previous.userId === viewer &&
+    sameChatOwner(previous, servingKey, viewer) &&
     ownerPoolState !== "dropped";
-  const keepOwner = liveOwner && recovering;
+  const keepOwner = liveOwner && recovering && ownerPoolState !== "ready";
+  const route = useReturningRoute(
+    liveOwner ? hostId : null,
+    keepOwner,
+    ownerPoolState,
+  );
   return {
     keepOwner,
-    route:
-      keepOwner && ownerPoolState === "offline"
-        ? ("connecting" as const)
-        : ownerPoolState,
-    canAcquire: !keepOwner || listed,
+    route,
+    canAcquire: !keepOwner || listed || ownerPoolState !== "offline",
     // Acquisition happens in an effect after the directory row returns.
     keepShown: keepOwner || (liveOwner && ownerPoolState === "ready" && listed),
   };
