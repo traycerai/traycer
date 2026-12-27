@@ -474,29 +474,22 @@ function githubMenu({
   readonly ask: (menu: HTMLElement, version: string) => void;
 }): readonly ConnectorMenuItem[] {
   const items: ConnectorMenuItem[] = [];
-  if (connected)
+  const linked = signIn?.status === "linked" || signIn?.status === "ended";
+  if (connected || linked)
     items.push({
-      label: COPY.addAccount,
+      label: COPY.anotherAccount,
       opensPanel: false,
       destructive: false,
-      onSelect: connection.connect,
+      onSelect: connection.anotherAccount,
     });
   items.push(...accountItems.filter((item) => !item.destructive));
-  if (signIn?.status === "linked" || signIn?.status === "ended") {
+  if (linked && signIn.login !== null)
     items.push({
-      label: COPY.switchUser,
+      label: UNLINK_MY_ACCOUNT,
       opensPanel: false,
-      destructive: false,
-      onSelect: () => connection.start({ trip: "switch" }),
+      destructive: true,
+      onSelect: (menu) => ask(menu, signIn.version),
     });
-    if (signIn.login !== null)
-      items.push({
-        label: UNLINK_MY_ACCOUNT,
-        opensPanel: false,
-        destructive: true,
-        onSelect: (menu) => ask(menu, signIn.version),
-      });
-  }
   return [...items, ...accountItems.filter((item) => item.destructive)];
 }
 

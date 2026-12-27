@@ -711,7 +711,7 @@ test("closing the list GitHub came back with leaves your connectors open", async
 }) => {
   await open(page, "githubTripBeside");
   await buttonIn(page, "github", "More for GitHub").click();
-  await item(page, "Add account").click();
+  await item(page, "Use another account").click();
   await expect(connector(page, "github")).toContainText(
     "Finish connecting in your browser",
   );
@@ -749,7 +749,7 @@ test("an account's windows give focus back to what opened them", async ({
 
   const more = buttonIn(page, "github", "More for GitHub");
   await more.press("Enter");
-  await expect(item(page, "Add account")).toBeFocused();
+  await expect(item(page, "Use another account")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(item(page, "Change repositories")).toBeFocused();
   await page.keyboard.press("ArrowDown");
@@ -758,6 +758,38 @@ test("an account's windows give focus back to what opened them", async ({
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(more).toBeFocused();
+});
+
+test("Switch user stays available in the chooser after GitHub sign-in ends", async ({
+  page,
+}) => {
+  await open(page, "githubEnded");
+  await buttonIn(page, "github", "More for GitHub").click();
+  await item(page, "Use another account").click();
+
+  const chooser = page.getByRole("dialog", { name: "Choose a GitHub account" });
+  await expect(chooser).toBeVisible();
+  await expect(chooser.getByRole("button", { name: "Sign in" })).toBeVisible();
+  await expect(
+    chooser.getByRole("button", { name: "Switch user" }),
+  ).toBeVisible();
+});
+
+test("opening GitHub accounts from the menu stays in the chooser when the linked list is empty", async ({
+  page,
+}) => {
+  await open(page, "githubLinkedEmpty");
+  await buttonIn(page, "github", "More for GitHub").click();
+  await item(page, "Use another account").click();
+
+  const chooser = page.getByRole("dialog", { name: "Choose a GitHub account" });
+  await expect(chooser).toBeVisible();
+  await expect(
+    chooser.getByRole("button", { name: "Switch user" }),
+  ).toBeVisible();
+  await expect(
+    chooser.getByRole("button", { name: "Install on another account" }),
+  ).toBeVisible();
 });
 
 test("a row's ⋯ menu works from the keyboard and gets focus back", async ({

@@ -45,11 +45,21 @@ import {
 const LISTED_NAMES = 10;
 
 /** The accounts the person's GitHub user can connect here. */
-export function GithubAccountListDialog(props: {
+interface GithubAccountListProps {
   readonly connection: GithubConnection;
   readonly row: GithubConnectorSummary;
   readonly scope: GithubOperationScope;
-}): ReactNode {
+}
+
+export function GithubAccountListDialog(
+  props: GithubAccountListProps,
+): ReactNode {
+  if (props.row.github.signIn?.status === "ended" && !props.connection.waiting)
+    return <SignInEnded connection={props.connection} />;
+  return <AccountList {...props} />;
+}
+
+function AccountList(props: GithubAccountListProps): ReactNode {
   const { connection, scope } = props;
   const { client, environmentId, viewerId } = scope;
   const list = useGithubAccountListQuery(environmentId);
@@ -61,10 +71,12 @@ export function GithubAccountListDialog(props: {
   // Over a trip, the person can go back to GitHub and finish there.
   useAppReturn(connection.waiting, reread);
   const { data } = list;
+  if (needsGithubSignIn(list.error))
+    return <SignInEnded connection={connection} />;
   if (data === undefined)
     return (
       <GithubListNotice
-        {...unreadList(list.isFetching, list.error, connection, () => {
+        {...unreadList(list.isFetching, list.error, () => {
           void list.refetch();
         })}
         onClose={connection.closeList}
@@ -103,11 +115,12 @@ export function GithubAccountListDialog(props: {
         </>
       }
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <GithubAvatar login={data.login} organization={false} />
         <span className="min-w-0 wrap-anywhere text-muted-foreground">
           {COPY.signedInAs(data.login)}
         </span>
+        <SwitchUser connection={connection} />
       </div>
       <ListedAccounts
         list={data}
@@ -116,6 +129,51 @@ export function GithubAccountListDialog(props: {
         onConnect={connection.connectAccount}
       />
     </GithubDialog>
+  );
+}
+
+function SignInEnded({
+  connection,
+}: {
+  readonly connection: GithubConnection;
+}): ReactNode {
+  return (
+    <GithubListNotice
+      tone="waiting"
+      line={COPY.signInEnded}
+      action={
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="default-touch"
+            onClick={() => connection.start({ trip: "connect" })}
+          >
+            {COPY.signIn}
+            <OnGithub />
+          </Button>
+          <SwitchUser connection={connection} />
+        </div>
+      }
+      onClose={connection.closeList}
+    />
+  );
+}
+
+function SwitchUser({
+  connection,
+}: {
+  readonly connection: GithubConnection;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="default-touch"
+      onClick={() => connection.start({ trip: "switch" })}
+    >
+      {COPY.switchUser}
+      <OnGithub />
+    </Button>
   );
 }
 
@@ -142,26 +200,10 @@ interface ListNotice {
 function unreadList(
   reading: boolean,
   error: Error | null,
-  connection: GithubConnection,
   retry: () => void,
 ): ListNotice {
   if (reading || error === null)
     return { tone: "busy", line: COPY.loadingAccounts, action: null };
-  if (needsGithubSignIn(error))
-    return {
-      tone: "waiting",
-      line: COPY.signInEnded,
-      action: (
-        <Button
-          type="button"
-          size="default-touch"
-          onClick={() => connection.start({ trip: "connect" })}
-        >
-          {COPY.signIn}
-          <OnGithub />
-        </Button>
-      ),
-    };
   return {
     tone: "failed",
     line: COPY.accountsFailed,

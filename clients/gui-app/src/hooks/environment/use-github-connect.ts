@@ -124,6 +124,8 @@ export interface GithubStarts {
 }
 
 export interface GithubConnection extends GithubStarts {
+  /** The row menu also offers a choice of user after sign-in ends. */
+  readonly anotherAccount: () => void;
   readonly row: GithubConnectorSummary | undefined;
   /** What the row was read with. Null while there is no row. */
   readonly scope: GithubOperationScope | null;
@@ -542,6 +544,10 @@ export function useGithubConnect(
   }
 
   return {
+    anotherAccount: () => {
+      if (row?.github.signIn?.status === "ended") choose(null, []);
+      else chooseAny([]);
+    },
     connect: () => startsFor([]).connect(),
     choose: () => startsFor([]).choose(),
     start: (trip) => startsFor([]).start(trip),

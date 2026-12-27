@@ -1418,11 +1418,13 @@ Only a single connected account is named in that message.
 
 GitHub's row (`github-list-row.tsx`) has a line for each account
 (`github-account-line.tsx`), with **Change repositories**, **Agents** and
-**Disconnect** in its own ⋯. **Add account** lists the accounts the person's
-GitHub user reaches (`github-account-list-dialog.tsx`), and one of them connects
-without a browser. A person has one GitHub user per environment: GitHub's own ⋯
-switches or unlinks theirs, after a question that says what goes with it
-(`github-questions.tsx`). What GitHub is busy with is kept beside the page
+**Disconnect** in its own ⋯. **Use another account** in GitHub's own ⋯
+opens **Choose a GitHub account** (`github-account-list-dialog.tsx`). With no
+known user, GitHub handles the first sign-in. From the list a person can
+connect an account directly, **Switch user** or **Install on another account**.
+If sign-in ended, **Switch user** remains beside **Sign in**. Switching users
+and unlinking from GitHub's ⋯ keep their questions about what goes with the
+current user (`github-questions.tsx`). What GitHub is busy with is kept beside the page
 (`stores/settings/github-accounts-store.ts`), so it goes on when the page
 closes; the view in front asks its questions. Every line's words and buttons
 come from the protocol's `github-account-view.ts`, which the dashboard shares.

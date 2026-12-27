@@ -371,9 +371,8 @@ describe("the person's GitHub user on GitHub's row", () => {
       ).toBeTruthy();
 
       expect(menuOf(github)).toEqual([
-        "Add account",
+        "Use another account",
         "Change repositories",
-        "Switch GitHub user",
         "Unlink my account",
         "Disconnect for Acme",
       ]);
@@ -381,7 +380,7 @@ describe("the person's GitHub user on GitHub's row", () => {
   );
 
   it.each(["known", "none"] as const)(
-    "has no menu with a %s sign-in",
+    "has its account menu with a %s sign-in",
     async (status) => {
       const { github } = await withUser(status);
       expect(
@@ -389,7 +388,7 @@ describe("the person's GitHub user on GitHub's row", () => {
       ).toBeTruthy();
 
       expect(menuOf(github)).toEqual([
-        "Add account",
+        "Use another account",
         "Change repositories",
         "Disconnect for Acme",
       ]);
@@ -435,7 +434,9 @@ describe("the person's GitHub user on GitHub's row", () => {
       within(github).getByRole("button", { name: "More for GitHub" }),
       { detail: 2 },
     );
-    expect(screen.queryByRole("menuitem", { name: "Add account" })).toBeNull();
+    expect(
+      screen.queryByRole("menuitem", { name: "Use another account" }),
+    ).toBeNull();
 
     await settled(harness);
     expect(written()).toEqual([]);

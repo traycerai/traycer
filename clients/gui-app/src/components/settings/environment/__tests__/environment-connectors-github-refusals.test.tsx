@@ -107,7 +107,7 @@ describe("a GitHub start refused after the page unmounted", () => {
     fireEvent.click(
       within(await githubItem()).getByRole("button", { name: "Dismiss" }),
     );
-    expect(menuOf(await githubItem())).toContain("Add account");
+    expect(menuOf(await githubItem())).toContain("Use another account");
     expect(screen.queryByText(/Couldn't read/u)).toBeNull();
     expect(wire.starts()).toHaveLength(1);
   });
