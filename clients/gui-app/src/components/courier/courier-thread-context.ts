@@ -35,3 +35,6 @@ export const CourierChatIdContext = createContext<string | null>(null);
 
 /** Detailed draws the same New divider, without the rest of the bot skin. */
 export const DetailedUnreadRowContext = createContext<string | null>(null);
+
+/** A press on New opens the exact reply hidden behind a connector line. */
+export const RevealUnreadReplyContext = createContext<(() => void) | null>(null);

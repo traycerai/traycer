@@ -7,8 +7,7 @@ import type {
 } from "@/stores/chats/transcript-list-rows";
 
 interface SeenUnreadReply {
-  /** The reply, and every other one the closed fold it was seen at holds. */
-  readonly blockIds: ReadonlyArray<string | null>;
+  readonly blockId: string | null;
   /** `null` once the host named the reply: no unread reply is before it. */
   readonly loaded: BotSend | null;
 }
@@ -34,11 +33,11 @@ export function isUnreadLineSeen(
   const seen = seenUnreadReplies.get(line.showing);
   if (seen === undefined) return false;
   if (line.target !== null)
-    return seen.blockIds.includes(line.target.firstBlockId);
+    return seen.blockId === line.target.firstBlockId;
   if (seen.loaded === null) return true;
   if (line.loadedReply === null) return false;
   return (
-    seen.blockIds.includes(line.loadedReply.blockId) ||
+    seen.blockId === line.loadedReply.blockId ||
     isLaterReply(line.loadedReply, seen.loaded, rows)
   );
 }
@@ -68,11 +67,9 @@ export function markUnreadLineSeen(
   const { target, loadedReply } = line;
   if (target === null && loadedReply === null) return;
   const row = rows.find(({ key }) => key === line.rowKey);
-  if (row?.kind==="hydrated" && row.activity?.content.kind==="head" && !row.activity.open) return;
+  if (row?.kind === "hydrated" && row.activity?.content.kind === "head") return;
   seenUnreadReplies.set(line.showing, {
-    blockIds: [
-      target === null ? loadedReplyBlockId(line) : target.firstBlockId,
-    ],
+    blockId: target === null ? loadedReplyBlockId(line) : target.firstBlockId,
     loaded: target === null ? loadedReply : null,
   });
 }

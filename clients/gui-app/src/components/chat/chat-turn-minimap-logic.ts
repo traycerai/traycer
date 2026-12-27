@@ -432,9 +432,17 @@ interface ChatTurnMinimapTurnMemory {
   derives: number;
 }
 
+/** Navigation follows the original turn order. Several entries can share
+ * one on-screen position while a line or a conversation is closed. */
+export interface MinimapActivity {
+  readonly source: readonly TranscriptListRow[];
+  readonly targets: ReadonlyMap<string, { readonly line: string }>;
+}
+
 function deriveChatTurnMinimapItems(
   rows: ReadonlyArray<TranscriptListRow>,
   memory: ChatTurnMinimapTurnMemory,
+  activity: MinimapActivity | undefined,
 ): ChatTurnMinimapDerive {
   memory.derives += 1;
   const derive = memory.derives;
@@ -446,11 +454,21 @@ function deriveChatTurnMinimapItems(
   const senders: Array<{ rowIndex: number; sender: string | null }> = [];
 
   // A turn's span ends where the next one starts.
-  let rowIndex = nextHumanRowIndex(rows, 0);
-  while (rowIndex !== -1) {
-    const next = nextHumanRowIndex(rows, rowIndex + 1);
-    const row = rows[rowIndex];
-    const endRowIndex = (next === -1 ? rows.length : next) - 1;
+  const source = activity?.source ?? rows;
+  const positions = activity && new Map(rows.map((row, index) => [row.key, index]));
+  const position = (at: number): number => {
+    if (at === -1) return rows.length;
+    if (!positions || !activity) return at;
+    const key = source[at].key;
+    const line = activity.targets.get(key)?.line;
+    return positions.get(key) ?? positions.get(line ?? key) ?? at;
+  };
+  let at = nextHumanRowIndex(source, 0);
+  while (at !== -1) {
+    const next = nextHumanRowIndex(source, at + 1);
+    const row = source[at];
+    const rowIndex = position(at);
+    const endRowIndex = Math.max(rowIndex, position(next) - 1);
     // Positional, not an options object: this runs once per turn per window,
     // and the point of it is to allocate nothing for a turn that held still.
     const item = rememberedTurnItem(memory, row, rowIndex, endRowIndex);
@@ -462,7 +480,7 @@ function deriveChatTurnMinimapItems(
     }
     items?.push(item);
     count += 1;
-    rowIndex = next;
+    at = next;
   }
 
   if (memory.turns.size > count) {
@@ -714,17 +732,20 @@ export function chatTurnMinimapItems(input: {
   readonly window: TranscriptWindow | null;
   readonly senderFirst: boolean;
   readonly cache: ChatTurnMinimapItemsCache;
+  readonly activity?: MinimapActivity;
 }): ReadonlyArray<ChatTurnMinimapItem> {
-  const { rows, window, senderFirst, cache } = input;
+  const { rows, window, senderFirst, cache, activity } = input;
   const caches = senderFirst ? cache.senderFirst : cache.preview;
   if (window === null) {
     const cached = caches.byRows.get(rows);
     if (cached !== undefined) return cached;
-    const { items } = deriveChatTurnMinimapItems(rows, caches.memory);
+    const { items } = deriveChatTurnMinimapItems(rows, caches.memory, activity);
     caches.byRows.set(rows, items);
     return items;
   }
-  const key = deriveCacheKey(rows);
+  const key = activity
+    ? `${deriveCacheKey(activity.source)}:${String(rows.length)}:${String(activity.targets.size)}`
+    : deriveCacheKey(rows);
   const cached = caches.byWindow.get(window);
   if (
     cached !== undefined &&
@@ -733,7 +754,7 @@ export function chatTurnMinimapItems(input: {
   ) {
     return cached.derive.items;
   }
-  const derive = deriveChatTurnMinimapItems(rows, caches.memory);
+  const derive = deriveChatTurnMinimapItems(rows, caches.memory, activity);
   caches.byWindow.set(window, { key, derive });
   return derive.items;
 }
