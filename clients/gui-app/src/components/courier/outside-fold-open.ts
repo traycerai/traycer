@@ -6,8 +6,13 @@ import type { OutsidePart } from "./outside-activity";
 
 const PREFIX = "outside-activity:";
 
-export function activityId(day:number,after:string):string {
-  return PREFIX + JSON.stringify([day,after]);
+export type ActivityAnchor =
+  | string
+  | readonly ["day", string]
+  | readonly ["part", string, string];
+
+export function activityId(day: number, after: ActivityAnchor): string {
+  return PREFIX + JSON.stringify([day, after]);
 }
 
 /** A single indexed row can carry posts to different conversations. */

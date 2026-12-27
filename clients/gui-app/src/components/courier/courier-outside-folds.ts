@@ -27,7 +27,11 @@ import {
   NO_EVENTS,
   type OutsideTurnEvents,
 } from "./outside-events";
-import { activityId, conversationId } from "./outside-fold-open";
+import {
+  activityId,
+  conversationId,
+  type ActivityAnchor,
+} from "./outside-fold-open";
 import {
   activityLine,
   deliveries,
@@ -199,16 +203,14 @@ function sourceKey(row: TranscriptListRow): string {
 
 // Across rows only the source identity survives splitting and hydration.
 // Inside one row two controls can each start a different interval.
-function lineAnchor(walk: Walk, part: OutsidePart): string {
+function lineAnchor(walk: Walk, part: OutsidePart): ActivityAnchor {
   if (walk.current) {
     const previous = walk.current.parts[walk.current.parts.length - 1];
-    return sourceKey(previous.row);
+    return ["day", sourceKey(previous.row)];
   }
   if (!walk.after) return "";
   const key = sourceKey(walk.after);
-  return key === sourceKey(part.row)
-    ? JSON.stringify([key, walk.after.key])
-    : key;
+  return key === sourceKey(part.row) ? ["part", key, walk.after.key] : key;
 }
 
 function addPart(walk: Walk, part: OutsidePart): void {

@@ -76,9 +76,15 @@ function addDelivery(
   blocks: ContentBlock[],
   kind: number,
   base: Base,
-  stamp: string | null,
-  target: string | null,
-  pick: PickIndex,
+  {
+    stamp,
+    target,
+    pick,
+  }: {
+    stamp: string | null;
+    target: string | null;
+    pick: PickIndex;
+  },
 ) {
   const { blockId, timestamp: at } = base;
   switch (kind) {
@@ -247,7 +253,7 @@ function bodyOf({
     const base = { blockId, timestamp: at };
     const kind = pick(26);
     if (kind < 14) {
-      addDelivery(blocks, kind, base, stamp, target, pick);
+      addDelivery(blocks, kind, base, { stamp, target, pick });
     } else if (kind < 24) {
       addWork(blocks, kind, base, i);
     } else {
@@ -367,7 +373,11 @@ function sourceId(row: TranscriptListRow): string {
   return row.key;
 }
 
-function summary(result: FoldedOutsideRows) {
+function summary(result: FoldedOutsideRows, seed: number) {
+  const keys = result.rows.flatMap((row) =>
+    row.kind === "hydrated" && row.activity ? [row.key] : [],
+  );
+  expect(keys, `seed=${seed} duplicate line`).toEqual([...result.lines.keys()]);
   return {
     rows: [...new Set(result.rows.map(sourceId))],
     lines: [...result.lines.values()].map(({ conversations, ...line }) => ({
@@ -475,6 +485,7 @@ function compare(
       skeleton,
       opened,
     }),
+    seed,
   );
   const hydrated = summary(
     foldOutsideActivity({
@@ -484,6 +495,7 @@ function compare(
       skeleton,
       opened,
     }),
+    seed,
   );
   expect(indexed, `seed=${seed} focused=${focused}`).toEqual(hydrated);
 }

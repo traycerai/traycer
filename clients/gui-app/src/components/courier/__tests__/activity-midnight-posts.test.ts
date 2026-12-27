@@ -11,6 +11,7 @@ import {
   outsideRow,
   posted,
   priya,
+  reply,
   turn,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
@@ -84,6 +85,39 @@ function folded(
 }
 
 describe("outside posts across local midnight", () => {
+  it("separates midnight from a required send in the same turn", () => {
+    const input = scene(true);
+    const messages = [
+      input.messages[0],
+      turn(turnId, midnight - 5000, [
+        posted("early", midnight - 3000, "ask"),
+        posted("late", midnight + 2000, "ask"),
+        { ...reply("must", midnight + 3000, "ask"), reading: "must_read" },
+      ]),
+      input.messages[2],
+    ];
+    const skeleton = skeletonOf({ ...input, messages });
+    for (const source of [
+      drawWorker(messages, []),
+      drawRun(
+        messages,
+        { events: input.events, activeTurn: null },
+        [],
+        asListed,
+      ),
+    ]) {
+      const result = folded(
+        source.listed,
+        source.rendered,
+        skeleton,
+        new Set(),
+      );
+      expect(result.rows).toHaveLength(4);
+      expect(new Set(result.rows.map((row) => row.key)).size).toBe(4);
+      expect(result.lines.size).toBe(3);
+    }
+  });
+
   it.each([false, true])(
     "keeps line identities and open state through hydration (crossing post: %s)",
     (includeCrossingPost) => {
