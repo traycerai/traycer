@@ -1923,7 +1923,7 @@ for (const phone of [false, true]) {
 test("a message from a hidden archived bot is searchable before inventory answers", async ({
   page,
 }) => {
-  await page.goto(fixture("task-column") + "?hold");
+  await page.goto(fixture("task-column") + "?hold&ownedHost");
   await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
   await page.evaluate(() => {
     window.__taskColumnProbe?.openSession();

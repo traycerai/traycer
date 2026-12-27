@@ -166,6 +166,18 @@ it("drops the local result when the directory owner changes to a team with no ca
   expect(screen.queryByText(local.best.snippet.text)).toBeNull();
 });
 
+it("does not search a remote host without ownership evidence", async () => {
+  addRemoteBots();
+  changeRemoteOwner(null);
+  panel.searchHandler = () => answer([local]);
+
+  await search();
+
+  await screen.findByText(local.best.snippet.text);
+  expect(secondSearch).not.toHaveBeenCalled();
+  expect(screen.queryByText(far.best.snippet.text)).toBeNull();
+});
+
 it("sends nothing through the previous viewer's session when another person signs in", async () => {
   const userId = "next-viewer";
   useAuthStore.setState({ contextMetadata: { userId, username: userId } });
