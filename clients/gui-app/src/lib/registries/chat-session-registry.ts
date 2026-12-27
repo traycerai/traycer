@@ -9,6 +9,8 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { subscribeHostAdmission } from "@/lib/host/host-door-observer";
+import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { useChatPeer, type ChatPeerState } from "@/lib/chats/chat-peer-state";
 import { usePublishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
@@ -994,7 +996,14 @@ function useChatSessionHandleInContainer(
   const ownerCandidate = ownerBinding.binding;
   const ownerHandle =
     ownerCandidate?.servingHostId === hostId ? ownerCandidate.handle : null;
-  useReturningOwnerRead(phase, owner, input.ownerUserId, ownerHandle);
+  useReturningOwnerRead({
+    pool: phase === "pool",
+    owner,
+    leaseReady: ownerBinding.leaseReady,
+    hostId,
+    handle: ownerHandle,
+    ownerUserId: input.ownerUserId,
+  });
   const ownerVerdict = useOwnerStreamVerdict(
     owner === "legacy" && input.ownerProbe !== true ? null : ownerHandle,
     runtime.userId,
@@ -1124,38 +1133,116 @@ function useRememberChatReader(
   ]);
 }
 
-function useReturningOwnerRead(
-  phase: ChatRoutePhase,
-  owner: ChatPeerState,
-  ownerUserId: string | undefined,
-  ownerHandle: ChatSessionStoreHandle | null,
-): void {
-  // The returning lease can reacquire a warm stream that has stopped for
-  // good. Key this attempt to the binding, never to a subsequent refusal.
-  const returningOwner =
-    phase === "pool" && owner === "ready" && ownerUserId === ownerHandle?.userId
-      ? ownerHandle
-      : null;
-  useEffect(() => {
-    if (returningOwner !== null) reopenClosedOwnerRead(returningOwner);
-  }, [returningOwner]);
+// A replacement stream gets one try for the last snapshot of this live
+// handle. Repeated refusals and admissions cannot spend that snapshot again.
+const retriedBaseline = new WeakMap<ChatSessionStoreHandle, number>();
+
+function computerReturnPossible(
+  handle: ChatSessionStoreHandle,
+  state: ChatSessionState,
+): boolean {
+  if (
+    !state.snapshotLoaded ||
+    state.subscriberMayAct !== true ||
+    state.access?.ownerUserId !== handle.userId
+  )
+    return false;
+  const fatal = state.fatalClose;
+  if (
+    fatal !== null &&
+    (fatal.doorReason !== undefined ||
+      (fatal.code !== TEAM_MEMBER_REMOVED_FATAL_CODE &&
+        fatal.code !== "UNAUTHORIZED"))
+  )
+    return false;
+  if (state.connectionStatus !== "closed") return true;
+  // On clients that replay unanswered sends during reconciliation, even a
+  // viewer snapshot could otherwise schedule a send from the prior epoch.
+  return (
+    retriedBaseline.get(handle) !== state.transcriptBaselineEpoch &&
+    !Object.values(state.pendingActions).some(
+      (action) =>
+        action.action === "send" || action.action === "editUserMessage",
+    )
+  );
 }
 
-function reopenClosedOwnerRead(handle: ChatSessionStoreHandle): void {
+export function useComputerReturnPossible(
+  handle: ChatSessionStoreHandle | null,
+): boolean {
+  return useChatSessionFact(
+    handle,
+    (state) => handle !== null && computerReturnPossible(handle, state),
+  );
+}
+
+function useReturningOwnerRead(input: {
+  readonly pool: boolean;
+  readonly owner: ChatPeerState;
+  readonly leaseReady: boolean;
+  readonly hostId: string;
+  readonly handle: ChatSessionStoreHandle | null;
+  readonly ownerUserId: string | undefined;
+}): void {
+  const { pool, owner, hostId, handle, ownerUserId } = input;
+  const ready = owner === "ready" || (owner === "legacy" && input.leaseReady);
+  const current =
+    ready && (ownerUserId === undefined || ownerUserId === handle?.userId)
+      ? handle
+      : null;
+  // A newly ready binding can find a closed warm handle, even when this
+  // tile missed the entire outage. A late answer from the old subscription
+  // counts for that return only until its first fresh snapshot.
+  const returningBaseline = useRef<number | null>(null);
+  useEffect(() => {
+    const state = current?.store.getState();
+    returningBaseline.current =
+      state !== undefined &&
+      (pool ||
+        state.connectionStatus !== "open" ||
+        state.transcriptBaselineEpoch !== state.connectionEpoch)
+        ? state.transcriptBaselineEpoch
+        : null;
+  }, [current, pool]);
+  const closed = useChatSessionFact(
+    current,
+    (state) => state.connectionStatus === "closed",
+  );
+  useEffect(() => {
+    if (current === null || !closed) return;
+    const state = current.store.getState();
+    if (returningBaseline.current === state.transcriptBaselineEpoch) {
+      reopenClosedOwnerRead(current, pool);
+      return;
+    }
+    // With an uninterrupted ready lease, wait for independent evidence
+    // from this computer. A refusal alone never causes a new subscription.
+    if (
+      state.fatalClose?.code !== TEAM_MEMBER_REMOVED_FATAL_CODE ||
+      !computerReturnPossible(current, state)
+    )
+      return;
+    return subscribeHostAdmission(hostId, () =>
+      reopenClosedOwnerRead(current, pool),
+    );
+  }, [current, hostId, closed, pool]);
+}
+
+function reopenClosedOwnerRead(
+  handle: ChatSessionStoreHandle,
+  pool: boolean,
+): void {
   const state = handle.store.getState();
-  const code = state.fatalClose?.code;
   if (
     state.connectionStatus !== "closed" ||
+    (!pool && state.fatalClose?.code !== TEAM_MEMBER_REMOVED_FATAL_CODE) ||
     handle.userId !== useAuthStore.getState().profile?.userId ||
-    code === "CHAT_NOT_VISIBLE" ||
-    code === "EPIC_ACCESS_DENIED" ||
-    code === CHAT_MOVE_FAILED ||
-    code === HOST_OLDER_THAN_DATA_FATAL_CODE ||
-    code === "CHAT_INDEX_UNAVAILABLE" ||
+    !computerReturnPossible(handle, state) ||
     !ownerReadAllowed(handle, getOpenEpicRegistry().peek(handle.epicId)) ||
     !canRestartOwnerRead(state)
   )
     return;
+  retriedBaseline.set(handle, state.transcriptBaselineEpoch);
   try {
     state.retryKeepingTranscript();
   } catch (cause) {
@@ -1708,7 +1795,10 @@ function canAcquireChatSession(args: {
 function usePrimaryChatSessionBinding(
   input: ChatSessionBindingInput,
   runtime: ChatSessionRuntime,
-): ChatSessionPeerBinding & { readonly hostVersion: string | null } {
+): ChatSessionPeerBinding & {
+  readonly hostVersion: string | null;
+  readonly leaseReady: boolean;
+} {
   const { hostId, servingHostOverride } = input;
   // The peer that serves this chat's stream: its own host, or the server pool
   // where the reader says so. The registry still files the session under the
@@ -1727,7 +1817,11 @@ function usePrimaryChatSessionBinding(
     },
     runtime,
   );
-  return { ...binding, hostVersion: hostEntry?.version ?? null };
+  return {
+    ...binding,
+    hostVersion: hostEntry?.version ?? null,
+    leaseReady: lease?.status === "ready",
+  };
 }
 
 interface ChatSessionRuntime {

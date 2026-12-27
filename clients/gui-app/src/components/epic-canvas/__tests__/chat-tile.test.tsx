@@ -1,6 +1,8 @@
 // First, so that it takes the mocked `useHostBinding` below: loaded from inside
 // the runtime's own mock, through the runtime provider, it would get the real one.
 import "@/hooks/use-write-press";
+import { subscribeTeamMemberRemovedClose } from "@traycer-clients/shared/host-transport/team-member-removed-close";
+import { appHostDoorObserver } from "@/lib/host/host-door-observer";
 import {
   FirstChatPane,
   FirstChatScope,
@@ -18065,32 +18067,40 @@ describe("<ChatTile />", () => {
     },
   );
 
-  async function openChatBeforeComputerLoss() {
-    poolChatRoutingTestState.enabled = true;
-    poolChatRoutingTestState.directoryEnabled = true;
+  async function openChatBeforeComputerLoss(pool: boolean) {
+    poolChatRoutingTestState.enabled = pool;
+    poolChatRoutingTestState.directoryEnabled = pool;
     poolChatRoutingTestState.directoryConcluded = true;
     poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
     harness.teardown();
     chatHarness.teardown();
-    harness.install(null, "editor");
+    harness.install(pool ? null : SEED, "editor");
     chatHarness.installDeferred();
     setLegendListScrollContainerScrollHeightOverride(700);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     useComposerDraftStore.setState({ drafts: {} });
     const authority = mountReadyNamedChatOwnerWithPool();
-    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+    const view = renderChatTileWithNode({
+      ...CHAT_ARTIFACT,
+      ownerUserId: "owner-1",
+    });
     await advanceLegendListTime(0);
     const content = async (messageText: string, canAct: boolean) => {
       act(() => {
         const callbacks = chatHarness.callbacks();
         callbacks.onConnectionStatus("open", null, null, null);
-        callbacks.onWindowedSnapshot(
-          poolWindowedSnapshot({
-            ownerUserId: "owner-1",
-            messageText,
-            canAct,
-          }),
-        );
+        const frame = poolWindowedSnapshot({
+          ownerUserId: "owner-1",
+          messageText,
+          canAct,
+        });
+        callbacks.onWindowedSnapshot({
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            worktreeBinding: canAct ? testWorktreeBinding() : null,
+          },
+        });
       });
       await settleLegendList();
     };
@@ -18103,11 +18113,11 @@ describe("<ChatTile />", () => {
         getData: (type: string) => (type === "text/plain" ? "kept words" : ""),
       },
     });
-    return { authority, content };
+    return { authority, content, view };
   }
 
   it("keeps an offline computer's transcript until the cloud's copy is there, and keeps the box's text", async () => {
-    const { authority, content } = await openChatBeforeComputerLoss();
+    const { authority, content } = await openChatBeforeComputerLoss(true);
     const connect = () =>
       screen.getByRole("button", { name: "Connect a computer" });
 
@@ -18126,15 +18136,19 @@ describe("<ChatTile />", () => {
     expect(screen.queryByText("Computer copy")).toBeNull();
     expect(connect()).toBeTruthy();
     expect(
-      screen.getByText("Reconnecting to your computer. Sending is paused."),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+      screen.queryByText("Reconnecting to your computer. Sending is paused."),
+    ).toBeNull();
     expect(chatDraftPlainText()).toBe("kept words");
   });
 
   function closeComputerStream(
     owner: ChatStreamCallbacks,
-    code: "UNAUTHORIZED" | "TEAM_MEMBER_REMOVED" | null,
+    code:
+      | "UNAUTHORIZED"
+      | "TEAM_MEMBER_REMOVED"
+      | "TEAM_MEMBERSHIP_REQUIRED"
+      | "INCOMPATIBLE"
+      | null,
   ) {
     owner.onConnectionStatus(
       "closed",
@@ -18146,6 +18160,9 @@ describe("<ChatTile />", () => {
               code,
               retryable: false,
               reason: "The computer restarted",
+              ...(code === "TEAM_MEMBERSHIP_REQUIRED"
+                ? { doorReason: "membership_removed" as const }
+                : {}),
               incompatibleMethods: null,
               upgradeGuidance: null,
             },
@@ -18157,9 +18174,9 @@ describe("<ChatTile />", () => {
   }
 
   async function holdCopyAcrossComputerRestart(
-    code: "UNAUTHORIZED" | "TEAM_MEMBER_REMOVED" | null,
+    code: Parameters<typeof closeComputerStream>[1],
   ) {
-    const { authority, content } = await openChatBeforeComputerLoss();
+    const { authority, content } = await openChatBeforeComputerLoss(true);
     const owner = chatHarness.callbacks();
     act(() => {
       authority.goCold(HOST_ID);
@@ -18174,7 +18191,7 @@ describe("<ChatTile />", () => {
       authority.connectComputer(HOST_ID);
     });
     await advanceLegendListTime(0);
-    return { before, content };
+    return { before, content, authority };
   }
 
   it("shows the returning computer's owner a reconnect notice without Clone until the live snapshot", async () => {
@@ -18184,6 +18201,41 @@ describe("<ChatTile />", () => {
     expect(screen.getByText(/Reconnecting to/u)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
     expect(screen.queryByTestId("composer-editor")).toBeNull();
+  });
+
+  it("keeps the returning computer's owner out of viewer mode when the next stream drops just after a snapshot", async () => {
+    const { authority, content } = await holdCopyAcrossComputerRestart(
+      "TEAM_MEMBER_REMOVED",
+    );
+    await content("First return", true);
+    const live = chatHarness.callbacks();
+    await advanceLegendListTime(8);
+    act(() => {
+      closeComputerStream(live, "TEAM_MEMBER_REMOVED");
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Second cloud copy", false);
+    const before = chatHarness.streamCreations();
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(before + 1);
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+    });
+    await advanceLegendListTime(5000);
+    expect(
+      screen.getByText("Reconnecting to your computer. Sending is paused."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    await content("Second return", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+    expect(chatHarness.sent).toHaveLength(0);
   });
 
   it.each(["UNAUTHORIZED", "TEAM_MEMBER_REMOVED"] as const)(
@@ -18209,8 +18261,223 @@ describe("<ChatTile />", () => {
     await settleLegendList();
     expect(chatHarness.streamCreations()).toBe(before + 1);
     expect(screen.getByText("Cloud copy")).toBeTruthy();
+    expect(screen.queryByText(/Reconnecting to your computer/u)).toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(screen.queryByTestId("composer-editor")).toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("returns from the copy when the returning computer's old stream closes after ready", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(true);
+    const owner = chatHarness.callbacks();
+    act(() => {
+      owner.onConnectionStatus("reconnecting", null, null, null);
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    act(() => {
+      owner.onConnectionStatus("open", null, null, null);
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    expect(chatHarness.streamCreations()).toBe(2);
+    act(() => closeComputerStream(owner, "TEAM_MEMBER_REMOVED"));
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(3);
+    await content("New live chat", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+  });
+
+  it("reopens the returning computer's own closed stream without a cloud copy", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(false);
+    expect(
+      screen
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+    const report = vi.fn();
+    const stop = subscribeTeamMemberRemovedClose(report);
+    act(() => {
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(1);
+    stop();
+    expect(report).not.toHaveBeenCalled();
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(send);
+    expect(chatHarness.sent).toHaveLength(0);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    await content("Computer back", true);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    const ready = screen.getByRole("button", { name: "Send" });
+    expect(ready).toHaveProperty("disabled", false);
+    expect(ready.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("checks the returning computer when reopening a warm closed chat after missing the entire restart", async () => {
+    const { authority, view, content } = await openChatBeforeComputerLoss(true);
+    const owner = chatHarness.callbacks();
+    const original = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((h) => h.servingHostId === HOST_ID);
+    view.unmount();
+    act(() => {
+      authority.loseSession(HOST_ID);
+      closeComputerStream(owner, "TEAM_MEMBER_REMOVED");
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(original?.store.getState().fatalClose?.code).toBe(
+      "TEAM_MEMBER_REMOVED",
+    );
+    expect(chatHarness.streamCreations()).toBe(1);
+    renderChatTileWithNode({
+      ...CHAT_ARTIFACT,
+      instanceId: "reopened-chat",
+      ownerUserId: "owner-1",
+    });
+    await advanceLegendListTime(0);
+    expect(__getChatSessionRegistryForTests().listHandles()).toContain(
+      original,
+    );
+    expect(chatHarness.streamCreations()).toBe(2);
+    await content("Back in the same window", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+  });
+
+  it("respects a viewer verdict newer than the returning computer's owner snapshot", async () => {
+    const { authority } = await openChatBeforeComputerLoss(true);
+    act(() => {
+      chatHarness.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+      });
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(1);
+    expect(screen.getByText("Read-only viewer.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("leaves the returning computer's own stream closed on confirmed membership removal", async () => {
+    const { authority } = await openChatBeforeComputerLoss(true);
+    act(() => {
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBERSHIP_REQUIRED");
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(1);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("waits for another admission on a continuously ready returning computer and stops on a second refusal", async () => {
+    await openChatBeforeComputerLoss(true);
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    onTestFinished(() => {
+      visibility.mockRestore();
+    });
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+    );
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(1);
+    act(() => {
+      appHostDoorObserver("unrelated-host").admitted()();
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(1);
+    act(() => {
+      appHostDoorObserver(HOST_ID).admitted()();
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+    );
+    await advanceLegendListTime(0);
+    act(() => {
+      appHostDoorObserver(HOST_ID).admitted()();
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+  });
+
+  it.each(["TEAM_MEMBERSHIP_REQUIRED", "INCOMPATIBLE"] as const)(
+    "keeps a returning computer's final %s refusal",
+    async (code) => {
+      const { before } = await holdCopyAcrossComputerRestart(code);
+      expect(chatHarness.streamCreations()).toBe(before);
+      expect(screen.queryByText(/Reconnecting to your computer/u)).toBeNull();
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
+
+  it("does not reopen a returning computer with a dispatched message still awaiting confirmation", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(true);
+    const owner = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === HOST_ID);
+    if (!owner) throw new Error("missing computer");
+    act(() => {
+      owner.store.getState().sendMessage({
+        content: sendable(PENDING_DRAFT_CONTENT),
+        sender: { type: "user", userId: "owner-1" },
+        settings: SESSION_SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content: PENDING_DRAFT_CONTENT, browserAnnotations: [] },
+      });
+      authority.goCold(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    expect(chatHarness.sent.at(-1)?.kind).toBe("send");
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    expect(chatHarness.streamCreations()).toBe(2);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    expect(chatHarness.sent).toHaveLength(1);
   });
 
   it("ends the hold on a composing word when the box loses focus, with the word in the draft", async () => {

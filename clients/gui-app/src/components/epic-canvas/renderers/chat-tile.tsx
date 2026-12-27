@@ -397,6 +397,7 @@ import {
   useChatTileSessionBinding,
   useOwnerStreamVerdict,
   useRecordTileSession,
+  useComputerReturnPossible,
 } from "@/lib/registries/chat-session-registry";
 import { useAgentChipIdentityMismatch } from "@/components/chat/focus-loading-agent-tile";
 import { useReportChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
@@ -9022,6 +9023,7 @@ function useChatTileSessionViewModel(
   // Local facts about this client's own unanswered frames, for the queue rows
   // and the line beside the composer. Derived from the pending actions, so
   // they clear on the ack or the reconnect sweep and on nothing else.
+  const mayReturn = useComputerReturnPossible(handle);
   const queueStages = useMemo<QueuedMessageStages>(
     () => ({
       inFlight: queueItemsInFlight(state.pendingActions),
@@ -9036,7 +9038,8 @@ function useChatTileSessionViewModel(
         !isCopy &&
         state.snapshotLoaded &&
         state.connectionStatus !== "open" &&
-        state.fatalClose === null,
+        (state.fatalClose === null ||
+          (mayReturn && state.fatalClose.code === "TEAM_MEMBER_REMOVED")),
       connectionStatus: state.connectionStatus,
     }),
     [
@@ -9044,6 +9047,7 @@ function useChatTileSessionViewModel(
       chatActions.checkSendDelivery,
       state.connectionStatus,
       state.fatalClose,
+      mayReturn,
       state.pendingActions,
       state.snapshotLoaded,
       state.unconfirmedSendActionIds,
