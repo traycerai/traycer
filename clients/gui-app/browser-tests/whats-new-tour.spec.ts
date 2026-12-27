@@ -137,6 +137,9 @@ for (const opening of ["from-v1", "new"] as const) {
           "data-lamp",
           "on",
         );
+        if (floor === 5) {
+          await page.getByRole("button", { name: "Wake the bot" }).click();
+        }
         await nextFrames(page, 3);
         await expectFits(page);
         await expectPictureFits(page);
@@ -244,6 +247,7 @@ test("covers the window from inside another dialog, and gives it back", async ({
     .getByRole("button", { name: /^Floor 6/ })
     .click({ timeout: 10_000 });
   await page.getByRole("button", { name: "Turn on the light" }).click();
+  await page.getByRole("button", { name: "Wake the bot" }).click();
   await page.getByRole("button", { name: "Light it all up" }).click();
   await page
     .getByRole("button", { name: "Make a new bot" })
@@ -322,6 +326,25 @@ for (const size of ["phone", "small-phone", "phone-on-its-side"] as const) {
     await expect(page.locator(".whats-new")).toHaveAttribute("data-step", "4");
   });
 }
+
+test("the message on the Sandboxes floor wakes its bot", async ({
+  page,
+}, info) => {
+  await open(page, "phone", "?opening=new");
+  await page.getByRole("button", { name: "Show me around" }).click();
+  await page.getByRole("button", { name: "All floors" }).click();
+  await page.getByRole("button", { name: "Floor 6, Sandboxes" }).click();
+  const reply = page.locator(".whats-new-reply");
+  await expect(page.locator(".whats-new-asleep")).toHaveCSS("opacity", "1", {
+    timeout: 10_000,
+  });
+  await expect(reply).toBeHidden();
+  await page.locator(".whats-new-send").click();
+  await expect(page.locator(".whats-new-awake")).toHaveCSS("opacity", "1");
+  await expect(reply).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  await expectPictureFits(page);
+  await picture(page, info, "awake");
+});
 
 test("the telephones on the Calls floor play the call again", async ({
   page,

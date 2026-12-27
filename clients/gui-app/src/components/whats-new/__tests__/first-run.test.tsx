@@ -4,10 +4,15 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { SessionImportGroup } from "@traycer/protocol/host/session-import/candidate";
+import type { SessionImportWizardState } from "@/components/session-import/session-import-model";
+import type { SessionImportScanHandle } from "@/components/session-import/use-session-import-scan";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
@@ -29,11 +34,31 @@ import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useSessionImportRunStore } from "@/stores/session-import/session-import-run-store";
 import { useFeatureAnnouncementsStore } from "@/stores/settings/feature-announcements-store";
 
+const folderOf = (
+  harness: GuiHarnessId,
+  sessions: readonly string[],
+): SessionImportGroup => ({
+  location: { kind: "folder", path: `/work/${harness}`, workspaceId: null },
+  gitBacked: false,
+  sessions: sessions.map((title) => ({
+    harness,
+    nativeSessionId: title,
+    title,
+    firstPrompt: null,
+    createdAt: 0,
+    updatedAt: 0,
+    messageCount: null,
+    hasSubagents: false,
+    state: { kind: "importable" },
+  })),
+});
+
 /** The computers there are, and what the picked one answers. */
 const setup = vi.hoisted(() => ({
   hostIds: ["host-a"],
   canImport: true,
-  scan: { phase: "scanning", groups: [] as unknown[] },
+  scan: {} as Partial<SessionImportWizardState>,
+  cursorIsOn: false,
   scanned: false,
   streamMismatchFor: null as string | null,
   unsupportedImportFor: null as string | null,
@@ -64,7 +89,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
     data: {
       providers: [
         agent("codex", true, true),
-        agent("cursor", false, true),
+        agent("cursor", setup.cursorIsOn, true),
         agent("opencode", true, false),
         agent("traycer", true, false),
       ],
@@ -120,22 +145,46 @@ vi.mock("@/components/session-import/session-import-wizard", async () => {
   const { useStreamHostId } = await import("@/lib/host/stream-runtime-context");
   return {
     SessionImportWizard: (props: {
+      readonly scan: SessionImportScanHandle;
       readonly onBeforeTaskOpen: () => Promise<boolean>;
     }) => {
+      const { state, dispatch } = props.scan;
       setup.taskOpens = props.onBeforeTaskOpen;
       return (
-        <div data-testid="wizard" data-host-id={useStreamHostId() ?? ""} />
+        <div data-testid="wizard" data-host-id={useStreamHostId() ?? ""}>
+          {state.scannedProviders.map((harness) => (
+            <button
+              key={harness}
+              type="button"
+              aria-pressed={!state.disabledHarnesses.has(harness)}
+              onClick={() =>
+                dispatch({ kind: "providerScopeToggled", harness })
+              }
+            >
+              {harness}
+            </button>
+          ))}
+        </div>
       );
     },
   };
 });
 
-vi.mock("@/components/session-import/use-session-import-scan", () => ({
-  useSessionImportScan: (active: boolean) => {
-    setup.scanned ||= active;
-    return { state: setup.scan, dispatch: () => undefined };
-  },
-}));
+vi.mock("@/components/session-import/use-session-import-scan", async () => {
+  const { useReducer } = await import("react");
+  const { SESSION_IMPORT_INITIAL_STATE, sessionImportWizardReducer } =
+    await import("@/components/session-import/session-import-model");
+  return {
+    useSessionImportScan: (active: boolean) => {
+      setup.scanned ||= active;
+      const [state, dispatch] = useReducer(sessionImportWizardReducer, {
+        ...SESSION_IMPORT_INITIAL_STATE,
+        ...setup.scan,
+      });
+      return { state, dispatch };
+    },
+  };
+});
 
 vi.mock("@/hooks/session-import/use-session-import-available", () => ({
   useSessionImportAvailable: () => setup.canImport,
@@ -257,7 +306,12 @@ beforeEach(() => {
   Object.assign(setup, {
     hostIds: ["host-a"],
     canImport: true,
-    scan: { phase: "done", groups: [{ sessions: [1, 2] }, { sessions: [3] }] },
+    scan: {
+      phase: "complete",
+      groups: [folderOf("codex", ["a", "b"]), folderOf("cursor", ["c"])],
+      scannedProviders: ["codex", "cursor"],
+    },
+    cursorIsOn: false,
     scanned: false,
     streamMismatchFor: null,
     unsupportedImportFor: null,
@@ -330,7 +384,7 @@ describe("FirstRun on a computer", () => {
     ["the computer can't import", { canImport: false }],
     ["the scan found nothing", {}],
   ])("has no step for earlier work when %s", (_name, answer) => {
-    Object.assign(setup, { scan: { phase: "done", groups: [] }, ...answer });
+    Object.assign(setup, { scan: { phase: "complete" }, ...answer });
     openFirstRun("closed");
     expect(setup.scanned).toBe(setup.canImport);
     press("Come in");
@@ -394,6 +448,29 @@ describe("FirstRun on a computer", () => {
     expect(screen.getByTestId("host-unavailable").dataset.refusal).toBe(
       "host-b can't import sessions",
     );
+  });
+
+  it("leaves out the sessions of an agent that is off, until it or they are turned on", () => {
+    const brought = (): readonly (string | null)[] =>
+      within(screen.getByTestId("wizard"))
+        .getAllByRole("button", { pressed: true })
+        .map((each) => each.textContent);
+    openFirstRun("launch");
+    press("Come in");
+    press("Next");
+    expect(brought()).toEqual(["codex"]);
+    // What the person chose here themselves stays, whatever they look at.
+    press("cursor");
+    press("codex");
+    press("Your agents");
+    press("Next");
+    expect(brought()).toEqual(["cursor"]);
+
+    press("cursor");
+    setup.cursorIsOn = true;
+    press("Your agents");
+    press("Next");
+    expect(brought()).toEqual(["cursor"]);
   });
 
   it("makes way for a task opened from the import", async () => {

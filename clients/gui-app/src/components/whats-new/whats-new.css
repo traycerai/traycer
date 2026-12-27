@@ -413,6 +413,24 @@
   text-align: left;
 }
 
+/* Each lights up as its bot gets to its place on the roof
+   (`FRIENDS_STEP_OUT`). */
+.whats-new-own button {
+  animation: whats-new-landed 0.9s 2.4s;
+}
+
+.whats-new-own li:nth-child(2) button {
+  animation-delay: 2.9s;
+}
+
+@keyframes whats-new-landed {
+  35% {
+    border-color: var(--tour-lamp);
+    background: #ffd98a2e;
+    box-shadow: 0 0 1.6em #ffd98a66;
+  }
+}
+
 .whats-new-own button:hover {
   border-color: var(--tour-lamp);
 }
@@ -456,6 +474,37 @@
   display: grid;
   width: 100%;
   gap: 14px;
+}
+
+/* The bot just dressed asks for its first task. */
+.whats-new-asks {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.whats-new-asks svg {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+}
+
+.whats-new-asks span {
+  position: relative;
+  padding: 6px 14px;
+  border-radius: 10px;
+  background: #22343a;
+  color: var(--tour-ink);
+}
+
+.whats-new-asks span::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  border: 6px solid transparent;
+  border-right-color: #22343a;
+  translate: 0 -50%;
 }
 
 .whats-new-more {
@@ -2189,7 +2238,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   max-width: 34em;
-  padding: 1em;
+  padding: 0.8em 1em;
   gap: 0 1em;
   align-items: end;
 }
@@ -2233,7 +2282,7 @@
   display: grid;
   align-items: end;
   width: 9.6em;
-  height: 6.2em;
+  height: 5.4em;
 }
 
 .whats-new-lid > span {
@@ -2241,7 +2290,7 @@
   gap: 0.8em;
   align-items: center;
   justify-content: center;
-  height: 6.2em;
+  height: 5.4em;
   overflow: hidden;
   border: 0.28em solid #8b9aa3;
   border-bottom: 0;
@@ -2302,7 +2351,7 @@
   align-items: center;
   justify-content: center;
   width: min(12em, 100%);
-  height: 6.8em;
+  height: 5.8em;
   margin-bottom: 0.5em;
   border: 0.22em solid var(--tour-lamp);
   background: #ffd98a1c;
@@ -2359,7 +2408,7 @@
   translate: -5em 0;
 }
 
-/* Working, then asleep once the work is done, then woken by a message. */
+/* Working, then asleep once the work is done, until the person's message. */
 .whats-new-states {
   display: grid;
   grid-template-columns: auto auto;
@@ -2371,24 +2420,31 @@
   grid-area: 1 / 2;
 }
 
-.whats-new-states > :is(.whats-new-working, .whats-new-asleep) {
+.whats-new-working,
+.whats-new-night[data-woken] .whats-new-asleep,
+.whats-new-night:not([data-woken]) .whats-new-awake {
   opacity: 0;
 }
 
 .whats-new-window[data-lamp="on"] .whats-new-working {
-  animation: whats-new-while 2.7s linear;
+  animation: whats-new-while 2.8s linear;
 }
 
 .whats-new-window[data-lamp="on"] .whats-new-asleep {
-  animation: whats-new-while 1.4s 2.8s linear;
+  animation: whats-new-show 0.3s 2.9s backwards;
 }
 
-.whats-new-window[data-lamp="on"] .whats-new-awake {
-  animation: whats-new-show 0.3s 4.3s backwards;
+.whats-new-window[data-lamp="on"]
+  .whats-new-night:not([data-woken])
+  .whats-new-box {
+  border-color: #5a6a6e;
+  box-shadow: none;
+  filter: brightness(0.35) saturate(0.4);
+  animation: whats-new-doze 0.4s 2.8s backwards;
 }
 
-.whats-new-window[data-lamp="on"] .whats-new-box {
-  animation: whats-new-sleep 1.6s 2.8s;
+.whats-new-night[data-woken] .whats-new-box {
+  animation: whats-new-wake 0.6s;
 }
 
 @keyframes whats-new-while {
@@ -2398,12 +2454,23 @@
   }
 }
 
-@keyframes whats-new-sleep {
-  15%,
-  85% {
+@keyframes whats-new-doze {
+  from {
+    border-color: var(--tour-lamp);
+    box-shadow: 0 0 2.4em #ffd98a40;
+    filter: none;
+  }
+}
+
+@keyframes whats-new-wake {
+  from {
     border-color: #5a6a6e;
     box-shadow: none;
     filter: brightness(0.35) saturate(0.4);
+  }
+
+  60% {
+    box-shadow: 0 0 3.6em #ffd98aa0;
   }
 }
 
@@ -2412,27 +2479,21 @@
 }
 
 .whats-new-news > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6em;
-  justify-content: space-between;
+  display: grid;
+  gap: 0.3em;
 }
 
-/* Inside, so that it folds away with them. */
-.whats-new-news p {
-  margin-top: 1em;
-}
-
-.whats-new-news p + p {
-  margin-left: auto;
-}
-
-.whats-new-news p {
+.whats-new-news :is(p, button) {
   display: flex;
   gap: 0.6em;
   align-items: center;
   width: fit-content;
-  padding: 0.4em 0.9em;
+  padding: 0.3em 0.9em;
+}
+
+/* Inside, so that it folds away with them. */
+.whats-new-news p:first-child {
+  margin-top: 0.7em;
 }
 
 .whats-new-from-bot {
@@ -2444,8 +2505,69 @@
   animation: whats-new-come 0.5s 2.1s backwards;
 }
 
-.whats-new-window[data-lamp="on"] .whats-new-news .whats-new-you {
-  animation: whats-new-come 0.5s 3.8s backwards;
+/* The message is written, and waits for the person to send it. */
+.whats-new-send {
+  color: inherit;
+}
+
+.whats-new-send i {
+  display: grid;
+  place-items: center;
+  width: 1.5em;
+  height: 1.5em;
+  border-radius: 0.4em;
+  background: var(--tour-lamp);
+  color: #2a1c05;
+}
+
+.whats-new-window[data-lamp="on"] .whats-new-send {
+  animation: whats-new-offer 0.5s 3.6s backwards;
+}
+
+.whats-new-send:enabled {
+  box-shadow: inset 0 0 0 1px var(--tour-lamp);
+}
+
+.whats-new-send:enabled i {
+  animation: whats-new-press-me 1.6s 4.4s infinite;
+}
+
+.whats-new-send:disabled i {
+  display: none;
+}
+
+/* It can't be pressed before it is there. */
+@keyframes whats-new-offer {
+  from {
+    visibility: hidden;
+    opacity: 0;
+    translate: 0 0.8em;
+  }
+}
+
+@keyframes whats-new-press-me {
+  50% {
+    box-shadow: 0 0 0 0.45em #ffd98a40;
+  }
+}
+
+/* Woken early, the bot answers a chat that is all there. */
+.whats-new-window
+  .whats-new-night[data-woken]
+  :is(.whats-new-from-bot, .whats-new-send) {
+  animation: none;
+}
+
+.whats-new-night:not([data-woken]) .whats-new-reply {
+  visibility: hidden;
+}
+
+.whats-new-window .whats-new-night[data-woken] .whats-new-reply {
+  animation: whats-new-come 0.5s 1.6s backwards;
+}
+
+.whats-new-scene .whats-new-reply > svg:last-child {
+  color: #63e0a4;
 }
 
 /* ------------------------------------------------------------ narrow stage */
@@ -2753,22 +2875,24 @@
 
   .whats-new-lid,
   .whats-new-lid > span {
-    height: 5em;
+    height: 4.5em;
   }
 
   .whats-new-box {
-    height: 5.6em;
+    height: 5em;
   }
 
   .whats-new-news > div {
-    flex-wrap: nowrap;
-    gap: 0.4em;
+    gap: 0.25em;
     font-size: 0.9em;
   }
 
-  .whats-new-news p {
-    margin-top: 0.7em;
-    padding-inline: 0.6em;
+  .whats-new-news :is(p, button) {
+    padding: 0.2em 0.6em;
+  }
+
+  .whats-new-news p:first-child {
+    margin-top: 0.4em;
   }
 }
 

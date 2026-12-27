@@ -43,6 +43,7 @@ import {
   FLOORS,
   INTRO,
   MAKING,
+  SANDBOX_REPLY,
   type FloorWords,
   type Words,
 } from "@/components/whats-new/whats-new-words";
@@ -125,6 +126,11 @@ interface Visit {
   /** The floor in view is playing again. */
   readonly again: boolean;
   readonly playAgain: () => void;
+  /** Whether the message that wakes the sandbox's bot was sent. */
+  readonly woken: boolean;
+  readonly wake: () => void;
+  /** The way on wakes that bot first. */
+  readonly wakesNext: boolean;
   /** The floor in view still shows version 1. */
   readonly inVersion1: boolean;
   readonly setLamp: (lamp: boolean) => void;
@@ -162,11 +168,14 @@ function useVisit(
   );
   const [round, setRound] = useState(0);
   const [again, setAgain] = useState(false);
+  const [woken, setWoken] = useState(false);
   const lamp = floor !== null && lit.has(floor);
   const inVersion1 = floor !== null && opening === "from-v1" && !lamp;
+  const wakesNext = floor === FLOOR.sandboxes && !inVersion1 && !woken;
 
   const setLamp = (on: boolean): void => {
     if (floor === null) return;
+    setWoken(false);
     const next = new Set(lit);
     if (on) next.add(floor);
     else next.delete(floor);
@@ -181,6 +190,8 @@ function useVisit(
   const goTo = (next: TourStep): void => {
     if (next === step) return;
     setAgain(false);
+    // A floor seen before is as its picture left it.
+    setWoken(typeof next === "number" && lit.has(next));
     if (next === "end" && at >= 0 && floor !== null && !calm) {
       setStep("lighting");
       return;
@@ -196,6 +207,10 @@ function useVisit(
   const goOn = (): void => {
     if (inVersion1) {
       setLamp(true);
+      return;
+    }
+    if (wakesNext) {
+      setWoken(true);
       return;
     }
     if (at < stops.length - 1) {
@@ -230,6 +245,9 @@ function useVisit(
     lit,
     round,
     again,
+    woken,
+    wake: () => setWoken(true),
+    wakesNext,
     playAgain: () => {
       setLamp(true);
       setAgain(true);
@@ -411,7 +429,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
 
 /** What the building shows of a visit. */
 function sceneOf(
-  { step, lamp, round }: Visit,
+  { step, lamp, round, woken }: Visit,
   setup: TourSetup | null,
   shown: Pick<TourScene, "opening" | "look" | "friends" | "making">,
 ): TourScene {
@@ -422,6 +440,7 @@ function sceneOf(
     // The agents that are on light the ground floor.
     lamp: isSetupStep(step) ? crew.length > 0 : lamp,
     round,
+    woken,
     crew,
     boxes: setup?.boxes ?? 0,
   };
@@ -448,6 +467,8 @@ function FloorPicture(props: {
       onLamp={opening === "from-v1" ? visit.setLamp : null}
       played={played}
       onReplay={calm ? null : visit.playAgain}
+      woken={visit.woken}
+      onWake={visit.wake}
     />
   );
 }
@@ -666,15 +687,20 @@ function WayUp(props: {
   readonly setsUp: boolean;
 }): ReactNode {
   const { visit, opening, setsUp } = props;
-  const { step, floor } = visit;
+  const { step, floor, inVersion1, wakesNext } = visit;
   return (
     <div className="whats-new-way">
       <WhatsNewGo
-        label={goLabel(step, { inVersion1: visit.inVersion1, setsUp })}
+        label={goLabel(step, { inVersion1, wakesNext, setsUp })}
         passes={false}
         onGo={visit.goOn}
       />
       {floor === null ? null : props.where}
+      {floor === FLOOR.sandboxes ? (
+        <p role="status" className="sr-only">
+          {visit.woken ? SANDBOX_REPLY : null}
+        </p>
+      ) : null}
       {step === "intro" && opening === "from-v1" && !setsUp ? (
         <button
           type="button"
@@ -697,11 +723,13 @@ function goLabel(
   step: TourStep,
   way: {
     readonly inVersion1: boolean;
+    readonly wakesNext: boolean;
     readonly setsUp: boolean;
   },
 ): string {
-  const { inVersion1, setsUp } = way;
+  const { inVersion1, wakesNext, setsUp } = way;
   if (inVersion1) return "Turn on the light";
+  if (wakesNext) return "Wake the bot";
   if (step === "intro") return setsUp ? "Come in" : "Show me around";
   return step === FLOOR.sandboxes ? "Light it all up" : "Next floor";
 }
@@ -802,9 +830,13 @@ function Making(props: {
   return (
     <>
       <WhatsNewMaker bot={props.bot} onBot={props.onBot} />
+      <p className="whats-new-asks">
+        <MascotFace look={props.bot.look} />
+        <span>What should I work on first?</span>
+      </p>
       <div className="whats-new-way">
         <button type="button" className="whats-new-go" onClick={props.onStart}>
-          Start its first task
+          Give it a task
         </button>
         <button
           type="button"

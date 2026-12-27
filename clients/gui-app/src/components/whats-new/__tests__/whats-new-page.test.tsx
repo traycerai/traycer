@@ -127,6 +127,7 @@ const toTheEnd = (): void => wait(3_500);
 const toTheLastScreen = (): void => {
   fireEvent.click(screen.getByRole("button", { name: /Floor 6/ }));
   press("Turn on the light");
+  press("Wake the bot");
   press("Light it all up");
   toTheEnd();
 };
@@ -144,6 +145,9 @@ describe("WhatsNewPage", () => {
       fireEvent.keyDown(window, { key: "ArrowRight" });
       said += document.body.textContent;
     }
+    // On the last floor that woke the bot.
+    expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(scenes.at(-1)).toMatchObject({ step: "lighting" });
     toTheEnd();
     expect(heading()).toBe("Now make one yours.");
@@ -281,6 +285,32 @@ describe("WhatsNewPage", () => {
     expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: true, round: 1 });
   });
 
+  it("leaves the bot in the sandbox asleep until it is sent the message", () => {
+    openTour("new");
+    press("Show me around");
+    press("Floor 6, Sandboxes");
+    wait(60_000);
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, woken: false });
+    fireEvent.click(screen.getByText(/Test a wrong password/));
+    expect(scenes.at(-1)).toMatchObject({ woken: true });
+    press("Play again");
+    expect(scenes.at(-1)).toMatchObject({ woken: false });
+    // The yellow button sends it too, and only then leads on.
+    expect(screen.getByRole("status").textContent).toBe("");
+    press("Wake the bot");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+    expect(screen.getByRole("status").textContent).toBe(
+      "Passed. You can retry without reloading.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Light it all up" }),
+    ).toBeTruthy();
+    // Somebody who comes back finds it as they would have left it.
+    press("Floor 1, Bots");
+    press("Floor 6, Sandboxes");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+  });
+
   it("closes the building before it leaves the tour", () => {
     openTour("new");
     press("Show me around");
@@ -310,6 +340,7 @@ describe("WhatsNewPage", () => {
     openTour("new");
     press("Show me around");
     rideTo("Close the laptop.");
+    press("Wake the bot");
     press("Light it all up");
     toTheEnd();
     press("Cat");
@@ -462,7 +493,7 @@ describe("WhatsNewPage", () => {
 
     openTour("from-v1");
     press("Make a new bot");
-    press("Start its first task");
+    press("Give it a task");
     expect(close).toHaveBeenCalledTimes(2);
     expect(startNewTask).toHaveBeenCalledOnce();
   });
@@ -534,12 +565,13 @@ describe("WhatsNewPage", () => {
     openTour("new");
     press("Show me around");
     rideTo("Close the laptop.");
+    press("Wake the bot");
     press("Light it all up");
     toTheEnd();
     press("Cat");
     press("Red");
     press("Change glasses");
-    press("Start its first task");
+    press("Give it a task");
 
     // It opens a task even where tabs are open already.
     expect(startNewTask.mock.calls).toEqual([[{ replace: false }]]);

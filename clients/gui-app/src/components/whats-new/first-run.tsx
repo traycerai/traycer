@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { OnboardingDetectedAgents } from "@/components/onboarding/onboarding-detected-agents";
 import {
@@ -48,6 +48,7 @@ import {
   useStreamRuntimeBinding,
 } from "@/lib/host/stream-runtime-context";
 import { isMobileApp } from "@/lib/mobile-app";
+import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
@@ -240,7 +241,9 @@ function SetupInTheBuilding(props: {
       streamBinding !== null && streamBinding.hostId === scope.hostId,
   };
   const usable = onboardingHostIsUsable(picker);
-  const crew = useCrew(usable);
+  const leftOut = useRef<ReadonlySet<GuiHarnessId>>(new Set());
+  const { data } = useProvidersList({ enabled: true, subscribed: true });
+  const providers = usable && data !== undefined ? data.providers : [];
   // Left out when there is nothing to bring along, but never taken from under
   // somebody who is on it.
   const hasWork =
@@ -253,6 +256,26 @@ function SetupInTheBuilding(props: {
     useWhatsNewStore.getState().close();
   };
 
+  /**
+   * The sessions of an agent that is off start unticked. Only an agent switched
+   * since the last time counts: what the person ticked themselves stays.
+   */
+  const leaveOutAgentsThatAreOff = (): void => {
+    const off = new Set(
+      providers
+        .filter(({ enabled }) => !enabled)
+        .map(({ providerId }) => providerIdToGuiHarnessId(providerId)),
+    );
+    const { scannedProviders, disabledHarnesses } = scan.state;
+    for (const harness of scannedProviders) {
+      const isOff = off.has(harness);
+      if (isOff === leftOut.current.has(harness)) continue;
+      if (isOff === disabledHarnesses.has(harness)) continue;
+      scan.dispatch({ kind: "providerScopeToggled", harness });
+    }
+    leftOut.current = off;
+  };
+
   const showStep = (next: SetupStep): void => {
     Analytics.getInstance().track(AnalyticsEvent.OnboardingNavigated, {
       direction: step === "work" ? "back" : "continue",
@@ -261,6 +284,7 @@ function SetupInTheBuilding(props: {
     setStep(next);
     if (next !== "work") return;
     setSawWork(true);
+    leaveOutAgentsThatAreOff();
     // This is where importing is announced. Whoever skips the setup before it
     // still gets the notice in the app.
     useFeatureAnnouncementsStore.getState().consume("session-import");
@@ -275,7 +299,9 @@ function SetupInTheBuilding(props: {
         rides={rides}
         setup={{
           steps: hasWork ? ["agents", "work"] : ["agents"],
-          crew,
+          crew: providers
+            .filter(worksHere)
+            .map(({ providerId }) => agentLook(providerId)),
           boxes: sessions,
           nothingBrought: run.status === "idle",
           panels: {
@@ -361,12 +387,3 @@ const worksHere = (agent: ProviderCliState): boolean =>
   agent.enabled &&
   (agent.providerId === "traycer" ||
     agent.candidates.some(({ available }) => available));
-
-/** A bot for each agent that is on, on the picked computer. */
-function useCrew(usable: boolean): readonly ChatAppearance[] {
-  const { data } = useProvidersList({ enabled: true, subscribed: true });
-  if (!usable || data === undefined) return [];
-  return data.providers
-    .filter(worksHere)
-    .map(({ providerId }) => agentLook(providerId));
-}
