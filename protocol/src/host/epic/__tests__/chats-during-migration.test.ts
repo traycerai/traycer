@@ -54,11 +54,95 @@ describe("epic.listChatsDuringMigration@1.0", () => {
     ).toEqual({ ...answer, chats: [] });
   });
 
+  it("accepts a thread under a role-unknown chat and a worker under that thread", () => {
+    const result = {
+      ...answer,
+      chats: [
+        {
+          chatId: "bot",
+          title: "Bot",
+          parentChatId: null,
+          createdAt: 1,
+          archived: false,
+          role: { kind: "bot" },
+        },
+        {
+          chatId: "unknown",
+          title: "Unknown",
+          parentChatId: null,
+          createdAt: 2,
+          archived: false,
+          role: null,
+        },
+        {
+          chatId: "thread",
+          title: "Thread",
+          parentChatId: "unknown",
+          createdAt: 3,
+          archived: false,
+          role: { kind: "thread", botChatId: "bot" },
+        },
+        {
+          chatId: "worker",
+          title: "Worker",
+          parentChatId: "thread",
+          createdAt: 4,
+          archived: false,
+          role: { kind: "agent" },
+        },
+      ],
+    };
+    expect(listChatsDuringMigrationResponseSchema.parse(result)).toEqual(
+      result,
+    );
+  });
+
+  it("accepts nested workers listed before their parents", () => {
+    const result = {
+      ...answer,
+      chats: [
+        {
+          chatId: "child-worker",
+          title: "Child worker",
+          parentChatId: "parent-worker",
+          createdAt: 3,
+          archived: false,
+          role: { kind: "agent" },
+        },
+        {
+          chatId: "parent-worker",
+          title: "Parent worker",
+          parentChatId: "bot",
+          createdAt: 2,
+          archived: false,
+          role: { kind: "agent" },
+        },
+        {
+          chatId: "bot",
+          title: "Bot",
+          parentChatId: null,
+          createdAt: 1,
+          archived: false,
+          role: { kind: "bot" },
+        },
+      ],
+    };
+    expect(listChatsDuringMigrationResponseSchema.parse(result)).toEqual(
+      result,
+    );
+  });
+
   it.each([
     ["a repeated chat id", { chats: [answer.chats[0], answer.chats[0]] }],
     [
       "a thread without its bot id",
-      { chats: [{ ...answer.chats[2], role: { kind: "thread" } }] },
+      {
+        chats: answer.chats.map((chat) =>
+          chat.chatId === "chat-thread"
+            ? { ...chat, role: { kind: "thread" } }
+            : chat,
+        ),
+      },
     ],
     [
       "an unknown role kind",
@@ -67,6 +151,107 @@ describe("epic.listChatsDuringMigration@1.0", () => {
     ["a missing owner", { ownerUserId: undefined }],
     ["a missing epic id", { epicId: undefined }],
     ["a missing role", { chats: [{ ...answer.chats[0], role: undefined }] }],
+    [
+      "a parent id outside the answer on a role-unknown chat",
+      {
+        chats: answer.chats.map((chat) =>
+          chat.chatId === "chat-unknown"
+            ? { ...chat, parentChatId: "missing" }
+            : chat,
+        ),
+      },
+    ],
+    [
+      "a thread naming a worker as its bot",
+      {
+        chats: answer.chats.map((chat) =>
+          chat.chatId === "chat-thread"
+            ? { ...chat, role: { kind: "thread", botChatId: "chat-agent" } }
+            : chat,
+        ),
+      },
+    ],
+    [
+      "a thread naming no chat as its bot",
+      {
+        chats: answer.chats.map((chat) =>
+          chat.chatId === "chat-thread"
+            ? { ...chat, role: { kind: "thread", botChatId: "missing" } }
+            : chat,
+        ),
+      },
+    ],
+    [
+      "a thread naming a role-unknown chat as its bot",
+      {
+        chats: answer.chats.map((chat) =>
+          chat.chatId === "chat-thread"
+            ? {
+                ...chat,
+                role: { kind: "thread", botChatId: "chat-unknown" },
+              }
+            : chat,
+        ),
+      },
+    ],
+    [
+      "a worker with no parent",
+      {
+        chats: answer.chats.map((chat) =>
+          chat.chatId === "chat-agent" ? { ...chat, parentChatId: null } : chat,
+        ),
+      },
+    ],
+    [
+      "a worker under a role-unknown chat",
+      {
+        chats: answer.chats.map((chat) =>
+          chat.chatId === "chat-agent"
+            ? { ...chat, parentChatId: "chat-unknown" }
+            : chat,
+        ),
+      },
+    ],
+    [
+      "two workers standing under each other",
+      {
+        chats: [
+          {
+            ...answer.chats[1],
+            chatId: "worker-1",
+            parentChatId: "worker-2",
+          },
+          {
+            ...answer.chats[1],
+            chatId: "worker-2",
+            parentChatId: "worker-1",
+          },
+        ],
+      },
+    ],
+    [
+      "two role-unknown chats standing under each other",
+      {
+        chats: [
+          {
+            ...answer.chats[3],
+            chatId: "unknown-1",
+            parentChatId: "unknown-2",
+          },
+          {
+            ...answer.chats[3],
+            chatId: "unknown-2",
+            parentChatId: "unknown-1",
+          },
+        ],
+      },
+    ],
+    [
+      "a role-unknown chat standing under itself",
+      {
+        chats: [{ ...answer.chats[3], parentChatId: "chat-unknown" }],
+      },
+    ],
   ])("refuses %s", (_name, changes) => {
     expect(() =>
       listChatsDuringMigrationResponseSchema.parse({ ...answer, ...changes }),
