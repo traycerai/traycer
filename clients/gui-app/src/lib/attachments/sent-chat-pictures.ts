@@ -41,10 +41,14 @@ const HANDOFF_MS = 30_000;
 let reserved = 0;
 let slots = 0;
 
-interface Picture {
+interface SentMessage {
+  readonly clientActionId: string;
+  readonly messageId: string;
+}
+
+interface Picture extends SentMessage {
   readonly generation: number;
   readonly scope: string;
-  readonly action: string;
   readonly verified: Promise<void>;
   readonly release: () => void;
   hash: string | null;
@@ -54,11 +58,11 @@ interface Picture {
 const pictures = new Set<Picture>();
 
 function verify(
-  owner: { scope: string; action: string; signal: AbortSignal | undefined },
+  owner: SentMessage & { scope: string; signal: AbortSignal | undefined },
   image: ImageBytesResult,
   expected: string | null,
 ): void {
-  const { scope, action, signal } = owner;
+  const { scope, clientActionId, messageId, signal } = owner;
   const generation = imageBlobCache.generation;
   const ready = Promise.withResolvers<void>();
   const cost = image.bytes.byteLength * 2;
@@ -75,7 +79,8 @@ function verify(
   const picture: Picture = {
     generation,
     scope,
-    action,
+    clientActionId,
+    messageId,
     image,
     hash: null,
     verified: ready.promise,
@@ -157,14 +162,19 @@ function bytesWithinBudget(atom: ComposerImageAtom) {
 
 export function rememberSentPictures(
   chat: Destination,
-  action: string,
+  { clientActionId, messageId }: SentMessage,
   content: JsonContent,
   signal: AbortSignal | undefined,
 ): void {
   if (signal?.aborted) return;
   const atoms = collectImageAtoms(content);
   if (!atoms.length) return;
-  const owner = { scope: chatPictureScope(chat), action, signal };
+  const owner = {
+    scope: chatPictureScope(chat),
+    clientActionId,
+    messageId,
+    signal,
+  };
   for (const atom of atoms) {
     if (slots >= MAX_PICTURES) return;
     const bytes = bytesWithinBudget(atom);
@@ -180,13 +190,19 @@ export function rememberSentPictures(
 
 export function forgetSentPictures(
   chat: Destination,
-  action: string | null,
+  match: { clientActionId: string } | { messageId: string } | null,
 ): void {
   if (!pictures.size) return;
   const scope = chatPictureScope(chat);
   for (const picture of pictures) {
     if (picture.scope !== scope) continue;
-    if (action === null || picture.action === action) picture.release();
+    if (
+      match === null ||
+      ("messageId" in match
+        ? picture.messageId === match.messageId
+        : picture.clientActionId === match.clientActionId)
+    )
+      picture.release();
   }
 }
 

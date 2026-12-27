@@ -5482,7 +5482,7 @@ function buildChatSessionStore(
   ): void => {
     const { status } = frame;
     if (status === "rejected")
-      forgetSentPictures(options, frame.clientActionId);
+      forgetSentPictures(options, { clientActionId: frame.clientActionId });
     if (frame.action === "send" && frame.status === "accepted")
       removeConfirmedDraftPrompts(
         options,
@@ -6105,7 +6105,7 @@ function buildChatSessionStore(
       input.pending.restore?.draftDeliveries !== undefined
     )
       settleDesktopChatDraftSend(chatDraftScope, input.frame.messageId, false);
-    forgetSentPictures(options, clientActionId);
+    forgetSentPictures(options, { clientActionId });
     retireSweptEvidence(clientActionId);
     input.set((state) => ({
       pendingActions: withoutPendingAction(
@@ -6255,7 +6255,7 @@ function buildChatSessionStore(
         )
           rememberSentPictures(
             options,
-            pending.clientActionId,
+            input.frame,
             input.frame.content,
             pending.withdrawal?.signal,
           );
@@ -8294,7 +8294,7 @@ function buildChatSessionStore(
       if (stillPending(get, clientActionId, submittedAt))
         rememberSentPictures(
           options,
-          clientActionId,
+          { clientActionId, messageId: original.messageId },
           wireContent,
           withdrawal?.signal,
         );
@@ -15224,6 +15224,9 @@ function buildChatSessionStore(
         return;
       }
       if (phase !== "withdrawn") return;
+      // An accepted create can be withdrawn before this window sees a row.
+      // Delivery names the message, including any retry under a new action.
+      forgetSentPictures(options, { messageId: delivery.messageId });
       const slot = get().failedSendRestoration;
       if (slot?.messageId === delivery.messageId) {
         releaseStagingRevisionFor(slot.clientActionId);

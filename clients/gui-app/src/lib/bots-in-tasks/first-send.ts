@@ -478,7 +478,7 @@ async function dispatchDraft(
             epicId: pending.epicId,
             chatId: outcome.destination,
           },
-          initial.clientActionId,
+          initial,
           initial.content,
           undefined,
         );

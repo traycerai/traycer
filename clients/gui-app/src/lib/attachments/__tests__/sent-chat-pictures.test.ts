@@ -16,6 +16,9 @@ import {
 const chat = { hostId: "host", epicId: "epic", chatId: "chat" };
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 3]);
 const host = vi.fn(() => Promise.reject(new Error("host missing")));
+function send(clientActionId: string) {
+  return { clientActionId, messageId: "message-" + clientActionId };
+}
 function source(dest: typeof chat) {
   return withSentPictures({ scopeKey: chatPictureScope(dest), fetch: host });
 }
@@ -41,7 +44,7 @@ describe("a picture leaving this window", () => {
   it("borrows the exact hash-only view and checks scope, signature and digest", async () => {
     const hash = await landing.sha256Hex(png);
     vi.spyOn(landing, "sessionImageBytes").mockReturnValue(png);
-    rememberSentPictures(chat, "one", atom(null, hash), undefined);
+    rememberSentPictures(chat, send("one"), atom(null, hash), undefined);
     for (const key of ["hostId", "epicId", "chatId"]) {
       await expect(
         source({ ...chat, [key]: "other" }).fetch(
@@ -53,7 +56,7 @@ describe("a picture leaving this window", () => {
     const result = await read(hash);
     expect(result.bytes).toBe(png);
     expect(result.mediaType).toBe("image/png");
-    rememberSentPictures(chat, "two", atom(null, "wrong"), undefined);
+    rememberSentPictures(chat, send("two"), atom(null, "wrong"), undefined);
     await expect(read("wrong")).rejects.toThrow("host missing");
   });
 
@@ -61,7 +64,7 @@ describe("a picture leaving this window", () => {
     const hash = await landing.sha256Hex(png);
     rememberSentPictures(
       chat,
-      "one",
+      send("one"),
       atom(bytesToBase64(png), "old"),
       undefined,
     );
@@ -73,7 +76,7 @@ describe("a picture leaving this window", () => {
     const bad = new Uint8Array([0, 1, 2]);
     rememberSentPictures(
       chat,
-      "two",
+      send("two"),
       atom(bytesToBase64(bad), null),
       undefined,
     );
@@ -88,7 +91,7 @@ describe("a picture leaving this window", () => {
     vi.spyOn(landing, "sha256Hex").mockReturnValueOnce(gate.promise);
     rememberSentPictures(
       chat,
-      "send",
+      send("send"),
       atom(bytesToBase64(png), null),
       undefined,
     );
@@ -121,7 +124,7 @@ describe("a picture leaving this window", () => {
     );
     rememberSentPictures(
       chat,
-      "one",
+      send("one"),
       atom(bytesToBase64(png), null),
       undefined,
     );
@@ -137,7 +140,7 @@ describe("a picture leaving this window", () => {
     const withdrawal = new AbortController();
     rememberSentPictures(
       chat,
-      "one",
+      send("one"),
       atom(bytesToBase64(png), null),
       withdrawal.signal,
     );
@@ -156,7 +159,7 @@ describe("a picture leaving this window", () => {
     await lease.promise;
     rememberSentPictures(
       chat,
-      "two",
+      send("two"),
       atom(bytesToBase64(png), null),
       undefined,
     );
@@ -164,24 +167,72 @@ describe("a picture leaving this window", () => {
     lease.release();
   });
 
+  it("withdraws all attempts for one message without dropping another send of the same picture", async () => {
+    const hash = await landing.sha256Hex(png);
+    const content = atom(bytesToBase64(png), null);
+    const first = send("one");
+    rememberSentPictures(chat, first, content, undefined);
+    rememberSentPictures(
+      chat,
+      { ...first, clientActionId: "retry" },
+      content,
+      undefined,
+    );
+    rememberSentPictures(chat, send("two"), content, undefined);
+    await read(hash);
+    forgetSentPictures(chat, { messageId: first.messageId });
+    await expect(read(hash)).resolves.toMatchObject({ bytes: png });
+    forgetSentPictures(chat, { messageId: send("two").messageId });
+    await expect(read(hash)).rejects.toThrow("host missing");
+  });
+
+  it("a withdrawal frees room for the next two MiB picture before any blob lease", async () => {
+    vi.useFakeTimers();
+    const bytes = new Uint8Array(2 * 1024 * 1024);
+    bytes.set(png);
+    const digest = vi
+      .spyOn(landing, "sha256Hex")
+      .mockResolvedValueOnce("old")
+      .mockResolvedValueOnce("next");
+    rememberSentPictures(
+      chat,
+      send("one"),
+      atom(bytesToBase64(bytes), null),
+      undefined,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    forgetSentPictures(chat, { messageId: send("one").messageId });
+    bytes[bytes.length - 1] = 1;
+    rememberSentPictures(
+      chat,
+      send("two"),
+      atom(bytesToBase64(bytes), null),
+      undefined,
+    );
+    expect(digest).toHaveBeenCalledTimes(2);
+    await expect(read("next")).resolves.toMatchObject({
+      mediaType: "image/png",
+    });
+  });
+
   it("a refusal releases just that send when the same picture went twice", async () => {
     const hash = await landing.sha256Hex(png);
     rememberSentPictures(
       chat,
-      "one",
+      send("one"),
       atom(bytesToBase64(png), null),
       undefined,
     );
     rememberSentPictures(
       chat,
-      "two",
+      send("two"),
       atom(bytesToBase64(png), null),
       undefined,
     );
     await read(hash);
-    forgetSentPictures(chat, "one");
+    forgetSentPictures(chat, { clientActionId: "one" });
     await expect(read(hash)).resolves.toMatchObject({ bytes: png });
-    forgetSentPictures(chat, "two");
+    forgetSentPictures(chat, { clientActionId: "two" });
     await expect(read(hash)).rejects.toThrow("host missing");
   });
 
@@ -193,12 +244,16 @@ describe("a picture leaving this window", () => {
       vi.spyOn(landing, "sha256Hex").mockReturnValueOnce(gate.promise);
       rememberSentPictures(
         chat,
-        "one",
+        send("one"),
         atom(bytesToBase64(png), null),
         undefined,
       );
       if (reason === "sign-out") await clearImagePathForIdentityTeardown(null);
-      else forgetSentPictures(chat, reason === "close" ? null : "one");
+      else
+        forgetSentPictures(
+          chat,
+          reason === "close" ? null : { clientActionId: "one" },
+        );
       gate.resolve(hash);
       await gate.promise;
       await expect(read(hash)).rejects.toThrow("host missing");
@@ -211,13 +266,13 @@ describe("a picture leaving this window", () => {
     const digest = vi.spyOn(landing, "sha256Hex").mockReturnValue(gate.promise);
     const content = atom(bytesToBase64(png), null);
     for (let n = 0; n < 10; n += 1) {
-      rememberSentPictures(chat, "one", content, undefined);
+      rememberSentPictures(chat, send("one"), content, undefined);
       forgetSentPictures(chat, null);
     }
     expect(digest).toHaveBeenCalledTimes(8);
     gate.resolve("done");
     await vi.advanceTimersByTimeAsync(0);
-    rememberSentPictures(chat, "next", content, undefined);
+    rememberSentPictures(chat, send("next"), content, undefined);
     expect(digest).toHaveBeenCalledTimes(9);
     await expect(read("done")).resolves.toEqual({
       bytes: png,
@@ -234,13 +289,13 @@ describe("a picture leaving this window", () => {
     const decode = vi.spyOn(globalThis, "atob");
     rememberSentPictures(
       chat,
-      "large",
+      send("large"),
       atom(bytesToBase64(large), null),
       undefined,
     );
     rememberSentPictures(
       chat,
-      "over",
+      send("over"),
       atom(bytesToBase64(png), null),
       undefined,
     );
@@ -255,7 +310,7 @@ describe("a picture leaving this window", () => {
     await expect(read("large")).rejects.toThrow("host missing");
     rememberSentPictures(
       chat,
-      "next",
+      send("next"),
       atom(bytesToBase64(png), null),
       undefined,
     );
