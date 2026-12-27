@@ -26,8 +26,6 @@ type Answer = "allow" | "resume" | "dismiss" | "reopen";
 
 /** What an answer made of the card, until the computer has written it down. */
 interface Given {
-  /** The card as it was answered; the computer's next word replaces this. */
-  readonly over: string;
   readonly stamp: WebhookStamp;
   readonly failure: string | null;
 }
@@ -78,7 +76,20 @@ export function useWebhookCardAnswer(input: {
     "chat.triggerProposal",
   );
   const slot = useWriteSlot<Answer>();
-  const [given, setGiven] = useState<Given | null>(null);
+  // Each observed transition starts a new lifetime, even when another
+  // window has brought the same card back to its earlier state.
+  const key = JSON.stringify([
+    input.hostId,
+    blockId,
+    bindingId,
+    stamp.kind,
+    stamp.state,
+  ]);
+  const [snapshot, setSnapshot] = useState<{
+    readonly key: string;
+    readonly given: Given | null;
+  }>({ key, given: null });
+  if (snapshot.key !== key) setSnapshot({ key, given: null });
   const [telling, setTelling] = useState(false);
   // Try again asks for what the answer asked for: an Always allow that could
   // not be written down is still the answer the person gave.
@@ -100,18 +111,19 @@ export function useWebhookCardAnswer(input: {
       action,
     });
 
-  const over = `${stamp.kind} ${stamp.state}`;
   const press = (
     kind: Answer,
     send: () => Promise<WebhookStamp>,
-    failed: (error: unknown) => Omit<Given, "over">,
+    failed: (error: unknown) => Given,
   ): void => {
     const release = slot.take(kind);
     if (release === null) return;
     void send()
       .then((next) => ({ stamp: next, failure: null }), failed)
       .then((next) => {
-        setGiven({ over, ...next });
+        setSnapshot((latest) =>
+          latest === snapshot ? { key, given: next } : latest,
+        );
         release();
       });
   };
@@ -135,10 +147,7 @@ export function useWebhookCardAnswer(input: {
     };
   };
 
-  // Once a snapshot replaces the local answer it must not return if the
-  // person later opens or dismisses this same card again.
-  if (given !== null && given.over !== over) setGiven(null);
-  const current = given?.over === over ? given : null;
+  const current = snapshot.key === key ? snapshot.given : null;
   const drawn = current?.stamp ?? stamp;
   return {
     stamp:

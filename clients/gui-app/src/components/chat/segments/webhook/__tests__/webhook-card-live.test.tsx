@@ -361,6 +361,48 @@ describe("WebhookCardLive, asking", () => {
     expect(maybeButton("Ask again")).toBeNull();
   });
 
+  it("does not apply a delayed reopen reply after dismissed → waiting → dismissed", async () => {
+    const user = userEvent.setup();
+    const answer = hold();
+    const view = mount({ stamp: stamp({ state: "dismissed" }) });
+    state.computer = async () => {
+      await answer.held;
+      return { kind: "webhook", webhook: stamp({ state: "waiting" }) };
+    };
+
+    await user.click(await findButton("Ask again"));
+    view.redraw([{ stamp: stamp({ state: "waiting" }) }]);
+    expect(await findButton("Allow")).toBeTruthy();
+    view.redraw([{ stamp: stamp({ state: "dismissed" }) }]);
+    expect(await screen.findByText("Dismissed")).toBeTruthy();
+
+    await answer.release();
+
+    expect(screen.getByText("Dismissed")).toBeTruthy();
+    expect(maybeButton("Allow")).toBeNull();
+  });
+
+  it("does not apply a delayed dismiss reply after waiting → dismissed → waiting", async () => {
+    const user = userEvent.setup();
+    const answer = hold();
+    const view = mount({ stamp: stamp({ state: "waiting" }) });
+    state.computer = async () => {
+      await answer.held;
+      return { kind: "webhook", webhook: stamp({ state: "dismissed" }) };
+    };
+
+    await user.click(await findButton("Not now"));
+    view.redraw([{ stamp: stamp({ state: "dismissed" }) }]);
+    expect(await screen.findByText("Dismissed")).toBeTruthy();
+    view.redraw([{ stamp: stamp({ state: "waiting" }) }]);
+    expect(await findButton("Allow")).toBeTruthy();
+
+    await answer.release();
+
+    expect(screen.queryByText("Dismissed")).toBeNull();
+    expect(maybeButton("Allow")).toBeTruthy();
+  });
+
   it("offers no Not now where the computer cannot take it", async () => {
     state.settles = false;
     mount({});
