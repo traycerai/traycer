@@ -38,6 +38,10 @@ vi.mock("@tanstack/react-router", () => ({
   useRouter: () => null,
 }));
 
+vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
+  AskWhatCanChange: () => null,
+}));
+
 function deferred<T>() {
   let resolvePromise: (value: T) => void = () => {
     throw new Error("deferred promise was not initialized");

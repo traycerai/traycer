@@ -12,11 +12,17 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import type { PreviewChatRoleChangeResponse } from "@traycer/protocol/host/epic/chat-role-change";
 import type { EpicMigrationStatus } from "@traycer/protocol/host/epic/status-subscribe";
 import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/stream-session";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  BRANCH_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -93,6 +99,7 @@ export interface WindowTaskOptions {
 export interface OpenedTask {
   readonly epicId: string;
   readonly rig: LaneRig;
+  readonly hostClient: HostClient<HostRpcRegistry>;
   readonly queryClient: QueryClient;
   readonly transport: {
     readonly open: () => void;
@@ -107,6 +114,13 @@ export interface OpenedTask {
   readonly sendClicks: () => number;
   readonly setListAnswer: (answer: () => Promise<ListResponse>) => void;
   readonly setCloseAnswer: (answer: () => Promise<CloseResponse>) => void;
+  readonly setRoleChangeSupport: (
+    methods: ReadonlyArray<
+      "epic.previewChatRoleChange" | "epic.changeChatRole"
+    >,
+    answer: () => Extract<PreviewChatRoleChangeResponse, { kind: "supported" }>,
+  ) => void;
+  readonly roleChangeSupportCalls: () => number;
   readonly changeAccess: (
     permissionRole: "owner" | "editor" | null,
     securityEpoch: number,
@@ -209,6 +223,10 @@ export async function openTask(
   const requestIds = { next: 0 };
   let listAnswer = options.listAnswer;
   let closeAnswer = options.closeAnswer;
+  let roleChangeSupportAnswer:
+    | (() => Extract<PreviewChatRoleChangeResponse, { kind: "supported" }>)
+    | null = null;
+  let roleChangeSupportCalls = 0;
   const messengerOptions = {
     registry: hostRpcRegistry,
     requestId: () => {
@@ -221,6 +239,13 @@ export async function openTask(
         return listAnswer();
       },
       "epic.closeMigrationLesson": () => closeAnswer(),
+      "epic.previewChatRoleChange": () => {
+        roleChangeSupportCalls += 1;
+        const answer = roleChangeSupportAnswer;
+        if (answer === null)
+          throw new Error("Role change support was not enabled in this rig");
+        return answer();
+      },
     },
   };
   const messenger = options.ignoreCloseAbort
@@ -493,6 +518,7 @@ export async function openTask(
   return {
     epicId,
     rig,
+    hostClient: client,
     queryClient,
     transport: {
       open: () => transport.open(),
@@ -512,6 +538,17 @@ export async function openTask(
     setCloseAnswer: (answer: () => Promise<CloseResponse>) => {
       closeAnswer = answer;
     },
+    setRoleChangeSupport: (methods, answer) => {
+      roleChangeSupportAnswer = answer;
+      recordNegotiatedHostManifest(
+        HOST_ID,
+        manifestOf(
+          [...BRANCH_COMPUTER_METHODS, "epic.closeMigrationLesson", ...methods],
+          { "epic.listChatRecords": { major: 1, minor: 18 } },
+        ),
+      );
+    },
+    roleChangeSupportCalls: () => roleChangeSupportCalls,
     changeAccess,
     waitForWholeList: waitForCurrentWholeList,
     refreshList,

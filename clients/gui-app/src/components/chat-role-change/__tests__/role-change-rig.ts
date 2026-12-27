@@ -17,6 +17,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import {
   HostMethodVersionUnsatisfiedError,
   HostTransportFailureError,
+  type IHostMessenger,
   negotiatedVersionMeetsRequirement,
   type HostRequestOptions,
   type RequestOfMethod,
@@ -70,37 +71,45 @@ import {
   CHANGE_METHOD,
 } from "@/lib/chat-role-change/supported-changes";
 import { useRoleChangeStore } from "@/lib/chat-role-change/role-change-store";
-import { changeChatRole } from "@/lib/chat-role-change/change-chat-role";
-import type { RoleChange } from "@/lib/chat-role-change/role-change-store";
+import {
+  changeChatRole,
+  undoRoleChange,
+} from "@/lib/chat-role-change/change-chat-role";
+import type {
+  DoneChange,
+  RoleChange,
+} from "@/lib/chat-role-change/role-change-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
-  useHostStreamClientBindingFor: () =>
-    globalThis.__roleChangeAvailability?.binding ?? null,
+  useHostStreamClientBindingFor: (entry: { readonly hostId: string }) =>
+    globalThis.__roleChangeAvailability?.get(entry.hostId) ?? null,
 }));
 vi.mock("@/lib/host/stream-auth-revalidator", () => ({
   useStreamAuthRevalidator: () => null,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () =>
-    globalThis.__roleChangeBinding?.hostClient ?? null,
+  useHostClientForHostId: (hostId: string) =>
+    globalThis.__roleChangeBinding?.hostClients.get(hostId) ?? null,
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostBinding: () => globalThis.__roleChangeBinding ?? null,
+  useHostBinding: () => globalThis.__roleChangeBinding?.binding ?? null,
 }));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: (hostId: string) => ({
-    ...mockLocalHostEntry,
-    hostId,
-    label: hostId === mockLocalHostEntry.hostId ? "Studio Mac" : "Office PC",
-  }),
+  useHostDirectoryEntry: (hostId: string) => {
+    let label = "Other computer";
+    if (hostId === mockLocalHostEntry.hostId) label = "Studio Mac";
+    else if (hostId === ROLE_CHANGE_OFFICE_HOST_ID) label = "Office PC";
+    return { ...mockLocalHostEntry, hostId, label };
+  },
 }));
 
 export const ROLE_CHANGE_HOST_ID = mockLocalHostEntry.hostId;
+export const ROLE_CHANGE_OFFICE_HOST_ID = "role-change-office-host";
 export const ROLE_CHANGE_VIEWER = "role-change-viewer";
 
 export type RoleChangeHostAnswer =
@@ -135,15 +144,26 @@ export interface RoleChangeHostDouble {
   ) => void;
   /** Keeps "What can you do?" without an answer until the result is called. */
   readonly holdSupported: () => () => void;
+  readonly reconnect: () => void;
+  readonly turnOff: () => void;
+  readonly turnOn: () => void;
+  readonly serveOnly: (
+    methods: ReadonlyArray<
+      "epic.previewChatRoleChange" | "epic.changeChatRole"
+    >,
+  ) => void;
 }
 
 export interface RoleChangeRig {
   readonly epicId: string;
   readonly queryClient: QueryClient;
   readonly host: RoleChangeHostDouble;
+  readonly office: RoleChangeHostDouble;
   readonly render: () => Promise<RenderResult>;
   readonly reconnect: (hostId: string) => void;
   readonly startChange: (change: RoleChange) => Promise<void>;
+  readonly officeStartChange: (change: RoleChange) => Promise<void>;
+  readonly startUndo: (done: DoneChange) => Promise<void>;
   /** Another program answers on the computer now, with these methods of the two. */
   readonly serveOnly: (
     methods: ReadonlyArray<
@@ -197,6 +217,40 @@ class VersionCheckingMessenger extends MockHostMessenger<HostRpcRegistry> {
   }
 }
 
+class ComputerRoutingMessenger implements IHostMessenger<HostRpcRegistry> {
+  constructor(
+    private readonly computers: ReadonlyMap<string, VersionCheckingMessenger>,
+  ) {}
+
+  request<Method extends keyof HostRpcRegistry & string>(
+    method: Method,
+    params: RequestOfMethod<HostRpcRegistry, Method>,
+    options: HostRequestOptions,
+  ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+    const hostId = options.authority.endpoint.hostId;
+    const messenger = this.computers.get(hostId);
+    if (messenger === undefined) throw new Error(`unknown computer: ${hostId}`);
+    return messenger.request(method, params, options);
+  }
+
+  requestWithResponseTimeout<Method extends keyof HostRpcRegistry & string>(
+    method: Method,
+    params: RequestOfMethod<HostRpcRegistry, Method>,
+    responseTimeoutMs: number,
+    options: HostRequestOptions,
+  ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+    const hostId = options.authority.endpoint.hostId;
+    const messenger = this.computers.get(hostId);
+    if (messenger === undefined) throw new Error(`unknown computer: ${hostId}`);
+    return messenger.requestWithResponseTimeout(
+      method,
+      params,
+      responseTimeoutMs,
+      options,
+    );
+  }
+}
+
 interface QueuedAnswer {
   readonly answer: RoleChangeHostAnswer | null;
   readonly failure: "arrived" | "not-sent" | null;
@@ -244,15 +298,6 @@ export async function makeRoleChangeRig(
       mutations: { retry: false },
     },
   });
-  const requests: { method: string; params: unknown }[] = [];
-  const previews: PreviewChatRoleChangeRequest[] = [];
-  const changes: ChangeChatRoleRequest[] = [];
-  let listedChats = [...initialChats];
-  let listRequests = 0;
-  let changesNow = 0;
-  let mostChangesAtOnce = 0;
-  let supportedMayAnswer: Promise<undefined> = Promise.resolve(undefined);
-  const supportedByTask = new Map<string, PreviewChatRoleChangeResponse>();
   const defaultSupported: PreviewChatRoleChangeResponse = {
     kind: "supported",
     changes: [
@@ -262,88 +307,26 @@ export async function makeRoleChangeRig(
     ],
     undo: true,
   };
-  const queued: QueuedAnswer[] = [];
-  const waiters: Array<(answer: QueuedAnswer) => void> = [];
-  const availabilityListeners = new Set<(kind: "reconnect") => void>();
-  globalThis.__roleChangeAvailability = {
-    binding: {
-      client: {
-        subscribeAvailabilityRecovered: (listener) => {
-          availabilityListeners.add(listener);
-          return () => availabilityListeners.delete(listener);
-        },
-      },
-      pin: () => undefined,
-      unpin: () => undefined,
-    },
-    recover: (kind) => {
-      for (const listener of availabilityListeners) listener(kind);
-    },
-  };
-  let holdList = false;
-  let listWaiter: ((chats: readonly ChatRecordSummaryV116[]) => void) | null =
-    null;
-  let heldListParams: RequestOfMethod<
-    HostRpcRegistry,
-    "epic.listChatRecords"
-  > | null = null;
-  const messenger = new VersionCheckingMessenger(ROLE_CHANGE_HOST_ID, {
-    registry: hostRpcRegistry,
-    requestId: (() => {
-      let next = 0;
-      return () => `role-change-request-${String(++next)}`;
-    })(),
-    handlers: {
-      "epic.previewChatRoleChange": async (params) => {
-        requests.push({ method: "epic.previewChatRoleChange", params });
-        previews.push(params);
-        if (params.kind === "supported") {
-          await supportedMayAnswer;
-          return supportedByTask.get(params.epicId) ?? defaultSupported;
-        }
-        const answer = await takeAnswer();
-        if (answer.failure !== null)
-          throw transportFailure(answer.failure, "epic.previewChatRoleChange");
-        if (answer.answer === null) throw new Error("host answer unavailable");
-        return previewChatRoleChangeResponseSchema.parse(answer.answer);
-      },
-      "epic.changeChatRole": async (params) => {
-        requests.push({ method: "epic.changeChatRole", params });
-        changes.push(params);
-        changesNow += 1;
-        mostChangesAtOnce = Math.max(mostChangesAtOnce, changesNow);
-        const answer = await takeAnswer().finally(() => {
-          changesNow -= 1;
-        });
-        if (answer.failure !== null)
-          throw transportFailure(answer.failure, "epic.changeChatRole");
-        if (answer.answer === null) throw new Error("host answer unavailable");
-        return changeChatRoleResponseSchema.parse(answer.answer);
-      },
-      "epic.closeMigrationLesson": () => ({ outcome: "saved" as const }),
-      "epic.listChatRecords": (params) => {
-        listRequests += 1;
-        requests.push({ method: "epic.listChatRecords", params });
-        if (holdList) {
-          holdList = false;
-          heldListParams = params;
-          return new Promise((resolve) => {
-            listWaiter = (chats) => resolve(answerList(chats, heldListParams));
-          });
-        }
-        return answerList(listedChats, params);
-      },
-    },
-  });
-  function takeAnswer(): Promise<QueuedAnswer> {
-    const next = queued.shift();
-    if (next !== undefined) {
-      return next.answer === null && next.failure === null
-        ? new Promise<QueuedAnswer>((resolve) => waiters.push(resolve))
-        : Promise.resolve(next);
+  const availabilityListeners = new Map<
+    string,
+    Set<(kind: "reconnect") => void>
+  >();
+  const availabilityBindings = new Map<
+    string,
+    {
+      readonly client: {
+        readonly subscribeAvailabilityRecovered: (
+          listener: (kind: "reconnect") => void,
+        ) => () => void;
+      };
+      readonly pin: () => void;
+      readonly unpin: () => void;
     }
-    return new Promise((resolve) => waiters.push(resolve));
-  }
+  >();
+  const recover = (hostId: string, kind: "reconnect"): void => {
+    for (const listener of availabilityListeners.get(hostId) ?? [])
+      listener(kind);
+  };
   function transportFailure(
     kind: "arrived" | "not-sent",
     method: string,
@@ -391,24 +374,6 @@ export async function makeRoleChangeRig(
         : [...chats],
     };
   }
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      hostId === ROLE_CHANGE_HOST_ID ? mockLocalHostEntry : null,
-    messenger,
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({
-      origin: "renderer",
-      bearerToken: "role-change-token",
-    }),
-  );
-  const client = spine.createRequester(mockLocalHostEntry);
-  globalThis.__roleChangeBinding = { hostId: null, hostClient: spine };
-  handleHostIds.set(rig.handle, ROLE_CHANGE_HOST_ID);
-  getOpenEpicRegistry().acquire(epicId, () => rig.handle);
-  serveRoleChange(["epic.previewChatRoleChange", "epic.changeChatRole"]);
   const authority = mountTestSelectionAuthority({
     accountId: ROLE_CHANGE_VIEWER,
     hosts: [
@@ -419,10 +384,247 @@ export async function makeRoleChangeRig(
         teamOwned: false,
         route: "relay",
       },
+      {
+        hostId: ROLE_CHANGE_OFFICE_HOST_ID,
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
     ],
     localHostId: null,
-    readyComputers: [ROLE_CHANGE_HOST_ID],
+    readyComputers: [ROLE_CHANGE_HOST_ID, ROLE_CHANGE_OFFICE_HOST_ID],
   });
+  for (const hostId of [ROLE_CHANGE_HOST_ID, ROLE_CHANGE_OFFICE_HOST_ID]) {
+    const listeners = new Set<(kind: "reconnect") => void>();
+    availabilityListeners.set(hostId, listeners);
+    availabilityBindings.set(hostId, {
+      client: {
+        subscribeAvailabilityRecovered: (
+          listener: (kind: "reconnect") => void,
+        ) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+      pin: () => undefined,
+      unpin: () => undefined,
+    });
+  }
+  globalThis.__roleChangeAvailability = availabilityBindings;
+  function makeComputer(
+    hostId: string,
+    label: string,
+    chats: readonly ChatRecordSummaryV116[],
+  ): {
+    readonly double: RoleChangeHostDouble;
+    readonly entry: typeof mockLocalHostEntry;
+    readonly messenger: VersionCheckingMessenger;
+  } {
+    const requests: { method: string; params: unknown }[] = [];
+    const previews: PreviewChatRoleChangeRequest[] = [];
+    const changes: ChangeChatRoleRequest[] = [];
+    const queued: QueuedAnswer[] = [];
+    const waiters: Array<(answer: QueuedAnswer) => void> = [];
+    const supportedByTask = new Map<string, PreviewChatRoleChangeResponse>();
+    let listedChats = [...chats];
+    let listRequests = 0;
+    let changesNow = 0;
+    let mostChangesAtOnce = 0;
+    let supportedMayAnswer: Promise<undefined> = Promise.resolve(undefined);
+    let holdList = false;
+    let listWaiter:
+      | ((answer: readonly ChatRecordSummaryV116[]) => void)
+      | null = null;
+    let heldListParams: RequestOfMethod<
+      HostRpcRegistry,
+      "epic.listChatRecords"
+    > | null = null;
+    function takeAnswer(): Promise<QueuedAnswer> {
+      const next = queued.shift();
+      if (next !== undefined) {
+        return next.answer === null && next.failure === null
+          ? new Promise<QueuedAnswer>((resolve) => waiters.push(resolve))
+          : Promise.resolve(next);
+      }
+      return new Promise((resolve) => waiters.push(resolve));
+    }
+    const messenger = new VersionCheckingMessenger(hostId, {
+      registry: hostRpcRegistry,
+      requestId: (() => {
+        let next = 0;
+        return () => `${hostId}-role-change-request-${String(++next)}`;
+      })(),
+      handlers: {
+        "epic.previewChatRoleChange": async (params) => {
+          requests.push({ method: "epic.previewChatRoleChange", params });
+          previews.push(params);
+          if (params.kind === "supported") {
+            await supportedMayAnswer;
+            return supportedByTask.get(params.epicId) ?? defaultSupported;
+          }
+          const answer = await takeAnswer();
+          if (answer.failure !== null)
+            throw transportFailure(
+              answer.failure,
+              "epic.previewChatRoleChange",
+            );
+          if (answer.answer === null)
+            throw new Error("host answer unavailable");
+          return previewChatRoleChangeResponseSchema.parse(answer.answer);
+        },
+        "epic.changeChatRole": async (params) => {
+          requests.push({ method: "epic.changeChatRole", params });
+          changes.push(params);
+          changesNow += 1;
+          mostChangesAtOnce = Math.max(mostChangesAtOnce, changesNow);
+          const answer = await takeAnswer().finally(() => {
+            changesNow -= 1;
+          });
+          if (answer.failure !== null)
+            throw transportFailure(answer.failure, "epic.changeChatRole");
+          if (answer.answer === null)
+            throw new Error("host answer unavailable");
+          return changeChatRoleResponseSchema.parse(answer.answer);
+        },
+        "epic.closeMigrationLesson": () => ({ outcome: "saved" as const }),
+        "epic.listChatRecords": (params) => {
+          listRequests += 1;
+          requests.push({ method: "epic.listChatRecords", params });
+          if (holdList) {
+            holdList = false;
+            heldListParams = params;
+            return new Promise((resolve) => {
+              listWaiter = (nextChats) =>
+                resolve(answerList(nextChats, heldListParams));
+            });
+          }
+          return answerList(listedChats, params);
+        },
+      },
+    });
+    const entry = { ...mockLocalHostEntry, hostId, label };
+    const double: RoleChangeHostDouble = {
+      get requests() {
+        return requests;
+      },
+      get previewRequests() {
+        return previews;
+      },
+      get asked() {
+        return previews.flatMap((request) =>
+          request.kind === "change" ? [request] : [],
+        );
+      },
+      get changeRequests() {
+        return changes;
+      },
+      get mostChangesAtOnce() {
+        return mostChangesAtOnce;
+      },
+      get listRequests() {
+        return listRequests;
+      },
+      respondNext: (answer) => {
+        const waiter = waiters.shift();
+        const next = { answer, failure: null } as const;
+        if (waiter === undefined) queued.push(next);
+        else waiter(next);
+      },
+      failNext: (kind) => {
+        const waiter = waiters.shift();
+        const next = { answer: null, failure: kind } as const;
+        if (waiter === undefined) queued.push(next);
+        else waiter(next);
+      },
+      setListChats: (nextChats) => {
+        listedChats = [...nextChats];
+      },
+      holdNextList: () => {
+        holdList = true;
+      },
+      releaseList: (nextChats) => {
+        if (listWaiter === null) throw new Error("no list answer is held");
+        const answer = listWaiter;
+        listWaiter = null;
+        listedChats = [...nextChats];
+        answer(listedChats);
+      },
+      setSupported: (taskId, answer) => {
+        supportedByTask.set(
+          taskId,
+          previewChatRoleChangeResponseSchema.parse(answer),
+        );
+      },
+      holdSupported: () => {
+        const { promise, resolve } = Promise.withResolvers<undefined>();
+        supportedMayAnswer = promise;
+        return () => resolve(undefined);
+      },
+      reconnect: () => recover(hostId, "reconnect"),
+      turnOff: () => authority.goCold(hostId),
+      turnOn: () => authority.connectComputer(hostId),
+      serveOnly: (methods) => {
+        act(() => serveRoleChange(methods, hostId));
+      },
+    };
+    return { double, entry, messenger };
+  }
+  const studio = makeComputer(ROLE_CHANGE_HOST_ID, "Studio Mac", initialChats);
+  const office = makeComputer(
+    ROLE_CHANGE_OFFICE_HOST_ID,
+    "Office PC",
+    initialChats.map((chat) => ({
+      ...chat,
+      originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
+    })),
+  );
+  globalThis.__roleChangeAvailability = availabilityBindings;
+  const computers = new Map([
+    [ROLE_CHANGE_HOST_ID, studio],
+    [ROLE_CHANGE_OFFICE_HOST_ID, office],
+  ]);
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) => computers.get(hostId)?.entry ?? null,
+    messenger: new ComputerRoutingMessenger(
+      new Map([
+        [ROLE_CHANGE_HOST_ID, studio.messenger],
+        [ROLE_CHANGE_OFFICE_HOST_ID, office.messenger],
+      ]),
+    ),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "role-change-token",
+    }),
+  );
+  const client = spine.createRequester(studio.entry);
+  const hostClients = new Map<string, HostClient<HostRpcRegistry>>();
+  const clientForHostId = (hostId: string): HostClient<HostRpcRegistry> => {
+    const existing = hostClients.get(hostId);
+    if (existing !== undefined) return existing;
+    const next = spine.createRequesterForHostId(hostId);
+    hostClients.set(hostId, next);
+    return next;
+  };
+  clientForHostId(ROLE_CHANGE_HOST_ID);
+  clientForHostId(ROLE_CHANGE_OFFICE_HOST_ID);
+  globalThis.__roleChangeBinding = {
+    binding: { hostId: null, hostClient: spine },
+    hostClients,
+  };
+  handleHostIds.set(rig.handle, ROLE_CHANGE_HOST_ID);
+  getOpenEpicRegistry().acquire(epicId, () => rig.handle);
+  studio.double.serveOnly([
+    "epic.previewChatRoleChange",
+    "epic.changeChatRole",
+  ]);
+  office.double.serveOnly([
+    "epic.previewChatRoleChange",
+    "epic.changeChatRole",
+  ]);
   const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
     createElement(
       QueryClientProvider,
@@ -454,10 +656,10 @@ export async function makeRoleChangeRig(
       transport.send(lessonSnapshot(lesson, "role-change-window-epoch", null));
       await opened.handle.flush();
     });
-    const previousListRequests = listRequests;
+    const previousListRequests = studio.double.listRequests;
     invalidateEpicChatRecords(queryClient, ROLE_CHANGE_HOST_ID);
     await waitFor(() =>
-      expect(listRequests).toBeGreaterThan(previousListRequests),
+      expect(studio.double.listRequests).toBeGreaterThan(previousListRequests),
     );
     await waitFor(() => {
       const state = opened.handle.store.getState();
@@ -497,70 +699,16 @@ export async function makeRoleChangeRig(
   const roleChangeRig: RoleChangeRig = {
     epicId,
     queryClient,
-    host: {
-      get requests() {
-        return requests;
-      },
-      get previewRequests() {
-        return previews;
-      },
-      get asked() {
-        return previews.flatMap((request) =>
-          request.kind === "change" ? [request] : [],
-        );
-      },
-      get changeRequests() {
-        return changes;
-      },
-      get mostChangesAtOnce() {
-        return mostChangesAtOnce;
-      },
-      get listRequests() {
-        return listRequests;
-      },
-      respondNext: (answer) => {
-        const waiter = waiters.shift();
-        const next = { answer, failure: null } as const;
-        if (waiter === undefined) queued.push(next);
-        else waiter(next);
-      },
-      failNext: (kind) => {
-        const waiter = waiters.shift();
-        const next = { answer: null, failure: kind } as const;
-        if (waiter === undefined) queued.push(next);
-        else waiter(next);
-      },
-      setListChats: (chats) => {
-        listedChats = [...chats];
-      },
-      holdNextList: () => {
-        holdList = true;
-      },
-      releaseList: (chats) => {
-        if (listWaiter === null) throw new Error("no list answer is held");
-        const answer = listWaiter;
-        listWaiter = null;
-        listedChats = [...chats];
-        answer(listedChats);
-      },
-      holdSupported: () => {
-        const { promise, resolve } = Promise.withResolvers<undefined>();
-        supportedMayAnswer = promise;
-        return () => {
-          resolve(undefined);
-        };
-      },
-      setSupported: (taskId, answer) => {
-        supportedByTask.set(
-          taskId,
-          previewChatRoleChangeResponseSchema.parse(answer),
-        );
-      },
-    },
+    host: studio.double,
+    office: office.double,
     render: renderWindow,
     reconnect: (hostId) => {
-      if (hostId !== ROLE_CHANGE_HOST_ID) throw new Error("unknown host");
-      globalThis.__roleChangeAvailability?.recover("reconnect");
+      if (
+        hostId !== ROLE_CHANGE_HOST_ID &&
+        hostId !== ROLE_CHANGE_OFFICE_HOST_ID
+      )
+        throw new Error("unknown host");
+      recover(hostId, "reconnect");
     },
     startChange: (change) =>
       changeChatRole(change, {
@@ -568,18 +716,29 @@ export async function makeRoleChangeRig(
         queryClient,
         viewerHostId: ROLE_CHANGE_HOST_ID,
       }),
+    officeStartChange: (change) =>
+      changeChatRole(change, {
+        client: clientForHostId(ROLE_CHANGE_OFFICE_HOST_ID),
+        queryClient,
+        viewerHostId: ROLE_CHANGE_HOST_ID,
+      }),
+    startUndo: (done) =>
+      undoRoleChange(epicId, done, {
+        client:
+          done.hostId === ROLE_CHANGE_OFFICE_HOST_ID
+            ? clientForHostId(ROLE_CHANGE_OFFICE_HOST_ID)
+            : client,
+        queryClient,
+        viewerHostId: ROLE_CHANGE_HOST_ID,
+      }),
     serveOnly: (methods) => {
-      act(() => serveRoleChange(methods));
+      studio.double.serveOnly(methods);
     },
     turnComputerOff: () => {
-      act(() => {
-        authority.goCold(ROLE_CHANGE_HOST_ID);
-      });
+      studio.double.turnOff();
     },
     turnComputerOn: () => {
-      act(() => {
-        authority.connectComputer(ROLE_CHANGE_HOST_ID);
-      });
+      studio.double.turnOn();
     },
     wrapper,
     dispose: () => {
@@ -680,9 +839,9 @@ export function changedAnswer(
   };
 }
 
-function serveRoleChange(methods: readonly string[]): void {
+function serveRoleChange(methods: readonly string[], hostId: string): void {
   recordNegotiatedHostManifest(
-    ROLE_CHANGE_HOST_ID,
+    hostId,
     manifestOf(
       [...BRANCH_COMPUTER_METHODS, "epic.closeMigrationLesson", ...methods],
       {
@@ -699,6 +858,7 @@ export function asBot(chat: ChatRecordSummaryV116): ChatRecordSummaryV116 {
     chatKind: "bot",
     parentChatId: null,
     parentKind: "none",
+    threadOf: undefined,
   };
 }
 
@@ -756,8 +916,9 @@ export function findSentence(text: string): Promise<HTMLElement> {
 
 declare global {
   var __roleChangeAvailability:
-    | {
-        readonly binding: {
+    | Map<
+        string,
+        {
           readonly client: {
             readonly subscribeAvailabilityRecovered: (
               listener: (kind: "reconnect") => void,
@@ -765,12 +926,17 @@ declare global {
           };
           readonly pin: () => void;
           readonly unpin: () => void;
-        };
-        readonly recover: (kind: "reconnect") => void;
-      }
+        }
+      >
     | undefined;
   var __roleChangeBinding:
-    | Pick<HostRuntimeBinding<HostRpcRegistry>, "hostId" | "hostClient">
+    | {
+        readonly binding: Pick<
+          HostRuntimeBinding<HostRpcRegistry>,
+          "hostId" | "hostClient"
+        >;
+        readonly hostClients: ReadonlyMap<string, HostClient<HostRpcRegistry>>;
+      }
     | undefined;
 }
 

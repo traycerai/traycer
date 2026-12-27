@@ -28,6 +28,10 @@ vi.mock("@tanstack/react-router", () => ({
   useRouter: () => null,
 }));
 
+vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
+  AskWhatCanChange: () => null,
+}));
+
 beforeEach(() => {
   useWhatsNewStore.getState().close();
 });

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
+import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import {
   canChangeAny,
-  useAskSupportedChanges,
   useSupportedChanges,
 } from "@/lib/chat-role-change/supported-changes";
 
@@ -14,9 +14,13 @@ export function ChangeWhenDone(props: {
   readonly hostId: string;
 }): ReactNode {
   const { epicId, hostId } = props;
-  useAskSupportedChanges(epicId, hostId);
   const supported = useSupportedChanges(epicId, hostId);
-  return supported !== null && canChangeAny(supported)
-    ? "You can change chats when this finishes"
-    : null;
+  return (
+    <>
+      <AskWhatCanChange epicId={epicId} hostIds={[hostId]} />
+      {supported !== null && canChangeAny(supported)
+        ? "You can change chats when this finishes"
+        : null}
+    </>
+  );
 }

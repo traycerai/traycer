@@ -18,17 +18,13 @@ import {
 } from "@/components/ui/dialog";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  canMakeChange,
-  takeRoleChangeQuestions,
-} from "@/lib/chat-role-change/change-chat-role";
+import { takeRoleChangeQuestions } from "@/lib/chat-role-change/change-chat-role";
 import {
   useRoleChangeStore,
   type GoingAlong,
   type RoleChange,
   type RoleChangeQuestion,
 } from "@/lib/chat-role-change/role-change-store";
-import { useSupportedChanges } from "@/lib/chat-role-change/supported-changes";
 import { displayTitle } from "@/lib/display-title";
 import { countOf } from "@/lib/task-bots/bot-rules-copy";
 
@@ -49,11 +45,6 @@ export function RoleChangeQuestions(props: {
 
 function Question(props: { readonly question: RoleChangeQuestion }): ReactNode {
   const { change, about, answer } = props.question;
-  const supported = useSupportedChanges(change.epicId, change.hostId);
-  const canStillBeMade = supported !== null && canMakeChange(supported, change);
-  useEffect(() => {
-    if (!canStillBeMade) answer(false);
-  }, [canStillBeMade, answer]);
   return (
     <Dialog
       open

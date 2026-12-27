@@ -50,6 +50,9 @@ const LONG_AFTER_MS = 10_000;
 const UNSEEN_UNTIL_POINTED_AT =
   "not-group-hover/chat-row:not-group-data-lit/chat-row:not-focus-visible:not-aria-expanded:absolute not-group-hover/chat-row:not-group-data-lit/chat-row:not-focus-visible:not-aria-expanded:opacity-0 @max-2xl:not-group-data-lit/chat-row:hidden pointer-coarse:not-group-data-lit/chat-row:hidden";
 
+/** Beside "Try again", which must not move away from the pointer. */
+const UNSEEN_UNTIL_LIT = "not-group-data-lit/chat-row:hidden";
+
 /** "Change to…" at the end of a chat's row, and how its last press went. */
 export function ChatChangeRowEnd(props: {
   readonly chatId: string;
@@ -75,7 +78,7 @@ function RowEnd(props: RowEndProps): ReactNode {
     <div
       ref={end}
       tabIndex={-1}
-      className="outline-none ml-auto flex min-w-0 items-center gap-2 pr-2 text-muted-foreground empty:hidden @max-2xl:pl-2"
+      className="outline-none ml-auto flex min-w-0 items-center gap-2 pr-2 text-muted-foreground empty:hidden @max-2xl:flex-wrap @max-2xl:justify-end @max-2xl:pl-2"
     >
       {change?.kind === "on-its-way" ? (
         <OnItsWay sentAt={change.sentAt} hostId={hostId} />
@@ -199,7 +202,8 @@ function ChangeButton(
           aria-label={`Change to… ${name}`}
           className={cn(
             "my-0.5",
-            (refused === null || tryAgain !== null) && UNSEEN_UNTIL_POINTED_AT,
+            refused === null && UNSEEN_UNTIL_POINTED_AT,
+            tryAgain !== null && UNSEEN_UNTIL_LIT,
           )}
         >
           Change to…

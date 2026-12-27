@@ -14,6 +14,7 @@ import {
   openWorkers,
   roleChangeChat,
   ROLE_CHANGE_HOST_ID,
+  ROLE_CHANGE_OFFICE_HOST_ID,
   type RoleChangeRig,
 } from "./role-change-rig";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
@@ -106,6 +107,22 @@ describe("Change to…", () => {
     expect(rig.host.changeRequests).toHaveLength(0);
   });
 
+  it("does not offer a top-level chat without a role as a destination", async () => {
+    const unknown = roleChangeChat("unknown", { createdAt: 3 });
+    const other = roleChangeChat("other", {
+      createdAt: 4,
+      chatKind: "bot",
+    });
+    await openRoleChangeWindow([parent, unknown, other, worker]);
+    await openWorkers(1);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change to… worker" }),
+    );
+
+    expect(screen.getByRole("option", { name: "other" })).not.toBeNull();
+    expect(screen.queryByRole("option", { name: "unknown" })).toBeNull();
+  });
+
   it("checks the bot at the top for a worker under a worker", async () => {
     const middle = roleChangeChat("middle", {
       createdAt: 2,
@@ -151,7 +168,7 @@ describe("Change to…", () => {
     const officeBot = roleChangeChat("office-bot", {
       createdAt: 3,
       chatKind: "bot",
-      originHostId: "office-pc",
+      originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
     });
     await openRoleChangeWindow([parent, officeBot, worker]);
     await openWorkers(1);
@@ -163,7 +180,9 @@ describe("Change to…", () => {
         .getByRole("option", { name: /^office-bot/ })
         .getAttribute("aria-disabled"),
     ).toBe("true");
-    expect(screen.getByText("Office PC")).not.toBeNull();
+    expect(
+      screen.getByRole("option", { name: /^office-bot/ }).textContent,
+    ).toContain("Office PC");
   });
 
   it.each([
@@ -200,6 +219,42 @@ describe("Change to…", () => {
     }
   });
 
+  it("clears search when archiving a bot removes the search box", async () => {
+    const bots = Array.from({ length: 8 }, (_, index) =>
+      roleChangeChat(`bot-${String(index + 1)}`, {
+        createdAt: index + 3,
+        chatKind: "bot",
+      }),
+    );
+    const listedWorker = {
+      ...worker,
+      createdAt: 20,
+    };
+    const rig = await openRoleChangeWindow([parent, ...bots, listedWorker]);
+    await openWorkers(1);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change to… worker" }),
+    );
+    const search = screen.getByRole("combobox", { name: "Find a bot" });
+    fireEvent.change(search, { target: { value: "bot-8" } });
+    expect(screen.getByRole("option", { name: "bot-8" })).not.toBeNull();
+    expect(screen.queryByRole("option", { name: "bot-1" })).toBeNull();
+
+    rig.host.setListChats([
+      parent,
+      ...bots.slice(0, 7),
+      { ...bots[7], archived: true, archivedAt: 60, revision: 2 },
+      listedWorker,
+    ]);
+    act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox", { name: "Find a bot" })).toBeNull(),
+    );
+    for (const bot of [parent, ...bots.slice(0, 7)])
+      expect(screen.getByRole("option", { name: bot.chatId })).not.toBeNull();
+    expect(screen.queryByRole("option", { name: "bot-8" })).toBeNull();
+  });
+
   it("offers only the change this computer named", async () => {
     const thread = roleChangeChat("thread", {
       createdAt: 3,
@@ -230,7 +285,10 @@ describe("Change to…", () => {
   });
 
   it.each([
-    { label: "a chat without a role", chat: roleChangeChat("chat", {}) },
+    {
+      label: "a top-level chat without a stated role",
+      chat: roleChangeChat("chat", {}),
+    },
     {
       label: "a thread",
       chat: roleChangeChat("chat", {

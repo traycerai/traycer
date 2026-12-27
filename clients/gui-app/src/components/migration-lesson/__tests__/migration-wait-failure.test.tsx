@@ -31,6 +31,10 @@ vi.mock("@tanstack/react-router", () => ({
   useRouter: () => null,
 }));
 
+vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
+  AskWhatCanChange: () => null,
+}));
+
 const FAILURE_CASES = [
   ["SOURCE", "This task couldn't be read.", true],
   ["BINDING", "This task changed while it was being updated.", true],

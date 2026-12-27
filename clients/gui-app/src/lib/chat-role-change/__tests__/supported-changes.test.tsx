@@ -4,6 +4,7 @@ import {
   makeRoleChangeRig,
   openWorkers,
   roleChangeChat,
+  ROLE_CHANGE_OFFICE_HOST_ID,
   ROLE_CHANGE_HOST_ID,
 } from "@/components/chat-role-change/__tests__/role-change-rig";
 import {
@@ -23,6 +24,11 @@ const worker = roleChangeChat("worker", {
 function useTaskSupport(epicId: string) {
   useAskSupportedChanges(epicId, ROLE_CHANGE_HOST_ID);
   return useSupportedChanges(epicId, ROLE_CHANGE_HOST_ID);
+}
+
+function useOfficeTaskSupport(epicId: string) {
+  useAskSupportedChanges(epicId, ROLE_CHANGE_OFFICE_HOST_ID);
+  return useSupportedChanges(epicId, ROLE_CHANGE_OFFICE_HOST_ID);
 }
 
 describe("supported role changes", () => {
@@ -161,5 +167,48 @@ describe("supported role changes", () => {
     expect(
       rig.host.previewRequests.filter(({ kind }) => kind === "supported"),
     ).toHaveLength(0);
+  });
+
+  it("keeps support answers and reconnect refreshes separate by computer", async () => {
+    const rig = await makeRoleChangeRig([parent, worker]);
+    const studioAnswer = {
+      kind: "supported" as const,
+      changes: [{ from: "agent" as const, to: "bot" as const }],
+      undo: false,
+    };
+    const officeAnswer = {
+      kind: "supported" as const,
+      changes: [{ from: "bot" as const, to: "agent" as const }],
+      undo: true,
+    };
+    const refreshedOfficeAnswer = {
+      kind: "supported" as const,
+      changes: [{ from: "agent" as const, to: "agent" as const }],
+      undo: false,
+    };
+    rig.host.setSupported(rig.epicId, studioAnswer);
+    rig.office.setSupported(rig.epicId, officeAnswer);
+    const studio = renderHook(() => useTaskSupport(rig.epicId), {
+      wrapper: rig.wrapper,
+    });
+    const office = renderHook(() => useOfficeTaskSupport(rig.epicId), {
+      wrapper: rig.wrapper,
+    });
+    await waitFor(() => expect(studio.result.current).toEqual(studioAnswer));
+    await waitFor(() => expect(office.result.current).toEqual(officeAnswer));
+    rig.office.setSupported(rig.epicId, refreshedOfficeAnswer);
+    rig.office.reconnect();
+    await waitFor(() =>
+      expect(
+        rig.office.previewRequests.filter(({ kind }) => kind === "supported"),
+      ).toHaveLength(2),
+    );
+    await waitFor(() =>
+      expect(office.result.current).toEqual(refreshedOfficeAnswer),
+    );
+    expect(studio.result.current).toEqual(studioAnswer);
+    expect(
+      rig.host.previewRequests.filter(({ kind }) => kind === "supported"),
+    ).toHaveLength(1);
   });
 });

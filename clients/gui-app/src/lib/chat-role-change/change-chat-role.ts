@@ -160,7 +160,11 @@ export async function changeChatRole(
     let accepted = NOTHING_ALONG;
     for (const mayAskAgain of [true, false]) {
       if (connection === null || connection.aborted)
-        connection = askingOn(press, (can) => canMakeChange(can, change));
+        connection = askingOn(press, ({ changes }) =>
+          change.chats.every(({ kind }) =>
+            changes.some(({ from, to }) => from === kind && to === place.kind),
+          ),
+        );
       const asked: ChangeAsked = { kind: "change", epicId, chatIds, place };
       const foreseen =
         connection === null ? null : await foresee(press, asked, connection);
@@ -230,17 +234,6 @@ export async function undoRoleChange(
     const cause = [...press.ends.values()].find((end) => end?.cause)?.cause;
     say(cause ? { ...done, undoRefused: refusalOf(press, cause) } : null);
   });
-}
-
-export function canMakeChange(
-  supported: SupportedChanges,
-  change: RoleChange,
-): boolean {
-  return change.chats.every(({ kind }) =>
-    supported.changes.some(
-      ({ from, to }) => from === kind && to === change.place.kind,
-    ),
-  );
 }
 
 /**
