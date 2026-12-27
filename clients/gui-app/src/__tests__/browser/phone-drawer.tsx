@@ -25,10 +25,14 @@ import {
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework";
 import type { HostNotificationsCloudFeedRowV17 } from "@traycer/protocol/host/notifications/contracts";
+import { EpicsListPanel } from "@/components/epics/epics-list-panel";
+import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
+import { PhoneNavDrawer } from "@/components/layout/shell/phone-shell";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
+import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -85,17 +89,24 @@ import {
  * (`seedPhoneDrawerBots`), which nest under their rows once "Show bots and
  * threads" is ticked. `?phase=1` adds a phase row for its menu; `?host=1`
  * enables host-backed task menu actions for the phone row-menu fixture.
+ * `?notices=1` mounts the app toaster, `?underlay=history` renders History
+ * beneath the drawer, and `?fail=rename|delete|sweep` refuses that host action.
  */
 declare global {
   interface Window {
     __phoneDrawerProbe?: {
       readonly ready: boolean;
+      readonly deleteRequests: ReadonlyArray<ReadonlyArray<string>>;
+      sweepProofShouldChange: boolean;
     };
   }
 }
 
 const params = new URLSearchParams(window.location.search);
 const HOST_ACTIONS = params.get("host") === "1";
+const NOTICE_FIXTURE = params.get("notices") === "1";
+const HISTORY_UNDERLAY = params.get("underlay") === "history";
+const FAIL_METHOD = params.get("fail");
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-workstation",
@@ -149,6 +160,7 @@ queryClient.getQueryCache().subscribe(() => {
 });
 
 let requestCounter = 0;
+const deleteRequests: string[][] = [];
 
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
@@ -207,34 +219,79 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
               return { pinned: request.pinned, home: "cloud" as const };
             },
             "epic.updateTitle": (request) => {
+              if (FAIL_METHOD === "rename")
+                throw new Error("The fixture refused this title update.");
               const delta = request.epicDelta;
               if (delta !== null && delta.title !== undefined)
                 setPhoneDrawerTitle(delta.id, delta.title);
               return { updated: true };
             },
+            "epic.batchDelete": (request) => {
+              deleteRequests.push([...request.ids]);
+              return {
+                results: request.ids.map((taskId) => ({
+                  taskId,
+                  success: FAIL_METHOD !== "delete",
+                  ...(FAIL_METHOD === "delete"
+                    ? { errorMessage: "No access." }
+                    : {}),
+                })),
+              };
+            },
             "epic.listTasks": (request) =>
               phoneDrawerTasksPage(request.cursor, request.limit),
-            "worktree.listAllForHost": () => ({
-              worktrees: [
-                historyWorktree(
+            "worktree.listAllForHost": (request) => {
+              if (FAIL_METHOD === "sweep") {
+                const initial = historyWorktree(
                   {
                     epicId: phoneHistoryTaskId(3),
                     title: phoneHistoryTaskTitle(3),
                     repo: "app",
                   },
                   0,
-                ),
-                historyWorktree(
-                  {
-                    epicId: phoneHistoryTaskId(6),
-                    title: phoneHistoryTaskTitle(6),
-                    repo: "app",
-                  },
-                  1,
-                ),
-              ],
-              nextCursor: null,
-            }),
+                );
+                const isForcedSelection =
+                  request.forceRefresh && request.activityPaths !== null;
+                const changed =
+                  isForcedSelection &&
+                  window.__phoneDrawerProbe?.sweepProofShouldChange === true;
+                return {
+                  worktrees: [
+                    {
+                      ...initial,
+                      worktreePath: "/worktrees/fixture-history-3",
+                      branch: changed ? "feature/changed" : "feature/choice",
+                      atBaseCommit: !changed,
+                      branchStatus: changed
+                        ? { ahead: 1, behind: 0, mergedIntoDefault: false }
+                        : { ahead: 0, behind: 0, mergedIntoDefault: true },
+                    },
+                  ],
+                  nextCursor: null,
+                };
+              }
+              return {
+                worktrees: [
+                  historyWorktree(
+                    {
+                      epicId: phoneHistoryTaskId(3),
+                      title: phoneHistoryTaskTitle(3),
+                      repo: "app",
+                    },
+                    0,
+                  ),
+                  historyWorktree(
+                    {
+                      epicId: phoneHistoryTaskId(6),
+                      title: phoneHistoryTaskTitle(6),
+                      repo: "app",
+                    },
+                    1,
+                  ),
+                ],
+                nextCursor: null,
+              };
+            },
           }
         : {}),
     },
@@ -278,6 +335,8 @@ useMobileNavStore.getState().setOpen(true);
 
 window.__phoneDrawerProbe = {
   ready: true,
+  deleteRequests,
+  sweepProofShouldChange: false,
 };
 
 /**
@@ -351,10 +410,27 @@ export function Fixture(): ReactNode {
 }
 
 function DrawerScene(): ReactNode {
+  const underlay = HISTORY_UNDERLAY ? (
+    <div data-testid="history-underlay" className="size-full">
+      <EpicsListPanel
+        variant="page"
+        className={undefined}
+        onSelectEpic={null}
+        onOpenItem={null}
+        routeSearch={null}
+        historyNowMs={null}
+        autoFocusSearch={false}
+      />
+    </div>
+  ) : (
+    <div className="size-full bg-canvas" />
+  );
   const page = (
     <>
       <TabNavigationRouteBridge />
       <NewTaskActionHost />
+      {NOTICE_FIXTURE ? <Toaster /> : null}
+      {NOTICE_FIXTURE ? <SweepReviewDialogHost /> : null}
       <AppColumnFrame
         placement="top"
         titleBand="header"
@@ -362,11 +438,11 @@ function DrawerScene(): ReactNode {
         header={null}
         strip={null}
         banners={null}
-        surface={<div className="size-full bg-canvas" />}
+        surface={underlay}
         mainTail={null}
         tail={null}
       />
-      <MobileNavDrawer />
+      {NOTICE_FIXTURE ? <PhoneNavDrawer /> : <MobileNavDrawer />}
     </>
   );
   const scene = <FixtureOrganizationContext>{page}</FixtureOrganizationContext>;

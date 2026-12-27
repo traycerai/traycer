@@ -137,6 +137,96 @@ async function openTaskMenuByHold(
   return { row, trigger, menu };
 }
 
+async function openNoticeDrawer(
+  page: Page,
+  fail: "rename" | "delete" | "sweep",
+  historyUnderlay: boolean,
+): Promise<{ readonly drawer: Locator; readonly row: Locator }> {
+  await page.clock.install();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const params = new URLSearchParams({
+    app: "1",
+    history: "1",
+    host: "1",
+    notices: "1",
+    fail,
+    ...(historyUnderlay ? { underlay: "history" } : {}),
+  });
+  await page.goto(`${fixture("phone-drawer")}?${params.toString()}`);
+  await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
+  const drawer = page.getByTestId("mobile-nav-drawer");
+  const row = drawer
+    .getByTestId(ROW_ID)
+    .filter({ hasText: "Recent 1 · Delta migration" });
+  await expect(drawer).toBeVisible();
+  await expect(row).toBeVisible();
+  await nextFrames(page, 2);
+  return { drawer, row };
+}
+
+async function expectNoticeButtonReachable(
+  notice: Locator,
+  button: Locator,
+): Promise<void> {
+  await expect(notice).toBeVisible();
+  await expect(button).toBeVisible();
+  const state = await button.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const target = document.elementFromPoint(
+      bounds.left + bounds.width / 2,
+      bounds.top + bounds.height / 2,
+    );
+    const noticeElement = element.closest<HTMLElement>("[data-sonner-toast]");
+    return {
+      hasInertAncestor: element.closest("[inert]") !== null,
+      hitInsideNotice:
+        noticeElement !== null &&
+        target !== null &&
+        noticeElement.contains(target),
+    };
+  });
+  expect(state).toEqual({ hasInertAncestor: false, hitInsideNotice: true });
+}
+
+async function expectDialogButtonReachable(
+  dialog: Locator,
+  button: Locator,
+): Promise<void> {
+  await expect(dialog).toBeVisible();
+  await expect(button).toBeVisible();
+  const state = await button.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const target = document.elementFromPoint(
+      bounds.left + bounds.width / 2,
+      bounds.top + bounds.height / 2,
+    );
+    const dialogElement = element.closest<HTMLElement>(
+      '[role="dialog"], [role="alertdialog"]',
+    );
+    return {
+      hasInertAncestor: element.closest("[inert]") !== null,
+      hitInsideDialog:
+        dialogElement !== null &&
+        target !== null &&
+        dialogElement.contains(target),
+    };
+  });
+  expect(state).toEqual({ hasInertAncestor: false, hitInsideDialog: true });
+}
+
+async function deleteRequests(page: Page): Promise<string[][]> {
+  return page.evaluate(() => {
+    const probe = (
+      window as Window & {
+        __phoneDrawerProbe?: {
+          readonly deleteRequests: ReadonlyArray<ReadonlyArray<string>>;
+        };
+      }
+    ).__phoneDrawerProbe;
+    return probe?.deleteRequests.map((ids) => [...ids]) ?? [];
+  });
+}
+
 async function menuEntryNames(menu: Locator): Promise<string[]> {
   return menu
     .locator('[role="menuitem"], [role="menuitemradio"]')
@@ -509,6 +599,125 @@ test.describe("phone drawer task row menu", () => {
           phaseMenu.locator('[role="separator"]:visible'),
         ).toHaveCount(0);
         await endTouch(cdp);
+      });
+
+      test("installed app: a rejected Rename remains visible and tappable", async ({
+        page,
+      }) => {
+        const { drawer, row } = await openNoticeDrawer(page, "rename", false);
+        const held = await openTaskMenuByHold(
+          page,
+          drawer,
+          "fixture-history-3",
+          "Recent 1 · Delta migration",
+        );
+        await held.menu.getByRole("menuitem", { name: "Rename" }).tap();
+        const renameInput = page.getByTestId(
+          "switcher-rename-input-fixture-history-3",
+        );
+        await expect(renameInput).toBeVisible();
+        await renameInput.fill("Rejected phone rename");
+        await page.getByTestId("switcher-rename-save-fixture-history-3").tap();
+
+        const notice = page
+          .locator("[data-sonner-toast]")
+          .filter({ hasText: "Couldn't rename task." });
+        const closeButton = notice.getByRole("button");
+        await expectNoticeButtonReachable(notice, closeButton);
+        await closeButton.tap();
+        await expect(notice).toHaveCount(0);
+        await expect(row).toContainText("Recent 1 · Delta migration");
+        await expect(row).not.toContainText("Rejected phone rename");
+        await expect(drawer).toBeInViewport();
+      });
+
+      test("installed app: failed Delete retries through the History already under the drawer", async ({
+        page,
+      }) => {
+        const { drawer } = await openNoticeDrawer(page, "delete", true);
+        await expect(page.getByTestId("history-underlay")).toBeVisible();
+        const held = await openTaskMenuByHold(
+          page,
+          drawer,
+          "fixture-history-3",
+          "Recent 1 · Delta migration",
+        );
+        await held.menu.getByRole("menuitem", { name: "Delete" }).tap();
+        const firstDialog = page.getByRole("alertdialog");
+        await expect(firstDialog).toBeVisible();
+        await firstDialog.getByRole("button", { name: /Delete/u }).tap();
+        await page.waitForFunction(
+          "window.__phoneDrawerProbe?.deleteRequests.length === 1",
+        );
+        expect(await deleteRequests(page)).toEqual([["fixture-history-3"]]);
+
+        const notice = page
+          .locator("[data-sonner-toast]")
+          .filter({ has: page.getByRole("button", { name: "Try again" }) });
+        const retryButton = notice.getByRole("button", { name: "Try again" });
+        await expectNoticeButtonReachable(notice, retryButton);
+        await retryButton.tap();
+
+        const retryDialog = page.getByRole("alertdialog");
+        await expect(retryDialog).toHaveCount(1);
+        await expect(retryDialog).toContainText("Recent 1 · Delta migration");
+        const retryConfirm = retryDialog.getByRole("button", {
+          name: /Delete/u,
+        });
+        await expectDialogButtonReachable(retryDialog, retryConfirm);
+        await retryConfirm.tap();
+        await page.waitForFunction(
+          "window.__phoneDrawerProbe?.deleteRequests.length === 2",
+        );
+        expect(await deleteRequests(page)).toEqual([
+          ["fixture-history-3"],
+          ["fixture-history-3"],
+        ]);
+      });
+
+      test("installed app: Review sweep opens a reachable review after the worktree changes", async ({
+        page,
+      }) => {
+        const { drawer } = await openNoticeDrawer(page, "sweep", false);
+        const held = await openTaskMenuByHold(
+          page,
+          drawer,
+          "fixture-history-3",
+          "Recent 1 · Delta migration",
+        );
+        await held.menu
+          .getByRole("menuitem", { name: "Sweep Worktrees…" })
+          .tap();
+        const chooseDialog = page.getByTestId("sweep-worktrees-dialog");
+        await expect(chooseDialog).toBeVisible();
+        await expect(
+          chooseDialog.getByTestId("sweep-worktrees-safe-summary"),
+        ).toBeVisible();
+        await expect(
+          chooseDialog.getByTestId("sweep-worktrees-checkbox"),
+        ).toBeChecked();
+        await page.evaluate(
+          "window.__phoneDrawerProbe.sweepProofShouldChange = true",
+        );
+        const confirm = page.getByTestId("sweep-worktrees-confirm");
+        await expect(confirm).toBeEnabled();
+        await confirm.tap();
+
+        const notice = page
+          .locator("[data-sonner-toast]")
+          .filter({ has: page.getByRole("button", { name: "Review sweep" }) });
+        const reviewButton = notice.getByRole("button", {
+          name: "Review sweep",
+        });
+        await expectNoticeButtonReachable(notice, reviewButton);
+        await expect(page.getByTestId("sweep-worktrees-dialog")).toHaveCount(0);
+        await reviewButton.tap();
+
+        const reviewDialog = page.getByTestId("sweep-worktrees-dialog");
+        const reviewConfirm = reviewDialog.getByTestId(
+          "sweep-worktrees-confirm",
+        );
+        await expectDialogButtonReachable(reviewDialog, reviewConfirm);
       });
     }
   }

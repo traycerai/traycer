@@ -7,7 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Toaster as Sonner, toast, type ToasterProps } from "sonner";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { DismissableLayer } from "radix-ui/internal";
 import {
@@ -183,7 +183,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
 
   useEffect(() => subscribeTileRects(recomputeAnchor), [recomputeAnchor]);
 
-  return (
+  const toaster = (
     <DismissableLayer.Branch
       data-slot="toaster-branch"
       onClick={activateNotificationToastSurface}
@@ -232,6 +232,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
       />
     </DismissableLayer.Branch>
   );
+  // Beside the app rather than in it: the open drawer makes the app inert, and
+  // the drawer's own task list raises notices with buttons to press.
+  return mobileApp ? createPortal(toaster, document.body) : toaster;
 };
 
 function allowErrorToastTextSelection(
