@@ -7,6 +7,7 @@ import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/o
 import {
   DUE_LESSON,
   EXPECTED_LESSON,
+  HIDDEN_LESSONS,
   PENDING_LESSON,
   lessonSnapshot,
   lessonSync,
@@ -34,6 +35,20 @@ function renderLesson(handle: OpenedStoreForTest) {
 }
 
 describe("useMigrationLesson", () => {
+  it.each(HIDDEN_LESSONS)(
+    "counts hidden $lesson.state as no lesson after the stream delivers it",
+    async (hidden) => {
+      const { rig, transport } = await makeRig(6);
+      const { hook } = renderLesson(rig.handle);
+      await act(async () => {
+        transport.send(lessonSnapshot(hidden, "lesson-epoch-1", null));
+        await rig.handle.flush();
+      });
+      expect(hook.result.current).toBeNull();
+      expect(rig.handle.store.getState().lesson).toEqual(hidden);
+    },
+  );
+
   it("shows expected, hides it during a real disconnect, and clears on the new snapshot", async () => {
     const { rig, transport } = await makeRig(6);
     const { hook } = renderLesson(rig.handle);
