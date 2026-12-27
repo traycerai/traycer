@@ -59,6 +59,7 @@ import {
   botGroup,
   needsYouByChat,
   summarizeTaskBots,
+  summarizeWorkersWithThreads,
   taskAgentsOutsideBots,
   taskBotAgents,
   summariesWithRow,
@@ -192,6 +193,10 @@ const summaryCaches: SummaryCaches = {
 };
 /** Apart from `summaryCaches`: one task can have readers of both at once. */
 const failedCountCaches: SummaryCaches = {
+  byRows: new WeakMap(),
+  lastByCensus: new WeakMap(),
+};
+const workerCaches: SummaryCaches = {
   byRows: new WeakMap(),
   lastByCensus: new WeakMap(),
 };
@@ -510,7 +515,7 @@ export function useOpenTaskFailedCount(
   const rows = useOpenTaskChatRows();
   const failures = useTaskChatFailures(epicId, rows);
   const anyFailed = [...failures.values()].includes(true);
-  const bots = useBotSummariesFrom(failedCountCaches, epicId, {
+  const bots = useBotSummariesFrom(failedCountCaches, writtenBots, epicId, {
     activity: EMPTY_EPIC_AGENT_ACTIVITY,
     rows: anyFailed ? rows : NO_ROWS,
     failures,
@@ -533,11 +538,35 @@ export function useOpenTaskFailedCount(
 export function useOpenTaskBotSummaries(
   epicId: string,
 ): ReadonlyArray<TaskBotSummary> {
+  return useOpenTaskSummaries(summaryCaches, writtenBots, epicId);
+}
+
+/**
+ * The open task's workers that still have threads from when they were bots,
+ * each with those threads, also the ones nobody has written in.
+ */
+export function useOpenTaskWorkersWithThreads(
+  epicId: string,
+): ReadonlyArray<TaskBotSummary> {
+  const workers = useOpenTaskSummaries(
+    workerCaches,
+    summarizeWorkersWithThreads,
+    epicId,
+  );
+  useMeetThreads(workers);
+  return workers;
+}
+
+function useOpenTaskSummaries(
+  caches: SummaryCaches,
+  read: SummaryReader,
+  epicId: string,
+): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
   const activity = useEpicAgentActivity(epicId);
   const failures = useTaskChatFailures(epicId, rows);
   const needsYou = useTaskNeedsYou(epicId, rows);
-  return useBotSummariesFrom(summaryCaches, epicId, {
+  return useBotSummariesFrom(caches, read, epicId, {
     activity,
     rows,
     failures,
@@ -545,8 +574,15 @@ export function useOpenTaskBotSummaries(
   });
 }
 
+type SummaryReader = typeof summarizeTaskBots;
+
+const writtenBots: SummaryReader = (input) =>
+  writtenThreadsOnly(summarizeTaskBots(input));
+
+/** `caches` hold what `read` made of each list, and nothing else's. */
 function useBotSummariesFrom(
   caches: SummaryCaches,
+  read: SummaryReader,
   epicId: string,
   input: {
     readonly activity: EpicAgentActivity;
@@ -569,18 +605,16 @@ function useBotSummariesFrom(
             rows,
             [activity, epicId, failures, needsYou],
             () =>
-              writtenThreadsOnly(
-                summarizeTaskBots({
-                  chats: rows,
-                  census,
-                  activity,
-                  needsYou,
-                  failures,
-                }),
-              ),
+              read({
+                chats: rows,
+                census,
+                activity,
+                needsYou,
+                failures,
+              }),
           ),
       ),
-    [activity, caches, census, epicId, failures, needsYou, rows],
+    [activity, caches, census, epicId, failures, needsYou, read, rows],
   );
 }
 

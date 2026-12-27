@@ -17,6 +17,7 @@ import type {
 import {
   OpeningBotContext,
   PublishedCloudChatHistoryContext,
+  useKeepsWholeText,
   useResolvedChatHistoryFact,
   type OpeningBot,
 } from "@/components/courier/chat-history-fact";
@@ -136,14 +137,17 @@ export function useDrawnOldHistory(
 /**
  * Whether this chat draws as a conversation: a bot's chat or thread this
  * device does not show in Detailed view, once its history is settled (`pending`
- * and `unavailable` select neither view).
+ * and `unavailable` select neither view). A chat that becomes one, or a
+ * worker, is drawn anew once: the list, the role and the history come one by
+ * one and in any order.
  */
 export function useCourierChatSkin(chatId: string): boolean {
   const courierChat = useIsCourierChat(chatId);
+  const keepsWholeText = useKeepsWholeText(chatId);
   const detailed = useCourierDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
   const chosen = useCourierViewChoice(chatId) !== null;
-  if (!viewSelectable(history, chosen)) return false;
+  if (keepsWholeText || !viewSelectable(history, chosen)) return false;
   return courierChat && !detailed;
 }
 
@@ -216,11 +220,13 @@ export function useCourierViewSwitch(
   chatId: string,
 ): "enabled" | "disabled" | "hidden" {
   const courierChat = useIsCourierChat(chatId);
+  const keepsWholeText = useKeepsWholeText(chatId);
   const bot = useIsBotChat(chatId);
   const detailed = useCourierDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
   const chosen = useCourierViewChoice(chatId) !== null;
-  if (!courierChat || !viewSelectable(history, chosen)) return "hidden";
+  if (!courierChat || keepsWholeText || !viewSelectable(history, chosen))
+    return "hidden";
   if (detailed || history?.state !== "unfolded") return "enabled";
   return bot ? "disabled" : "hidden";
 }

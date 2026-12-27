@@ -1,5 +1,11 @@
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
+  classifiableChat,
+  settledTaskChatRole,
+  type TaskChatCensus,
+  type TaskChatSource,
+} from "@/lib/bots-in-tasks/classify-task-chat";
+import {
   TILE_KIND_PUBLISHED_CHAT,
   TILE_KIND_SNAPSHOT_DIFF,
 } from "@/stores/epics/canvas/tile-kinds";
@@ -21,6 +27,18 @@ export function knownChatOwnerMismatch(
   );
 }
 
+interface ThreadOfBot {
+  readonly threadOf: string | null | undefined;
+  readonly hostId: string | null;
+  readonly userId: string | null;
+}
+
+interface ThreadParent {
+  readonly id: string;
+  readonly hostId: string | null;
+  readonly userId: string | null;
+}
+
 /**
  * Whether the task panel lists `thread` under `bot`: the thread names the bot,
  * and their known owners agree. Their computers may differ, since a bot and
@@ -29,18 +47,27 @@ export function knownChatOwnerMismatch(
  * one rule, so a reveal is offered exactly where the list has the row.
  */
 export function threadListedUnderBot(
-  thread: {
-    readonly threadOf: string | null | undefined;
-    readonly hostId: string | null;
-    readonly userId: string | null;
-  },
-  bot: {
-    readonly id: string;
-    readonly hostId: string | null;
-    readonly userId: string | null;
-  },
+  thread: ThreadOfBot,
+  bot: ThreadParent,
 ): boolean {
   return thread.threadOf === bot.id && !knownChatOwnerMismatch(thread, bot);
+}
+
+/**
+ * Whether `thread` stands under `parent`, a worker: its bot was made one, and
+ * the thread stays under it. The task panel lists such a thread as a row of
+ * its own, also before anyone has written in it, since nothing else leads to
+ * it, and whether or not the worker is archived.
+ */
+export function threadStandsUnderWorker(
+  thread: ThreadOfBot,
+  parent: ThreadParent & TaskChatSource,
+  census: TaskChatCensus,
+): boolean {
+  return (
+    threadListedUnderBot(thread, parent) &&
+    settledTaskChatRole(classifiableChat(parent), census) === "agent"
+  );
 }
 
 /**

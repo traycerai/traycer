@@ -1,7 +1,10 @@
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import { chatSearchMatcher } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
-import { threadWritten } from "@/components/task-bots/chat-authority";
+import {
+  threadStandsUnderWorker,
+  threadWritten,
+} from "@/components/task-bots/chat-authority";
 import {
   awaitsParentKind,
   censusOf,
@@ -26,7 +29,8 @@ export type TaskSearchSubject =
   | {
       readonly kind: "thread";
       readonly chat: TaskChatRow;
-      readonly bot: TaskChatRow;
+      /** `null` for a thread that stands under a worker. */
+      readonly bot: TaskChatRow | null;
     }
   /** Started under `bot` or under one of its threads, at any depth. */
   | {
@@ -107,8 +111,8 @@ export interface TaskSearchIndex {
 
 /**
  * Titles are read from what the panel lists: chats that are not archived
- * unless `showArchived`, threads someone has written in, and teammates' bots
- * and threads.
+ * unless `showArchived`, threads someone has written in or whose bot is a
+ * worker now, and teammates' bots and threads.
  */
 export function taskSearchIndex(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
@@ -271,7 +275,12 @@ function titleCandidates(
     if (chat.archivedAt !== null && !input.showArchived) continue;
     const subject = subjects.get(chat.id);
     if (subject === undefined) continue;
-    if (subject.kind === "thread" && !threadWritten(chat)) continue;
+    if (
+      subject.kind === "thread" &&
+      subject.bot !== null &&
+      !threadWritten(chat)
+    )
+      continue;
     candidates.set(chat.id, subject);
   }
   for (const bot of input.teammates) {
@@ -321,7 +330,7 @@ function isOwnSubject(subject: TaskSearchSubject): boolean {
 
 /**
  * Where each of the task's chats sits in the Bots panel: a listed bot, a
- * thread of one, an agent under one, or nowhere in it.
+ * thread of one or of a worker, an agent under one, or nowhere in it.
  */
 function taskSearchSubjects(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
@@ -364,8 +373,22 @@ function taskSearchSubjects(input: {
     return null;
   };
   const subjects = new Map<string, TaskSearchSubject>();
+  const standsUnderWorker = (chat: TaskChatRow): boolean => {
+    const parent =
+      chat.threadOf === null ? undefined : byId.get(chat.threadOf);
+    return (
+      parent !== undefined &&
+      chat.archivedAt === null &&
+      threadStandsUnderWorker(chat, parent, census)
+    );
+  };
   for (const { chat, role } of placed) {
-    subjects.set(chat.id, subjectOf(chat, role, listedBotOf(chat)));
+    subjects.set(
+      chat.id,
+      role === "thread" && standsUnderWorker(chat)
+        ? { kind: "thread", chat, bot: null }
+        : subjectOf(chat, role, listedBotOf(chat)),
+    );
   }
   return subjects;
 }

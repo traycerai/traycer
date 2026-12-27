@@ -887,6 +887,22 @@ export function effectiveChatRole(
 }
 
 /**
+ * Whether the history that a change of role writes is still to come once
+ * `next` is in force. The computer keeps the text of a former worker by
+ * stating it `unfolded`, in a word of its own that can follow the role's.
+ */
+function historyIsDueWith(
+  next: ChatRoleFact,
+  before: Pick<ChatSessionState, "chatRole" | "history" | "historyIsDue">,
+): boolean {
+  return (
+    (next.kind === "bot" || next.kind === "thread") &&
+    before.history?.value.state === "new" &&
+    (before.historyIsDue || before.chatRole.kind === "agent")
+  );
+}
+
+/**
  * Derives `{ chatRole, accessVerdict, publication }` on a `< 1.63` stream from
  * the snapshot's own `access` and `personWrite` (`1.52–1.62`) facts plus the
  * complete-handshake check (`hostRunsOlderTraycer`, lacking
@@ -2534,6 +2550,13 @@ export interface ChatSessionState {
    * (before the first snapshot, on a host below `1.64`, or on a published copy).
    */
   readonly history: ChatRevisionedHistoryFact | null;
+  /**
+   * The chat stopped being a worker on this connection, and the history of
+   * that change has not come yet. Until it has, `history` says nothing of
+   * whether the text of the worker stays on the screen. Over with the next
+   * word on the history, a snapshot's too.
+   */
+  readonly historyIsDue: boolean;
   /**
    * The `history.revision` a person's `retryHistoryBackfill` press was sent
    * from, until an advanced revision arrives or the connection drops; `null`
@@ -9225,14 +9248,18 @@ function buildChatSessionStore(
 
     const nextSnapshotHistory = (snapshot: {
       readonly history?: ChatRevisionedHistoryFact;
-    }): {
-      readonly history: ChatRevisionedHistoryFact | null;
-      readonly retryingHistoryFromRevision: number | null;
-    } => {
+    }): Pick<
+      ChatSessionState,
+      "history" | "historyIsDue" | "retryingHistoryFromRevision"
+    > => {
       const incoming = snapshot.history ?? null;
       if (historyConnectionEpoch !== connectionEpoch) {
         historyConnectionEpoch = connectionEpoch;
-        return { history: incoming, retryingHistoryFromRevision: null };
+        return {
+          history: incoming,
+          historyIsDue: false,
+          retryingHistoryFromRevision: null,
+        };
       }
       const current = get().history;
       const retrying = get().retryingHistoryFromRevision;
@@ -9241,10 +9268,15 @@ function buildChatSessionStore(
         incoming !== null &&
         incoming.revision < current.revision
       ) {
-        return { history: current, retryingHistoryFromRevision: retrying };
+        return {
+          history: current,
+          historyIsDue: get().historyIsDue,
+          retryingHistoryFromRevision: retrying,
+        };
       }
       return {
         history: incoming,
+        historyIsDue: false,
         retryingHistoryFromRevision:
           incoming === null ||
           (retrying !== null && incoming.revision > retrying)
@@ -16127,6 +16159,7 @@ function buildChatSessionStore(
         }
         set((state) => ({
           chatRole: frame.chatRole,
+          historyIsDue: historyIsDueWith(frame.chatRole, state),
           accessVerdict: frame.accessVerdict,
           publication: frame.publication,
           // The frame carries no `access`: an `unavailable` verdict here
@@ -16155,6 +16188,7 @@ function buildChatSessionStore(
         historyConnectionEpoch = connectionEpoch;
         set((state) => ({
           history: frame.history,
+          historyIsDue: false,
           retryingHistoryFromRevision:
             state.retryingHistoryFromRevision !== null &&
             frame.history.revision > state.retryingHistoryFromRevision
@@ -19065,6 +19099,7 @@ function buildChatSessionStore(
       accessVerdictEpoch: null,
       subscriberMayAct: null,
       history: null,
+      historyIsDue: false,
       retryingHistoryFromRevision: null,
       codexGoal: null,
       fallbackChoiceLease: null,

@@ -138,7 +138,9 @@ export function droppedTaskChatTileRef(
 function draggedRowOpens({ handle, state, chat }: LiveDraggedChat): boolean {
   const list = taskPanelChatList(state, chat.id);
   return (
-    (list === "bots" || list === "threads") &&
+    (list === "bots" ||
+      list === "threads" ||
+      list === "threads-of-workers") &&
     taskRowChatOpens(chat, readChatPowers(handle, chat.id, chat.hostId))
   );
 }

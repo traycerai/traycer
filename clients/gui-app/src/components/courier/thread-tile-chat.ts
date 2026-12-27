@@ -61,7 +61,7 @@ export function threadMatchesTile(
  * The bot of the thread the tile shows, when the task holds that thread as
  * the tile's chat ({@link threadMatchesTile}) and holds its bot with no known
  * owner of the two that differs: the bot the header's bot button opens. `null`
- * otherwise.
+ * otherwise, also when that bot is a worker now.
  */
 export function tileThreadBot(
   state: Pick<OpenEpicState, "chats">,
@@ -82,7 +82,9 @@ export function tileThreadBot(
   const botChatId = thread.threadOf;
   if (botChatId === undefined || !Object.hasOwn(chats, botChatId)) return null;
   const bot = chats[botChatId];
-  return knownChatOwnerMismatch(thread, bot) ? null : bot;
+  return bot.chatKind === "agent" || knownChatOwnerMismatch(thread, bot)
+    ? null
+    : bot;
 }
 
 /**

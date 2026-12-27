@@ -10,7 +10,9 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { TeamEpicPersonalLine } from "@/components/chat/composer/team-epic-personal-line";
+import { handComposerFocusTo } from "@/lib/composer/composer-focus-handover";
 import {
+  createContext,
   memo,
   useCallback,
   useContext,
@@ -18,8 +20,10 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Lock, X } from "lucide-react";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -362,6 +366,11 @@ export interface ChatLowerAccessState {
    * their own gates.
    */
   readonly messageInput: boolean;
+  /**
+   * The box is closed, and the chat's computer still takes an answer: it has
+   * yet to make a worker of the chat the task's list already has as one.
+   */
+  readonly questionStaysOpen?: boolean;
   /** True while an open connection awaits its own snapshot's access verdict. */
   readonly accessPending: boolean;
   /** Re-subscribes the chat stream to refresh an unconfirmed or unavailable verdict. */
@@ -1559,8 +1568,54 @@ const ChatComposerRegion = memo(function ChatComposerRegion(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
-  return <ComposerSurface model={model} layout={layout} />;
+  const regionRef = useRef<HTMLDivElement>(null);
+  const onLeave = useFocusAcrossClosing(
+    regionRef,
+    model.composer.nodeId,
+    model.access.messageInput,
+  );
+  return (
+    <div ref={regionRef} className="contents">
+      <BoxOrBarLeavesContext value={onLeave}>
+        <ComposerSurface model={model} layout={layout} />
+      </BoxOrBarLeavesContext>
+    </div>
+  );
 });
+
+/** What the message box, and the bar in its place, call as they go. */
+const BoxOrBarLeavesContext = createContext<() => void>(() => undefined);
+
+/**
+ * Takes the focus along when the message box gives way to the bar or comes
+ * back in its place: to the box, or to the bar itself rather than one of its
+ * buttons, which a key typed for the box would press.
+ */
+function useFocusAcrossClosing(
+  regionRef: RefObject<HTMLDivElement | null>,
+  chatId: string,
+  boxOpen: boolean,
+): () => void {
+  const leftFocusedRef = useRef(false);
+  const boxWasOpenRef = useRef(boxOpen);
+  useLayoutEffect(() => {
+    const leftFocused =
+      leftFocusedRef.current && document.activeElement === document.body;
+    const turned = boxWasOpenRef.current !== boxOpen;
+    leftFocusedRef.current = false;
+    boxWasOpenRef.current = boxOpen;
+    if (!leftFocused || !turned) return;
+    if (boxOpen) handComposerFocusTo(chatId);
+    else
+      regionRef.current
+        ?.querySelector<HTMLElement>("[data-read-only-notice]")
+        ?.focus();
+  });
+  return useCallback(() => {
+    leftFocusedRef.current =
+      regionRef.current?.contains(document.activeElement) === true;
+  }, [regionRef]);
+}
 
 /**
  * What takes the composer's place: the chat's state line (with the pool's
@@ -1639,13 +1694,17 @@ function poolActionsExplanation(
 /**
  * Whether the pending question's Answer and Skip are open: the chat's own
  * powers allow acting AND its message box is open. A chat the host keeps
- * read-only for a person refuses an answer, so the card follows the box.
+ * read-only for a person refuses an answer, so the card follows the box, save
+ * for a box that closed before the host refuses anything.
  */
 function interviewAnswerable(access: {
   readonly canAct: boolean;
   readonly messageInput: boolean;
+  readonly questionStaysOpen?: boolean;
 }): boolean {
-  return access.canAct && access.messageInput;
+  return (
+    access.canAct && (access.messageInput || access.questionStaysOpen === true)
+  );
 }
 
 /** Keep an in-progress word in the editor before pool actions replace it. */
@@ -2020,6 +2079,8 @@ function AgentChatNotice(props: {
   readonly onRetryAccess: (() => void) | undefined;
 }): ReactNode {
   const { turn } = props;
+  const onLeave = useContext(BoxOrBarLeavesContext);
+  useLayoutEffect(() => onLeave, [onLeave]);
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
   const chatKind = useTileChatTitleKind();
@@ -2656,6 +2717,8 @@ function LiveChatComposer(props: {
     report(true);
     return () => report(false);
   }, [report]);
+  const onLeave = useContext(BoxOrBarLeavesContext);
+  useLayoutEffect(() => onLeave, [onLeave]);
   const tabHostId = useTabHostId();
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
@@ -2950,7 +3013,9 @@ function ReadOnlyComposerNotice(props: {
       data-mobile-shell-touch-scope=""
       // A container, so the worker's Message bot can take a row of its own in
       // a narrow bar whatever the window's width.
-      className="@container/read-only-notice flex flex-wrap items-start gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
+      data-read-only-notice=""
+      tabIndex={-1}
+      className="@container/read-only-notice flex flex-wrap items-start gap-2 rounded-md outline-none border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
     >
       {/* The same lock the sidebar row and tab strip mark read-only chats
           with, aligned to the first line of a notice that can wrap. */}

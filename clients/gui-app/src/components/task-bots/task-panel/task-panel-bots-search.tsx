@@ -1098,7 +1098,9 @@ function ownKindLine(
     case "bot":
       return null;
     case "thread":
-      return `Thread · ${displayTitle(subject.bot.title, "bot")}`;
+      return subject.bot === null
+        ? KIND_LABEL.thread
+        : `Thread · ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
       return `${nestedKindLabel(subject.chat)} · ${displayTitle(subject.bot.title, "bot")}`;
   }
@@ -1114,7 +1116,9 @@ function ownKindLabel(
     case "bot":
       return "Bot";
     case "thread":
-      return `Thread of ${displayTitle(subject.bot.title, "bot")}`;
+      return subject.bot === null
+        ? KIND_LABEL.thread
+        : `Thread of ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
       return `${nestedKindLabel(subject.chat)} of ${displayTitle(subject.bot.title, "bot")}`;
   }

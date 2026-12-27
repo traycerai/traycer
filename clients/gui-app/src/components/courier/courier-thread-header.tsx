@@ -34,6 +34,8 @@ import { connectorProviderLabel } from "@traycer/protocol/environment/connector-
 const BOT_NAME_FALLBACK = "Bot";
 
 interface ThreadHeaderFacts {
+  /** The thread stands under a worker, which the header does not name. */
+  readonly isUnderWorker: boolean;
   readonly botChatId: string;
   readonly botName: string;
   readonly botAvailable: boolean;
@@ -45,7 +47,7 @@ interface ThreadHeaderFacts {
 
 /**
  * The line over a thread: its bot, which opens the bot's chat, and the
- * thread's title. A thread started from another thread names the whole way
+ * thread's title; the title alone while its bot is a worker. A thread started from another thread names the whole way
  * there ({@link CourierThreadPathRow}). Nothing for any other chat. The
  * thread's Detailed view eye is under its composer, as every chat's is.
  */
@@ -117,41 +119,45 @@ export function CourierThreadHeader(props: {
       // on a narrow tile instead of being squeezed beside a long name.
       className="@container/thread-header flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm"
     >
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        aria-label={`Open ${facts.botName}`}
-        disabled={!facts.botAvailable}
-        // `shrink` undoes the button's own `shrink-0` and the cap leaves the
-        // thread's title room, so a long bot name truncates.
-        className="min-w-0 max-w-1/2 shrink"
-        onClick={() => {
-          openBotChat({
-            taskId,
-            threadChatId: chatId,
-            botChatId: facts.botChatId,
-            sessionHostId,
-            owner,
-            instanceId,
-          });
-        }}
-      >
-        {facts.botAvailable ? (
-          <BotMascot
-            chatId={facts.botChatId}
-            appearance={facts.botAppearance}
-            taskId={null}
+      {facts.isUnderWorker ? null : (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={`Open ${facts.botName}`}
+            disabled={!facts.botAvailable}
+            // `shrink` undoes the button's own `shrink-0` and the cap leaves the
+            // thread's title room, so a long bot name truncates.
+            className="min-w-0 max-w-1/2 shrink"
+            onClick={() => {
+              openBotChat({
+                taskId,
+                threadChatId: chatId,
+                botChatId: facts.botChatId,
+                sessionHostId,
+                owner,
+                instanceId,
+              });
+            }}
+          >
+            {facts.botAvailable ? (
+              <BotMascot
+                chatId={facts.botChatId}
+                appearance={facts.botAppearance}
+                taskId={null}
+              />
+            ) : (
+              <MessagesSquare className="size-3.5" aria-hidden />
+            )}
+            <span className="truncate">{facts.botName}</span>
+          </Button>
+          <ChevronRight
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
           />
-        ) : (
-          <MessagesSquare className="size-3.5" aria-hidden />
-        )}
-        <span className="truncate">{facts.botName}</span>
-      </Button>
-      <ChevronRight
-        className="size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden
-      />
+        </>
+      )}
       <ThreadTitle facts={facts} vendorUrl={vendorUrl} />
       {start === "removed" ? <DeletedMessageNote /> : null}
     </div>
@@ -272,6 +278,7 @@ function threadHeaderFacts(
     candidateBot !== null && knownChatOwnerMismatch(chat, candidateBot);
   const bot = ownerMismatch ? null : candidateBot;
   return {
+    isUnderWorker: bot?.chatKind === "agent",
     botChatId,
     botName: bot === null ? BOT_NAME_FALLBACK : displayTitle(bot.title, "bot"),
     botAvailable: bot !== null,

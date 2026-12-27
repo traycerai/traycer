@@ -61,7 +61,7 @@ export function ManagedThreadRow(props: {
   readonly chatTitle: string;
   /** The title the row shows, which the "…" and the confirmation name it by. */
   readonly displayTitle: string;
-  readonly className: string;
+  readonly className: string | null;
   readonly children: ReactNode;
 }): ReactNode {
   const { epicId, tabId, chatId, displayTitle } = props;
