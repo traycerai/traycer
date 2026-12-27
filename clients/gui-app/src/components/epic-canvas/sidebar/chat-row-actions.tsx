@@ -79,6 +79,7 @@ import {
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   describeTreeDeleteDisclosure,
@@ -919,6 +920,7 @@ export function useChatRowManage(args: {
   const renameChat = useEpicRenameChat();
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
 
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   // What this row's default delete dialog says about agents nested under it (they
   // are kept and move to the top level), subscribed to its ANSWER rather than
   // to the record list it is computed from.
@@ -941,7 +943,14 @@ export function useChatRowManage(args: {
     useShallow((state: OpenEpicState) =>
       describeTreeDeleteDisclosure({
         tree: state.tree,
-        kind: "agent",
+        kind:
+          confirmDeleteOpen &&
+          Object.hasOwn(state.tree.childrenByParent, nodeId) &&
+          state.tree.childrenByParent[nodeId].every(
+            (id) => chatTitleKindIn(state, id) === "agent",
+          )
+            ? "thread"
+            : "agent",
         includeNestedAgents: false,
         nodeIds: [nodeId],
         nestedAgentsKnown: selectNestedAgentsKnown(state),
@@ -953,7 +962,6 @@ export function useChatRowManage(args: {
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
 
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   // The confirmation is this row's own state. A list that virtualizes its
   // rows pins the row while it is open (`deletion.open`). One that loses the
   // right to delete while it is open (a demotion, a lost connection) closes.
