@@ -29,6 +29,7 @@ import {
   openNeedsApproval,
   querySelectionBar,
   selectionBar,
+  shownOne,
 } from "./skill-store-test-support";
 import {
   newSkillProposal,
@@ -810,7 +811,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     expect(needsApprovalRowButton(strip, "alpha", false)).toBeTruthy();
   });
 
-  it("keeps competing Accept and Decline disabled until the comparison redraws against a newer shared version", async () => {
+  it("keeps competing Approve and Decline off, on the comparison before, until the one against a newer shared version is drawn", async () => {
     const competing = competingImportedSkill({ reviewer: true });
     const shell = shellWithSettlement([competing]);
     shell.addVersion(
@@ -858,23 +859,27 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         });
       });
 
+      // The new comparison is on its way, out of sight.
+      await waitFor(() =>
+        expect(within(dialog).getAllByTestId("diff-patch")).toHaveLength(2),
+      );
+      // The one before stays on screen, and nothing on it can be decided.
+      expect(
+        shownOne(within(dialog).getAllByTestId("diff-patch")).textContent,
+      ).not.toContain("Updated team text for copy-review.");
+      for (const name of ["Approve Release bot's", "Decline both"]) {
+        const button = within(dialog).getByRole("button", { name });
+        expect(button.getAttribute("aria-disabled")).toBe("true");
+        await user.click(button);
+      }
+      expect(shell.writes()).toEqual([]);
+
+      act(() => releaseDraw());
       await waitFor(() =>
         expect(within(dialog).getByTestId("diff-patch").textContent).toContain(
           "Updated team text for copy-review.",
         ),
       );
-      expect(
-        within(dialog)
-          .getByRole("button", { name: "Approve Release bot's" })
-          .hasAttribute("disabled"),
-      ).toBe(true);
-      expect(
-        within(dialog)
-          .getByRole("button", { name: "Decline both" })
-          .hasAttribute("disabled"),
-      ).toBe(true);
-
-      act(() => releaseDraw());
       await waitFor(() => {
         expect(
           within(dialog)

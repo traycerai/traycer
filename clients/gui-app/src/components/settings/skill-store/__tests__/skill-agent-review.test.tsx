@@ -42,6 +42,7 @@ import {
   REVIEW_ALL_NAME,
   selectionBar,
 } from "./skill-store-test-support";
+import { holdDrawing } from "./diff-drawing-gate";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
 const routerNavigation = vi.hoisted(() => ({
@@ -649,6 +650,36 @@ describe("Review with an agent and Merge with an agent", () => {
       expectFolderlessDraft("personal-active", ATTACHED_PROMPT, attached);
     },
   );
+
+  it("starts no chat from a review's agent button while the next change is on its way", async () => {
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: false,
+      ownSandbox: "none",
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await openNeedsApproval();
+    await user.click(needsApprovalRowButtons(strip, false)[0]);
+    const review = await screen.findByRole("dialog", { name: "deploy" });
+    const agent = () =>
+      within(review).getByRole("button", { name: "Review with an agent" });
+    await waitFor(() =>
+      expect(agent().getAttribute("aria-disabled")).toBeNull(),
+    );
+    // The next is compared and not yet drawn, so this one stays.
+    const draw = holdDrawing();
+
+    await user.click(
+      within(review).getByRole("button", { name: "Next change" }),
+    );
+
+    expect(screen.getByRole("dialog", { name: "deploy" })).toBe(review);
+    expect(agent().getAttribute("aria-disabled")).toBe("true");
+    await user.click(agent());
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    draw();
+  });
 
   it("launches the same folderless selected-skills prompt from the bulk confirmation dialog", async () => {
     seedMixedFleet({
