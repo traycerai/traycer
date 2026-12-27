@@ -186,6 +186,26 @@ describe("SO3: the folder new skills go to", () => {
     },
   );
 
+  it("leaves the keyboard on the open tab when its row goes while the window is open", async () => {
+    const shell = shellRaisingIn(null);
+    const { harness } = await openSources(shell, "admin");
+    const user = userEvent.setup();
+    await openFolder(user);
+    // Somebody else stops following it.
+    shell.repositories = [];
+    shell.newSkillsIn = null;
+
+    await act(() => harness.queryClient.invalidateQueries());
+
+    await closed();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByRole("tab", { name: "Sources" }),
+      );
+    });
+    expect(settingsSent(shell)).toEqual([]);
+  });
+
   it("sends nothing for a folder left as it was, also where another admin chose one meanwhile", async () => {
     const shell = shellRaisingIn("team/skills");
     const { harness } = await openSources(shell, "admin");
