@@ -101,6 +101,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
    * re-keys the stream to a fresh id before re-opening it.
    */
   private currentStreamId: number;
+  private readChatVisibility: (() => boolean) | undefined;
   readonly method: string;
   readonly qos: QosClassValue;
   private readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
@@ -165,6 +166,20 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
 
   get streamId(): number {
     return this.currentStreamId;
+  }
+
+  setChatVisibilityReader(read: (() => boolean) | undefined): void {
+    this.readChatVisibility = read;
+  }
+
+  isVisibleChat(): boolean {
+    if (this.method !== "chat.subscribe" || this.disposed) return false;
+    try {
+      return this.readChatVisibility?.() === true;
+    } catch {
+      // A stale view must never block recovery of this or any other stream.
+      return false;
+    }
   }
 
   captureFirstSubscribeDial(capture: StreamDialCapture): void {

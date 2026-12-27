@@ -5687,11 +5687,12 @@ function buildChatSessionStore(
   let seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"] = () =>
     undefined;
 
+  const isChatVisible = (): boolean =>
+    Array.from(surfaceVisibility.values()).some((value) => value);
+
   const pushSurfaceVisibility = (): void => {
     if (flushLease === null) return;
-    const visible =
-      surfaceVisibility.size === 0 ||
-      Array.from(surfaceVisibility.values()).some((value) => value);
+    const visible = surfaceVisibility.size === 0 || isChatVisible();
     flushLease.setVisible(visible);
     transcripts?.setVisible(visible);
   };
@@ -18607,7 +18608,12 @@ function buildChatSessionStore(
         callbacks.applyStatus(event, poolCopyRefusal);
       };
       return {
-        onOpenStream: openTiming?.bind,
+        onOpenStream: (stream) => {
+          openTiming?.bind(stream);
+          stream.setChatVisibilityReader?.(
+            () => streamGuard.isCurrent(streamGeneration) && isChatVisible(),
+          );
+        },
         // Mux can send SUBSCRIBE again while still reporting reconnecting.
         onSubscribeAttempt: guarded(() => {
           awaitingRetryAfterRefusal = false;

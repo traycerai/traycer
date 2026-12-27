@@ -333,6 +333,12 @@ interface ProtocolChainHarness {
 }
 
 class ProtocolMockStreamSession implements IStreamSession {
+  readChatVisibility: (() => boolean) | undefined;
+
+  setChatVisibilityReader(read: (() => boolean) | undefined): void {
+    this.readChatVisibility = read;
+  }
+
   private statusChangeHandler: StatusChangeHandler | null = null;
 
   onServerFrame(_handler: ServerFrameHandler): void {
@@ -13246,6 +13252,27 @@ describe("blockDelta coalescing", () => {
 });
 
 describe("surface visibility rollup", () => {
+  it("reports only known visible surfaces to the live chat stream", () => {
+    const { handle, session } = createProtocolChainHarness({
+      major: 1,
+      minor: 12,
+    });
+    try {
+      const read = session.readChatVisibility;
+      if (!read) throw new Error("missing chat visibility reader");
+      expect(read()).toBe(false);
+      handle.setSurfaceVisibility("a", false);
+      handle.setSurfaceVisibility("b", true);
+      expect(read()).toBe(true);
+      handle.clearSurfaceVisibility("b");
+      expect(read()).toBe(false);
+      handle.clearSurfaceVisibility("a");
+      expect(read()).toBe(false);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it("rolls per-surface reports up to visible-if-any, defaulting to visible", () => {
     const reported: boolean[] = [];
     const coordinator: StreamFlushCoordinator = {

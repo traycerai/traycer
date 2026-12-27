@@ -15785,6 +15785,271 @@ describe("RemoteSession refused attach grant", () => {
   );
 });
 
+function startSession(): {
+  readonly relay: FakeRelayHost;
+  readonly session: RemoteSession<
+    VersionedRpcRegistry,
+    VersionedStreamRpcRegistry
+  >;
+  readonly streamClient: RemoteStreamClient<
+    VersionedRpcRegistry,
+    typeof hostStreamRpcRegistry
+  >;
+} {
+  const relay = new FakeRelayHost();
+  relay.streamManifest = buildStreamManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+  const session = new RemoteSession({
+    ...buildSessionOptions(
+      relay,
+      new MutableBearerLease("valid-token", "user-1"),
+      null,
+    ),
+    streamRegistry: hostStreamRpcRegistry,
+  });
+  const streamClient = new RemoteStreamClient<
+    VersionedRpcRegistry,
+    typeof hostStreamRpcRegistry
+  >(session);
+  session.start();
+  return { relay, session, streamClient };
+}
+
+describe("RemoteSession: visible chats on relay rebuild", () => {
+  it(
+    "opens both visible panes first in one turn with the same declarations and checks",
+    async () => {
+      const { relay, session } = startSession();
+      try {
+        const claims: string[] = [];
+        const checks: string[] = [];
+        const frames = vi.spyOn(relay.received, "arrived");
+        const declarations = (): string[] =>
+          frames.mock.calls
+            .filter(([message]) => message.type === MuxFrameType.SUBSCRIBE)
+            .map(([message]) => JSON.stringify(message));
+        const chat = (chatId: string) =>
+          session.subscribeWithParamsProvider(
+            "chat.subscribe",
+            Object.assign(() => ({ epicId: "e", chatId }), {
+              claimDeclaration: () => {
+                claims.push(chatId);
+                return true;
+              },
+              declarationStillAuthorized: () => {
+                checks.push(chatId);
+                return true;
+              },
+            }),
+          );
+        const hidden = chat("hidden");
+        const drafts = session.subscribe("drafts.subscribe", {});
+        const left = chat("left");
+        const other = chat("other");
+        const right = chat("right");
+        const readDraft = vi.fn(() => true);
+        drafts.setChatVisibilityReader?.(readDraft);
+        let shown = false;
+        let sameTurn: string[] = [];
+        const readLeft = vi.fn(() => {
+          queueMicrotask(() => {
+            sameTurn = claims.slice();
+          });
+          return shown;
+        });
+        left.setChatVisibilityReader?.(readLeft);
+        right.setChatVisibilityReader?.(() => true);
+        hidden.setChatVisibilityReader?.(() => !shown);
+        await relay.received.next(subscribeOf(right));
+        const initial = declarations();
+        expect(initial).toHaveLength(5);
+        expect(claims).toEqual(["hidden", "left", "other", "right"]);
+        expect(readLeft).not.toHaveBeenCalled();
+        const initialChecks = checks.splice(0);
+        expect(new Set(initialChecks)).toEqual(new Set(claims));
+        claims.length = 0;
+        frames.mockClear();
+
+        // Switch panes during the outage. No new subscription is needed.
+        const rebuilt = relay.received.next(subscribeOf(other));
+        relay.dropCurrentConnection();
+        shown = true;
+        await rebuilt;
+        expect(readLeft).toHaveBeenCalledTimes(1);
+        expect(readDraft).not.toHaveBeenCalled();
+        expect(sameTurn).toEqual(["left", "right", "hidden", "other"]);
+        expect(checks.sort()).toEqual(initialChecks.sort());
+        expect(declarations()).toEqual([
+          initial[2],
+          initial[4],
+          initial[0],
+          initial[1],
+          initial[3],
+        ]);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it.each(["absent", "hidden"])(
+    "preserves insertion order with visibility %s",
+    async (visibility) => {
+      const { relay, session } = startSession();
+      try {
+        const a = session.subscribe("chat.subscribe", {
+          epicId: "e",
+          chatId: "a",
+        });
+        session.subscribe("drafts.subscribe", {});
+        const b = session.subscribe("chat.subscribe", {
+          epicId: "e",
+          chatId: "b",
+        });
+        if (visibility === "hidden") {
+          a.setChatVisibilityReader?.(() => false);
+          b.setChatVisibilityReader?.(() => false);
+        }
+        await relay.received.next(subscribeOf(b));
+        const original = relay.subscribeStreamIds.slice();
+        const rebuilt = relay.received.next(subscribeOf(b));
+        relay.dropCurrentConnection();
+        await rebuilt;
+        expect(relay.subscribeStreamIds.slice(3)).toEqual(original);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "keeps a throwing reader in place and skips a chat closed during the scan",
+    async () => {
+      const { relay, session } = startSession();
+      try {
+        const stale = session.subscribe("chat.subscribe", {
+          epicId: "e",
+          chatId: "stale",
+        });
+        const closed = session.subscribe("chat.subscribe", {
+          epicId: "e",
+          chatId: "closed",
+        });
+        const visible = session.subscribe("chat.subscribe", {
+          epicId: "e",
+          chatId: "visible",
+        });
+        stale.setChatVisibilityReader?.(() => {
+          throw new Error("view gone");
+        });
+        visible.setChatVisibilityReader?.(() => {
+          closed.close();
+          return true;
+        });
+        await relay.received.next(subscribeOf(visible));
+        const [first, , last] = relay.subscribeStreamIds;
+        const rebuilt = relay.received.next(subscribeOf(stale));
+        relay.dropCurrentConnection();
+        await rebuilt;
+        expect(relay.subscribeStreamIds.slice(3)).toEqual([last, first]);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "delivers a hidden approval and question after a second drop during recovery",
+    async () => {
+      const { relay, session } = startSession();
+      try {
+        const params = { epicId: "e", chatId: "hidden" };
+        const hidden = session.subscribe("chat.subscribe", params);
+        const visible = session.subscribe("chat.subscribe", {
+          epicId: "e",
+          chatId: "shown",
+        });
+        visible.setChatVisibilityReader?.(() => true);
+        const delivered = Promise.withResolvers<void>();
+        const kinds: string[] = [];
+        hidden.onServerFrame((frame) => {
+          kinds.push(frame.kind);
+          if (frame.kind === "requestOpened") delivered.resolve();
+        });
+        await relay.received.next(subscribeOf(visible));
+        const [behind, ahead] = relay.subscribeStreamIds;
+        if (behind === undefined) throw new Error("missing hidden chat");
+        const firstOpen = relay.received.next(subscribeOf(visible));
+        relay.dropCurrentConnection();
+        await firstOpen;
+        const recovered = relay.received.next(
+          (message) =>
+            relay.openBearers.length === 3 && subscribeOf(hidden)(message),
+        );
+        relay.dropCurrentConnection();
+        await recovered;
+        expect(relay.subscribeStreamIds.slice(-2)).toEqual([ahead, behind]);
+        const head = { ...params, hasBinaryPayload: false };
+        await relay.sendStreamFrame(
+          behind,
+          {
+            ...head,
+            kind: "approvalRequested",
+            approval: {
+              approvalId: "a",
+              toolName: "bash",
+              description: "Run",
+              input: null,
+              requestedAt: 1000,
+            },
+          },
+          null,
+          QosClass.INTERACTIVE,
+        );
+        await relay.sendStreamFrame(
+          behind,
+          {
+            ...head,
+            kind: "requestOpened",
+            request: {
+              id: "q",
+              blockId: "b",
+              responders: "owner",
+              settlement: null,
+              kind: "input",
+              payload: {
+                title: "Which file?",
+                fields: [
+                  {
+                    fieldId: "file",
+                    label: "File",
+                    type: "text",
+                    options: [],
+                    allowsCustomAnswer: true,
+                    pick: null,
+                  },
+                ],
+              },
+            },
+          },
+          null,
+          QosClass.INTERACTIVE,
+        );
+        await delivered.promise;
+        expect(kinds).toEqual(["approvalRequested", "requestOpened"]);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
 /**
  * The remote carrier reports `open` only with the host's first frame, while
  * the SUBSCRIBE went out earlier. These hosts receive the SUBSCRIBE and answer
@@ -15794,38 +16059,6 @@ describe("RemoteSession refused attach grant", () => {
  * reconnect sent has reached the relay before the list is read.
  */
 describe("RemoteSession: a start request sent and never answered", () => {
-  function startSession(): {
-    readonly relay: FakeRelayHost;
-    readonly session: RemoteSession<
-      VersionedRpcRegistry,
-      VersionedStreamRpcRegistry
-    >;
-    readonly streamClient: RemoteStreamClient<
-      VersionedRpcRegistry,
-      typeof hostStreamRpcRegistry
-    >;
-  } {
-    const relay = new FakeRelayHost();
-    relay.streamManifest = buildStreamManifest(
-      hostStreamRpcRegistry,
-      SERVES_EVERY_INSTALLED_MAJOR,
-    );
-    const session = new RemoteSession({
-      ...buildSessionOptions(
-        relay,
-        new MutableBearerLease("valid-token", "user-1"),
-        null,
-      ),
-      streamRegistry: hostStreamRpcRegistry,
-    });
-    const streamClient = new RemoteStreamClient<
-      VersionedRpcRegistry,
-      typeof hostStreamRpcRegistry
-    >(session);
-    session.start();
-    return { relay, session, streamClient };
-  }
-
   /** Every import start the relay received, as each one's session ids. */
   function sentSelections(relay: FakeRelayHost): string[][] {
     return relay.subscribeParams.map((params) =>

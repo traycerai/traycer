@@ -214,6 +214,8 @@ export interface StreamDialCapture {
 }
 
 export interface IStreamSession {
+  /** Local hint for reopening chat.subscribe after a relay session is lost. */
+  setChatVisibilityReader?(read: (() => boolean) | undefined): void;
   captureFirstSubscribeDial?(capture: StreamDialCapture): void;
   /** Method support from this session's current handshake, if exposed. */
   getHandshakeMethodSupport?(method: string): boolean | null;
