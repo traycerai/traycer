@@ -1621,7 +1621,7 @@ function EnvironmentListRow(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
+        "@container/env-row flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
         props.selected
           ? "bg-accent text-accent-foreground"
           : "hover:bg-accent/50",
@@ -1632,7 +1632,11 @@ function EnvironmentListRow(props: {
         data-testid={props.testId}
         aria-pressed={props.selected}
         onClick={props.onSelect}
-        className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+          props.localLabel !== null &&
+            "@max-[15rem]/env-row:grid @max-[15rem]/env-row:grid-cols-[auto_minmax(0,1fr)_auto] @max-[15rem]/env-row:gap-y-1",
+        )}
       >
         <span className={tileClass} aria-hidden>
           <EnvironmentRowIcon
@@ -1657,7 +1661,11 @@ function EnvironmentListRow(props: {
           </span>
         </span>
         {props.localLabel !== null ? (
-          <Badge variant="secondary" size="xs" className="shrink-0">
+          <Badge
+            variant="secondary"
+            size="xs"
+            className="@max-[15rem]/env-row:order-last @max-[15rem]/env-row:col-start-2 @max-[15rem]/env-row:col-end-4"
+          >
             {props.localLabel}
           </Badge>
         ) : null}

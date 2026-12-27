@@ -53,6 +53,8 @@ const params = new URLSearchParams(window.location.search);
 const PAGE = params.get("page") === "general" ? "general" : "hosts";
 const DENSITY = params.get("density") === "compact" ? "compact" : "relaxed";
 
+const duplicateNames = params.get("duplicates") === "1";
+
 const queryClient = createPageQueryClient();
 
 const runnerHost = new MockRunnerHost({
@@ -76,33 +78,36 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
 function computer(input: {
   readonly hostId: string;
   readonly name: string;
-  readonly isThisMac: boolean;
+  readonly isLocal: boolean;
   readonly isStillLocal: boolean;
   readonly online: boolean;
 }): HostListRowItem {
+  const computerLabel = duplicateNames ? "This computer" : "This Mac";
+  const localLabel = input.isLocal ? computerLabel : null;
+  const update = duplicateNames && input.isLocal;
   return {
     hostId: input.hostId,
     name: input.name,
     shortId: input.hostId.slice(0, 4),
-    isDuplicateName: false,
+    isDuplicateName: duplicateNames && !input.isStillLocal,
     displayLabel: input.name,
     kind: "computer",
     isStillLocal: input.isStillLocal,
-    localLabel: input.isThisMac ? "This Mac" : null,
-    platformLabel: "macOS",
+    localLabel,
+    platformLabel: duplicateNames ? "Linux" : "macOS",
     dotTone: input.online ? "online" : "offline",
     isOnline: input.online,
-    statusWord: null,
+    statusWord: duplicateNames ? localLabel : null,
     sandboxState: null,
     sandboxBucket: null,
     isAutomationSandbox: false,
     sandboxSummary: null,
     currentVersion: "2.0.0",
     desiredVersion: null,
-    latestAvailableVersion: null,
+    latestAvailableVersion: update ? "2.1.0" : null,
     updatesExternallyManaged: false,
     policyRoute: { kind: "registry" },
-    canUpdate: false,
+    canUpdate: update,
     isQueuedForUpdate: false,
     versionFacts: null,
     hasDifferences: false,
@@ -112,15 +117,15 @@ function computer(input: {
 const ENV_HOSTS: readonly HostListRowItem[] = [
   computer({
     hostId: "mac-1111",
-    name: "Studio-MacBook-Pro.local",
-    isThisMac: true,
+    name: duplicateNames ? "Dev" : "Studio-MacBook-Pro.local",
+    isLocal: true,
     isStillLocal: false,
     online: true,
   }),
   computer({
     hostId: "box-2222",
-    name: "build-box",
-    isThisMac: false,
+    name: duplicateNames ? "Dev" : "build-box",
+    isLocal: false,
     isStillLocal: false,
     online: true,
   }),
@@ -130,7 +135,7 @@ const STILL_LOCAL_HOSTS: readonly HostListRowItem[] = [
   computer({
     hostId: "old-3333",
     name: "old-laptop",
-    isThisMac: false,
+    isLocal: false,
     isStillLocal: true,
     online: false,
   }),

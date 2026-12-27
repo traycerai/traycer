@@ -439,7 +439,7 @@ function HostRowButton(props: {
       aria-current={props.selected ? "true" : undefined}
       onClick={props.onSelect}
       className={cn(
-        "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        "@container/host-row flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
         props.selected
           ? "bg-accent font-semibold text-accent-foreground"
           : "font-medium text-foreground/80 hover:bg-accent/60 hover:text-accent-foreground",
@@ -472,7 +472,15 @@ function HostRowButton(props: {
         )}
       </span>
       <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
-        {statusText === null ? null : <span>{statusText}</span>}
+        {statusText === null ? null : (
+          <span
+            className={cn(
+              statusText === host.localLabel && "@max-[14rem]/host-row:sr-only",
+            )}
+          >
+            {statusText}
+          </span>
+        )}
         {props.rightStatusOverride === null && host.canUpdate ? (
           <TooltipWrapper
             label={updateTip}
