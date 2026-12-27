@@ -244,6 +244,8 @@ import {
   rowsTakingPlace,
   takesNoPlace,
   refreshDeferredTurn,
+  retireRunningRows,
+  type RunningWrite,
   skeletonOrdinalByRowId,
   streamWindowMessage,
   touchTranscriptRange,
@@ -3648,6 +3650,32 @@ export const MAX_WATCHDOG_RESTREAMS_PER_EPOCH = 3;
  */
 export const MAX_PROVISIONAL_CATCH_UP_ROUNDS = 3;
 
+/** These writes replace one block or append one at the end of the turn. */
+function runningBlock(event: OpenRuntimeEvent): RunningWrite | null {
+  switch (event.type) {
+    case "text.delta":
+    case "text.completed":
+    case "reasoning.delta":
+    case "reasoning.completed":
+    case "command.completed":
+    case "tool_call.completed":
+    case "tool_call.errored":
+    case "tool_call.progress":
+    case "subagent.completed":
+    case "subagent.progress":
+    case "steer.submitted":
+      if (
+        "parentBlockId" in event &&
+        event.parentBlockId !== undefined &&
+        event.parentBlockId !== null
+      )
+        return null;
+      return event.blockId ? { blockId: event.blockId } : null;
+    default:
+      return null;
+  }
+}
+
 /**
  * Is this stream event evidence that the host wrote to the STREAMING turn?
  *
@@ -6645,6 +6673,8 @@ function buildChatSessionStore(
     }
 
     interface UnconfirmedColdWrite {
+      /** Missing after a rebase or a write whose dependencies are unknown. */
+      readonly missedBlocks?: readonly string[];
       readonly writeMark: number;
       readonly rounds: number;
       /** Exact row ordinals retired for this target, or `null` when unknown. */
@@ -6789,14 +6819,25 @@ function buildChatSessionStore(
       target: Map<string, UnconfirmedColdWrite>,
       id: string,
       writeMark: number,
+      missed: string | null,
     ): void => {
       const existing = target.get(id);
+      const previous = existing === undefined ? [] : existing.missedBlocks;
+      const known =
+        previous !== undefined && missed !== null && previous.length < 256
+          ? {
+              missedBlocks: previous.includes(missed)
+                ? previous
+                : [...previous, missed],
+            }
+          : {};
       if (
         existing === undefined ||
         (writeMark > existing.writeMark &&
           existing.rounds >= MAX_PROVISIONAL_CATCH_UP_ROUNDS)
       ) {
         setUnconfirmedColdWrite(target, id, {
+          ...known,
           writeMark,
           rounds: 0,
           pendingOrdinals: null,
@@ -6805,6 +6846,7 @@ function buildChatSessionStore(
         });
       } else if (writeMark > existing.writeMark) {
         setUnconfirmedColdWrite(target, id, {
+          ...known,
           writeMark,
           rounds: existing.rounds,
           pendingOrdinals: existing.pendingOrdinals,
@@ -6967,6 +7009,15 @@ function buildChatSessionStore(
       applyBufferedDeltaBatch(batch);
     };
 
+    // A delta can beat its echo. Even identical indexed bytes cannot
+    // certify a cold copy missing a write the store never applied.
+    const checkedRunningRows = (window: TranscriptWindow, turnId: string) => {
+      const cold = unconfirmedColdTurns.get(turnId);
+      if (cold !== undefined && cold.missedBlocks === undefined) return null;
+      return retireRunningRows(window, turnId, {
+        dropped: cold?.missedBlocks ?? [],
+      });
+    };
     const noteDroppedColdDelta = (
       entry: BufferedBlockDelta,
       incomingMessages: ReadonlyArray<OpenMessage>,
@@ -6977,6 +7028,7 @@ function buildChatSessionStore(
           unconfirmedColdMessages,
           entry.event.messageId,
           entry.writeMark,
+          null,
         );
         return;
       }
@@ -6991,12 +7043,14 @@ function buildChatSessionStore(
               unconfirmedColdTurns,
               owner.turnId,
               entry.writeMark,
+              null,
             );
           } else {
             recordUnconfirmedColdWrite(
               unconfirmedColdMessages,
               owner.messageId,
               entry.writeMark,
+              null,
             );
           }
           return;
@@ -7004,10 +7058,12 @@ function buildChatSessionStore(
       }
       const droppedTurnId = eventTurnIdOf(entry.event) ?? entry.turnId;
       if (droppedTurnId !== null) {
+        const write = runningBlock(entry.event);
         recordUnconfirmedColdWrite(
           unconfirmedColdTurns,
           droppedTurnId,
           entry.writeMark,
+          write && "blockId" in write ? write.blockId : null,
         );
       }
     };
@@ -7137,7 +7193,9 @@ function buildChatSessionStore(
       }
       if (!hasFreshSpanForTurn(window, turnId)) return window;
       const knownOrdinals = knownFreshRowOrdinalsForTurn(window, turnId);
-      const next = refreshDeferredTurn(window, turnId);
+      const next =
+        (turnId === activeTurnId ? checkedRunningRows(window, turnId) : null) ??
+        refreshDeferredTurn(window, turnId);
       if (next === window) return window;
       // Do NOT charge a round here: repeated deduplicated snapshots retire
       // without minting a request. Known ordinals charge at the mint; unknown
@@ -7148,7 +7206,7 @@ function buildChatSessionStore(
           ? (entry.deferredChargeAfterSeq ?? mintedRangeSeq)
           : null;
       setUnconfirmedColdWrite(unconfirmedColdTurns, turnId, {
-        writeMark: entry.writeMark,
+        ...entry,
         rounds,
         pendingOrdinals,
         deferredChargeAfterSeq,
@@ -7246,7 +7304,7 @@ function buildChatSessionStore(
           )
         : input.entry.rounds + 1;
       return {
-        writeMark: input.entry.writeMark,
+        ...input.entry,
         rounds: nextRounds,
         pendingOrdinals: null,
         deferredChargeAfterSeq: null,
@@ -7348,7 +7406,7 @@ function buildChatSessionStore(
           ? Math.max(entry.rounds + 1, alreadyCharged)
           : Math.max(entry.rounds, budgetForTurn(input.turnId).rounds) + 1;
       writeUnconfirmedColdEntry(unconfirmedColdTurns, input.turnId, {
-        writeMark: entry.writeMark,
+        ...entry,
         rounds: nextRounds,
         pendingOrdinals: null,
         deferredChargeAfterSeq: null,
@@ -7387,7 +7445,7 @@ function buildChatSessionStore(
               ? Math.max(entry.rounds, budgetForTurn(input.turnId).rounds)
               : entry.rounds) + 1;
       writeUnconfirmedColdEntry(unconfirmedColdMessages, input.messageId, {
-        writeMark: entry.writeMark,
+        ...entry,
         rounds: nextRounds,
         pendingOrdinals: null,
         deferredChargeAfterSeq: null,
@@ -9519,6 +9577,7 @@ function buildChatSessionStore(
           unconfirmedColdTurns,
           nextTurnId,
           previousCold.writeMark,
+          null,
         );
       }
     };
@@ -9601,6 +9660,7 @@ function buildChatSessionStore(
       turnId: string | null,
       echoWhileUnheld: boolean,
       window: TranscriptWindow,
+      write: RunningWrite | null,
     ): TranscriptWindow => {
       if (turnId === null) return window;
       noteActiveTurnWrite(turnId);
@@ -9622,7 +9682,14 @@ function buildChatSessionStore(
           rounds: budgetForTurn(turnId).rounds,
         };
       }
-      if (turnId === markedWriter) return window;
+      // Several different blocks can change before an index echo. The
+      // request needs one mark per turn, but each write has its own rows.
+      const next =
+        deferredWindowedSnapshot === null
+          ? window
+          : ((write && retireRunningRows(window, turnId, write)) ??
+            refreshDeferredTurn(window, turnId));
+      if (turnId === markedWriter) return next;
       markedWriter = turnId;
       for (const mark of hydrationRequestMarks.values()) {
         mark.writtenTurns ??= new Set();
@@ -9631,9 +9698,7 @@ function buildChatSessionStore(
       // The next answer can belong to a different turn, and a reconnect
       // or a second writer can replace the budget before that answer.
       // Retire this turn's prefix at the write, keeping its text visible.
-      return deferredWindowedSnapshot === null
-        ? window
-        : refreshDeferredTurn(window, turnId);
+      return next;
     };
 
     let resnapshotRequestTimer: number | null = null;
@@ -10691,6 +10756,46 @@ function buildChatSessionStore(
       );
     };
 
+    // A new tail can displace the read for the very rows still on
+    // screen. When it answers, the planner would ask for them all again.
+    // Wait only while that read still serves this viewport. A jump, a
+    // restored place or a new viewport can take over immediately.
+    const readingRunningRows = (
+      active: HydrationRequest,
+      transcript: TranscriptWindow,
+      range: OrdinalRange,
+      now: number,
+    ): boolean => {
+      const visible = visibleTranscriptRange;
+      if (
+        active.speculative ||
+        active.epoch !== transcript.epoch ||
+        active.deadline <= now ||
+        writingTurnId() === null ||
+        range.toOrdinal !== transcriptTailEnd(transcript) ||
+        hydrationWaitWasSuperseded(active)
+      )
+        return false;
+      const mark = hydrationRequestMarks.get(active.requestId);
+      if (
+        !mark?.completeIndex ||
+        !transcript.skeletonComplete ||
+        visible === null
+      )
+        return false;
+      return (
+        mark.viewportRead &&
+        active.range.fromOrdinal < visible.toOrdinal &&
+        active.range.toOrdinal > visible.fromOrdinal &&
+        rowsContinueTurn(
+          transcript,
+          active.range.toOrdinal - 1,
+          range.toOrdinal - 1,
+          true,
+        )
+      );
+    };
+
     const keepHydrationWait = (
       range: OrdinalRange,
       transcript: TranscriptWindow,
@@ -10709,7 +10814,9 @@ function buildChatSessionStore(
       if (
         !options.passive &&
         !options.required &&
-        waitForSilentTail(transcript, range)
+        ((active !== null &&
+          readingRunningRows(active, transcript, range, now)) ||
+          waitForSilentTail(transcript, range))
       )
         return true;
       if (!options.passive && resumeMatchingRead(range, transcript.epoch, now))
@@ -12508,6 +12615,15 @@ function buildChatSessionStore(
       !mark?.completeIndex ||
       (deferredWindowedSnapshotAux?.activeTurn ?? null) !== null;
 
+    const canCheckRunningRows = (
+      mark: HydrationRequestMark | undefined,
+      response: OpenChatRangeResponse,
+    ): boolean =>
+      mark !== undefined &&
+      !mark.joinedRewrites &&
+      !mark.partialRewrites &&
+      !response.incompleteRowIds?.length;
+
     const rangeWritesBeforeSeat = (
       current: boolean,
       response: OpenChatRangeResponse,
@@ -12687,6 +12803,7 @@ function buildChatSessionStore(
         activeTurnId: writingTurnId(),
         markIsCurrent,
         turnOrdinals,
+        complete: canCheckRunningRows(sentUnderMark, response),
       });
       return settleUnconfirmedColdRangeWrites({
         response,
@@ -12715,6 +12832,7 @@ function buildChatSessionStore(
       readonly markIsCurrent: boolean;
       /** The active turn's own rows among the ones this answer served. */
       readonly turnOrdinals: readonly number[];
+      readonly complete: boolean;
     }): TranscriptWindow => {
       const {
         response,
@@ -12786,17 +12904,11 @@ function buildChatSessionStore(
         pendingCatchUp = null;
         return seated;
       }
-      // The ACTIVE TURN's rows only, widened to the turn inside
-      // `refreshSeatedRows`: a slice and its steer siblings share the records
-      // that went stale, so retiring one without the others would leave the
-      // same trailing body drawn under a neighbouring ordinal. A settled row
-      // served in the same answer is not retired and is not repair work -
-      // taking every ordinal the answer happened to carry threw away a complete
-      // historical row's hydration, and then let a later visit to that row be
-      // charged against the streaming row's repair budget. The seat stays
-      // rendered - the stale tier still draws - and the gap it opens is what
-      // the planner turns back into a request.
-      const refreshed = refreshSeatedRows(seated, turnOrdinals);
+      // Split a proven running turn at the rows that actually fell
+      // behind. Unknown membership keeps the shared-record repair.
+      const refreshed =
+        (input.complete ? checkedRunningRows(seated, activeTurnId) : null) ??
+        refreshSeatedRows(seated, turnOrdinals);
       if (refreshed === seated) return seated;
       // Asking for the re-plan, not charging for it. The budget moves only if
       // this turns into a request on the wire - see the mint in
@@ -16489,7 +16601,9 @@ function buildChatSessionStore(
           // and every write moves the mark whether or not this client had a
           // body to put it in - that is what lets a request's own mark decide
           // whether its answer could have contained it.
-          window = recordTurnWrite(activeTurnId, echoWhileUnheld, window);
+          window = recordTurnWrite(activeTurnId, echoWhileUnheld, window, {
+            echoed: rewritten.echoed,
+          });
           if (recovery.hasOpenRanges()) {
             const revised = updatedPositionalBodyOrdinals(
               beforeFold,
@@ -17711,7 +17825,12 @@ function buildChatSessionStore(
           countsAsActiveTurnWrite(frame.event, writingTurn)
         ) {
           const before = get().transcriptWindow;
-          const window = recordTurnWrite(writingTurn, false, before);
+          const window = recordTurnWrite(
+            writingTurn,
+            false,
+            before,
+            runningBlock(frame.event),
+          );
           if (window !== before) publishWindowedTranscript(window, null);
           withholdWrittenTurnUnavailableProof(writingTurn);
         } else if (frame.event.type !== "usage.updated") {

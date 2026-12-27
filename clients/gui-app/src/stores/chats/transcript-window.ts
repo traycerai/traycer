@@ -16,6 +16,7 @@ import {
   RecordFingerprintMemo,
 } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import {
+  buildRowSkeleton,
   legacySetupCardEventsBodyDigest,
   setupCardEventsBodyDigest,
   transcriptRowBodyDigests,
@@ -7514,6 +7515,228 @@ export function retireRows(
     );
   }
   return demoteHydratedSpans(window, kept, dropped);
+}
+
+/** A write can precede its index echo. Its block owns a row, not a record. */
+export type RunningWrite =
+  | { readonly blockId: string }
+  | { readonly echoed: readonly number[] }
+  | { readonly dropped: readonly string[] };
+
+// The memo keeps only weak keys. The accumulator replaces a changed
+// block, so checking a later reply need not encode unchanged text again.
+const runningFingerprints = new RecordFingerprintMemo();
+
+function runningRecord(window: TranscriptWindow, turnId: string) {
+  if (
+    !window.skeletonComplete ||
+    window.indexRevisionRebuilding ||
+    window.invalidated ||
+    window.retainedBodyRestream !== null ||
+    window.hydratedBytes > TRANSCRIPT_WINDOW_MAX_BYTES
+  )
+    return null;
+  const belongs = assistantMessageOfTurn(turnId);
+  const span = window.spans.find((candidate) =>
+    candidate.messageIds.some((id) => {
+      const message = window.records.messages.get(id)?.record;
+      return message !== undefined && belongs(message);
+    }),
+  );
+  if (!span || span.positionalServesByOrdinal) return null;
+  const assistants = spanMessages(window, span).filter(belongs);
+  const assistant = assistants[0];
+  if (
+    assistants.length !== 1 ||
+    assistant.role !== "assistant" ||
+    window.retainedAssistantSiblings.has(assistant.messageId) ||
+    !assistant.blocks.some((block) => block.type === "steer")
+  )
+    return null;
+  return { assistant, events: spanEvents(window, span) };
+}
+
+interface RunningRows {
+  readonly start: number;
+  readonly rows: readonly TranscriptRowDescriptor[];
+  readonly messages: readonly OpenMessage[];
+  readonly events: readonly OpenChatEvent[];
+}
+
+/** The current whole-message producer. No storage boundaries enter the proof. */
+function runningRows(
+  window: TranscriptWindow,
+  turnId: string,
+): RunningRows | null {
+  const record = runningRecord(window, turnId);
+  if (record === null) return null;
+  const { assistant, events } = record;
+  const ids = new Set<string>();
+  const steerIds = new Map<string, string>();
+  for (const block of assistant.blocks) {
+    if (
+      !block.blockId ||
+      ids.has(block.blockId) ||
+      block.type === "interview" ||
+      ("parentBlockId" in block &&
+        block.parentBlockId !== null &&
+        block.parentBlockId !== undefined)
+    )
+      return null;
+    ids.add(block.blockId);
+    if (block.type === "steer") steerIds.set(block.blockId, block.messageId);
+  }
+  // Older spans can predate the latest steers. Resolve the current
+  // membership from the same ledger as the selected assistant record.
+  const messages = [
+    assistant,
+    ...assistant.blocks.flatMap((block) => {
+      if (block.type !== "steer") return [];
+      const user = window.records.messages.get(block.messageId)?.record;
+      return user?.role === "user" ? [user] : [];
+    }),
+  ];
+  const rows = projectRangeRecordRows(messages, events).filter(
+    ({ source }) =>
+      (source.kind === "assistant-slice" || source.kind === "steer") &&
+      source.turnKey === turnId,
+  );
+  const first = rows[0];
+  if (rows.length < 2) return null;
+  const start = skeletonOrdinalByRowId(window.skeleton).get(first.rowId);
+  if (start === undefined) return null;
+  const held = { start, rows, messages, events };
+  return runningRowsInOrder(window, held, steerIds) ? held : null;
+}
+
+function runningRowsInOrder(
+  window: TranscriptWindow,
+  { start, rows }: RunningRows,
+  steerIds: ReadonlyMap<string, string>,
+): boolean {
+  const anchor = window.skeleton[start]?.createdAt;
+  for (const [index, row] of rows.entries()) {
+    const ordinal = start + index;
+    const entry = window.skeleton[ordinal];
+    // A steer can be indexed before its user record arrives. Its block
+    // locates the gap, but the projected orphan cannot prove a seat there.
+    const gap =
+      row.source.kind === "steer" &&
+      row.source.steeredMessageId === null &&
+      steerIds.get(row.source.blockId) === entry?.rowId &&
+      !isOrdinalSeated(window, ordinal);
+    if (
+      !entry ||
+      (!gap && entry.rowId !== row.rowId) ||
+      entry.createdAt !== anchor ||
+      // finishContentFingerprint emits two base-36 words, the second
+      // padded to seven characters. Unknown digest formats prove nothing.
+      !entry.bodyDigest ||
+      !/^[a-z0-9]{8,14}$/.test(entry.bodyDigest) ||
+      window.passiveFollowBodyFences.has(ordinal) ||
+      window.untrackedRetainedSiblingRows.has(row.rowId)
+    )
+      return false;
+  }
+  return true;
+}
+
+/**
+ * Only withdraw existing seats. Never extend the served range, or install
+ * another row's copy of a shared record. A missing dependency leaves the
+ * ordinary whole-turn repair in charge.
+ */
+export function retireRunningRows(
+  window: TranscriptWindow,
+  turnId: string,
+  write: RunningWrite,
+): TranscriptWindow | null {
+  const held = runningRows(window, turnId);
+  if (held === null) return null;
+  const { rows, start } = held;
+  if (!("dropped" in write)) {
+    if ("echoed" in write) {
+      return write.echoed.every(
+        (at) =>
+          at >= start &&
+          (at < start + rows.length || !isOrdinalSeated(window, at)),
+      )
+        ? retireRows(window, write.echoed)
+        : null;
+    }
+    const index = rows.findIndex(
+      ({ source }) =>
+        source.kind === "assistant-slice" &&
+        source.blockIds.includes(write.blockId),
+    );
+    if (index >= 0) return retireRows(window, [start + index]);
+    if (
+      !write.blockId ||
+      rows.some(
+        ({ source }) =>
+          source.kind === "steer" && source.blockId === write.blockId,
+      )
+    )
+      return null;
+    // A new top-level text block appends to the last slice or begins
+    // a new one after a steer. No earlier slice can absorb it.
+    return rows.at(-1)?.source.kind === "steer"
+      ? window
+      : retireRows(window, [start + rows.length - 1]);
+  }
+  return retireUnprovedRows(window, held, write.dropped);
+}
+
+/** A producer must prove dependencies and order before comparing content.
+ * Neither a matching digest alone nor a newer record version is enough. */
+function sameRunningRow(
+  entry: RowSkeletonEntry | undefined,
+  proof: RowSkeletonEntry,
+): boolean {
+  return (
+    entry?.rowId === proof.rowId &&
+    entry.role === proof.role &&
+    entry.bodyDigest === proof.bodyDigest &&
+    jsonValuesEqual(entry.usage ?? null, proof.usage ?? null)
+  );
+}
+
+function retireUnprovedRows(
+  window: TranscriptWindow,
+  held: RunningRows,
+  dropped: readonly string[],
+): TranscriptWindow | null {
+  // Use the ledger after selection and live reconciliation. Never let
+  // matching bytes of one slice install an older sibling from the wire.
+  const { rows, start, messages, events } = held;
+  const proof = buildRowSkeleton(
+    { messages, events, chatId: "", activeTurnId: null },
+    () => "",
+    runningFingerprints,
+  );
+  const unresolved = new Set(dropped);
+  const stale: number[] = [];
+  const context = hydratedRowContext(window);
+  for (const [index, row] of rows.entries()) {
+    const ordinal = start + index;
+    const current = proof[index];
+    if (
+      current.rowId !== row.rowId ||
+      !jsonValuesEqual(row.context, context[row.rowId] ?? EMPTY_ROW_CONTEXT)
+    )
+      return null;
+    let missed = false;
+    if (row.source.kind === "assistant-slice") {
+      for (const id of row.source.blockIds)
+        if (unresolved.delete(id)) missed = true;
+    }
+    if (missed || !sameRunningRow(window.skeleton[ordinal], current))
+      stale.push(ordinal);
+  }
+  // A write to a new top-level block can extend only the final slice.
+  if (unresolved.size > 0 && rows.at(-1)?.source.kind === "assistant-slice")
+    stale.push(start + rows.length - 1);
+  return retireRows(window, stale);
 }
 
 /**
