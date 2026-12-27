@@ -34,10 +34,14 @@ import { DISCONNECT_FAILED } from "@/hooks/environment/use-direct-connector-acti
 import { LINK_COPY_FAILED } from "@/hooks/environment/use-linear-connector-writes";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { connectorServicesViewerFilter } from "@/hooks/environment/use-connector-services";
-import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import {
+  selectMutationVariables,
+  useMutationStateOf,
+} from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { platformOriginFromSignInUrl } from "@/lib/auth/platform-base-url";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { useConnectorLauncher } from "@/lib/links/open-external-link";
 import { writeClipboardTextWhenReady } from "@/lib/native-clipboard";
 import {
@@ -94,6 +98,10 @@ function refreshRelated(
   });
 }
 
+// TanStack counts errors over a query's lifetime. All observers of that
+// query share the count at recovery, even when the row itself is unchanged.
+const errorsBeforeOutage = new WeakMap<object, number>();
+
 function interval(row: Row | undefined): number | false {
   switch (row?.state) {
     case "unavailable":
@@ -114,12 +122,17 @@ function interval(row: Row | undefined): number | false {
 export interface BotLinearApp {
   readonly query: UseQueryResult<Row>;
   readonly busy: boolean;
+  readonly pending: (action: Action) => boolean;
   readonly copied: boolean;
   readonly allowed: (action: Action) => boolean;
   readonly press: (action: Action) => void;
 }
 
-export function botLinearAppQueryOptions(viewer: BotConnectorViewer, bot: Key) {
+export function botLinearAppQueryOptions(
+  viewer: BotConnectorViewer,
+  bot: Key,
+  watch: false | { readonly renamedTo: string | undefined },
+) {
   return queryOptions<Row>({
     queryKey: botConnectorQueryKeys.linearApp(viewer, bot),
     // A refused observer stays active so sign-in recovery re-reads it instead
@@ -130,6 +143,24 @@ export function botLinearAppQueryOptions(viewer: BotConnectorViewer, bot: Key) {
     meta: signInReadMeta(viewer.userId, null),
     retry: retryBotConnectorRead,
     staleTime: 0,
+    refetchInterval: (entry) => {
+      const { state } = entry;
+      if (state.error && isBotConnectorOutage(state.error)) {
+        if (!watch) return false;
+        const failures =
+          state.errorUpdateCount - (errorsBeforeOutage.get(entry) ?? 0);
+        return Math.min(300_000, 30_000 * 2 ** (failures - 1));
+      }
+      // Without data, a new fetch clears the error before it has succeeded.
+      if (state.status !== "pending" || state.errorUpdateCount === 0)
+        errorsBeforeOutage.set(entry, state.errorUpdateCount);
+      if (!watch || state.error) return false;
+      return watch.renamedTo !== undefined &&
+        state.data?.state === "connected" &&
+        state.data.name !== watch.renamedTo
+        ? 1_000
+        : interval(state.data);
+    },
     queryFn: async ({ signal, client }) => {
       const { linearApp } = await linearClient(viewer).getLinearApp(bot);
       if (!signal.aborted) refreshRelated(client, viewer, bot, linearApp);
@@ -146,22 +177,11 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
   const { openLaunch } = useConnectorLauncher();
   const renamed = useRecentBotRename(bot.taskId, bot.botChatId);
   const mutationKey = botConnectorMutationKeys.writeLinearApp(viewer, bot);
-  const options = botLinearAppQueryOptions(viewer, bot);
-  const { queryKey } = options;
-  const query = useQuery({
-    ...options,
-    refetchInterval: ({ state }) => {
-      if (state.error)
-        return isBotConnectorOutage(state.error)
-          ? Math.min(300_000, 15_000 * 2 ** state.errorUpdateCount)
-          : false;
-      return renamed &&
-        state.data?.state === "connected" &&
-        state.data.name !== renamed.title
-        ? 1_000
-        : interval(state.data);
-    },
+  const options = botLinearAppQueryOptions(viewer, bot, {
+    renamedTo: renamed?.title,
   });
+  const { queryKey } = options;
+  const query = useQuery(options);
   useReadOnReturn(
     query.refetch,
     viewer.ready && (query.error === null || isBotConnectorOutage(query.error)),
@@ -272,7 +292,13 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
       },
     },
   );
-  const busy = useIsMutatingOf({ mutationKey }) !== 0;
+  const [writing] = useMutationStateOf(
+    { mutationKey, status: "pending" },
+    selectMutationVariables,
+  );
+  const busy = writing !== undefined;
+  const pending = (action: Action) =>
+    isRecord(writing) && writing.action === action;
   const press = (action: Action): void => {
     if (!allowed(action) || !current() || client.isMutating({ mutationKey }))
       return;
@@ -285,7 +311,7 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
         else if (current()) toast.error(pressFailure(action));
       });
   };
-  return { query, busy, copied, allowed, press };
+  return { query, busy, pending, copied, allowed, press };
 }
 
 function pressFailure(action: Action): string {

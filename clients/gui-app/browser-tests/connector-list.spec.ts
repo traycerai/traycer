@@ -2537,6 +2537,8 @@ for (const width of [390, 1440]) {
       0,
     );
     await buttonIn(page, "linear", "More for Linear").click();
+    await expect(linear).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("menuitem")).toHaveText([
       "Tools",
       "Disconnect for Acme Team",

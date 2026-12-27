@@ -5,6 +5,7 @@
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
@@ -12,6 +13,10 @@ import {
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { linearChannelRule } from "@/components/task-bots/__tests__/bot-rules-test-support";
+import { RemovedItemWords } from "@/components/task-bots/removed-item-words";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import type { Row } from "@traycer/protocol/environment/connector-linear-app";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import {
@@ -885,6 +890,9 @@ describe("Linear’s app states", () => {
     await waitFor(() =>
       expect(opsOf(server, "linear-app.change")).toHaveLength(1),
     );
+    const pending = screen.getByRole("button", { name: "Copy link again" });
+    expect(pending.hasAttribute("disabled")).toBe(true);
+    expect(pending.querySelector('[aria-hidden="true"]')).not.toBeNull();
     server.state.linearApp = {
       linearApp: { ...copied, actions: ["disconnect"] },
     };
@@ -1038,8 +1046,14 @@ describe("Linear’s app states", () => {
       EDITABLE,
     );
     await screen.findByRole("button", { name: "Copy link again" });
+    const held = Promise.withResolvers<void>();
+    server.state.linearAppGates.push(held.promise);
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Cancel" }));
+    const copy = screen.getByRole("button", { name: "Copy link again" });
+    await waitFor(() => expect(copy.hasAttribute("disabled")).toBe(true));
+    expect(copy.querySelector('[aria-hidden="true"]')).toBeNull();
+    held.resolve();
     await screen.findByRole("button", { name: "Add to Linear" });
     expect(opsOf(server, "linear-app.change")).toMatchObject([
       { action: "cancel" },
@@ -1086,20 +1100,76 @@ describe("Linear’s app states", () => {
         return;
       }
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-      await advance(29_000);
-      expect(reads()).toBe(afterFailure);
-      await advance(1_000);
-      const afterRetry = reads();
-      expect(afterRetry).toBeGreaterThan(afterFailure);
-      await advance(59_000);
-      expect(reads()).toBe(afterRetry);
+      const expectPollAfter = async (delay: number) => {
+        const before = reads();
+        await advance(delay - 1_000);
+        expect(reads()).toBe(before);
+        await advance(1_000);
+        expect(reads()).toBeGreaterThan(before);
+      };
+      for (const delay of [30_000, 60_000, 120_000])
+        await expectPollAfter(delay);
       server.state.linearAppFailure = null;
-      await advance(1_000);
+      await expectPollAfter(240_000);
       expect(
         screen.getByRole("button", { name: "Copy link again" }),
       ).toBeTruthy();
+
+      server.state.linearAppFailure = { kind };
+      await advance(5_100);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      await expectPollAfter(30_000);
     },
   );
+
+  it("counts only failures after Archive last read the name with Channels closed", async () => {
+    vi.useFakeTimers();
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    const server = linearServer(ADDED);
+    const reads = () => opsOf(server, "linear-app.get").length;
+    server.state.linearAppFailure = { kind: "unavailable" };
+    const channels = mountReviewer(server, EDITABLE);
+    const archive = () =>
+      render(
+        <QueryClientProvider client={channels.queryClient}>
+          <BotConnectorSettingsClientContext value={server.client}>
+            <RemovedItemWords
+              bot={BOT}
+              item={linearChannelRule(BOT.botChatId)}
+            />
+          </BotConnectorSettingsClientContext>
+        </QueryClientProvider>,
+      );
+    await advance(30_100);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    channels.unmount();
+
+    server.state.linearAppFailure = null;
+    const recovered = archive();
+    await advance(100);
+    expect(screen.getByText("Reviewer")).toBeTruthy();
+    recovered.unmount();
+
+    server.state.linearAppFailure = { kind: "unavailable" };
+    const unavailable = archive();
+    await advance(100);
+    const inDialog = reads();
+    await advance(31_000);
+    expect(reads()).toBe(inDialog);
+    unavailable.unmount();
+
+    channels.reopen();
+    await advance(100);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    const reopened = reads();
+    await advance(59_000);
+    expect(reads()).toBe(reopened);
+    await advance(1_000);
+    expect(reads()).toBeGreaterThan(reopened);
+  });
 
   it("reports a denied handle copy", async () => {
     const error = vi.spyOn(toast, "error");

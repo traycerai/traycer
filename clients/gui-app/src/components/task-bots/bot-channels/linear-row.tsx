@@ -2,10 +2,12 @@ import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { ArrowUpRight, Copy, Trash2, X } from "lucide-react";
 import type {
+  Action,
   Key,
   Row,
 } from "@traycer/protocol/environment/connector-linear-app";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import type { BotLinearApp } from "@/hooks/bot-connectors/use-bot-linear-app";
 import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useBotChatServicesQuery } from "@/hooks/bot-connectors/use-bot-chat-services";
@@ -112,25 +114,25 @@ export function LinearChannelRow(props: RowProps): ReactNode {
 
 function nextPress({ app, row, onConnect, sandboxRemoved }: RowProps) {
   const { allowed, press } = app;
+  const button = (action: Action, label: string) => ({
+    label,
+    pending: app.pending(action),
+    run: () => press(action),
+  });
   if (row.state === "waiting" && allowed("cancel"))
-    return { label: COPY.cancel, run: () => press("cancel") };
+    return button("cancel", COPY.cancel);
   if (sandboxRemoved) return null;
   if (allowed("copy")) {
     const label =
       row.state === "waiting_admin" ? "Copy link again" : COPY.copyAdminLink;
-    return {
-      label: app.copied ? COPY.copied : label,
-      run: () => press("copy"),
-    };
+    return button("copy", app.copied ? COPY.copied : label);
   }
-  if (allowed("approve"))
-    return { label: "Approve", run: () => press("approve") };
-  if (allowed("reconnect"))
-    return { label: COPY.reconnect, run: () => press("reconnect") };
+  if (allowed("approve")) return button("approve", "Approve");
+  if (allowed("reconnect")) return button("reconnect", COPY.reconnect);
   if (!allowed("connect")) return null;
   return row.state === "service"
-    ? { label: COPY.reconnect, run: onConnect }
-    : { label: "Add", run: () => press("connect") };
+    ? { label: COPY.reconnect, run: onConnect, pending: false }
+    : button("connect", "Add");
 }
 
 function LinearControls(
@@ -180,6 +182,7 @@ function LinearControls(
       {next !== null ? (
         <ServiceRowButton quiet={false} disabled={held} onClick={next.run}>
           {next.label}
+          {next.pending ? <MutedAgentSpinner /> : null}
         </ServiceRowButton>
       ) : null}
       {workspaceUrl && handle && next === null && state !== "waiting" ? (

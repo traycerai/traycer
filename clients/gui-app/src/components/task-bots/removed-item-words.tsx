@@ -165,7 +165,9 @@ function GitlabWords({ bot, item }: ItemProps): ReactNode {
 }
 
 function LinearWords({ bot }: Pick<ItemProps, "bot">): ReactNode {
-  const app = useQuery(botLinearAppQueryOptions(useBotConnectorViewer(), bot));
+  const app = useQuery(
+    botLinearAppQueryOptions(useBotConnectorViewer(), bot, false),
+  );
   const name = app.isSuccess && !app.isFetching ? app.data.name : null;
   return name === null ? null : <Lines lines={[name]} />;
 }
