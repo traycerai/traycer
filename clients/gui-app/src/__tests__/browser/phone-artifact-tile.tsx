@@ -58,6 +58,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -305,6 +306,8 @@ getOpenEpicRegistry().acquire(EPIC_ID, () => session);
 session.store.setState({
   durabilityStatus: "local",
   recordsTransportStatus: "open",
+  artifactRecordMode: WHOLE_LIST_MODE,
+  artifactRecordDisplayMode: WHOLE_LIST_MODE,
   artifacts: {
     allIds: ARTIFACTS.map(({ id }) => id),
     byId: Object.fromEntries(ARTIFACTS.map((row) => [row.id, row])),
