@@ -100,6 +100,6 @@ export const HOST_ARTIFACT_DOCUMENT_MARKS: Readonly<
   strike: {},
   code: {},
   underline: {},
-  link: { href: null, target: null },
+  link: { href: null, target: null, title: null },
   threadAnchor: { threadId: null },
 };
