@@ -27,7 +27,8 @@ async function openRow(page: Page, width: number) {
     name,
     description: row.getByText(/^Sort the incoming incident reports/),
     who: row.getByText(TASK_NAME, { exact: true }),
-    source: row.getByText(SOURCE, { exact: true }),
+    // The element around the words, which run out of it where they are cut.
+    source: row.getByText(SOURCE, { exact: true }).locator("xpath=.."),
     mode: row.getByRole("combobox", { name: "Mode of incident-triage" }),
     bin: row.getByRole("button", { name: "Delete incident-triage" }),
   };

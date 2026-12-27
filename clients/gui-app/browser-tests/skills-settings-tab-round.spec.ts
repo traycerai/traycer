@@ -1,8 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { boxOf } from "./support/fixtures.ts";
+import {
+  openSkillsSettings,
+  PERSONAL_ENVIRONMENT,
+} from "./support/skills-settings.ts";
 
-// SETTINGS > SKILLS, IN REAL CHROME: where Tab goes on the page's Sources tab.
+// SETTINGS > SKILLS, IN REAL CHROME: the page's Sources tab, where Tab goes on
+// it and how the answer of Check now stands in a narrow window.
 //
 // While agents can't add or edit skills, "Agents add no skills right now."
 // stands in place of the sentence of "Made here", which stays in the page,
@@ -48,42 +53,28 @@ const FOLLOWED = {
 
 /** Opens the page's Sources tab in Personal, where agents can't add or edit skills and one repository is followed. */
 async function openSkillSources(page: Page): Promise<void> {
-  await page.goto(
-    `${fixture("settings-modal-only")}?kind=settings&section=skills&theme=dark`,
-  );
-  await page.waitForFunction("window.__settingsModalOnly?.ready === true");
-  await page.evaluate(`(async () => {
-    const { getHostBindingSnapshot } = await import("/src/lib/host/runtime.ts");
-    const { useAuthStore } = await import("/src/stores/auth/auth-store.ts");
-    const { fakeEnvironmentCloud } = await import("/src/components/settings/host-scope/__tests__/host-access-test-support.ts");
-    const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
-    const { auth } = getHostBindingSnapshot();
-    const userId = "keyboard-viewer";
-    const { cloud } = fakeEnvironmentCloud(() => ({ status: 404, body: {} }));
-    auth.environmentCloud = () => cloud;
-    auth.listEnvironments = async () => ({ kind: "ok", list: { environments: [
-      { environmentId: "env-personal", ownerKind: "user", ownerId: userId, roomId: "room-personal", label: "Personal" },
-    ] } });
-    const answers = {
+  await openSkillsSettings(page, {
+    query: "",
+    environments: [PERSONAL_ENVIRONMENT],
+    pick: { kind: "personal" },
+    answers: {
       list: {
-        skills: [${JSON.stringify(MADE_HERE)}],
+        skills: [MADE_HERE],
         reviewer: true,
         newSkillsMode: "self_evolving",
         agentsChangeSkills: false,
       },
-      "repository/list": { repositories: [${JSON.stringify(FOLLOWED)}] },
+      "repository/list": { repositories: [FOLLOWED] },
+      "repository/check": {
+        added: 1,
+        updated: 2,
+        removed: 0,
+        waiting: 1,
+        failures: [],
+      },
       deleted: { skills: [] },
-    };
-    auth.skillsRequest = async (route) =>
-      route in answers
-        ? { kind: "answered", status: 200, text: JSON.stringify(answers[route]) }
-        : { kind: "no_response" };
-    useAuthStore.setState({
-      status: "signed-in",
-      contextMetadata: { userId, username: "Keyboard" },
-    });
-    useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
-  })()`);
+    },
+  });
   await page
     .getByRole("dialog")
     .getByRole("tab", { name: "Sources", exact: true })
@@ -126,4 +117,31 @@ test("Tab goes from the Sources tab to the switch and through the table, past th
     await page.keyboard.press("Shift+Tab");
     await expect(before).toBeFocused();
   }
+});
+
+test("shows the whole answer of Check now in a narrow window, under the facts where it has no room", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 400, height: 800 });
+  await openSkillSources(page);
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: `More for ${HANDLE}` }).click();
+  await page.getByRole("menuitem", { name: /^Check now/ }).click();
+
+  const answer = dialog.getByRole("status").filter({ hasText: "to approve" });
+  const words = answer.getByText("1 added, 2 applied, 1 to approve", {
+    exact: true,
+  });
+  await expect(words).toBeInViewport({ ratio: 1 });
+  // Nothing of it is cut off.
+  expect(
+    await words.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(0);
+  const [wordsBox, factBox] = await Promise.all([
+    boxOf(words),
+    boxOf(answer.locator("xpath=preceding-sibling::*[1]")),
+  ]);
+  expect(wordsBox.y).toBeGreaterThanOrEqual(factBox.y + factBox.height - 1);
 });

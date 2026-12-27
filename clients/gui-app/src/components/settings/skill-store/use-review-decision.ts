@@ -5,7 +5,10 @@ import {
   type SkillSettlement,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
-import type { ListedSkill } from "@/lib/skill-store/skill-store-answers";
+import type {
+  ListedSkill,
+  WaitingChange,
+} from "@/lib/skill-store/skill-store-answers";
 import { SkillWriteUnknownError } from "@/lib/skill-store/skill-write";
 import { refusalWords } from "./refusal-words";
 
@@ -18,6 +21,8 @@ import { refusalWords } from "./refusal-words";
 export function useReviewDecision(input: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
+  /** The one of the skill's waiting changes that is on screen. */
+  readonly change: WaitingChange;
   /** The page's latest opening. */
   readonly opening: number;
   /** It landed: `said` is what there is to say of it. */
@@ -28,13 +33,21 @@ export function useReviewDecision(input: {
   readonly choose: (settlement: SkillSettlement) => void;
   /** The choice that is on its way; null for none. */
   readonly pending: SkillSettlement["choice"] | null;
-  /** Why the last one failed. */
+  /** Why the last one failed, where it was made in this opening and is about the change on screen. */
   readonly failure: string | null;
 } {
   const { opening, onDecided, onUndecided } = input;
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{
+    readonly opening: number;
+    /** The version that was to be approved; null for a decline, which is of all that wait. */
+    readonly about: string | null;
+    readonly words: string | null;
+  } | null>(null);
   const isOpen = useRef(false);
-  const pressedIn = useRef(opening);
+  const pressed = useRef<{
+    readonly opening: number;
+    readonly about: string | null;
+  }>({ opening, about: null });
   const latest = useRef(opening);
   useLayoutEffect(() => {
     latest.current = opening;
@@ -53,10 +66,10 @@ export function useReviewDecision(input: {
     showFailure: (error, said) => {
       if (
         isOpen.current &&
-        latest.current === pressedIn.current &&
+        latest.current === pressed.current.opening &&
         !(error instanceof SkillWriteUnknownError)
       )
-        setFailure(refusalWords(error, said));
+        setFailure({ ...pressed.current, words: refusalWords(error, said) });
       else toastFromAuthError(error, said);
     },
     showDone: (said) => {
@@ -67,7 +80,11 @@ export function useReviewDecision(input: {
   return {
     choose: (settlement) => {
       setFailure(null);
-      pressedIn.current = opening;
+      pressed.current = {
+        opening,
+        about:
+          settlement.choice === "accept" ? settlement.change.version : null,
+      };
       settle.mutate(settlement, {
         onSuccess: () => {
           const said = untold.current;
@@ -81,6 +98,10 @@ export function useReviewDecision(input: {
       });
     },
     pending: settle.isPending ? settle.variables.choice : null,
-    failure,
+    failure:
+      failure?.opening === opening &&
+      (failure.about === null || failure.about === input.change.version)
+        ? failure.words
+        : null,
   };
 }

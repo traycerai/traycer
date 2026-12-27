@@ -13,14 +13,14 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Folder, Upload } from "lucide-react";
+import { Folder, Upload, XIcon } from "lucide-react";
 import { utf8Text } from "@traycer-clients/shared/cloud-chat/bytes";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -87,6 +87,7 @@ import {
 import {
   addedForLine,
   whyNameRefused,
+  whyNameUnusable,
   notASkillLine,
   skillModeOptions,
   tooLargeLine,
@@ -184,12 +185,12 @@ export function AddSkillDialog(props: {
     >
       <DialogContent
         layout="banded"
-        showCloseButton={!busy}
+        showCloseButton={false}
         aria-describedby={undefined}
         className="flex max-h-[min(85dvh,48rem)] flex-col overflow-hidden sm:max-w-xl"
       >
-        <DialogHeader>
-          <div className="flex min-w-0 items-baseline gap-2">
+        <div className="flex min-w-0 shrink-0 items-center gap-2.5 border-b py-3 ps-5 pe-3">
+          <div className="flex min-w-0 flex-1 items-baseline gap-2">
             <DialogTitle>
               {found === null ? "Add skill" : "Add from GitHub"}
             </DialogTitle>
@@ -197,7 +198,18 @@ export function AddSkillDialog(props: {
               {environment.name}
             </span>
           </div>
-        </DialogHeader>
+          <DialogClose asChild>
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-sm"
+              aria-label="Close"
+              disabled={busy}
+            >
+              <XIcon />
+            </Button>
+          </DialogClose>
+        </div>
         {skill === null ? null : (
           <ReadSkillForm
             skill={skill}
@@ -831,7 +843,9 @@ function ReadSkillForm(props: {
     ? null
     : addedForLine(props.addedFor, props.environment.name, 1);
   // Once added, the skill is itself in the list.
-  const nameRefused = pending ? null : whyNameRefused(skill.name, list);
+  const nameRefused = pending
+    ? null
+    : whyNotThisName(skill.name, list, props.refusal !== null);
   return (
     <>
       <div className="flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto px-5 py-4">
@@ -899,6 +913,19 @@ function ReadSkillForm(props: {
       />
     </>
   );
+}
+
+/**
+ * Why the skill can't be added under its name. `failed`: Add was pressed and
+ * did not say that it worked. The skill in the list can be this one then, and
+ * renamed it would be added a second time.
+ */
+function whyNotThisName(
+  name: string,
+  list: SkillList | null,
+  failed: boolean,
+): string | null {
+  return failed ? whyNameUnusable(name, list) : whyNameRefused(name, list);
 }
 
 /** The skill's own `SKILL.md`, which every one that was read has. */

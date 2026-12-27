@@ -40,6 +40,8 @@ export function useHostScopeForComputers(
     hosts: list.map(({ host }) => host),
     host: shown?.host ?? null,
     setHostId: selection.setScopedHostId,
+    // As the app's own: the pick is dropped, and the first computer shows.
+    returnToActive: () => selection.setScopedHostId(null),
     ...shown?.scope,
   });
 }

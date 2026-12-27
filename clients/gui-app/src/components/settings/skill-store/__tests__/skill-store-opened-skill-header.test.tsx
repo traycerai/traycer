@@ -162,7 +162,7 @@ describe("the line under an opened skill's name when a change waits", () => {
     {
       changed: "nothing here, where a new skill is used already,",
       changes: { text: true, places: true },
-      line: "Scribe wants to add this.",
+      line: "Scribe wants to add this to everyone's Personal.",
       isNew: true,
     },
   ])(

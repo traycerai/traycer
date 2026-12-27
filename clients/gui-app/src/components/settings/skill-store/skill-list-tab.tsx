@@ -179,6 +179,7 @@ function SkillList(
         <TableSearch
           field={searchField}
           label="Search skills"
+          beside={34.25}
           value={view.search}
           onChange={(search) =>
             onView((set) => ({

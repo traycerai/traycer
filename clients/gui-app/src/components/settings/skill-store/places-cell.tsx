@@ -5,16 +5,12 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import type { ListPlace } from "./skill-list-model";
 import { placeValue, type PlaceValue } from "./skill-table-model";
-import { SkillValueMark } from "./skill-value-mark";
-
-/** The cell has room for two names, cut where they are long; the rest are on hover. */
-const PLACES_NAMED = 2;
+import { SkillValueMark, SkillValueName } from "./skill-value-mark";
 
 /**
- * Who gets the skill: each place with its mark. All of them, with their kind,
- * are in the tooltip and the accessible text, since a cell takes no focus. The
- * names stand in a grid, which cuts the longer one first where a flex row would
- * cut both.
+ * Who gets the skill: the first place with its mark, and how many more. All of
+ * them, with their kind, are in the tooltip and the accessible text, since a
+ * cell takes no focus.
  */
 export function PlacesCell(props: {
   readonly environment: SkillsPickEnvironment;
@@ -25,7 +21,9 @@ export function PlacesCell(props: {
   readonly className: string;
 }): ReactNode {
   const { environment, places } = props;
-  const titles = places.map((place) => placeValue(environment, place).title);
+  const values = places.map((place) => placeValue(environment, place));
+  const titles = values.map(({ title }) => title);
+  const [first] = values;
   return (
     <span
       role="cell"
@@ -45,17 +43,18 @@ export function PlacesCell(props: {
           sideOffset={undefined}
           align="start"
         >
-          <span
-            aria-hidden
-            className="grid min-w-0 grid-flow-col items-center justify-start gap-2"
-          >
-            {places.slice(0, PLACES_NAMED).map((place) => (
-              <PlaceName
-                key={placeId(place)}
-                place={placeValue(environment, place)}
-              />
-            ))}
-            {places.length > PLACES_NAMED ? <span>…</span> : null}
+          <span aria-hidden className="flex min-w-0 items-center gap-1">
+            {places.length === 1 ? (
+              <PlaceName place={first} />
+            ) : (
+              <>
+                {first.mark === null ? null : (
+                  <SkillValueMark mark={first.mark} />
+                )}
+                <SkillValueName mark={first.mark} name={first.label} />
+                <span className="shrink-0">+{places.length - 1}</span>
+              </>
+            )}
           </span>
         </TooltipWrapper>
       )}
@@ -77,14 +76,6 @@ function wholeTask(places: readonly ListPlace[]): string | null {
   return WHOLE_TASK_LABEL[place.taskKind];
 }
 
-/** Told apart even where this person cannot open the places, which look the same. */
-function placeId(place: ListPlace): string {
-  if (place.kind === "factory") return place.taskId;
-  return place.kind === "bot"
-    ? `${place.taskId ?? ""}:${place.chatId}`
-    : place.kind;
-}
-
 export function PlaceName({
   place,
 }: {
@@ -94,7 +85,7 @@ export function PlaceName({
     <span className="flex min-w-0 items-center gap-1">
       {place.mark === null ? null : <SkillValueMark mark={place.mark} />}
       {/* A row has room for two lines, which the longest of the app's own names takes. */}
-      <span className="line-clamp-2 min-w-0">{place.label}</span>
+      <span className="line-clamp-2 min-w-0 wrap-anywhere">{place.label}</span>
     </span>
   );
 }
