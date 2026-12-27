@@ -357,7 +357,8 @@ const TO_LIVE: CommGraphMove = { to: null };
 /**
  * Where a place on the bar leads. Its right end stands for the newest message
  * and for live alike, and means live. Where newer messages exist beyond the
- * bar, its end is only the last message held.
+ * bar, or it is not known yet that none do, its end is only the last message
+ * held.
  *
  * THE END ITSELF, not every place that comes to the newest message: where all
  * of them share a millisecond the whole bar does, and live would be the only
@@ -370,7 +371,7 @@ export function commGraphMoveToFraction(
 ): CommGraphMove | null {
   const event = commGraphEventAtFraction(rows.events, track, fraction);
   if (event === null) return null;
-  return rows.newer === "end" && fraction >= 1
+  return rows.opened && rows.newer === "end" && fraction >= 1
     ? TO_LIVE
     : { to: commGraphCursorForEvent(event) };
 }

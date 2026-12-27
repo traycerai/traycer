@@ -25,15 +25,11 @@
  *
  * GEOMETRY IS STUBBED, not simulated - jsdom lays out nothing, so
  * `getBoundingClientRect` is pinned to a 400px-wide box at `left: 0`
- * (`stubTrackGeometry`, the same shape `slider-pointer-geometry.ts` uses,
- * without its `hasPointerCapture` override, which would disable hover
- * entirely). The fixture rows sit 1000ms apart, more than one playback step
+ * (`stubTrackGeometry`, the same shape `slider-pointer-geometry.ts` uses). The
+ * fixture rows sit 1000ms apart, more than one playback step
  * (`BASE_STEP_MS` = 700ms), so all 39 gaps between the 40 rows are capped
  * identically and every tick lands evenly at `index / 39` of the track -
- * `tickX` spends that arithmetic once. `hasPointerCapture` already defaults
- * to `false` globally (`__tests__/test-browser-apis.ts`), which is what lets
- * a plain `pointermove` reach the hover path at all; the one case that needs
- * capture stubs it back to `true` itself, nowhere else.
+ * `tickX` spends that arithmetic once.
  */
 import {
   act,
@@ -108,8 +104,7 @@ function rows(): CommGraphEvent[] {
  * Pins the track to a 400px-wide box at `left: 0`, the same shape
  * `slider-pointer-geometry.ts` uses and for the same reason - jsdom lays out
  * nothing, so a pointer test needs a real width to turn a `clientX` into a
- * fraction. `stubSliderGeometry` itself is not reused here: it also forces
- * `hasPointerCapture` to `true`, which would disable hover entirely.
+ * fraction. The track reads no pointer capture, so it needs no more than that.
  */
 function stubTrackGeometry(): () => void {
   const rect = vi
@@ -301,31 +296,25 @@ describe("what a playback step costs the transport bar", () => {
     expect(plainTextCalls).toHaveBeenCalledTimes(1);
   });
 
-  it("shows no hover while the track holds pointer capture", () => {
-    const capture = vi
-      .spyOn(Element.prototype, "hasPointerCapture")
-      .mockReturnValue(true);
-    try {
-      const events = rows();
-      render(
-        <CommGraphTransportBar
-          epicId={EPIC}
-          held={heldFeedOf({ events: events })}
-        />,
-      );
+  it("shows no hover while the track is dragged", () => {
+    const events = rows();
+    render(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        held={heldFeedOf({ events: events })}
+      />,
+    );
 
-      fireEvent.pointerMove(track(), { pointerId: 1, clientX: tickX(10) });
-      act(() => {
-        vi.advanceTimersByTime(500);
-      });
+    fireEvent.pointerDown(track(), { pointerId: 1, clientX: tickX(9) });
+    fireEvent.pointerMove(track(), { pointerId: 1, clientX: tickX(10) });
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
 
-      expect(
-        screen.queryByTestId("comm-graph-transport-marker-hover"),
-      ).toBeNull();
-      expect(plainTextCalls).not.toHaveBeenCalled();
-    } finally {
-      capture.mockRestore();
-    }
+    expect(
+      screen.queryByTestId("comm-graph-transport-marker-hover"),
+    ).toBeNull();
+    expect(plainTextCalls).not.toHaveBeenCalled();
   });
 
   it("pointerleave clears the hover, and re-entering pays the delay again", () => {
@@ -527,10 +516,12 @@ describe("what a playback step costs the transport bar", () => {
 
       constructor(callback: ResizeObserverCallback) {
         this.callback = callback;
-        observers.push(this);
       }
 
-      observe(): void {}
+      // The bar observes more than its track.
+      observe(target: Element): void {
+        if (target.getAttribute("role") === "slider") observers.push(this);
+      }
 
       unobserve(): void {}
 
@@ -728,9 +719,9 @@ describe("the scrubber's own time readout", () => {
   });
 
   it("holds the same footprint whether or not there is a cursor", () => {
-    // WHAT THE TRACK IS STANDING NEXT TO. The reading sits in the bar's flex
-    // row beside a `flex-1 min-w-0` track, so one that mounts on the first
-    // seek takes its width out of the track - and the first seek is a
+    // WHAT THE TRACK IS STANDING NEXT TO. The reading sits in the bar
+    // beside a track that has what is left of the row, so one that mounts on the
+    // first seek takes its width out of the track - and the first seek is a
     // pointer-down on that track, which would then re-lay-out under the
     // finger that started it and resolve the rest of the drag against a rect
     // that had moved.

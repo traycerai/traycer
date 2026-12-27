@@ -156,6 +156,8 @@ import type {
   CommGraphTileViewState,
 } from "@/stores/epics/canvas/types";
 import type { TileFindAdapter } from "@/stores/tile-find";
+import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
+import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
 import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeStaticLayer } from "@/components/epic-canvas/comm-graph/office/office-static-layer";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
@@ -977,6 +979,48 @@ describe("CommGraphOfficeCanvas", () => {
     });
 
     expect(screen.getByTestId("comm-graph-agent-panel")).toBeDefined();
+  });
+
+  it("returns the focus to the view toggle from a panel that Find opened", async () => {
+    render(
+      withQueryClient(
+        <CommGraphTileLayout bar={null}>
+          {officeElement(
+            new Set([ORCHESTRATOR.id, REVIEWER.id]),
+            STATIC_OFFICE,
+            {
+              modeToggle: (
+                <CommGraphViewModeToggle mode="office" onModeChange={vi.fn()} />
+              ),
+            },
+          )}
+        </CommGraphTileLayout>,
+      ),
+    );
+    setIntersecting(true);
+    // Elsewhere on the canvas as Find shows its match, pressing nothing.
+    const floor = screen.getByRole("img", {
+      name: "Office view of the communication graph",
+    });
+    act(() => floor.focus());
+    await act(async () => {
+      await latestFindAdapter().search({
+        requestId: 6,
+        query: "e",
+        matchCase: false,
+      });
+      await latestFindAdapter().next();
+    });
+    expect(document.activeElement).toBe(floor);
+
+    const close = screen.getByRole("button", { name: "Close details" });
+    act(() => close.focus());
+    fireEvent.click(close);
+
+    expect(screen.queryByTestId("comm-graph-agent-panel")).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByTestId("comm-graph-mode-office"),
+    );
   });
 
   it("opens the pair thread when an envelope in flight is clicked", () => {
@@ -2385,41 +2429,6 @@ describe("CommGraphOfficeCanvas", () => {
         AGENT_HOVER_TOOLTIP_TRIGGER_ONLY,
       );
     }
-  });
-
-  it("caps the controls row to the pane with fluid opposing insets and lets it wrap, pointer-events-auto punched through per control (Findings 32 and 33)", () => {
-    // Codex: at the 240px minimum split the floor is only ~168px wide, and
-    // the view-picker group plus the mode-toggle buttons no longer fit on one
-    // line - pinned only to the right the row overflowed LEFT and, under the
-    // container's overflow-hidden, clipped the view picker itself. The
-    // cap is opposing spacing-token insets (`inset-x-2`), never a raw-rem
-    // max-width, per the GUI fluid-sizing rule. jsdom lays nothing out, so
-    // this asserts the utility classes rather than measured geometry - the
-    // established pattern for Tailwind layout classes.
-    render(
-      withQueryClient(
-        officeElement(new Set([ORCHESTRATOR.id, REVIEWER.id]), STATIC_OFFICE, {
-          modeToggle: (
-            <button type="button" data-testid="office-mode-toggle-probe">
-              Mode
-            </button>
-          ),
-        }),
-      ),
-    );
-
-    const modeProbe = screen.getByTestId("office-mode-toggle-probe");
-    const modeWrapper = modeProbe.parentElement;
-    if (modeWrapper === null) throw new Error("mode toggle has no wrapper");
-    expect(modeWrapper.className).toContain("pointer-events-auto");
-
-    const row = modeWrapper.parentElement;
-    if (row === null) throw new Error("mode toggle wrapper has no parent row");
-    expect(row.className).toContain("inset-x-2");
-    // No raw-rem cap on this layout surface.
-    expect(row.className).not.toContain("max-w-[calc");
-    expect(row.className).toContain("flex-wrap");
-    expect(row.className).toContain("pointer-events-none");
   });
 
   it("leaves nothing read-only in the bottom-left corner for a gesture to snag on (Finding 36)", () => {

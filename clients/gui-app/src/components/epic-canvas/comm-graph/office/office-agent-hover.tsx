@@ -21,7 +21,7 @@ import type {
   PointerEvent as ReactPointerEvent,
   ReactElement,
 } from "react";
-import { AgentHoverTooltip } from "@/components/epic-canvas/sidebar/agent-hover-tooltip";
+import { CommGraphAgentHover } from "@/components/epic-canvas/comm-graph/comm-graph-agent-hover";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useEpicNodeHostId, useEpicNodeOwnerKind } from "@/lib/epic-selectors";
@@ -102,7 +102,7 @@ export function OfficeAgentHover(props: OfficeAgentHoverProps) {
   );
 
   return (
-    <AgentHoverTooltip
+    <CommGraphAgentHover
       trigger={trigger}
       epicId={epicId}
       nodeId={agentId}

@@ -19,7 +19,6 @@ import {
 } from "react";
 import {
   Background,
-  Controls,
   ReactFlow,
   type OnMove,
   type NodeMouseHandler,
@@ -64,9 +63,12 @@ import {
   CommGraphEdgeView,
   type CommGraphFlowEdge,
 } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
+import { CommGraphFlowControls } from "@/components/epic-canvas/comm-graph/comm-graph-flow-controls";
+import { CommGraphBody } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
+import { useCommGraphDetail } from "@/components/epic-canvas/comm-graph/use-comm-graph-detail";
 import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
 import { commGraphEdgeInteraction } from "@/components/epic-canvas/comm-graph/comm-graph-edge-interaction";
 import {
@@ -96,11 +98,6 @@ const PRO_OPTIONS = { hideAttribution: true };
 const COMM_GRAPH_MIN_ZOOM = 0.1;
 const COMM_GRAPH_AUTO_PAN_MS = 250;
 const COMM_GRAPH_SEARCH_PAN_MS = 200;
-
-/** Which detail surface the canvas has open, if any. */
-type CommGraphSelectedDetail =
-  | { readonly kind: "pair"; readonly edgeId: string }
-  | { readonly kind: "agent"; readonly agentId: string };
 
 interface CommGraphFindRuntime {
   readonly getNodes: () => ReadonlyArray<CommGraphAgentFlowNode>;
@@ -332,8 +329,13 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
   const positionMs = position?.timestamp ?? null;
   // ONE detail surface at a time: opening an agent replaces an open pair and
   // vice versa, so the canvas never has two competing explanations beside it.
-  const [selectedDetail, setSelectedDetail] =
-    useState<CommGraphSelectedDetail | null>(null);
+  // It is opened from the canvas, and closing it gives the focus back there.
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const {
+    closeDetail,
+    detail: selectedDetail,
+    pressDetail,
+  } = useCommGraphDetail(canvasRef);
   const [flowInstance, setFlowInstance] = useState<ReactFlowInstance<
     CommGraphAgentFlowNode,
     CommGraphFlowEdge
@@ -342,7 +344,6 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     readonly nodeIds: ReadonlySet<string>;
     readonly requestId: number;
   }>({ nodeIds: new Set(), requestId: 0 });
-  const canvasRef = useRef<HTMLDivElement | null>(null);
   const [findRuntime] = useState(createCommGraphFindRuntime);
   const wasPlayingRef = useRef(playing);
   // React Flow paints its own chrome (background dots, zoom controls) outside
@@ -419,24 +420,14 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     [pulse],
   );
 
-  const handleSelectEdge = useCallback((edgeId: string) => {
-    setSelectedDetail((current) =>
-      current?.kind === "pair" && current.edgeId === edgeId
-        ? current
-        : { kind: "pair", edgeId },
-    );
-  }, []);
-
-  // Idempotent by identity, because an agent has TWO live click paths that both
-  // legitimately fire (see `onNodeClick` below): re-selecting what is already
-  // open must be a genuine no-op, not a second render of the same panel.
-  const handleSelectAgent = useCallback((agentId: string) => {
-    setSelectedDetail((current) =>
-      current?.kind === "agent" && current.agentId === agentId
-        ? current
-        : { kind: "agent", agentId },
-    );
-  }, []);
+  const handleSelectEdge = useCallback(
+    (edgeId: string) => pressDetail({ kind: "pair", edgeId }),
+    [pressDetail],
+  );
+  const handleSelectAgent = useCallback(
+    (agentId: string) => pressDetail({ kind: "agent", agentId }),
+    [pressDetail],
+  );
 
   const handleNodeClick = useCallback<NodeMouseHandler<CommGraphAgentFlowNode>>(
     (_event, node) => {
@@ -699,21 +690,16 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
 
   const openAgentById = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
 
-  const closePanel = useCallback(() => setSelectedDetail(null), []);
-
   return (
     // The canvas fills the tile: the timeline lives in the epic sidebar now, so
     // the only thing sharing this row is the edge click-through.
-    <div
-      className="flex h-full min-h-0 w-full min-w-0"
-      data-history-gesture-owner=""
-    >
+    <CommGraphBody data-history-gesture-owner="">
       <CommGraphNoticeFrame notice={notice}>
         <div
           ref={canvasRef}
           // `relative` so the mode toggle floats over the graph rather than over
           // a detail panel, which is this element's sibling.
-          className="relative min-h-0 min-w-0 flex-1"
+          className="relative min-h-0 min-w-0 flex-1 comm-graph-covered:invisible comm-graph-covered:**:invisible!"
           data-testid="comm-graph-canvas"
           onPointerDownCapture={stopAutoPan}
           onWheelCapture={stopAutoPan}
@@ -776,9 +762,8 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             aria-label="Communication graph"
           >
             <Background />
-            <Controls showInteractive={false} />
+            <CommGraphFlowControls top={modeToggle} />
           </ReactFlow>
-          {modeToggle}
         </div>
       </CommGraphNoticeFrame>
       {selectedPair === null ? null : (
@@ -801,7 +786,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
           canJumpToCreated={canJumpToCreated}
           onJumpToCreated={onJumpToCreated}
           onOpenAgentId={openAgentById}
-          onClose={closePanel}
+          onClose={closeDetail}
         />
       )}
       <CommGraphAgentDetailSurface
@@ -822,8 +807,8 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
         canJumpToCreated={canJumpToCreated}
         onJumpToCreated={onJumpToCreated}
         onOpenAgent={onOpenAgent}
-        onClose={closePanel}
+        onClose={closeDetail}
       />
-    </div>
+    </CommGraphBody>
   );
 }

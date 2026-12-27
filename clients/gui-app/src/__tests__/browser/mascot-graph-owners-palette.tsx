@@ -288,7 +288,7 @@ function DetailPanel(props: { readonly agent: CommGraphAgentNode }): ReactNode {
   const never = (): boolean => false;
   const nothing = (): void => undefined;
   return (
-    <div className="flex h-24 w-full overflow-hidden rounded-md border border-border">
+    <div className="flex h-40 w-full overflow-hidden rounded-md border border-border">
       <CommGraphAgentDetailPanel
         agent={props.agent}
         epicId={EPIC_ID}

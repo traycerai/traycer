@@ -45,6 +45,7 @@ import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-co
 import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
 import {
   CommGraphNotice,
@@ -278,7 +279,12 @@ function EmptyCommGraph(props: {
   return (
     <CommGraphNoticeFrame notice={props.notice}>
       <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
-        <p data-testid="comm-graph-empty">
+        <p
+          data-testid="comm-graph-empty"
+          data-comm-graph-empty=""
+          tabIndex={-1}
+          className="outline-hidden"
+        >
           No agents in this task yet. The communication graph fills in as agents
           are created and start talking to each other.
         </p>
@@ -557,10 +563,13 @@ export function CommGraphTile(props: CommGraphTileProps) {
   );
 
   const notice = <CommGraphNotice epicId={node.epicId} held={held} />;
-  // Not `agents`: where nobody has a place, the bar still leads to a position
-  // that shows somebody.
+  // The layout preserves focus, and playback can reach agents off screen.
   if (epicAgents.length === 0 && held.events.length === 0) {
-    return <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />;
+    return (
+      <CommGraphTileLayout bar={null}>
+        <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />
+      </CommGraphTileLayout>
+    );
   }
 
   // ONE props object for both renderings: they are two drawings of the same
@@ -591,10 +600,6 @@ export function CommGraphTile(props: CommGraphTileProps) {
       <CommGraphViewModeToggle
         mode={node.view.mode}
         onModeChange={handleModeChange}
-        // The office lays its chrome out as one ROW and places this in it; the
-        // node graph has no row, so there the toggle keeps pinning itself to
-        // the canvas's top-right corner.
-        className={node.view.mode === "office" ? "static" : undefined}
       />
     ),
     notice,
@@ -613,28 +618,27 @@ export function CommGraphTile(props: CommGraphTileProps) {
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-      <div className="min-h-0 min-w-0 flex-1">
-        {node.view.mode === "office" ? (
-          <CommGraphOfficeCanvas
-            key={canvasKey}
-            {...canvasProps}
-            onCameraChange={handleOfficeCameraChange}
-            officeView={OFFICE_VIEWS[resolvedViewId]}
-            ready={drawReady}
-            onRegisterFlush={registerOfficeFlush}
-            viewPicker={
-              <OfficeViewPicker
-                choice={choice}
-                onChoose={handleOfficeViewChange}
-              />
-            }
-          />
-        ) : (
-          <CommGraphCanvas {...canvasProps} />
-        )}
-      </div>
-      <CommGraphTransportBar epicId={node.epicId} held={held} />
-    </div>
+    <CommGraphTileLayout
+      bar={<CommGraphTransportBar epicId={node.epicId} held={held} />}
+    >
+      {node.view.mode === "office" ? (
+        <CommGraphOfficeCanvas
+          key={canvasKey}
+          {...canvasProps}
+          onCameraChange={handleOfficeCameraChange}
+          officeView={OFFICE_VIEWS[resolvedViewId]}
+          ready={drawReady}
+          onRegisterFlush={registerOfficeFlush}
+          viewPicker={
+            <OfficeViewPicker
+              choice={choice}
+              onChoose={handleOfficeViewChange}
+            />
+          }
+        />
+      ) : (
+        <CommGraphCanvas {...canvasProps} />
+      )}
+    </CommGraphTileLayout>
   );
 }

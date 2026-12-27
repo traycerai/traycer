@@ -9,6 +9,9 @@
  *   identity  SUBJECT ("Sender → Receiver", or the acting agent) …  time  [⌄]
  *   content   [KIND] primary text                  · muted qualifiers ·
  *
+ * In a low or a narrow panel the subject has the first line to itself, and the
+ * time ends the line of the badge.
+ *
  * SUBJECT LEADS. The timestamp used to hold the first line on its own, which
  * ranked the least identifying fact in the row above the only one a reader scans
  * for; it now trails the subject as a `<time>`, quiet and small.
@@ -41,9 +44,11 @@ import {
   useState,
   type ComponentType,
   type ReactNode,
+  type RefCallback,
 } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn, formatSingleLine } from "@/lib/utils";
+import { useIsOneLine } from "@/components/epic-canvas/comm-graph/use-is-one-line";
 import { Badge } from "@/components/ui/badge";
 import {
   Collapsible,
@@ -221,6 +226,7 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
  * that differs.
  */
 function CommGraphRowHeader(props: {
+  readonly namesRef: RefCallback<HTMLSpanElement>;
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly kind: CommGraphRowKind;
@@ -244,6 +250,7 @@ function CommGraphRowHeader(props: {
     canJumpToSender,
     event,
     kind,
+    namesRef,
     onJump,
     onJumpToCreated,
     onJumpToSender,
@@ -254,9 +261,10 @@ function CommGraphRowHeader(props: {
   } = props;
   const when = new Date(event.timestamp);
   return (
-    <div className="flex w-full min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 items-center gap-2">
+    <div className="flex w-full min-w-0 flex-col gap-1 comm-graph-names-alone:flex-row comm-graph-names-alone:flex-wrap comm-graph-names-alone:items-center comm-graph-names-alone:gap-x-1.5">
+      <div className="flex min-w-0 items-center gap-2 comm-graph-names-alone:contents">
         <CommGraphSubject
+          namesRef={namesRef}
           event={event}
           agentNames={agentNames}
           canOpenAgent={canOpenAgent}
@@ -271,13 +279,13 @@ function CommGraphRowHeader(props: {
         />
         <time
           dateTime={when.toISOString()}
-          className="shrink-0 text-micro font-normal tabular-nums text-muted-foreground/60"
+          className="shrink-0 text-micro font-normal tabular-nums text-muted-foreground/60 comm-graph-names-alone:order-last comm-graph-names-alone:ml-auto"
         >
           {when.toLocaleTimeString()}
         </time>
         {trailing}
       </div>
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 comm-graph-names-alone:contents">
         <CommGraphKindChip
           kind={kind}
           testId={`${testIdPrefix}-kind-${rowId}`}
@@ -293,7 +301,7 @@ function CommGraphRowHeader(props: {
 }
 
 const SUBJECT_CLASS =
-  "min-w-0 flex-1 text-ui-sm font-medium text-foreground/90";
+  "min-w-0 flex-1 text-ui-sm font-medium text-foreground/90 comm-graph-names-alone:basis-full";
 
 /**
  * WHICH ENDPOINT CAN SCROLL WHERE - the whole mapping, as data.
@@ -350,6 +358,7 @@ const SCROLL_CLAIMS: ReadonlyArray<CommGraphScrollClaim> = [
  * text - a dead-looking link is the one wrong answer.
  */
 function CommGraphSubject(props: {
+  readonly namesRef: RefCallback<HTMLSpanElement>;
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly canOpenAgent: boolean;
@@ -369,6 +378,7 @@ function CommGraphSubject(props: {
     canJumpToCreated,
     canJumpToSender,
     event,
+    namesRef,
     onJump,
     onJumpToCreated,
     onJumpToSender,
@@ -427,6 +437,7 @@ function CommGraphSubject(props: {
   };
   return (
     <CommGraphDirectionLabel
+      labelRef={namesRef}
       senderLabel={labelOf(senderId)}
       receiverLabel={labelOf(receiverId)}
       className={SUBJECT_CLASS}
@@ -445,6 +456,9 @@ function CommGraphSubject(props: {
  * saying which message they are in. The panel's own header is a sibling OUTSIDE
  * the scroll container, so it stays above these without a z-index fight, and
  * successive headers displace each other in the ordinary way.
+ * Only a heading whose names and time stand on one line, though: with more
+ * lines, as in a low or a narrow panel or with names that need one each, it could
+ * leave none to read in, and it scrolls with its message.
  *
  * The sticky header is deliberately OPAQUE (`bg-background`) rather than
  * carrying the notice row's amber wash: a translucent sticky element lets the
@@ -516,8 +530,15 @@ function CommGraphSectionedRow(props: {
   const collapsible =
     text !== null && (bodyIsCollapsible(text) || previewOverflows);
 
+  const [namesRef, isOneLine] = useIsOneLine();
+  // It stays with the names and the time on one line. The style sheet knows where
+  // the names stand alone, with the time below them; elsewhere it is beside them.
+  const position = isOneLine
+    ? "sticky comm-graph-names-alone:static"
+    : "static";
   const header = (trailing: ReactNode) => (
     <CommGraphRowHeader
+      namesRef={namesRef}
       event={event}
       agentNames={agentNames}
       kind={kind}
@@ -577,7 +598,8 @@ function CommGraphSectionedRow(props: {
       >
         <div
           className={cn(
-            "sticky top-0 z-10 flex min-w-0 items-stretch bg-background",
+            "top-0 z-10 flex min-w-0 items-stretch bg-background",
+            position,
             // Elevated only when a preview sits under it - a bodyless notice
             // row has nothing to separate itself from.
             hasBody && "border-b border-border/30 shadow-sm",
@@ -602,7 +624,8 @@ function CommGraphSectionedRow(props: {
     >
       <div
         className={cn(
-          "sticky top-0 z-10 flex min-w-0 items-stretch bg-background",
+          "top-0 z-10 flex min-w-0 items-stretch bg-background",
+          position,
           open && "border-b border-border/30 shadow-sm",
         )}
       >
@@ -668,7 +691,7 @@ function CommGraphQualifiers(props: {
 
   if (parts.length === 0) return null;
   return (
-    <span className="flex shrink-0 items-center gap-1 text-micro lowercase text-muted-foreground/65">
+    <span className="flex shrink-0 items-center gap-1 text-micro lowercase text-muted-foreground/65 comm-graph-names-alone:min-w-0 comm-graph-names-alone:shrink comm-graph-names-alone:*:shrink">
       {parts.map((part, index) => (
         <Fragment key={part.key}>
           {index === 0 ? null : (

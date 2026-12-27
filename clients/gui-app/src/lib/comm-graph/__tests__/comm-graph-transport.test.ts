@@ -457,6 +457,12 @@ describe("commGraphMoveToFraction", () => {
     ).toEqual({ to: commGraphCursorForEvent(EVENTS[2]) });
   });
 
+  it("means the last held message at the right end of a feed not opened yet", () => {
+    expect(
+      commGraphMoveToFraction(held(EVENTS, { opened: false }), TRACK, 1),
+    ).toEqual({ to: commGraphCursorForEvent(EVENTS[2]) });
+  });
+
   it("means the outermost mark at the left end, older messages or not", () => {
     expect(
       commGraphMoveToFraction(held(EVENTS, { older: "more" }), TRACK, 0),

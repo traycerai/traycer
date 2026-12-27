@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import {
@@ -86,14 +87,13 @@ afterEach(() => {
 
 describe("a drag on the transport bar", () => {
   /**
-   * jsdom lays nothing out: a track that holds the pointer, and gives up 10px of
-   * the bar to each letter of the live button's longest label.
+   * jsdom lays nothing out: a track that gives up 10px of the bar to each letter
+   * of the live button's longest label.
    */
   beforeEach(() => {
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
       () => new DOMRect(0, 0, 510 - 10 * longestLiveLabel(), 24),
     );
-    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
   });
 
   function longestLiveLabel(): number {
@@ -181,6 +181,36 @@ describe("the ends of the held messages", () => {
     expect(screen.queryByTestId("comm-graph-transport-empty")).toBeNull();
     expect(earlier()).toBeNull();
     expect(later()).toBeNull();
+  });
+
+  it("call a log empty only once the feed was opened", () => {
+    // Both ends read as reached before the feed was opened.
+    const bar = mountBar(heldFeedOf({ state: "loading", opened: false }));
+    const label = () => screen.queryByText("No events yet");
+    expect(label()).toBeNull();
+
+    bar.show(heldFeedOf({ state: "unavailable", opened: false }));
+    expect(label()).toBeNull();
+
+    bar.show(heldFeedOf({}));
+    expect(label()).not.toBeNull();
+  });
+});
+
+describe("the live button", () => {
+  it("goes live and back by two presses of Enter, keeping the focus", async () => {
+    const user = userEvent.setup();
+    mountBar(heldFeedOf({ events: numberedMessages(1, 8) }));
+    ask(5);
+    const button = screen.getByTestId("comm-graph-transport-follow-live");
+    button.focus();
+
+    await user.keyboard("{Enter}");
+    expect(asked()).toBeNull();
+    await user.keyboard("{Enter}");
+
+    expect(asked()).toEqual(at(5));
+    expect(document.activeElement).toBe(button);
   });
 });
 
