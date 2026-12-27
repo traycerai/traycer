@@ -6,6 +6,8 @@ import {
   SkillStoreShell,
   byPerson,
   bySource,
+  byBotChat,
+  byWorkerOf,
   logEntry,
   mountSkillsPage,
   unmountSkillsPage,
@@ -259,5 +261,58 @@ describe("what History's filter and search leave", () => {
     // Only one of the two that the press approved was new.
     await user.click(box(filter, "Added"));
     expect(namesIn()).toEqual(["ask-first"]);
+  });
+});
+
+describe("a worker in History", () => {
+  const rowCounter = byBotChat("chat-rows", "Row counter", null);
+  const sorter = byWorkerOf(rowCounter, {
+    chatId: "chat-sorter",
+    name: "Sorter",
+  });
+
+  /** One edit by the worker, and one by the bot itself. */
+  async function openBoth(): Promise<UserEvent> {
+    const shell = new SkillStoreShell();
+    shell.log = [
+      entry(HOUR, sorter, [skillLine("tidy", textEdit("v1", "v2"))]),
+      entry(2 * HOUR, rowCounter, [skillLine("tally", textEdit("v1", "v2"))]),
+    ];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openHistory(user);
+    return user;
+  }
+
+  it("is grouped and filtered under its own name, apart from its bot", async () => {
+    const user = await openBoth();
+
+    await groupHistoryBy(user, "Who");
+    expect(outlineOf(table())).toEqual([
+      "Sorter 1",
+      "tidy",
+      "Row counter 1",
+      "tally",
+    ]);
+    await groupHistoryBy(user, "None");
+    const filter = await openFilter(user);
+    await user.click(box(filter, "Sorter"));
+
+    expect(namesIn()).toEqual(["tidy"]);
+    expect(chips()).toEqual(["Sorter"]);
+  });
+
+  it.each([
+    { by: "its own name", words: "Sorter", left: ["tidy"] },
+    { by: "its bot's", words: "Row counter", left: ["tidy", "tally"] },
+  ])("is found by $by", async ({ words, left }) => {
+    const user = await openBoth();
+    expect(namesIn()).toEqual(["tidy", "tally"]);
+
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search history" }),
+      words,
+    );
+    await waitFor(() => expect(namesIn()).toEqual(left));
   });
 });
