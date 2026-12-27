@@ -1,4 +1,12 @@
-import { useMemo, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import { PanelRightOpen } from "lucide-react";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
   FailedIcon,
@@ -25,6 +33,7 @@ import {
 import { useThreadDisplayTitle } from "@/components/task-bots/task-panel/use-thread-display-title";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
+import { Button } from "@/components/ui/button";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
@@ -105,6 +114,7 @@ function BotsDepthBody(props: {
   const order = useTaskBotOrder(epicId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<WorkerFilter>("all");
+  const [listFolded, setListFolded] = useState(false);
 
   const { rows, height } = useMemo(
     () => depthRows(ownBotsInOrder(summaries, (bot) => bot.chat.id, order)),
@@ -129,24 +139,61 @@ function BotsDepthBody(props: {
     const lane = depthLane(workers.get(row.id) ?? NO_WORKERS);
     return { row, lane, depths: laneDepths(lane, openIds.has(row.id)) };
   });
+  // Sized for every lane open, so selecting a row moves nothing but its lanes.
   const box = drawingBox(
     height,
-    lanes.map(({ row, depths }) => ({ top: row.top, depth: depths.total })),
+    lanes.map(({ row, lane }) => ({
+      top: row.top,
+      depth: laneDepths(lane, true).total,
+    })),
   );
+  // The room kept above the list for lanes that are not open is scrolled out
+  // of sight, so the list starts at the top of the tile and stays there.
+  const spare =
+    box.lift -
+    drawingBox(
+      height,
+      lanes.map(({ row, lane }) => ({
+        top: row.top,
+        depth: laneDepths(lane, false).total,
+      })),
+    ).lift;
+  const drawingRef = useRef<HTMLDivElement>(null);
+  const scrolledSpare = useRef(0);
+  useLayoutEffect(() => {
+    const drawing = drawingRef.current;
+    if (drawing === null) return;
+    drawing.scrollTop += spare - scrolledSpare.current;
+    scrolledSpare.current = spare;
+  }, [spare]);
   const select = (rowId: string | null, next: WorkerFilter): void => {
     setSelectedId(rowId);
     setFilter(next);
+    setListFolded(false);
   };
 
   return (
     <div
-      className="flex size-full min-h-0 flex-wrap bg-background"
+      className="relative flex size-full min-h-0 flex-wrap overflow-auto bg-background"
       data-testid="bots-depth-view"
     >
-      <div className="min-h-0 min-w-0 flex-[1_1_24rem] overflow-auto p-4">
+      <div
+        // Without its own scroll anchoring: the browser would move the scroll
+        // as a lane grows, and the list stays put.
+        className="h-full min-h-0 min-w-0 flex-[1_1_24rem] overflow-auto p-4 [overflow-anchor:none]"
+        data-testid="bots-depth-drawing"
+        ref={drawingRef}
+      >
         <div
-          className="relative"
-          style={{ width: box.width, height: box.height }}
+          // Room below, so the room above can always be scrolled away.
+          className="relative min-h-[calc(100%+var(--spare))]"
+          style={
+            {
+              width: box.width,
+              height: box.height,
+              "--spare": `${String(spare)}px`,
+            } as CSSProperties
+          }
         >
           {
             // Lowest row first, so a row's lane covers the lane of the row
@@ -199,18 +246,35 @@ function BotsDepthBody(props: {
           </div>
         </div>
       </div>
-      <BotsDepthWorkers
-        // A new row starts its list over: the search, the page.
-        key={selectedId}
-        epicId={epicId}
-        rows={rows}
-        tree={tree}
-        workers={workers}
-        activity={activity}
-        failures={failures}
-        filter={filter}
-        onFilterChange={setFilter}
-      />
+      {selected !== null && listFolded ? (
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          className="absolute top-2 right-2"
+          aria-label="Show workers list"
+          data-testid="bots-depth-workers-unfold"
+          onClick={() => setListFolded(false)}
+        >
+          <PanelRightOpen aria-hidden />
+        </Button>
+      ) : null}
+      {selected !== null && !listFolded ? (
+        <BotsDepthWorkers
+          // A new row starts its list over: the search, the page.
+          key={selected.id}
+          epicId={epicId}
+          rows={rows}
+          selected={selected}
+          tree={tree}
+          workers={workers}
+          activity={activity}
+          failures={failures}
+          filter={filter}
+          onFilterChange={setFilter}
+          onFold={() => setListFolded(true)}
+        />
+      ) : null}
     </div>
   );
 }

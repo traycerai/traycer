@@ -796,7 +796,7 @@ name, endpoint route and active byte counters inline with wrapping rows.
 - `environment/environment-sidebar-switcher.tsx` &
   `environment/environment-pick-upkeep.tsx` The sidebar's `ENVIRONMENT` heading
   with **Manage** opening the directory, the searchable switcher and the
-  mounted pick upkeep. The quick return to this Mac's environment has its
+  mounted pick upkeep. The quick return to this computer's environment has its
   own line below the card when the active pick differs.
 - `panels/*.definitions.ts` One section's search collection each - see Search.
 - `panels/*.tsx` Route-mounted settings sections.
@@ -1050,11 +1050,16 @@ Account; the rest is the app itself.
   fails: a toast then names the sandboxes that may still be running, the
   person's own that are only being created or waking among them.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
-  `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
-  Environment switcher. On desktop, the card switches directly between
+  a return link whenever viewing another environment) and the Environment
+  switcher. The link shows the environment name, a middle dot and the local
+  computer label. The sidebar, host lists, update dialog, search results and
+  launch command picker use **This Mac** for macOS and **This computer**
+  for Windows, Linux or an unknown platform. The platform comes from the
+  computer being described, independent of the viewing device. On desktop,
+  the card switches directly between
   Personal, teams and Local computers. It keeps the current section when
   available and uses the same fallback as **Open settings** otherwise; the
-  `This Mac` link does too, and stays on the Environments page.
+  return link does too, and stays on the Environments page.
   **Manage** opens the full **Environments** directory for previews, invitations
   and moves. On a phone the card opens that directory directly. Hosts comes
   first under the card, followed by Worktrees, Providers, Connectors (id `mcp-servers`),
@@ -2616,7 +2621,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   Look holds Theme, Text and size, Motion and pointer, and Icon colors;
   Layout holds Layout presets, Task tabs, Sidebar, Conversation, Agent, Composer,
   and Usage and resources; Start page & tools holds Start page, Terminal, Diff viewer,
-  and Worker office. Each list item and tab has a second line. The card's width
+  and Office. Each list item and tab has a second line. The card's width
   controls when the list becomes a select and the tab details hide; below `md`
   the pane scrolls as one page. Visited tabs stay mounted; an unvisited tab's
   body mounts on first visit. Only the selected section is visible.
@@ -2808,7 +2813,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       visually distinct. `TerminalPreview` reflects the chosen shape/blink with a
       CSS-only cursor (reads the store directly, no xterm instance) so the effect
       is visible without spawning a real terminal.
-  - **Worker office default view** (in Worker office; a `Select` over
+  - **Office default view** (in Office; a `Select` over
     `agentOfficeDefaultView`, `"auto"` plus every id in `OFFICE_VIEW_IDS`,
     default `"auto"`) - which office view an epic's comm-graph tile opens on
     when nobody has picked one for that tile. The options are read from the
@@ -2957,7 +2962,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The phone sidebar's sort menu writes the same field with a **Show bots and threads** tick under its sorts.
     Tabs, bots and threads lists a task's live bots and threads under its row wherever a list has room: the desktop's expanded task list (every open task) and its split pairs, and the phone layout's task history (the task on screen lists them all, another open task those waiting on the person). A worker is never listed, its bot or thread shows its state.
     The collapsed rail groups its tiles in sections and nests nothing.
-    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
+    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Agent holds **`Highlight unread messages`** (`arrangement.highlightUnread`: All updates or Important only, All updates by default), offered on every layout: which unread messages make a task, a bot and the bot's open tab bold and put a task in To review.
     Important only leaves out a message its bot marked skippable; a message whose computer cannot say counts as important. `notificationIndicatorStateOf` alone applies it, so a reader takes `unreadDone` as it is. Questions, approvals, failures, the bell, popups and sounds are the same in both.

@@ -3,6 +3,7 @@
  * current task's artifact suggestions are the serving computer's title-search
  * hits, in its order, in place of the cloud's copies of that task's artifacts.
  */
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -272,6 +273,25 @@ describe("useMentionItems on the index lane", () => {
     cleanup();
     disposeIndexLaneRig();
     vi.useRealTimers();
+  });
+
+  it("updates the task name beside an unchanged title-search hit", async () => {
+    answerWith(["Zeta"]);
+    openArtifactsStep("");
+    mount();
+    await settle(1_000);
+    expect(offeredIds()).toEqual([`spec:${EPIC_ID}:id-Zeta`]);
+    const handle = getOpenEpicRegistry().peek(EPIC_ID);
+    if (!handle) throw new Error("Missing open task");
+    act(() =>
+      handle.store.setState((state) => ({
+        epic: { ...state.epic, title: "Renamed" },
+      })),
+    );
+    const hit = pickerStore
+      .getState()
+      .items.find((item) => item.id === `spec:${EPIC_ID}:id-Zeta`);
+    expect(hit).toMatchObject({ entry: { detail: "Renamed" } });
   });
 
   it("offers this task's hits first in the server's order in place of the cloud's copies, then other tasks' by recency", async () => {

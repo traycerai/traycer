@@ -1,6 +1,6 @@
 ---
 title: "Agent-to-Agent"
-description: "How Traycer agents start workers, message each other across Tasks and hosts, read each other's transcripts, and show up in the Agent office."
+description: "How Traycer agents start workers, message each other across Tasks and hosts, read each other's transcripts, and show up in the Office."
 ---
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
@@ -20,7 +20,7 @@ An agent can:
 - list agents and Tasks, and read another agent's transcript
 - rename, stop, archive, fork, or reconfigure an agent
 
-The result is still visible in the Task. The agent that created a worker names it in its transcript, and while the worker works it shows in the chips above the message box of the bot or thread it belongs to, so the lineage is not hidden. An agent created in another Task belongs to that Task, so open that Task to find it. To see the messages themselves, open the [Agent office](#agent-office).
+The result is still visible in the Task. The agent that created a worker names it in its transcript, and while the worker works it shows in the chips above the message box of the bot or thread it belongs to, so the lineage is not hidden. An agent created in another Task belongs to that Task, so open that Task to find it. To see the messages themselves, open the [Office](#office).
 
 ```text
 Agent: plan the implementation
@@ -113,13 +113,13 @@ When a message asks for a reply, the reply comes back to the sending agent's inb
 
 Plain [Terminals](/panels/terminals) do not take part in any of this. They are shell sessions, not agents.
 
-## Agent Office
+## Office
 
-The **Agent office** shows a Task's agents and the messages between them, across all your hosts.
+The **Office** shows a Task's agents and the messages between them, across all your hosts.
 
-To open it, open the pane opener with ⌘T / Ctrl+T, or from an empty pane, and choose **Agent office**.
+To open it, open the pane opener with ⌘T / Ctrl+T, or from an empty pane, and choose **Office**.
 
-It opens as a tab. A Task has one Agent office; opening it again brings the existing tab forward.
+It opens as a tab. A Task has one Office; opening it again brings the existing tab forward.
 
 ### Office And Graph
 
@@ -149,7 +149,7 @@ In the Office view, what people and desks are doing shows the agent's state. The
 - Select a message edge to see every message between that pair: each one is a **Request**, **Reply**, **Notice**, or **Created** event.
 - The timeline at the bottom replays what happened. **Play timeline** starts playback, the speed button changes its rate, and **Follow live** returns to the present, where the timeline reads **Live**.
 
-**Start page & tools** › **Worker office** in [Appearance](/settings/appearance) settings sets the office layout for Tasks where you haven't picked one.
+**Start page & tools** › **Office** in [Appearance](/settings/appearance) settings sets the office layout for Tasks where you haven't picked one.
 
 ## Related Pages
 

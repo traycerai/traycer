@@ -84,7 +84,11 @@ describe("a write on a repository whose answer is lost, though the store made it
     ).toBeTruthy();
     const line = within(dialog).getByRole("alert");
     expect(line.textContent).toBe(`${NO_REACH} ${MAY_BE_MADE}`);
-    const [close] = within(dialog).getAllByRole("button", { name: "Close" });
+    // The window's head has a Close of its own, before this one.
+    const close = within(dialog)
+      .getAllByRole("button", { name: "Close" })
+      .at(-1);
+    if (close === undefined) throw new Error("the window has no Close");
     expect(
       line.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);

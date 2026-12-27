@@ -270,6 +270,35 @@ describe("ConnectorPostMark", () => {
     },
     { cause: "no_answer" as const, reason: null, line: "Slack didn’t answer" },
     {
+      cause: "no_answer" as const,
+      reason: "The comment wasn’t sent",
+      line: "The comment wasn’t sent",
+      post: PULL_POST,
+    },
+    {
+      cause: "no_answer" as const,
+      reason: "It wasn’t sent to GitHub",
+      line: "It wasn’t sent to GitHub",
+      post: { ...PULL_POST, text: null },
+    },
+    {
+      cause: "no_answer" as const,
+      reason: "Unexpected detail",
+      line: "GitHub didn’t answer",
+      post: PULL_POST,
+    },
+    {
+      cause: "no_answer" as const,
+      reason: null,
+      line: "GitHub didn’t answer",
+      post: PULL_POST,
+    },
+    {
+      cause: "no_answer" as const,
+      reason: "The comment wasn’t sent",
+      line: "Slack didn’t answer",
+    },
+    {
       cause: "place_archived" as const,
       reason: null,
       line: "A channel is archived",

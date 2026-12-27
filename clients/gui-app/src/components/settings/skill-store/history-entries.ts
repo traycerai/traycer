@@ -581,7 +581,8 @@ function settingWords(
         return `New skills from agents start as ${skillModeLabel(start.as)}`;
       return start.folder === null
         ? `New skills from agents start as Pull request in ${start.repository}`
-        : `Folder for new skills in ${start.repository}: ${start.folder === "" ? "the top of the repository" : start.folder}`;
+        : // Counted from the folder followed, which the log does not name.
+          `Folder for new skills in ${start.repository}: ${start.folder === "" ? "the top of what is followed" : start.folder}`;
     }
     case "later_traycer_skills":
       return laterWords("Traycer", change.on);

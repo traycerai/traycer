@@ -65,6 +65,7 @@ export function InstalledTable(props: {
         <TableRowsTools
           table={table}
           searchLabel="Search installed skills"
+          beside={20.75}
           countedAs={{ one: "skill", many: "skills" }}
           after={null}
         />

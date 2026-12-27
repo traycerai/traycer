@@ -1,3 +1,5 @@
+import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
+import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import type {
   EnvironmentDescriptorV11,
   EnvironmentEffectiveRole,
@@ -24,6 +26,7 @@ import type { EnvironmentsTransientSnapshot } from "@/stores/settings/environmen
 import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
 
 export interface ThisMacEnvironmentInfo {
+  readonly localLabel: string;
   readonly hostId: string;
   readonly hostName: string;
   readonly pick: ResolvedEnvironmentPick;
@@ -60,6 +63,7 @@ function resolveThisMacTeam(
   return {
     hostId: host.hostId,
     hostName: host.name,
+    localLabel: thisComputerLabel(hostOsOfPlatform(host.platform)),
     pick: { kind: "team", environmentId: match.environmentId },
     envLabel: match.label,
   };
@@ -87,6 +91,7 @@ export function resolveThisMacEnvironment(input: {
     return {
       hostId: hereHost.hostId,
       hostName: hereHost.name,
+      localLabel: thisComputerLabel(hostOsOfPlatform(hereHost.platform)),
       pick: {
         kind: "local",
         hostId: hereHost.hostId,
@@ -111,6 +116,7 @@ export function resolveThisMacEnvironment(input: {
   return {
     hostId: hereHost.hostId,
     hostName: hereHost.name,
+    localLabel: thisComputerLabel(hostOsOfPlatform(hereHost.platform)),
     pick: RESOLVED_PERSONAL_PICK,
     envLabel: "Personal",
   };
@@ -168,7 +174,7 @@ export interface EnvironmentHostPreviewItem {
   readonly isDuplicateName: boolean;
   readonly kind: "computer" | "sandbox";
   readonly platformLabel: string | null;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
   readonly status: "online" | "offline" | "unreachable" | "awake" | "suspended";
   readonly statusLabel: string;
   readonly canUpdate: boolean;
@@ -182,7 +188,7 @@ export interface LocalEnvironmentRowItem {
   readonly shortId: string;
   readonly isDuplicateName: boolean;
   readonly platformLabel: string | null;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
   readonly isOnline: boolean;
   readonly canUpdate: boolean;
   readonly pickerRow: LocalPickerRow;
@@ -409,7 +415,7 @@ export function sortPreviewHosts(
 ): ReadonlyArray<EnvironmentHostPreviewItem> {
   const rank = (host: EnvironmentHostPreviewItem): number => {
     if (selectedHostId !== null && host.hostId === selectedHostId) return -1;
-    if (host.isThisMac) return 0;
+    if (host.localLabel !== null) return 0;
     if (host.kind === "computer" && host.status === "online") return 1;
     if (host.kind === "computer") return 2;
     if (host.status === "awake" || host.status === "online") return 3;
@@ -419,17 +425,33 @@ export function sortPreviewHosts(
 }
 
 export function hostMatchesSearch(
-  host: { readonly name: string; readonly shortId: string },
+  host: {
+    readonly name: string;
+    readonly shortId: string;
+    readonly localLabel: string | null;
+  },
   normalizedQuery: string,
 ): boolean {
   if (normalizedQuery.length === 0) return true;
   return (
     host.name.toLowerCase().includes(normalizedQuery) ||
-    host.shortId.toLowerCase().includes(normalizedQuery)
+    host.shortId.toLowerCase().includes(normalizedQuery) ||
+    host.localLabel?.toLowerCase().includes(normalizedQuery) === true
   );
 }
 
+export function environmentLocalLabel(
+  local: ThisMacEnvironmentInfo | null,
+  pick: EnvironmentPick,
+): string | null {
+  return local !== null &&
+    environmentPickValue(local.pick) === environmentPickValue(pick)
+    ? local.localLabel
+    : null;
+}
+
 export function environmentMatchesSearch(input: {
+  readonly thisMac: ThisMacEnvironmentInfo | null;
   readonly pick: EnvironmentPick;
   readonly teamLabelById: ReadonlyMap<string, string>;
   readonly localById: ReadonlyMap<string, LocalEnvironmentRowItem>;
@@ -437,6 +459,12 @@ export function environmentMatchesSearch(input: {
 }): boolean {
   const { pick, teamLabelById, localById, normalizedQuery } = input;
   if (normalizedQuery.length === 0) return true;
+  if (
+    environmentLocalLabel(input.thisMac, pick)
+      ?.toLowerCase()
+      .includes(normalizedQuery)
+  )
+    return true;
   if (pick.kind === "personal") {
     return "personal".includes(normalizedQuery);
   }
@@ -492,6 +520,7 @@ function isVanishedPreviewCandidate(
  * button can never remain actionable.
  */
 export function resolveEnvironmentsDetail(input: {
+  readonly thisMac: ThisMacEnvironmentInfo | null;
   readonly activePick: EnvironmentPick;
   readonly selectedEnv: EnvironmentPick | null;
   readonly selectedHostId: string | null;
@@ -539,6 +568,7 @@ export function resolveEnvironmentsDetail(input: {
         : input.searchOrigin === "environment" &&
           environmentMatchesSearch({
             pick: candidate,
+            thisMac: input.thisMac,
             teamLabelById: input.teamLabelById,
             localById: input.localById,
             normalizedQuery: input.normalizedQuery,
