@@ -326,6 +326,7 @@ import {
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import type { ChatTranscriptReader } from "@/stores/chats/use-transcript-on-screen";
+import { HYDRATION_REQUEST_TIMEOUT_MS } from "@/stores/chats/chat-session-store";
 import type {
   ChatSessionState,
   ChatSessionStoreHandle,
@@ -1000,6 +1001,18 @@ interface NavigationRestoreRecovery {
   readonly blockingPins: readonly string[] | null;
   /** An issued request retains the coordinate until it accepts a landing or drains. */
   readonly ownedByRequest?: true;
+}
+
+function hasDrawnReplacement(
+  saved: SavedChatTabScrollState | null,
+  place: SavedChatTabScrollState,
+  rowKeys: readonly string[],
+): boolean {
+  return (
+    place !== saved &&
+    place.anchorMessageId !== null &&
+    rowKeys.includes(place.anchorMessageId)
+  );
 }
 
 function projectedRestoreReplacement(
@@ -3925,9 +3938,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     isMobileViewport && holdTranscriptOrdinal !== undefined,
   );
 
-  // A partial index can already contain the old key while its boundary
-  // still belongs to the previous stream. Only the full projection can
-  // identify the line that now holds the saved message.
+  // A visible source is enough to place the reader. When it is missing
+  // the partial index can name a neighbour, but cannot prove deletion.
   const waitingForActivity =
     savedForView?.activityAnchor !== undefined &&
     (heldScreen !== null ||
@@ -3961,19 +3973,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly savedMode: SavedChatTabScrollState["mode"] | null;
   }>(() => {
     const rowKeys = chatRows.map((row) => row.key);
-    if (waitingForActivity) {
-      return {
-        restored: {
-          mode: "free-scrolling",
-          anchorMessageId: null,
-          anchorIndex: null,
-          offset: 0,
-        },
-        raw: savedForView,
-        settled: false,
-        savedMode: "free-scrolling",
-      };
-    }
     const raw =
       placeInActivityLine(savedForView, activityTargets, rowKeys) ??
       savedForView;
@@ -3985,15 +3984,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         savedMode: jumpAtMount.mode,
       };
     }
-    if (
-      raw !== savedPlace &&
-      raw !== null &&
-      raw.anchorMessageId !== null &&
-      rowKeys.includes(raw.anchorMessageId)
-    ) {
+    if (raw !== null && hasDrawnReplacement(savedPlace, raw, rowKeys)) {
       return { restored: raw, raw, settled: true, savedMode: raw.mode };
     }
     const restored = restoreChatTabStateForMount(identity, rowKeys);
+    if (waitingForActivity) {
+      return {
+        restored:
+          restoreNeighboringChatAnchor(raw, restored, rowKeys) ?? restored,
+        raw,
+        settled: false,
+        savedMode: "free-scrolling",
+      };
+    }
     if (phoneRestore && canParkSavedRow(raw, restored, chatRows, rowKeys)) {
       return {
         restored: {
@@ -9058,6 +9061,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       });
     },
   );
+  const settleAtCurrentPlace = useEffectEvent(() => {
+    pendingHydrationRestoreAnchorIdRef.current = null;
+    forgetPendingHydrationRestore(identity);
+    acceptExhaustedPersistedRestoreFallback(
+      restorePersistencePendingRef,
+      pendingMeasuredFreeRestoreRef,
+    );
+    followLatchRef.current?.noteRestoreLanded();
+  });
   // A whole-row anchor clamped to a nearby row keeps that landing. So does a
   // saved row drawn cold, at the landing its placeholder gave: the coordinate
   // held for its hydration is released, and that landing is the reader's to
@@ -9075,15 +9087,49 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         return;
       }
       if (!holdsSavedCoordinate) return;
-      pendingHydrationRestoreAnchorIdRef.current = null;
-      forgetPendingHydrationRestore(identity);
-      acceptExhaustedPersistedRestoreFallback(
-        restorePersistencePendingRef,
-        pendingMeasuredFreeRestoreRef,
-      );
-      followLatchRef.current?.noteRestoreLanded();
+      settleAtCurrentPlace();
     },
   );
+  // The index may never send another frame. Release the saved coordinate
+  // on disconnect or the store's request deadline, even in a hidden tab.
+  const activityRestoreStore = readerSession?.store;
+  useEffect(() => {
+    if (
+      !rawSavedTabState?.activityAnchor ||
+      pendingHydrationRestoreAnchorIdRef.current === null
+    )
+      return;
+    const finish = () => {
+      if (pendingHydrationRestoreAnchorIdRef.current === null) return;
+      releaseParkedRow();
+      settleAtCurrentPlace();
+    };
+    if (
+      activityRestoreStore &&
+      activityRestoreStore.getState().connectionStatus !== "open"
+    ) {
+      finish();
+      return;
+    }
+    const unsubscribe = activityRestoreStore?.subscribe((state) => {
+      if (
+        pendingHydrationRestoreAnchorIdRef.current === null ||
+        state.connectionStatus !== "open"
+      ) {
+        stop();
+        finish();
+      }
+    });
+    const timer = window.setTimeout(() => {
+      stop();
+      finish();
+    }, HYDRATION_REQUEST_TIMEOUT_MS);
+    function stop() {
+      window.clearTimeout(timer);
+      unsubscribe?.();
+    }
+    return stop;
+  }, [activityRestoreStore, rawSavedTabState, releaseParkedRow]);
   // A steer renamed the saved turn's rows, so the saved id itself never
   // arrives. Replay the part a drawn slice now names; once every slice is
   // drawn and none does, the segment is gone and the reader follows the
