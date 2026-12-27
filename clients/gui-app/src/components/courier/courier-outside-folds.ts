@@ -206,7 +206,11 @@ function sourceKey(row: TranscriptListRow): string {
 function lineAnchor(walk: Walk, part: OutsidePart): ActivityAnchor {
   if (walk.current) {
     const previous = walk.current.parts[walk.current.parts.length - 1];
-    return ["day", sourceKey(previous.row)];
+    const key = sourceKey(previous.row);
+    // Nested calls can cross midnight more than once in display order.
+    return key === sourceKey(part.row)
+      ? ["day", key, previous.post?.blockId ?? previous.row.key]
+      : ["day", key];
   }
   if (!walk.after) return "";
   const key = sourceKey(walk.after);

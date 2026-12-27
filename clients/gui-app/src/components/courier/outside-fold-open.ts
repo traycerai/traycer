@@ -9,6 +9,7 @@ const PREFIX = "outside-activity:";
 export type ActivityAnchor =
   | string
   | readonly ["day", string]
+  | readonly ["day", string, string]
   | readonly ["part", string, string];
 
 export function activityId(day: number, after: ActivityAnchor): string {
