@@ -15,6 +15,7 @@ import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { startFreshThread } from "@/lib/bots-in-tasks";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** What a bot row's menu needs to act for the row it was opened from. */
@@ -51,7 +52,10 @@ export function BotRowMenuContent(props: {
 }): ReactNode {
   const { target } = props;
   const { epicId, bot } = target;
-  const canEditTask = isEditableRole(useEpicPermissionRole());
+  // Only a person's own chats are drawn ahead of the task's list of them, in a
+  // task nobody else has: what its owner is offered has its place already.
+  const ahead = useChatsDrawnAhead();
+  const canEditTask = isEditableRole(useEpicPermissionRole()) || ahead;
   const assistantTask = useIsAssistantTask(epicId);
   const archiveSupported = useBotArchiveSupported(
     bot.hostId ?? target.sessionHostId,

@@ -1748,7 +1748,9 @@ import {
   createEpicSessionTestHarness,
   type EpicHarnessSeed,
 } from "./test-epic-session-harness";
+import { chatsAheadOf } from "@/stores/epics/open-epic/chats-ahead";
 import {
+  chatRowAhead,
   listChatRecords,
   listedChatRecord,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -5587,6 +5589,44 @@ describe("<ChatTile />", () => {
         .getAttribute("data-mount-id"),
     ).toBe(mountId);
     expect(pendingTabShellMounts).toBe(1);
+    expect(chatHarness.streamCreations()).toBe(1);
+  });
+
+  it("holds a pending tile without a session too where only the chats ahead of the list say so", async () => {
+    harness.holdRecordList();
+    const epicSession = newEmptyEpicSessionForUser(
+      EPIC_ID,
+      HOST_ID,
+      "owner-1",
+    ).handle;
+    const rows = [chatRowAhead(chatStarterRecord(null), { pendingMove: true })];
+    const ahead = chatsAheadOf(rows, true, "owner-1", HOST_ID);
+    if (ahead === null) throw new Error("the row is the viewer's own");
+    epicSession.store.getState().showChatsAhead(ahead, {
+      word: () => "open",
+      subscribe: () => () => undefined,
+    });
+    render(
+      chatTileProviders(new QueryClient(), <PendingMoveTabShell />, HOST_ID),
+    );
+    await advanceLegendListTime(0);
+
+    expect(screen.getByTestId("chat-tile-pending-move-chat-1")).toBeTruthy();
+    expect(chatHarness.streamCreations()).toBe(0);
+
+    act(() => {
+      epicSession.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: EPIC_ID,
+          record: { ...chatStarterRecord(null), revision: 2 },
+        },
+      ]);
+    });
+    await advanceLegendListTime(0);
+    await waitForChatTileLoaded();
+
+    expect(screen.queryByTestId("chat-tile-pending-move-chat-1")).toBeNull();
     expect(chatHarness.streamCreations()).toBe(1);
   });
 

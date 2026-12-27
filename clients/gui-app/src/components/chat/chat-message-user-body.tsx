@@ -2897,12 +2897,15 @@ function MessageActionButton(props: {
   readonly tooltip: boolean;
   readonly disabled: boolean;
   readonly className: string | undefined;
+  /** It works while the chat's host still asks for access (`HeldPresses`). */
+  readonly beforeAccess?: boolean;
   readonly onClick: () => void;
   readonly children: ReactNode;
 }) {
   const button = (
     <Button
       type="button"
+      data-before-access={props.beforeAccess === true ? "" : undefined}
       variant={props.variant}
       size={props.size}
       disabled={props.disabled}
@@ -3070,6 +3073,7 @@ function MessageCopyButton({
       size={size}
       tooltip={false}
       disabled={false}
+      beforeAccess
       className={undefined}
       onClick={onCopy}
     >

@@ -637,6 +637,7 @@ function fakeEpicStoreState() {
     // are covered in `epic-sidebar-selection-mode.test.tsx`.
     chatRecordListAuthoritative: true,
     snapshotLoaded: true,
+    aheadTakenBack: null,
     // The tree index, because the row-level tree reads subscribe HERE now
     // rather than through `useEpicTreeIndex`. A row that used to take the
     // whole slice re-rendered on every record change; it now selects its own
