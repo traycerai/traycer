@@ -4065,6 +4065,15 @@ function renderAssistantTurnRows(
     ),
     blocks,
   );
+  // Share the turn's order, including hidden slices and any boundary
+  // synthesized after a final steer. A range may seat just one of these
+  // siblings. The list can use its id without projecting the chat again.
+  if (plan.split) {
+    const splitTurnRowIds = rows.map((row) => row.id);
+    if (completedRows.length > visibleRows.length)
+      splitTurnRowIds.push(completedRows[visibleRows.length].id);
+    for (const row of completedRows) row.splitTurnRowIds = splitTurnRowIds;
+  }
   const { feedbackDraft } = input.acc;
   if (feedbackDraft === null) return withManualRungAnchor(completedRows);
   const firstAssistantIndex = completedRows.findIndex(

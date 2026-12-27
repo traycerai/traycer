@@ -1,5 +1,5 @@
 import { renderHook } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { buildTranscriptRecordLookup } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import {
@@ -55,6 +55,20 @@ import {
   skeletonEntry,
 } from "./transcript-list-rows-fixtures";
 import { CONTENT } from "./windowed-session-fixtures";
+
+vi.mock(
+  "@traycer/protocol/persistence/chat-transcript/row-projection",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer/protocol/persistence/chat-transcript/row-projection")
+      >();
+    return {
+      ...actual,
+      projectTranscriptRows: vi.fn(actual.projectTranscriptRows),
+    };
+  },
+);
 
 const active = runningActiveTurn();
 const send = (step: number) => ({
@@ -227,7 +241,9 @@ it.each(views)(
       // On the broken list the first pair is step 4680, the last 4679.
       const before = drawn(state(), view);
       live(stream);
+      vi.mocked(projectTranscriptRows).mockClear();
       const after = drawn(state(), view);
+      expect(vi.mocked(projectTranscriptRows).mock.calls.length).toBe(0);
       const expected = host.rows.slice(1).map((r) => r.rowId);
       expect(after.at(-3)?.key).toBe(slice(133));
       if (view === "focused") {
@@ -262,6 +278,77 @@ it.each(views)(
           ...expected,
           slice(134),
         ]);
+      }
+    } finally {
+      harness.handle.dispose();
+    }
+  },
+);
+
+it.each(["accepted send", "unavailable prompt"])(
+  "does not project the whole history per token with an %s",
+  (scenario) => {
+    const harness = createHarness("detailed", true);
+    try {
+      const stream = streamAt(harness.session, 0);
+      const host = conversation("detailed", 12, false);
+      open(stream, "detailed", host);
+      stream.callbacks.onRange(hostAnswer(host, askAt(stream, -1), 1));
+      stream.callbacks.onSkeletonChunk(
+        hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: host.rows.length }),
+      );
+      live(stream);
+      if (scenario === "accepted send") {
+        const message = userMessage("next", 1002);
+        if (message.role !== "user") throw new Error("Expected a user message");
+        stream.callbacks.onMessageAccepted({
+          kind: "messageAccepted",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          message,
+        });
+      } else {
+        harness.handle.store.getState().requestTranscriptOrdinal(0);
+        const reply = hostAnswer(host, askAt(stream, -1), 1);
+        expect(reply.range.fromOrdinal).toBe(0);
+        stream.callbacks.onRange({
+          ...reply,
+          range: {
+            ...reply.range,
+            incompleteRowIds: ["new-prompt"],
+            messages: reply.range.messages.filter(
+              (row) => row.messageId !== "new-prompt",
+            ),
+          },
+        });
+      }
+      for (let i = 0; i < 3; i++) {
+        stream.callbacks.onBlockDelta({
+          kind: "blockDelta",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          event: {
+            type: "text.delta",
+            blockId: "tail",
+            timestamp: 1003 + i,
+            delta: "more",
+          },
+        });
+        const state = harness.handle.store.getState();
+        const { transcriptWindow } = state;
+        expect(transcriptWindow.skeletonComplete).toBe(true);
+        if (scenario === "unavailable prompt")
+          expect(transcriptWindow.unavailableRowIds).toContain("new-prompt");
+        vi.mocked(projectTranscriptRows).mockClear();
+        const rows = drawn(state, "detailed");
+        expect(
+          rows.filter((row) => row.ordinal === null).map((row) => row.key),
+        ).toEqual(
+          scenario === "accepted send" ? [slice(12), "next"] : [slice(12)],
+        );
+        expect(vi.mocked(projectTranscriptRows).mock.calls.length).toBe(0);
       }
     } finally {
       harness.handle.dispose();
@@ -349,6 +436,13 @@ it("orders unplaced siblings around only a current named gap, keeping its demand
     spans: [],
     liveMessages: savedMessages(2, true),
   };
+  const { result, unmount } = renderHook(() =>
+    useRenderedMessages(renderedInput(input.liveMessages), DISPLAY),
+  );
+  const rendered = result.current.filter(
+    (row) => row.id === slice(0) || row.id === slice(2),
+  );
+  unmount();
   const rows = (current: boolean) =>
     transcriptListRows({
       window: windowOf({
@@ -356,7 +450,7 @@ it("orders unplaced siblings around only a current named gap, keeping its demand
         skeleton: current ? [undefined, gap] : [],
         carriedSkeleton: current ? [] : [undefined, gap],
       }),
-      rendered: [model(slice(0)), model(slice(2))],
+      rendered,
       splitLongTurns: false,
       oldHistory: null,
     });

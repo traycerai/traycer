@@ -152,6 +152,8 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   // Rebuilt every pass for a multi-record turn, so compared by content: an
   // identity check would re-render that turn's rows on every token.
   turnMessageIds: (a, b) => sameMessageIds(a.turnMessageIds, b.turnMessageIds),
+  splitTurnRowIds: (a, b) =>
+    sameSplitOrder(a.splitTurnRowIds, b.splitTurnRowIds),
   // Rebuilt by every fold pass, so compared by content.
   sendRecordIds: (a, b) => sameSendRecordIds(a.sendRecordIds, b.sendRecordIds),
   // Rebuilt by every fold pass, so compared by content.
@@ -200,6 +202,32 @@ function sameMessageIds(
     return false;
   }
   return a.every((id, index) => id === b[index]);
+}
+
+// Every slice and steer shares one immutable order. Compare each pair of
+// orders once, otherwise comparing n rows of a streaming reply takes n²
+// id checks. Neither side should keep a previous render alive.
+const splitOrderMatches = new WeakMap<
+  readonly string[],
+  WeakMap<readonly string[], boolean>
+>();
+
+function sameSplitOrder(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  let matches = splitOrderMatches.get(a);
+  if (!matches) {
+    matches = new WeakMap();
+    splitOrderMatches.set(a, matches);
+  }
+  const cached = matches.get(b);
+  if (cached !== undefined) return cached;
+  const same = sameMessageIds(a, b);
+  matches.set(b, same);
+  return same;
 }
 
 function sameSavedReactions(

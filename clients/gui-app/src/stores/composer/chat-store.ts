@@ -1172,6 +1172,8 @@ export interface ChatMessage {
    * Absent on a single-record turn and on every other row.
    */
   turnMessageIds?: ReadonlyArray<string>;
+  /** One shared row order per split reply, including nested steers and hidden slices. */
+  splitTurnRowIds?: ReadonlyArray<string>;
   /**
    * Which record holds each of the turn's sends to the person, by tool block
    * id, on a turn folded from several records: a person's reaction names the

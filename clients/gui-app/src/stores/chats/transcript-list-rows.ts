@@ -2366,19 +2366,7 @@ function appendRowsWithoutOrdinals(
     }
     while (next < displaced.length) appendWithoutOrdinal(displaced[next++]);
   }
-  // The ordinary live suffix is already in place. In particular, do not
-  // project the window again on every token after the index has caught up.
-  if (
-    unplaced.length === 0 ||
-    (window.skeletonComplete &&
-      unplaced.length === 1 &&
-      window.unavailableRowIds.length === 0 &&
-      unplaced[0] === rendered.at(-1))
-  ) {
-    for (const model of unplaced) appendWithoutOrdinal(model);
-    return;
-  }
-  const moved = insertSplitSiblings(window, rows, unplaced);
+  const moved = insertSplitSiblings(rows, unplaced);
   for (const model of unplaced) {
     if (!moved?.has(model.id)) appendWithoutOrdinal(model);
   }
@@ -2409,38 +2397,33 @@ function siblingSeats(rows: readonly TranscriptListRow[]): ReadonlySet<string> {
  * cannot order a new body. Leave the moved rows without hydration ordinals.
  */
 function insertSplitSiblings(
-  window: TranscriptWindow,
   rows: TranscriptListRow[],
   unplaced: readonly ChatMessageModel[],
 ): ReadonlySet<string> | null {
-  if (
-    !unplaced.some((model) => {
-      const turn = assistantRowTurnKey(model.id);
-      return (
-        model.steerBadge?.status === "steered" ||
-        (turn !== null && model.id !== assistantRowId(turn))
-      );
-    })
-  )
-    return null;
+  // A live continuation can be followed by other new messages. Only look
+  // for seats when a sibling follows an unplaced row in its own reply.
+  const turns = new Set<readonly string[]>();
+  for (const model of unplaced) {
+    const order = model.splitTurnRowIds;
+    if (order && order.at(-1) !== model.id) turns.add(order);
+  }
+  if (turns.size === 0) return null;
 
   const waiting = new Map(unplaced.map((model) => [model.id, model]));
-  const seats = siblingSeats(rows);
-  const pending = new Map<string, ChatMessageModel[]>();
+  let seats: ReadonlySet<string> | undefined;
   const before = new Map<string, ChatMessageModel[]>();
-  for (const { rowId, source } of projectedRowsFor(window)) {
-    if (source.kind !== "steer" && source.kind !== "assistant-slice") continue;
-    const turn = source.turnKey;
-    const model = waiting.get(rowId);
-    if (model !== undefined) {
-      const run = pending.get(turn) ?? [];
-      run.push(model);
-      pending.set(turn, run);
-    } else if (seats.has(rowId)) {
-      const run = pending.get(turn);
-      if (run === undefined) continue;
-      before.set(rowId, run);
-      pending.delete(turn);
+  for (const order of turns) {
+    let run: ChatMessageModel[] = [];
+    for (const rowId of order) {
+      const model = waiting.get(rowId);
+      if (model !== undefined) {
+        run.push(model);
+      } else if (run.length > 0) {
+        seats ??= siblingSeats(rows);
+        if (!seats.has(rowId)) continue;
+        before.set(rowId, run);
+        run = [];
+      }
     }
   }
   if (before.size === 0) return null;
