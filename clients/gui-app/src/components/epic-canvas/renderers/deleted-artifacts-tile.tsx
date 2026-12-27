@@ -459,7 +459,10 @@ function useReissueDeletedReads(
   const owed = useRef(
     new Map<
       string,
-      { readonly queryKey: QueryKey; readonly answers: number }
+      {
+        readonly answers: number;
+        readonly fetchMeta: Query["state"]["fetchMeta"];
+      }
     >(),
   );
   // A passive effect of the tile's root, so it runs after the reads below it
@@ -469,16 +472,22 @@ function useReissueDeletedReads(
     const cache = queryClient.getQueryCache();
     const askAgain = (): void => {
       if (epicIndexConfirmationOf(session) !== confirmation) return;
-      owed.current.forEach(({ queryKey, answers }, hash) => {
+      owed.current.forEach(({ answers, fetchMeta }, hash) => {
         const query = cache.get(hash);
-        const answered = query === undefined || answersOf(query) !== answers;
-        if (!answered && query.state.fetchStatus !== "idle") return;
+        if (query === undefined || answersOf(query) !== answers) {
+          owed.current.delete(hash);
+          return;
+        }
+        if (query.state.fetchStatus !== "idle") return;
         owed.current.delete(hash);
-        if (!answered)
-          void queryClient.refetchQueries(
-            { queryKey, exact: true, type: "active" },
-            { cancelRefetch: false },
-          );
+        if (!query.isActive()) return;
+        // A queued Load more must resume as a forward fetch on the same list.
+        void query
+          .fetch(undefined, {
+            cancelRefetch: false,
+            ...(fetchMeta === null ? {} : { meta: fetchMeta }),
+          })
+          .catch(() => undefined);
       });
     };
     askAgain();
@@ -493,8 +502,8 @@ function useReissueDeletedReads(
             isDeletedRead(candidate.queryKey, epicId),
         }))
           owed.current.set(query.queryHash, {
-            queryKey: query.queryKey,
             answers: answersOf(query),
+            fetchMeta: query.state.fetchMeta,
           });
       },
     );
