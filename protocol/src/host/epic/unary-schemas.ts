@@ -2511,9 +2511,11 @@ export type DeleteChatGroupRequest = z.infer<
 
 /**
  * The answer is about the NAMED chat, with the meaning each field has in
- * `epic.deleteChat@1.2`. It comes once that chat is deleted and the rest of
- * the group is durably owed: the host removes the others afterwards, across
- * its restarts.
+ * `epic.deleteChat@1.2`: on `requested` its cloud row is deleted, and the host
+ * that owns it removes its own copy later. By the answer the rest of the group
+ * is durably owed: the answering host removes the others afterwards, across its
+ * restarts. A chat deleted by itself earlier kept the chats under it, and this
+ * request leaves them.
  */
 export const deleteChatGroupResponseSchema = lazySchema(() =>
   z.object({
