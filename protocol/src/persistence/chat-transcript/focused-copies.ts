@@ -1,3 +1,7 @@
+import {
+  savedPlaceName,
+  savedWriterName,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
@@ -598,9 +602,11 @@ function requestListeningCopy(
 
 function messagePlaceCopy(
   place: ExternalMessagePlace,
+  sender: ExternalSender,
 ): Every<ExternalMessagePlace> {
   return {
     ...outsidePlaceCopy(place),
+    name: savedPlaceName(sender, place),
     shared: place.shared,
     thread: place.thread,
     threadTitle: place.threadTitle,
@@ -2106,7 +2112,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
     case "slack": {
       const linked = payload.author.traycerUserId;
       const author: Every<SlackAuthor> = {
-        displayName: payload.author.displayName,
+        displayName: savedWriterName(payload.author),
         // A linked author is drawn as the member; only an unlinked one by
         // their Slack account.
         slackUserId: linked === null ? payload.author.slackUserId : NEUTRAL_ID,
@@ -2132,7 +2138,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
     }
     case "external": {
       const sender: Every<ExternalSender> = {
-        displayName: payload.sender.displayName,
+        displayName: savedWriterName(payload.sender),
         provider: payload.sender.provider,
         standing: undefined,
         detail: payload.sender.detail,
@@ -2160,7 +2166,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
         place:
           payload.place === undefined
             ? undefined
-            : messagePlaceCopy(payload.place),
+            : messagePlaceCopy(payload.place, payload.sender),
         note:
           payload.note === undefined
             ? undefined

@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from "vitest";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import {
   chatProjection,
@@ -39,21 +40,32 @@ it("uses the matching loaded message or its service for hits from an old host", 
     () => session.handle,
   );
   seatRequests(session, OWNER_ACCESS, []);
+  const loaded = {
+    role: "user",
+    messageId: "loaded",
+    sender: { type: "user", userId },
+    message: {
+      kind: "external",
+      sender: { provider, displayName: "Mia Chen" },
+      content: { type: "doc", content: [] },
+      replyable: true,
+      late: false,
+    },
+    timestamp: 1,
+    sessionAnchor: null,
+  } satisfies OpenMessage;
   session.handle.store.setState({
     messages: [
+      loaded,
       {
-        role: "user",
-        messageId: "loaded",
-        sender: { type: "user", userId },
-        message: {
-          kind: "external",
-          sender: { provider, displayName: "Mia Chen" },
-          content: { type: "doc", content: [] },
-          replyable: true,
-          late: false,
-        },
-        timestamp: 1,
-        sessionAnchor: null,
+        ...loaded,
+        messageId: "quoted",
+        message: { ...loaded.message, textAuthor: { displayName: "Ali" } },
+      },
+      {
+        ...loaded,
+        messageId: "unnamed",
+        message: { ...loaded.message, textAuthor: { displayName: null } },
       },
       {
         role: "user",
@@ -109,10 +121,12 @@ it("uses the matching loaded message or its service for hits from an old host", 
     lifecycleState: "active",
     updatedAt: 1,
     mark: null,
-    matchCount: 4,
+    matchCount: 6,
     best,
     messages: [
       best,
+      { ...best, messageId: "quoted" },
+      { ...best, messageId: "unnamed" },
       { ...best, messageId: "unloaded" },
       { ...best, messageId: "old" },
       { ...best, messageId: "bot", interAgent: true },
@@ -122,7 +136,7 @@ it("uses the matching loaded message or its service for hits from an old host", 
   expect(chatSearchRoleLabels(resolved.best).short).toBe("Mia Chen");
   expect(
     resolved.messages.map((hit) => chatSearchRoleLabels(hit).short),
-  ).toEqual(["Mia Chen", "Discord", "Slack", "Release bot"]);
+  ).toEqual(["Mia Chen", "Ali", "Discord", "Discord", "Slack", "Release bot"]);
   expect(
     chatSearchRoleLabels(withKnownWriters(match, "elsewhere").best).short,
   ).toBe("Message");

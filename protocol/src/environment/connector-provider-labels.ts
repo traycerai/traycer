@@ -37,12 +37,15 @@ export function savedWriterName(
 ): string | null {
   const label = connectorHeaderLabel(sender.displayName ?? "");
   if (!label) return null;
-  if ("slackUserId" in sender)
-    return label === sender.slackUserId ? null : label;
-  if (label === sender.accountId) return null;
+  const legacy = "slackUserId" in sender;
+  const id = legacy ? sender.slackUserId : sender.accountId;
+  if (label === id) return null;
+  // Linked Slack copies replaced the original account id with a dash.
+  const missingSlackId = legacy
+    ? id === "-"
+    : sender.provider === "slack" && id === undefined;
   if (
-    sender.provider === "slack" &&
-    sender.accountId === undefined &&
+    missingSlackId &&
     /^[ABUW][A-Z0-9]{7,63}$/u.test(label) &&
     /[0-9]/u.test(label)
   )

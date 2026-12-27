@@ -21,12 +21,17 @@ export function outsideSearchWriter(
       displayName: savedWriterName(message.author),
     };
   }
-  const { sender, place } = message;
+  const { sender, place, textAuthor } = message;
   const { provider } = sender;
   const writer: OutsideSearchWriter = {
     kind: "external",
     provider,
-    displayName: savedWriterName(sender),
+    // An unnamed author of quoted text is still distinct from the sender.
+    displayName: savedWriterName(
+      textAuthor === undefined
+        ? sender
+        : { provider, displayName: textAuthor.displayName },
+    ),
   };
   if (place === undefined) return writer;
   const { kind, threadKey, threadReference, threadTitle, thread } = place;
