@@ -150,6 +150,19 @@ describe("T6 history fact schemas, cloud-head @1.3, and chat.subscribe@1.64 comp
       ).toBe(false);
     });
 
+    it("drops place-before keys from a live history fact", () => {
+      const live = {
+        version: 1,
+        state: "unfolded",
+        parentBefore: "parent-1",
+        madeNew: true,
+      };
+      expect(chatHistoryFactSchema.parse(live)).toStrictEqual({
+        version: 1,
+        state: "unfolded",
+      });
+    });
+
     it("generates canonical JSON schemas for chatOldHistorySchema across input and output directions", () => {
       expect(() =>
         toCanonicalJsonSchema(chatOldHistorySchema, {}),

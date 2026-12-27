@@ -147,7 +147,10 @@ async function awayOnAdd(accounts: GithubConnectorAccount[]): Promise<Page> {
   if (accounts.length === 0) await leaveForGithub(page);
   else {
     await setupConnectorUser().click(
-      within(github()).getByRole("button", { name: "Add account" }),
+      within(github()).getByRole("button", { name: "More for GitHub" }),
+    );
+    await setupConnectorUser().click(
+      screen.getByRole("menuitem", { name: "Add account" }),
     );
     await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
     await settled(page.harness);
@@ -444,7 +447,7 @@ async function listOverTrip(): Promise<Page> {
   await setupConnectorUser().click(
     await within(
       await screen.findByRole("dialog", { name: LIST_TITLE }),
-    ).findByRole("button", { name: "Use a different account" }),
+    ).findByRole("button", { name: "Use another GitHub account" }),
   );
   await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
   await settled(page.harness);
@@ -470,7 +473,7 @@ function watchParts(): { readonly seen: string[]; readonly stop: () => void } {
 }
 
 describe("a press in the list that stands over a trip", () => {
-  it.each(["Connect octo-org", "Use a different account"])(
+  it.each(["Connect octo-org", "Use another GitHub account"])(
     "%s never leaves your connectors, and keeps the category",
     async (name) => {
       const page = await listOverTrip();
@@ -548,7 +551,9 @@ describe("a window over the list in the phone's drawer", () => {
     });
     menu.focus();
     fireEvent.keyDown(menu, { key: "Enter" });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Unlink octocat" }));
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Unlink my account" }),
+    );
     await screen.findByRole("dialog", { name: "Unlink octocat?" });
     press("Add a connector");
 

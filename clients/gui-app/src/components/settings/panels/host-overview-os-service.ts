@@ -97,7 +97,7 @@ export function useOverviewOsService(input: {
       loading: input.loading,
       hostName,
     }),
-    manifestLine: ok === null ? null : `${ok.label} · ${ok.manifestPath}`,
+    manifestLine: ok === null ? null : serviceManifestLine(ok),
     degrade: input.statusDegrade,
     canRegister:
       input.registerDegrade === null &&
@@ -324,8 +324,17 @@ function useServiceWriteLatchLifecycle(
   };
 }
 
+/** Where the registration is written; its label too, where the path lacks it. */
+function serviceManifestLine(
+  ok: Extract<HostServiceStatusResponse, { outcome: "ok" }>,
+): string {
+  return ok.manifestPath.includes(ok.label)
+    ? ok.manifestPath
+    : `${ok.label} · ${ok.manifestPath}`;
+}
+
 /**
- * What the registration IS, in a sentence, including when the host could not
+ * What the registration IS, in a few words, including when the host could not
  * answer.
  *
  * The bridge-era copy had two states, registered and not; over RPC there is a
@@ -339,34 +348,32 @@ function describeServiceState(input: {
   readonly hostName: string;
 }): string {
   if (input.status === undefined) {
-    return input.loading
-      ? "Checking service registration…"
-      : `Couldn't read ${input.hostName}'s service registration.`;
+    return input.loading ? "Checking…" : "Couldn't be read";
   }
   switch (input.status.outcome) {
     case "ok":
       if (input.status.state === "not-installed") {
-        return "Not registered. The OS service manifest is required for the host to survive logout.";
+        return "Not registered";
       }
       if (input.status.state === "externally-managed") {
         // The registration EXISTS — this is the normal state of a
         // Desktop-managed machine — it just is not the CLI's to change, so the
         // verbs below are withheld rather than offered-and-refused.
-        return "Registered and managed by Traycer Desktop, which owns this host's service registration.";
+        return "Managed by Traycer Desktop";
       }
       return input.status.state === "running"
-        ? "Registered and running. The OS service manifest starts the host at user login."
-        : "Registered but not running. The OS service manifest starts the host at user login.";
+        ? "Registered and running"
+        : "Registered, not running";
     case "externally-managed":
       // The host did not consult the CLI: an external supervisor owns its
       // service lifecycle, and the canonical label the CLI would inspect is
       // not the unit actually running this host. No label or manifest line to
       // show — the supervising unit is outside the CLI's sight.
-      return `${input.hostName}'s service is managed by an external supervisor, which owns its registration.`;
+      return "Managed by an external supervisor";
     case "cli-unavailable":
-      return `${input.hostName} has no Traycer CLI, so its service registration can't be read from here.`;
+      return `Unknown: ${input.hostName} has no Traycer CLI`;
     default:
-      return `${input.hostName} couldn't read its own service registration.`;
+      return "Couldn't be read";
   }
 }
 

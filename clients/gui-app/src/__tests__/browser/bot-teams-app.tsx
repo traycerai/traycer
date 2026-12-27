@@ -12,6 +12,7 @@ import {
   ServiceRow,
   ServiceRowActions,
 } from "@/components/task-bots/bot-channels/service-row";
+import { useServiceNameEditor } from "@/components/task-bots/bot-channels/service-name-dialog";
 import { TeamsAppChannel } from "@/components/task-bots/bot-channels/teams-app-channel";
 import {
   addedTeams,
@@ -96,6 +97,24 @@ function answerFixtureConnector(
     people: TeamsPageListening["people"];
   },
 ): BotConnectorSettingsResult {
+  if (request.op === "service-name.get")
+    return {
+      kind: "ok",
+      answer: {
+        op: request.op,
+        name:
+          STATE.app.state === "connected" && NAME === "on"
+            ? {
+                name: STATE.app.name,
+                followsDisplayName: true,
+                version: "1",
+                workspaceLabel: "Teams",
+                maxLength: 30,
+                username: null,
+              }
+            : null,
+      },
+    };
   if (listening === null) return { kind: "not_found" };
   switch (request.op) {
     case "places.list":
@@ -167,7 +186,16 @@ function useTeamsControl(onOpenPanel: () => void): TeamsRowControl {
     }),
   );
   const pending = STATE.input.pending ?? [];
+  const nameEditor = useServiceNameEditor({
+    bot: BOT_KEY,
+    provider: "teams",
+    installKey:
+      CAN_EDIT && STATE.app.state === "connected" ? STATE.app.installKey : null,
+    disabled: false,
+    onConnect: () => undefined,
+  });
   return {
+    nameEditor,
     row: teamsRow({
       app: STATE.app,
       bot: BOT,

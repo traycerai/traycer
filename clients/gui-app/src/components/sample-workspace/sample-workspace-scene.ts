@@ -700,6 +700,9 @@ export const SAMPLE_RAIL_PRESENCE: Omit<
   commentsPanelRevealed: SAMPLE_COMMENT_THREADS.length > 0,
   // `SAMPLE_OPEN_ARTIFACT_ID` is always the open artifact.
   hasActiveCommentableArtifact: true,
+  hasOpenCommentThread: SAMPLE_COMMENT_THREADS.some(
+    (thread) => !thread.resolved,
+  ),
   hasPullRequests: SAMPLE_PULL_REQUESTS.length > 0,
   // The sample task holds no simulator, on a machine that runs none.
   localHostRunsSimulators: false,

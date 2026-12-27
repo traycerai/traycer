@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { nearestScrollingAncestor } from "@/components/settings/use-settings-anchor-reveal";
 import { useIsTeamViewer } from "./configuration-source";
 import type { ListPart } from "./connector-list-parts";
+import { customConnectorSeed } from "./connector-search";
 import { useConnectorFocus } from "./use-connector-focus";
 
 export type ConnectorCategory = (typeof CONNECTOR_CATEGORIES)[number] | null;
@@ -38,12 +39,13 @@ export type AddCustom = (
 
 /** Beside the page's title. */
 export function ConnectorListControls(props: {
+  readonly searchRef: RefObject<HTMLInputElement | null>;
   readonly search: string;
   readonly onSearch: (value: string) => void;
   /** Null where the person can't change connectors. */
   readonly onAddCustom: AddCustom | null;
 }): ReactNode {
-  const { onAddCustom } = props;
+  const { onAddCustom, searchRef } = props;
   return (
     <>
       <InputGroup className="max-sm:order-last max-sm:basis-full sm:max-w-64 sm:flex-1">
@@ -51,6 +53,7 @@ export function ConnectorListControls(props: {
           <Search className="size-4" aria-hidden />
         </InputGroupAddon>
         <InputGroupInput
+          ref={searchRef}
           type="search"
           aria-label={COPY.search}
           placeholder={COPY.search}
@@ -63,7 +66,7 @@ export function ConnectorListControls(props: {
           type="button"
           variant="outline"
           onClick={(event) =>
-            onAddCustom("", {
+            onAddCustom(customConnectorSeed(props.search), {
               opener: event.currentTarget,
               focusVisible: event.detail === 0,
             })
@@ -331,7 +334,7 @@ export function YourConnectors(props: {
       {props.count === null ? null : (
         <ListHeading title={COPY.yours} count={props.count} />
       )}
-      <ul className="overflow-hidden rounded-lg border border-border/60 divide-y divide-border/60">
+      <ul className="connected-services overflow-hidden rounded-lg border border-border/60 divide-y divide-border/60">
         {props.children}
       </ul>
     </div>
@@ -397,21 +400,40 @@ export function ConnectorsToAdd(props: {
 }
 
 export function NoConnectorMatches(props: {
+  readonly suggestion: string | null;
+  readonly onSuggest: (name: string) => void;
   readonly search: string;
   /** Null where the person can't change connectors. */
   readonly onAddCustom: AddCustom | null;
 }): ReactNode {
-  const { search, onAddCustom } = props;
+  const { search, suggestion, onAddCustom } = props;
+  const seed = customConnectorSeed(search);
   return (
     <div className="flex flex-wrap items-center gap-2.5 text-ui-sm text-muted-foreground">
-      <span role="status">{COPY.noMatches}</span>
-      {onAddCustom === null ? null : (
+      <span role="status" className="min-w-0">
+        {suggestion === null || seed !== "" ? (
+          COPY.noMatches
+        ) : (
+          <Button
+            type="button"
+            variant="link"
+            size="two-line"
+            className="max-w-full"
+            onClick={() => props.onSuggest(suggestion)}
+          >
+            <span className="wrap-anywhere whitespace-normal">
+              Did you mean {suggestion}?
+            </span>
+          </Button>
+        )}
+      </span>
+      {onAddCustom === null || seed === "" ? null : (
         <Button
           type="button"
           variant="outline"
           className="max-w-full"
           onClick={(event) =>
-            onAddCustom(search, {
+            onAddCustom(seed, {
               opener: event.currentTarget,
               focusVisible: event.detail === 0,
             })

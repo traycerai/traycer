@@ -37,6 +37,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
+  connectorOffered,
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
 } from "@traycer/protocol/environment/connector-catalogue";
 import ConnectorSettingsVisit from "@/components/settings/environment/connector-settings-visit";
@@ -341,7 +342,7 @@ describe("Unified catalogue service rows", () => {
 
       expect(offeredBy(selectedListItem)).toEqual(
         connected
-          ? ["Tools", "Disconnect for Acme"]
+          ? ["New bot", "Tools", "Disconnect for Acme"]
           : ["Reconnect", "Tools", "Disconnect for Acme"],
       );
       expect(standingOf(selectedListItem)).toBe(
@@ -696,7 +697,7 @@ describe("a service row whose tools server changes", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("linear", "Tools");
     await setupConnectorUser().click(
-      await screen.findByRole("switch", { name: "linear search" }),
+      await screen.findByRole("switch", { name: "linear Search" }),
     );
     await heldToolsWrite.asked();
     fireEvent.keyDown(
@@ -717,7 +718,7 @@ describe("a service row whose tools server changes", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("switch", { name: "linear-two search" })
+          .getByRole("switch", { name: "linear-two Search" })
           .getAttribute("aria-checked"),
       ).toBe("true"),
     );
@@ -727,7 +728,7 @@ describe("a service row whose tools server changes", () => {
 });
 
 describe("connector marks", () => {
-  it("shows every catalogue entry's own mark in the light and the dark theme", async () => {
+  it("shows every offered catalogue entry's own mark in the light and the dark theme", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
@@ -752,6 +753,7 @@ describe("connector marks", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     for (const entry of CONNECTOR_CATALOGUE) {
+      if (!connectorOffered(entry.id)) continue;
       const { light, dark } = themedMarks(await listItemFor(entry.name));
       expectBundledMark(light);
       expectBundledMark(dark);
@@ -1089,7 +1091,7 @@ describe("a Connect visit over the return runtime", () => {
 
   /** Ends the open trip from the window, once it can be ended. */
   async function cancelTrip(): Promise<void> {
-    await screen.findByText("Waiting for Slack");
+    await screen.findByText("Finish connecting in your browser");
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Cancel" }),
     );
@@ -1266,7 +1268,7 @@ describe("a Connect visit over the return runtime", () => {
     const steps = connectorReturnSteps(harness, 0);
 
     renderVisitWindow(harness, "slack");
-    await screen.findByText("Waiting for Slack");
+    await screen.findByText("Finish connecting in your browser");
     await settled(harness);
     expect(connectorReturnSteps(harness, 0)).toEqual(steps);
     expect(runtime.opened).toHaveLength(1);
@@ -1274,8 +1276,14 @@ describe("a Connect visit over the return runtime", () => {
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Having trouble?" }),
     );
+    expect(screen.queryByRole("menuitem", { name: "Open again" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Enter return code" }),
+    ).toBeTruthy();
+    await setupConnectorUser().keyboard("{Escape}");
     await setupConnectorUser().click(
-      screen.getByRole("menuitem", { name: "Open again" }),
+      screen.getByRole("button", { name: "Open the page again" }),
     );
     await waitFor(() => expect(runtime.opened).toHaveLength(2));
   });
@@ -1519,7 +1527,7 @@ describe("a Connect visit for Sentry", () => {
     renderVisitWindow(harness, "sentry");
 
     if (state.opens === 0) await continueButton();
-    else await screen.findByText("Waiting for Sentry");
+    else await screen.findByText("Finish connecting in your browser");
     await settled(harness);
     expect(runtime.opened).toHaveLength(state.opens);
   });

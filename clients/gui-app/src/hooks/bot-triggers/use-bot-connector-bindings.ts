@@ -59,28 +59,28 @@ export function useBotConnectorBindings(
 }
 
 /**
- * Reads the bot's list again for a trigger it lacks: one the bot set itself,
- * which nothing tells the app. Null while there is none to read for. Each is
- * read for once, since one that is missing then too is gone.
+ * Reads the bot's list once for a trigger or version it lacks. Only a
+ * successful read confirms that a missing trigger is gone.
  */
 export function useBindingsReadFor(
   bot: ConnectorBotKey,
   { isFetching, refetch }: UseQueryResult<BotBindingsList>,
   originRef: string | null,
-): void {
+): boolean {
   const viewer = useBotConnectorViewer();
-  useQuery(
+  const read = useQuery(
     queryOptions({
       queryKey: botConnectorQueryKeys.bindingsReadFor(viewer, bot, originRef),
       meta: signInReadMeta(viewer.userId, null),
       // Settles after a failed read too, or it would ask again without end.
       queryFn: async () => {
-        await refetch({ cancelRefetch: false });
-        return true;
+        const result = await refetch({ cancelRefetch: false });
+        return result.isSuccess;
       },
       // A read under way can have begun before the bot set the trigger.
       enabled: originRef !== null && !isFetching,
       staleTime: Number.POSITIVE_INFINITY,
     }),
   );
+  return read.data === true;
 }

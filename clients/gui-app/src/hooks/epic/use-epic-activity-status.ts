@@ -13,6 +13,7 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { useBotServiceNeedsStore } from "@/stores/task-bots/bot-service-needs-store";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   chatActivityIndicator,
@@ -277,7 +278,11 @@ function subscribeWaitingReasons(
       epicSubscriptions,
       (handle) =>
         handle.store.subscribe((state, previous) => {
-          if (state.chats.allIds !== previous.chats.allIds) onChange();
+          if (
+            taskAsDrawn(state).chats.allIds !==
+            taskAsDrawn(previous).chats.allIds
+          )
+            onChange();
         }),
     );
     onChange();

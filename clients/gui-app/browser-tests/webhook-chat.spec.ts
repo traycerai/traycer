@@ -25,6 +25,8 @@ const SCENES = [
 ] as const;
 
 const MIN_TOUCH_PX = 43.5;
+const WEBHOOK_STANDING_LABEL =
+  "Allow this bot to set up future webhooks with a key";
 
 /** How tall the area is that a finger can press, the room around it included. */
 function fingerHeight(button: Locator): Promise<number> {
@@ -372,7 +374,7 @@ for (const width of [390, 1152]) {
         page,
         card: page.getByRole("region", { name: /Alerts/ }),
         op: "mentions.list",
-        adding: ["Allow", "Always allow"],
+        adding: ["Allow", WEBHOOK_STANDING_LABEL],
         mayAdd: right === "may",
       });
     });

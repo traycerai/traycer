@@ -2370,13 +2370,14 @@ describe("unified connector return broker", () => {
         catalogueId: "linear",
         provider: "linear",
         name: "Linear",
-        second: /^Waiting for Linear$/u,
+        second: /^Finish connecting in your browser$/u,
       },
       {
         catalogueId: "atlassian",
         provider: "jira",
         name: "Jira",
-        second: /^One more approval in your browser/u,
+        second:
+          /^Finish connecting in your browser · One more approval in your browser/u,
       },
     ])(
       "says how $name's first and second page wait",
@@ -2414,9 +2415,14 @@ describe("unified connector return broker", () => {
           if (view === null) throw new Error("the attempt has no view");
           const phase = attemptPhase(view);
           if (phase === "failed") throw new Error("the attempt failed");
-          return attemptStatus(view, phase, name, `Waiting for ${name}`).line;
+          return attemptStatus(
+            view,
+            phase,
+            name,
+            "Finish connecting in your browser",
+          ).line;
         };
-        expect(line()).toBe(`Waiting for ${name}`);
+        expect(line()).toBe("Finish connecting in your browser");
         expect(screen.queryByText(/admin/iu)).toBeNull();
 
         const first = [...test.store.records.values()].at(0);
@@ -2879,7 +2885,7 @@ describe("a claim the server has yet to decide", () => {
     await advance(3_000);
 
     expect(screen.getByRole("status").textContent).toContain(
-      "Waiting for Slack",
+      "Finish connecting in your browser",
     );
   });
 
@@ -3064,7 +3070,7 @@ describe("a claim the server has yet to decide", () => {
 
     await advance(3_000);
     expect(screen.getByRole("status").textContent).toContain(
-      "Waiting for Slack",
+      "Finish connecting in your browser",
     );
     expect(statusSeconds(test)).toEqual([3, 6, 9]);
   });
@@ -3073,8 +3079,9 @@ describe("a claim the server has yet to decide", () => {
 describe("Sentry's second approval in the same browser trip", () => {
   const WAITING = { kind: "waiting" };
   const APPROVED_ONCE = { kind: "waiting", workspaceLabel: "Acme" };
-  const FIRST = "Waiting for Sentry";
-  const SECOND = "One more approval in your browser · Acme";
+  const FIRST = "Finish connecting in your browser";
+  const SECOND =
+    "Finish connecting in your browser · One more approval in your browser · Acme";
   const sentry: EnvironmentConnectorSummary = {
     ...row,
     catalogueId: "sentry",
@@ -3153,12 +3160,15 @@ describe("Sentry's second approval in the same browser trip", () => {
     expect(line()).toBe(FIRST);
   });
 
-  it("keeps the second approval's line when Open again names a new phase", async () => {
+  it("keeps the second approval's line when Open the page again names a new phase", async () => {
     const test = await startedSentry({ statusResult: APPROVED_ONCE }, null);
     await advance(3_000);
     expect(line()).toBe(SECOND);
 
-    await fromTroubleMenu("Open again");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open the page again" }),
+    );
+    await advance(0);
 
     expect(line()).toBe(SECOND);
     expect(
@@ -3228,7 +3238,7 @@ describe("a wait nothing tells the app about", () => {
     await beginConnector(test.press, test.runtime);
     render(<ReturnPanel catalogueId="slack" />);
     expect(screen.getByRole("status").textContent).toContain(
-      "Waiting for Slack",
+      "Finish connecting in your browser",
     );
   }
 
@@ -3411,11 +3421,11 @@ describe("a wait nothing tells the app about", () => {
 
     await advance(5_000);
     expect(screen.getByRole("status").textContent).toContain(
-      "Waiting for Slack",
+      "Finish connecting in your browser",
     );
     await advance(5_000);
     expect(screen.getByRole("status").textContent).toContain(
-      "Waiting for Slack",
+      "Finish connecting in your browser",
     );
     await advance(5_000);
 
@@ -4893,7 +4903,7 @@ describe("the return page's Try again", () => {
   });
 });
 
-describe("Open again and Copy link", () => {
+describe("Open the page again and Copy link", () => {
   function viewNow(): ReturnView {
     const view = returnView(key);
     if (view === null) throw new Error("The attempt is gone.");
@@ -5968,6 +5978,56 @@ describe("a trip for bots' own Teams apps", () => {
     await readConnectedTeams(restarted);
     expect(returnView(TEAMS_KEY)?.state.kind).toBe("waiting");
   });
+
+  it.each(["receipt", "restored status"])(
+    "keeps the Teams refusal from its own %s after a connected Teams read",
+    async (source) => {
+      const test = harness({
+        row: TEAMS_ROW,
+        capabilities: {
+          version: 1,
+          providers: ["teams"],
+          fixedMcpCatalogueIds: [],
+          teamsOwnApps: true,
+        },
+        redeemResult: DENIED,
+      });
+      await beginConnector(
+        {
+          ...test.press,
+          name: "Teams",
+          target: { kind: "teams", approval: "full", botAddress: null },
+          needsBots: false,
+        },
+        test.runtime,
+      );
+      const saved = [...test.store.records.values()].at(0);
+      if (!saved) throw new Error("the Teams trip did not start");
+      let owner = test;
+      if (source === "receipt") {
+        deliverConnectorReturn({
+          attemptId: saved.attemptId,
+          receipt: "A".repeat(43),
+        });
+      } else {
+        test.live.value = false;
+        retireSignedOutConnections();
+        owner = harness({
+          row: TEAMS_ROW,
+          otherAttemptIds: [saved.attemptId],
+          statusResult: DENIED,
+        });
+        owner.store.records.set(saved.attemptId, saved);
+        await restoreConnectorReturns(owner.runtime, owner.press.cloud);
+      }
+      await settled(owner);
+      expect(returnView(TEAMS_KEY)?.failure?.code).toBe(DENIED.code);
+
+      await readConnectedTeams(owner);
+
+      expect(returnView(TEAMS_KEY)?.failure?.code).toBe(DENIED.code);
+    },
+  );
 
   it("uses saved first-connection intent after restore, and leaves legacy intent unknown", async () => {
     const known = await startedAndRestored(null, false);

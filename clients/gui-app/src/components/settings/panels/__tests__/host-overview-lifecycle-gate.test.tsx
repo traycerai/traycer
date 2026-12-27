@@ -93,6 +93,7 @@ import { HostSettingsPanel } from "@/components/settings/panels/host-settings-pa
 import {
   buildOverviewHostFixture,
   buildOverviewManagement,
+  openHostHeaderMenu,
   openHostOverviewMenu,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -753,7 +754,9 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
     // And the orthogonal rule holds too: an unusable scope withdraws the
     // controls rather than merely disabling them.
     expect(screen.queryByTestId("host-overview-edit-name")).toBeNull();
-    expect(screen.queryByTestId("host-overview-menu")).toBeNull();
+    await openHostHeaderMenu();
+    expect(screen.queryByTestId("host-overview-restart")).toBeNull();
+    expect(screen.queryByTestId("host-overview-run-doctor")).toBeNull();
 
     // `describeLastSeenUpdateClause` (the offline notice's clause) reads the
     // live kind OR a retained `lastKnownKind` through the identical phrase

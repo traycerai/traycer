@@ -164,7 +164,7 @@ describe("coming back from GitHub", () => {
     await userEvent.click(
       await within(
         await screen.findByRole("dialog", { name: LIST_TITLE }),
-      ).findByRole("button", { name: "Use a different account" }),
+      ).findByRole("button", { name: "Use another GitHub account" }),
     );
     await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
     await settled(page.harness);
@@ -340,7 +340,7 @@ describe("what takes GitHub out of your connectors", () => {
         menu.focus();
         fireEvent.keyDown(menu, { key: "Enter" });
         fireEvent.click(
-          screen.getByRole("menuitem", { name: "Unlink octocat" }),
+          screen.getByRole("menuitem", { name: "Unlink my account" }),
         );
         fireEvent.click(
           within(

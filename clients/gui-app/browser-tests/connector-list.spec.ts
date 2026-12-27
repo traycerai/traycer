@@ -109,7 +109,7 @@ async function connectByKeyboard(
 ): Promise<void> {
   await buttonIn(page, id, `Connect ${name}`).press("Enter");
   await expect(
-    connector(page, id).getByText(`Waiting for ${name}`).first(),
+    connector(page, id).getByText("Finish connecting in your browser").first(),
   ).toBeVisible();
 }
 
@@ -574,7 +574,7 @@ test("focus goes from a pressed tile to its row, and back on Cancel", async ({
 
   await connectByKeyboard(page, "sentry", "Sentry");
 
-  await expect(buttonIn(page, "sentry", "Having trouble?")).toBeFocused();
+  await expect(buttonIn(page, "sentry", "Open the page again")).toBeFocused();
   await expect(connector(page, "sentry")).toBeInViewport();
   await buttonIn(page, "sentry", "Cancel").press("Enter");
   await expect(buttonIn(page, "sentry", "Connect Sentry")).toBeFocused();
@@ -637,17 +637,20 @@ test("Having trouble? works from the keyboard, and Enter return code puts focus 
   await open(page, "empty");
   await connectByKeyboard(page, "sentry", "Sentry");
   const trouble = buttonIn(page, "sentry", "Having trouble?");
+  const openAgain = buttonIn(page, "sentry", "Open the page again");
+  await expect(openAgain).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(trouble).toBeFocused();
+  await expect(openAgain).toBeVisible();
 
   await page.keyboard.press("Enter");
-  await expect(item(page, "Open again")).toBeFocused();
+  await expect(item(page, "Open again")).toHaveCount(0);
+  await expect(item(page, "Copy link")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(trouble).toBeFocused();
   await expect(page.getByRole("menu")).toHaveCount(0);
 
   await page.keyboard.press("Enter");
-  await expect(item(page, "Open again")).toBeFocused();
-  await page.keyboard.press("ArrowDown");
   await expect(item(page, "Copy link")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(item(page, "Enter return code")).toBeFocused();
@@ -699,8 +702,11 @@ test("closing the list GitHub came back with leaves your connectors open", async
   page,
 }) => {
   await open(page, "githubTripBeside");
-  await buttonIn(page, "github", "Add account").click();
-  await expect(connector(page, "github")).toContainText("Waiting for GitHub");
+  await buttonIn(page, "github", "More for GitHub").click();
+  await item(page, "Add account").click();
+  await expect(connector(page, "github")).toContainText(
+    "Finish connecting in your browser",
+  );
   await addTab(page).click();
   await expect(addTab(page)).toBeFocused();
 
@@ -733,8 +739,10 @@ test("an account's windows give focus back to what opened them", async ({
   await page.keyboard.press("Escape");
   await expect(names).toBeFocused();
 
-  const more = buttonIn(page, "github", "More for acme");
+  const more = buttonIn(page, "github", "More for GitHub");
   await more.press("Enter");
+  await expect(item(page, "Add account")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await expect(item(page, "Change repositories")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(item(page, "Agents")).toBeFocused();
@@ -826,7 +834,7 @@ test("closing a dialog gives focus back to what opened it", async ({
   await expect(add).toBeFocused();
 });
 
-for (const name of ["Edit", "Disconnect", "Remove"] as const) {
+for (const name of ["Edit", "Disconnect for Acme Team", "Remove"] as const) {
   test(`closing ${name} brings the row it came from back into sight`, async ({
     page,
   }) => {
@@ -1151,7 +1159,7 @@ for (const [address, how] of [
     // A browser sign-in leaves for the browser; a save ends with a dialog.
     if (address.includes("oauth"))
       await expect(dialog.getByRole("status")).toContainText(
-        "Finish signing in to Widgets",
+        "Finish connecting in your browser",
       );
     else await finishDialog(page, /connected/);
     // The dialog still holds the page, so the tab is read without its role.
@@ -1613,7 +1621,7 @@ test("Disconnect keeps its buttons in view, however many bots it names", async (
   await expect(buttonIn(page, "discord", "30 bots")).toBeVisible();
 
   await buttonIn(page, "discord", "More for Discord").click();
-  await item(page, "Disconnect").click();
+  await item(page, "Disconnect for Acme Team").click();
 
   const dialog = page.getByRole("dialog");
   const names = dialog.getByRole("listitem");
@@ -1672,7 +1680,7 @@ test("a bot picked for a connector leaves focus off the page body", async ({
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await open(page, "noBots");
-  await buttonIn(page, "sentry", "Add to a bot").click();
+  await buttonIn(page, "sentry", "Add a bot").click();
 
   await page
     .getByRole("menu", { name: "Add Sentry to a bot" })
@@ -1699,7 +1707,7 @@ for (const { surface, width, row, search: field } of [
     const edit = await box(buttonIn(page, "pagerduty", "Edit Incident triage"));
     const botBox = await box(botRow);
     expect(botBox.bottom - edit.bottom).toBeCloseTo(edit.top - botBox.top);
-    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    await buttonIn(page, "pagerduty", "Add a bot").click();
     const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
     const has = picker.getByRole(row, { name: /^Incident triage/u });
     const newBot = picker.getByRole(row, { name: "New bot" });
@@ -1743,7 +1751,7 @@ for (const { surface, width, row } of [
     const before = pagerDuty.getByText("Incident triage", { exact: true });
     const added = pagerDuty.getByText("Code review", { exact: true });
     await buttonIn(page, "pagerduty", "1 bot").click();
-    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    await buttonIn(page, "pagerduty", "Add a bot").click();
     await page
       .getByRole("dialog", { name: "Add PagerDuty to a bot" })
       .getByRole(row, { name: /^Code review/u })
@@ -1930,7 +1938,9 @@ async function refusePagerDuty(
 ): Promise<void> {
   await buttonIn(page, "pagerduty", "Connect PagerDuty").click();
   await expect(
-    connector(page, "pagerduty").getByText("Waiting for PagerDuty").first(),
+    connector(page, "pagerduty")
+      .getByText("Finish connecting in your browser")
+      .first(),
   ).toBeVisible();
   await page.evaluate((result) => {
     window.__connectorList?.answer("status", { kind: "result", result });
@@ -2103,14 +2113,17 @@ test("a row that fits a phone keeps its bots beside its name", async ({
   const menu = await box(buttonIn(page, "slack", "More for Slack"));
   expect(menu.top + menu.bottom).toBe(bots.top + bots.bottom);
 
-  // GitHub shows the repository count beneath the account name.
-  const account = await box(
-    connector(page, "github").getByText("acme", { exact: true }),
-  );
-  const accountMenu = await box(buttonIn(page, "github", "More for acme"));
+  // One healthy account sits under GitHub's name, with its repositories in
+  // the status line and actions under the service's menu.
+  const github = connector(page, "github");
+  const githubName = await box(github.locator("[data-connector-name]"));
+  const githubStatus = await box(github.locator("[data-connector-status]"));
+  expect(githubStatus.top).toBeGreaterThanOrEqual(githubName.bottom - 1);
+  await expect(github).toContainText("12 repositories");
+  const accountMenu = await box(buttonIn(page, "github", "More for GitHub"));
   expect(
     Math.abs(
-      accountMenu.top + accountMenu.bottom - account.top - account.bottom,
+      accountMenu.top + accountMenu.bottom - githubName.top - githubName.bottom,
     ),
   ).toBeLessThanOrEqual(2);
 });

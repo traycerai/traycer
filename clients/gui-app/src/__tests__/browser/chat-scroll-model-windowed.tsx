@@ -1075,15 +1075,16 @@ class WindowedHostDouble {
     window.setTimeout(answer, this.latencyMs);
   }
 
-  /** Ranges requested from now on wait for `releaseRanges`. */
+  /** Ranges requested from now on wait for `answerHeldRanges`. */
   holdRanges(): void {
     this.heldRanges ??= [];
   }
 
-  /** Answers every held range at once, and stops holding. */
-  releaseRanges(): void {
+  answerHeldRanges(followUps: "hold" | "release"): void {
     const held = this.heldRanges ?? [];
-    this.heldRanges = null;
+    // Answering a range can synchronously request the page beside it.
+    // Install its queue before invoking any of the answers.
+    this.heldRanges = followUps === "hold" ? [] : null;
     this.note(`release ${String(held.length)} held ranges`);
     for (const answer of held) answer();
   }
@@ -1787,7 +1788,7 @@ if (params.has("passiveFollow") || params.has("proofSession")) {
     holdRanges: () => host.holdRanges(),
     replay: () => {
       host.replayDigestReviewChange();
-      host.releaseRanges();
+      host.answerHeldRanges("release");
     },
     snapshot: () => {
       const windowState = handle.store.getState().transcriptWindow;
@@ -1806,7 +1807,7 @@ if (params.has("passiveFollow") || params.has("proofSession")) {
   });
   Reflect.set(window, "__spanReview", {
     start: () => host.startSpanReview(),
-    finish: () => host.releaseRanges(),
+    finish: () => host.answerHeldRanges("release"),
     snapshot: (key: string) => {
       const state = handle.store.getState();
       const windowState = state.transcriptWindow;
@@ -2922,12 +2923,20 @@ function WindowedFixtureBody(): ReactElement {
       // anchor in; `null` once that restore validated or a reader superseded
       // it.
       pendingRestore: () =>
-        pendingHydrationRestore({
-          tileInstanceId: instance.id,
-          epicId: EPIC_ID,
-          chatId: TASK_ID,
-          hostId: params.has("proofSession") ? HOST_ID : null,
-        }),
+        pendingHydrationRestore(
+          chatViewPersistenceIdentity(
+            {
+              tileInstanceId: instance.id,
+              epicId: EPIC_ID,
+              chatId: TASK_ID,
+              hostId:
+                params.has("proofSession") || params.has("passiveFollow")
+                  ? HOST_ID
+                  : null,
+            },
+            view === "bots",
+          ),
+        ),
       // A reading position this tab saved in an earlier renderer session,
       // as durable storage hands it back (the fixture has no signed-in
       // account, so nothing reaches localStorage itself).
@@ -2950,13 +2959,14 @@ function WindowedFixtureBody(): ReactElement {
       // on the page's own clock, so a caller outside the page can time input
       // against the commit they cause.
       holdRanges: (): void => host.holdRanges(),
+      releaseRangeBatch: (): void => host.answerHeldRanges("hold"),
       releaseRangesIn: (ms: number): void => {
-        window.setTimeout(() => host.releaseRanges(), ms);
+        window.setTimeout(() => host.answerHeldRanges("release"), ms);
       },
       // Answers every held range in the caller's own task: the store has the
       // rows before this returns, so a caller that sampled the list in the
       // same task knows what it looked like at delivery.
-      releaseRanges: (): void => host.releaseRanges(),
+      releaseRanges: (): void => host.answerHeldRanges("release"),
       // What a surface holding a pending jump does: name the ordinal it
       // waits on, so the store plans its hydration, and clear it with `null`.
       holdOrdinal: (ordinal: number | null): void =>
@@ -2983,7 +2993,7 @@ function WindowedFixtureBody(): ReactElement {
         };
       },
     });
-  }, [instance.id]);
+  }, [instance.id, view]);
 
   const hidden = hideKind !== "none";
   return (

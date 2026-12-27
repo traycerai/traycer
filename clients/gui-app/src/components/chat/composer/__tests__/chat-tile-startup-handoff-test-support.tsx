@@ -7,7 +7,7 @@
  * host and cloud reads around the composer are answered, as in
  * `chat-composer-draft-address.test.tsx`.
  */
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, vi, onTestFinished } from "vitest";
@@ -22,7 +22,9 @@ import {
   type ComposerWebLocks,
 } from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import type { ChatAccessWait } from "@/stores/chats/chat-access-wait";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 
 const answers = vi.hoisted(() => ({
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
@@ -47,6 +49,7 @@ const answers = vi.hoisted(() => ({
     readonly sendDisabled: boolean;
     readonly sendDisabledHint: string | null;
     readonly toolbarStore: ComposerToolbarStore;
+    readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   } | null,
 }));
 
@@ -175,8 +178,10 @@ vi.mock("../use-chat-composer-submit", async () => {
       readonly sendDisabled: boolean;
       readonly sendDisabledHint: string | null;
       readonly toolbarStore: ComposerToolbarStore;
+      readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
     }) => {
       answers.submit = {
+        editorRef: args.editorRef,
         sendDisabled: args.sendDisabled,
         sendDisabledHint: args.sendDisabledHint,
         toolbarStore: args.toolbarStore,
@@ -362,7 +367,7 @@ vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
 vi.mock("@/stores/auth/auth-store", async (importOriginal) =>
   importOriginal<typeof import("@/stores/auth/auth-store")>(),
 );
-// The authored-edit seam is observed at the module boundary and still runs.
+// The authored-edit seams are observed at the module boundary and still run.
 vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -376,6 +381,12 @@ vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
     ) => {
       answers.authoredEdits.push(address);
       actual.recordComposerTransaction(address, before);
+    },
+    recordComposerAuthoredEdit: (
+      address: Parameters<typeof actual.recordComposerAuthoredEdit>[0],
+    ) => {
+      answers.authoredEdits.push(address);
+      actual.recordComposerAuthoredEdit(address);
     },
   };
 });
@@ -525,6 +536,7 @@ export function surfaceProps(
         readonly messageInput?: boolean;
         readonly pendingInterview?: PendingInterviewView | null;
         readonly isCopy?: boolean;
+        readonly awaitsAccess?: ChatAccessWait;
       }
     | undefined,
 ): SurfaceProps {
@@ -535,6 +547,7 @@ export function surfaceProps(
     hostId: "host-1",
     runtime: {
       snapshotLoaded,
+      awaitsAccess: options?.awaitsAccess,
     },
     access: {
       isCopy: options?.isCopy ?? false,

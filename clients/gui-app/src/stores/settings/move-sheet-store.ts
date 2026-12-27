@@ -10,6 +10,7 @@ import { create } from "zustand";
 export interface MoveSheetTarget {
   readonly hostId: string;
   readonly hostName: string;
+  readonly purpose?: string | undefined;
 }
 
 interface MoveSheetState {
