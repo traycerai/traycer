@@ -1815,7 +1815,7 @@ function collectSourceSnapshotRows(
   return harnesses;
 }
 
-// ── Shared multi-harness toggle diffing (`connector` & `skill`) ─────────────
+// ── Shared items across harnesses (`connector` & `skill`) ───────────────────
 
 function diffSharedToggleItem<TSource, TDest>(
   ctx: {

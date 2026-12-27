@@ -760,7 +760,7 @@ describe("Move review", () => {
     },
   );
 
-  it("dedupes shared skill/connector copies across providers, computes details and section counts, and never merges non-copy rows", () => {
+  it("dedupes connector copies across providers, computes details and section counts, and never merges non-copy rows", () => {
     function makeMoveRow(input: {
       readonly id: string;
       readonly category: OnePlanMovePlan["rows"][number]["category"];
@@ -811,75 +811,75 @@ describe("Move review", () => {
       overrideRevision: "1",
       sharingGeneration: 1,
       rows: [
-        // 3 providers sharing 3 skills -> 3 entries (not 9), with distinct Off details
+        // 3 providers sharing 3 connectors -> 3 entries (not 9), with distinct Off details
         makeMoveRow({
-          id: "sk-1-c",
+          id: "own-1-c",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "claude",
           label: "shared-all-off · Off",
           before: "Off",
         }),
         makeMoveRow({
-          id: "sk-1-x",
+          id: "own-1-x",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "codex",
           label: "shared-all-off · Off",
           before: "Off",
         }),
         makeMoveRow({
-          id: "sk-1-o",
+          id: "own-1-o",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "opencode",
           label: "shared-all-off · Off",
           before: "Off",
         }),
         makeMoveRow({
-          id: "sk-2-c",
+          id: "own-2-c",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "claude",
           label: "shared-codex-off",
           before: null,
         }),
         makeMoveRow({
-          id: "sk-2-x",
+          id: "own-2-x",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "codex",
           label: "shared-codex-off · Off",
           before: "Off",
         }),
         makeMoveRow({
-          id: "sk-2-o",
+          id: "own-2-o",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "opencode",
           label: "shared-codex-off",
           before: null,
         }),
         makeMoveRow({
-          id: "sk-3-c",
+          id: "own-3-c",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "claude",
           label: "shared-all-on",
           before: null,
         }),
         makeMoveRow({
-          id: "sk-3-x",
+          id: "own-3-x",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "codex",
           label: "shared-all-on",
           before: null,
         }),
         makeMoveRow({
-          id: "sk-3-o",
+          id: "own-3-o",
           category: "stay",
-          settingKind: "machine_skill",
+          settingKind: "machine_connector",
           harnessId: "opencode",
           label: "shared-all-on",
           before: null,
@@ -1030,13 +1030,13 @@ describe("Move review", () => {
             { name: "API_KEY", detail: null },
           ],
         ],
-        ["1 connector", [{ name: "shared-mcp", detail: null }]],
         [
-          "3 skills",
+          "4 connectors",
           [
             { name: "shared-all-off", detail: "Off" },
             { name: "shared-codex-off", detail: "Off in Codex" },
             { name: "shared-all-on", detail: null },
+            { name: "shared-mcp", detail: null },
           ],
         ],
         [
@@ -1073,7 +1073,7 @@ describe("Move review", () => {
     expect(
       within(stayEl).getByText("Stays on this host only · 10 items"),
     ).toBeTruthy();
-    expect(within(stayEl).getByText("3 skills")).toBeTruthy();
+    expect(within(stayEl).getByText("4 connectors")).toBeTruthy();
     expect(
       within(stayEl)
         .getAllByRole("listitem")
@@ -1083,10 +1083,10 @@ describe("Move review", () => {
       "Work",
       "API_KEY",
       "API_KEY",
-      "shared-mcp",
       "shared-all-offOff",
       "shared-codex-offOff in Codex",
       "shared-all-on",
+      "shared-mcp",
       "TOKEN",
       "TOKEN",
     ]);
@@ -1105,19 +1105,19 @@ describe("Move review", () => {
         targetTeamId: null,
         rows: [
           makeMoveRow({
-            id: "k-sk-c",
+            id: "k-cn-c",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
-            label: "keep-skill · Off",
+            label: "keep-mcp · Off",
             before: "Off",
           }),
           makeMoveRow({
-            id: "k-sk-x",
+            id: "k-cn-x",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "codex",
-            label: "keep-skill · Off",
+            label: "keep-mcp · Off",
             before: "Off",
           }),
           makeMoveRow({
@@ -1161,7 +1161,7 @@ describe("Move review", () => {
           { name: "Personal", detail: null },
         ],
       ],
-      ["1 skill", [{ name: "keep-skill", detail: "Off" }]],
+      ["1 connector", [{ name: "keep-mcp", detail: "Off" }]],
     ]);
   });
 
@@ -1221,7 +1221,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-both-off-1",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-both-off · Off",
             before: "Off",
@@ -1229,7 +1229,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-both-off-2",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-both-off · Off",
             before: "Off",
@@ -1237,7 +1237,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-both-off-codex",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "codex",
             label: "dup-both-off",
             before: null,
@@ -1245,7 +1245,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-all-off-1",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-all-off · Off",
             before: "Off",
@@ -1253,7 +1253,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-all-off-2",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-all-off · Off",
             before: "Off",
@@ -1261,7 +1261,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-one-on-1",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-one-on · Off",
             before: "Off",
@@ -1269,16 +1269,16 @@ describe("Move review", () => {
           makeMoveRow({
             id: "dup-one-on-2",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "dup-one-on",
             before: null,
           }),
-          // Shared keep rows vs own machine_skill / machine_connector copies of the same name
+          // Shared keep rows vs own machine_connector copies of the same name
           makeMoveRow({
             id: "shared-review",
             category: "keep",
-            settingKind: "skill",
+            settingKind: "connector",
             harnessId: null,
             label: "review",
             before: null,
@@ -1286,7 +1286,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "own-review",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "review",
             before: null,
@@ -1294,7 +1294,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "shared-lint",
             category: "keep",
-            settingKind: "skill",
+            settingKind: "connector",
             harnessId: null,
             label: "lint",
             before: null,
@@ -1302,7 +1302,7 @@ describe("Move review", () => {
           makeMoveRow({
             id: "own-lint",
             category: "keep",
-            settingKind: "machine_skill",
+            settingKind: "machine_connector",
             harnessId: "claude",
             label: "lint · Off",
             before: "Off",
@@ -1343,14 +1343,7 @@ describe("Move review", () => {
     expect(keep.groups.map((g: MoveReviewGroup) => [g.title, g.names])).toEqual(
       [
         [
-          "2 connectors",
-          [
-            { name: "docs", detail: null },
-            { name: "docs", detail: "Installed on this host · Off in Codex" },
-          ],
-        ],
-        [
-          "7 skills",
+          "9 connectors",
           [
             { name: "dup-both-off", detail: "Off in Claude Code" },
             { name: "dup-all-off", detail: "Off" },
@@ -1359,6 +1352,8 @@ describe("Move review", () => {
             { name: "review", detail: "Installed on this host" },
             { name: "lint", detail: null },
             { name: "lint", detail: "Installed on this host · Off" },
+            { name: "docs", detail: null },
+            { name: "docs", detail: "Installed on this host · Off in Codex" },
           ],
         ],
       ],
@@ -1385,23 +1380,15 @@ describe("Move review", () => {
     );
 
     const keepEl = screen.getByTestId("one-plan-move-section-keep");
-    expect(within(keepEl).getByText("2 connectors")).toBeTruthy();
-    expect(within(keepEl).getByText("7 skills")).toBeTruthy();
-    expect(
-      within(keepEl)
-        .getAllByRole("listitem")
-        .map((el) => el.textContent),
-    ).toContain("docsInstalled on this host · Off in Codex");
+    expect(within(keepEl).getByText("9 connectors")).toBeTruthy();
     await userEvent.click(
-      within(keepEl).getByRole("button", { name: "Show all 7" }),
+      within(keepEl).getByRole("button", { name: "Show all 9" }),
     );
     expect(
       within(keepEl)
         .getAllByRole("listitem")
         .map((el) => el.textContent),
     ).toEqual([
-      "docs",
-      "docsInstalled on this host · Off in Codex",
       "dup-both-offOff in Claude Code",
       "dup-all-offOff",
       "dup-one-on",
@@ -1409,6 +1396,8 @@ describe("Move review", () => {
       "reviewInstalled on this host",
       "lint",
       "lintInstalled on this host · Off",
+      "docs",
+      "docsInstalled on this host · Off in Codex",
     ]);
   });
 });

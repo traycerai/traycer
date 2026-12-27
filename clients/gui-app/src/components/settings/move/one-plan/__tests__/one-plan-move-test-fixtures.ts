@@ -269,7 +269,7 @@ interface AppliedCloudState {
     readonly label: string | null;
   }>;
   readonly hostOverrides: Array<{
-    readonly kind: "host_mcp_server" | "host_skill";
+    readonly kind: "host_mcp_server";
     readonly key: string;
     readonly value: unknown;
   }>;
@@ -429,7 +429,6 @@ interface ExtractedItemDirectives {
   readonly providerOptions: Record<string, HostEffectiveProviderOptions>;
   readonly cliSelections: Record<string, HostEffectiveCliSelection>;
   readonly mcpServers: HostEffectiveMcpServer[];
-  readonly skillToggles: Map<string, boolean>;
   readonly modelProviders: HostEffectiveModelProvider[];
 }
 
@@ -493,13 +492,6 @@ function applyResourceDirective(
         pinnedVersion: value.pinnedVersion,
       };
     }
-    return;
-  }
-  if (
-    item.kind === "skill_provider_toggle" &&
-    typeof value.enabled === "boolean"
-  ) {
-    acc.skillToggles.set(item.key, value.enabled);
     return;
   }
   if (
@@ -595,30 +587,19 @@ function mergeModelProvidersAndSkills(
     }
   }
 
-  return state.skills.map((skill) => {
-    const enabledByHarness: Record<string, boolean> = {};
-    const suffix =
-      skill.skillKey.startsWith("store:") ||
-      skill.skillKey.startsWith("builtin:")
-        ? skill.skillKey
-        : `builtin:${skill.skillKey}`;
-    for (const hid of Object.keys(sourceDeclarative.providerEnabled)) {
-      enabledByHarness[hid] =
-        directives.skillToggles.get(`${hid}:${suffix}`) ?? true;
-    }
-    return {
-      scope: "environment",
-      skillKey: skill.skillKey,
-      name: skill.name,
-      enabledByHarness,
-    };
-  });
+  return state.skills.map((skill) => ({
+    scope: "environment",
+    skillKey: skill.skillKey,
+    name: skill.name,
+    enabledByHarness: Object.fromEntries(
+      Object.keys(sourceDeclarative.providerEnabled).map((hid) => [hid, true]),
+    ),
+  }));
 }
 
 function applyMachineOverrides(
   hostOverrides: AppliedCloudState["hostOverrides"],
   mcpServers: HostEffectiveMcpServer[],
-  resolvedSkills: HostEffectiveSkill[],
 ): void {
   for (const override of hostOverrides) {
     if (!isPlainRecord(override.value)) continue;
@@ -628,9 +609,8 @@ function applyMachineOverrides(
     const name = override.key.slice(sep + 1);
     const enabled = override.value.enabled === true;
     if (
-      override.kind === "host_mcp_server" &&
-      (override.value.transport === "stdio" ||
-        override.value.transport === "http")
+      override.value.transport === "stdio" ||
+      override.value.transport === "http"
     ) {
       mcpServers.push({
         scope: "machine_only",
@@ -639,17 +619,6 @@ function applyMachineOverrides(
         transport: override.value.transport,
         ...connectorSettings(override.value),
         enabled,
-      });
-    } else if (
-      override.kind === "host_skill" &&
-      (override.value.origin === "folder" || override.value.origin === "added")
-    ) {
-      resolvedSkills.push({
-        scope: "machine_only",
-        harnessId,
-        name,
-        enabled,
-        origin: override.value.origin,
       });
     }
   }
@@ -713,7 +682,6 @@ export function applyPlanOperationsToEffectiveSnapshot(input: {
     providerOptions: {},
     cliSelections: {},
     mcpServers: [],
-    skillToggles: new Map(),
     modelProviders: [],
   };
   for (const item of state.items) {
@@ -724,14 +692,12 @@ export function applyPlanOperationsToEffectiveSnapshot(input: {
     input.sourceDeclarative.cliSelections,
   );
 
-  const resolvedSkills = [
-    ...mergeModelProvidersAndSkills(state, input.sourceDeclarative, directives),
-  ];
-  applyMachineOverrides(
-    state.hostOverrides,
-    directives.mcpServers,
-    resolvedSkills,
+  const resolvedSkills = mergeModelProvidersAndSkills(
+    state,
+    input.sourceDeclarative,
+    directives,
   );
+  applyMachineOverrides(state.hostOverrides, directives.mcpServers);
 
   return {
     boundTargetKind: bind.targetKind,
