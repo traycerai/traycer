@@ -576,7 +576,7 @@ function SkillOpenChanges(props: {
             </Button>
           }
         >
-          {waitingLine(skill.waiting)}
+          {waitingLine(skill)}
         </SkillDialogStrip>
       )}
       {pullRequests.map((pullRequest) => (

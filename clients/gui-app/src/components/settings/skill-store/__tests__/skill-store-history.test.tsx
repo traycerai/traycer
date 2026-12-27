@@ -753,7 +753,7 @@ describe("Restore this version", () => {
       within(dialog).getByRole("button", { name: "Restore this version" });
     await waitFor(() =>
       expect(restore().getAttribute("aria-description")).toBe(
-        "This name is in use. Rename it in the file.",
+        "This name is in use.",
       ),
     );
     await user.click(restore());

@@ -33,7 +33,7 @@ import {
   READ_SKILL_FAILED,
   RESTORE_STOPS_FOLLOWING_TITLE,
   UNAVAILABLE_WHILE_WAITING,
-  whyNameRefused,
+  whyNameUnusable,
   derivedFromLine,
   restoreInRepository,
   restoreStopsFollowingDescription,
@@ -92,7 +92,7 @@ export function SkillHistoryTab(props: {
               whyNameRefused: (name) =>
                 name === changeable.name
                   ? null
-                  : whyNameRefused(name, { skills: props.listed }),
+                  : whyNameUnusable(name, { skills: props.listed }),
               confirmStopsFollowing: skill.mode === "auto_update",
               personal: skill.owner.kind === "user",
               markerVersion: skill.source?.settled ?? null,

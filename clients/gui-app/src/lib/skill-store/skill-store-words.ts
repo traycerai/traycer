@@ -52,8 +52,11 @@ export function needsApproval(count: number): string {
     : `${String(count)} changes need approval.`;
 }
 
-/** A skill's name that another skill in the environment has, in Add skill. */
-export const NAME_ALREADY_HERE = "This name is in use. Rename it in the file.";
+/** Of a skill's name that another skill in the environment has. */
+export const NAME_IN_USE = "This name is in use.";
+/** What to do about a name, where it stands in a file that the person can change. */
+export const RENAME_IT = "Rename it in the file.";
+const NAME_ALREADY_HERE = `${NAME_IN_USE} ${RENAME_IT}`;
 
 /** Why the pull request for the skill `name`, added by hand, was not opened. */
 export function whyNotRaised(
