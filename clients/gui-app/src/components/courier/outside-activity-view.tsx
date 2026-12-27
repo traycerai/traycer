@@ -61,7 +61,7 @@ function WorkerAnswer({ chatId }: { readonly chatId: string }): ReactNode {
       Answered by{" "}
       <button
         type="button"
-        className="font-medium text-foreground hover:underline"
+        className="max-w-full rounded-sm text-left font-medium wrap-anywhere text-foreground underline-offset-2 outline-none hover:underline focus-visible:underline focus-visible:ring-2 focus-visible:ring-foreground/70"
         onClick={() =>
           openTile(
             tileIntent(

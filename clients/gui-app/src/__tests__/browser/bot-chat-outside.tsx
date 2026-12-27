@@ -122,6 +122,7 @@ const DISCORD_PAGE = "https://discord.com/channels/1001";
 const PARAMS = new URLSearchParams(window.location.search);
 const VIEW = PARAMS.get("view") ?? "rows";
 const LONG = PARAMS.get("long") === "1";
+const WORKER = VIEW === "activity" && LONG ? "invite-worker" : null;
 /**
  * `&provider=jira`: the same conversation with people on a Jira issue.
  * `&service=discord`: in a Discord server.
@@ -327,6 +328,7 @@ function comment(index: number, message: Said, access: string): ChatMessage {
     ...row,
     externalMessage: {
       ...externalMessage,
+      ...(WORKER && { workerAnswer: { chatId: WORKER, sendId: "response" } }),
       sender: {
         ...externalMessage.sender,
         provider: "github",
@@ -1025,8 +1027,15 @@ const SESSION = openFixtureSessionAtHost(
 handleHostIds.set(SESSION, HOST_ID);
 SESSION.store.setState({
   chats: {
-    allIds: [CHAT_ID],
+    allIds: WORKER ? [CHAT_ID, WORKER] : [CHAT_ID],
     byId: {
+      ...(WORKER && {
+        [WORKER]: chatProjection(WORKER, {
+          title: "CheckoutReliabilityAndInternationalBillingEscalationsWorker",
+          hostId: HOST_ID,
+          chatKind: "agent",
+        }),
+      }),
       [CHAT_ID]: chatProjection(CHAT_ID, {
         title: "Reviewer",
         hostId: HOST_ID,
