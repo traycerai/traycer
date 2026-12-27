@@ -26,7 +26,7 @@ export interface BotChannelsRead {
   readonly mayChange: boolean;
 }
 
-function botChannelsQueryOptions(
+export function botChannelsQueryOptions(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
 ) {

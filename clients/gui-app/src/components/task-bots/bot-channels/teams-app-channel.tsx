@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Copy, Pencil, Trash2, X } from "lucide-react";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import { Button } from "@/components/ui/button";
-import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { ChannelRemovalDialog } from "./channel-removal-dialog";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -15,11 +15,7 @@ import {
   type ServiceRowStatus,
 } from "./service-row";
 import { TeamsPanel } from "./teams-panel";
-import {
-  teamsRemovalLine,
-  type ConnectedTeamsApp,
-  type TeamsRow,
-} from "./teams-row";
+import { type ConnectedTeamsApp, type TeamsRow } from "./teams-row";
 import { TEAMS_ROW_COPY as COPY } from "./teams-row-copy";
 import {
   standingParts,
@@ -237,7 +233,9 @@ function TeamsMenu(
 ): ReactNode {
   const { teams, app, disabled, openUrl } = props;
   const openLink = useOpenLink();
-  const [removing, setRemoving] = useState(false);
+  const [removing, setRemoving] = useState<{
+    opener: HTMLElement | null;
+  } | null>(null);
   const { copy } = useClipboardCopy({
     resetMs: 0,
     onSuccess: null,
@@ -297,7 +295,7 @@ function TeamsMenu(
       external: false,
       destructive: true,
       disabled,
-      onSelect: () => setRemoving(true),
+      onSelect: (opener) => setRemoving({ opener }),
     },
   ];
   return (
@@ -308,23 +306,21 @@ function TeamsMenu(
         actions={actions}
         setButton={undefined}
       />
-      <ConfirmDestructiveDialog
-        open={removing}
-        onOpenChange={setRemoving}
-        title={COPY.removeTitle(app.name)}
-        description={teamsRemovalLine(app, teams.appStays)}
-        cascadeSummary={null}
-        blockedReason={null}
-        actionLabel="Remove"
-        isPending={false}
-        onConfirm={() => {
-          setRemoving(false);
-          void teams.run({
-            kind: "write",
-            write: { op: "disconnect", installKey: app.installKey },
-          });
-        }}
-      />
+      {removing ? (
+        <ChannelRemovalDialog
+          failureOnRow
+          action={{
+            provider: "teams",
+            app,
+            appStays: teams.appStays,
+            send: (write) => teams.run({ kind: "write", write }),
+          }}
+          busy={false}
+          blocked={disabled}
+          opener={removing.opener}
+          close={() => setRemoving(null)}
+        />
+      ) : null}
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { channelAccessAnswer } from "@/components/task-bots/bot-channels/__tests__/channel-access-fixtures";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
@@ -92,6 +93,7 @@ interface ConnectorListProbe {
     bots: number,
   ) => void;
   /** What was asked of Discord's servers, without the reads. */
+  readonly placesReads: () => number;
   readonly discordCalls: () => readonly string[];
   /** Fails every later call of this kind, until told otherwise. */
   readonly failDiscord: (op: string | null) => void;
@@ -122,6 +124,7 @@ const environmentName = query.get("environment");
 const personal = environmentName === "Personal";
 const world = new ConnectorListWorld();
 const discord = new ConnectorListDiscord();
+let placesReads = 0;
 const discordPlaces = { ...NO_PLACES, places: placesPage({ paused: null }) };
 
 /** Linear and GitLab, which every Discord scene stands above. */
@@ -644,8 +647,15 @@ const base = new ConnectorPageRunner({
   ],
   onRequest: (request) => discord.respond(request) ?? world.respond(request),
   answerBots: (request) => {
-    if (query.get("scene") === "discordPause" && isPlacesRequest(request))
+    const access =
+      query.get("scene") === "discordPause"
+        ? channelAccessAnswer(request)
+        : null;
+    if (access) return Promise.resolve(access);
+    if (query.get("scene") === "discordPause" && isPlacesRequest(request)) {
+      if (request.op === "places.list") placesReads++;
       return Promise.resolve(answerPlaces(discordPlaces, request));
+    }
     const jira = world.jira?.answer(request) ?? null;
     if (jira !== null) return jira;
     const answered = discord.answer(request, ENVIRONMENT_ID);
@@ -754,6 +764,7 @@ window.__connectorList = {
     world.finish(id, account, bots);
   },
   connect: (id) => world.connect(id, null, 0),
+  placesReads: () => placesReads,
   discordCalls: () => [...discord.calls],
   failDiscord: (op) => discord.fail(op),
   finishTools: (id) => world.finishTools(id),

@@ -1,3 +1,5 @@
+import { useChannelRemoval } from "./use-channel-removal";
+import { servicePauseAction } from "@/components/task-bots/bot-channels/service-pause-action";
 import { Copy, Trash2 } from "lucide-react";
 import {
   ServiceRowActions,
@@ -24,12 +26,7 @@ import {
   type BotGitlabWrites,
 } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
-import {
-  ConnectorLine,
-  ConnectorMenu,
-  type ConnectorMenuItem,
-  type ConnectorTone,
-} from "./connector-list-row";
+import { ConnectorLine, type ConnectorTone } from "./connector-list-row";
 
 function botKey(bot: ConnectorUsageBot): ConnectorBotKey {
   const { taskId, botOwnerKey, botChatId } = bot;
@@ -103,14 +100,14 @@ function RemoveQuestion(props: {
 /** What can be done with a bot on GitLab beside opening its settings. */
 export function GitlabUsingBotMenu(props: {
   readonly pause?: ServicePause;
-  readonly action?: ServiceRowAction | null;
   readonly bot: ConnectorUsageBot;
 }): ReactNode {
   const { title, canEdit } = props.bot;
   const key = botKey(props.bot);
   const { data } = useBotGitlabQuery(key, true);
-  // An older server doesn't say who may change it; it refuses the write then.
-  const removable = canEdit !== false;
+  const access = useChannelRemoval(key, "gitlab", null);
+  const edits = canEdit !== false;
+  const removable = edits && access.allowed;
   const writes = useBotGitlabWrites(key, removable);
   const [question, setQuestion] = useState<{
     readonly open: boolean;
@@ -122,75 +119,92 @@ export function GitlabUsingBotMenu(props: {
     onError: null,
   });
   const bot = data?.bot ?? null;
-  if (bot === null)
-    return props.action ? (
-      <ServiceRowActions
-        provider="gitlab"
-        botTitle={title}
-        handle={title}
-        setButton={undefined}
-        actions={[props.action]}
-      />
-    ) : null;
-  const asking = question?.open === true && removable;
-  const handle = gitlabHandle(bot);
-  const item = { opensPanel: false, apart: false };
-  const items: ConnectorMenuItem[] = [];
-  if (handle !== null)
-    items.push({
-      ...item,
-      label: `Copy ${handle}`,
-      destructive: false,
-      onSelect: () => copy(handle),
-    });
-  if (removable)
-    items.push({
-      ...item,
-      label: "Remove from GitLab",
-      destructive: true,
-      onSelect: (askedFrom) => setQuestion({ open: true, askedFrom }),
-    });
+  const busy = writes.holder !== null || props.pause?.pending === true;
+  const { actions, handle } = gitlabActions({
+    bot,
+    busy,
+    service: props.pause,
+    removable: bot !== null && removable,
+    loading: bot !== null && edits && access.reading,
+    copy,
+    ask: (askedFrom) => setQuestion({ open: true, askedFrom }),
+  });
   return (
     <>
-      {props.pause ? (
+      {actions.length ? (
         <ServiceRowActions
           provider="gitlab"
           botTitle={title}
           handle={handle ?? title}
           setButton={undefined}
-          actions={[
-            ...(props.action ? [props.action] : []),
-            ...items.map((item): ServiceRowAction => ({
-              label: item.label,
-              icon: item.destructive ? Trash2 : Copy,
-              external: false,
-              disabled: writes.holder !== null || props.pause?.pending === true,
-              destructive: item.destructive,
-              onSelect: (opener) => {
-                if (opener instanceof HTMLButtonElement) item.onSelect(opener);
-              },
-            })),
-          ]}
+          actions={actions}
+          onOpen={access.onOpen}
         />
-      ) : (
-        <ConnectorMenu
-          name={title}
-          items={items}
-          pending={writes.holder !== null}
-          held={false}
-        />
-      )}
-      {question === null ? null : (
+      ) : null}
+      {question === null || bot === null ? null : (
         <RemoveQuestion
           bot={props.bot}
           connection={data?.connection ?? null}
           onGitlab={bot}
           writes={writes}
-          open={asking}
+          open={question.open ? removable : false}
           askedFrom={question.askedFrom}
           onClose={() => setQuestion({ ...question, open: false })}
         />
       )}
     </>
   );
+}
+
+function gitlabActions({
+  bot,
+  busy,
+  service,
+  removable,
+  loading,
+  copy,
+  ask,
+}: {
+  readonly bot: GitlabBot | null;
+  readonly busy: boolean;
+  readonly service: ServicePause | undefined;
+  readonly removable: boolean;
+  readonly loading: boolean;
+  readonly copy: (handle: string) => void;
+  readonly ask: (askedFrom: HTMLElement | null) => void;
+}) {
+  const handle = bot && gitlabHandle(bot);
+  const pause =
+    service && !service.paused
+      ? servicePauseAction("GitLab", service, busy)
+      : null;
+  const actions: ServiceRowAction[] = pause ? [pause] : [];
+  if (handle)
+    actions.push({
+      icon: Copy,
+      external: false,
+      destructive: false,
+      disabled: busy,
+      label: `Copy ${handle}`,
+      onSelect: () => copy(handle),
+    });
+  if (removable)
+    actions.push({
+      icon: Trash2,
+      external: false,
+      destructive: true,
+      disabled: busy,
+      label: "Remove from GitLab",
+      onSelect: ask,
+    });
+  if (loading && !actions.length)
+    actions.push({
+      icon: null,
+      label: "Loading…",
+      external: false,
+      destructive: false,
+      disabled: true,
+      onSelect: () => {},
+    });
+  return { actions, handle };
 }

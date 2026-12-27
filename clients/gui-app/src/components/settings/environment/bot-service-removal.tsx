@@ -26,58 +26,103 @@ export function BotServiceRemoval(props: {
   const bot = { taskId, botOwnerKey, botChatId };
   if (props.bot.canEdit === false) return null;
   return props.service === "telegram" ? (
-    <RemoveTelegram bot={bot} name={title} />
+    <RemoveTelegram bot={bot} name={title} menu={null} />
   ) : (
     <RemoveWebhook bot={bot} owner={props.bot} />
   );
 }
 
-function RemoveTelegram(props: {
+interface TelegramRemovalProps {
+  readonly menu: {
+    readonly opener: HTMLElement | null;
+    readonly close: () => void;
+  } | null;
   readonly bot: ConnectorBotKey;
   readonly name: string;
-}): ReactNode {
-  const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
+}
+
+function useTelegramRemoval({ bot, menu }: TelegramRemovalProps) {
   const [question, setQuestion] = useState<"closed" | "asked" | "confirmed">(
-    "closed",
+    menu ? "asked" : "closed",
   );
   const telegram = useBotTelegram({
-    bot: props.bot,
+    bot,
     canEdit: true,
     offered: question !== "closed",
     listedLook: null,
   });
   const { standing, canEdit, removing, reading } = telegram;
   if (question === "confirmed" && !removing) setQuestion("closed");
+  useEffect(() => {
+    if (question === "closed") menu?.close();
+  }, [question, menu]);
   const connected = standing?.kind === "connected" && canEdit ? standing : null;
   const unavailable = question === "asked" && !reading && connected === null;
+  const waiting = question === "asked" && reading;
+  return { telegram, question, setQuestion, connected, unavailable, waiting };
+}
+
+export function RemoveTelegram(props: TelegramRemovalProps): ReactNode {
+  const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
+  const { menu } = props;
+  const { telegram, question, setQuestion, connected, unavailable, waiting } =
+    useTelegramRemoval(props);
+  const { reading, removing } = telegram;
   return (
     <>
-      <Button
-        ref={setOpener}
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={removing || (question === "asked" && reading)}
-        onClick={() => {
-          if (unavailable && telegram.unread !== null) telegram.unread.retry();
-          else setQuestion(unavailable ? "closed" : "asked");
-        }}
-      >
-        Remove from Telegram
-        {question === "asked" && reading ? <MutedAgentSpinner /> : null}
-      </Button>
+      {menu ? (
+        <MenuWait
+          reading={reading}
+          unavailable={unavailable}
+          close={menu.close}
+        />
+      ) : (
+        <Button
+          ref={setOpener}
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={removing || waiting}
+          onClick={() => {
+            if (unavailable && telegram.unread !== null)
+              telegram.unread.retry();
+            else setQuestion(unavailable ? "closed" : "asked");
+          }}
+        >
+          Remove from Telegram
+          {waiting ? <MutedAgentSpinner /> : null}
+        </Button>
+      )}
       {unavailable ? <span role="alert">Couldn’t load Telegram.</span> : null}
       {connected === null ? null : (
         <TelegramRemoveQuestion
           botName={props.name}
           connected={connected}
           telegram={telegram}
-          opener={opener}
+          opener={menu?.opener ?? opener}
           question={question}
           setQuestion={setQuestion}
         />
       )}
     </>
+  );
+}
+
+function MenuWait({
+  reading,
+  unavailable,
+  close,
+}: {
+  readonly reading: boolean;
+  readonly unavailable: boolean;
+  readonly close: () => void;
+}): ReactNode {
+  if (reading) return <MutedAgentSpinner />;
+  if (!unavailable) return null;
+  return (
+    <Button type="button" size="sm" variant="outline" onClick={close}>
+      Dismiss
+    </Button>
   );
 }
 

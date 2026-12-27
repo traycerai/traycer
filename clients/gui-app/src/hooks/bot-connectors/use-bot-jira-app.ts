@@ -161,7 +161,7 @@ function movedInOrOut(
   );
 }
 
-function botJiraAppQueryOptions(
+export function botJiraAppQueryOptions(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
 ) {

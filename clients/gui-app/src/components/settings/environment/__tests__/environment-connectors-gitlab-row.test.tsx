@@ -265,6 +265,7 @@ describe("the bots GitLab's row opens", () => {
       within(bot).getByRole("button", { name: "More for Bot 0" }),
       { key: "Enter" },
     );
+    await screen.findByRole("menuitem", { name: "Remove from GitLab" });
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual(["Pause in GitLab", "Copy @reviewer-acme", "Remove from GitLab"]);
@@ -295,6 +296,23 @@ describe("the bots GitLab's row opens", () => {
       bot: { taskId: "task-0", botOwnerKey: "owner", botChatId: "chat-0" },
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps Pause and Copy but hides Remove when Channels refuses changes", async () => {
+    const client = oneBot({});
+    client.listening.places = placesPage({ paused: null });
+    client.mayChange = false;
+    const bot = await openBots(CONNECTED, client);
+    fireEvent.keyDown(
+      within(bot).getByRole("button", { name: "More for Bot 0" }),
+      { key: "Enter" },
+    );
+    await waitFor(() =>
+      expect(client.sent.some(({ op }) => op === "channels.list")).toBe(true),
+    );
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Pause in GitLab", "Copy @reviewer-acme"]);
   });
 
   it("offers no Edit and no Remove for a bot the person may not change", async () => {

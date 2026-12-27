@@ -52,7 +52,7 @@ export interface SlackRow {
   /** False while Slack makes the app and has not named it yet. */
   readonly canLeave: boolean;
   readonly turnedDown: () => void;
-  readonly remove: () => Promise<void>;
+  readonly remove: () => Promise<boolean>;
 }
 
 /** The page of Slack's that a press opens, as the last read gave it. */
@@ -467,7 +467,8 @@ export function useSlackRow(args: {
     },
     remove: async () => {
       if (!latest.current.statusUnread && app?.state === "connected")
-        await slackApp.disconnect(app.installKey);
+        return slackApp.disconnect(app.installKey);
+      return false;
     },
   };
 }

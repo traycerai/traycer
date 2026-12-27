@@ -9,7 +9,7 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { DiscordAdminLinkCreate } from "@traycer/protocol/environment/connector-discord-pages";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import { Button } from "@/components/ui/button";
-import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { ChannelRemovalDialog } from "../channel-removal-dialog";
 import { Input } from "@/components/ui/input";
 import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
@@ -27,7 +27,6 @@ import {
   DISCORD_NAME_LIMIT,
   type DiscordPress,
   type DiscordRowState,
-  discordRemovalLine,
 } from "./discord-row-model";
 
 export interface DiscordRow {
@@ -311,7 +310,9 @@ function DiscordRowEnd(
   const { botName, removeLocked, row } = props;
   const { menu, leaves } = row.state;
   const phone = useBotEditorSheet();
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState<{ opener: HTMLElement | null } | null>(
+    null,
+  );
   const end = useRef<HTMLDivElement>(null);
   const menuButton = (): HTMLElement | null =>
     end.current?.querySelector("button") ?? null;
@@ -343,7 +344,7 @@ function DiscordRowEnd(
               external: false,
               destructive: true,
               disabled: removeLocked || row.busy,
-              onSelect: () => setAsking(true),
+              onSelect: (opener) => setAsking({ opener }),
             },
           ]}
         />
@@ -360,21 +361,21 @@ function DiscordRowEnd(
           <X aria-hidden />
         </Button>
       ) : null}
-      <ConfirmDestructiveDialog
-        open={menu ? asking : false}
-        onOpenChange={setAsking}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          menuButton()?.focus();
-        }}
-        title={`Remove ${botName} from Discord?`}
-        description={discordRemovalLine(row.server)}
-        cascadeSummary={null}
-        blockedReason={removeLocked ? "" : null}
-        actionLabel="Remove"
-        isPending={row.busy}
-        onConfirm={() => void row.remove().then(() => setAsking(false))}
-      />
+      {menu && asking ? (
+        <ChannelRemovalDialog
+          failureOnRow
+          action={{
+            provider: "discord",
+            name: botName,
+            server: row.server,
+            remove: row.remove,
+          }}
+          busy={row.busy}
+          blocked={removeLocked}
+          opener={asking.opener}
+          close={() => setAsking(null)}
+        />
+      ) : null}
     </div>
   );
 }

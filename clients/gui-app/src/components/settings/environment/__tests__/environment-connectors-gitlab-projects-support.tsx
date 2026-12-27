@@ -1,3 +1,4 @@
+import { channelAccessAnswer } from "@/components/task-bots/bot-channels/__tests__/channel-access-fixtures";
 import {
   answerPlaces,
   isPlacesRequest,
@@ -186,6 +187,7 @@ export const GITLAB_CONNECTED = {
 
 /** The bot settings' calls of a page over GitLab. */
 export class GitlabBotsClient implements BotConnectorSettingsClient {
+  mayChange = true;
   readonly listening = { ...NO_PLACES };
   private readonly signInValue: BotConnectorSignIn = {
     identity: TEAM_TEST_VIEWER,
@@ -239,6 +241,13 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     this.sent.push(request);
+    const access = channelAccessAnswer(request);
+    if (access?.kind === "ok" && access.answer.op === "channels.list")
+      return Promise.resolve({
+        kind: "ok",
+        answer: { ...access.answer, mayChange: this.mayChange },
+      });
+    if (access) return Promise.resolve(access);
     if (isPlacesRequest(request))
       return Promise.resolve(answerPlaces(this.listening, request));
     if (request.op === "bots.list") return this.list();

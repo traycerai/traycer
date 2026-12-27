@@ -374,6 +374,8 @@ export interface ServiceRowAction {
 }
 
 interface ServiceRowActionsProps {
+  /** Reads needed only by the actions, once someone opens this menu. */
+  readonly onOpen?: () => void;
   /** In Settings the menu belongs to a named bot under a service. */
   readonly botTitle?: string;
   readonly provider: ChannelService;
@@ -440,7 +442,11 @@ function ActionsMenu({
   const opener = useRef<HTMLButtonElement>(null);
   const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) props.onOpen?.();
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           ref={button}
@@ -495,7 +501,10 @@ function ActionsSheet({
         aria-label={`More for ${props.botTitle ?? name}`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          props.onOpen?.();
+          setOpen(true);
+        }}
       >
         <MoreHorizontal aria-hidden />
       </Button>

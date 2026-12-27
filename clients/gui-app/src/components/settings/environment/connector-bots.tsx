@@ -520,15 +520,19 @@ function useBotInView() {
   const [visible, setVisible] = useState(
     typeof IntersectionObserverEntry === "undefined",
   );
-  const observe = useCallback((row: HTMLLIElement | null) => {
-    if (row === null || typeof IntersectionObserverEntry === "undefined")
-      return;
-    const observer = new IntersectionObserver((entries) => {
-      setVisible(entries.some((entry) => entry.isIntersecting));
-    });
-    observer.observe(row);
-    return () => observer.disconnect();
-  }, []);
+  const observe = useCallback(
+    (row: HTMLLIElement | null) => {
+      if (row === null || visible) return;
+      const observer = new IntersectionObserver((entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        setVisible(true);
+      });
+      observer.observe(row);
+      return () => observer.disconnect();
+    },
+    [visible],
+  );
   return { visible, observe };
 }
 

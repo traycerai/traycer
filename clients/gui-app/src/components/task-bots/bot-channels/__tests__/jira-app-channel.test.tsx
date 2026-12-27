@@ -820,6 +820,15 @@ describe("a bot in Jira", () => {
       name: `Remove ${NAME} from Jira?`,
     });
     await user.click(within(asked).getByRole("button", { name: "Remove" }));
+    const retry = within(asked).getByRole("button", { name: "Remove" });
+    await within(asked).findByText("Couldn't remove it. Try again.");
+    expect(document.activeElement).toBe(retry);
+    await user.click(retry);
+    await waitFor(() =>
+      expect(opsOf(server, "jira-app.disconnect")).toHaveLength(2),
+    );
+    await within(asked).findByText("Couldn't remove it. Try again.");
+    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
     await screen.findByText("Couldn't disconnect. Try again.");
     return { world, server, view, user };
   }

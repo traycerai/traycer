@@ -108,14 +108,9 @@ export function GithubChannel(props: {
   const [removing, setRemoving] = useState<{
     readonly opener: HTMLElement | null;
   } | null>(null);
-  const remove = useGithubBotRemove(bot);
-  const unread = useGithubUnread(bot);
-  const removeSlot = useWriteSlot<"remove">();
-  const removingNow = removeSlot.holder !== null;
   const copy = useCopy();
-  const { botName, triggers } = standing;
   const edits = canEdit && !removalsOnly;
-  const busy = removingNow || locked;
+  const busy = removing !== null || locked;
   const rename = useGithubNameChoice({
     bot,
     standing,
@@ -211,42 +206,76 @@ export function GithubChannel(props: {
         />
       ) : null}
       {rename.dialog}
-      <ConfirmDestructiveDialog
-        open={removing !== null}
-        returnFocusTo={removing?.opener}
-        onOpenChange={(open) => {
-          if (open) return;
-          setRemoving(null);
-          if (remove.isError) remove.reset();
-        }}
-        title={COPY.removeTitle(botName)}
-        description={githubBotRemoveLine(
-          triggers === null ? null : triggers.on + triggers.paused,
-          addresses,
-        )}
-        cascadeSummary={null}
-        actionLabel="Remove"
-        isPending={removingNow}
-        blockedReason={null}
-        onConfirm={() => {
-          const release = removeSlot.take("remove");
-          if (release === null) return;
-          void remove
-            .mutateAsync()
-            .then(() => setRemoving(null))
-            .catch(() => {
-              if (unread()) toast.error(COPY.removeFailed(botName));
-            })
-            .finally(release);
-        }}
-      >
-        {remove.isError ? (
-          <p role="alert" className="px-5 pb-5 text-ui-sm text-destructive">
-            {COPY.removeFailed(botName)}
-          </p>
-        ) : null}
-      </ConfirmDestructiveDialog>
+      {removing ? (
+        <GithubRemoveQuestion
+          bot={bot}
+          opener={removing.opener}
+          botName={standing.botName}
+          addresses={addresses}
+          triggers={
+            standing.triggers === null
+              ? null
+              : standing.triggers.on + standing.triggers.paused
+          }
+          close={() => setRemoving(null)}
+        />
+      ) : null}
     </>
+  );
+}
+
+export function GithubRemoveQuestion({
+  bot,
+  opener,
+  addresses,
+  botName,
+  triggers,
+  close,
+}: {
+  readonly bot: ConnectorBotKey;
+  readonly opener: HTMLElement | null;
+  readonly addresses: readonly string[];
+  readonly botName: string;
+  readonly triggers: number | null;
+  readonly close: () => void;
+}): ReactNode {
+  const remove = useGithubBotRemove(bot);
+  const unread = useGithubUnread(bot);
+  const removeSlot = useWriteSlot<"remove">();
+  const removingNow = removeSlot.holder !== null;
+  return (
+    <ConfirmDestructiveDialog
+      open
+      returnFocusTo={opener}
+      onOpenChange={(open) => {
+        if (open) return;
+        close();
+        if (remove.isError) remove.reset();
+      }}
+      title={COPY.removeTitle(botName)}
+      description={githubBotRemoveLine(triggers, addresses)}
+      cascadeSummary={null}
+      actionLabel="Remove"
+      isPending={removingNow}
+      blockedReason={null}
+      onConfirm={() => {
+        const release = removeSlot.take("remove");
+        if (release === null) return;
+        void remove
+          .mutateAsync()
+          .then(() => close())
+          .catch(() => {
+            if (unread()) toast.error(COPY.removeFailed(botName));
+          })
+          .finally(release);
+      }}
+    >
+      {remove.isError ? (
+        <p role="alert" className="px-5 pb-5 text-ui-sm text-destructive">
+          {COPY.removeFailed(botName)}
+        </p>
+      ) : null}
+    </ConfirmDestructiveDialog>
   );
 }
 

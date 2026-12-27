@@ -58,6 +58,7 @@ export interface DiscordListing {
   readonly addBot: (serverId: string | null, opener: HTMLElement) => void;
   /** Goes to Discord's page for a server that has to let Traycer in again. */
   readonly allowAgain: (server: DiscordServer) => void;
+  readonly removeBot: (bot: ConnectorBotKey, id: string) => Promise<boolean>;
   readonly cancelWait: (wait: DiscordWaitingBot) => void;
   /** The installs of the servers that Discord has not let go of yet. */
   readonly leaving: ReadonlySet<string>;

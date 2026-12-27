@@ -4,6 +4,7 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 declare global {
   interface Window {
     __connectorList?: {
+      readonly placesReads: () => number;
       readonly answer: (
         operation: string,
         answer: {
@@ -2542,3 +2543,28 @@ for (const width of [1280, 390]) {
     await expect(row.locator("button:focus")).toHaveCount(1);
   });
 }
+
+test("Discord reads places once when an expanded bot leaves and returns to view", async ({
+  page,
+}) => {
+  await open(page, "discordPause");
+  const reads = () =>
+    page.evaluate(() => window.__connectorList?.placesReads());
+  expect(await reads()).toBe(0);
+  await buttonIn(page, "discord", "1 bot").click();
+  const more = buttonIn(page, "discord", "More for Checkout Reviewer");
+  await expect(more).toBeVisible();
+  expect(await reads()).toBe(1);
+  const bot = more.locator("xpath=ancestor::li[1]");
+  await bot.evaluate((element) => {
+    element.style.transform = "translateY(200vh)";
+  });
+  await expect(bot).not.toBeInViewport();
+  await nextFrames(page, 3);
+  await bot.evaluate((element) => {
+    element.style.removeProperty("transform");
+  });
+  await expect(bot).toBeInViewport();
+  await nextFrames(page, 3);
+  expect(await reads()).toBe(1);
+});

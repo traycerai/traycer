@@ -301,6 +301,16 @@ function channelsFormSave(args: {
   };
 }
 
+/** Shared by Channels and a connector's removal menu. */
+export function useChannelEditRight(
+  bot: ConnectorBotKey,
+  editsBot: boolean,
+  error: Error | null,
+): boolean {
+  const mayChange = useMayChangeBotChannels(bot);
+  return editsBot && mayChange && botConnectorRefusal(error) !== "not_found";
+}
+
 /** The list names a bot's own Slack app as a handle, for older apps. */
 function withoutOwnSlack(
   channels: UseQueryResult<BotChannelsRead>,
@@ -337,14 +347,13 @@ export function useBotChannelsForm(args: {
 }): BotChannelsForm {
   const { bot } = args;
   const viewer = useBotConnectorViewer();
-  const mayChange = useMayChangeBotChannels(bot);
+
   const editsBot = mayEdit(args.canEdit, viewer);
   const queryClient = useQueryClient();
   const stamp = botDraftStamp(bot, viewer);
   const offered = useBotChannelsQuery(bot);
   // The server answers not found to someone who can't edit the bot.
-  const canEdit =
-    editsBot && mayChange && botConnectorRefusal(offered.error) !== "not_found";
+  const canEdit = useChannelEditRight(bot, editsBot, offered.error);
   // Nothing that turns a service off or on takes a picture's use away.
   const sendPicture = (saved: SavedBotLook): Promise<void> =>
     sendBotPicture({ viewer, bot, saved, wanted: () => true });

@@ -162,6 +162,16 @@ export function RemoveJiraAppDialog(props: {
 }): ReactNode {
   const { jiraApp, app, onClose } = props;
   const triggers = useJiraAppTriggers(jiraApp.bot, app.installKey);
+  const [failed, setFailed] = useState(false);
+  const confirm = () => {
+    const saving = jiraApp.disconnect(app.installKey);
+    if (!saving) return;
+    setFailed(false);
+    void saving.then((removed) => {
+      if (removed) onClose();
+      else setFailed(true);
+    });
+  };
   return (
     <ConfirmDestructiveDialog
       open
@@ -178,8 +188,14 @@ export function RemoveJiraAppDialog(props: {
       blockedReason={null}
       actionLabel={COPY.remove}
       isPending={jiraApp.writing === "disconnect"}
-      onConfirm={() => void jiraApp.disconnect(app.installKey)?.then(onClose)}
-    />
+      onConfirm={confirm}
+    >
+      {failed ? (
+        <p role="alert" className="px-5 pb-5 text-ui-sm text-destructive">
+          Couldn't remove it. Try again.
+        </p>
+      ) : null}
+    </ConfirmDestructiveDialog>
   );
 }
 

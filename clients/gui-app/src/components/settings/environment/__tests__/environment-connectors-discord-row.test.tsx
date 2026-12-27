@@ -411,6 +411,7 @@ function serverRowUnder(): { readonly hold: () => void } {
     busy: false,
     addBot: vi.fn(),
     allowAgain: vi.fn(),
+    removeBot: vi.fn(),
     cancelWait: vi.fn(),
     leaving: new Set(),
     disconnect: () => Promise.resolve(),
