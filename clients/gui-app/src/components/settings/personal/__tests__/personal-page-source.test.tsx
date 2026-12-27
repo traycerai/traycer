@@ -80,9 +80,7 @@ const windowHost = vi.hoisted(
         onBearerRotated: (listener: () => void) => () => void;
         onSessionVerified: (listener: () => void) => () => void;
       };
-      botConnectorSettings: (
-        request: BotConnectorSettingsRequest,
-      ) => Promise<BotConnectorSettingsResult>;
+      botConnectorSettings: () => Promise<BotConnectorSettingsResult>;
     } | null;
     fakeAuthn: FakeEnvironmentAuthn | null;
   } => ({ client: null, auth: null, fakeAuthn: null }),
@@ -168,11 +166,7 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
-import type {
-  BotConnectorSettingsRequest,
-  BotConnectorSettingsResult,
-} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
   SkillsRequestResult,
   SkillsRoute,
@@ -494,10 +488,14 @@ function mountSection(options: {
       onBearerRotated: () => () => undefined,
       onSessionVerified: () => () => undefined,
     }),
-    botConnectorSettings: (request) =>
-      request.op === "usage.list"
-        ? emptyConnectorUsage(request.environmentId)
-        : Promise.resolve({ kind: "not_found" }),
+    botConnectorSettings: () =>
+      Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: "usage.list",
+          usage: { environmentId: "env-personal", installs: [] },
+        },
+      }),
   };
   windowHost.fakeAuthn = fakeAuthn;
   if (options.methods !== null) {

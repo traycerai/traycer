@@ -36,9 +36,9 @@ export function useConnectedBy(
   namesReader: boolean,
 ): string | null {
   const environmentId = connected?.environmentId ?? null;
-  const usage = useConnectorUsageQuery(environmentId, false, "others");
+  const usage = useConnectorUsageQuery(environmentId, false);
   const viewerId = useCloudChatViewerId();
-  const read = readConnectedBy(usage ?? undefined, connected);
+  const read = readConnectedBy(usage, connected);
   // A name that is read again stays where it is meanwhile.
   const [known, setKnown] = useState<string | null>(null);
   if (read !== undefined && read !== known) setKnown(read);

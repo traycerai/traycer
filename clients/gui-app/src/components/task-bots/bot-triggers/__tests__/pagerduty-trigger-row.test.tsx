@@ -142,7 +142,7 @@ function pagerDutyTeamServer(
     options: SERVICES,
     bindings: [...bindings],
     intercept: (request) => {
-      if (request.op === "usage.list" && request.part === "others")
+      if (request.op === "usage.list")
         return Promise.resolve({
           kind: "ok",
           answer: {
@@ -344,9 +344,6 @@ describe("a PagerDuty trigger's row", () => {
       expect(row.textContent).toContain("1 service");
       expect(row.textContent).toContain("Answers: a note on the incident");
       expect(row.textContent).toContain(words);
-      expect(only(server, "usage.list")).toEqual([
-        expect.objectContaining({ part: "others" }),
-      ]);
       expect(only(server, "options.list")).toHaveLength(0);
       expect(within(row).queryByRole("switch")).toBeNull();
       // The last incident itself still opens.

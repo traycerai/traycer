@@ -13,7 +13,7 @@ import {
 } from "@/hooks/environment/use-cancel-connector-approval";
 import { useSlackServiceQuery } from "@/hooks/environment/use-slack-service-query";
 import {
-  useConnectorPageUsage,
+  useConnectorUsageQuery,
   type ConnectorUsageRead,
 } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useGitlabAccountsIn } from "@/hooks/environment/use-gitlab-projects";
@@ -1189,11 +1189,7 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const {
-    others: usage,
-    github: githubUsage,
-    refused,
-  } = useConnectorPageUsage(usageEnvId, services.isAwaited);
+  const usage = useConnectorUsageQuery(usageEnvId, services.isAwaited);
   const slack = useSlackServiceQuery(usageEnvId);
   const [justConnected, setJustConnected] = useState<GithubChoice | null>(null);
   const gitlabAccountsIn = useGitlabAccountsIn(usageEnvId);
@@ -1242,7 +1238,7 @@ function EnvironmentMcpServers({
   const rowPage: ConnectorRowPage = {
     canEdit,
     held: actionsHeld,
-    githubUsage,
+    usage,
     providers,
     overrideHosts: members,
     differences,
@@ -1869,8 +1865,6 @@ function EnvironmentMcpServers({
   }
   const settings = {
     ...rowPage,
-    usage,
-    usageRefused: refused,
     pageCurrent,
     onToolIssue: (serverId: string, next: ConfigurationWriteIssue) => {
       // Saves on different connectors can settle in the same render.

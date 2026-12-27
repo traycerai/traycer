@@ -919,7 +919,7 @@ async function rowWithUsageRead(
   await sentryRow(line);
   await waitFor(() =>
     expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ op: "usage.list", part: "others" }),
+      expect.objectContaining({ op: "usage.list" }),
       expect.anything(),
     ),
   );

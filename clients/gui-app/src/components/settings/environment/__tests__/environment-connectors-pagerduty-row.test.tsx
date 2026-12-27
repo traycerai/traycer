@@ -159,7 +159,7 @@ async function rowWithUsageRead(
   await pagerDutyRow(line);
   await waitFor(() =>
     expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ op: "usage.list", part: "others" }),
+      expect.objectContaining({ op: "usage.list" }),
       expect.anything(),
     ),
   );
@@ -520,19 +520,15 @@ class UnseenBotUsageClient extends NoBotUsageClient {
   }
 }
 
-/** Hold the read that counts PagerDuty bots until the release. */
+/** From now on `client` answers what `next` says, and not before the release. */
 function holdUsage(client: OneBotUsageClient, next: OneBotUsageClient) {
   const answer = Promise.withResolvers<undefined>();
-  let asked = false;
-  vi.spyOn(client, "send").mockImplementation(async (request) => {
-    if (request.op === "usage.list" && request.part === "others") {
-      asked = true;
-      await answer.promise;
-    }
+  const send = vi.spyOn(client, "send").mockImplementation(async (request) => {
+    await answer.promise;
     return next.send(request);
   });
   return {
-    asked: () => waitFor(() => expect(asked).toBe(true)),
+    asked: () => waitFor(() => expect(send).toHaveBeenCalled()),
     release: () => answer.resolve(undefined),
   };
 }

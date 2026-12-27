@@ -1,4 +1,3 @@
-import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -86,8 +85,6 @@ class UsageClient implements BotConnectorSettingsClient {
     origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult> {
     if (request.op !== "usage.list") return { kind: "not_found" };
-    if (request.part === "github")
-      return emptyConnectorUsage(request.environmentId);
     this.requests.push(request.environmentId);
     const taskAccessAtRequest = this.taskAccess;
     const gate = this.gate;
@@ -134,7 +131,7 @@ function mountHook(environmentId: string | null, servicesFetching: boolean) {
     </QueryClientProvider>
   );
   return renderHook(
-    () => useConnectorUsageQuery(environmentId, servicesFetching, "others"),
+    () => useConnectorUsageQuery(environmentId, servicesFetching),
     { wrapper },
   );
 }
