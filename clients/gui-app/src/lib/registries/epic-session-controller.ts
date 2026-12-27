@@ -156,7 +156,6 @@ import { SESSION_SILENCE_TIMEOUT_MS } from "@traycer-clients/shared/host-transpo
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   isMachineHostDirectoryEntry,
-  isTeamComputer,
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { NoPeerPresentation } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -610,6 +609,10 @@ interface AutomaticReturn {
   readonly watchdog: ReturnWatchdog;
 }
 
+type PersonalRoute =
+  | { readonly kind: "checking"; readonly retry: () => void }
+  | { readonly kind: "found"; readonly computers: readonly string[] };
+
 interface ControllerEntry {
   readonly epicId: string;
   readonly tabs: Map<string, TabMembership>;
@@ -634,12 +637,9 @@ interface ControllerEntry {
   /** A `failed` presentation with no live handle, observable to a later surface. */
   constructionFailed: boolean;
   requestedHostId: string | null;
-  /** A refusal is scoped to the computer. null computers waits for the
-   * person's cloud verdict, an empty list means a cloud-only task. */
-  personalRoute: {
-    refused: string;
-    computers: readonly string[] | null;
-  } | null;
+  /** Only the person-scoped pool and the viewer's own chat computers can
+   * take over after the team computer refuses the task. */
+  personalRoute: PersonalRoute | null;
   /**
    * Whether `requestedHostId` is still the CREATE-HOST SEED rather than a
    * host the user asked for. Only the seed is given up, and on any of the
@@ -896,14 +896,18 @@ export interface EpicSessionController {
   retry(epicId: string): void;
   openOnOriginalHost(epicId: string): void;
   /**
+   * Pause a team refusal for the viewer's cloud verdict. A fresh admission
+   * on the same handle cancels that pause. A second refusal goes to cloud.
+   */
+  redirectTeamRefusal(
+    handle: OpenEpicStoreHandle,
+    route: PersonalRoute | null,
+  ): "handled" | "checking" | "unhandled";
+  /**
    * The task moved away from the computer `fromHostId`, which refuses it now:
    * the window goes on through the pool. `false` when it is not on its way to
    * that computer, or could not leave it.
    */
-  redirectTeamRefusal(
-    handle: OpenEpicStoreHandle,
-    computers: readonly string[] | null,
-  ): boolean;
   followMovedTask(epicId: string, fromHostId: string): boolean;
   /** The task is back: the window returns as it does after an outage. */
   movedTaskIsBack(epicId: string): void;
@@ -1332,6 +1336,23 @@ function createEpicSessionController(): EpicSessionController {
     });
   }
 
+  function visiblePublishedHandle(
+    entry: ControllerEntry,
+  ): OpenEpicStoreHandle | null {
+    const { published } = entry;
+    if (published === null || entry.personalRoute === null) return published;
+    // A cold refusal has no canvas to preserve. Keep its handle in the
+    // registry for the swap, but show the ordinary opening or Retry surface
+    // instead of its stale snapshot error underneath the new presentation.
+    const state = published.store.getState();
+    if (
+      !state.snapshotLoaded &&
+      (state.accessLost || state.aheadTakenBack === "refused")
+    )
+      return null;
+    return published;
+  }
+
   function tabSnapshotFor(
     entry: ControllerEntry,
     tabId: string,
@@ -1341,15 +1362,16 @@ function createEpicSessionController(): EpicSessionController {
     const ownership = entry.tabs.get(tabId)?.ownership;
     const desktopOwnershipClaimed = ownership === "claimed";
     const ownershipClaimed = desktopOwnershipClaimed || ownership === "browser";
+    const published = visiblePublishedHandle(entry);
     const handle =
-      ownershipClaimed && !isEpicParked(entry.epicId) ? entry.published : null;
+      ownershipClaimed && !isEpicParked(entry.epicId) ? published : null;
     const next: EpicSessionTabSnapshot = {
       desktopOwnershipClaimed,
       handle,
       // Follows the PUBLISHED session, as the provider's state did: `null`
       // in the microtask between an acquisition and its publish.
       sessionHostId:
-        entry.published === null ? null : (entry.session?.hostId ?? null),
+        published === null ? null : (entry.session?.hostId ?? null),
       sessionHostClient: handle === null ? null : entry.sessionHostClient,
       // Follows the PUBLISHED handle: the lane is attached to the held one,
       // which leads it by a microtask.
@@ -2143,20 +2165,38 @@ function createEpicSessionController(): EpicSessionController {
     return isRealEpicTitle(useEpicCanvasStore.getState().tabsById[tabId]?.name);
   }
 
+  // A missing directory row or a booting row with no owner cannot prove
+  // that this computer acted on the viewer's behalf.
+  function belongsToViewer(hostId: string): boolean {
+    const owner = readHostDirectoryEntry(hostId)?.owner;
+    return owner?.kind === "user" && owner.id === readUserId();
+  }
+
   function redirectTeamRefusal(
     handle: OpenEpicStoreHandle,
-    computers: readonly string[] | null,
-  ): boolean {
+    route: PersonalRoute | null,
+  ): "handled" | "checking" | "unhandled" {
     const entry = entries.get(handle.epicId);
-    if (entry?.session?.handle !== handle || handle.userId !== readUserId())
-      return false;
-    const refused = entry.session.hostId;
-    if (entry.personalRoute !== null && entry.personalRoute.refused !== refused)
-      return false;
-    entry.personalRoute = { refused, computers };
+    if (
+      entry?.session?.handle !== handle ||
+      handle.userId !== readUserId() ||
+      handle.hostId === POOL_HOST_ID
+    )
+      return "unhandled";
+    const previous = entry.personalRoute;
+    if (route?.kind === "checking") {
+      if (previous?.kind === "found") {
+        // The personal computer also refused. Only the person's pool can
+        // settle this, and no computer gets a second try.
+        route = { kind: "found", computers: [] };
+      } else if (previous === null && belongsToViewer(handle.hostId)) {
+        return "unhandled";
+      }
+    } else if (previous?.kind !== "checking") return "unhandled";
+    entry.personalRoute = route;
     entry.originalHostId = null;
     requestReconcile(entry.epicId);
-    return true;
+    return route?.kind === "checking" ? "checking" : "handled";
   }
 
   // A task's own computer can return without the app-wide selection moving.
@@ -2164,28 +2204,34 @@ function createEpicSessionController(): EpicSessionController {
   // ownership must never send the task to another team's computer.
   function personalTarget(
     entry: ControllerEntry,
-    route: NonNullable<ControllerEntry["personalRoute"]>,
+    route: PersonalRoute,
   ): string | null {
-    if (route.computers === null) return null;
+    if (route.kind === "checking") return null;
+    // Don't move an open task simply because a chat computer came online.
+    if (
+      entry.session?.hostId === POOL_HOST_ID &&
+      entry.session.handle.store.getState().poolTaskStatus !== "unserved"
+    )
+      return POOL_HOST_ID;
     if (route.computers.length === 0) return POOL_HOST_ID;
     const { leases } = useSelectionAuthorityStore.getState();
     for (const id of route.computers) {
-      if (id === route.refused || id === POOL_HOST_ID) continue;
+      if (id === POOL_HOST_ID) continue;
       const row = readHostDirectoryEntry(id);
       if (
         row === null ||
         !isMachineHostDirectoryEntry(row) ||
-        isTeamComputer(row)
+        row.owner?.kind !== "user" ||
+        row.owner.id !== readUserId()
       )
         continue;
-      if (row.owner && row.owner.id !== readUserId()) continue;
       if (
         entry.session?.hostId === id ||
         leases.some((lease) => lease.hostId === id && lease.status === "ready")
       )
         return id;
     }
-    return null;
+    return POOL_HOST_ID;
   }
 
   function readTargetHostId(entry: ControllerEntry): string | null {
@@ -2508,17 +2554,10 @@ function createEpicSessionController(): EpicSessionController {
       cancelGapDeadline(entry);
       return;
     }
-    if (entry.personalRoute !== null) {
-      cancelGapDeadline(entry);
-      publishPresentation(entry, {
-        kind: "failed",
-        targetHostId: null,
-        originalHostId: null,
-        unserved: "computer",
-      });
-      return;
-    }
-    const gap = selectionGap(entry, inputs);
+    const gap =
+      entry.personalRoute?.kind === "checking"
+        ? "waiting"
+        : selectionGap(entry, inputs);
     const key = `${gap}:${entry.retryGeneration}`;
     if (key === entry.gapKey) return;
     cancelGapDeadline(entry);
@@ -2845,9 +2884,17 @@ function createEpicSessionController(): EpicSessionController {
     entry.unsubscribeSessionReplacement = null;
     if (session.hostId !== POOL_HOST_ID && surfaceCount(entry.epicId) === 0)
       return;
+    const canLeaveUnservedPool = () =>
+      entry.personalRoute !== null &&
+      session.hostId === POOL_HOST_ID &&
+      readTargetHostId(entry) !== POOL_HOST_ID;
     let stopUnservedLift: (() => void) | null = null;
     const unsubscribe = session.handle.store.subscribe((state, previous) => {
       if (state.poolTaskStatus === previous.poolTaskStatus) return;
+      if (state.poolTaskStatus === "unserved" && canLeaveUnservedPool()) {
+        requestReconcile(entry.epicId);
+        return;
+      }
       if (state.poolTaskStatus === "replace") {
         requestReconcile(entry.epicId);
       } else if (
@@ -4558,6 +4605,11 @@ function createEpicSessionController(): EpicSessionController {
   function retry(epicId: string): void {
     const entry = entries.get(epicId);
     if (entry === undefined) return;
+    if (entry.personalRoute?.kind === "checking") {
+      entry.personalRoute.retry();
+      bumpRetry(entry);
+      return;
+    }
     if (entry.run?.retryPoolMove !== undefined) {
       entry.run.retryPoolMove();
       return;
