@@ -15,10 +15,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  mintIngestFenceIdentity,
-  newestIngestFenceIdentity,
-} from "@/stores/epics/open-epic/ingest-fence-identity";
+import { mintIngestFenceIdentity } from "@/stores/epics/open-epic/ingest-fence-identity";
 
 const TASK_ID = "epic-restart";
 type CloudListResponse = ResponseOfMethod<
@@ -158,7 +155,7 @@ describe("useCloudChatList recovery", () => {
       resolveAnswer = () => resolve({ chats: [] });
     });
     const fixture = createFixture(2, () => answer);
-    const askedIn = newestIngestFenceIdentity();
+    const askedIn = mintIngestFenceIdentity();
     const rendered = renderHook(
       () =>
         useCloudChatList({
