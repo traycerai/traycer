@@ -6,6 +6,8 @@ declare global {
   interface Window {
     __openFind: () => void;
     __receive: (count: number) => void;
+    __webhookCalls: string[];
+    __openedAt: () => string | null;
   }
 }
 
@@ -89,6 +91,66 @@ async function pressByKeyboard(page: Page, button: Locator): Promise<void> {
   await button.focus();
   await page.keyboard.press("Enter");
 }
+
+async function tapCopyKeyAtBottom(page: Page, width: number): Promise<void> {
+  await page.setViewportSize({ width: 800, height: 860 });
+  await page.context().grantPermissions(["clipboard-write"]);
+  await open(page, "c-missed");
+  await page.getByTestId("webhook-scene").evaluate((scene, sceneWidth) => {
+    (scene as HTMLElement).style.width = `${sceneWidth}px`;
+  }, width);
+
+  const copyKey = page.getByRole("button", { name: "Copy key", exact: true });
+  await expect(copyKey).toBeVisible();
+  await copyKey.scrollIntoViewIfNeeded();
+  await nextFrames(page, 2);
+  const bounds = await boxOf(copyKey);
+  await page.touchscreen.tap(
+    bounds.x + bounds.width / 2,
+    bounds.y + bounds.height - 1,
+  );
+
+  await expect
+    .poll(() => page.evaluate(() => window.__webhookCalls))
+    .toEqual(["reveal"]);
+  expect(await page.evaluate(() => window.__openedAt())).toBeNull();
+}
+
+for (const width of [158, 270]) {
+  test.describe(`touching Copy key at ${String(width)}px`, () => {
+    test.use({ hasTouch: true });
+
+    test("reveals the key without opening Requests", async ({ page }) => {
+      await tapCopyKeyAtBottom(page, width);
+    });
+  });
+}
+
+test("webhook status and copy fields fit in a narrow chat", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 860 });
+  await open(page, "c-missed");
+  await page.addStyleTag({
+    content: '[data-testid="webhook-scene"] { width: 158px; }',
+  });
+  const card = page.getByTestId("webhook-card");
+  const status = card.getByTestId("webhook-status");
+  const resume = card.getByRole("button", { name: "Resume", exact: true });
+  await expect(status).toBeVisible();
+  await expect(resume).toBeVisible();
+  await expect(
+    card.getByRole("button", { name: "Copy address" }),
+  ).toBeVisible();
+  await expect(card.getByRole("button", { name: "Copy key" })).toBeVisible();
+  await nextFrames(page, 2);
+
+  const statusBox = await boxOf(status);
+  const resumeBox = await boxOf(resume);
+  expect(statusBox.width).toBeCloseTo(resumeBox.width, 0);
+  expect(statusBox.y + statusBox.height).toBeLessThanOrEqual(resumeBox.y);
+  expect(await pastEdge(card)).toBeLessThanOrEqual(0.5);
+});
 
 for (const width of [158, 390, 1280]) {
   test(`dismissed card status and Ask again do not overlap at ${String(width)}px`, async ({
