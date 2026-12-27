@@ -7459,9 +7459,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       )
         return false;
       // Hydration can reveal nested cards that were unknown at issue time.
+      const owner = piece?.model.id ?? target;
+      const requestedBlock = piece ? address : request.blockId;
       const containers = containersOfBlock(
         piece ? [piece.model] : renderedMessagesRef.current,
-        target,
+        owner,
         address,
         backgroundToolBlockIdsRef.current,
       );
@@ -7480,10 +7482,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           messageId: rowDrawing(
             movedSandboxesRef.current,
             renderedMessagesRef.current,
-            target,
-            request.blockId,
+            owner,
+            requestedBlock,
           ),
-          blockId: request.blockId,
+          blockId: requestedBlock,
         },
       );
       const list = chatTimelineRef.current;
@@ -9686,12 +9688,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const holdActivityTarget = useCallback(
     (messageId: string) => {
-      if (!holdTranscriptOrdinal || !activityTargetsRef.current.has(messageId))
-        return undefined;
+      if (!holdTranscriptOrdinal) return undefined;
       const ordinal = skeletonOrdinalByRowId(rowSkeleton).get(messageId);
-      return ordinal === undefined
-        ? undefined
-        : holdJumpRow(holdTranscriptOrdinal, ordinal);
+      if (ordinal === undefined) return undefined;
+      // Old history can cover the entire line before it has any targets.
+      const fact = rowSkeleton[ordinal]?.outside;
+      if (
+        !activityTargetsRef.current.has(messageId) &&
+        (!fact || fact.kind === "end")
+      )
+        return undefined;
+      return holdJumpRow(holdTranscriptOrdinal, ordinal);
     },
     [holdTranscriptOrdinal, rowSkeleton],
   );

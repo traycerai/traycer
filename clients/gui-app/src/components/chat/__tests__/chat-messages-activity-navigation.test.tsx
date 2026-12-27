@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { outsideArrival } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -10,7 +16,11 @@ import {
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
-import { advanceLegendListFrames } from "./legend-list-test-environment";
+import {
+  advanceLegendListFrames,
+  advanceLegendListTime,
+  setLegendListMessageRowHeightOverrides,
+} from "./legend-list-test-environment";
 import {
   activityArrival,
   activityNote,
@@ -27,6 +37,7 @@ import {
   rowOf,
   scene,
   sceneIdentity,
+  scrollAwayFromEnd,
   settle,
   sendTool,
   userRow,
@@ -44,6 +55,54 @@ describe("revealing activity inside the chat", () => {
   const arrivals = Array.from({ length: 6 }, (_, index) =>
     activityArrival(index),
   );
+
+  it("holds a reader inside the same row when the line above opens, grows and gains older history", async () => {
+    const reading = userRow(12, "Reading here", 200);
+    setLegendListMessageRowHeightOverrides(new Map([[reading.id, 1_200]]));
+    const tail = Array.from({ length: 12 }, (_, index) =>
+      userRow(20 + index, "Later", 300 + index),
+    );
+    const view = mount(scene(null, [arrivals[1], reading, ...tail]));
+    await settle();
+    const node = screen.getByTestId("chat-messages-scroll");
+    await act(async () => {
+      fireEvent.wheel(node, { deltaY: -400 });
+      node.scrollTop = 212;
+      fireEvent.scroll(node);
+      await advanceLegendListTime(100);
+    });
+    await settle();
+    const readingTop = () => {
+      const row = rowOf(reading.id);
+      if (!row) throw new Error("The reading row was lost");
+      return row.getBoundingClientRect().top - node.getBoundingClientRect().top;
+    };
+    const offset = readingTop();
+    expect(node.dataset.scrollMode).toBe("free-scrolling");
+    expect(offset).toBeLessThan(0);
+    expect(offset).toBeGreaterThan(-1_200);
+    fireEvent.click(
+      within(screen.getByTestId("outside-fold")).getByRole("button"),
+    );
+    await settle();
+    expect(Math.abs(readingTop() - offset)).toBeLessThanOrEqual(2);
+    view.update({ messages: [arrivals[1], arrivals[2], reading, ...tail] });
+    await settle();
+    expect(Math.abs(readingTop() - offset)).toBeLessThanOrEqual(2);
+    view.update({
+      messages: [userRow(10, "Older", 80), ...arrivals, reading, ...tail],
+    });
+    await settle();
+    expect(Math.abs(readingTop() - offset)).toBeLessThanOrEqual(2);
+    // The expanded line can now be outside the list's mounted window.
+    await scrollAwayFromEnd();
+    await settle();
+    expect(
+      within(screen.getByTestId("outside-fold"))
+        .getByRole("button")
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
 
   it("opens the conversation beyond the preview for a message link", async () => {
     const tail = Array.from({ length: 22 }, (_, i) =>
@@ -163,10 +222,10 @@ describe("revealing activity inside the chat", () => {
     },
   );
 
-  it.each(["minimap", "link"])(
+  it.each(["minimap", "link", "old-history link"])(
     "holds a cold %s target until its own row mounts, then releases it",
     async (source) => {
-      const tail = userRow(6, "My question", 200);
+      const tail = userRow(6, "My question", CUT_AT);
       const skeleton: RowSkeletonEntry[] = arrivals.map((row) => {
         if (!row.externalMessage) throw new Error("Missing issue");
         const outside = outsideArrival(row.externalMessage, row.id, "unknown");
@@ -180,6 +239,7 @@ describe("revealing activity inside the chat", () => {
       });
       skeleton.push({
         ...skeletonEntry(tail.id),
+        createdAt: CUT_AT,
         role: "user",
         outside: { kind: "end" },
       });
@@ -196,12 +256,19 @@ describe("revealing activity inside the chat", () => {
       const release = vi.fn();
       const hold = vi.fn(() => release);
       const view = mount({
-        ...scene(null, [tail]),
+        ...scene(
+          source === "old-history link"
+            ? { version: 1, state: "folded", messageId: tail.id, at: CUT_AT }
+            : null,
+          [tail],
+        ),
         transcriptWindow: window(false),
         holdTranscriptOrdinal: hold,
       });
       await settle();
-      if (source === "link") {
+      if (source === "old-history link")
+        expect(screen.getByTestId("old-history-fold")).toBeTruthy();
+      if (source !== "minimap") {
         view.update({
           scrollRequest: {
             kind: "message",
