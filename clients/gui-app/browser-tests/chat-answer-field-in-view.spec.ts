@@ -121,6 +121,8 @@ async function visibleParagraphAboveEditor(page: Page): Promise<Point> {
     const view = node.getBoundingClientRect();
     const editorTop = editor.getBoundingClientRect().top;
     const paragraph = [...node.querySelectorAll("p")].find((candidate) => {
+      // A question's own paragraph keeps focus on the card.
+      if (candidate.closest("[data-request-card]")) return false;
       const box = candidate.getBoundingClientRect();
       const x = box.left + box.width / 2;
       const y = box.top + box.height / 2;
@@ -602,6 +604,25 @@ test.describe("answer field stays in view while the chat grows", () => {
         before - 30,
       );
     });
+  });
+
+  test("clicking the question keeps a typed answer in place on phone", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await prepareAnswer(page, "view=detailed&question=text", false);
+    await streamUntilGrowth(page);
+    await stopStream(page);
+    await expectHeld(page, "initial held answer");
+
+    const before = await settle(page, 12);
+    const card = page.locator("[data-request-card]");
+    await card.getByText("What should the release note say?").click();
+    const after = await settle(page, 12);
+    await expect(card.locator("..")).toBeFocused();
+    expect(after.mode).toBe("free-scrolling");
+    expect(after.scrollTop).toBe(before.scrollTop);
+    await expect(card.getByRole("textbox")).toHaveText("Ship it Friday");
   });
 
   test("a held answer stays put when its caret returns during touch on phone", async ({
