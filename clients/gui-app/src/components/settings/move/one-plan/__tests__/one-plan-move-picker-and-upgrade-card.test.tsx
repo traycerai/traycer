@@ -44,6 +44,7 @@ import { LocalUpgradeCard } from "@/components/settings/move/one-plan/local-upgr
 import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
 import {
   buildMoveReview,
+  plannedMoveCount,
   type MoveReviewGroup,
 } from "@/components/settings/move/one-plan/move-review-model";
 import { OnePlanMoveReviewView } from "@/components/settings/move/one-plan/one-plan-move-review";
@@ -645,6 +646,38 @@ afterEach(() => {
   });
 });
 
+function planOfRows(
+  direction: OnePlanMovePlan["direction"],
+  rows: OnePlanMovePlan["rows"],
+): OnePlanMovePlan {
+  return {
+    planId: "00000000-0000-4000-8000-000000000004",
+    planHash: "3".repeat(64),
+    direction,
+    targetEnvironmentId: null,
+    targetTeamId: null,
+    firstMoveToPersonal: false,
+    sourceSnapshotHash: null,
+    destRevision: null,
+    overrideRevision: "1",
+    sharingGeneration: 1,
+    rows,
+    summary: {
+      replacedCount: 0,
+      gainCount: 0,
+      stayCount: 0,
+      moveCount: 0,
+      keepCount: 0,
+      departCount: 0,
+      sameCount: 0,
+      hasRemoteAccessChange: false,
+      offlineWipePending: false,
+      requiresExecutableWrite: false,
+      footerNote: "Review carefully.",
+    },
+  };
+}
+
 function makeMoveRow(input: {
   readonly id: string;
   readonly category: OnePlanMovePlan["rows"][number]["category"];
@@ -852,6 +885,105 @@ describe("Move review", () => {
       ["move", ["1 variable"]],
     ]);
   });
+
+  it("shows the skills gained from Personal when a computer leaves a team for Local", () => {
+    const lost = makeMoveRow({
+      id: "lost",
+      category: "depart",
+      settingKind: "skill",
+      harnessId: null,
+      label: "team-review",
+      before: "On",
+    });
+    const gained = makeMoveRow({
+      id: "gained",
+      category: "gain",
+      settingKind: "skill",
+      harnessId: null,
+      label: "my-review",
+      before: null,
+    });
+    const sectionsFor = (rows: OnePlanMovePlan["rows"]) =>
+      buildMoveReview({
+        plan: planOfRows("team_to_local", rows),
+        hostName: TEST_HOST_NAME,
+        destination: { kind: "local" },
+      }).sections;
+
+    expect(sectionsFor([lost, gained])).toMatchObject([
+      {
+        kind: "depart",
+        groups: [
+          {
+            title: "1 skill",
+            names: [{ name: "team-review", detail: null }],
+          },
+        ],
+      },
+      {
+        kind: "gain",
+        title: "From Personal · 1",
+        names: [{ name: "my-review", detail: null }],
+      },
+    ]);
+    expect(sectionsFor([lost]).map((section) => section.kind)).toEqual([
+      "depart",
+    ]);
+  });
+
+  const skillMove = makeMoveRow({
+    id: "move-skill",
+    category: "move",
+    settingKind: "skill",
+    harnessId: null,
+    label: "review",
+    before: "On",
+  });
+  const variableMove = makeMoveRow({
+    id: "move-var",
+    category: "move",
+    settingKind: "variable",
+    harnessId: null,
+    label: "MOVED_VAR",
+    before: "m",
+  });
+
+  it.each([
+    {
+      case: "alone",
+      rows: [skillMove],
+      subtitle: null,
+      groups: [],
+      count: 0,
+    },
+    {
+      case: "beside a variable",
+      rows: [skillMove, variableMove],
+      subtitle: "1 setting moves",
+      groups: [["1 variable"]],
+      count: 1,
+    },
+  ])(
+    "leaves an older store's skill move $case out of the list and the counts",
+    ({ rows, subtitle, groups, count }) => {
+      const plan = planOfRows("local_to_personal", rows);
+      const review = buildMoveReview({
+        plan,
+        hostName: TEST_HOST_NAME,
+        destination: { kind: "personal" },
+      });
+
+      expect(
+        review.sections.flatMap((section) =>
+          section.kind === "move"
+            ? [section.groups.map((group) => group.title)]
+            : [],
+        ),
+      ).toEqual(groups);
+      expect(review.subtitle).toBe(subtitle);
+      expect(plannedMoveCount(plan)).toBe(count);
+    },
+  );
 
   it("dedupes connector copies across providers, computes details and section counts, and never merges non-copy rows", () => {
     const baseSummary = {

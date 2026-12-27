@@ -614,14 +614,6 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
             enabled: false,
           },
         ],
-        skills: [
-          {
-            scope: "environment",
-            skillKey: "git-review",
-            name: "git-review",
-            enabledByHarness: { claude: true },
-          },
-        ],
         modelProviders: [
           {
             harnessId: "opencode",
@@ -685,11 +677,6 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     const staySection = screen.getByTestId("one-plan-move-section-stay");
     const moveSection = screen.getByTestId("one-plan-move-section-move");
     expect(within(moveSection).getByText("1 connector")).toBeTruthy();
-    expect(
-      within(screen.getByTestId("one-plan-move-section-replaced")).getByText(
-        "git-review",
-      ),
-    ).toBeTruthy();
     expect(within(moveSection).getByText("1 provider variable")).toBeTruthy();
     expect(within(moveSection).getByText("1 model provider")).toBeTruthy();
     expect(within(staySection).getByText("1 model provider")).toBeTruthy();

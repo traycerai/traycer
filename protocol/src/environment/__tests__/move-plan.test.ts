@@ -11,11 +11,14 @@ import {
 import {
   computeMovePlan,
   isLaunchSensitiveEnvName,
+  MOVE_DIRECTIONS,
   moveOperationSchema,
   movePlanSchema,
   type MoveCloudEnvironmentSnapshot,
   type MovePlan,
+  type MoveDirection,
   type MovePlanContext,
+  type MoveSkills,
   type MoveStoredTeamSource,
 } from "@traycer/protocol/environment/move-plan";
 import {
@@ -110,6 +113,7 @@ function makeContext(overrides: Partial<MovePlanContext>): MovePlanContext {
     sourceEnvironmentId: null,
     sourceEnvironmentLabel: null,
     sourceTeamId: null,
+    skills: { before: [], after: [] },
     ...overrides,
   };
 }
@@ -246,233 +250,144 @@ describe("canonical-sha256 & browser safety", () => {
 });
 
 describe("computeMovePlan — skills", () => {
-  const offForOne = {
-    scope: "environment" as const,
-    skillKey: "store:one",
-    name: "off-for-one",
-    enabledByHarness: { claude: true, codex: false },
-  };
-  // What an older computer reports: a skill of a provider's own folder, and
-  // environment skills switched off per provider.
-  const olderComputer = makeDeclarative({
-    skills: [
-      {
-        scope: "machine_only",
-        harnessId: "claude",
-        name: "in-a-folder",
-        enabled: true,
-        origin: "folder",
-      },
-      offForOne,
-      {
-        scope: "environment",
-        skillKey: "store:all",
-        name: "off-for-all",
-        enabledByHarness: { claude: false, codex: false },
-      },
-    ],
-  });
+  const lost = { key: "store:lost", name: "Lost" };
+  const same = { key: "builtin:same", name: "Same" };
+  const gained = { key: "store:gained", name: "Gained" };
 
-  it("names a skill the destination lacks only when it is in use, and plans no step for it", () => {
-    const plan = parsePlan(
+  function planFor(
+    direction: MoveDirection,
+    skills: MoveSkills,
+    reported: HostEffectiveDeclarativeSettings["skills"],
+  ): MovePlan {
+    return parsePlan(
       computeMovePlan(
-        olderComputer,
-        makeCloudSnapshot({}),
-        makeContext({ direction: "local_to_personal" }),
-      ),
-    );
-
-    expect(plan.rows).toMatchObject([
-      {
-        category: "replaced",
-        key: "skill:store:one",
-        label: "off-for-one",
-        before: "On",
-        after: "Not in Personal",
-      },
-    ]);
-    expect(plan.operations.map((op) => op.op)).toEqual([
-      "bind_host_to_environment",
-    ]);
-  });
-
-  it("has no row and no step for a skill both sides use", () => {
-    const plan = parsePlan(
-      computeMovePlan(
-        olderComputer,
-        makeCloudSnapshot({
-          skills: [{ skillKey: "store:one", name: "Off for one" }],
-        }),
-        makeContext({ direction: "local_to_personal" }),
-      ),
-    );
-
-    expect(plan.rows).toEqual([]);
-    expect(plan.operations.map((op) => op.op)).toEqual([
-      "bind_host_to_environment",
-    ]);
-  });
-
-  it("names exactly the skills lost and gained going from Personal to a team", () => {
-    const plan = parsePlan(
-      computeMovePlan(
-        makeDeclarative({
-          skills: ["store:lost", "store:shared"].map((skillKey) => ({
-            scope: "environment" as const,
-            skillKey,
-            name: skillKey,
-            enabledByHarness: { claude: true },
-          })),
-        }),
-        makeCloudSnapshot({
-          kind: "team",
-          environmentId: "env-team",
-          label: "Team A",
-          teamId: "team-a",
-          skills: ["store:gained-b", "store:shared", "store:gained-a"].map(
-            (skillKey) => ({ skillKey, name: skillKey }),
-          ),
-        }),
+        makeDeclarative({ skills: reported }),
+        direction.endsWith("_to_local")
+          ? null
+          : makeCloudSnapshot({
+              kind: direction.endsWith("_to_team") ? "team" : "personal",
+              label: "Destination",
+            }),
         makeContext({
-          direction: "personal_to_team",
-          sourceEnvironmentId: "env-personal",
+          direction,
+          skills,
+          sourceEnvironmentId: direction.startsWith("local_")
+            ? null
+            : "env-source",
+          sourceTeamId: direction.startsWith("team_") ? "team-a" : null,
         }),
       ),
     );
+  }
 
+  it.each([
+    ["local_to_personal", "replaced", "Not in Destination"],
+    ["local_to_team", "replaced", "Not in Destination"],
+    ["personal_to_local", "depart", null],
+    ["personal_to_team", "replaced", "Not in Destination"],
+    ["team_to_local", "depart", null],
+    ["team_to_team", "replaced", "Not in Destination"],
+    ["team_to_personal", "replaced", "Not in Destination"],
+  ] as const)(
+    "names on %s exactly the skill lost, as %s, and the skill gained",
+    (direction, category, after) => {
+      const plan = planFor(
+        direction,
+        { before: [lost, same], after: [same, gained] },
+        [],
+      );
+
+      const row = {
+        settingKind: "skill",
+        harnessId: null,
+        os: null,
+        beforeDetail: null,
+        afterDetail: null,
+      };
+      expect(plan.rows.filter((r) => r.settingKind === "skill")).toEqual([
+        {
+          ...row,
+          id: `${category}:skill:store:lost`,
+          category,
+          key: "skill:store:lost",
+          keys: ["skill:store:lost"],
+          label: "Lost",
+          before: "On",
+          after,
+        },
+        {
+          ...row,
+          id: "gain:skill:store:gained",
+          category: "gain",
+          key: "skill:store:gained",
+          keys: ["skill:store:gained"],
+          label: "Gained",
+          before: null,
+          after: "On",
+        },
+      ]);
+      expect(plan.summary.gainCount).toBe(1);
+    },
+  );
+
+  it("gives the same plan for the two lists in any order", () => {
+    // Two of the same name on each side, so that the key has to order them.
+    const before = [
+      { key: "store:b", name: "beta" },
+      { key: "store:a2", name: "alpha" },
+      { key: "store:a1", name: "alpha" },
+    ];
+    const after = [
+      { key: "store:d", name: "delta" },
+      { key: "store:c2", name: "gamma" },
+      { key: "store:c1", name: "gamma" },
+    ];
+
+    const plan = planFor("personal_to_team", { before, after }, []);
+    const reversed = planFor(
+      "personal_to_team",
+      { before: [...before].reverse(), after: [...after].reverse() },
+      [],
+    );
+
+    expect(reversed.planHash).toBe(plan.planHash);
     expect(
-      plan.rows
-        .filter((row) => row.settingKind === "skill")
-        .map((row) => [row.category, row.keys, row.before, row.after]),
+      plan.rows.filter((r) => r.settingKind === "skill").map((r) => r.key),
     ).toEqual([
-      ["replaced", ["skill:store:lost"], "On", "Not in Team A"],
-      ["gain", ["skill:store:gained-a"], null, "On"],
-      ["gain", ["skill:store:gained-b"], null, "On"],
+      "skill:store:a1",
+      "skill:store:a2",
+      "skill:store:b",
+      "skill:store:d",
+      "skill:store:c1",
+      "skill:store:c2",
     ]);
-    expect(
-      plan.operations.some((op) => op.op === "stage_environment_skill"),
-    ).toBe(false);
   });
 
-  it("keeps no skill as the computer's own going Local from Personal", () => {
-    const plan = parsePlan(
-      computeMovePlan(
-        olderComputer,
-        null,
-        makeContext({
-          direction: "personal_to_local",
-          sourceEnvironmentId: "env-personal",
-        }),
-      ),
-    );
+  it.each(MOVE_DIRECTIONS)(
+    "takes no row or operation on %s from the skills the computer reports",
+    (direction) => {
+      const skills = { before: [], after: [] };
+      const silent = planFor(direction, skills, []);
+      const reporting = planFor(direction, skills, [
+        {
+          scope: "environment",
+          skillKey: "store:reported",
+          name: "reported",
+          enabledByHarness: { claude: true },
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "in-a-folder",
+          enabled: true,
+          origin: "folder",
+        },
+      ]);
 
-    expect(plan.rows).toEqual([]);
-    const materialize = plan.operations.find(
-      (op) => op.op === "materialize_local_settings",
-    );
-    expect(materialize?.declarative.skills).toEqual([]);
-  });
-
-  it("lists only a team's skills in use as leaving when its computer goes Local", () => {
-    const plan = parsePlan(
-      computeMovePlan(
-        olderComputer,
-        null,
-        makeContext({
-          direction: "team_to_local",
-          sourceEnvironmentId: "env-team",
-          sourceTeamId: "team-1",
-        }),
-      ),
-    );
-
-    expect(
-      plan.rows
-        .filter((row) => row.settingKind === "skill")
-        .map((row) => [row.category, row.key, row.before]),
-    ).toEqual([["depart", "skill:store:one", "On"]]);
-  });
-
-  it("plans as if a destination's old per-provider skill entries were not there", () => {
-    const stored = {
-      skills: [{ skillKey: "builtin:kept", name: "Kept" }],
-    };
-    const planTo = (dest: MoveCloudEnvironmentSnapshot): MovePlan =>
-      parsePlan(
-        computeMovePlan(
-          makeDeclarative({}),
-          dest,
-          makeContext({ direction: "local_to_personal" }),
-        ),
-      );
-
-    const plan = planTo(
-      makeCloudSnapshot({
-        ...stored,
-        items: [
-          {
-            kind: "skill_provider_toggle",
-            key: "claude:builtin:kept",
-            os: "any",
-            value: { enabled: false },
-          },
-          {
-            kind: "skill_provider_toggle",
-            key: "claude:builtin:named-only-here",
-            os: "any",
-            value: { enabled: false },
-          },
-          {
-            kind: "host_skill",
-            key: "claude:named-only-here-too",
-            os: "any",
-            value: { enabled: true, origin: "folder" },
-          },
-        ],
-      }),
-    );
-
-    expect(plan).toEqual(planTo(makeCloudSnapshot(stored)));
-  });
-
-  it("plans an offline departure as if old per-provider skill overrides were not stored", () => {
-    const departure = (
-      hostOverrides: MoveStoredTeamSource["hostOverrides"],
-    ): MovePlan =>
-      parsePlan(
-        computeMovePlan(
-          null,
-          null,
-          makeContext({
-            direction: "team_to_local",
-            sourceOnline: false,
-            storedSourceTeamSnapshot: {
-              environment: makeCloudSnapshot({
-                kind: "team",
-                teamId: "team-1",
-                skills: [{ skillKey: "builtin:kept", name: "Kept" }],
-              }),
-              hostOverrides,
-            },
-          }),
-        ),
-      );
-
-    const plan = departure([
-      {
-        kind: "skill_provider_toggle",
-        key: "claude:builtin:kept",
-        value: { enabled: false },
-      },
-      {
-        kind: "host_skill",
-        key: "codex:in-a-folder",
-        value: { enabled: true, origin: "folder" },
-      },
-    ]);
-
-    expect(plan).toEqual(departure([]));
-  });
+      expect(reporting.rows).toEqual(silent.rows);
+      expect(reporting.operations).toEqual(silent.operations);
+    },
+  );
 
   it.each([
     {
@@ -588,14 +503,6 @@ describe("computeMovePlan — local_to_personal", () => {
             command: "npx",
             args: ["-y", "fs-mcp"],
             enabled: true,
-          },
-        ],
-        skills: [
-          {
-            scope: "environment",
-            skillKey: "review",
-            name: "Code Review",
-            enabledByHarness: { claude: true, codex: false, opencode: true },
           },
         ],
         modelProviders: [
@@ -805,23 +712,15 @@ describe("computeMovePlan — local_to_personal", () => {
       requiresExecutableWrite: false,
     });
 
-    // Shared MCP (`mcp_server` + `offFor`); a skill Personal lacks is only named
+    // Shared MCP (`mcp_server` + `offFor`)
     expect(
-      plan.rows.filter(
-        (row) => row.settingKind === "connector" || row.settingKind === "skill",
-      ),
+      plan.rows.filter((row) => row.settingKind === "connector"),
     ).toMatchObject([
       {
         category: "move",
         label: "linear · Off for Codex",
         before: "Off for Codex",
         after: "Off for Codex",
-      },
-      {
-        category: "replaced",
-        label: "Code Review",
-        before: "On",
-        after: "Not in Personal",
       },
     ]);
     expect(plan.operations).toContainEqual({
@@ -1164,14 +1063,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           transport: "stdio",
           command: "node",
           enabled: true,
-        },
-      ],
-      skills: [
-        {
-          scope: "environment",
-          skillKey: "review",
-          name: "Review",
-          enabledByHarness: { claude: true, codex: true },
         },
       ],
       modelProviders: [
@@ -1618,19 +1509,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           enabledByHarness: { claude: true },
         },
       ],
-      skills: [
-        {
-          scope: "environment",
-          skillKey: "triage",
-          name: "Triage",
-          enabledByHarness: {
-            claude: true,
-            codex: false,
-            opencode: false,
-            antigravity: false,
-          },
-        },
-      ],
       modelProviders: [
         {
           harnessId: "opencode",
@@ -1664,10 +1542,8 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       }),
     );
     expect(onlinePlan.rows.filter((r) => r.category === "depart").length).toBe(
-      6,
+      5,
     );
-    const triage = onlinePlan.rows.find((row) => row.key === "skill:triage");
-    expect(triage).toMatchObject({ before: "On", after: null });
     expect(onlinePlan.operations).toEqual([
       {
         op: "delete_all_host_overrides",
@@ -2110,7 +1986,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     });
   });
 
-  it("shows a source-only connector's mixed state, and a partly-off skill as on, for the harnesses that stay enabled", () => {
+  it("shows a source-only connector's mixed state for the harnesses that stay enabled", () => {
     const enabledByHarness = { claude: true, codex: false, antigravity: false };
     const plan = computeMovePlan(
       makeDeclarative({
@@ -2121,14 +1997,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
             name: "docs",
             transport: "stdio",
             command: "docs",
-            enabledByHarness,
-          },
-        ],
-        skills: [
-          {
-            scope: "environment",
-            skillKey: "builtin:review",
-            name: "Review",
             enabledByHarness,
           },
         ],
@@ -2147,13 +2015,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     expect(plan.rows.find((row) => row.key === "conn:docs")).toMatchObject({
       category: "replaced",
       before: "Off for Codex",
-      after: "Not in Team A",
-    });
-    expect(
-      plan.rows.find((row) => row.key === "skill:builtin:review"),
-    ).toMatchObject({
-      category: "replaced",
-      before: "On",
       after: "Not in Team A",
     });
   });
@@ -2567,7 +2428,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     expect(planChanged.planHash).not.toBe(planA.planHash);
   });
 
-  it("preserves gained accounts, gained shared connectors/skills, stay overrides (xconn/xmprov), and xmprov collision reconciliation when all destination harnesses flip Off -> On", () => {
+  it("preserves gained accounts, gained shared connectors, stay overrides (xconn/xmprov), and xmprov collision reconciliation when all destination harnesses flip Off -> On", () => {
     const source = makeDeclarative({
       providerEnabled: {
         claude: false,
@@ -2628,7 +2489,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         { harnessId: "opencode", modelProviderId: "openrouter" },
         { harnessId: "opencode", modelProviderId: "groq" },
       ],
-      skills: [{ skillKey: "triage", name: "Triage" }],
       items: [
         {
           kind: "provider_enabled",
@@ -2698,20 +2558,12 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Gained shared connectors & skills are NOT dropped when 100% of active dest harnesses flipped Off -> On
+    // Gained shared connectors are NOT dropped when 100% of active dest harnesses flipped Off -> On
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "gain",
         key: "conn:linear",
         keys: ["conn:claude::linear", "conn:opencode::linear"],
-        after: "On",
-      }),
-    );
-    expect(plan.rows).toContainEqual(
-      expect.objectContaining({
-        category: "gain",
-        key: "skill:triage",
-        keys: ["skill:triage"],
         after: "On",
       }),
     );
@@ -3125,32 +2977,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
           enabledByHarness: { claude: true, codex: true },
         },
       ],
-      skills: [
-        {
-          scope: "environment",
-          skillKey: "store:2",
-          name: "ä-skill",
-          enabledByHarness: { claude: true, codex: true },
-        },
-        {
-          scope: "environment",
-          skillKey: "store:1",
-          name: "z-skill",
-          enabledByHarness: { claude: true, codex: true },
-        },
-        {
-          scope: "environment",
-          skillKey: "store:b",
-          name: "dup-skill",
-          enabledByHarness: { claude: true, codex: true },
-        },
-        {
-          scope: "environment",
-          skillKey: "store:a",
-          name: "dup-skill",
-          enabledByHarness: { claude: true, codex: true },
-        },
-      ],
       modelProviders: [
         {
           harnessId: "opencode",
@@ -3173,7 +2999,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         ...(forwardDeclarative.providerAccounts ?? []),
       ].reverse(),
       mcpServers: [...forwardDeclarative.mcpServers].reverse(),
-      skills: [...forwardDeclarative.skills].reverse(),
       modelProviders: [...forwardDeclarative.modelProviders].reverse(),
     });
 
@@ -3236,15 +3061,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       expect(xconnKeys).toEqual([
         "xconn:claude::same-name",
         "xconn:codex::same-name",
-      ]);
-
-      expect(
-        l2pA.rows.filter((r) => r.settingKind === "skill").map((r) => r.key),
-      ).toEqual([
-        "skill:store:a",
-        "skill:store:b",
-        "skill:store:1",
-        "skill:store:2",
       ]);
 
       const connKeys = l2pA.rows

@@ -120,6 +120,7 @@ function buildPlanFixture(input: {
         (input.direction === "team_to_local" ? TEAM_ID : null),
       isThisHost: true,
       sourceOnline: input.sourceSnapshot !== null,
+      skills: { before: [], after: [] },
     },
   );
   return {

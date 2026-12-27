@@ -16,7 +16,6 @@ import {
   type HostEffectiveProviderOptions,
   type HostEffectiveSettingsSnapshot,
   type HostEffectiveShell,
-  type HostEffectiveSkill,
 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
@@ -231,6 +230,7 @@ export function buildServerMovePlanResponse(input: {
     isThisHost: input.isThisHost,
     sourceOnline: input.sourceOnline,
     storedSourceTeamSnapshot: input.storedSourceTeamSnapshot,
+    skills: { before: [], after: [] },
   });
   return {
     response: {
@@ -259,7 +259,6 @@ function isPlainRecord(
 
 interface AppliedCloudState {
   readonly items: MoveEnvironmentItem[];
-  readonly skills: Array<{ readonly skillKey: string; readonly name: string }>;
   readonly modelProviderKeys: Array<{
     readonly harnessId: string;
     readonly modelProviderId: string;
@@ -344,7 +343,6 @@ function collectCloudOperations(
   }));
   const acc: AppliedCloudState = {
     items: [...baseDest.items],
-    skills: [...(baseDest.skills ?? [])],
     modelProviderKeys: [...(baseDest.modelProviderKeys ?? [])],
     providerKeys,
     hostOverrides: [],
@@ -554,11 +552,11 @@ function fillUnpinnedCliSelections(
   }
 }
 
-function mergeModelProvidersAndSkills(
+function mergeModelProviders(
   state: AppliedCloudState,
   sourceDeclarative: HostEffectiveDeclarativeSettings,
   directives: ExtractedItemDirectives,
-): HostEffectiveSkill[] {
+): void {
   for (const mpKey of state.modelProviderKeys) {
     if (
       !directives.modelProviders.some(
@@ -580,15 +578,6 @@ function mergeModelProvidersAndSkills(
       directives.modelProviders.push(localMp);
     }
   }
-
-  return state.skills.map((skill) => ({
-    scope: "environment",
-    skillKey: skill.skillKey,
-    name: skill.name,
-    enabledByHarness: Object.fromEntries(
-      Object.keys(sourceDeclarative.providerEnabled).map((hid) => [hid, true]),
-    ),
-  }));
 }
 
 function applyMachineOverrides(
@@ -686,11 +675,7 @@ export function applyPlanOperationsToEffectiveSnapshot(input: {
     input.sourceDeclarative.cliSelections,
   );
 
-  const resolvedSkills = mergeModelProvidersAndSkills(
-    state,
-    input.sourceDeclarative,
-    directives,
-  );
+  mergeModelProviders(state, input.sourceDeclarative, directives);
   applyMachineOverrides(state.hostOverrides, directives.mcpServers);
 
   return {
@@ -706,7 +691,7 @@ export function applyPlanOperationsToEffectiveSnapshot(input: {
       providerEnvOverrides,
       shell,
       mcpServers: directives.mcpServers,
-      skills: resolvedSkills,
+      skills: [],
       modelProviders: directives.modelProviders,
     },
   };
