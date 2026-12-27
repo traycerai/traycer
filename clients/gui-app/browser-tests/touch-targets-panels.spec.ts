@@ -126,14 +126,50 @@ async function expectFingerHigh(rows: Locator): Promise<void> {
   }
 }
 
+const TOUCH_PHONE = {
+  viewport: { width: 360, height: 780 },
+  isMobile: true,
+  hasTouch: true,
+  deviceScaleFactor: 1,
+};
+
+test.describe("on a touch phone at 10px text", () => {
+  test.use(TOUCH_PHONE);
+
+  test("the Usage limits eye is finger-sized beside the navigation rail", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("provider-rows-overflow")}?panel=usage&text=10`);
+    await expectTextSize(page, 10);
+    const eye = page.getByTestId("rate-limit-profile-status-bar-eye");
+    await atRest(eye);
+    await waitForFiniteAnimations(page);
+    await fingerSizedArea(eye);
+  });
+});
+
+for (const textPx of [10, 12, 15]) {
+  test.describe(`History on a touch phone at ${String(textPx)}px text`, () => {
+    test.use(TOUCH_PHONE);
+
+    test("the History worktree group checkbox is finger-sized and clear of its disclosure", async ({
+      page,
+    }) => {
+      await openPanel(page, "delete", textPx);
+      const group = page.getByTestId("delete-tasks-worktree-group-checkbox");
+      await atRest(group);
+      const area = await fingerSizedArea(group);
+      const disclosure = page
+        .getByTestId("delete-tasks-worktree-cleanup")
+        .getByRole("button");
+      expect(overlaps(area, await fingerSizedArea(disclosure))).toBe(false);
+    });
+  });
+}
+
 for (const { textPx, gapPx } of TEXT_SIZES) {
   test.describe(`on a touch phone at ${String(textPx)}px text`, () => {
-    test.use({
-      viewport: { width: 360, height: 780 },
-      isMobile: true,
-      hasTouch: true,
-      deviceScaleFactor: 1,
-    });
+    test.use(TOUCH_PHONE);
 
     test("the folder panel's buttons are finger-sized, apart and inside their own rows", async ({
       page,
