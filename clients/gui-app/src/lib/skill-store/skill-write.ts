@@ -129,6 +129,11 @@ export async function answerOrSeen<T>(
   }
 }
 
+/** Of a write that the store's lists can't tell from what somebody else did at the same time. */
+export function neverSeen(): Promise<null> {
+  return Promise.resolve(null);
+}
+
 /** {@link writeSkillStore}, told by the list where its answer is lost ({@link answerOrSeen}). */
 export function writeSkill(
   caller: SkillStoreCaller,
@@ -185,20 +190,18 @@ async function seenOf(
   caller: SkillStoreCaller,
   operation: SkillOperation,
 ): Promise<SkillWritten | null> {
-  // The list tells neither whose text a skill has nor which change was decided on.
+  // The list tells neither whose text a skill has, nor which change was decided
+  // on, nor who took a skill away.
   if (
     operation.kind === "create" ||
     operation.kind === "edit" ||
-    operation.kind === "reconcile"
+    operation.kind === "reconcile" ||
+    operation.kind === "delete"
   )
     return null;
   const { skillId } = operation;
   const { skills } = await readList(caller);
   const skill = skills.find((each) => each.skillId === skillId);
-  if (operation.kind === "delete")
-    return skill === undefined
-      ? { outcome: "live", skillId, version: null }
-      : null;
   if (skill === undefined) return null;
   switch (operation.kind) {
     case "set_mode": {

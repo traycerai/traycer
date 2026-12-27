@@ -37,6 +37,7 @@ import {
 import {
   answerOrSeen,
   failedLine,
+  neverSeen,
   readList,
   readRepositories,
 } from "@/lib/skill-store/skill-write";
@@ -392,16 +393,8 @@ export function useSkillRepositoryStop(
         const caller = { auth, environmentId, userId };
         return onWritePress(write, "skills.repository.stop", null, async () => {
           await answerOrSeen(
-            async () => {
-              await stopFollowingSkillRepository(caller, sourceId, skills);
-              return true;
-            },
-            async () =>
-              (await readRepositories(caller)).some(
-                (each) => each.sourceId === sourceId && each.follow !== null,
-              )
-                ? null
-                : true,
+            () => stopFollowingSkillRepository(caller, sourceId, skills),
+            neverSeen,
           );
         });
       },
