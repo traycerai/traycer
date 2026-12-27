@@ -67,6 +67,19 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   };
 });
 
+// Nobody listed is known to be there to dial, so the feed is asked of the
+// computers the task's agents run on.
+vi.mock("@/hooks/host/use-listed-hosts", async () => {
+  const { personComputer } =
+    await import("@/lib/comm-graph/__tests__/listed-computers");
+  const listed = ["host-a", "host-b"].map((hostId) => ({
+    ...personComputer(hostId),
+    websocketUrl: null,
+    transportDialability: "not-dialable" as const,
+  }));
+  return { useListedHosts: () => listed };
+});
+
 vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({
     resolvedTheme: "light" as const,
@@ -1376,8 +1389,8 @@ describe("CommGraphTile", () => {
 
       act(() => {
         openedByHost.get(HOST_A)?.onStatus(status, null);
-        // Two origin hosts fall back to two relay CANDIDATES here (no
-        // directory is mocked in this file), and the manager fails over
+        // Two origin hosts fall back to two relay CANDIDATES here (nobody
+        // listed in this file can be dialed), and the manager fails over
         // through them one at a time on rejection - synchronously, within
         // this same call. The failover redial's fresh dial starts back at
         // "connecting", so the second candidate needs driving too, or the

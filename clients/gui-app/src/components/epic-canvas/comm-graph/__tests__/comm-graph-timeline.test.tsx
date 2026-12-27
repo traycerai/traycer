@@ -51,6 +51,19 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   };
 });
 
+// Nobody listed is known to be there to dial, so the feed is asked of the
+// computers the task's agents run on.
+vi.mock("@/hooks/host/use-listed-hosts", async () => {
+  const { personComputer } =
+    await import("@/lib/comm-graph/__tests__/listed-computers");
+  const listed = ["host-a", "host-b"].map((hostId) => ({
+    ...personComputer(hostId),
+    websocketUrl: null,
+    transportDialability: "not-dialable" as const,
+  }));
+  return { useListedHosts: () => listed };
+});
+
 vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({
     resolvedTheme: "light" as const,

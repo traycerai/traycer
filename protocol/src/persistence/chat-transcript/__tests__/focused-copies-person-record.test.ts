@@ -226,6 +226,21 @@ describe("focused-copies person records", () => {
     expect(linkedJson).not.toContain("1700000000.123456");
     expect(linkedJson).not.toContain("unsupported_type");
 
+    if (linked.message.kind !== "slack") throw new Error("expected Slack");
+    const unnamed = personRecordCopy({
+      ...linked,
+      message: {
+        ...linked.message,
+        author: {
+          ...linked.message.author,
+          displayName: linked.message.author.slackUserId,
+        },
+      },
+    });
+    expect(unnamed.message).toMatchObject({
+      author: { displayName: null, slackUserId: "-", traycerUserId: "u1" },
+    });
+
     const unlinked = userMessageWith(
       "m-slack-unlinked",
       PERSON_SENDER,

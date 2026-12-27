@@ -1,4 +1,12 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { use } from "react";
+import { computerModelLookKey } from "@/lib/persist/keys";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
   HarnessModelSelection,
@@ -24,6 +32,9 @@ const save = vi.hoisted(() =>
 afterEach(() => {
   cleanup();
   save.mockClear();
+  window.localStorage.removeItem(
+    computerModelLookKey("me", "host", JSON.stringify(["claude", null, {}])),
+  );
 });
 vi.mock("@/stores/epics/canvas/store", () => ({ saveChatModelLabel: save }));
 vi.mock("@/stores/auth/auth-store", () => ({
@@ -72,6 +83,8 @@ const original = {
   hostId: "host",
   settings,
   authorized: true,
+  personalComputer: false,
+  online: true,
   stillAuthorized: () => true,
 };
 const selection = {
@@ -188,6 +201,9 @@ function Name(props: {
   readonly signedOut?: boolean;
   /** The message box has yet to take the list. */
   readonly late?: boolean;
+  readonly pending?: boolean;
+  readonly failed?: boolean;
+  readonly answeredAt?: number;
   /** The list is still the one of an earlier question. */
   readonly placeholder?: boolean;
   readonly accounts?: typeof account | null;
@@ -202,6 +218,8 @@ function Name(props: {
     props.late ? undefined : models,
     props.signedOut === true,
   );
+  const scope = use(ChatModelContext);
+  const answeredAt = props.answeredAt ?? 1;
   const look = useSavedModelLook({
     ...picks,
     target: props.target,
@@ -210,10 +228,19 @@ function Name(props: {
     catalog: models && { harnessId: picks.selection.harnessId, models },
     account: props.accounts ?? null,
     accountAnswered: props.accounts !== undefined,
+    requester: auth.userId,
+    accountPending: props.pending === true,
+    accountFailed: props.failed === true,
+    accountAt: answeredAt,
+    catalogAt: answeredAt,
   });
   return (
     <>
       <span>{look.name || "unknown"}</span>
+      <span data-testid="previous">{look.lastSignIn?.initial}</span>
+      <button type="button" onClick={scope?.dismissLastSignIn}>
+        Send
+      </button>
       <span data-testid="marks">
         {[
           look.model?.supportedReasoningEfforts[0]?.label ?? "no effort",
@@ -546,3 +573,152 @@ it.each([false, true])(
     expect(idle.size).toBe(0);
   },
 );
+
+const ownComputer = { personalComputer: true, node: keeping(undefined) };
+const pending = { pending: true };
+function rememberPick() {
+  render(<Chat changes={ownComputer} slug="m" accounts={account} />);
+  idle.forEach((run) => run());
+  cleanup();
+}
+const initial = () => screen.getByTestId("previous").textContent;
+
+it("draws the last name and sign-in on another tile, then replaces the mark with the live login", () => {
+  rememberPick();
+  const changes = { ...ownComputer, tabId: "next" };
+  const { rerender } = render(<Chat changes={changes} shown={pending} />);
+  expect.soft(initial()).toBe("W");
+  expect.soft(screen.queryByText("New name")).toBeTruthy();
+  expect(marks()).toBe("no effort, no account, waiting");
+  rerender(
+    <Chat changes={changes} accounts={{ ...account, label: "Other" }} />,
+  );
+  expect(initial()).toBe("");
+  expect(marks()).toBe("no effort, Other, waiting");
+});
+
+it.each(["send", "error"] as const)(
+  "does not bring a prior sign-in back after %s",
+  (reason) => {
+    rememberPick();
+    const { rerender } = render(<Chat changes={ownComputer} shown={pending} />);
+    expect(initial()).toBe("W");
+    if (reason === "send") fireEvent.click(screen.getByText("Send"));
+    else rerender(<Chat changes={ownComputer} shown={{ failed: true }} />);
+    expect(initial()).toBe("");
+    rerender(<Chat changes={{ ...ownComputer }} shown={pending} />);
+    expect(initial()).toBe("");
+    rerender(<Chat changes={ownComputer} accounts={account} />);
+    expect(marks()).toBe("no effort, Work, waiting");
+  },
+);
+
+it("uses neither a different person's nor another computer's last answer", () => {
+  const first = render(<Chat changes={ownComputer} shown={pending} />);
+  expect(initial()).toBe("");
+  expect(screen.getByText("m")).toBeTruthy();
+  first.unmount();
+  rememberPick();
+  const { rerender } = render(<Chat changes={ownComputer} shown={pending} />);
+  expect(initial()).toBe("W");
+  rerender(
+    <Chat changes={{ ...ownComputer, online: false }} shown={pending} />,
+  );
+  expect(initial()).toBe("");
+  rerender(<Chat changes={ownComputer} />);
+  expect(initial()).toBe("");
+  for (const change of [
+    { personalComputer: false },
+    { owner: "other" },
+    { viewer: "other", owner: "other" },
+    { hostId: "another" },
+  ]) {
+    rerender(
+      <Chat
+        changes={{ ...ownComputer, ...change }}
+        target={change.hostId ?? "host"}
+        shown={pending}
+      />,
+    );
+    expect(initial()).toBe("");
+    expect(screen.queryByText("New name")).toBeNull();
+  }
+});
+
+it("forgets a missing model and login despite an older answer in another tile", () => {
+  rememberPick();
+  render(<Chat changes={ownComputer} shown={pending} />);
+  expect(screen.getByText("New name")).toBeTruthy();
+  cleanup();
+  render(
+    <Chat
+      changes={ownComputer}
+      shown={{ answeredAt: 3 }}
+      slug="another"
+      accounts={null}
+    />,
+  );
+  cleanup();
+  render(
+    <Chat
+      changes={ownComputer}
+      shown={{ answeredAt: 2 }}
+      slug="m"
+      accounts={account}
+    />,
+  );
+  cleanup();
+  render(<Chat changes={ownComputer} shown={pending} />);
+  expect(initial()).toBe("");
+  expect(screen.getByText("m")).toBeTruthy();
+});
+
+it("takes a sibling's newer removal before returning to a mounted tile", () => {
+  rememberPick();
+  const tile = render(<Chat changes={ownComputer} />);
+  const sibling = render(
+    <Chat
+      changes={{ ...ownComputer, tabId: "other" }}
+      slug="another"
+      accounts={null}
+      shown={{ answeredAt: 2 }}
+    />,
+  );
+  sibling.unmount();
+  tile.rerender(<Chat changes={ownComputer} shown={pending} />);
+  expect.soft(initial()).toBe("");
+  expect(screen.getByText("m")).toBeTruthy();
+});
+
+it("replaces a last-known initial when a sibling learns a different one during the read", () => {
+  rememberPick();
+  const tile = render(<Chat changes={ownComputer} shown={pending} />);
+  expect(initial()).toBe("W");
+  const sibling = render(
+    <Chat
+      changes={{ ...ownComputer, tabId: "other" }}
+      accounts={{ ...account, label: "Changed" }}
+      shown={{ answeredAt: 2 }}
+    />,
+  );
+  sibling.unmount();
+  expect(initial()).toBe("C");
+  tile.unmount();
+});
+
+it("drops the mark when another window removes its last answer during the read", () => {
+  rememberPick();
+  render(<Chat changes={ownComputer} shown={pending} />);
+  expect(initial()).toBe("W");
+  const key = computerModelLookKey(
+    "me",
+    "host",
+    JSON.stringify(["claude", null, {}]),
+  );
+  act(() => {
+    window.localStorage.removeItem(key);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: null }));
+  });
+  expect(initial()).toBe("");
+  expect(screen.getByText("m")).toBeTruthy();
+});

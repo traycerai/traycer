@@ -2777,6 +2777,8 @@ function StatusBarEyeToggle({
           onClick={() => onSetShownOnStrip(!checkedForStrip)}
           className={cn(
             "inline-flex size-6 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:relative pointer-coarse:after:absolute pointer-coarse:after:size-[44px]",
+            // The scrollable detail pane clips the hit area when its inset and half the eye (2rem) shrink.
+            "pointer-coarse:ms-[max(0px,22px-2rem)]",
             checkedForStrip ? "text-foreground" : "text-muted-foreground",
           )}
         >

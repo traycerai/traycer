@@ -1561,7 +1561,7 @@ export const HOST_METHOD_POLL_TABLE = {
   // computer while a task migrates. Never polled: asked once for each wait,
   // and again after a reconnect or Retry.
   "epic.listChatsDuringMigration": { ...LATEST_SCHEDULING, poll: null },
-  // One method reads and saves what a person chose for the end of a migration.
+  // One method reads and saves the first roles a person chose for old chats.
   // The contract allows one request for a task at a time, and requests with
   // other parameters do not wait for each other here: the sender sees to that.
   "epic.chatChoices": {

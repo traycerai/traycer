@@ -490,6 +490,7 @@ describe("chat choices partial support", () => {
         {
           chatId: "chat-1",
           place: { kind: "bot" },
+          parentChatId: null,
           status: "waiting",
         },
       ],

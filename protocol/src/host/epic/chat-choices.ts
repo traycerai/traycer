@@ -1,11 +1,11 @@
 /**
- * `epic.chatChoices@1.0`: what a person wants their chats to become once their
- * task's migration is over, always a step up. The task does not open while its
- * data moves, so `epic.changeChatRole` cannot run then. The computer they work
- * with keeps one list of choices for this person and this task, and makes them
- * at the end. Every answer is that list as it is now. Optional and off the
- * released floor: a computer has it only when it can make every change a person
- * may choose, and a client offers no choice on one without it.
+ * `epic.chatChoices@1.0`: what a person wants their old chats to become, chosen
+ * while the task's data moves. Such a chat has no role yet, so the choice is
+ * its first one, and no chat is changed for it. The computer they work with
+ * keeps one list of choices for this person and this task. Every answer is that
+ * list as it is now. Optional and off the released floor: a computer has it
+ * only when it can give every role a person may choose, and a client offers no
+ * choice on one without it.
  *
  * 1. A `save` sends the whole list as it shall be. To take a choice back is to
  *    leave it out. To undo a save is to send the list as it is now, with only
@@ -14,21 +14,28 @@
  *    is now. Every change of the list or of `open` gives a new mark, and none
  *    comes back. So a save that got no answer can be sent again as it is. It is
  *    in effect when the list in the answer has it.
- * 3. It is kept whole or not at all. If not, nothing changes, and `refused`
- *    names the chats in the way. A chat goes only to one that is certainly a
- *    bot, a thread right under it. A choice that is in the list already, with
- *    the same place, is not judged again: if it has become impossible, it is
- *    refused at the end.
- * 4. `open` ends for good when the data has moved. Then each choice is one
- *    ordinary change, a chat before the one it stands under. A chat whose role
- *    is not certain yet can be chosen as anything. If the migration puts it
- *    higher than that, it stays there and its choice ends `refused` with
- *    `would-go-down`.
+ * 3. It is kept whole or not at all. If one of its choices is in the way,
+ *    nothing changes, not even the `mark`, and `refused` names every such chat,
+ *    at least one. A chat goes only to one that is a bot in the end: for
+ *    certain, or because the same list makes it one. A thread stands right
+ *    under its bot. A worker stays where it stands if that already leads to
+ *    this bot, over chats without a choice of their own in the list. Else it
+ *    stands right under the bot. Whether a chat whose role is not certain yet
+ *    counts on that way is up to the computer. Since one choice can depend on
+ *    another, the whole list is looked at each time: a save can also be refused
+ *    for a choice that an earlier one had.
+ * 4. `open` ends for good when this computer starts to give the task's chats
+ *    their roles. It never waits for a choice. A chat with a choice gets that
+ *    role, every other chat the one the computer works out. A choice that
+ *    cannot be given then ends `refused`, and its chat has the role that was
+ *    worked out. A list that comes later is not kept, and no chat is changed
+ *    for it.
  * 5. An ordinary change of a chat always wins: its choice leaves the list, made
  *    or not.
  * 6. A client has one request for a task on its way at a time, so that no older
- *    list replaces a newer one. It never turns a save that was not kept into
- *    an ordinary change by itself: somebody may have moved the chat since.
+ *    list replaces a newer one. It never turns a save that was not kept, or a
+ *    choice that was refused, into an ordinary change by itself: somebody may
+ *    have moved the chat since.
  *
  * Closed in 1.0: the kinds of answer, the statuses of a choice, and the kinds
  * of place and of connection. A new one needs a new major version. A refusal's
@@ -37,10 +44,7 @@
 import { z } from "zod";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import {
-  changeChatRoleResponseSchema,
-  chatRolePlaceSchema,
-} from "@traycer/protocol/host/epic/chat-role-change";
+import { changeChatRoleResponseSchema } from "@traycer/protocol/host/epic/chat-role-change";
 
 /** The most choices one list holds. */
 export const CHAT_CHOICES_MAX = 100;
@@ -58,10 +62,33 @@ const REPEATED_CHAT = { message: "Each chat id is named once." };
  */
 const markSchema = lazySchema(() => z.string().min(1).max(256));
 
+/**
+ * What a chat becomes: a bot, or a worker (`agent`) or a thread of the bot
+ * `botChatId`. Not the place of `epic.changeChatRole`: that one is for a chat
+ * that has a role.
+ */
+export const chatChoicePlaceSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("bot") }),
+    z.object({ kind: z.literal("agent"), botChatId: z.string().min(1) }),
+    z.object({ kind: z.literal("thread"), botChatId: z.string().min(1) }),
+  ]),
+);
+export type ChatChoicePlace = z.infer<typeof chatChoicePlaceSchema>;
+
 const choiceShape = {
   /** The id `epic.listChatsDuringMigration` uses for the chat. */
   chatId: lazySchema(() => z.string().min(1)),
-  place: chatRolePlaceSchema,
+  place: chatChoicePlaceSchema,
+};
+
+const answeredChoiceShape = {
+  ...choiceShape,
+  /**
+   * The chat it stands under at this place, worked out by the computer. `null`
+   * for a bot.
+   */
+  parentChatId: lazySchema(() => z.string().min(1).nullable()),
 };
 
 export const chatChoicesRequestSchema = lazySchema(() =>
@@ -80,10 +107,7 @@ export const chatChoicesRequestSchema = lazySchema(() =>
 );
 export type ChatChoicesRequest = z.infer<typeof chatChoicesRequestSchema>;
 
-/**
- * As in `epic.changeChatRole`, with one more reason, `would-go-down`: the chat
- * has a higher role than the one chosen for it.
- */
+/** As in `epic.changeChatRole`, with some of its reasons. */
 const refusalSchema = lazySchema(() =>
   changeChatRoleResponseSchema.shape.stopped.unwrap(),
 );
@@ -91,20 +115,40 @@ const refusalSchema = lazySchema(() =>
 /**
  * One choice, and what became of it:
  *
- * - `waiting`: not made yet. The computer still makes it.
- * - `changed`: the chat has this place, also when the migration gave it.
- * - `refused`: it will not be made.
+ * - `waiting`: the chat has no role yet.
+ * - `changed`: it has the chosen role and place.
+ * - `refused`: it has another one.
  */
 const chatChoiceSchema = lazySchema(() =>
   z.discriminatedUnion("status", [
     z.object({
-      ...choiceShape,
+      ...answeredChoiceShape,
       status: z.enum(["waiting", "changed"]),
     }),
-    refusalSchema.extend({ ...choiceShape, status: z.literal("refused") }),
+    refusalSchema.extend({
+      ...answeredChoiceShape,
+      status: z.literal("refused"),
+    }),
   ]),
 );
 export type ChatChoice = z.infer<typeof chatChoiceSchema>;
+
+/** Rule 3, as far as the list alone can show it. */
+function standWhereTheyWereChosen(choices: readonly ChatChoice[]): boolean {
+  const chosen = new Map(
+    choices.map((choice) => [choice.chatId, choice.place.kind]),
+  );
+  return choices.every(({ place, parentChatId }) => {
+    if (place.kind === "bot") return parentChatId === null;
+    if ((chosen.get(place.botChatId) ?? "bot") !== "bot") return false;
+    if (parentChatId === place.botChatId) return true;
+    return (
+      place.kind === "agent" &&
+      parentChatId !== null &&
+      !chosen.has(parentChatId)
+    );
+  });
+}
 
 /** The transport hands on an answer of the same version without a check. */
 export const chatChoicesResponseSchema = lazySchema(() =>
@@ -117,7 +161,10 @@ export const chatChoicesResponseSchema = lazySchema(() =>
       choices: z
         .array(chatChoiceSchema)
         .max(CHAT_CHOICES_MAX)
-        .refine(namesEachChatOnce, REPEATED_CHAT),
+        .refine(namesEachChatOnce, REPEATED_CHAT)
+        .refine(standWhereTheyWereChosen, {
+          message: "Each choice stands where its place puts it.",
+        }),
       /**
        * Why this `save` was not kept, chat by chat. Empty for a `read`, for one
        * that was kept, and for one that came too late or with an old `mark`.

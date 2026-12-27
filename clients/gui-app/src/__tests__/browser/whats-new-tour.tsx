@@ -1,4 +1,3 @@
-import "./task-notices";
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";

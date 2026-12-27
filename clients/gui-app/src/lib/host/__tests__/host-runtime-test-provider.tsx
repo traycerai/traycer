@@ -8,9 +8,10 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { AuthService } from "@/lib/auth/auth-service";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { HostRuntimeContext } from "@/lib/host/runtime";
+import { HostRuntimeContext, useHostBinding } from "@/lib/host/runtime";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 interface TestBinding extends HostRuntimeBinding<HostRpcRegistry> {
@@ -101,5 +102,34 @@ export function HostRuntimeTestProvider(props: {
         {props.children}
       </HostRuntimeContext.Provider>
     </RunnerHostProvider>
+  );
+}
+
+/** {@link HostRuntimeTestProvider} with `directory`, a case's own, for its directory. */
+export function HostDirectoryTestProvider(props: {
+  readonly directory: HostDirectoryService;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <HostRuntimeTestProvider>
+      <WithDirectory directory={props.directory}>
+        {props.children}
+      </WithDirectory>
+    </HostRuntimeTestProvider>
+  );
+}
+
+function WithDirectory(props: {
+  readonly directory: HostDirectoryService;
+  readonly children: ReactNode;
+}): ReactNode {
+  const binding = useHostBinding();
+  if (binding === null) throw new Error("expected the host runtime binding");
+  return (
+    <HostRuntimeContext.Provider
+      value={{ ...binding, directory: props.directory }}
+    >
+      {props.children}
+    </HostRuntimeContext.Provider>
   );
 }

@@ -1,9 +1,9 @@
-import { expect, test } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { fixture } from "./support/fixtures.ts";
+import { waitForStableBox } from "./support/layout-editor/waits.ts";
 
 declare global {
   interface Window {
-    __pairPageLoadOlder?: () => void;
     __pairPageReleaseOlder?: () => void;
     __pairPageSelect?: (selected: boolean) => void;
     __pairPageRequests?: ReadonlyArray<{
@@ -11,6 +11,41 @@ declare global {
       readonly eventId: string;
     } | null>;
   }
+}
+
+/** The selector of the transcript row holding `text`. */
+async function rowSelectorOf(text: Locator): Promise<string> {
+  const key = await text.evaluate(
+    (element) =>
+      element.closest("[data-row-key]")?.getAttribute("data-row-key") ?? null,
+  );
+  if (key === null) throw new Error("the message is in no transcript row");
+  return `[data-row-key="${key}"]`;
+}
+
+/** Resolves once no row move is waiting and the row has stopped moving. */
+async function atRest(page: Page, rowSelector: string): Promise<void> {
+  await expect(page.getByTestId("chat-messages-scroll")).not.toHaveAttribute(
+    "data-row-slice-rest-wait",
+  );
+  await waitForStableBox(page, rowSelector, 10);
+}
+
+async function scrollTo(scroller: Locator, top: number): Promise<void> {
+  await scroller.evaluate((element, to) => {
+    element.scrollTop = to;
+  }, top);
+}
+
+/** Resolves once `count` pages have been asked for. */
+async function pagesAsked(page: Page, count: number): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => window.__pairPageRequests?.length))
+    .toBe(count);
+}
+
+function scrollHeightOf(scroller: Locator): Promise<number> {
+  return scroller.evaluate((element) => element.scrollHeight);
 }
 
 test.describe("read-only agent conversation tab paging", () => {
@@ -30,46 +65,73 @@ test.describe("read-only agent conversation tab paging", () => {
       "50 rows",
     );
     const scroller = page.getByTestId("chat-messages-scroll");
-    await scroller.evaluate((element, top) => {
-      element.scrollTop = top;
-    }, initialScrollTop);
-    const anchor = page
-      .getByText(anchorText, { exact: true })
-      .locator("xpath=ancestor::*[@data-courier-bubble][1]");
-    await expect(anchor).toBeVisible();
-    const initialBox = await anchor.boundingBox();
-    if (initialBox === null)
-      throw new Error("visible anchor has no browser box");
-
-    await page.evaluate(() => window.__pairPageLoadOlder?.());
-    await expect
-      .poll(() => page.evaluate(() => window.__pairPageRequests?.length))
-      .toBe(2);
+    // Reaching the first message asks for the page. The reader moves on.
+    await scrollTo(scroller, 0);
+    await pagesAsked(page, 2);
     expect(
       await page.evaluate(() => window.__pairPageRequests?.[1] ?? null),
     ).toEqual({
       capturedAt: expect.any(Number),
       eventId: "018f2e34-1234-7abc-8def-000000000051",
     });
-    await expect(page.getByTestId("agent-conversation-older")).toBeVisible();
-    await nextFrames(page, 2);
-    const loadingBox = await anchor.boundingBox();
-    if (loadingBox === null)
-      throw new Error("anchor moved outside the viewport while loading");
-    const loadingDelta = Math.abs(loadingBox.y - initialBox.y);
-    expect(loadingDelta).toBeLessThanOrEqual(2);
+    await scrollTo(scroller, initialScrollTop);
+    const anchor = page
+      .getByText(anchorText, { exact: true })
+      .locator("xpath=ancestor::*[@data-courier-bubble][1]");
+    await expect(anchor).toBeVisible();
+    const anchorRow = await rowSelectorOf(anchor);
+    await atRest(page, anchorRow);
+    const newestHeight = await scrollHeightOf(scroller);
+    const initialBox = await anchor.boundingBox();
+    if (initialBox === null)
+      throw new Error("visible anchor has no browser box");
 
+    await expect(page.getByTestId("agent-conversation-older")).toBeVisible();
     await page.evaluate(() => window.__pairPageReleaseOlder?.());
     await expect(page.getByTestId("pair-fixture-row-count")).toHaveText(
       "100 rows",
     );
     await expect(page.getByTestId("agent-conversation-older")).toHaveCount(0);
-    await nextFrames(page, 2);
+    await expect
+      .poll(() => scrollHeightOf(scroller))
+      .toBeGreaterThan(newestHeight);
+    await atRest(page, anchorRow);
     const settledBox = await anchor.boundingBox();
     if (settledBox === null)
       throw new Error("anchor moved outside the viewport after loading");
     const settledDelta = Math.abs(settledBox.y - initialBox.y);
     expect(settledDelta).toBeLessThanOrEqual(2);
+  });
+
+  // The list draws rows ahead of the view, so the first one can be there well
+  // before the reader reaches it.
+  test("asks for an older page once the first message is in view, not while it is drawn above", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("agent-conversation-tab")}?pair`);
+    await expect(page.getByTestId("pair-fixture-row-count")).toHaveText(
+      "50 rows",
+    );
+    const scroller = page.getByTestId("chat-messages-scroll");
+    // The rows ahead come later in a scroll longer than the view, so the reader
+    // gets near in one and goes on in a shorter one.
+    await scrollTo(scroller, 500);
+    const second = page.getByText("Pair browser row 52", { exact: true });
+    await expect(second).toBeAttached();
+    await atRest(page, await rowSelectorOf(second));
+    const first = page.getByText("Pair browser row 51", { exact: true });
+    await scrollTo(scroller, 300);
+    await expect(first).toBeAttached();
+    await atRest(page, await rowSelectorOf(first));
+    await expect(first).not.toBeInViewport();
+    expect(await page.evaluate(() => window.__pairPageRequests?.length)).toBe(
+      1,
+    );
+
+    await scrollTo(scroller, 0);
+
+    await pagesAsked(page, 2);
+    await expect(first).toBeInViewport();
   });
 
   // The arriving page ends on the first bubble's day, so its row loses the day
@@ -81,15 +143,14 @@ test.describe("read-only agent conversation tab paging", () => {
     const rowCount = page.getByTestId("pair-fixture-row-count");
     await expect(rowCount).toHaveText("50 rows");
     const scroller = page.getByTestId("chat-messages-scroll");
-    await scroller.evaluate((element) => {
-      element.scrollTop = 12;
-    });
+    await scrollTo(scroller, 12);
     const text = page.getByText("Pair browser row 51", { exact: true });
-    await nextFrames(page, 2);
+    const textRow = await rowSelectorOf(text);
+    await atRest(page, textRow);
+    const newestHeight = await scrollHeightOf(scroller);
     const left = await text.boundingBox();
     if (left === null) throw new Error("the first message is not in view");
 
-    await page.evaluate(() => window.__pairPageLoadOlder?.());
     await expect(page.getByTestId("agent-conversation-older")).toBeVisible();
     await page.evaluate(() => window.__pairPageSelect?.(false));
     await expect(scroller).toBeHidden();
@@ -97,7 +158,10 @@ test.describe("read-only agent conversation tab paging", () => {
     await expect(rowCount).toHaveText("100 rows");
     await page.evaluate(() => window.__pairPageSelect?.(true));
     await expect(scroller).toBeVisible();
-    await nextFrames(page, 10);
+    await expect
+      .poll(() => scrollHeightOf(scroller))
+      .toBeGreaterThan(newestHeight);
+    await atRest(page, textRow);
 
     const returned = await text.boundingBox();
     if (returned === null) throw new Error("the first message left the view");

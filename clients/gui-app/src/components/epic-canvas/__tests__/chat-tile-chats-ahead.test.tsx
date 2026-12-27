@@ -4,67 +4,31 @@
  */
 import "./chat-tile-queue-edit-stubs";
 import { act, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
-import { emitOpeningState } from "@/stores/chats/__tests__/opening-text-frames";
 import type { ChatRowsAhead } from "@/stores/epics/open-epic/chats-ahead";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import {
-  chatRowAhead,
-  listChatRecords,
-  listedChatRecord,
-} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import { showsTask } from "@/stores/epics/open-epic/task-reload";
-import { BOX_LISTS, watchHostCalls } from "./chat-tile-box-lists";
-import { setEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
-import { emitPaged, jumpTo } from "./chat-tile-focused-jump-scene";
-import { laneHostId } from "./chat-tile-old-history-harness";
+import { listChatRecords } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { emitPaged } from "./chat-tile-focused-jump-scene";
 import {
   answerAll,
-  botChat,
-  cleanUpPagedTileTest,
-  emitTextAhead,
-  listRows,
   loadingState,
   NEWEST,
-  openUnlistedTile,
-  resetPagedTileTest,
   rowId,
   rowsOnScreen,
-  type TileStream,
 } from "./chat-tile-paged-scene";
-import { CHAT_ARTIFACT, EPIC_ID } from "./chat-tile-queue-edit-harness";
-import { installTilePaint, paintFrame } from "./tile-paint-support";
-
-/** The oldest row the host sends at first: enough for a screen of short rows. */
-const TAIL_FROM = NEWEST - 19;
-const CHAT = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
-const CHAT_ROWS = botChat(true);
-
-function row(
-  chatId: string,
-  title: string,
-  patch: Partial<ChatRowsAhead[number]>,
-): ChatRowsAhead[number] {
-  return chatRowAhead(
-    listedChatRecord({
-      chatId,
-      title,
-      parentChatId: null,
-      ownerUserId: "owner-1",
-      originHostId: laneHostId(),
-      docResident: false,
-    }),
-    patch,
-  );
-}
-
-/** The tile's chat as a bot of the task's. */
-const asBot = (): ChatRowsAhead => [
-  row(CHAT_ARTIFACT.id, CHAT_ARTIFACT.name, {}),
-];
+import { CHAT_ARTIFACT } from "./chat-tile-queue-edit-harness";
+import { resetOpeningTile, task } from "./chat-tile-opening-text-scene";
+import {
+  TAIL_FROM,
+  CHAT_ROWS,
+  row,
+  asBot,
+  chatsShown,
+  taskShown,
+  openOnText,
+  sayState,
+  cleanUpChatsAhead,
+} from "./chat-tile-chats-ahead-scene";
 
 /** The tile's chat as a thread of a bot's, begun from `anchorMessageId`. */
 const asThread = (anchorMessageId: string | undefined): ChatRowsAhead => [
@@ -76,53 +40,8 @@ const asThread = (anchorMessageId: string | undefined): ChatRowsAhead => [
   }),
 ];
 
-function task(): OpenEpicStoreHandle {
-  const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
-  if (handle === null) throw new Error("expected the open task");
-  return handle;
-}
-
-const chatsShown = (): readonly string[] =>
-  task()
-    .store.getState()
-    .chatsAhead?.flatMap(
-      (ahead) => ahead.read(task().store.getState()).chats.allIds,
-    ) ?? [];
-
-/** Whether anything of the task is drawn. */
-const taskShown = (): boolean => showsTask(task().store.getState());
-
-/** The tile, its host having sent the chat's text beside `rows`. */
-async function openOnText(rows: () => ChatRowsAhead): Promise<TileStream> {
-  const stream = await openUnlistedTile();
-  await sendText(stream, rows());
-  return stream;
-}
-
-async function sendText(
-  stream: TileStream,
-  rows: ChatRowsAhead,
-): Promise<void> {
-  emitTextAhead(stream, CHAT_ROWS, TAIL_FROM, rows);
-  await settleLegendList();
-  paintFrame();
-}
-
-function sayState(stream: TileStream, state: "frozen" | "ended"): void {
-  act(() => {
-    emitOpeningState(stream.callbacks, CHAT, state);
-  });
-}
-
-beforeEach(() => {
-  resetPagedTileTest();
-  watchHostCalls(BOX_LISTS, Promise.resolve());
-  installTilePaint();
-});
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanUpPagedTileTest();
-});
+beforeEach(resetOpeningTile);
+afterEach(cleanUpChatsAhead);
 
 describe("before the task says which chats it has", () => {
   it.each([
@@ -172,23 +91,6 @@ describe("before the task says which chats it has", () => {
     emitPaged(stream, CHAT_ROWS, TAIL_FROM, []);
     await answerAll(stream, CHAT_ROWS);
     expect(rowsOnScreen()).toContain(rowId(NEWEST));
-  });
-
-  it("shows the task its chats with the text, until the host ends both", async () => {
-    const stream = await openUnlistedTile();
-    expect(chatsShown()).toEqual([]);
-
-    await sendText(stream, asBot());
-    expect(chatsShown()).toEqual([CHAT_ARTIFACT.id]);
-    expect(task().store.getState().chats.allIds).toEqual([]);
-
-    expect(taskShown()).toBe(true);
-    sayState(stream, "ended");
-    await settleLegendList();
-    expect(loadingState()).not.toBeNull();
-    expect(listRows()).toBe(0);
-    expect(chatsShown()).toEqual([]);
-    expect(taskShown()).toBe(false);
   });
 
   it.each([
@@ -244,80 +146,5 @@ describe("before the task says which chats it has", () => {
     ).not.toContain("Release bot");
     expect(chatsShown()).toEqual([]);
     expect(taskShown()).toBe(true);
-  });
-
-  it("shows neither from a hidden tile, nor once that is shown to what may no longer hold", async () => {
-    const stream = await openUnlistedTile();
-    setEvictedTilePaneVisible(false);
-    await sendText(stream, asBot());
-    expect(chatsShown()).toEqual([]);
-
-    sayState(stream, "frozen");
-    setEvictedTilePaneVisible(true);
-    await settleLegendList();
-
-    expect(loadingState()).not.toBeNull();
-    expect(listRows()).toBe(0);
-    expect(chatsShown()).toEqual([]);
-  });
-
-  it("shows both when a hidden tile that got them is shown", async () => {
-    const stream = await openUnlistedTile();
-    setEvictedTilePaneVisible(false);
-    await sendText(stream, asBot());
-
-    setEvictedTilePaneVisible(true);
-    await settleLegendList();
-
-    expect(rowsOnScreen()).toContain(rowId(NEWEST));
-    expect(chatsShown()).toEqual([CHAT_ARTIFACT.id]);
-  });
-
-  it("lets go of what a hidden tile drew once the host ends it, and opens as ever then", async () => {
-    const stream = await openOnText(asBot);
-    setEvictedTilePaneVisible(false);
-    await settleLegendList();
-
-    sayState(stream, "ended");
-    await settleLegendList();
-    setEvictedTilePaneVisible(true);
-    await settleLegendList();
-    expect(loadingState()).not.toBeNull();
-    expect(listRows()).toBe(0);
-
-    act(() => {
-      listChatRecords(task(), asBot());
-    });
-    emitPaged(stream, CHAT_ROWS, TAIL_FROM, []);
-    await answerAll(stream, CHAT_ROWS);
-    expect(rowsOnScreen()).toContain(rowId(NEWEST));
-  });
-
-  it("shows neither once the host says that they may no longer hold", async () => {
-    const stream = await openUnlistedTile();
-    jumpTo({ kind: "message", messageId: rowId(NEWEST - 16) });
-    await sendText(stream, asBot());
-    expect(loadingState()).not.toBeNull();
-
-    sayState(stream, "frozen");
-    act(() => {
-      useChatTranscriptJumpStore.setState(
-        useChatTranscriptJumpStore.getInitialState(),
-      );
-    });
-    await settleLegendList();
-
-    expect(loadingState()).not.toBeNull();
-    expect(chatsShown()).toEqual([]);
-  });
-
-  it("keeps what is drawn when the host says that it may no longer hold", async () => {
-    const stream = await openOnText(asBot);
-
-    sayState(stream, "frozen");
-    await settleLegendList();
-
-    expect(rowsOnScreen()).toContain(rowId(NEWEST));
-    expect(chatsShown()).toEqual([CHAT_ARTIFACT.id]);
   });
 });
