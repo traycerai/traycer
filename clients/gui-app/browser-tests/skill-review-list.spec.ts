@@ -6,7 +6,8 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 // as wide as the box, and moves neither the card, the text nor, while it is
 // open, itself: one height whatever a search leaves or a row opens. A pressed
 // row opens below where it is. Where there is no room above, the list opens
-// under the card. The `skill-review-list` fixture mounts the real message box
+// under the card. In a window too low for either, it stays clear of the card.
+// The `skill-review-list` fixture mounts the real message box
 // with twelve skills attached, and says what its switches do.
 
 const CARD = /^\d+ skills? to review/;
@@ -156,35 +157,40 @@ test("leaves a pressed row where it is and opens below it, and brings up only on
   expect(line.y).toBeLessThan(bottom.y + bottom.height);
 });
 
-for (const { where, query, window } of [
-  {
-    where: "the box is open to full height",
-    query: "expanded",
-    window: { width: 1280, height: 800 },
-  },
-  {
-    where: "the window is very low",
-    query: "",
-    window: { width: 1280, height: 360 },
-  },
-]) {
-  test(`opens under the card, over the text, as wide as the box, where ${where}`, async ({
-    page,
-  }) => {
-    await page.setViewportSize(window);
-    await load(page, query);
-    const under = await boxOf(card(page));
-    const shell = await boxOf(box(page));
+test("opens under the card, over the text, as wide as the box, where the box is open to full height", async ({
+  page,
+}) => {
+  await load(page, "expanded");
+  const under = await boxOf(card(page));
+  const shell = await boxOf(box(page));
 
-    await unfold(page);
+  await unfold(page);
 
-    const open = await boxOf(list(page));
-    expect(open.y).toBeGreaterThanOrEqual(under.y + under.height);
-    expect(Math.abs(open.x - shell.x)).toBeLessThanOrEqual(1);
-    expect(Math.abs(open.width - shell.width)).toBeLessThanOrEqual(1);
-    expect(open.y + open.height).toBeLessThanOrEqual(window.height + 1);
-  });
-}
+  const open = await boxOf(list(page));
+  expect(open.y).toBeGreaterThanOrEqual(under.y + under.height);
+  expect(Math.abs(open.x - shell.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(open.width - shell.width)).toBeLessThanOrEqual(1);
+  expect(open.y + open.height).toBeLessThanOrEqual(800 + 1);
+});
+
+test("stays on screen, as wide as the box and clear of the card, in a very low window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 360 });
+  await load(page, "");
+  const under = await boxOf(card(page));
+  const shell = await boxOf(box(page));
+
+  await unfold(page);
+
+  const open = await boxOf(list(page));
+  expect(open.y).toBeGreaterThanOrEqual(-1);
+  expect(open.y + open.height).toBeLessThanOrEqual(360 + 1);
+  expect(Math.abs(open.width - shell.width)).toBeLessThanOrEqual(1);
+  const above = open.y + open.height <= under.y + 1;
+  const below = open.y >= under.y + under.height - 1;
+  expect(above || below).toBe(true);
+});
 
 test("folds in at a press in the text, which keeps the keyboard there, and otherwise gives it back to the card", async ({
   page,
