@@ -46,6 +46,7 @@ import {
 } from "@/lib/persist/draft-owner";
 import {
   desktopDraftDeliverySchema,
+  UNSENT_EDIT_PREFIX,
   parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
   type PendingComposerSave,
@@ -1944,6 +1945,19 @@ export function restoreComposerDraft(
   return restored;
 }
 
+function rowForDraftRestore(
+  written: DraftState,
+  claim: ChatDraftRestoreClaim | null,
+) {
+  const saved = persistedDraftRow(written);
+  // A waiting Edit can lose both its reply and its read before quit.
+  // Keep its outstanding deliveries with the document main commits.
+  if (claim?.kind === "refused-send" && claim.id.startsWith(UNSENT_EDIT_PREFIX))
+    return saved;
+  const { returnedDraftDeliveries: _debts, ...row } = saved;
+  return row;
+}
+
 function admitComposerDraftRestore(
   address: ChatDraftAddress,
   write: () => void | boolean,
@@ -1963,8 +1977,7 @@ function admitComposerDraftRestore(
     });
     if (result.refused) return "refused";
     const written = ensureDraft(useComposerDraftStore.getState().drafts, key);
-    const { returnedDraftDeliveries: _debts, ...row } =
-      persistedDraftRow(written);
+    const row = rowForDraftRestore(written, claim);
     const answer =
       written.draftId === null
         ? null
@@ -1990,6 +2003,7 @@ function admitComposerDraftRestore(
           ...state.drafts,
           [key]: {
             ...written,
+            [TYPED_ON]: undefined,
             draftId: answer.draftId,
             draftEditId: answer.editId,
             resetEpoch,
@@ -2127,6 +2141,37 @@ function withClaimedExtras(
     : { ...row, browserAnnotations, returnedDraftDeliveries };
 }
 
+/** Save only this window's cards, independently of the slot read. */
+export function persistClaimedCanvas(
+  claim: ChatDraftRestoreClaim,
+  extras: ClaimedDraftExtras | null,
+): void {
+  if (
+    !extras ||
+    draftHome.kind !== "desktop" ||
+    draftHome.windowId === null ||
+    currentDraftOwner() !== claim.accountId
+  )
+    return;
+  const key = chatDraftKey(claim);
+  const { windowId } = draftHome;
+  const stamped = stampDraftKey(claim.accountId, key);
+  const cards = windowCanvasAnnotationsProjection(
+    { [key]: extras },
+    windowId,
+    claim.accountId,
+  )[windowId];
+  if (Object.hasOwn(cards, stamped)) {
+    sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
+      {
+        kind: "set",
+        path: ["canvasByWindow", windowId, stamped],
+        value: cards[stamped],
+      },
+    ]);
+  }
+}
+
 /** A receipt proves the handoff, not that this window has drawn the draft. */
 export function projectClaimedComposerDraft(
   claim: ChatDraftRestoreClaim,
@@ -2174,6 +2219,12 @@ function claimedDraftToShow(
     before.draftEditId === saved.draftEditId
   )
     return jsonValuesEqual(before.content, saved.content) ? before : null;
+  // An editor transaction whose admission failed can have a provisional
+  // id unrelated to the slot. Keep that local work across later reads too.
+  if (before[TYPED_ON] !== undefined) {
+    noteUnansweredComposerSave(before);
+    return null;
+  }
   if (
     before !== original ||
     staleOwnDraftProjection({ kind: "chat-composer", key }, before, saved)

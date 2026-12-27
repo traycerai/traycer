@@ -28,6 +28,7 @@ import {
 } from "@/stores/chats/chat-session-store";
 import {
   type ClaimedDraftExtras,
+  persistClaimedCanvas,
   projectClaimedComposerDraft,
   readComposerDraftSnapshot,
   restoreComposerDraft,
@@ -210,6 +211,7 @@ function writeWaiting(
     // Keep Edit and Remove on a failed read, but never dispatch a prompt
     // already committed to the draft. A later Edit only reads the slot.
     take.saved = { claim, extras: result === "unacknowledged" ? extras : null };
+    persistClaimedCanvas(claim, take.saved.extras);
     const shown = projectClaimedComposerDraft(claim, take.saved.extras);
     // A closing window only needs proof of custody. Finish every take in
     // the batch now, even if this window never receives the saved row.
