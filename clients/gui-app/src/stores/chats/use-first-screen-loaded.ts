@@ -123,9 +123,7 @@ function openingActivityScreen(
       view,
       null,
     );
-    return screen.loaded
-      ? notHereYet(false)
-      : { ...screen, chatLoaded: false };
+    return screen.loaded ? notHereYet(false) : { ...screen, chatLoaded: false };
   }
   return null;
 }

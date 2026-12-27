@@ -1026,7 +1026,10 @@ it.each([1, 10])(
           skeletonComplete: false,
           invalidated: false,
           spans: [
-            span(0, prior.slice(0, start).map((row) => row.id)),
+            span(
+              0,
+              prior.slice(0, start).map((row) => row.id),
+            ),
             span(next.length - 1, [tail.id]),
           ],
         }),
