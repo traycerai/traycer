@@ -464,6 +464,29 @@ describe("rows further up, before the first snapshot", () => {
     stream.callbacks.onSkeletonChunk(indexOf(ADDRESS, ROWS));
   });
 
+  it("reads held rows without a viewport and drops a released hold before the next read", () => {
+    const release = session().holdTranscriptOrdinal(4);
+    const cancel = session().holdTranscriptOrdinal(20);
+    const end = session().holdTranscriptOrdinal(30);
+    cancel();
+    expect(asked()).toEqual([[4, 4]]);
+    serve();
+    expect(asked()).toEqual([
+      [4, 4],
+      [30, 30],
+    ]);
+    serve();
+    expect(drawn()).toEqual(["message-4", "message-30", ...TEXT]);
+    release();
+    end();
+    stream.callbacks.onWindowedSnapshot(YES);
+    expect(session().messages.map((m) => m.messageId)).toEqual([
+      "message-4",
+      "message-30",
+      ...TEXT,
+    ]);
+  });
+
   it("are read where the reader looks, one read at a time", () => {
     expect(asked()).toEqual([]);
     look(10, 12);

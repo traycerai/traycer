@@ -127,9 +127,10 @@ const JIRA = SERVICE === "jira";
 const PLACE_KIND = JIRA ? "project" : "public";
 /** Where the service of this page shows a message or a bot. */
 const SERVICE_PAGE = SERVICE === "discord" ? DISCORD_PAGE : SLACK_PAGE;
+const shortChannel = VIEW === "delivery" ? "#support" : "#eng";
 const SLACK_CHANNEL = LONG
   ? "#eng-platform-reliability-and-incident-response-follow-ups-q4"
-  : "#eng";
+  : shortChannel;
 const REPOSITORY = {
   id: "repo:1001",
   name: LONG
@@ -788,6 +789,19 @@ function transcript(): ChatMessage[] {
   if (VIEW === "hears") return hearsTranscript();
   if (VIEW === "allow") return allowTranscript();
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
+  if (VIEW === "delivery")
+    return [
+      outside(0, {
+        ...said("Omar Farouk", "Does the export include archived projects?"),
+        ended: true,
+      }),
+      turn(1, [
+        {
+          ...post("reply", "Yes, archived projects are in the export.", POSTED),
+          answersEvent: { messageId: "message-0" },
+        },
+      ]),
+    ];
   if (VIEW === "fold") return foldTranscript();
   if (VIEW === "github") return githubTranscript();
   if (VIEW === "m-mention") return gitlabTranscript(false);
@@ -1206,7 +1220,9 @@ export function BotChatOutsideFixture(): ReactNode {
               >
                 <ChatAttachmentScopeContext.Provider value={SCOPE}>
                   <ProposalEditContext value>
-                    <CourierSkinContext value={VIEW !== "allow"}>
+                    <CourierSkinContext
+                      value={VIEW !== "allow" && !PARAMS.has("detailed")}
+                    >
                       <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
                         {VIEW === "waited" ? (
                           <HostDirectoryReadingContext value={COMPUTERS}>

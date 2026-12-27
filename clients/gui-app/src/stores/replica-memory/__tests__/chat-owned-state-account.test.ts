@@ -52,6 +52,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "words said on a call while the chat was away, which the unsent store holds too; cleared by the next snapshot",
   passiveFollowDemands: "one retry ledger per reader until release or reset",
   passiveRetryTimers: "one timer handle per outstanding passive read",
+  pictureTimers:
+    "one timer per saved activity picture until replacement or expiry. On chat disposal clearPictureTimers cancels every timeout and clears the map",
   observedTurnWriteMarks:
     "one sequence number per turn written since the oldest outstanding read",
   observedInterviewSettlements:

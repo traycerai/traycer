@@ -1,0 +1,180 @@
+import { use, useLayoutEffect } from "react";
+import { create, type StoreApi } from "zustand";
+import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
+import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { TranscriptOnScreenContext } from "@/stores/chats/use-transcript-on-screen";
+import { ChatOwnerContext } from "@/components/chat/chat-transcript-context";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import {
+  tileIntent,
+  type ExplicitTilePlacement,
+} from "@/lib/canvas/tile-open/intent";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import type {
+  EpicCanvasState,
+  OutsideActivityFilter,
+} from "@/stores/epics/canvas/types";
+import { ActivityGroupOpenStoreContext } from "@/stores/chats/activity-group-open-store-context";
+import { conversationId } from "./outside-fold-open";
+import { useCourierSkin } from "./courier-skin-context";
+import type { ActivityLine, Conversation } from "./outside-activity";
+import { ActivityTabContext } from "./outside-activity-context";
+
+interface VisibleActivity {
+  readonly store: StoreApi<ChatSessionState>;
+  readonly courier: boolean;
+  readonly lines: ReadonlyMap<string, ActivityLine>;
+}
+
+const useVisibleActivity = create<ReadonlyMap<string, VisibleActivity>>(
+  () => new Map(),
+);
+
+/** A sibling tab must read the same row boundaries as the chat that opened it. */
+export function usePublishActivityLines(
+  instanceId: string,
+  lines: ReadonlyMap<string, ActivityLine>,
+): void {
+  const courier = useCourierSkin();
+  const session = useChatTileSession();
+  const transcript = use(TranscriptOnScreenContext);
+  const fallback = useExistingChatSessionHandle(
+    session?.epicId ?? "",
+    session?.address ?? "",
+    transcript ? null : (session?.hostId ?? null),
+  );
+  const store = transcript ?? fallback?.store;
+  useLayoutEffect(() => {
+    if (!store) return;
+    useVisibleActivity.setState(
+      (current) => new Map(current).set(instanceId, { store, courier, lines }),
+      true,
+    );
+  }, [instanceId, store, courier, lines]);
+  useLayoutEffect(() => {
+    if (!store) return;
+    return () => {
+      useVisibleActivity.setState((current) => {
+        const next = new Map(current);
+        next.delete(instanceId);
+        return next;
+      }, true);
+    };
+  }, [instanceId, store]);
+}
+
+export function useVisibleActivityLine(
+  store: StoreApi<ChatSessionState>,
+  courier: boolean,
+  lineId: string,
+): ActivityLine | undefined {
+  return useVisibleActivity((views) => {
+    for (const view of views.values()) {
+      if (view.store === store && view.courier === courier) {
+        const line = view.lines.get(lineId);
+        if (line) return line;
+      }
+    }
+    return undefined;
+  });
+}
+
+function besideChat(
+  canvas: EpicCanvasState,
+  instanceId: string,
+): ExplicitTilePlacement | null {
+  const pane = collectPanes(canvas.root).find((p) =>
+    p.tabInstanceIds.includes(instanceId),
+  );
+  return pane && !pane.fixed
+    ? { kind: "split", paneId: pane.id, edge: "right" }
+    : null;
+}
+
+export function useOpenActivityTab(): (
+  line: ActivityLine,
+  filter: OutsideActivityFilter,
+) => void {
+  const open = useOpenActivityTarget();
+  return (line, filter) => open(line, filter, null);
+}
+
+export function useOpenPlaceActivityTab(): (
+  line: ActivityLine,
+  group: Conversation,
+) => void {
+  const open = useOpenActivityTarget();
+  return (line, group) => open(line, "all", group);
+}
+
+function openInCopy(
+  line: ActivityLine,
+  filter: OutsideActivityFilter,
+  place: Conversation | null,
+  setOpen: (id: string, open: boolean) => void,
+): void {
+  for (const group of line.conversations) {
+    if (place && place.place !== group.place) continue;
+    if (filter === "all" || group[filter] > 0)
+      setOpen(conversationId(line.id, group.id), true);
+  }
+}
+
+function useOpenActivityTarget(): (
+  line: ActivityLine,
+  filter: OutsideActivityFilter,
+  place: Conversation | null,
+) => void {
+  const source = use(ActivityTabContext);
+  const groups = use(ActivityGroupOpenStoreContext);
+  const tabId = useEpicViewTabId();
+  const courier = useCourierSkin();
+  const ownerUserId = use(ChatOwnerContext);
+  const { openTileReportingPlacement } = useEpicTileNavigation();
+  return (line, filter, place) => {
+    // A copy can only show the conversations it holds.
+    const canvas =
+      tabId === null
+        ? undefined
+        : useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (
+      source === null ||
+      source.hostId === null ||
+      tabId === null ||
+      !canvas ||
+      canvas.tilesByInstanceId[source.instanceId]?.type === "published-chat"
+    ) {
+      if (groups) openInCopy(line, filter, place, groups.getState().setOpen);
+      return;
+    }
+    const { epicId, chatId, hostId, instanceId } = source;
+    const node = makeOutsideActivityTileRef({
+      epicId,
+      chatId,
+      hostId,
+      ownerUserId: ownerUserId ?? undefined,
+      courier,
+      lineId: line.id,
+      day: line.day,
+      name: place?.name ?? line.name,
+      place: place?.place ?? null,
+      filter,
+    });
+    const { placement } = openTileReportingPlacement(
+      {
+        ...tileIntent(node, { tabId }, "explicit", "direct_ui"),
+        placement: besideChat(canvas, instanceId),
+      },
+      "user",
+    );
+    if (placement.kind === "focused-existing") {
+      useEpicCanvasStore
+        .getState()
+        .updateOutsideActivityFilterInTab(tabId, placement.instanceId, filter);
+    }
+  };
+}
