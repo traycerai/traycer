@@ -55,6 +55,48 @@ function open(page: Page, scene: string): Promise<unknown> {
   return page.goto(`${fixture("webhook-chat")}?scene=${scene}`);
 }
 
+function line(page: Page, name: string | RegExp): Locator {
+  return page.getByTestId("outside-fold").getByRole("button", { name });
+}
+
+async function openRequest(page: Page, name: string | RegExp): Promise<void> {
+  await line(page, name).click();
+  const preview = page
+    .getByTestId("outside-activity-cards")
+    .getByRole("button", { name });
+  await preview.click();
+  await expect(preview).toHaveAttribute("aria-expanded", "true");
+}
+
+async function showRequests(page: Page, scene: string): Promise<void> {
+  switch (scene) {
+    case "long-field":
+      await openRequest(page, "Alerts");
+      await expect(page.getByText("eu-west", { exact: true })).toBeVisible();
+      break;
+    case "long-text":
+      await openRequest(page, "Backups");
+      await expect(page.getByText(/disk 0: 2 warnings/)).toBeVisible();
+      break;
+    case "c-arrives":
+      await openRequest(page, "Alerts");
+      await expect(
+        page.getByText("web-checkout", { exact: true }),
+      ).toBeVisible();
+      break;
+    case "e-any":
+      await openRequest(page, "Alerts");
+      await expect(
+        page.getByText("p95 latency", { exact: true }),
+      ).toBeVisible();
+      await openRequest(page, "Backups");
+      await expect(
+        page.getByText("Backup finished with 2 warnings", { exact: true }),
+      ).toBeVisible();
+      break;
+  }
+}
+
 /** How far anything in the element reaches past its right edge. */
 function pastEdge(column: Locator): Promise<number> {
   return column.evaluate((element) => {
@@ -83,8 +125,8 @@ function pastEdge(column: Locator): Promise<number> {
   });
 }
 
-function leftEdge(element: Locator): Promise<number> {
-  return element.evaluate((node) => node.getBoundingClientRect().left);
+function rightEdge(element: Locator): Promise<number> {
+  return element.evaluate((node) => node.getBoundingClientRect().right);
 }
 
 async function pressByKeyboard(page: Page, button: Locator): Promise<void> {
@@ -223,6 +265,7 @@ for (const form of [
         await expect(
           column.getByText(/^(Alerts|Signups|Backups)$/).first(),
         ).toBeVisible();
+        await showRequests(page, scene);
         await nextFrames(page, 2);
         const overflow = await column.evaluate(
           (element) => element.scrollWidth - element.clientWidth,
@@ -360,36 +403,64 @@ for (const form of [
       page,
     }) => {
       await open(page, "wide-request");
+      await openRequest(page, /^n{50}/);
       const column = page.getByTestId("webhook-scene");
       await column.getByRole("button", { name: "Show all" }).click();
       await expect(column.locator("pre")).toBeVisible();
       await nextFrames(page, 2);
 
-      expect(await pastEdge(column)).toBeLessThanOrEqual(0.5);
+      // The preview deliberately truncates its writer. Measure the request
+      // itself, including the raw text revealed by Show all.
+      const request = column.locator("[data-user-message-display]");
+      expect(await rightEdge(request)).toBeLessThanOrEqual(
+        await rightEdge(column),
+      );
+      expect(await pastEdge(request)).toBeLessThanOrEqual(0.5);
     });
 
-    test("a request's box lines up with the bot's bubbles beside the faces", async ({
+    test("the line and its cards line up with the message column beside the faces", async ({
       page,
     }) => {
       await open(page, "group-request");
-      const bubble = page
-        .locator("[data-courier-bubble]")
+      const face = page.getByTestId("person-avatar");
+      const bot = page
+        .locator("[data-assistant-turn]")
         .filter({ hasText: "Checkout is failing" });
-      const box = page
-        .locator("[data-courier-bubble-box]")
-        .filter({ hasText: "Checkout errors above 5%" });
-      await expect(bubble).toBeVisible();
-      await expect(page.getByTestId("person-avatar")).toBeVisible();
+      const header = page.getByTestId("outside-fold");
+      const cards = page.getByTestId("outside-activity-cards");
+      await header.getByRole("button", { name: "Alerts" }).click();
+      await expect(cards.getByText(/Checkout errors above 5%/)).toBeVisible();
+      await expect(face).toBeVisible();
+      await expect(bot).toBeVisible();
       await nextFrames(page, 2);
-
-      expect(await leftEdge(box)).toBeCloseTo(await leftEdge(bubble), 0);
+      const { x } = await boxOf(face);
+      expect((await boxOf(header)).x).toBeCloseTo(x, 0);
+      expect((await boxOf(cards)).x).toBeCloseTo(x, 0);
+      expect(await rightEdge(cards)).toBeCloseTo(await rightEdge(bot), 0);
+      // The phone reserves the end of the line for the scroll button.
+      if (!form.touch)
+        expect(await rightEdge(header)).toBeCloseTo(await rightEdge(bot), 0);
     });
 
     test("a long field name leaves the value its share of the row", async ({
       page,
     }) => {
-      await open(page, "long-field");
-      const fields = page.getByTestId("webhook-scene").locator("dl").first();
+      await open(page, "long-field&history");
+      const alerts = line(page, "Alerts");
+      await alerts.click();
+      const cards = page.getByTestId("outside-activity-cards");
+      await cards.getByRole("button", { name: "Show all 4" }).click();
+      const activity = page.getByRole("region", { name: "Webhook activity" });
+      await expect(activity).toBeVisible();
+      if (form.touch) await expect(alerts).toBeHidden();
+      else
+        expect((await boxOf(activity)).x).toBeGreaterThanOrEqual(
+          await rightEdge(cards),
+        );
+      await activity
+        .getByRole("button", { name: /Nightly latency check/ })
+        .click();
+      const fields = activity.locator("dl");
       await expect(fields.getByText("eu-west")).toBeVisible();
       await nextFrames(page, 2);
 
@@ -495,8 +566,17 @@ test.describe("a webhook in the chat's own message list", () => {
   test("find lights the words Show all leaves in place", async ({ page }) => {
     await open(page, "long-text");
     const column = page.getByTestId("webhook-scene");
-    await expect(column.getByText(/disk 0: 2 warnings/)).toBeVisible();
+    const backups = line(page, "Backups");
+    await expect(backups).toHaveAttribute("aria-expanded", "false");
+    await expect(column.getByText(/disk 0: 2 warnings/)).toHaveCount(0);
     await findInTile(page, "disk 3: 2 warnings");
+    await expect(backups).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      column
+        .getByTestId("outside-activity-cards")
+        .getByRole("button", { expanded: true }),
+    ).toBeVisible();
+    await expect(column.getByText(/disk 0: 2 warnings/)).toBeVisible();
     // The words are lit a while after the count shows.
     await expect.poll(() => litWords(page)).toBe("disk 3: 2 warnings");
 

@@ -328,6 +328,27 @@ function viewChoiceOf(
   return null;
 }
 
+/** Which view to prepare even while history is pending. A transcript
+ * already drawn before the cloud identified the chat stays in Detailed
+ * unless the reader chose a view for this chat. */
+export function useCourierViewPreference(
+  chatId: string,
+  enabled: boolean,
+): {
+  choice: ViewChoice | null;
+  preference: ViewChoice;
+} {
+  const choice = useCourierViewChoiceWhen(chatId, enabled);
+  const byDefault = useDefaultDetailedViewWhen(enabled && choice === null);
+  const cloudChat = use(PublishedCloudChatHistoryContext);
+  const drawnBefore = cloudChat?.chatId === chatId && cloudChat.drawnBefore;
+  return {
+    choice,
+    preference:
+      choice ?? (drawnBefore || byDefault ? "detailed" : "conversation"),
+  };
+}
+
 /**
  * Whether this chat shows the Detailed view on this device: the person's own
  * choice when they made one, even while its history is `pending`; else
@@ -339,16 +360,11 @@ function viewChoiceOf(
  * (`useIsCourierChat`), so a worker's chat is the same whatever this says.
  */
 export function useCourierDetailedView(chatId: string): boolean {
-  const choice = useCourierViewChoice(chatId);
-  const byDefault = useDefaultDetailedView();
+  const { choice, preference } = useCourierViewPreference(chatId, true);
   const history = useResolvedChatHistoryFact(chatId);
-  const cloudChat = use(PublishedCloudChatHistoryContext);
   if (history?.state === "unavailable") return false;
-  if (choice !== null) return choice === "detailed";
-  if (history?.state === "pending") return false;
-  if (cloudChat?.chatId === chatId && cloudChat.drawnBefore === true)
-    return true;
-  return byDefault;
+  if (history?.state === "pending" && choice === null) return false;
+  return preference === "detailed";
 }
 
 /**

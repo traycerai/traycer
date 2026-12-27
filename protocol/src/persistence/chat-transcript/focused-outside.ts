@@ -35,6 +35,18 @@ export function isOutsideRecord(record: UserRecord): boolean {
   return record.message.kind === "external";
 }
 
+export function isOutsideProse(
+  block: OpenContentBlock,
+): block is OpenTextBlock {
+  return (
+    block.type === "text" &&
+    block.providerNotice === null &&
+    block.browserSession === undefined &&
+    (block.parentBlockId ?? null) === null &&
+    block.text.trim() !== ""
+  );
+}
+
 /**
  * The last words among a slice's blocks, `null` for none: the bot's own, not a
  * provider's notice and not a subagent's.
@@ -42,15 +54,7 @@ export function isOutsideRecord(record: UserRecord): boolean {
 export function lastWords(
   blocks: readonly OpenContentBlock[],
 ): OpenTextBlock | null {
-  const last = blocks.findLast(
-    (block) =>
-      block.type === "text" &&
-      block.providerNotice === null &&
-      block.browserSession === undefined &&
-      (block.parentBlockId ?? null) === null &&
-      block.text.trim() !== "",
-  );
-  return last?.type === "text" ? last : null;
+  return blocks.findLast(isOutsideProse) ?? null;
 }
 
 export function lastWordsCopy(block: OpenTextBlock): OpenTextBlock {
@@ -68,9 +72,11 @@ export function lastWordsCopy(block: OpenTextBlock): OpenTextBlock {
   };
 }
 
-/** Whether the turn is not done with a request because of this block. */
-export function leavesOpenFacts(
+/** A send on another request does not keep this webhook open.
+ * A Focused copy keeps the evidence for every request (null). */
+export function leavesRequestOpen(
   block: OpenContentBlock,
+  request: string | null,
 ): block is CommandBlock | SubAgentBlock | ToolCallBlock {
   switch (block.type) {
     case "command":
@@ -80,7 +86,9 @@ export function leavesOpenFacts(
       return (
         block.status === "streaming" ||
         shellStillRuns(block) ||
-        (block.agentMessageSend ?? null) !== null
+        (block.agentMessageSend != null &&
+          (request === null ||
+            (block.answersEvent?.messageId ?? request) === request))
       );
     default:
       return false;

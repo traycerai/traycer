@@ -1,3 +1,4 @@
+import { outsideRows } from "./outside-activity";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -738,7 +739,7 @@ export function transcriptRowBodies(
 ): ReadonlyMap<string, TranscriptRowBody> {
   const memo = new RecordFingerprintMemo();
   const lookup = buildTranscriptRecordLookup(records.messages, records.events);
-  const blocks = blocksByIdFrom(records.messages);
+  const blocksOf = turnBlockLookup(lookup);
   return new Map(
     rows.map((row) => [
       row.rowId,
@@ -746,7 +747,7 @@ export function transcriptRowBodies(
         row.source,
         row.context,
         lookup,
-        blocks,
+        blocksOf(row.source),
         memo,
         undefined,
       ),
@@ -754,15 +755,30 @@ export function transcriptRowBodies(
   );
 }
 
-function blocksByIdFrom(
-  messages: readonly OpenMessage[],
-): ReadonlyMap<string, OpenContentBlock> {
-  const blocks = new Map<string, OpenContentBlock>();
-  for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    for (const block of message.blocks) blocks.set(block.blockId, block);
-  }
-  return blocks;
+const NO_BLOCKS: ReadonlyMap<string, OpenContentBlock> = new Map();
+
+// Harnesses can reuse a block id in a later turn. The complete projection
+// and a single fold unit must resolve it against the same assistant records.
+function turnBlockLookup(
+  lookup: TranscriptRecordLookup<OpenMessage, OpenChatEvent>,
+) {
+  const turns = new Map<string, ReadonlyMap<string, OpenContentBlock>>();
+  return (
+    source: TranscriptRowSource,
+  ): ReadonlyMap<string, OpenContentBlock> => {
+    if (source.kind !== "assistant-slice" && source.kind !== "steer")
+      return NO_BLOCKS;
+    const cached = turns.get(source.turnKey);
+    if (cached !== undefined) return cached;
+    const blocks = new Map<string, OpenContentBlock>();
+    for (const id of source.messageIds) {
+      const message = lookup.messagesById.get(id);
+      if (message?.role !== "assistant") continue;
+      for (const block of message.blocks) blocks.set(block.blockId, block);
+    }
+    turns.set(source.turnKey, blocks);
+    return blocks;
+  };
 }
 
 /**
@@ -873,7 +889,8 @@ export function buildRowSkeleton(
 ): readonly RowSkeletonEntry[] {
   const rows = projectTranscriptRows(input);
   const lookup = buildTranscriptRecordLookup(input.messages, input.events);
-  const blocksById = blocksByIdFrom(input.messages);
+  const blocksOf = turnBlockLookup(lookup);
+  const outside = outsideRows(lookup);
   const lastRowIndexByTurn = lastRowIndexByTurnKey(rows);
 
   return rows.map((row, index) =>
@@ -882,10 +899,11 @@ export function buildRowSkeleton(
       row.source.kind === "assistant-slice" &&
         lastRowIndexByTurn.get(row.source.turnKey) === index,
       lookup,
-      blocksById,
+      blocksOf(row.source),
       previewText,
       memo,
       undefined,
+      outside,
     ),
   );
 }
@@ -907,7 +925,8 @@ export function transcriptFoldUnitSkeleton(
   memo: RecordFingerprintMemo | null,
 ): readonly RowSkeletonEntry[] {
   const lookup = buildTranscriptRecordLookup(unit.messages, unit.events);
-  const blocksById = blocksByIdFrom(unit.messages);
+  const blocksOf = turnBlockLookup(lookup);
+  const outside = outsideRows(lookup);
   const ordered = [...unit.rows].sort((a, b) =>
     compareTranscriptRowOrder(a.order, b.order),
   );
@@ -924,10 +943,11 @@ export function transcriptFoldUnitSkeleton(
       row.descriptor,
       row === lastSlice,
       lookup,
-      blocksById,
+      blocksOf(row.descriptor.source),
       previewText,
       memo,
       suffix,
+      outside,
     ),
   );
 }
@@ -940,8 +960,14 @@ function skeletonEntryOf(
   previewText: TranscriptPreviewProjection,
   memo: RecordFingerprintMemo | null,
   suffix: SliceSuffix | undefined,
+  describeOutside: (
+    row: TranscriptRowDescriptor,
+    last: boolean,
+    blocks: ReadonlyMap<string, OpenContentBlock>,
+  ) => RowSkeletonEntry["outside"],
 ): RowSkeletonEntry {
   const { source } = row;
+  const outside = describeOutside(row, isLastOfTurn, blocksById);
   const human = isHumanUserRecord(source, lookup, blocksById);
   const preview =
     human.message === undefined || human.sentByAgent
@@ -967,6 +993,7 @@ function skeletonEntryOf(
     byteLength: body.byteLength,
     bodyDigest: body.bodyDigest,
     ...(preview === undefined ? {} : { preview }),
+    ...(outside === undefined ? {} : { outside }),
     ...(human.sentByAgent ? { sentByAgent: true } : {}),
     ...(reaction ? { personReaction: true } : {}),
     ...(usage === undefined ? {} : { usage }),

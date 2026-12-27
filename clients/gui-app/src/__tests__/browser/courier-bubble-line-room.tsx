@@ -187,8 +187,7 @@ const PANE_WIDTH = Number.parseInt(
  * `bindScope()`, so the bubbles stand drawn with no actions and gain them
  * all at once, as a conversation does when its chat is found.
  */
-const LATE_SCOPE =
-  new URLSearchParams(window.location.search).get("scope") === "late";
+const SCOPE = new URLSearchParams(window.location.search).get("scope");
 /**
  * `?blank=1`: a person's message with no text that the host has not stored,
  * which has nothing to copy and so no actions.
@@ -199,8 +198,7 @@ const BLANK_UNSTORED =
  * `?scope=none`: the list without a bot's conversation scope around it, as a
  * conversation whose messages draw no actions is.
  */
-const NO_SCOPE =
-  new URLSearchParams(window.location.search).get("scope") === "none";
+const NO_SCOPE = SCOPE === "none";
 /** `?react=1`: the person may react to the bot's messages, as on a host that takes reactions. */
 const REACT = new URLSearchParams(window.location.search).get("react") === "1";
 const CAPSULE_REACTIONS: CourierReactions = {
@@ -920,7 +918,12 @@ function bindChats(): void {
     },
   });
 }
-if (!LATE_SCOPE) bindChats();
+if (SCOPE === "late" || SCOPE === "readonly" || SCOPE === "unlisted") {
+  SESSION.store.setState({
+    chatRecordListReaders: 1,
+    chatRecordListAuthoritative: SCOPE === "unlisted",
+  });
+} else bindChats();
 
 if (SIDE_SCENE) {
   const tabId = useEpicCanvasStore
@@ -1148,7 +1151,7 @@ function Conversation(): ReactNode {
                 taskId={EPIC_ID}
                 chatId={CHAT_ID}
                 sessionHostId={HOST_ID}
-                messageInput
+                messageInput={SCOPE !== "readonly"}
                 loaded
                 messages={messages}
                 transcriptWindow={null}

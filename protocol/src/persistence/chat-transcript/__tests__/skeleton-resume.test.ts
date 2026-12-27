@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { rowSkeletonEntriesForLine } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   rowSkeletonEntrySchema,
-  rowSkeletonEntrySchemaV172,
+  rowSkeletonEntrySchemaV176,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -267,6 +267,7 @@ describe("cross-connection digests fail safe", () => {
       personReaction: { ...full, personReaction: true },
       usage: { ...full, usage: undefined },
       // Both absent from `full` and encoded only when present, like the flag.
+      outside: { ...full, outside: { kind: "end" } },
       focusedClass: { ...full, focusedClass: "drawn" },
       focusedExchangeAgentIds: { ...full, focusedExchangeAgentIds: ["bot-1"] },
     };
@@ -289,7 +290,7 @@ describe("cross-connection digests fail safe", () => {
       // only when present.
       costEstimated: { ...usage, costEstimated: true },
     };
-    expect(Object.keys(rowSkeletonEntrySchemaV172.shape).sort()).toEqual(
+    expect(Object.keys(rowSkeletonEntrySchemaV176.shape).sort()).toEqual(
       Object.keys(entryVariants).sort(),
     );
     expect(Object.keys(tokenUsageSchema.shape).sort()).toEqual(
