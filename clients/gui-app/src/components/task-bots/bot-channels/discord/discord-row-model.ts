@@ -139,7 +139,10 @@ export interface DiscordRowFacts {
   readonly failed: "add" | "remove" | null;
   /** The name that press gives the bot in the server. Null: its own. */
   readonly askedName: string | null;
-  /** The name of a rename that Discord may still be behind on. */
+  /**
+   * The name of a rename that Discord may still be behind on. Null once the
+   * person has chosen another name for this server since.
+   */
   readonly newName: string | null;
   /** The trip to Discord's page that was started for this row. */
   readonly attempt: ReturnView | null;
@@ -285,16 +288,16 @@ function live(
       menu: true,
     };
   // A refusal of an earlier name says nothing about the newest one.
-  if (
-    newName !== null &&
-    newName !== entry.name &&
-    newName !== state.nameTaken?.name
-  )
+  const taken =
+    newName === null || newName === state.nameTaken?.name
+      ? state.nameTaken
+      : null;
+  if (taken === null && newName !== null && newName !== entry.name)
     return RENAMING;
-  if (state.nameTaken !== null)
+  if (taken !== null)
     return {
       ...NOTHING,
-      ...nameTaken(state.nameTaken),
+      ...nameTaken(taken),
       renames: true,
       button: OPEN,
       menu: true,
@@ -350,6 +353,7 @@ function readOnly(state: DiscordRowState): DiscordRowState {
     ...NOTHING,
     status: state.status,
     note: state.note,
+    renames: state.renames,
     button: state.button?.press === "open" ? state.button : null,
   };
 }
@@ -404,6 +408,14 @@ export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
           : "Couldn't remove it. Try again.",
       ),
     };
+  // The list knows better what came of a name whose answer was lost.
+  if (
+    facts.failed === "add" &&
+    entry.state.kind === "live" &&
+    (state.suggestedName === null ||
+      entry.state.nameTaken?.name === facts.askedName)
+  )
+    return state;
   // The field is the way to ask again, and keeps what was typed.
   if (facts.failed === "add" && state.suggestedName !== null)
     return {

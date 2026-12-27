@@ -19,7 +19,10 @@ import {
 import { useDiscordPage } from "@/hooks/bot-connectors/use-discord-page";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import { useOpenLink } from "@/lib/links/open-link";
-import { useRecentBotRename } from "@/stores/task-bots/bot-rename-store";
+import {
+  useRecentBotRename,
+  type BotRename,
+} from "@/stores/task-bots/bot-rename-store";
 import {
   botInServer,
   discordRowState,
@@ -180,6 +183,10 @@ export function useDiscordRows(args: {
   const openLink = useOpenLink();
   const [picking, setPicking] = useState(false);
   const [opener, setOpener] = useState<HTMLElement | null>(null);
+  /** The rows that were given another name than that of a rename. */
+  const [named, setNamed] = useState<
+    readonly { readonly id: string; readonly over: BotRename }[]
+  >([]);
   const { attempt, busy, work } = connect;
   const trip = tripOf(attempt, bot);
   const listed = listedIn(read);
@@ -212,6 +219,11 @@ export function useDiscordRows(args: {
     name,
     onAnswered: null,
   });
+  const newName = (entry: BotInDiscord): string | null =>
+    rename === null ||
+    named.some(({ id, over }) => id === entry.id && over === rename)
+      ? null
+      : normalizeConnectorMentionName(rename.title);
   /** A bot keeps the name it was given in a server. */
   const again = (entry: BotInDiscord) =>
     request(
@@ -291,8 +303,7 @@ export function useDiscordRows(args: {
         pending,
         failed: mine?.state === "failed" ? mine.kind : null,
         askedName: askedName(entry),
-        newName:
-          rename === null ? null : normalizeConnectorMentionName(rename.title),
+        newName: newName(entry),
         attempt: onTrip ? attempt : null,
       });
       const heard = hearing.find(({ id }) => id === entry.id);
@@ -320,7 +331,11 @@ export function useDiscordRows(args: {
             : null,
         busy,
         press: (pressed) => press(entry, pressed),
-        addAs: (name) => connect.add(request(entry, name)),
+        addAs: (name) => {
+          if (rename !== null)
+            setNamed((now) => [...now, { id: entry.id, over: rename }]);
+          connect.add(request(entry, name));
+        },
         leave: () => leave(entry),
         anotherServer: (menu) => {
           if (servers.length === 0) {
