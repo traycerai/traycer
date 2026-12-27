@@ -78,6 +78,7 @@ interface Interval {
   id: string;
   day: number;
   parts: OutsidePart[];
+  replySearchAfter: number | null;
   complete: boolean;
 }
 interface Inputs {
@@ -201,6 +202,7 @@ interface Walk {
   after: TranscriptListRow | null;
   day: number;
   uncertain: boolean;
+  lastMixedGap: number;
 }
 
 // Across rows only the source identity survives splitting and hydration.
@@ -228,6 +230,7 @@ function addPart(walk: Walk, part: OutsidePart): void {
       id: activityId(day, lineAnchor(walk, part)),
       day,
       parts: [],
+      replySearchAfter: null,
       complete: !walk.uncertain,
     };
     // The gap can extend this interval, but cannot cross the next day boundary.
@@ -235,6 +238,8 @@ function addPart(walk: Walk, part: OutsidePart): void {
     walk.day = day;
     walk.order.push(walk.current);
   }
+  if (part.arrival?.replyable && walk.current.replySearchAfter === null)
+    walk.current.replySearchAfter = part.row.ordinal;
   walk.current.parts.push(part);
   if (part.arrival) walk.index.arrivals.set(part.arrival.messageId, part);
   if (part.post) recordDelivery(walk.index, part.post);
@@ -243,7 +248,14 @@ function addPart(walk: Walk, part: OutsidePart): void {
 function applyAction(walk: Walk, action: Action): void {
   if (!("kind" in action)) return addPart(walk, action);
   if (action.kind !== "quiet") {
-    if (action.kind === "gap" && walk.current) walk.current.complete = false;
+    if (action.kind === "gap") {
+      if (walk.current) walk.current.complete = false;
+      if (
+        action.row.kind === "placeholder" &&
+        action.row.entry?.outside?.kind === "mixed"
+      )
+        walk.lastMixedGap = Math.max(walk.lastMixedGap, action.row.ordinal);
+    }
     // Local sends can move on acknowledgement. They cut the line, but only
     // a stored boundary or the preceding line's last source can name its successor.
     walk.after =
@@ -749,6 +761,7 @@ function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
     after: null,
     day: 0,
     uncertain: false,
+    lastMixedGap: -1,
   };
   let superseded: ReadonlySet<string> | undefined;
   for (const decision of decisions) {
@@ -828,6 +841,7 @@ function reuseInterval(
   if (
     !previous ||
     previous.interval.complete !== item.complete ||
+    previous.interval.replySearchAfter !== item.replySearchAfter ||
     previous.interval.parts.length !== item.parts.length
   )
     return false;
@@ -1062,6 +1076,11 @@ function assemble(next: Revision, prior: Projection | null): Projection {
       output.rows.push(item);
       continue;
     }
+    if (
+      item.replySearchAfter !== null &&
+      item.replySearchAfter >= walk.lastMixedGap
+    )
+      item.replySearchAfter = null;
     const previous = prior?.intervals.get(item.id);
     const reusable =
       previous &&

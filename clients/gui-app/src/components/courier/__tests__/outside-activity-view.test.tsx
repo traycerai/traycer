@@ -122,6 +122,7 @@ function line(conversations: ReadonlyArray<Conversation>): ActivityLine {
     active: 0,
     failed,
     complete: true,
+    replySearchAfter: null,
   };
 }
 

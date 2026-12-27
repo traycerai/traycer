@@ -730,3 +730,37 @@ it.each([true, false])(
     ).toBe(true);
   },
 );
+
+it("checks only later mixed turns in idle batches while the activity is mounted", () => {
+  const chat = coldChat("focused", "bot", current, [3, 16, 23, 31, 42, 71]);
+  chat.prime(0, undefined);
+  chat.chunk(0, 80);
+  const release = chat.state().watchActivityReplies(10);
+  expect(chat.asked()).toEqual([]);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked()).toEqual([
+    [16, 16],
+    [23, 23],
+  ]);
+  expect(chat.state().transcriptReadsSettled).toBe(true);
+  const drop = chat.state().holdTranscriptOrdinal(7);
+  expect(chat.asked().at(-1)).toEqual([7, 7]);
+  release();
+  chat.answer(1);
+  chat.answer(2);
+  drop();
+  chat.answer(0);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked()).toHaveLength(3);
+  const detach = chat.state().watchActivityReplies(10);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked().slice(3)).toEqual([
+    [31, 31],
+    [42, 42],
+  ]);
+  chat.answer(4);
+  chat.answer(3);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked()).toHaveLength(5);
+  detach();
+});

@@ -37,6 +37,10 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { OutsideActivityTile } from "@/components/courier/outside-activity-tile";
+import { courierLocalDay } from "@/components/courier/courier-transcript-projection";
+import { activityId } from "@/components/courier/outside-fold-open";
+import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { SAMPLE_QUEUE } from "@/components/sample-workspace/sample-workspace-scene";
@@ -517,7 +521,33 @@ if (activity === "inline") {
     ),
   );
 }
-if (activity) {
+const distance = Number(PARAMS.get("distance"));
+if (distance) {
+  const arrival = priya("event", NEW_AT);
+  transcript = [
+    outsideRow({
+      ...arrival,
+      place: {
+        ...arrival.place,
+        name: "#customer-support-archive-for-the-quarter",
+      },
+    }),
+    ...Array.from({ length: distance }, (_, i) =>
+      userMessage(
+        "person-" + String(i),
+        "Question " + String(i),
+        NEW_AT + 1 + i,
+      ),
+    ),
+    outsideTurn("post", NEW_AT + 200, [
+      posted("confirm", NEW_AT + 201, "event"),
+      reply("send", NEW_AT + 202, null),
+    ]),
+    ...Array.from({ length: 100 }, (_, i) =>
+      userMessage("later-" + String(i), "Later " + String(i), NEW_AT + 300 + i),
+    ),
+  ];
+} else if (activity) {
   for (let i = 0; i < 11; i++)
     transcript.push(outsideRow(priya("prior-" + String(i), NEW_AT + 1000 + i)));
   transcript.push(
@@ -847,7 +877,7 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
         callbacks.onRange(rangeOf(ADDRESS, pagedChat(callbacks), request));
       if (activity) {
         reads.push([request.fromOrdinal, request.toOrdinal]);
-        const gap = transcript.length - 599;
+        const gap = distance ? distance + 1 : transcript.length - 599;
         if (request.fromOrdinal <= gap && request.toOrdinal >= gap) {
           sendGap = reply;
           return;
@@ -1149,11 +1179,29 @@ function RemountableTile() {
   );
 }
 
-const chatTileElement = resetHost ? (
-  <RemountableTile />
-) : (
-  tile(TILE_INSTANCE_ID)
-);
+function chatTile() {
+  if (activity === "restored")
+    return (
+      <OutsideActivityTile
+        epicId={EPIC_ID}
+        viewTabId={TASK.tabId}
+        node={makeOutsideActivityTileRef({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          hostId: HOST_ID,
+          ownerUserId: undefined,
+          courier: true,
+          filter: "all",
+          name: "Activity",
+          lineId: activityId(courierLocalDay(NEW_AT), ""),
+          day: courierLocalDay(NEW_AT),
+          place: null,
+        })}
+      />
+    );
+  return resetHost ? <RemountableTile /> : tile(TILE_INSTANCE_ID);
+}
+const chatTileElement = chatTile();
 
 let setTileHiddenState: ((hidden: boolean) => void) | null = null;
 

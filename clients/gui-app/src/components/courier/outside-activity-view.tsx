@@ -1,3 +1,4 @@
+import { useActivityReplies } from "./use-activity-replies";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
@@ -170,6 +171,7 @@ export function OutsideActivityView(props: {
     () => atPlace(props.line, node.place),
     [props.line, node.place],
   );
+  useActivityReplies(props.line?.replySearchAfter ?? null);
   const { instanceId } = node;
   const filter =
     node.filter === "failed" && line?.complete && !line.failed

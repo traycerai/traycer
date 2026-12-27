@@ -50,6 +50,7 @@ export interface ActivityLine {
   readonly active: number;
   readonly failed: number;
   readonly complete: boolean;
+  readonly replySearchAfter: number | null;
 }
 
 export interface Delivery {
@@ -197,6 +198,7 @@ interface Interval {
   id: string;
   day: number;
   parts: readonly OutsidePart[];
+  replySearchAfter: number | null;
   complete: boolean;
 }
 
@@ -315,7 +317,7 @@ function activityCounts(
 }
 
 export function activityLine(
-  { id, day, parts, complete }: Interval,
+  { id, day, parts, complete, replySearchAfter }: Interval,
   index: Delivery,
 ): ActivityLine {
   const { groups, places, kinds, posted, postsOnly } = collect(parts, index);
@@ -336,6 +338,8 @@ export function activityLine(
     providers,
     name: lineName(places, providers, postsOnly && complete, posted),
     ...totals,
+    replySearchAfter:
+      totals.answered === totals.count ? null : replySearchAfter,
     conversations,
     complete,
   };

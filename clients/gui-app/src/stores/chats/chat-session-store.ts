@@ -1,3 +1,4 @@
+import { activityReplyReads } from "./activity-reply-reads";
 import {
   activityPictures,
   releaseActivityPicture,
@@ -2950,6 +2951,7 @@ export interface ChatSessionState {
    * if it comes. A newest row the host called incomplete is asked for again too.
    */
   askAgainForMissingRows: () => void;
+  watchActivityReplies: (after: number) => () => void;
   /**
    * Asks for the next page of older rows of a Focused index ahead of the person,
    * while the loaded rows take less than `limitBytes`. It sends nothing while
@@ -9333,6 +9335,7 @@ function buildChatSessionStore(
       readonly speculative: boolean;
       readonly fillingSilentTail?: boolean;
       readonly foldedOpening?: boolean;
+      readonly backgroundAnswer?: boolean;
     }
     let inFlightHydrationRequest: HydrationRequest | null = null;
     // A required row can temporarily take over the wait for the final row.
@@ -9434,6 +9437,7 @@ function buildChatSessionStore(
       readonly sentAt: number;
       readonly connectionEpoch: number;
       readonly viewportRead: boolean;
+      readonly backgroundAnswer: boolean;
       /**
        * Whether a running turn caused this read. Told when it is sent: the turn
        * can add rows, or end, while the answer is on its way.
@@ -10053,6 +10057,15 @@ function buildChatSessionStore(
         ? recovery.range(id)
         : undefined;
 
+    // An answer search occupies a transport slot but cannot apply pressure
+    // to a viewport, suppress a scroll read or hold the first screen.
+    const readerHydrationEntry = (
+      id: string,
+      mark: HydrationRequestMark,
+      now: number,
+    ): RecoveryRangeEntry | undefined =>
+      mark.backgroundAnswer ? undefined : liveHydrationEntry(id, mark, now);
+
     const hasLiveHydrationRequests = (now: number): boolean => {
       for (const [id, mark] of hydrationRequestMarks) {
         if (liveHydrationEntry(id, mark, now) !== undefined) return true;
@@ -10087,7 +10100,7 @@ function buildChatSessionStore(
       let viewportCurrent = 0;
       let latestViewportSentAt: number | null = null;
       for (const [id, mark] of hydrationRequestMarks) {
-        const entry = liveHydrationEntry(id, mark, now);
+        const entry = readerHydrationEntry(id, mark, now);
         if (entry === undefined) continue;
         // Even an overtaken read occupies its slot until its reply arrives.
         // Reserve space for a jump and a tail read during a burst of writes.
@@ -10708,7 +10721,7 @@ function buildChatSessionStore(
         (fromOrdinal !== range.fromOrdinal || toOrdinal !== range.toOrdinal)
       )
         return null;
-      const entry = liveHydrationEntry(id, mark, now);
+      const entry = readerHydrationEntry(id, mark, now);
       if (
         entry === undefined ||
         entry.superseded === "all" ||
@@ -11435,6 +11448,7 @@ function buildChatSessionStore(
         sentAt: performance.now(),
         connectionEpoch,
         viewportRead,
+        backgroundAnswer: request.backgroundAnswer === true,
         followsRunningTurn:
           writingTurnId() !== null &&
           next.toOrdinal === transcriptTailEnd(transcriptWindow) &&
@@ -11516,6 +11530,7 @@ function buildChatSessionStore(
           ...requestMark,
           seq: ++mintedRangeSeq,
           viewportRead: evictedViewportRead,
+          backgroundAnswer: false,
           followsRunningTurn: evictedFollowTurn,
           sentAt: performance.now(),
           chargedTurnRounds: null,
@@ -11592,7 +11607,7 @@ function buildChatSessionStore(
         return false;
       const now = performance.now();
       for (const [id, mark] of hydrationRequestMarks) {
-        const read = liveHydrationEntry(id, mark, now);
+        const read = readerHydrationEntry(id, mark, now);
         if (
           read !== undefined &&
           id !== olderPage?.request.requestId &&
@@ -11732,6 +11747,33 @@ function buildChatSessionStore(
     const tellRefusedOlderPage = (requestId: string): void => {
       if (requestId === olderPage?.request.requestId) set({});
     };
+
+    const replyReads = activityReplyReads(() => {
+      const client = hydrationClient();
+      const { transcriptWindow, snapshotLoaded, transcriptReadsSettled } =
+        get();
+      if (
+        !client ||
+        !windowedLine ||
+        !snapshotLoaded ||
+        !transcriptReadsSettled ||
+        !mayReadOlderRows(transcriptWindow) ||
+        hydrationRequestMarks.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 2
+      )
+        return;
+      for (const at of replyReads.next(transcriptWindow)) {
+        const request: HydrationRequest = {
+          requestId: uuidv4(),
+          epoch: transcriptWindow.epoch,
+          range: { fromOrdinal: at, toOrdinal: at + 1 },
+          deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+          speculative: true,
+          backgroundAnswer: true,
+        };
+        awaitHydration(request);
+        sendHydrationRequest(client, request, null, false);
+      }
+    });
 
     const requestPlannedHydration = (): void => {
       if (!readsResting) sendPlannedHydration(true);
@@ -11910,7 +11952,10 @@ function buildChatSessionStore(
         ordinary === null ? nextPassiveFollowRange(transcriptWindow) : null;
       const planned =
         ordinary ?? passive?.range ?? planOlderHistory(transcriptWindow);
-      if (planned === null) return;
+      if (planned === null) {
+        replyReads.schedule();
+        return;
+      }
       const requiredRead = required.all.some(
         (ordinal) =>
           ordinal >= planned.fromOrdinal && ordinal < planned.toOrdinal,
@@ -19294,6 +19339,7 @@ function buildChatSessionStore(
         applyVisibleTranscriptRange(range);
       },
       askAgainForMissingRows,
+      watchActivityReplies: replyReads.watch,
       readOlderFocusedRows,
       transcriptReadsSettled: true,
 

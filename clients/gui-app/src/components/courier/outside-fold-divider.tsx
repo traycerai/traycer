@@ -1,3 +1,4 @@
+import { useActivityReplies } from "./use-activity-replies";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { useCourierChatScope } from "./courier-chat-scope";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -46,6 +47,7 @@ function phoneCountOrder(count: string): string {
 
 function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
   const { open, line } = item;
+  useActivityReplies(line.replySearchAfter);
   const setOpen = useSetActivityGroupOpen();
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
@@ -101,6 +103,15 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
                 </span>
               );
             })}
+            {line.complete &&
+            line.replySearchAfter !== null &&
+            !line.answered ? (
+              <span
+                aria-hidden
+                data-answer={`${formatCount(line.count)} answered`}
+                className="invisible hidden whitespace-nowrap before:content-[attr(data-answer)] @min-[42rem]/activity:inline-flex"
+              />
+            ) : null}
           </span>
         </span>
         <Chevron className="size-3 shrink-0" aria-hidden />
