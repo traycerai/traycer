@@ -186,6 +186,8 @@ export type ReconcileQueuePatch = {
  * needed to reconcile pending actions against a newly-received snapshot.
  */
 export type ReconcileSnapshotInput = {
+  /** A replacement stream can settle the old send even when access was lost. */
+  readonly mayResend?: boolean;
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -1267,6 +1269,9 @@ export function reconcileSnapshotChange(
     settledAcceptedActionIds: NO_SETTLED_ACCEPTED_IDS,
     confirmedAcceptedActions: {},
   };
+  // Only typed messages can be replayed. Remove this switch with typed replay.
+  const canResend = (pending: PendingChatAction) =>
+    input.mayResend !== false && pending.resent !== true;
   const afterPending = Object.values(input.pendingActions).reduce(
     (next, pending): ReconcileSnapshotPatch => {
       if (
@@ -1337,7 +1342,7 @@ export function reconcileSnapshotChange(
       // only go this way.
       if (pending.wireContent !== null || pending.restore === null) {
         const lost = next.lostSends ?? NO_LOST_SENDS;
-        if (pending.resent !== true) {
+        if (canResend(pending)) {
           const resent: PendingChatAction = {
             ...pending,
             resent: true,
@@ -2681,7 +2686,9 @@ export function settleObservedRestoreSlot(
 export function retransmittableRestoreActions(
   acceptedActions: Readonly<Record<string, AcceptedChatAction>>,
   connectionEpoch: number,
+  mayReplay: boolean,
 ): ReadonlyArray<AcceptedChatAction> {
+  if (!mayReplay) return [];
   return Object.values(acceptedActions)
     .filter(
       (action) =>
