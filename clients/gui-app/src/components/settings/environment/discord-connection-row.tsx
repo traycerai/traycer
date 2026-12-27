@@ -359,10 +359,14 @@ export function DiscordServerRow(props: DiscordServerProps): ReactNode {
                 data-connector-add=""
                 type="button"
                 variant="outline"
-                disabled={page.held || discord.busy}
-                onClick={(event) =>
-                  discord.addBot(server.serverId, event.currentTarget)
-                }
+                disabled={page.held}
+                // The picker can return focus before Discord answers.
+                aria-disabled={discord.busy || undefined}
+                className="aria-disabled:opacity-50"
+                onClick={(event) => {
+                  if (discord.busy) return;
+                  discord.addBot(server.serverId, event.currentTarget);
+                }}
               >
                 {COPY.addBot}
               </Button>

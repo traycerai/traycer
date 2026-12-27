@@ -993,6 +993,38 @@ describe("the bots to add to Discord", () => {
     await waitFor(() => expect(document.activeElement).toBe(addBot));
   });
 
+  it("returns to Add a bot when Discord refuses the name after the picker closes", async () => {
+    discord.join(ACME, 1, {});
+    discord.refusal = "name_taken";
+    const user = userEvent.setup();
+    const client = await mountPage("editor");
+    const release = client.hold("discord.add");
+    const row = await rowSaying(ONE);
+    within(row).getByRole("button", { name: "Add a bot" }).focus();
+    await user.keyboard("{Enter}");
+    const dialog = await opened("Which bot should be in Discord?");
+    const bot = await within(dialog).findByRole("button", {
+      name: /^Release Notes/u,
+    });
+    bot.focus();
+
+    // The dialog leaves the DOM before it gives focus back to the row.
+    const returned = Promise.withResolvers<void>();
+    row.addEventListener("focusin", () => returned.resolve(), { once: true });
+    await user.keyboard("{Enter}");
+    await returned.promise;
+
+    // A second Enter while Discord is answering cannot reopen the picker.
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    release();
+
+    const refused = await rowSaying("Acme HQ already has @Release Notes");
+    expect(document.activeElement).toBe(
+      within(refused).getByRole("button", { name: "Add a bot" }),
+    );
+  });
+
   it("leave focus in the row when the add fails", async () => {
     discord.join(ACME, 1, {});
     discord.fail("discord.add");
