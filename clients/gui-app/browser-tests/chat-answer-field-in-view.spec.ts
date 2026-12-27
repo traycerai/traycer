@@ -926,6 +926,73 @@ async function showTopEdge(page: Page, target: Locator, pixels: number) {
   await settle(page, 4);
 }
 
+test.describe("question shortcuts in the bots view", () => {
+  const botText = "Update 0, line 1.";
+  const options = "view=bots&botSends=1&question=choice";
+
+  for (const [sender, text] of [
+    ["bot", botText],
+    ["person", "Question 29:"],
+  ] as const) {
+    test(`a digit answers once after clicking a ${sender} message`, async ({
+      page,
+    }) => {
+      await open(page, options);
+      await ask(page, "q1");
+      const bubble = page
+        .locator("[data-courier-bubble-box]")
+        .filter({ hasText: text });
+      // The timestamp can cover the middle of a short paragraph. Click the first word.
+      await bubble.getByText(text).click({ position: { x: 8, y: 10 } });
+      await expect(bubble).toBeFocused();
+      const card = page.locator("[data-request-card]");
+      await expect(card).not.toHaveAttribute("data-settled");
+      await expect(
+        card.getByRole("button", { name: "Option B" }),
+      ).toBeInViewport();
+      await page.keyboard.press("2");
+      await expect(card).toHaveAttribute("data-settled", "");
+      const answers = await page.evaluate(() =>
+        window.__chatScrollProbe
+          .frameLog()
+          .filter((line) => line.endsWith("requestAnswer q1")),
+      );
+      expect(answers).toHaveLength(1);
+    });
+  }
+
+  test("a digit on a message action leaves the question alone", async ({
+    page,
+  }) => {
+    await open(page, options);
+    await ask(page, "q1");
+    const group = page
+      .locator("[data-courier-bubble-group]")
+      .filter({ hasText: botText });
+    const copy = group.getByRole("button", { name: "Copy text" });
+    await copy.focus();
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("2");
+    await expect(
+      page.getByRole("button", { name: "Option B" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("an unused digit on the interview card cannot answer a different question", async ({
+    page,
+  }) => {
+    await open(page, options + "&interview=1");
+    await ask(page, "q1");
+    const interview = page.getByTestId("interview-card");
+    await interview.focus();
+    await expect(interview).toBeFocused();
+    const choice = page.getByRole("button", { name: "Option B" });
+    await expect(choice).toBeInViewport();
+    await page.keyboard.press("2");
+    await expect(choice).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
 test.describe("numbered question rows", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
