@@ -2520,14 +2520,16 @@ for (const colorScheme of ["light", "dark"] as const) {
     for (const label of [name, account]) {
       await expect(label).toHaveCSS("text-overflow", "ellipsis");
       await expect(label).toHaveJSProperty("tabIndex", 0);
-      if (label === name) await label.hover();
-      else await label.focus();
-      await expect(page.getByRole("tooltip")).toHaveText(
-        await label.innerText(),
-      );
-      await page.keyboard.press("Escape");
+      const tooltip = page.getByRole("tooltip");
+      const fullText = await label.innerText();
+      await label.hover();
+      await expect(tooltip).toHaveText(fullText);
       await page.mouse.move(0, 0);
-      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      await expect(tooltip).toHaveCount(0);
+      await label.focus();
+      await expect(tooltip).toHaveText(fullText);
+      await page.keyboard.press("Escape");
+      await expect(tooltip).toHaveCount(0);
     }
     await expect(buttonIn(page, "atlassian", "1 bot")).toBeVisible();
     await expect(slack.getByText("Bot count unavailable")).toBeVisible();

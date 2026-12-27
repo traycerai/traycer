@@ -268,15 +268,17 @@ export function ConnectorText({
         )}
         ref={ref}
       >
-        {Array.from(text.matchAll(/\S+|\s+/gu), (part) =>
-          /[-/]/u.test(part[0]) ? (
-            <span key={part.index} className="whitespace-nowrap">
-              {part[0]}
-            </span>
-          ) : (
-            part[0]
-          ),
-        )}
+        {!/[-/]/u.test(text)
+          ? text
+          : Array.from(text.matchAll(/\S+|\s+/gu), (part) =>
+              /[-/]/u.test(part[0]) ? (
+                <span key={part.index} className="whitespace-nowrap">
+                  {part[0]}
+                </span>
+              ) : (
+                part[0]
+              ),
+            )}
       </Text>
     </TooltipWrapper>
   );
