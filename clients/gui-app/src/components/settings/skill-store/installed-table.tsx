@@ -41,10 +41,12 @@ const COLUMNS_UNDER_PROVIDERS: TableColumns = {
   count: 2,
 };
 
-/** The table, a line of its own under its search, beside which the computer's picker has room. */
+/** The table, a line of its own under its search, beside which the computer's picker has room. Without `skills` only what is `over` it stands. */
 export function InstalledTable(props: {
   readonly skills: readonly InstalledSkill[];
   readonly kept: KeptRowsView;
+  /** What stands under the search and over the table; null for nothing. */
+  readonly over: ReactNode;
 }): ReactNode {
   const table = useTableRows({
     rows: props.skills,
@@ -59,51 +61,57 @@ export function InstalledTable(props: {
   const heads = underProviders
     ? ["Skill", "Folder"]
     : ["Skill", "Found by", "Folder"];
+  const isEmpty = props.skills.length === 0;
   return (
     <>
-      <div className="flex min-w-0 basis-full flex-col gap-4 sm:flex-1">
-        <TableRowsTools
-          table={table}
-          searchLabel="Search installed skills"
-          beside={20.75}
-          countedAs={{ one: "skill", many: "skills" }}
-          after={null}
-        />
-      </div>
-      <div className="w-full">
-        <TableBox label="Installed skills" rowCount={table.rowCount}>
-          <div className="@max-xl/skills:sr-only">
-            <TableHeads columns={columns}>
-              {heads.map((head) => (
-                <span key={head} role="columnheader">
-                  {head}
-                </span>
-              ))}
-            </TableHeads>
-          </div>
-          {/* Narrow, only a screen reader has the heads, so the line over what comes first goes under the box's own. */}
-          <div className="@max-xl/skills:-mt-px">
-            <TableRowsBody
-              table={table}
-              columns={columns}
-              noneMatch="No skills match."
-              renderRow={(skill, rowIndex) => (
-                <InstalledRow
-                  key={skill.path}
-                  skill={skill}
-                  rowIndex={rowIndex}
-                  columns={columns}
-                  foundBy={
-                    underProviders ? null : (
-                      <FoundBy providers={skill.foundBy} />
-                    )
-                  }
-                />
-              )}
-            />
-          </div>
-        </TableBox>
-      </div>
+      {isEmpty ? null : (
+        <div className="flex min-w-0 basis-full flex-col gap-4 sm:flex-1">
+          <TableRowsTools
+            table={table}
+            searchLabel="Search installed skills"
+            beside={20.75}
+            countedAs={{ one: "skill", many: "skills" }}
+            after={null}
+          />
+        </div>
+      )}
+      {props.over}
+      {isEmpty ? null : (
+        <div className="w-full">
+          <TableBox label="Installed skills" rowCount={table.rowCount}>
+            <div className="@max-xl/skills:sr-only">
+              <TableHeads columns={columns}>
+                {heads.map((head) => (
+                  <span key={head} role="columnheader">
+                    {head}
+                  </span>
+                ))}
+              </TableHeads>
+            </div>
+            {/* Narrow, only a screen reader has the heads, so the line over what comes first goes under the box's own. */}
+            <div className="@max-xl/skills:-mt-px">
+              <TableRowsBody
+                table={table}
+                columns={columns}
+                noneMatch="No skills match."
+                renderRow={(skill, rowIndex) => (
+                  <InstalledRow
+                    key={skill.path}
+                    skill={skill}
+                    rowIndex={rowIndex}
+                    columns={columns}
+                    foundBy={
+                      underProviders ? null : (
+                        <FoundBy providers={skill.foundBy} />
+                      )
+                    }
+                  />
+                )}
+              />
+            </div>
+          </TableBox>
+        </div>
+      )}
     </>
   );
 }

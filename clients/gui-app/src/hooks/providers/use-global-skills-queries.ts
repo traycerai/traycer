@@ -20,16 +20,18 @@ export interface GlobalSkillsAsk {
 
 /**
  * The skills several providers read outside of projects, on the computer that
- * `client` addresses: an answer for each of `asks`, in their order.
+ * `client` addresses: an answer for each of `asks`, in their order. It is null
+ * where the computer can't tell which folder a provider would read: that is no
+ * failed read, and asking again gives the same.
  */
 export function useGlobalSkillsQueries(
   client: HostClient<HostRpcRegistry> | null,
   asks: readonly GlobalSkillsAsk[],
-): readonly HostQueryResult<SkillsListData>[] {
+): readonly HostQueryResult<SkillsListData | null>[] {
   return useHostQueriesWithResponseMap<
     HostRpcRegistry,
     "providers.list",
-    SkillsListData
+    SkillsListData | null
   >({
     client,
     cacheKeyIdentity: "global-skills",
@@ -46,7 +48,11 @@ export function useGlobalSkillsQueries(
       params.native?.account === undefined
         ? null
         : ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-    mapResponse: ({ response }) => mapProvidersListToSkills({ response }),
+    mapResponse: ({ response }) =>
+      response.native?.ok === false &&
+      response.native.code === "unsupported_scope"
+        ? null
+        : mapProvidersListToSkills({ response }),
     options: { staleTime: 30_000, poll: false },
   });
 }
