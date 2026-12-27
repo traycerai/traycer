@@ -14,9 +14,17 @@ export interface ListPlace {
   readonly list: number;
   /** Where the visible part starts, from the start of the list. */
   readonly top: number;
-  /** Where each row of Before ends, from the start of the list and in its order. */
-  readonly ends: ReadonlyMap<string, number>;
+  /** Each row of Before, from the start of the list and in its order. */
+  readonly rows: ReadonlyMap<string, RowPlace>;
 }
+
+interface RowPlace {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** Where names stand that never had a place. */
+const START: ListPlace = { view: 0, list: 0, top: 0, rows: new Map() };
 
 /** Hands that over to the lesson, whose list is another one. */
 export const ListPlaceContext =
@@ -46,19 +54,15 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
       isPlaced.current = false;
       return;
     }
-    const ends = endsOfRows(list);
-    const last = placeRef.current;
-    if (last !== null) {
-      const way = wayOfTopRow(last, ends);
-      if (!isPlaced.current) view.scrollTop = last.view;
-      // Untouched where nothing moved: a write ends a scroll that is under way.
-      if (!isPlaced.current || way !== 0) list.scrollTop = last.list + way;
-    } else if (!isPlaced.current) {
-      list.scrollTop = 0;
-    }
+    const rows = placesOfRows(list);
+    const last = placeRef.current ?? START;
+    const way = wayOfTopRow(last, rows);
+    if (!isPlaced.current) view.scrollTop = last.view;
+    // Untouched where nothing moved: a write ends a scroll that is under way.
+    if (!isPlaced.current || way !== 0) list.scrollTop = last.list + way;
     isPlaced.current = true;
     placeRef.current =
-      pairs === null ? null : { ...scrollOf(view, list), ends };
+      pairs === null ? null : { ...scrollOf(view, list), rows };
   }, [placeRef, pairs]);
   return {
     viewRef,
@@ -69,7 +73,7 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
       const last = placeRef?.current ?? null;
       if (placeRef === null || last === null || !isPlaced.current) return;
       if (view === null || list === null) return;
-      placeRef.current = { ...scrollOf(view, list), ends: last.ends };
+      placeRef.current = { ...scrollOf(view, list), rows: last.rows };
     },
   };
 }
@@ -77,7 +81,7 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
 function scrollOf(
   view: HTMLElement,
   list: HTMLElement,
-): Omit<ListPlace, "ends"> {
+): Omit<ListPlace, "rows"> {
   // A short window scrolls the view too, and the start of the list out of it.
   const hidden =
     view.getBoundingClientRect().top - list.getBoundingClientRect().top;
@@ -88,33 +92,40 @@ function scrollOf(
   };
 }
 
-function endsOfRows(list: HTMLElement): ReadonlyMap<string, number> {
-  const ends = new Map<string, number>();
+function placesOfRows(list: HTMLElement): ReadonlyMap<string, RowPlace> {
+  const rows = new Map<string, RowPlace>();
   for (const row of list.querySelectorAll<HTMLElement>("[data-old-row]")) {
-    ends.set(row.dataset.oldRow ?? "", endOf(row, list));
+    const start = startOf(row, list);
+    rows.set(row.dataset.oldRow ?? "", {
+      start,
+      end: start + row.offsetHeight,
+    });
   }
-  return ends;
+  return rows;
 }
 
 /** By the layout, not by the box on the screen: the window opens with a zoom. */
-function endOf(row: HTMLElement, list: HTMLElement): number {
-  let end = row.offsetHeight;
+function startOf(row: HTMLElement, list: HTMLElement): number {
+  let start = 0;
   let at: Element | null = row;
   while (at instanceof HTMLElement && at !== list) {
-    end += at.offsetTop;
+    start += at.offsetTop;
     at = at.offsetParent;
   }
-  return end;
+  return start;
 }
 
-/** How far the first row in sight has moved, or the next one that is left. */
+/**
+ * How far the start of the first row in sight has moved, or of the next one that
+ * is left. Its end tells less: a row on another step has another height.
+ */
 function wayOfTopRow(
   last: ListPlace,
-  ends: ReadonlyMap<string, number>,
+  rows: ReadonlyMap<string, RowPlace>,
 ): number {
-  for (const [chatId, end] of last.ends) {
-    const now = ends.get(chatId);
-    if (end > last.top && now !== undefined) return now - end;
+  for (const [chatId, { start, end }] of last.rows) {
+    const now = rows.get(chatId);
+    if (end > last.top && now !== undefined) return now.start - start;
   }
   return 0;
 }
