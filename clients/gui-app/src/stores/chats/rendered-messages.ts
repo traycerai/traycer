@@ -3405,10 +3405,16 @@ function inputSignature(
   users: ReadonlyMap<string, OpenUserMessage>,
 ): string {
   if (!first) return "";
-  const message = users.get(first)?.message;
-  if (!message || message.kind !== "external" || message.webhook?.test)
+  const record = users.get(first);
+  const message = record?.message;
+  if (
+    !message ||
+    message.kind !== "external" ||
+    message.webhook?.test ||
+    record.providerHistory === "excluded"
+  )
     return "";
-  return first;
+  return JSON.stringify([first, message.note?.kind]);
 }
 
 function renderPersistedAssistantMessageTurn(
@@ -3966,14 +3972,15 @@ function activityInputs(
   homed: boolean,
 ): ChatMessageModel["outsideInputs"] {
   const first = input.first;
+  const origins = homed
+    ? outsideBlockRows(input.turnKey, blocks, plan)
+    : undefined;
+  // The first message can still be cold when a later child moves across a steer.
   if (
     first === null ||
     input.userMessagesById.get(first)?.message.kind !== "external"
   )
-    return undefined;
-  const origins = homed
-    ? outsideBlockRows(input.turnKey, blocks, plan)
-    : undefined;
+    return origins ? { origins, byRow: new Map() } : undefined;
   const facts = outsideTurnInputs(first, blocks, input.userMessagesById, plan);
   const byRow = new Map<string, { outsideOnly: boolean; target?: string }>();
   for (const [chunkIndex, fact] of facts)

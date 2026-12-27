@@ -15,12 +15,14 @@ import {
   outsideRow,
   ownerRow,
   post,
+  reply,
   priya,
   turn,
   type Drawn,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
 import {
   alert,
+  steer,
   requestRow,
 } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
@@ -146,6 +148,63 @@ describe("mixed connector activity intervals", () => {
     expect(visible).toMatchObject([
       { id: "helper", kind: "subagent", children: [{ id: "check" }] },
     ]);
+  });
+
+  it("keeps a helper send visible after a person steers while the original arrival is cold", () => {
+    const drawn = drawWorker(
+      [
+        turn("worker", DAY_ONE, [
+          call("helper", DAY_ONE),
+          steer("redirect", DAY_ONE + 1),
+          {
+            ...reply("after-person", DAY_ONE + 2, null),
+            reading: "skippable",
+            parentBlockId: "helper",
+          },
+        ]),
+        ownerRow("redirect", DAY_ONE + 1),
+      ],
+      [],
+    );
+    const rows = drawn.listed.map((row, ordinal) =>
+      row.kind === "hydrated" ? { ...row, ordinal } : row,
+    );
+    const parent = rows.find(
+      (row) =>
+        row.kind === "hydrated" &&
+        row.model.segments.some((segment) => segment.id === "helper"),
+    );
+    if (!parent || parent.kind !== "hydrated")
+      throw new Error("expected a helper card");
+    const [base] = buildRowSkeleton(
+      {
+        messages: [outsideRow(priya("cold", DAY_ONE - 1))],
+        events: [],
+        activeTurnId: null,
+        chatId: "chat-1",
+      },
+      transcriptPreviewProjection,
+      null,
+    );
+    const skeleton: RowSkeletonEntry[] = rows.map((row) => ({
+      ...base,
+      rowId: row.key,
+      outside: { kind: "mixed", outsideOnly: row.key === parent.key },
+    }));
+    const folded = foldOutsideActivity({
+      rows,
+      skeleton,
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    expect(folded.targets.has("helper")).toBe(true);
+    expect(
+      folded.rows.flatMap((row) =>
+        row.kind === "hydrated"
+          ? row.model.segments.map((segment) => segment.id)
+          : [],
+      ),
+    ).toContain("after-person");
   });
 
   it("keeps a worker's parent message visible without ending outside activity", () => {
