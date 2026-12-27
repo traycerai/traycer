@@ -41,7 +41,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
+import { OfficeFloor } from "@/components/epic-canvas/comm-graph/__tests__/office-floor";
+import {
+  ControllableIntersectionObserver,
+  installCanvasRuntime,
+  resetIntersectionObservers,
+  setIntersecting,
+} from "@/components/epic-canvas/comm-graph/__tests__/office-floor-fixture";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   chatProjection,
   coolAllEpics,
@@ -53,10 +60,8 @@ import {
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import * as OfficePixelArt from "@/lib/comm-graph/office/office-pixel-art";
 import type { OfficeSpriteRef } from "@/lib/comm-graph/office/office-types";
-import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { chatMascot } from "@/lib/task-bots/mascot-mark";
-import type { CommGraphTileViewState } from "@/stores/epics/canvas/types";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type { TileFindAdapter } from "@/stores/tile-find";
@@ -82,123 +87,6 @@ const UPDATED_LOOK: ChatAppearance = {
   accessory: "halo",
 };
 
-const OFFICE_VIEW: CommGraphTileViewState = {
-  x: 0,
-  y: 0,
-  zoom: 1.8,
-  mode: "office",
-  officeView: "floor",
-  officeAutoView: null,
-  officeAutoGeneration: null,
-  officeCameraView: "floor",
-  officeCamera: null,
-};
-
-type ObserverEntryLike = { readonly isIntersecting: boolean };
-type ObserverCallback = (entries: ReadonlyArray<ObserverEntryLike>) => void;
-let activeObserverCallbacks: Array<ObserverCallback> = [];
-
-class ControllableIntersectionObserver {
-  private readonly callback: ObserverCallback;
-  constructor(callback: ObserverCallback) {
-    this.callback = callback;
-    activeObserverCallbacks.push(callback);
-  }
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {
-    activeObserverCallbacks = activeObserverCallbacks.filter(
-      (registered) => registered !== this.callback,
-    );
-  }
-  takeRecords(): ReadonlyArray<ObserverEntryLike> {
-    return [];
-  }
-}
-
-function setIntersecting(value: boolean): void {
-  act(() => {
-    for (const callback of activeObserverCallbacks) {
-      callback([{ isIntersecting: value }]);
-    }
-  });
-}
-
-function noop2dContext(): unknown {
-  const backing: Record<string, unknown> = {};
-  return new Proxy(backing, {
-    get(_target, prop) {
-      if (typeof prop === "symbol") return undefined;
-      if (prop === "measureText") {
-        return (text: string) => ({ width: text.length * 6 });
-      }
-      if (prop === "createImageData") {
-        return (width: number, height: number) => ({
-          data: new Uint8ClampedArray(width * height * 4),
-          width,
-          height,
-        });
-      }
-      if (prop === "canvas") return document.createElement("canvas");
-      if (prop in backing) return backing[prop];
-      return () => undefined;
-    },
-    set(_target, prop, value) {
-      if (typeof prop === "string") backing[prop] = value;
-      return true;
-    },
-  });
-}
-
-function stubGetContext(factory: () => unknown): () => void {
-  const original = Object.getOwnPropertyDescriptor(
-    HTMLCanvasElement.prototype,
-    "getContext",
-  );
-  Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
-    configurable: true,
-    value: factory,
-  });
-  return () => {
-    if (original === undefined) {
-      Reflect.deleteProperty(HTMLCanvasElement.prototype, "getContext");
-      return;
-    }
-    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", original);
-  };
-}
-
-function installCanvasRuntime(): {
-  step: () => void;
-  restore: () => void;
-} {
-  const context = noop2dContext();
-  const restoreGetContext = stubGetContext(() => context);
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-    () => new DOMRect(0, 0, 1040, 700),
-  );
-  let nextId = 0;
-  const callbacks = new Map<number, FrameRequestCallback>();
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    nextId += 1;
-    callbacks.set(nextId, callback);
-    return nextId;
-  });
-  vi.stubGlobal("cancelAnimationFrame", (id: number) => callbacks.delete(id));
-  let now = performance.now();
-  return {
-    step: () => {
-      act(() => {
-        now += 100;
-        const pending = [...callbacks.values()];
-        callbacks.clear();
-        for (const callback of pending) callback(now);
-      });
-    },
-    restore: restoreGetContext,
-  };
-}
-
 function makeAgent(
   id: string,
   name: string,
@@ -222,7 +110,7 @@ function makeAgent(
 let restoreCanvas: (() => void) | null = null;
 
 beforeEach(() => {
-  activeObserverCallbacks = [];
+  resetIntersectionObservers();
   vi.stubGlobal("IntersectionObserver", ControllableIntersectionObserver);
 });
 
@@ -237,6 +125,38 @@ afterEach(() => {
   useCommGraphTimelineStore.setState({ stateByEpicId: {} });
   useAppLocalNotificationsStore.setState({ byId: {} });
 });
+
+/** The office floor over `agents`, and the characters each frame draws. */
+function renderOffice(
+  handle: OpenEpicStoreHandle,
+  agents: ReadonlyArray<CommGraphAgentNode>,
+) {
+  const runtime = installCanvasRuntime();
+  restoreCanvas = runtime.restore;
+
+  const drawnCharacters: OfficeSpriteRef[] = [];
+  vi.spyOn(OfficePixelArt, "drawOfficeSprite").mockImplementation(
+    (_ctx, ref) => {
+      if (ref.name === "character") {
+        drawnCharacters.push(ref);
+      }
+    },
+  );
+
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  const { unmount } = render(
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={handle}>
+        <OfficeFloor epicId={EPIC_ID} agents={agents} />
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>,
+  );
+
+  return { unmount, runtime, drawnCharacters };
+}
 
 describe("CommGraphOfficeCanvas bot mascots", () => {
   it("attaches saved bot mascots only to host-compatible bots, keeps threads and workers humanoid, and repaints live on appearance updates with one store listener", () => {
@@ -269,65 +189,13 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
     ]);
 
     const storeWatch = watchStoreListeners(handle);
-    const runtime = installCanvasRuntime();
-    restoreCanvas = runtime.restore;
-
-    const drawnCharacters: OfficeSpriteRef[] = [];
-    vi.spyOn(OfficePixelArt, "drawOfficeSprite").mockImplementation(
-      (_ctx, ref) => {
-        if (ref.name === "character") {
-          drawnCharacters.push(ref);
-        }
-      },
-    );
-
     const agents: ReadonlyArray<CommGraphAgentNode> = [
       makeAgent(BOT_ID, "Blue Cat Bot", HOST_ID, null),
       makeAgent(THREAD_ID, "Design thread", HOST_ID, BOT_ID),
       makeAgent(WORKER_ID, "Test worker", HOST_ID, BOT_ID),
       makeAgent(MISMATCH_BOT_ID, "Moved bot", HOST_ID, null),
     ];
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    const { unmount } = render(
-      <QueryClientProvider client={queryClient}>
-        <EpicSessionContext.Provider value={handle}>
-          <CommGraphOfficeCanvas
-            epicId={EPIC_ID}
-            tileInstanceId="comm-graph-office-bot-mascots"
-            position={null}
-            agents={agents}
-            epicAgents={agents}
-            placedEvents={[]}
-            asOfEvents={[]}
-            agentIds={new Set(agents.map((entry) => entry.id))}
-            events={[]}
-            hosts={[]}
-            initialHistoryCaughtUp
-            playing={false}
-            pulse={null}
-            pulseKey={null}
-            modeToggle={null}
-            view={OFFICE_VIEW}
-            officeView={OFFICE_VIEWS.floor}
-            ready
-            onRegisterFlush={vi.fn()}
-            viewPicker={null}
-            onCameraChange={vi.fn()}
-            canOpenAgentForEvent={() => true}
-            canJump={() => false}
-            onJump={vi.fn()}
-            canJumpToSender={() => false}
-            onJumpToSender={vi.fn()}
-            canJumpToCreated={() => false}
-            onJumpToCreated={vi.fn()}
-            onOpenAgent={vi.fn()}
-          />
-        </EpicSessionContext.Provider>
-      </QueryClientProvider>,
-    );
+    const { unmount, runtime, drawnCharacters } = renderOffice(handle, agents);
 
     setIntersecting(true);
     runtime.step();
@@ -374,5 +242,22 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
 
     unmount();
     expect(storeWatch.listeners()).toBe(0);
+  });
+
+  it("draws a bot known only by its card with the mascot its id gives", () => {
+    const handle = warmTask(EPIC_ID, []);
+    const { drawnCharacters, runtime } = renderOffice(handle, [
+      {
+        ...makeAgent("card-bot", "Carded bot", HOST_ID, null),
+        card: { kind: "bot" },
+      },
+    ]);
+
+    setIntersecting(true);
+    runtime.step();
+
+    expect(drawnCharacters.map((ref) => ref.appearance?.botMascot)).toEqual([
+      chatMascot("card-bot", null),
+    ]);
   });
 });

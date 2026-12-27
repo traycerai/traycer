@@ -7,6 +7,10 @@ import {
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { dropCommGraphRowOpenKeys } from "@/stores/epics/comm-graph-row-open-store";
+import {
+  commGraphEpicIdsWithPendingSteps,
+  dropCommGraphPendingSteps,
+} from "@/stores/epics/comm-graph-timeline-store";
 
 const DETACHED_CLOUD_MANAGER_LIMIT = 3;
 export type CommGraphCloudSubscriptionClaim = object;
@@ -72,12 +76,14 @@ function disposeEveryEntry(): void {
 /**
  * Every feed ends with its era, whoever still has it open. One that waited for
  * its last reader could dial its next host with the new account's sign-in, from
- * the place the old account had read up to.
+ * the place the old account had read up to. A step that waited for its messages
+ * is not one through the new account's.
  */
 useAuthStore.subscribe((state) => {
   const userId = accountUserId(state);
   if (userId === useAccountEra.getState().userId) return;
   disposeEveryEntry();
+  commGraphEpicIdsWithPendingSteps().forEach(dropCommGraphPendingSteps);
   useAccountEra.setState({ userId }, true);
 });
 

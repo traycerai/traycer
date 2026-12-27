@@ -170,4 +170,54 @@ test.describe("communication graph message panel", () => {
 
     await expectRowAt(list, place);
   });
+
+  test.describe("too low for a header", () => {
+    // Under the 8.75rem where the title stands in the list, above the rows.
+    test.use({ viewport: { width: 1280, height: 130 } });
+
+    test("keeps the row under the title where it was as older rows are drawn", async ({
+      page,
+    }) => {
+      const list = await openPanel(page);
+      await list.evaluate((element) => {
+        element.style.overflowAnchor = "none";
+      });
+      const title = list.locator("[data-comm-graph-list-note]");
+      await expect(title).toHaveCount(1);
+
+      const { before, after } = await rowNumbered(list, 151).evaluate(
+        async (row) => {
+          const element = row.parentElement;
+          if (element === null) throw new Error("the row is in no list");
+          const read = () => ({
+            top:
+              row.getBoundingClientRect().top -
+              element.getBoundingClientRect().top,
+            rowsBefore: Array.from(element.children).indexOf(row),
+          });
+          element.scrollTop = 0;
+          // The scroll event, which draws, comes after this reading.
+          const first = read();
+          await new Promise<void>((resolve) => {
+            const observer = new MutationObserver(() => {
+              const older = element.querySelector(
+                '[data-testid="comm-graph-detail-row-host-a-51"]',
+              );
+              if (older === null) return;
+              observer.disconnect();
+              resolve();
+            });
+            observer.observe(element, { childList: true });
+          });
+          return { before: first, after: read() };
+        },
+      );
+
+      // The premise: the title stood above the row, then the older rows did too.
+      expect(before.rowsBefore).toBe(1);
+      expect(before.top).toBeGreaterThan(0);
+      expect(after.rowsBefore).toBe(101);
+      expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
+    });
+  });
 });
