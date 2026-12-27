@@ -1,3 +1,8 @@
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { afterEach, expect, it } from "vitest";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
@@ -17,6 +22,8 @@ import {
 } from "@/stores/chats/__tests__/request-test-support";
 
 afterEach(() => {
+  resetNegotiatedManifests();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
   getChatSessionRegistry().disposeAll();
   coolAllEpics();
 });
@@ -145,4 +152,56 @@ it("uses the matching loaded message or its service for hits from an old host", 
       withKnownWriters({ ...match, ownerUserId: "other" }, hostId).best,
     ).short,
   ).toBe("Message");
+});
+
+it("keeps You only for the signed-in person's own ordinary hits from 1.3", () => {
+  const { epicId, chatId, userId } = REQUEST_IDS;
+  const hostId = "host-a";
+  recordNegotiatedHostManifest(hostId, {
+    "chat.search": { major: 1, minor: 3 },
+  });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId, username: userId },
+  });
+  const best: ChatSearchMessageMatch["best"] = {
+    messageId: "cold",
+    tier: "user",
+    interAgent: false,
+    createdAt: 1,
+    truncated: false,
+    snippet: { text: "hello", highlights: [] },
+  };
+  const match: ChatSearchMessageMatch = {
+    epicId,
+    chatId,
+    ownerUserId: userId,
+    title: "Personal",
+    lifecycleState: "active",
+    updatedAt: 1,
+    mark: { chatKind: "agent", bot: null },
+    matchCount: 2,
+    best,
+    messages: [best, { ...best, messageId: "via-agent", interAgent: true }],
+  };
+  const label = (group: ChatSearchMessageMatch) =>
+    chatSearchRoleLabels(withKnownWriters(group, hostId).best).short;
+  expect(label(match)).toBe("You");
+  expect(
+    withKnownWriters(match, hostId).messages.map(
+      (hit) => chatSearchRoleLabels(hit).short,
+    ),
+  ).toEqual(["You", "Other agent"]);
+  expect(label({ ...match, ownerUserId: "shared-owner" })).toBe("Message");
+  expect(label({ ...match, mark: { chatKind: "bot", bot: null } })).toBe(
+    "Message",
+  );
+  expect(label({ ...match, mark: { chatKind: "thread", bot: null } })).toBe(
+    "Message",
+  );
+  expect(label({ ...match, mark: null })).toBe("Message");
+  recordNegotiatedHostManifest(hostId, {
+    "chat.search": { major: 1, minor: 4 },
+  });
+  expect(label(match)).toBe("Message");
 });
