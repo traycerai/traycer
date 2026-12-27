@@ -209,7 +209,9 @@ class ChatPartReceiver implements ChatPartReservation {
         this.generation = generation;
       }
       const p = begin.purpose;
-      this.issued = Math.max(this.issued, "through" in p ? p.through : p.at);
+      if (p.type === "snapshot") this.issued = p.through;
+      else if (p.type !== "opening")
+        this.issued = Math.max(this.issued, "through" in p ? p.through : p.at);
       let free = this.destination.capacity - this.holdings.bytes;
       for (const active of this.transfers.values())
         free -= active.assembly.begin.bytes;

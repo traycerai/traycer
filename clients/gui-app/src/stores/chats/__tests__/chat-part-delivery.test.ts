@@ -399,7 +399,17 @@ it("progress of the skeleton cannot extend the summary deadline", () => {
     vi.advanceTimersByTime(54000);
     seq[0]();
     vi.advanceTimersByTime(54000);
-    expect(session.framesOfKind("resnapshot")).toHaveLength(1);
+    for (const emit of seq.slice(1)) {
+      emit();
+      vi.advanceTimersByTime(2000);
+      expect(session.framesOfKind("resnapshot")).toHaveLength(1);
+    }
+    vi.advanceTimersByTime(300000 - 108000 - 2000 * (seq.length - 1));
+    expect(session.framesOfKind("resnapshot")).toHaveLength(2);
+    vi.advanceTimersByTime(200000);
+    expect(session.framesOfKind("resnapshot")).toHaveLength(3);
+    vi.advanceTimersByTime(500000);
+    expect(session.framesOfKind("resnapshot")).toHaveLength(3);
   } finally {
     vi.useRealTimers();
   }

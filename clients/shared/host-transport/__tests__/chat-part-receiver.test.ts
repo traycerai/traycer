@@ -6,6 +6,7 @@ import {
 } from "../chat-part-receiver";
 import {
   IDS,
+  OPENING,
   noopCallbacks,
   StubStreamSession,
   stubClientAtVersion,
@@ -363,30 +364,48 @@ it("repeats a lost release with no further traffic and frees space only after re
     vi.useRealTimers();
   }
 });
-it("retires an incomplete opening before looking up the same transfer number in the authorized generation", () => {
-  const c = client(true);
-  const preview = parts(1, { type: "opening", at: 0 }, [
-    { slot: 1, held: false, bytes: encoder.encode("{}") },
-  ]);
-  for (const f of preview.frames.slice(0, 2))
-    c.receive(
-      {
-        kind: "turnData",
-        attempt: 1,
-        generation: 2,
-        hasBinaryPayload: true,
-        packet: f.packet,
-      },
-      f.bytes,
-    );
-  expect(c.controls()).toContainEqual(
-    expect.objectContaining({ type: "receipt", generation: 2 }),
-  );
-  c.bootstrap();
-  expect(c.committed).toEqual(["snapshot"]);
-  expect(c.restart).not.toHaveBeenCalled();
-  c.chat.close();
-});
+it.each([true, false])(
+  "starts a quiet generation after preview transfer id reuse (complete %s)",
+  (complete) => {
+    vi.useFakeTimers();
+    try {
+      const c = client(true);
+      const preview = parts(1, { type: "opening", at: 7 }, [
+        {
+          slot: 1,
+          held: false,
+          bytes: encoder.encode(JSON.stringify(OPENING)),
+        },
+      ]);
+      for (const f of complete ? preview.frames : preview.frames.slice(0, 2))
+        c.receive(
+          {
+            kind: "turnData",
+            attempt: 1,
+            generation: 2,
+            hasBinaryPayload: true,
+            packet: f.packet,
+          },
+          f.bytes,
+        );
+      expect(c.controls()).toContainEqual(
+        expect.objectContaining({ type: "receipt", generation: 2 }),
+      );
+      c.bootstrap();
+      vi.advanceTimersByTime(100001);
+      expect(c.controls()).not.toContainEqual(
+        expect.objectContaining({ type: "repeatState" }),
+      );
+      expect(c.committed).toEqual(
+        complete ? ["openingTranscript", "snapshot"] : ["snapshot"],
+      );
+      expect(c.restart).not.toHaveBeenCalled();
+      c.chat.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 it("closes all timers before requesting one new attachment on refusal", () => {
   vi.useFakeTimers();
   try {

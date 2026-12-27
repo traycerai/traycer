@@ -9711,10 +9711,9 @@ function buildChatSessionStore(
      * resnapshot is idempotent, and the snapshot it produces closes the entry
      * whichever request it answers.
      */
-    const requestResnapshotOnceForEpoch = (epoch: number): void => {
+    const requestResnapshotOnceForEpoch = (epoch: number): boolean => {
       const client = streamClient;
-      if (client === null) return;
-      if (!recovery.openResnapshot(epoch)) return;
+      if (client === null || !recovery.openResnapshot(epoch)) return false;
       clearResnapshotRequestTimer();
       resnapshotRequestTimer = window.setTimeout(() => {
         resnapshotRequestTimer = null;
@@ -9745,6 +9744,7 @@ function buildChatSessionStore(
         });
       }, readWait());
       client.requestResnapshot();
+      return true;
     };
 
     /**
@@ -9991,6 +9991,9 @@ function buildChatSessionStore(
         return;
       }
       const epoch = get().transcriptWindow.epoch;
+      // The open repair owns the timeout. Otherwise a still-expired summary
+      // re-arms on every skeleton fragment and exhausts the entire budget.
+      if (partLease && recovery.hasOpenResnapshot(epoch)) return;
       streamCompletionTimer = window.setTimeout(
         () => {
           streamCompletionTimer = null;
@@ -9999,6 +10002,11 @@ function buildChatSessionStore(
           // nothing about the one it is in now.
           if (get().transcriptWindow.epoch !== epoch) return;
           if (!chunkedDeliveryIncomplete()) return;
+          if (
+            partLease &&
+            (streamClient === null || recovery.hasOpenResnapshot(epoch))
+          )
+            return;
           const spent =
             watchdogRestreamsForEpoch?.epoch === epoch
               ? watchdogRestreamsForEpoch.count
@@ -10013,8 +10021,12 @@ function buildChatSessionStore(
             recovery.abandonEpochRecovery(epoch);
             return;
           }
-          watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
-          requestResnapshotOnceForEpoch(epoch);
+          if (!partLease) {
+            watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
+            requestResnapshotOnceForEpoch(epoch);
+          } else if (requestResnapshotOnceForEpoch(epoch)) {
+            watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
+          }
         },
         partWait(input.channel, input.restartDeadline),
       );
