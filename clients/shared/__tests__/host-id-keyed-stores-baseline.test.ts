@@ -362,6 +362,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "The control plane's answer to this person's destroy of a sandbox, written over that host's directory row; not a host process's answer. The first refresh started after the note retires it, and a commit under another identity drops it",
   },
+  "gui-app/src/lib/host/host-door-observer.ts::admissionListeners": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Listeners of closed chats waiting for their computer to admit them again; holds no answer. A listener leaves when its chat reopens, changes or unmounts, and the last one takes the host's entry with it. It runs only for the current process of the host, and the chat then checks the signed-in person and its lease itself",
+  },
   "gui-app/src/lib/host/host-door-retry.ts::rebuildOwners": {
     class: "NOT-AN-ANSWER",
     reason: "Retry listeners; holds no answer",
