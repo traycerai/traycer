@@ -1144,9 +1144,15 @@ function projectSegment(
     case "text":
       return projectText(segment, decision.unpostedTexts);
     case "interview":
-      return isSettledQuestion(segment) ? [segment] : [];
+      return isSettledQuestion(segment) ||
+        waitsOnPerson(segment, decision.judging)
+        ? [segment]
+        : [];
     case "approval":
-      return isDecidedApproval(segment) ? [segment] : [];
+      return isDecidedApproval(segment) ||
+        waitsOnPerson(segment, decision.judging)
+        ? [segment]
+        : [];
     case "file_change":
       return segment.request === undefined ? [] : [segment];
     case "error":
@@ -1285,7 +1291,8 @@ function projectPersonSend(
   segment: ToolSegment,
   message: PersonMessage,
 ): ReadonlyArray<MessageSegment> {
-  if (!isReplySend(message, false)) return [];
+  if (!isReplySend(message, false))
+    return segment.status === "errored" ? [segment] : [];
   const sent = answering(
     quoting(
       timed(
@@ -1293,7 +1300,9 @@ function projectPersonSend(
           id: segment.id,
           kind: "text",
           markdown: message.text,
-          ...(segment.reading === undefined ? {} : {reading: segment.reading}),
+          ...(segment.reading === undefined
+            ? {}
+            : { reading: segment.reading }),
           isStreaming: false,
           ...(message.externalReply === undefined
             ? {}

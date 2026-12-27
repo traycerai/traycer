@@ -21,27 +21,9 @@ export function outsideTurnEvents(
     return NO_TURN_EVENTS;
   }
   const events = new Map<string, ReadonlyArray<string>>();
-  let turnKey: string | null = null;
-  // `null` once the turn holds a message that is not from outside.
-  let held: ReadonlyArray<string> | null = NO_EVENTS;
-  let arrived: ChatMessage[] = [];
   for (const message of messages) {
-    if (
-      message.role === "user" &&
-      message.externalMessage?.note?.kind !== "events_ended"
-    ) {
-      arrived.push(message);
-    }
-    if (message.role !== "assistant") continue;
-    const key = assistantRowTurnKey(message.id);
-    if (key === null || key !== turnKey) held = NO_EVENTS;
-    turnKey = key;
-    if (arrived.some(({ externalMessage }) => externalMessage === undefined)) {
-      held = null;
-    }
-    held = held === null ? null : [...held, ...arrived.map(({ id }) => id)];
-    arrived = [];
-    events.set(message.id, held ?? NO_EVENTS);
+    const target = message.outsideInputs?.byRow.get(message.id)?.target;
+    if (target !== undefined) events.set(message.id, [target]);
   }
   return events;
 }
@@ -82,8 +64,7 @@ function eventStampOf(
 
 /**
  * The bot's last words on each outside message it is done with and wrote
- * nothing there for, by segment id: nobody outside got them. A post that names
- * no message counts for every one its turn holds.
+ * nothing there for, by segment id: nobody outside got them.
  *
  * Nobody stands behind a webhook's request, so a message to the person counts
  * as its answer too, and the words that name no message are on every request
@@ -153,7 +134,8 @@ function answeredBy(
 ): ReadonlyArray<string> {
   return segments.flatMap((segment) => {
     const named = stampedEvent(segment);
-    return named === null ? held : [named];
+    if (named !== null) return [named];
+    return new Set(held).size === 1 ? held : NO_EVENTS;
   });
 }
 

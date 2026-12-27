@@ -63,7 +63,7 @@ function ConversationRow(props: {
       {expanded
         ? group.parts.map(({ row }) =>
             row.kind === "hydrated" ? (
-              <OutsideConversationMessage key={row.key} message={row.model}>
+              <OutsideConversationMessage key={row.key} message={row.model} group={group}>
                 <ChatMessage
                   message={row.model}
                   part={row.part}
