@@ -174,6 +174,9 @@ const EDIT_BASE = Symbol("composerEditBase");
 // Only the window that authored an edit can follow its provisional id to
 // the successor main assigned. Never persist this link or infer it from text.
 const ADMITTED_EDIT = Symbol("composerAdmittedEdit");
+// An edit to a retired id joined its replacement without changing the
+// document. Do not let the old editor follow it until main projects it.
+const AWAITING_REPLACEMENT = Symbol("composerAwaitingReplacement");
 // What the box had when this window began to type. That can be text of another
 // window, newer than the base. A save of exactly it is in the box already.
 const TYPED_ON = Symbol("composerBefore");
@@ -201,6 +204,7 @@ function savedEditBase(content: JsonContent): JsonContent {
 }
 
 export interface DraftState {
+  readonly [AWAITING_REPLACEMENT]?: string | undefined;
   readonly [ADMITTED_EDIT]?: { readonly from: string; readonly to: string };
   readonly [EDIT_BASE]?: JsonContent | undefined;
   readonly [TYPED_ON]?:
@@ -1623,7 +1627,9 @@ function admittedEdit(draft: DraftState, to: string | null) {
   // Only a provisional id minted by this edit can follow main's successor.
   // Another window may still be editing a retired id with identical text.
   const from = draft.draftId;
-  return draft[TYPED_ON]?.draftId === null && from && to && from !== to
+  if (!from || !to || from === to) return {};
+  if (draft[TYPED_ON]?.draftId === from) return { [AWAITING_REPLACEMENT]: to };
+  return draft[TYPED_ON]?.draftId === null
     ? { [ADMITTED_EDIT]: { from, to } }
     : {};
 }
@@ -2082,6 +2088,20 @@ function persistedDraftRow(draft: DraftState): DraftState {
   };
 }
 
+// Reapply a retired editor's joined draft once main has projected the
+// very same row and edit. Until then its displayed id must keep refusing
+// the take, even when the other window wrote exactly the same text.
+function projectedEdit(draft: DraftState): DraftState {
+  if (!draft.draftEditId || draft[AWAITING_REPLACEMENT] !== draft.draftId)
+    return draft;
+  return {
+    ...draft,
+    [AWAITING_REPLACEMENT]: undefined,
+    [COMPOSER_HOST_REFRESH_EPOCH]: draft.resetEpoch + 1,
+    resetEpoch: draft.resetEpoch + 1,
+  };
+}
+
 /**
  * The rows this window holds whose saved copy is its own write of them, on
  * the desktop. A read that comes after this window started writing (the
@@ -2121,7 +2141,7 @@ function rowsServedAsHeld(
     // decoded, to compare it without main's admission stamp.
     const own = savedRow(draft);
     if (saved === own) {
-      kept[key] = draft;
+      kept[key] = projectedEdit(draft);
       continue;
     }
     if (
@@ -2129,9 +2149,10 @@ function rowsServedAsHeld(
       serializeUnstampedMirroredDraft(own)
     )
       continue;
-    kept[key] = draft;
-    if (parseMirroredDraftRow(saved)?.draftEditId !== draft.draftEditId)
-      restamped = true;
+    const sameEdit =
+      parseMirroredDraftRow(saved)?.draftEditId === draft.draftEditId;
+    kept[key] = sameEdit ? projectedEdit(draft) : draft;
+    if (!sameEdit) restamped = true;
   }
   return { kept, restamped };
 }
@@ -2166,7 +2187,7 @@ function replacementRows(
       next.draftEditId === current.draftEditId &&
       jsonValuesEqual(next.content, current.content)
     ) {
-      rows[key] = { ...next, resetEpoch: current.resetEpoch };
+      rows[key] = { ...next, resetEpoch: projectedEdit(current).resetEpoch };
     } else if (
       next.resetEpoch <= current.resetEpoch &&
       !jsonValuesEqual(next.content, current.content)
