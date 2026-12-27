@@ -211,11 +211,6 @@ describe("queued rows name the stage the row is actually in", () => {
 
     const { unmount } = renderPanel([item], stages({}));
     expect(
-      within(rowWithText("Optimistic text"))
-        .getByText("Sending")
-        .closest(".sr-only"),
-    ).toBeNull();
-    expect(
       within(rowWithText("Optimistic text")).getByTestId(
         "queued-message-in-flight-mark",
       ),
@@ -232,11 +227,6 @@ describe("queued rows name the stage the row is actually in", () => {
       [item],
       stages({ unconfirmedSendActionIds: new Set(["action-1"]) }),
     );
-    expect(
-      within(rowWithText("Optimistic text"))
-        .getByText("Couldn't check whether this was sent.")
-        .closest(".sr-only"),
-    ).toBeNull();
     expect(
       within(rowWithText("Optimistic text")).getByTestId(
         "queued-message-unconfirmed-mark",

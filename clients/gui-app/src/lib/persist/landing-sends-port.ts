@@ -511,13 +511,6 @@ export function importDesktopLandingDraftRetirement(
 
 export type { DesktopDraftDelivery } from "@traycer-clients/shared/landing-send-operations";
 
-/** Renderer-only identity for retrying a draft take before any frame exists. */
-export interface DesktopDraftAttempt {
-  readonly messageId: string;
-  readonly clientActionId: string;
-  readonly onRefused: () => void;
-}
-
 export function trackDesktopChatDraftSend(
   scope: ChatDraftSendScope | null,
   messageId: string,

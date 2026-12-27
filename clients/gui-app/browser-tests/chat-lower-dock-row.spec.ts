@@ -1175,30 +1175,6 @@ for (const viewport of [
 }
 
 test.describe("a notice inside the composer above the box", () => {
-  test("shows the delayed reconnect notice below a restored sibling dock", async ({
-    page,
-  }) => {
-    await open(page, {
-      working: "none",
-      chips: "none",
-      view: "detailed",
-      agents: 0,
-      queue: true,
-      restored: true,
-      reconnecting: true,
-    });
-
-    await expect(page.locator("[data-opening-chat-dock-pane]")).toBeVisible();
-    await expect(page.getByTestId("chat-composer-reconnecting")).toHaveCount(0);
-    await expect(
-      page.getByText(
-        "Reconnecting. Your messages go out when the connection is back.",
-        { exact: true },
-      ),
-    ).toBeVisible();
-    await expect(page.locator("[data-opening-chat-dock-pane]")).toBeVisible();
-  });
-
   test("keeps the message box top corners rounded while reconnecting, and squares them when clear", async ({
     page,
   }) => {
@@ -1211,7 +1187,6 @@ test.describe("a notice inside the composer above the box", () => {
       reconnecting: true,
     });
 
-    await expect(page.getByTestId("chat-composer-reconnecting")).toHaveCount(0);
     await expect(page.getByTestId("chat-composer-reconnecting")).toBeVisible();
     const withNotice = await composer(page).evaluate((element) => {
       const style = getComputedStyle(element);

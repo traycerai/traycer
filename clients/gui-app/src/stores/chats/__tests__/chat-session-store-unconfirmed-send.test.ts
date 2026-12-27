@@ -13,11 +13,6 @@ import {
 import { UNCONFIRMED_SEND_DISPLAY_DEADLINE_MS } from "@/stores/chats/queue-edit-custody";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
-import {
-  readUnsentMessage,
-  useUnsentMessageStore,
-} from "@/stores/chats/unsent-message-store";
-import { windowedSnapshotWith } from "./request-test-support";
 import { appLogger } from "@/lib/logger";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
@@ -60,7 +55,6 @@ const SEEDED_MESSAGE: Message = {
 };
 
 interface Harness {
-  readonly host: { instanceId: string | null };
   readonly handle: ChatSessionStoreHandle;
   readonly sent: ChatSubscribeClientFrame[];
   readonly resnapshots: number[];
@@ -70,7 +64,6 @@ interface Harness {
 }
 
 function createHarness(): Harness {
-  const host: { instanceId: string | null } = { instanceId: "first" };
   const sent: ChatSubscribeClientFrame[] = [];
   const resnapshots: number[] = [];
   const factoryCalls: number[] = [];
@@ -101,14 +94,12 @@ function createHarness(): Harness {
         requestResnapshot: () => {
           resnapshots.push(resnapshots.length);
         },
-        getHostInstanceId: () => host.instanceId,
         heldRecordsLine: () => null,
         close: () => undefined,
       };
     },
   });
   return {
-    host,
     handle,
     sent,
     resnapshots,
@@ -121,11 +112,7 @@ function createHarness(): Harness {
   };
 }
 
-function emitSnapshot(
-  harness: Harness,
-  includedId: string | null,
-  allowed: boolean,
-): void {
+function emitSnapshot(harness: Harness): void {
   harness.callbacks().onSnapshot({
     kind: "snapshot",
     hasBinaryPayload: false,
@@ -144,20 +131,12 @@ function emitSnapshot(
         settings: SETTINGS,
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages:
-          includedId === null
-            ? [SEEDED_MESSAGE]
-            : [SEEDED_MESSAGE, { ...SEEDED_MESSAGE, messageId: includedId }],
+        messages: [SEEDED_MESSAGE],
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
       },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: allowed },
-      chatRole: { kind: "bot" },
-      accessVerdict: allowed
-        ? { kind: "allowed" }
-        : { kind: "refused", code: "not-owner" },
-      publication: { kind: "published" },
+      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -178,7 +157,7 @@ function emitSnapshot(
 function openHarness(): Harness {
   const next = createHarness();
   next.callbacks().onConnectionStatus("open", null, null, null);
-  emitSnapshot(next, null, true);
+  emitSnapshot(next);
   return next;
 }
 
@@ -235,116 +214,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   harness?.handle.dispose();
   harness = null;
-  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
   vi.useRealTimers();
-});
-
-function sendAtMaskBoundary(chat: Harness): DispatchedSend {
-  const stream = chat.callbacks();
-  // The relay is detached but the stream still reads open until the mask expires.
-  vi.advanceTimersByTime(5_000);
-  const frame = dispatchSend(chat);
-  stream.onConnectionStatus("reconnecting", null, null, "held");
-  vi.advanceTimersByTime(10_000);
-  stream.onConnectionStatus("open", null, null, "continued");
-  expect(sendFrames(chat)).toHaveLength(1);
-  stream.onConnectionStatus("reconnecting", null, null, null);
-  stream.onConnectionStatus("open", null, null, null);
-  return frame;
-}
-
-describe("a typed send at the end of the relay mask", () => {
-  it("reuses both ids once when a fresh grant and full transcript show no message, then leaves a second loss to the person", () => {
-    harness = openHarness();
-    const send = sendAtMaskBoundary(harness);
-    const original = sendFrames(harness)[0];
-    expect(sendFrames(harness)).toHaveLength(1);
-    emitSnapshot(harness, null, true);
-    expect(sendFrames(harness)).toEqual([original, original]);
-    expect(readUnsentMessage(send.messageId)).toBeNull();
-    // Replaying ten seconds into the wait must not restart the deadline.
-    vi.advanceTimersByTime(20_000);
-    expect(
-      unconfirmedSendActionIdsOf(harness.handle.store.getState()).has(
-        send.clientActionId,
-      ),
-    ).toBe(true);
-    harness.callbacks().onConnectionStatus("reconnecting", null, null, null);
-    harness.callbacks().onConnectionStatus("open", null, null, null);
-    emitSnapshot(harness, null, true);
-    expect(sendFrames(harness)).toHaveLength(2);
-    expect(readUnsentMessage(send.messageId)?.reason).toBeNull();
-  });
-
-  it.each(["replacement", null])(
-    "leaves a missing prompt for manual recovery when the new process is %s",
-    (instanceId) => {
-      harness = openHarness();
-      const send = sendAtMaskBoundary(harness);
-      harness.host.instanceId = instanceId;
-      emitSnapshot(harness, null, true);
-      expect(sendFrames(harness)).toHaveLength(1);
-      expect(readUnsentMessage(send.messageId)?.content).toEqual(CONTENT);
-    },
-  );
-
-  it("does not send a message the fresh snapshot names", () => {
-    harness = openHarness();
-    const send = sendAtMaskBoundary(harness);
-    emitSnapshot(harness, send.messageId, true);
-    expect(sendFrames(harness)).toHaveLength(1);
-    expect(readUnsentMessage(send.messageId)).toBeNull();
-    expect(
-      harness.handle.store.getState().pendingActions[send.clientActionId],
-    ).toBeUndefined();
-  });
-
-  it.each([
-    { coverage: "reaches the previous message", anchor: true, frames: 2 },
-    { coverage: "starts after the previous message", anchor: false, frames: 1 },
-  ])(
-    "uses only the contiguous tail when it $coverage",
-    ({ anchor, frames }) => {
-      harness = openHarness();
-      const send = sendAtMaskBoundary(harness);
-      const frame = windowedSnapshotWith(
-        { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID },
-        { role: "owner", canAct: true },
-        [],
-      );
-      harness.callbacks().onWindowedSnapshot({
-        ...frame,
-        snapshot: {
-          ...frame.snapshot,
-          chatRole: { kind: "bot" },
-          accessVerdict: { kind: "allowed" },
-          publication: { kind: "published" },
-          rowCount: 4,
-          tail: {
-            fromOrdinal: 3,
-            messages: [
-              anchor
-                ? SEEDED_MESSAGE
-                : { ...SEEDED_MESSAGE, messageId: "newer" },
-            ],
-            events: [],
-          },
-        },
-      });
-      expect(sendFrames(harness)).toHaveLength(frames);
-      if (anchor)
-        expect(sendFrames(harness)[1]).toEqual(sendFrames(harness)[0]);
-      else expect(readUnsentMessage(send.messageId)?.reason).toBeNull();
-    },
-  );
-
-  it("keeps the message without dispatch on a fresh denial", () => {
-    harness = openHarness();
-    const send = sendAtMaskBoundary(harness);
-    emitSnapshot(harness, null, false);
-    expect(sendFrames(harness)).toHaveLength(1);
-    expect(readUnsentMessage(send.messageId)?.content).toEqual(CONTENT);
-  });
 });
 
 describe("the deadline of a send that outlived its connection", () => {
@@ -453,12 +323,13 @@ describe("a send unanswered at the display deadline", () => {
     );
   });
 
-  it("marks an unanswered send at the original deadline even across a connection change", () => {
+  it("does not mark a send whose connection dropped before the deadline", () => {
     harness = openHarness();
     const send = dispatchSend(harness);
     const epochAtSend = harness.handle.store.getState().connectionEpoch;
     harness.callbacks().onConnectionStatus("closed", null, null, null);
     harness.callbacks().onConnectionStatus("open", null, null, null);
+    // The epoch really moved, so the timer's guard is what is being tested.
     expect(harness.handle.store.getState().connectionEpoch).toBeGreaterThan(
       epochAtSend,
     );
@@ -472,7 +343,7 @@ describe("a send unanswered at the display deadline", () => {
       harness.handle.store
         .getState()
         .unconfirmedSendActionIds.has(send.clientActionId),
-    ).toBe(true);
+    ).toBe(false);
   });
 });
 

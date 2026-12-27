@@ -18,7 +18,6 @@ import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-stor
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
-import { parkReconnectDraft } from "@/hooks/chats/reconnect-draft-return";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import {
@@ -105,8 +104,6 @@ import { readDisplayedComposerDraftId } from "./composer-displayed-draft";
 import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
-
-import { useDraftHandover, type HandoverStatus } from "./use-draft-handover";
 
 /**
  * A default steer the running turn can't take goes after the turn instead:
@@ -360,7 +357,6 @@ interface PendingSteerConflict {
 }
 
 export interface ChatComposerSubmitResult {
-  readonly handover: HandoverStatus;
   readonly submitDraft: (source: ChatComposerSubmitSource) => void;
   readonly annotationPreparationPending: boolean;
   /**
@@ -574,14 +570,12 @@ export function useChatComposerSubmit(
    * what the ref was for. The tick is consumed by a ref rather than cleared,
    * because clearing state inside an effect body is its own rule.
    */
-  type SubmitReentry = {
-    readonly submittedAt: number;
+  const submitReentry = useRef<{
     readonly source: ChatComposerSubmitSource;
     readonly account: ComposerSubmitAccount | null;
     readonly press: WritePress;
-  };
-  const submitReentry = useRef<SubmitReentry | null>(null);
-  const startingReentry = useRef<SubmitReentry | null>(null);
+  } | null>(null);
+  const startingReentryPress = useRef<WritePress | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
 
@@ -630,39 +624,11 @@ export function useChatComposerSubmit(
     [clearAcceptedDraft, editorRef, storedDraft],
   );
 
-  const handover = useDraftHandover(
-    draftAddress,
-    onSubmitMessage,
-    targetHostId,
-    draftStored && queueEditTargetId === null,
-  );
-  const { attempt, refuse, busy } = handover;
-
   const finalizeSend = useCallback(
     (input: ChatComposerSubmitInput): boolean => {
-      const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
-      const draft = { keepProjection: false };
-      const submit =
-        deferHostDelete && draftStored && targetHostId !== null
-          ? {
-              ...input,
-              parkReconnectDraft: (message: ChatComposerSubmitInput) => {
-                const before = readComposerDraftSnapshot(draftAddress);
-                const parked = parkReconnectDraft(
-                  draftAddress,
-                  targetHostId,
-                  message,
-                );
-                // Main can project a sibling's newer edit during the take.
-                draft.keepProjection =
-                  readComposerDraftSnapshot(draftAddress) !== before;
-                return parked;
-              },
-            }
-          : input;
       const accepted =
         onSubmitMessage !== null
-          ? attempt(submit)
+          ? onSubmitMessage(input)
           : (appendMessage(taskId, {
               role: "user",
               content: input.content,
@@ -672,8 +638,9 @@ export function useChatComposerSubmit(
             }),
             true);
       if (accepted === false) return false;
+      const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
       if (accepted === true) {
-        if (!draft.keepProjection) clearAcceptedDraft(deferHostDelete);
+        clearAcceptedDraft(deferHostDelete);
         return true;
       }
       // Deferred behind the tile's consent dialog. The text stays in place
@@ -690,26 +657,13 @@ export function useChatComposerSubmit(
       const sentRevision = readComposerDraftSnapshot(storedDraft).revision;
       void accepted.then((confirmed) => {
         if (!confirmed) return;
-        if (
-          draft.keepProjection ||
-          readComposerDraftSnapshot(storedDraft).revision !== sentRevision
-        )
+        if (readComposerDraftSnapshot(storedDraft).revision !== sentRevision)
           return;
         clearAcceptedDraft(deferHostDelete);
       });
       return true;
     },
-    [
-      appendMessage,
-      clearAcceptedDraft,
-      draftAddress,
-      draftStored,
-      onSubmitMessage,
-      attempt,
-      storedDraft,
-      targetHostId,
-      taskId,
-    ],
+    [appendMessage, clearAcceptedDraft, onSubmitMessage, storedDraft, taskId],
   );
 
   // The conditions that block a live submit, shared verbatim between the live
@@ -788,13 +742,11 @@ export function useChatComposerSubmit(
 
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
-      if (busy) return;
-      const reentry = startingReentry.current;
-      startingReentry.current = null;
-      const submittedAt = reentry?.submittedAt ?? Date.now();
       // The account this Send is made as, taken at the press before any wait.
       // A re-entry is the same Send, so it keeps its press's.
-      const press = reentry?.press ?? takeWritePress();
+      const reentryPress = startingReentryPress.current;
+      startingReentryPress.current = null;
+      const press = reentryPress === null ? takeWritePress() : reentryPress;
       // The checks that decide whether there is a message to send at all. A
       // blocked submit runs them too, so an empty composer raises no notice.
       //
@@ -831,7 +783,6 @@ export function useChatComposerSubmit(
         if (
           composerModelUnresolved(toolbarStore.getState().selection.modelSlug)
         ) {
-          if (draftStored && readDraftToSend() !== null) refuse();
           return null;
         }
         return readDraftToSend();
@@ -1032,7 +983,6 @@ export function useChatComposerSubmit(
               getSteerWithOtherSettingsEndsTurn?.() !== true),
         });
         const sendInput: ChatComposerSubmitInput = {
-          submittedAt,
           content: submittedContent,
           files,
           contentText: liveContentText,
@@ -1384,7 +1334,6 @@ export function useChatComposerSubmit(
           // direct call this replaced could not be dropped, so the property is
           // new.
           submitReentry.current = {
-            submittedAt,
             source,
             account: submittedAccount,
             press,
@@ -1416,10 +1365,7 @@ export function useChatComposerSubmit(
       // returns. Listing them would rebuild the callback for values it no
       // longer reads.
       takeWritePress,
-      busy,
-      refuse,
       submitSideChat,
-      draftStored,
       storedDraft,
       textOnly,
       editorRef,
@@ -1489,7 +1435,7 @@ export function useChatComposerSubmit(
       submitReentryAttempt.current = 0;
       return;
     }
-    startingReentry.current = reentry;
+    startingReentryPress.current = reentry.press;
     submitDraft(reentry.source);
   }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
 
@@ -1690,7 +1636,6 @@ export function useChatComposerSubmit(
   }, []);
 
   return {
-    handover,
     submitDraft,
     annotationPreparationPending,
     steerConflict: {

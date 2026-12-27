@@ -216,8 +216,6 @@ import {
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   type HeldSend,
-  type LocalSend,
-  type ReconnectingSend,
   type UnsentSend,
   useHeldSend,
   useUnsentSend,
@@ -967,9 +965,7 @@ function RequestAnswerBubble(props: {
       data-user-message-display=""
       data-request-answer=""
     >
-      <div className={userBubbleFrameClass(courierSkin, false, undefined)}>
-        {words}
-      </div>
+      <div className={userBubbleFrameClass(courierSkin, false)}>{words}</div>
     </div>
   );
 }
@@ -1067,7 +1063,7 @@ function ActionableRequestAnswer(props: {
         ref={setBubble}
         data-courier-bubble-box=""
         tabIndex={courierBubbleTabIndex(touch)}
-        className={userBubbleFrameClass(true, !touch, undefined)}
+        className={userBubbleFrameClass(true, !touch)}
       >
         {props.children}
         {otherPerson ? (
@@ -1715,7 +1711,7 @@ function UserMessageDisplayView({
           copyText,
           touch,
         })}
-        className={userBubbleFrameClass(courierSkin, pointerBubbles, unsent)}
+        className={userBubbleFrameClass(courierSkin, pointerBubbles)}
       >
         <UserMessageBubble onItsWay={status !== null}>
           <UserMessageStamp
@@ -1788,6 +1784,7 @@ function UserMessageDisplayView({
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
       <HeldSendActions held={held} />
+      <UnsentSendActions unsent={unsent} />
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
@@ -1799,7 +1796,7 @@ function bubbleStatus(
   message: ChatMessageModel,
   actions: ChatMessageUserActions | null,
   held: HeldSend | undefined,
-  unsent: LocalSend | undefined,
+  unsent: UnsentSend | undefined,
 ): UserRowStatus | null {
   return held || unsent ? null : userRowStatus(message, actions);
 }
@@ -1828,102 +1825,54 @@ function HeldSendActions({
   );
 }
 
-function RetryUnsentMessage({
+function UnsentSendActions({
   unsent,
 }: {
-  readonly unsent: UnsentSend;
+  readonly unsent: UnsentSend | undefined;
 }): ReactNode {
+  if (!unsent) return null;
   return (
-    <Button
-      type="button"
-      variant="muted"
-      size="xs"
-      aria-label={unsent.deliveryUnknown ? undefined : "Retry unsent message"}
-      disabled={unsent.retry === null || unsent.retrying}
-      onClick={unsent.retry ?? undefined}
-    >
-      {unsent.retrying ? (
-        <AgentSpinningDots
-          className={undefined}
-          testId="unsent-retry-spinner"
-          variant={undefined}
-        />
-      ) : null}
-      {unsent.deliveryUnknown ? "Send again" : "Retry"}
-    </Button>
-  );
-}
-
-function EditReconnectingMessage({
-  send,
-}: {
-  readonly send: ReconnectingSend;
-}): ReactNode {
-  const [editFailed, setEditFailed] = useState(false);
-  return (
-    <>
-      {editFailed ? (
-        <span
-          role="alert"
-          className="min-w-0 text-destructive [overflow-wrap:anywhere]"
-        >
-          Couldn’t open it to edit. Try again.
-        </span>
-      ) : null}
+    <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs">
+      <span
+        aria-hidden={unsent.reason === null}
+        className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+      >
+        {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
+      </span>
       <Button
         type="button"
         variant="muted"
         size="xs"
-        onClick={() => setEditFailed(!send.edit())}
+        aria-label="Retry unsent message"
+        disabled={unsent.retry === null || unsent.retrying}
+        onClick={unsent.retry ?? undefined}
+      >
+        {unsent.retrying ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId="unsent-retry-spinner"
+            variant={undefined}
+          />
+        ) : null}
+        Retry
+      </Button>
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        aria-label="Edit unsent message"
+        onClick={unsent.edit}
       >
         Edit
       </Button>
-    </>
-  );
-}
-
-export function UnsentSendActions({
-  unsent,
-}: {
-  readonly unsent: LocalSend | undefined;
-}): ReactNode {
-  if (!unsent || "awaitingConfirmation" in unsent) return null;
-  const waiting = "waiting" in unsent;
-  const failed = !waiting && !unsent.deliveryUnknown;
-  return (
-    <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs">
-      {failed ? (
-        <span
-          aria-hidden={unsent.reason === null}
-          className="min-w-0 text-destructive [overflow-wrap:anywhere]"
-        >
-          {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
-        </span>
-      ) : null}
-      {waiting ? (
-        <EditReconnectingMessage send={unsent} />
-      ) : (
-        <RetryUnsentMessage unsent={unsent} />
-      )}
-      {failed ? (
-        <Button
-          type="button"
-          variant="muted"
-          size="xs"
-          aria-label="Edit unsent message"
-          onClick={unsent.edit}
-        >
-          Edit
-        </Button>
-      ) : null}
       <Button
         type="button"
         variant="muted"
         size="xs"
-        aria-label={failed ? "Delete unsent message" : undefined}
+        aria-label="Delete unsent message"
         onClick={unsent.remove}
       >
-        {failed ? "Delete" : "Remove"}
+        Delete
       </Button>
     </div>
   );
@@ -1993,18 +1942,12 @@ const USER_BUBBLE_QUOTE =
 function userBubbleFrameClass(
   courierSkin: boolean,
   pointerBubbles: boolean,
-  unsent: LocalSend | undefined,
 ): string {
+  if (!courierSkin) return "relative min-w-0 max-w-full";
   return cn(
-    "relative min-w-0",
-    unsent && "waiting" in unsent && "opacity-70",
-    courierSkin
-      ? [
-          "outline-none",
-          pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
-          USER_BUBBLE_QUOTE,
-        ]
-      : "max-w-full",
+    "relative min-w-0 outline-none",
+    pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
+    USER_BUBBLE_QUOTE,
   );
 }
 

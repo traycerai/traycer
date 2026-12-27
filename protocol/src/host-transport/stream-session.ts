@@ -215,8 +215,6 @@ export interface StreamDialCapture {
 
 export interface IStreamSession {
   captureFirstSubscribeDial?(capture: StreamDialCapture): void;
-  /** The serving process named by this stream's handshake, when available. */
-  getHostInstanceId?(): string | null;
   /** Method support from this session's current handshake, if exposed. */
   getHandshakeMethodSupport?(method: string): boolean | null;
   /** The pool handshake used for this stream's most recent subscribe attempt. */

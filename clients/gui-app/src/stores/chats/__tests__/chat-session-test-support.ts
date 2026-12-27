@@ -72,7 +72,6 @@ export function createLegacyChatSessionHarness(
         accessPublicationProtocolSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
-        getHostInstanceId: () => "host-process",
         heldRecordsLine: () => null,
         close: () => {
           closeCount += 1;

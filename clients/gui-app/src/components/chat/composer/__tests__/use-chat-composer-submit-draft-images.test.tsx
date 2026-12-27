@@ -440,12 +440,9 @@ describe("useChatComposerSubmit draft images", () => {
       onSubmitMessage: submit,
     });
 
-    const pressedAt = Date.now();
-    using clock = vi.spyOn(Date, "now").mockReturnValue(pressedAt);
     act(() => {
       result.current.submitDraft("enter");
     });
-    clock.mockReturnValue(pressedAt + 2_000);
 
     // The editor was torn down and recreated while bytes were resolving, and
     // the user typed into the new one before the stale read came back.
@@ -466,7 +463,6 @@ describe("useChatComposerSubmit draft images", () => {
     });
     // What went out is what the NEW editor holds, not the captured document -
     // which no longer exists anywhere the user can see.
-    expect(submit.mock.calls[0][0].submittedAt).toBe(pressedAt);
     expect(submit.mock.calls[0][0].contentText).toBe("still here");
     expect(collectImageAtoms(submit.mock.calls[0][0].content)).toHaveLength(0);
     // Cleared exactly once, and only the document that was sent. Clearing a

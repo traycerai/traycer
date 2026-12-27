@@ -1166,7 +1166,7 @@ export function queueItemsInFlight(
 }
 
 /**
- * How long a `send` may stay unanswered before the row stops
+ * How long a `send` may stay unanswered on an open stream before the row stops
  * claiming it is on its way. A DISPLAY deadline only: nothing is rejected,
  * nothing is retransmitted, and the send keeps every id it was dispatched with.
  */

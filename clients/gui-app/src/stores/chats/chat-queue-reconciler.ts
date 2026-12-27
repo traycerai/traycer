@@ -229,9 +229,6 @@ export type ReconcileSnapshotInput = {
    * there is evidence only for a row this tail would hold.
    */
   readonly tailMessageIds: ReadonlySet<string> | null;
-  readonly hostInstanceId?: string | null;
-  /** Only a current, writable snapshot can justify replay on absence. */
-  readonly typedRetryCoverage?: "full" | "tail" | undefined;
   readonly nowMs: number;
 };
 
@@ -307,30 +304,6 @@ export interface LostSends {
 }
 
 const NO_LOST_SENDS: LostSends = { resent: [], unsent: [] };
-
-function retryMissingSend(
-  pending: PendingChatAction,
-  input: ReconcileSnapshotInput,
-): boolean {
-  if (pending.resent || pending.messageConfirmedByHost) return false;
-  if (pending.spoken) return true;
-  if (pending.action !== "send" || pending.wireContent === null) return false;
-  // A prompt can have run and been deleted. After a host restart its
-  // in-memory action journal can no longer disambiguate that absence.
-  if (
-    !pending.sentToHostInstanceId ||
-    pending.sentToHostInstanceId !== input.hostInstanceId
-  )
-    return false;
-  // A contiguous tail reaching a message we already saw before dispatch
-  // covers every later append. A hydrated island elsewhere tells us nothing.
-  return (
-    input.typedRetryCoverage === "full" ||
-    (input.typedRetryCoverage === "tail" &&
-      pending.afterMessageId !== undefined &&
-      input.tailMessageIds?.has(pending.afterMessageId) === true)
-  );
-}
 
 /** What two passes over the same frame lost, as one. */
 export function joinLostSends(
@@ -1358,11 +1331,13 @@ export function reconcileSnapshotChange(
       if (!fromEarlierConnection(pending, input.connectionEpoch)) {
         return next;
       }
-      // A single retransmission retains BOTH ids, so the host can answer
-      // from its action journal or recognize the previously accepted prompt.
+      // The host takes a message id once, so a message it may already have is
+      // safe to send again. Its first loss does that; the next one leaves the
+      // message in the chat as "Not sent". A send with nothing to hand back can
+      // only go this way.
       if (pending.wireContent !== null || pending.restore === null) {
         const lost = next.lostSends ?? NO_LOST_SENDS;
-        if (retryMissingSend(pending, input)) {
+        if (pending.resent !== true) {
           const resent: PendingChatAction = {
             ...pending,
             resent: true,
