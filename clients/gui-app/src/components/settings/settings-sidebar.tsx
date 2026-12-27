@@ -36,7 +36,6 @@ import { useSettingsSearchStore } from "@/stores/settings/settings-search-store"
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { EnvironmentSidebarGroupTop } from "@/components/settings/environment/environment-sidebar-switcher";
 import { HostsSidebarMeta } from "@/components/settings/hosts/hosts-sidebar-meta";
-import { useGettingStartedGuideIsComplete } from "@/components/onboarding/getting-started-checklist";
 import {
   environmentSectionShown,
   type EnvironmentPick,
@@ -100,10 +99,6 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
   const connectorEntries = useConnectorSearchEntries(
     searching ? environmentPick : null,
   );
-  const guideComplete = useGettingStartedGuideIsComplete();
-  const groups = guideComplete
-    ? SETTINGS_SECTION_GROUPS.filter((group) => group.id !== "guide")
-    : SETTINGS_SECTION_GROUPS;
   // Keeps account-level host liveness fresh while Settings is open.
   useRegisteredHostsPollLiveness();
   return (
@@ -125,7 +120,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
       />
       {searching
         ? null
-        : groups.map((group, groupIndex) => (
+        : SETTINGS_SECTION_GROUPS.map((group, groupIndex) => (
             <Fragment key={group.id}>
               {groupIndex === 0 ? null : <SettingsSidebarGroupRule />}
               {renderSidebarGroupHeader(

@@ -132,7 +132,9 @@ function keepOldRecord(settings: ChatRunSettings): void {
 
 function StartPage() {
   const draftId = useLandingDraftStore((state) => state.activeDraftId);
-  return <ComposerWithDraftShell draftId={draftId} />;
+  // The fixture mints "pending-draft" on first input. Only a fork changes the key.
+  const mountKey = draftId ?? "pending-draft";
+  return <ComposerWithDraftShell key={mountKey} draftId={draftId} />;
 }
 
 /** Mounts the Start Page; the result moves its box to another computer. */
@@ -188,10 +190,13 @@ function draftSettings(served: boolean): ChatRunSettings | null {
   const draftId = useLandingDraftStore.getState().activeDraftId;
   if (draftId === null) throw new Error("the first edit made no draft");
   if (served) {
+    const row = useLandingDraftStore
+      .getState()
+      .drafts.find((d) => d.id === draftId);
     return (
       selectLandingDraftRunSelection(
         useComposerRunSettingsStore.getState(),
-        draftId,
+        row?.runSettingsKey ?? draftId,
       )?.settings ?? null
     );
   }
@@ -496,7 +501,7 @@ describe("settings of a desktop draft with text", () => {
     },
   );
 
-  it("keeps the first edit of a replica across its fork and restart", async () => {
+  function editReplica(pending: boolean, edit: () => void) {
     remember(HOST_ID, CODEX_RUN);
     openDraft();
     useLandingDraftStore.getState().setDraftContent(
@@ -519,25 +524,219 @@ describe("settings of a desktop draft with text", () => {
         ownerHostId: "other-host",
       })),
     }));
+    if (pending) setCodexProviderQuery("pending", true);
     mountStartPage();
-    expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
-    typeComposerContent();
+    if (!pending)
+      expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
+    edit();
+    if (pending) expect(draftSettings(true)).toBeNull();
     const { drafts, activeDraftId } = useLandingDraftStore.getState();
     expect(activeDraftId).not.toBe(DRAFT_ID);
     expect(
       drafts.find((draft) => draft.id === activeDraftId)?.runSettingsKey,
     ).toBe(DRAFT_ID);
-    expect(
-      selectLandingDraftRunSelection(
-        useComposerRunSettingsStore.getState(),
-        DRAFT_ID,
-      )?.settings,
-    ).toEqual(AUTOMATIC);
-    restartOn(HOST_ID);
+    if (activeDraftId === null) throw new Error("missing fork");
+    return activeDraftId;
+  }
+
+  it.each([false, true])(
+    "keeps the first edit of a replica across its fork and restart (accounts pending: %s)",
+    async (pending) => {
+      editReplica(pending, typeComposerContent);
+      if (pending) act(() => setCodexProviderQuery("success", false));
+      expect(
+        selectLandingDraftRunSelection(
+          useComposerRunSettingsStore.getState(),
+          DRAFT_ID,
+        )?.settings,
+      ).toEqual(AUTOMATIC);
+      restartOn(HOST_ID);
+      remember(HOST_ID, WIDER);
+      mountStartPage();
+      expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
+      await expectSent(AUTOMATIC);
+    },
+  );
+
+  it("keeps another window's pick made while the fork waits for accounts", () => {
+    const id = editReplica(true, typeComposerContent);
+    act(() => {
+      useLandingDraftStore.getState().setDraftRunSelection(id, WIDER, true);
+      setCodexProviderQuery("success", false);
+    });
+    expect(draftSettings(true)).toEqual(WIDER);
+  });
+
+  it("does not carry a pending edit into a second fork", () => {
+    const id = editReplica(true, typeComposerContent);
+    // A workspace edit forks the new replica without another keystroke.
+    act(() => {
+      useLandingDraftStore.setState(({ drafts }) => ({
+        drafts: drafts.map((draft) =>
+          draft.id === id
+            ? {
+                ...draft,
+                origin: "replica" as const,
+                ownerHostId: "other-host",
+                workspace: { ...draft.workspace, folders: ["/repo"] },
+                generation: draft.generation + 1,
+              }
+            : draft,
+        ),
+      }));
+    });
+    expect(useLandingDraftStore.getState().activeDraftId).not.toBe(id);
+    act(() => setCodexProviderQuery("success", false));
+    expect(draftSettings(true)).toBeNull();
+  });
+
+  it.each(["key", "account lifetime", "copy"])(
+    "leaves a pending fork alone if its %s changes",
+    (change) => {
+      const id = editReplica(true, typeComposerContent);
+      cleanup();
+      if (change === "account lifetime") {
+        preferences.bindAccountPreferences(null);
+        preferences.bindAccountPreferences({
+          accountId: "user-a",
+          legacyEmail: "user-a@example.com",
+        });
+      } else {
+        useLandingDraftStore.setState(({ drafts }) => ({
+          drafts: drafts.map((draft) => {
+            if (draft.id !== id) return draft;
+            return change === "key"
+              ? { ...draft, runSettingsKey: "unrelated" }
+              : structuredClone(draft);
+          }),
+        }));
+        draftRuntimeRegistry.resetForTesting();
+      }
+      setCodexProviderQuery("success", false);
+      mountStartPage();
+      expect(
+        useComposerRunSettingsStore.getState().landingRunSettingsByDraftId,
+      ).toEqual({});
+    },
+  );
+
+  it.each(["mounted", "remount", "close and reopen", "fork"])(
+    "keeps the settings shown at the edit when another run finishes before accounts load (%s)",
+    async (mode) => {
+      if (mode === "fork") editReplica(true, typeComposerContent);
+      else {
+        remember(HOST_ID, CODEX_RUN);
+        setCodexProviderQuery("pending", true);
+        mountStartPage();
+        expect(shownAgent()).toEqual(CODEX);
+        typeComposerContent();
+      }
+      expect(draftSettings(true)).toBeNull();
+      const { activeDraftId } = useLandingDraftStore.getState();
+      if (!activeDraftId) throw new Error("missing draft");
+      if (mode !== "mounted") cleanup();
+      if (mode === "close and reopen")
+        useLandingDraftStore.getState().closeDraft(activeDraftId);
+      act(() => remember(HOST_ID, WIDER));
+      act(() => setCodexProviderQuery("success", false));
+      if (mode === "close and reopen")
+        useLandingDraftStore.getState().openDraft(activeDraftId);
+      if (mode !== "mounted") mountStartPage();
+      expect(draftSettings(true)).toEqual(AUTOMATIC);
+      expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
+      await expectSent(AUTOMATIC);
+    },
+  );
+
+  it("drops an edit with no settled model when its box goes away", () => {
+    remember(HOST_ID, CODEX_RUN);
+    host.codexAvailable = false;
+    mountStartPage();
+    expect(shownAgent()).toEqual(CLAUDE);
+    typeComposerContent();
+    expect(draftSettings(true)).toBeNull();
+    cleanup();
+    remember(HOST_ID, WIDER);
+    host.codexAvailable = true;
+    mountStartPage();
+    expect(draftSettings(true)).toBeNull();
+  });
+
+  function editAndLeave() {
+    act(() => host.installEditor?.());
+    act(() => {
+      host.editContent?.(TYPED, { from: 1, to: 1 });
+      cleanup();
+    });
+  }
+
+  it.each(["local", "replica"])(
+    "drops an unresolved %s edit when leaving in the same event",
+    (kind) => {
+      host.codexAvailable = false;
+      if (kind === "replica") editReplica(true, editAndLeave);
+      else {
+        remember(HOST_ID, CODEX_RUN);
+        openDraft();
+        mountStartPage();
+        expect(shownAgent()).toEqual(CLAUDE);
+        editAndLeave();
+      }
+      host.codexAvailable = true;
+      setCodexProviderQuery("success", false);
+      mountStartPage();
+      const state = useLandingDraftStore.getState();
+      expect(
+        state.drafts.find((row) => row.id === state.activeDraftId)?.content,
+      ).toEqual(TYPED);
+      expect(draftSettings(true)).toBeNull();
+    },
+  );
+
+  it("lets a model settle through the edit's own fork", () => {
+    host.codexAvailable = false;
+    editReplica(true, typeComposerContent);
+    act(() => remember(HOST_ID, WIDER));
+    host.codexAvailable = true;
+    act(() => setCodexProviderQuery("success", false));
+    expect(draftSettings(true)).toEqual(AUTOMATIC);
+  });
+
+  it("drops an unsettled model on a later remount of the fork", () => {
+    host.codexAvailable = false;
+    editReplica(true, typeComposerContent);
+    cleanup();
+    host.codexAvailable = true;
+    setCodexProviderQuery("success", false);
     remember(HOST_ID, WIDER);
     mountStartPage();
-    expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
-    await expectSent(AUTOMATIC);
+    expect(draftSettings(true)).toBeNull();
+  });
+
+  it("finishes an early edit after the same draft remounts in this window", () => {
+    remember(HOST_ID, CODEX_RUN);
+    setCodexProviderQuery("pending", true);
+    mountStartPage();
+    typeComposerContent();
+    expect(draftSettings(true)).toBeNull();
+    cleanup();
+    mountStartPage();
+    act(() => setCodexProviderQuery("success", false));
+    expect(draftSettings(true)).toEqual(AUTOMATIC);
+  });
+
+  it("does not seed a restored draft from a previous session's unfinished wait", () => {
+    remember(HOST_ID, CODEX_RUN);
+    setCodexProviderQuery("pending", true);
+    mountStartPage();
+    typeComposerContent();
+    expect(draftSettings(true)).toBeNull();
+    restartOn(HOST_ID);
+    setCodexProviderQuery("success", false);
+    remember(HOST_ID, WIDER);
+    mountStartPage();
+    expect(useLandingDraftStore.getState().drafts[0]?.content).toEqual(TYPED);
+    expect(draftSettings(true)).toBeNull();
   });
 
   it("waits for the automatic account after an early edit", () => {
@@ -580,16 +779,22 @@ describe("settings of a desktop draft with text", () => {
     },
   );
 
-  it("waits for the new computer when moved before the first account list", () => {
-    remember(HOST_ID, WIDER);
-    remember(CODEX_HOST, CODEX_RUN);
+  it("takes only the new computer's account when moved before the first list", async () => {
+    remember(HOST_ID, { ...CODEX_RUN, profileId: "codex-one" });
+    remember(CODEX_HOST, WIDER);
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordProfileSelection(CODEX_HOST, "codex", "codex-two");
     setCodexProviderQuery("pending", true);
     const moveTo = mountStartPage();
+    expect(shownAgent()).toEqual(CODEX);
     typeComposerContent();
     moveTo(CODEX_HOST);
     expect(draftSettings(true)).toBeNull();
     act(() => setCodexProviderQuery("success", false));
-    expect(draftSettings(true)).toEqual(AUTOMATIC);
+    const expected = { ...AUTOMATIC, profileId: "codex-two" };
+    expect(draftSettings(true)).toEqual(expected);
+    await expectSent(expected);
   });
 
   it("remembers what was shown on a computer with no last run", () => {

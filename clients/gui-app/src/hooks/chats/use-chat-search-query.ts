@@ -9,6 +9,8 @@ import type {
 } from "@traycer/protocol/host/chat-search/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useChatSearchServesOneList } from "@/hooks/chats/use-chat-search-host";
+import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
+import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import {
   CHAT_SEARCH_CHAT_PAGE_SIZE,
@@ -404,6 +406,14 @@ export interface ChatSearchPageError {
   readonly retry: () => void;
 }
 
+/** A task panel expansion stays within the read that supplied the group. */
+export interface ChatSearchReadScope {
+  readonly ownerUserId: string;
+  readonly key: string;
+  readonly current: () => boolean;
+  readonly signal: AbortSignal;
+}
+
 /**
  * One chat's matching message rows, the expansion of a result group: the same
  * query under `scope: chat`, paged by `messageCursor`.
@@ -414,8 +424,9 @@ export function useChatSearchMessageRows(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly cursors: ReadonlyArray<string>;
+  readonly readScope?: ChatSearchReadScope | undefined;
 }): ChatSearchExpansionStatus {
-  const { base, chatId, client, cursors, epicId } = args;
+  const { base, chatId, client, cursors, epicId, readScope } = args;
   const pageCursors: ReadonlyArray<string | null> = [null, ...cursors];
   return useHostQueries<
     HostRpcRegistry,
@@ -425,6 +436,10 @@ export function useChatSearchMessageRows(args: {
     client,
     requests: pageCursors.map((cursor) => ({
       method: "chat.search" as const,
+      ...(readScope && {
+        dispatchSignal: readScope.signal,
+        budgetMs: TILE_CONTENT_BUDGET_MS,
+      }),
       params: {
         ...base,
         scope: { kind: "chat", epicId, chatId },
@@ -435,8 +450,14 @@ export function useChatSearchMessageRows(args: {
         messageLimit: CHAT_SEARCH_EXPANSION_PAGE_SIZE,
       },
     })),
-    cacheKeyIdentity: undefined,
-    options: CHAT_SEARCH_QUERY_OPTIONS,
+    cacheKeyIdentity: readScope?.key,
+    preflight: () => {
+      if (readScope && !readScope.current())
+        throw hostClientUnavailableError("chat.search");
+    },
+    options: readScope
+      ? { ...CHAT_SEARCH_QUERY_OPTIONS, retry: false, gcTime: 0 }
+      : CHAT_SEARCH_QUERY_OPTIONS,
     combine: (results) => {
       // `pageCursors` always holds the first page, so there is a result 0;
       // only it decides the whole expansion. A later page that failed keeps
@@ -450,7 +471,35 @@ export function useChatSearchMessageRows(args: {
       }
       if (first.data === undefined) return { kind: "loading" };
       const pages = results.map((result) => result.data);
+      if (
+        readScope &&
+        (!readScope.current() ||
+          pages.some((page) =>
+            page?.messageMatches.some(
+              (match) =>
+                match.epicId !== epicId ||
+                match.chatId !== chatId ||
+                match.ownerUserId !== readScope.ownerUserId,
+            ),
+          ))
+      ) {
+        return {
+          kind: "error",
+          message: "Message search isn't available right now.",
+        };
+      }
       const merged = mergeChatSearchExpansionPages(pages);
+      // An expanded task result advances by explicit pages. A host
+      // repeating its cursor must not loop or issue the same read twice.
+      if (
+        readScope &&
+        merged.nextCursor !== null &&
+        cursors.includes(merged.nextCursor)
+      )
+        return {
+          kind: "error",
+          message: "Message search isn't available right now.",
+        };
       const failedIndex = rest.findIndex((result) => result.isError);
       const failed = failedIndex === -1 ? undefined : rest[failedIndex];
       return {
@@ -461,7 +510,9 @@ export function useChatSearchMessageRows(args: {
             (match) => match.chatId === chatId && match.epicId === epicId,
           )?.matchCount ?? null,
         nextCursor: merged.nextCursor,
-        follow: chatSearchUnfinishedCursor(pages, "messages"),
+        follow: readScope
+          ? null
+          : chatSearchUnfinishedCursor(pages, "messages"),
         loadingMore: rest.some(
           (result) => result.data === undefined && !result.isError,
         ),

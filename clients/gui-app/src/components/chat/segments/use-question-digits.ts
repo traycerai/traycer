@@ -1,0 +1,134 @@
+import { useEffect, useRef } from "react";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import {
+  usePaneFocused,
+  usePaneFocusProbe,
+} from "@/components/epic-tabs/pane-visibility-context";
+import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
+
+const CHAT = "[data-chat-keyboard-scroll-scope]";
+const PAGE = "[data-open-question]";
+const OVERLAY =
+  'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+
+/** Read the current bounds at keydown. A scroll may have just moved a mounted
+ * card off the transcript before an intersection observer can report it. */
+function onScreen(node: Element, whole: boolean): boolean {
+  if (node.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+  const bounds = node.getBoundingClientRect();
+  let left = Math.max(0, bounds.left);
+  let top = Math.max(0, bounds.top);
+  let right = Math.min(window.innerWidth, bounds.right);
+  let bottom = Math.min(window.innerHeight, bounds.bottom);
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    if (left >= right || top >= bottom) return false;
+    const style = getComputedStyle(parent);
+    if (style.visibility === "hidden") return false;
+    if (style.overflowX === "visible" && style.overflowY === "visible")
+      continue;
+    const box = parent.getBoundingClientRect();
+    if (style.overflowX !== "visible") {
+      left = Math.max(left, box.left);
+      right = Math.min(right, box.right);
+    }
+    if (style.overflowY !== "visible") {
+      top = Math.max(top, box.top);
+      bottom = Math.min(bottom, box.bottom);
+    }
+  }
+  if (whole && (right - left < bounds.width || bottom - top < bounds.height))
+    return false;
+  return right > left && bottom > top;
+}
+
+// An edge of the card can be in view while every choice is still hidden.
+// Select one page first, then require the numbered row itself to be visible.
+function latestVisiblePage(chat: Element): Element | undefined {
+  let latest: Element | undefined;
+  let time = -Infinity;
+  for (const page of chat.querySelectorAll<HTMLElement>(PAGE)) {
+    const asked = Number(page.dataset.openQuestion);
+    if (asked < time || !onScreen(page, false)) continue;
+    latest = page;
+    time = asked;
+  }
+  return latest;
+}
+
+function mayAnswer(
+  page: Element,
+  card: Element,
+  event: KeyboardEvent,
+): boolean {
+  const active = document.activeElement;
+  if (!ownsFocus(event.composedPath()[0], card) || !ownsFocus(active, card))
+    return false;
+  const chat = card.closest(CHAT);
+  if (chat?.getAttribute("data-active") !== "true") return false;
+  if (
+    Array.from(document.querySelectorAll(OVERLAY)).some((overlay) =>
+      onScreen(overlay, false),
+    )
+  )
+    return false;
+  return card.contains(active) || latestVisiblePage(chat) === page;
+}
+
+function bareDigit(event: KeyboardEvent): boolean {
+  return (
+    !event.defaultPrevented &&
+    !event.repeat &&
+    !event.isComposing &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    /^[1-9]$/.test(event.key)
+  );
+}
+
+function ownsFocus(node: EventTarget | null, card: Element): boolean {
+  if (!(node instanceof Element)) return true;
+  if (
+    isEditableEventTarget(node) ||
+    node.closest('[contenteditable], [role="textbox"], select, .xterm')
+  )
+    return false;
+  return (
+    card.contains(node) ||
+    node === document.body ||
+    node === document.documentElement
+  );
+}
+
+/** Only an explicit choice (including Other) may move focus. A digit activates
+ * the same button as the pointer, with the same disabled and sending gates. */
+export function useQuestionDigits(open: boolean) {
+  const pageRef = useRef<HTMLDivElement>(null);
+  const focused = usePaneFocused();
+  const selected = useTabBodySelected();
+  const paneFocusedNow = usePaneFocusProbe();
+  useEffect(() => {
+    if (!open || !selected) return;
+    function keyDown(event: KeyboardEvent) {
+      if (!bareDigit(event)) return;
+      const page = pageRef.current;
+      const card = page?.closest("[data-request-card]");
+      if (!page || !card) return;
+      if (!focused || !paneFocusedNow() || !mayAnswer(page, card, event))
+        return;
+      const button = page.querySelector<HTMLButtonElement>(
+        `button[aria-keyshortcuts="${event.key}"]`,
+      );
+      // A tall row can show only a border or blank padding. The shortcut
+      // belongs to its visible number, not the row's hit area.
+      const hint = page.querySelector(`[data-question-number="${event.key}"]`);
+      if (!button || button.disabled || !hint || !onScreen(hint, true)) return;
+      event.preventDefault();
+      button.click();
+    }
+    window.addEventListener("keydown", keyDown);
+    return () => window.removeEventListener("keydown", keyDown);
+  }, [open, focused, selected, paneFocusedNow]);
+  return pageRef;
+}

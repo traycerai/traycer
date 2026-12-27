@@ -60,6 +60,8 @@ export interface ConfirmDestructiveDialogProps {
   cancelLabel?: string;
   /** Label for the destructive action button (e.g. "Delete" or "Remove"). */
   actionLabel: string;
+  /** Replace only the action when a held press would confirm different targets. */
+  actionKey?: string;
   /** Omitted means "destructive"; "default" for an action that can be undone. */
   actionVariant?: "default" | "destructive";
   /**
@@ -280,6 +282,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           </Button>
           <Button
             type="button"
+            key={props.actionKey}
             variant={props.actionVariant ?? "destructive"}
             size="sm"
             disabled={blockedReason !== null}
