@@ -306,6 +306,27 @@ export const epicIndexReadResponseSchema = lazySchema(() =>
 );
 export type EpicIndexReadResponse = z.infer<typeof epicIndexReadResponseSchema>;
 
+/** The parsed answer covers exactly the windows, IDs and reveal the read asked for. */
+export function epicIndexReadAnswersRequest(
+  request: EpicIndexReadRequest,
+  answer: EpicIndexReadResponse,
+): boolean {
+  if (request.windows.length !== answer.windows.length) return false;
+  for (const [index, window] of request.windows.entries()) {
+    if ((window.points?.length ?? 0) !== answer.windows[index].points.length) {
+      return false;
+    }
+  }
+  const remainingIds = new Set(request.ids);
+  for (const item of answer.ids) {
+    if (!remainingIds.delete(item.artifactId)) return false;
+  }
+  return (
+    remainingIds.size === 0 &&
+    request.reveal?.artifactId === answer.reveal?.artifactId
+  );
+}
+
 /**
  * Invalidation for the current attachment. Its revision orders artifact
  * reads separately from the state cursor. An overflow calls for a reread

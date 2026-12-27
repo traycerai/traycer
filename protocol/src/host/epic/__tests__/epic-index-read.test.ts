@@ -3,6 +3,7 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/index";
+import { epicIndexReadAnswersRequest } from "@traycer/protocol/host/epic/index-read";
 
 const entry = hostRpcRegistry["epic.index.read"];
 const { requestSchema, responseSchema } = entry[1].versions[0].contract;
@@ -85,6 +86,56 @@ function windowsAt(count: number) {
 }
 
 describe("epic.index.read@1.0", () => {
+  it("matches each response to the requested windows, points, IDs and reveal", () => {
+    const asked = requestSchema.parse({
+      ...request,
+      windows: [
+        { ...window, points: [artifactPoint, folderPoint] },
+        {
+          ...window,
+          offset: 1,
+          points: [{ row: "artifact", artifactId: "c" }],
+        },
+      ],
+      ids: ["a", "b"],
+    });
+    const valid = {
+      authorityEpoch: "epoch-1",
+      revision: 1,
+      windows: [
+        { total: 10, folderCount: 0, rows: [], points: [7, null] },
+        { total: 10, folderCount: 0, rows: [], points: [1] },
+      ],
+      ids: [
+        { artifactId: "a", result: "unknown" },
+        { artifactId: "b", result: "unknown" },
+      ],
+      reveal: null,
+    } as const;
+    expect(
+      epicIndexReadAnswersRequest(asked, responseSchema.parse(valid)),
+    ).toBe(true);
+    const invalid = [
+      { ...valid, windows: [valid.windows[0]] },
+      {
+        ...valid,
+        windows: [{ ...valid.windows[0], points: [7] }, valid.windows[1]],
+      },
+      {
+        ...valid,
+        windows: [valid.windows[0], { ...valid.windows[1], points: [] }],
+      },
+      { ...valid, ids: [valid.ids[0]] },
+      { ...valid, ids: [...valid.ids, { artifactId: "c", result: "unknown" }] },
+      { ...valid, reveal: { artifactId: "a", result: "unknown" } },
+    ];
+    for (const candidate of invalid) {
+      expect(
+        epicIndexReadAnswersRequest(asked, responseSchema.parse(candidate)),
+      ).toBe(false);
+    }
+  });
+
   it("accepts totals-only windows, point probes, IDs and a reveal independently", () => {
     const withPoints = { ...window, points: [artifactPoint, folderPoint] };
     for (const input of [
