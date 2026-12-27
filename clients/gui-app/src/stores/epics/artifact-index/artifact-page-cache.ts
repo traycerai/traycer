@@ -1,3 +1,4 @@
+import { estimatedHeapBytes } from "@/stores/replica-memory/retained-value-size";
 import type {
   EpicArtifactsChanged,
   EpicIndexReadRequest,
@@ -118,6 +119,13 @@ export function coversRevision(
   );
 }
 
+export function sameArtifactPageRevision(
+  a: ArtifactPageRevision,
+  b: ArtifactPageRevision | null,
+): boolean {
+  return b !== null && a.published === b.published && a.edits === b.edits;
+}
+
 export function joinArtifactPageRevisions(
   left: ArtifactPageRevision | null,
   right: ArtifactPageRevision,
@@ -228,29 +236,62 @@ function pageAnchors(
   return [...offsets].sort((a, b) => a - b);
 }
 
-function boundPages(
+function retainedPoints(
+  level: HeldArtifactLevel,
+  pages: readonly HeldArtifactPage[],
+  windows: readonly ArtifactPageWindow[],
+): HeldArtifactLevel["points"] {
+  if (level.points.size === 0) return level.points;
+  const points = new Map<string, number | null>();
+  for (const window of windows) {
+    for (const point of window.points ?? []) {
+      const key = artifactPagePointKey(point);
+      const offset = level.points.get(key);
+      if (offset !== undefined) points.set(key, offset);
+    }
+  }
+  if (points.size === level.points.size) return level.points;
+
+  for (const page of pages) {
+    if (!sameArtifactPageRevision(page.revision, level.revision)) continue;
+    for (const [index, row] of page.rows.entries()) {
+      if (row === null) continue;
+      const key = artifactPagePointKey(
+        row.row === "artifact"
+          ? { row: "artifact", artifactId: row.artifact.id }
+          : { row: "folder", path: row.path },
+      );
+      const offset = page.offset + index;
+      if (level.points.get(key) === offset) points.set(key, offset);
+    }
+  }
+  return points.size === level.points.size ? level.points : points;
+}
+
+interface CacheTrim {
+  readonly levels: ReadonlyMap<string, HeldArtifactLevel>;
+  readonly freedBytes: number;
+}
+
+interface TrimmablePage {
+  readonly page: HeldArtifactPage;
+  readonly anchors: readonly number[];
+  readonly levelRecency: number;
+}
+
+function trimmablePages(
   levels: ReadonlyMap<string, HeldArtifactLevel>,
   protection: ArtifactPageProtection,
-  maxCachedRows: number,
-): ReadonlyMap<string, HeldArtifactLevel> {
-  const candidates: {
-    key: string;
-    page: HeldArtifactPage;
-    anchors: readonly number[];
-    levelRecency: number;
-  }[] = [];
-  let cachedRows = 0;
+): TrimmablePage[] {
+  const candidates: TrimmablePage[] = [];
   for (const [key, level] of levels) {
     const windows = protection.get(key);
     for (const page of level.pages) {
       if (windows !== undefined && protectsPage(page, windows)) continue;
       const anchors =
         windows === undefined ? [] : pageAnchors(page, windows, level);
-      const evictable = page.rows.length - anchors.length;
-      if (evictable === 0) continue;
-      cachedRows += evictable;
+      if (page.rows.length === anchors.length) continue;
       candidates.push({
-        key,
         page,
         anchors,
         levelRecency:
@@ -258,34 +299,79 @@ function boundPages(
       });
     }
   }
+  return candidates;
+}
 
-  const removed = new Map<HeldArtifactPage, readonly number[]>();
-  if (cachedRows > maxCachedRows) {
-    candidates.sort(
-      (a, b) =>
-        a.levelRecency - b.levelRecency ||
-        a.page.receivedAt - b.page.receivedAt,
-    );
-    for (const { page, anchors } of candidates) {
-      removed.set(page, anchors);
-      cachedRows -= page.rows.length - anchors.length;
-      if (cachedRows <= maxCachedRows) break;
-    }
+function evictions(
+  candidates: TrimmablePage[],
+  target: { readonly rows: number; readonly bytes: number },
+) {
+  const removed = new Map<HeldArtifactPage, readonly HeldArtifactPage[]>();
+  let cachedRows = candidates.reduce(
+    (rows, { page, anchors }) => rows + page.rows.length - anchors.length,
+    0,
+  );
+  let freedBytes = 0;
+  const fits = () => cachedRows <= target.rows && freedBytes >= target.bytes;
+  if (fits()) return { removed, freedBytes };
+
+  candidates.sort(
+    (a, b) =>
+      a.levelRecency - b.levelRecency || a.page.receivedAt - b.page.receivedAt,
+  );
+  for (const { page, anchors } of candidates) {
+    const keep = anchors.map((offset) => slicePage(page, offset, offset + 1));
+    if (target.bytes > 0)
+      freedBytes += Math.max(
+        0,
+        estimatedHeapBytes(page) - estimatedHeapBytes(keep),
+      );
+    removed.set(page, keep);
+    cachedRows -= page.rows.length - anchors.length;
+    if (fits()) break;
   }
+  return { removed, freedBytes };
+}
 
+function boundPages(
+  levels: ReadonlyMap<string, HeldArtifactLevel>,
+  protection: ArtifactPageProtection,
+  target: { readonly rows: number; readonly bytes: number },
+): CacheTrim {
+  const { removed, freedBytes } = evictions(
+    trimmablePages(levels, protection),
+    target,
+  );
   const next = new Map(levels);
   for (const [key, level] of levels) {
-    const pages = level.pages.flatMap((page) => {
-      const anchors = removed.get(page);
-      return anchors === undefined
-        ? [page]
-        : anchors.map((offset) => slicePage(page, offset, offset + 1));
-    });
-    if (pages.length === 0 && !protection.has(key)) next.delete(key);
-    else if (level.pages.some((page) => removed.has(page)))
-      next.set(key, { ...level, pages });
+    const windows = protection.get(key);
+    const pagesChanged = level.pages.some((page) => removed.has(page));
+    const pages = pagesChanged
+      ? level.pages.flatMap((page) => removed.get(page) ?? [page])
+      : level.pages;
+    if (pages.length === 0 && windows === undefined) {
+      next.delete(key);
+      continue;
+    }
+    const points = retainedPoints(level, pages, windows ?? []);
+    if (pagesChanged || points !== level.points)
+      next.set(key, { ...level, pages, points });
   }
-  return next;
+  return { levels: next, freedBytes };
+}
+
+export function shedArtifactPages(
+  cache: ArtifactPageCache,
+  demand: ArtifactPageDemand,
+  rows: number,
+  bytes: number,
+): { readonly cache: ArtifactPageCache; readonly freedBytes: number } {
+  const { levels, freedBytes } = boundPages(
+    cache.levels,
+    protectionFor(demand),
+    { rows, bytes },
+  );
+  return { cache: freedBytes > 0 ? { ...cache, levels } : cache, freedBytes };
 }
 
 function retainIds(
@@ -316,7 +402,8 @@ export function releaseArtifactPageDemand(
   }
   return {
     ...cache,
-    levels: boundPages(levels, protection, maxCachedRows),
+    levels: boundPages(levels, protection, { rows: maxCachedRows, bytes: 0 })
+      .levels,
     ids: retainIds(cache, next),
     reveal: sameReveal(previous.reveal, next.reveal) ? cache.reveal : null,
   };
@@ -326,6 +413,7 @@ function levelsAfterRead(
   cache: ArtifactPageCache,
   windows: readonly ArtifactPageWindow[],
   response: EpicIndexReadResponse,
+  deleted: ReadonlySet<string>,
 ): Map<string, HeldArtifactLevel> {
   const levels = new Map(cache.levels);
   const revision = response.revision;
@@ -340,11 +428,16 @@ function levelsAfterRead(
     const points = sameRevision
       ? new Map(held.points)
       : new Map<string, number | null>();
-    for (const [pointIndex, point] of (window.points ?? []).entries())
-      points.set(artifactPagePointKey(point), answer.points[pointIndex]);
+    for (const [pointIndex, point] of (window.points ?? []).entries()) {
+      const offset =
+        point.row === "artifact" && deleted.has(point.artifactId)
+          ? null
+          : answer.points[pointIndex];
+      points.set(artifactPagePointKey(point), offset);
+    }
     const page: HeldArtifactPage = {
       offset: window.offset,
-      rows: answer.rows,
+      rows: withoutDeletedRows(answer.rows, deleted),
       revision,
       receivedAt: received,
     };
@@ -366,6 +459,7 @@ function idsAfterRead(
   cache: ArtifactPageCache,
   demand: ArtifactPageDemand,
   response: EpicIndexReadResponse,
+  deleted: ReadonlySet<string>,
 ): Map<string, HeldArtifactId> {
   const revision = response.revision;
   const received = cache.received + 1;
@@ -381,7 +475,8 @@ function idsAfterRead(
   const ids = retainIds(cache, demand);
   const wantedIds = new Set(demand.ids);
   for (const answer of response.ids) {
-    if (!wantedIds.has(answer.artifactId)) continue;
+    if (!wantedIds.has(answer.artifactId) || deleted.has(answer.artifactId))
+      continue;
     const held = ids.get(answer.artifactId);
     // A missing row never disproves an explicit deletion.
     if (
@@ -420,37 +515,77 @@ export function applyArtifactPageRead(
     readonly started: ArtifactPageDemand;
     readonly demand: ArtifactPageDemand;
     readonly maxCachedRows: number;
+    readonly deleted: ReadonlySet<string>;
   },
 ): ArtifactPageCache {
-  const { started, demand, maxCachedRows } = options;
-  const levels = levelsAfterRead(cache, started.windows, response);
+  const { started, demand, maxCachedRows, deleted } = options;
+  const levels = levelsAfterRead(cache, started.windows, response, deleted);
   const reveal =
-    response.reveal !== null && sameReveal(started.reveal, demand.reveal)
+    response.reveal !== null &&
+    !deleted.has(response.reveal.artifactId) &&
+    sameReveal(started.reveal, demand.reveal)
       ? { answer: response.reveal, revision: response.revision }
       : cache.reveal;
   return {
     ...cache,
-    levels: boundPages(levels, protectionFor(demand), maxCachedRows),
-    ids: idsAfterRead(cache, demand, response),
+    levels: boundPages(levels, protectionFor(demand), {
+      rows: maxCachedRows,
+      bytes: 0,
+    }).levels,
+    ids: idsAfterRead(cache, demand, response, deleted),
     revision: response.revision,
     reveal,
     received: cache.received + 1,
   };
 }
 
-function withoutNamedDeletions(
-  page: HeldArtifactPage,
+function withoutDeletedRows(
+  held: readonly (EpicIndexLevelRow | null)[],
   deleted: ReadonlySet<string>,
-  publication: number,
-): HeldArtifactPage {
-  if (page.revision.published >= publication) return page;
+): readonly (EpicIndexLevelRow | null)[] {
+  if (deleted.size === 0) return held;
   let rows: (EpicIndexLevelRow | null)[] | null = null;
-  for (const [index, row] of page.rows.entries()) {
+  for (const [index, row] of held.entries()) {
     if (row?.row !== "artifact" || !deleted.has(row.artifact.id)) continue;
-    rows ??= [...page.rows];
+    rows ??= [...held];
     rows[index] = null;
   }
-  return rows === null ? page : { ...page, rows };
+  return rows ?? held;
+}
+
+function removeDeletionsFromLevels(
+  levels: ArtifactPageCache["levels"],
+  deleted: ReadonlySet<string>,
+  published: number,
+): ArtifactPageCache["levels"] {
+  const keys = new Set(
+    Array.from(deleted, (artifactId) =>
+      artifactPagePointKey({ row: "artifact", artifactId }),
+    ),
+  );
+  const changed = new Map(levels);
+  for (const [key, level] of levels) {
+    const pages = level.pages.map((page) => {
+      if (page.revision.published >= published) return page;
+      const rows = withoutDeletedRows(page.rows, deleted);
+      if (rows === page.rows) return page;
+      return { ...page, rows };
+    });
+    let points: Map<string, number | null> | null = null;
+    if (level.revision.published < published) {
+      for (const [point, offset] of level.points) {
+        if (offset === null || !keys.has(point)) continue;
+        points ??= new Map(level.points);
+        points.set(point, null);
+      }
+    }
+    if (
+      points !== null ||
+      pages.some((page, index) => page !== level.pages[index])
+    )
+      changed.set(key, { ...level, pages, points: points ?? level.points });
+  }
+  return changed;
 }
 
 export function applyArtifactPageNotice(
@@ -463,22 +598,19 @@ export function applyArtifactPageNotice(
   let reveal = cache.reveal;
   if (notice.deletedIds.length > 0) {
     const deleted = new Set(notice.deletedIds);
-    const updatedLevels = new Map(levels);
-    for (const [key, level] of levels) {
-      const pages = level.pages.map((page) =>
-        withoutNamedDeletions(page, deleted, notice.revision.published),
-      );
-      if (pages.some((page, index) => page !== level.pages[index]))
-        updatedLevels.set(key, { ...level, pages });
-    }
-    levels = updatedLevels;
+    levels = removeDeletionsFromLevels(
+      levels,
+      deleted,
+      notice.revision.published,
+    );
 
     const updatedIds = new Map(ids);
     for (const id of demand.ids) {
       if (!deleted.has(id)) continue;
       const previous = ids.get(id);
       if (
-        previous !== undefined &&
+        previous?.kind !== "answer" ||
+        previous.answer.result !== "live" ||
         previous.revision.published >= notice.revision.published
       )
         continue;

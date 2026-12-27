@@ -27,6 +27,7 @@ interface ReadCall {
   readonly request: EpicIndexReadRequest;
   readonly signal: AbortSignal;
   answer(response: EpicIndexReadResponse): void;
+  fail(): Promise<void>;
 }
 
 function simulatedHost(authorityEpoch: string) {
@@ -39,6 +40,13 @@ function simulatedHost(authorityEpoch: string) {
       signal,
       answer: (value) =>
         response.resolve(epicIndexReadResponseSchema.parse(value)),
+      fail: () => {
+        response.reject(new Error("the simulated read failed"));
+        return response.promise.then(
+          () => undefined,
+          () => undefined,
+        );
+      },
     };
     if (waiting === null) queued.push(call);
     else {
@@ -148,6 +156,173 @@ afterEach(() => {
 });
 
 describe("artifact page store", () => {
+  it("never invents a deleted ID answer beside a newer revived page row", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const revived = artifactRow("revived", null);
+    session.setDemand({ windows: [root(0, 1)], ids: [] });
+    (await host.nextRead()).answer(
+      answer(
+        { published: 31, edits: 9 },
+        {
+          windows: [{ total: 1, folderCount: 0, rows: [revived], points: [] }],
+        },
+      ),
+    );
+    await stateMatching(session, ({ status }) => status === "ready");
+    session.setDemand({ windows: [root(0, 1)], ids: ["revived"] });
+    const pending = await host.nextRead();
+    expect(pending.request.ids).toEqual(["revived"]);
+    attachment.notice(notice({ published: 30, edits: 9 }, ["revived"], false));
+    const state = session.store.getState();
+    expect(rootRows(state)).toEqual([revived]);
+    expect(state.cache.ids.has("revived")).toBe(false);
+    attachment.close();
+  });
+
+  it("replaces all visible windows, points and IDs when a partial reply advances revision", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const point = { row: "artifact", artifactId: "a" } as const;
+    const first = { ...root(0, 1), points: [point] };
+    session.setDemand({ windows: [first], ids: ["a"] });
+    const a = artifactRow("a", null);
+    (await host.nextRead()).answer(
+      answer(
+        { published: 1, edits: 1 },
+        {
+          windows: [{ total: 2, folderCount: 0, rows: [a], points: [0] }],
+          ids: [idRow("a", null, null)],
+        },
+      ),
+    );
+    await stateMatching(session, ({ status }) => status === "ready");
+
+    const full = { windows: [first, root(1, 1)], ids: ["a", "b"] };
+    session.setDemand(full);
+    const extension = await host.nextRead();
+    expect(extension.request).toMatchObject({
+      windows: [root(1, 1)],
+      ids: ["b"],
+    });
+    const returned = artifactRow("a", null);
+    const row =
+      returned.row === "artifact"
+        ? { ...returned, artifact: { ...returned.artifact, title: "z" } }
+        : returned;
+    const revision = { published: 2, edits: 1 };
+    const visible = Promise.race([
+      host.nextRead().then((call) => ({ kind: "whole" as const, call })),
+      stateMatching(
+        session,
+        (state) => state.cache.revision?.published === 2,
+      ).then((state) => ({ kind: "mixed" as const, rows: rootRows(state) })),
+    ]);
+    extension.answer(
+      answer(revision, {
+        windows: [{ total: 2, folderCount: 0, rows: [row], points: [] }],
+        ids: [idRow("b", null, null)],
+      }),
+    );
+    const result = await visible;
+    expect(result).toMatchObject({ kind: "whole" });
+    if (result.kind !== "whole")
+      throw new Error("A mixed revision was made visible");
+    expect(rootRows(session.store.getState())).toEqual([a]);
+    expect(result.call.request).toMatchObject(full);
+    result.call.answer(
+      answer(revision, {
+        windows: [
+          {
+            total: 2,
+            folderCount: 0,
+            rows: [artifactRow("b", null)],
+            points: [1],
+          },
+          { total: 2, folderCount: 0, rows: [row], points: [] },
+        ],
+        ids: [idRow("b", null, null), idRow("a", null, null)],
+      }),
+    );
+    const corrected = await stateMatching(
+      session,
+      (state) => state.cache.revision?.published === 2,
+    );
+    expect(rootRows(corrected)).toEqual([artifactRow("b", null), row]);
+    expect(
+      corrected.cache.levels.get(canonicalIndexLevelKey(ROOT_LEVEL))?.points,
+    ).toEqual(new Map([[JSON.stringify(["artifact", "a"]), 1]]));
+    expect(corrected.cache.ids.get("a")?.revision).toEqual(revision);
+    attachment.close();
+  });
+
+  it("forgets collapsed point demands that are outside all held pages", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    for (let turn = 1; turn <= 500; turn += 1) {
+      const points = Array.from({ length: 64 }, (_, index) => ({
+        row: "artifact" as const,
+        artifactId: "missing-" + turn + "-" + index,
+      }));
+      session.setDemand({ windows: [{ ...root(0, 0), points }], ids: [] });
+      (await host.nextRead()).answer(
+        answer(
+          { published: 1, edits: 1 },
+          {
+            windows: [
+              {
+                total: 0,
+                folderCount: 0,
+                rows: [],
+                points: points.map(() => null),
+              },
+            ],
+          },
+        ),
+      );
+      await stateMatching(session, ({ cache }) => cache.received === turn);
+    }
+    const held = session.store
+      .getState()
+      .cache.levels.get(canonicalIndexLevelKey(ROOT_LEVEL));
+    expect(held?.points.size).toBe(64);
+    attachment.close();
+  });
+
+  it("keeps cached A ready when a read for the viewport it left fails", async () => {
+    vi.useFakeTimers({ toFake: ["queueMicrotask"] });
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const a = artifactRow("a", null);
+    const home = { windows: [root(0, 1)], ids: [] };
+    session.setDemand(home);
+    vi.runAllTicks();
+    (await host.nextRead()).answer(
+      answer(
+        { published: 1, edits: 1 },
+        {
+          windows: [{ total: 2, folderCount: 0, rows: [a], points: [] }],
+        },
+      ),
+    );
+    await stateMatching(session, ({ status }) => status === "ready");
+    session.setDemand({ windows: [root(1, 1)], ids: [] });
+    vi.runAllTicks();
+    const stale = await host.nextRead();
+    session.setDemand(home);
+    await stale.fail();
+    vi.runAllTicks();
+    const state = session.store.getState();
+    expect(state.status).toBe("ready");
+    expect(rootRows(state)).toEqual([a]);
+    expect(host.read).toHaveBeenCalledTimes(2);
+    attachment.close();
+  });
+
   it("coalesces rapid demand into one request and applies its windows, IDs and reveal together", async () => {
     const host = simulatedHost("epoch-1");
     const session = createArtifactPageSession("epic", undefined);
@@ -206,7 +381,7 @@ describe("artifact page store", () => {
       (state) => state.cache.revision?.published === 3,
     );
     expect(applied).toEqual([next]);
-    expect(rootRows(next)).toEqual([oldRow, requestedRow]);
+    expect(rootRows(next)).toEqual([requestedRow]);
     expect(
       next.cache.levels.get(canonicalIndexLevelKey(ROOT_LEVEL))?.points,
     ).toEqual(new Map([[JSON.stringify(["folder", "docs"]), 2]]));
@@ -241,7 +416,7 @@ describe("artifact page store", () => {
     );
     await stateMatching(session, ({ status }) => status === "ready");
 
-    session.setDemand({ windows: [root(1, 1)], ids: ["y", "x"] });
+    session.setDemand({ windows: [root(1, 1)], ids: ["x"] });
     const newer = await host.nextRead();
     expect(newer.request.ids).toEqual(["x"]);
     const x = artifactRow("x", null);
@@ -263,14 +438,11 @@ describe("artifact page store", () => {
     const refreshed = await host.nextRead();
     const state = session.store.getState();
     expect(rootRows(state)).toEqual([null, x]);
-    expect(state.cache.ids.get("y")).toEqual({
-      kind: "announced-deletion",
-      revision: { published: 30, edits: 9 },
-    });
+    expect(state.cache.ids.has("y")).toBe(false);
     expect(state.cache.ids.get("x")).toMatchObject({
       answer: { result: "live" },
     });
-    expect(refreshed.request.ids).toEqual(["y", "x"]);
+    expect(refreshed.request.ids).toEqual(["x"]);
     attachment.close();
   });
 
@@ -320,49 +492,163 @@ describe("artifact page store", () => {
     attachment.close();
   });
 
-  it("refreshes after overflow and fences an earlier answer even at the same revision", async () => {
+  it("draws the rest of an older reply after applying the named deletions received during it", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const point = { row: "artifact", artifactId: "y" } as const;
+    session.setDemand({
+      windows: [{ ...root(0, 2), points: [point] }],
+      ids: ["y", "z"],
+    });
+    const held = await host.nextRead();
+    attachment.notice(notice({ published: 30, edits: 9 }, ["y"], false));
+    const z = artifactRow("z", null);
+    held.answer(
+      answer(
+        { published: 29, edits: 9 },
+        {
+          windows: [
+            {
+              total: 2,
+              folderCount: 0,
+              rows: [artifactRow("y", null), z],
+              points: [0],
+            },
+          ],
+          ids: [idRow("y", null, null), idRow("z", null, null)],
+        },
+      ),
+    );
+    const next = await host.nextRead();
+    const read = session.store.getState();
+    expect(read.status).toBe("ready");
+    expect(rootRows(read)).toEqual([null, z]);
+    expect(read.cache.ids.has("y")).toBe(false);
+    expect(read.cache.ids.get("z")).toMatchObject({
+      answer: { result: "live" },
+    });
+    expect(
+      read.cache.levels.get(canonicalIndexLevelKey(ROOT_LEVEL))?.points,
+    ).toEqual(new Map([[JSON.stringify(["artifact", "y"]), null]]));
+    expect(next.request.ids).toEqual(["y", "z"]);
+    attachment.close();
+  });
+
+  it("sheds only offscreen bytes and keeps a demanded point and its anchored row", async () => {
+    vi.useFakeTimers({ toFake: ["queueMicrotask"] });
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const rows = [
+      artifactRow("a", null),
+      artifactRow("b", null),
+      artifactRow("c", null),
+    ];
+    const point = { row: "artifact", artifactId: "a" } as const;
+    const window = { ...root(0, 1), points: [point] };
+    session.setDemand({ windows: [window, root(1, 1), root(2, 1)], ids: [] });
+    vi.runAllTicks();
+    (await host.nextRead()).answer(
+      answer(
+        { published: 1, edits: 1 },
+        {
+          windows: rows.map((row, index) => ({
+            total: 3,
+            folderCount: 0,
+            rows: [row],
+            points: index === 0 ? [0] : [],
+          })),
+        },
+      ),
+    );
+    await stateMatching(session, ({ status }) => status === "ready");
+    session.setDemand({
+      windows: [{ ...root(2, 1), points: [point] }],
+      ids: [],
+    });
+    vi.runAllTicks();
+    expect(host.read).toHaveBeenCalledTimes(1);
+    expect(session.shedCache(Number.MAX_SAFE_INTEGER)).toBeGreaterThan(0);
+    const held = session.store.getState();
+    expect(rootRows(held)).toEqual([rows[0], rows[2]]);
+    expect(
+      held.cache.levels.get(canonicalIndexLevelKey(ROOT_LEVEL))?.points,
+    ).toEqual(new Map([[JSON.stringify(["artifact", "a"]), 0]]));
+    expect(host.read).toHaveBeenCalledTimes(1);
+    attachment.close();
+  });
+
+  it("fences the uncached row omitted by an overflowed deletion notice", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const y = artifactRow("y", null);
+    const viewport = { windows: [root(3, 1)], ids: [] };
+    session.setDemand(viewport);
+    const held = await host.nextRead();
+    const seenRows: Array<readonly (EpicIndexLevelRow | null)[]> = [];
+    const stop = session.store.subscribe((state) =>
+      seenRows.push(rootRows(state)),
+    );
+    attachment.notice(notice({ published: 30, edits: 3 }, [], true));
+    held.answer(
+      answer(
+        { published: 29, edits: 3 },
+        {
+          windows: [{ total: 4, folderCount: 0, rows: [y], points: [] }],
+        },
+      ),
+    );
+    const replacement = await host.nextRead();
+    expect(session.store.getState().status).toBe("loading");
+    const current = artifactRow("replacement", null);
+    replacement.answer(
+      answer(
+        { published: 30, edits: 3 },
+        {
+          windows: [{ total: 4, folderCount: 0, rows: [current], points: [] }],
+        },
+      ),
+    );
+    await stateMatching(session, ({ status }) => status === "ready");
+    expect(seenRows).toEqual([[], [current]]);
+    stop();
+    attachment.close();
+  });
+
+  it("treats too many distinct named deletions during one read as an overflow", async () => {
     const host = simulatedHost("epoch-1");
     const session = createArtifactPageSession("epic", undefined);
     const attachment = session.attach(host.source);
     session.setDemand({ windows: [root(0, 1)], ids: [] });
-    const revision = { published: 8, edits: 4 };
-    const first = await host.nextRead();
-    const visible = artifactRow("visible", null);
-    first.answer(
-      answer(revision, {
-        windows: [{ total: 1, folderCount: 0, rows: [visible], points: [] }],
-      }),
+    const held = await host.nextRead();
+    const deletions = Array.from(
+      { length: 256 },
+      (_, index) => "deleted-" + index,
     );
-    await stateMatching(session, ({ status }) => status === "ready");
-    session.refresh();
-    const earlier = await host.nextRead();
-    attachment.notice(notice(revision, [], true));
-    expect(rootRows(session.store.getState())).toEqual([visible]);
-    earlier.answer(
-      answer(revision, {
-        windows: [
-          {
-            total: 1,
-            folderCount: 0,
-            rows: [artifactRow("obsolete", null)],
-            points: [],
-          },
-        ],
-      }),
+    attachment.notice(notice({ published: 30, edits: 3 }, deletions, false));
+    attachment.notice(
+      notice({ published: 31, edits: 3 }, ["last-deletion"], false),
     );
-    const replacement = await host.nextRead();
-    expect(rootRows(session.store.getState())).toEqual([visible]);
-    const newRow = artifactRow("updated", null);
-    replacement.answer(
-      answer(revision, {
-        windows: [{ total: 1, folderCount: 0, rows: [newRow], points: [] }],
-      }),
+    held.answer(
+      answer(
+        { published: 29, edits: 3 },
+        {
+          windows: [
+            {
+              total: 1,
+              folderCount: 0,
+              rows: [artifactRow("deleted-0", null)],
+              points: [],
+            },
+          ],
+        },
+      ),
     );
-    const current = await stateMatching(
-      session,
-      ({ cache }) => cache.received === 2,
-    );
-    expect(rootRows(current)).toEqual([newRow]);
+    await host.nextRead();
+    expect(session.store.getState().cache.revision).toBeNull();
+    expect(rootRows(session.store.getState())).toEqual([]);
     attachment.close();
   });
 
