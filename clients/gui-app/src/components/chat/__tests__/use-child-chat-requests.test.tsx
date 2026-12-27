@@ -134,7 +134,11 @@ describe("useChildChatRequests", () => {
       wrapper: Wrapper,
     });
     const asking = () => result.current.asking.map((chat) => chat.id);
-    setApprovals(child, [waitingCommand("judged", { reviewing: "checking" })], []);
+    setApprovals(
+      child,
+      [waitingCommand("judged", { reviewing: "checking" })],
+      [],
+    );
     expect(asking()).toEqual([]);
 
     setApprovals(child, [waitingCommand("command", {})], []);

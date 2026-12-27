@@ -341,7 +341,11 @@ describe("AnsweredAbove", () => {
     renderCardIn("w", true);
     expect(approve()).not.toBeNull();
 
-    setApprovals(session, [waitingCommand("a-1", { reviewing: "checking" })], []);
+    setApprovals(
+      session,
+      [waitingCommand("a-1", { reviewing: "checking" })],
+      [],
+    );
     expect(approve()).not.toBeNull();
     setApprovals(session, [waitingCommand("a-1", {})], []);
     expect(approve()).toBeNull();

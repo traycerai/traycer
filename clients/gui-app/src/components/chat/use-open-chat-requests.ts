@@ -155,8 +155,7 @@ const noPending = create<ChildPending>()(() => NOTHING_PENDING);
 function holdsPermission(held: ChildPending): boolean {
   return (
     held.pendingRequests.some(
-      (request) =>
-        request.kind === "permission" && request.settlement === null,
+      (request) => request.kind === "permission" && request.settlement === null,
     ) ||
     humanActionableApprovals(held.pendingApprovals).length > 0 ||
     held.pendingFileEditApprovals.length > 0
