@@ -20,6 +20,7 @@ import {
   whoGetsItButtonName,
   whoChoice,
 } from "./skill-store-test-support";
+import { ADMINS_ONLY } from "./skill-settings-test-support";
 import {
   aChangeWaiting,
   notes,
@@ -44,9 +45,14 @@ function appliesToOf(dialog: HTMLElement): HTMLElement {
 
 /** Whether a control is drawn off the way a waiting change draws it: pressable for its tooltip, not natively disabled, and describing the reason at rest. */
 function isOffForWaiting(control: HTMLElement): boolean {
+  return isOffSaying(control, UNAVAILABLE_WHILE_WAITING);
+}
+
+/** Whether a control is off, pressable for its tooltip, and saying `why` at rest. */
+function isOffSaying(control: HTMLElement, why: string): boolean {
   return (
     control.getAttribute("aria-disabled") === "true" &&
-    control.getAttribute("aria-description") === UNAVAILABLE_WHILE_WAITING &&
+    control.getAttribute("aria-description") === why &&
     !control.hasAttribute("disabled")
   );
 }
@@ -77,9 +83,13 @@ describe("a change that waits on an opened skill", () => {
     { who: "a member", reviewer: false, role: "editor" },
   ] as const;
 
-  it.each(WHO)(
+  it.each([
+    { ...WHO[0], why: UNAVAILABLE_WHILE_WAITING },
+    // Not theirs to change at all, which is said before anything that waits.
+    { ...WHO[1], why: ADMINS_ONLY },
+  ])(
     "draws Who gets it off for $who, saying why by focus and by hover, and a press opens no panel",
-    async ({ reviewer, role }) => {
+    async ({ reviewer, role, why }) => {
       const shell = shellOf(
         notes("v2", { reviewer, waiting: aChangeWaiting() }),
       );
@@ -89,12 +99,10 @@ describe("a change that waits on an opened skill", () => {
       const dialog = await openNotes(user);
       const appliesTo = appliesToOf(dialog);
 
-      expect(isOffForWaiting(appliesTo)).toBe(true);
-      expect(await tooltipOf(appliesTo)).toBe(UNAVAILABLE_WHILE_WAITING);
+      expect(isOffSaying(appliesTo, why)).toBe(true);
+      expect(await tooltipOf(appliesTo)).toBe(why);
       await user.hover(appliesTo);
-      expect((await screen.findByRole("tooltip")).textContent).toBe(
-        UNAVAILABLE_WHILE_WAITING,
-      );
+      expect((await screen.findByRole("tooltip")).textContent).toBe(why);
       await user.click(appliesTo);
       await user.keyboard("{Enter}");
       expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
