@@ -526,6 +526,12 @@ export function listedSkill(
   };
 }
 
+/** `skill`, on or off, as it is listed to who may turn it. */
+export function turnable(skill: ListedSkill, on: boolean): ListedSkill {
+  if (skill.inUse === null) throw new Error(`${skill.skillId} has no copy`);
+  return { ...skill, inUse: { ...skill.inUse, on, mayTurn: true } };
+}
+
 /** A change waiting on a skill, as the list sends it. */
 export function waitingChange(
   fields: Partial<WaitingChange> & { readonly version: string },
@@ -688,6 +694,17 @@ export class SkillStoreShell {
   onWrite: (operation: Record<string, unknown>) => ShellAnswer = (
     operation,
   ) => {
+    if (operation.kind === "turn") {
+      const on = operation.on === true;
+      this.skills = this.skills.map((skill) =>
+        skill.skillId === operation.skillId ? turnable(skill, on) : skill,
+      );
+      return answered({
+        outcome: "turned",
+        skillId: String(operation.skillId),
+        on,
+      });
+    }
     if (operation.kind === "set_mode") {
       return answered({
         outcome: "mode_set",

@@ -35,6 +35,7 @@ import {
   type RepositoryRow,
   PICKER_NAME,
   whoGetsItButtonName,
+  turnable,
 } from "./skill-store-test-support";
 
 const linkOpen = vi.hoisted(() => ({
@@ -335,20 +336,14 @@ describe("a followed skill's setting", () => {
   });
 });
 
-/** Its switch and its bin are off, and say that its repository decides both. */
-async function expectRepositoryDecides(
+/** Its bin is off, and says where the skill can be deleted. */
+async function expectBinKept(
   user: UserEvent,
   dialog: HTMLElement,
 ): Promise<void> {
-  const onOff = within(dialog).getByRole("switch", { name: "deploy" });
-  expect(await tooltipOf(onOff)).toBe(
-    `Always on: ${REPOSITORY} is followed, so agents get all its skills.`,
-  );
-  await user.click(onOff);
-  expect(onOff.getAttribute("aria-checked")).toBe("true");
   const bin = binOf(dialog, "deploy");
   expect(await tooltipOf(bin)).toBe(
-    `Comes from ${REPOSITORY}. Delete it there, or stop following.`,
+    `Comes from ${REPOSITORY}. Turn it off here, or delete it there.`,
   );
   await user.click(bin);
   expect(screen.queryByRole("dialog", { name: "Delete deploy?" })).toBeNull();
@@ -364,9 +359,9 @@ async function restoreReason(dialog: HTMLElement): Promise<string> {
 }
 
 describe("what an admin and a member may do with a followed skill", () => {
-  it("lets an admin set who gets it, with its switch and its bin off, saying why, and Restore this version greyed with why", async () => {
+  it("lets an admin set who gets it and turn it off, with its bin off, saying why, and Restore this version greyed with why", async () => {
     mountSkillsPage(
-      shellFollowing(followedSkill({}), MAY_PROPOSE),
+      shellFollowing(turnable(followedSkill({}), true), MAY_PROPOSE),
       "team",
       "admin",
     );
@@ -374,7 +369,10 @@ describe("what an admin and a member may do with a followed skill", () => {
     const dialog = await openDeploy(user);
 
     expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(false);
-    await expectRepositoryDecides(user, dialog);
+    await expectBinKept(user, dialog);
+    const onOff = within(dialog).getByRole("switch", { name: "deploy" });
+    expect(await tooltipOf(onOff)).toBe("On. Agents use it.");
+    expect(onOff.getAttribute("aria-disabled")).toBeNull();
     const appliesTo = appliesToOf(dialog);
     expect(appliesTo.hasAttribute("disabled")).toBe(false);
     expect(appliesTo.getAttribute("aria-disabled")).toBeNull();
@@ -388,7 +386,7 @@ describe("what an admin and a member may do with a followed skill", () => {
     );
   });
 
-  it("shows a member the setting and Who gets it off, saying only admins change them, the switch and the bin too, with Restore this version greyed, and asks nothing about pull requests", async () => {
+  it("shows a member the setting and Who gets it off, saying only admins change them, the switch too, and the bin where to delete it, with Restore this version greyed, and asks nothing about pull requests", async () => {
     const shell = shellFollowing(
       followedSkill({ reviewer: false }),
       MAY_PROPOSE,
@@ -407,7 +405,11 @@ describe("what an admin and a member may do with a followed skill", () => {
     await user.click(appliesTo);
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
-    await expectRepositoryDecides(user, dialog);
+    const onOff = within(dialog).getByRole("switch", { name: "deploy" });
+    expect(await tooltipOf(onOff)).toBe(MEMBER_TOOLTIP);
+    await user.click(onOff);
+    expect(onOff.getAttribute("aria-checked")).toBe("true");
+    await expectBinKept(user, dialog);
 
     await chooseOlderVersion(user, dialog);
     expect(await restoreReason(dialog)).toBe(MEMBER_TOOLTIP);
