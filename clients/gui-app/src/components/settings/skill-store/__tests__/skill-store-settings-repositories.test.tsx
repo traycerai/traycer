@@ -1,5 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -294,6 +300,28 @@ describe("SO10 and SO11: what each source says", () => {
       expect(await tooltipOf(badge)).toBe(why);
     },
   );
+
+  it("says why some skills were skipped on a press alone, as a finger has no hover", async () => {
+    const why = "SKILL.md has no name.";
+    await openSources(
+      shellWith([
+        {
+          ...writableRepository(),
+          failure: { kind: "skill_unreadable", message: why },
+        },
+      ]),
+      "admin",
+    );
+    const mark = within(sourceRow(HANDLE)).getByRole("button", {
+      name: "Some skills skipped",
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    // The press and nothing before it: no pointer over it, no focus on it.
+    fireEvent.click(mark);
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(why);
+  });
 });
 
 describe("SO5: Check now", () => {

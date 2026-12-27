@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { boxOf, fixture } from "./support/fixtures.ts";
 
-// SETTINGS > SKILLS, IN REAL CHROME: where Tab goes on the page's Sources tab.
+// SETTINGS > SKILLS, IN REAL CHROME: the page's Sources tab, where Tab goes on
+// it and how the answer of Check now stands in a narrow window.
 //
 // While agents can't add or edit skills, "Agents add no skills right now."
 // stands in place of the sentence of "Made here", which stays in the page,
@@ -72,6 +73,7 @@ async function openSkillSources(page: Page): Promise<void> {
         agentsChangeSkills: false,
       },
       "repository/list": { repositories: [${JSON.stringify(FOLLOWED)}] },
+      "repository/check": { added: 1, updated: 2, removed: 0, waiting: 1, failures: [] },
       deleted: { skills: [] },
     };
     auth.skillsRequest = async (route) =>
@@ -126,4 +128,31 @@ test("Tab goes from the Sources tab to the switch and through the table, past th
     await page.keyboard.press("Shift+Tab");
     await expect(before).toBeFocused();
   }
+});
+
+test("shows the whole answer of Check now in a narrow window, under the facts where it has no room", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 400, height: 800 });
+  await openSkillSources(page);
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: `More for ${HANDLE}` }).click();
+  await page.getByRole("menuitem", { name: /^Check now/ }).click();
+
+  const answer = dialog.getByRole("status").filter({ hasText: "to approve" });
+  const words = answer.getByText("1 added, 2 applied, 1 to approve", {
+    exact: true,
+  });
+  await expect(words).toBeInViewport({ ratio: 1 });
+  // Nothing of it is cut off.
+  expect(
+    await words.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(0);
+  const [wordsBox, factBox] = await Promise.all([
+    boxOf(words),
+    boxOf(answer.locator("xpath=preceding-sibling::*[1]")),
+  ]);
+  expect(wordsBox.y).toBeGreaterThanOrEqual(factBox.y + factBox.height - 1);
 });
