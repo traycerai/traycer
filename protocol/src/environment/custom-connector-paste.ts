@@ -468,9 +468,26 @@ export function hideConfig(text: string): {
   let table = "";
   let field = "";
   const tokens =
-    /^\[mcp_servers\.(?:[\w.-]+|"[^"\n]+"|'[^'\n]+')(?:\.\w+)?\]?|"((?:\\.|[^"\\\n])*\\?)"?|'([^'\n]*)'?|[{}[\],:=]|[^\s"'{}[\],:=]+/gm;
-  for (const token of text.matchAll(tokens)) {
+    /"""|'''|^\[mcp_servers\.(?:[\w.-]+|"[^"\n]+"|'[^'\n]+')(?:\.\w+)?\]?|"((?:\\.|[^"\\\n])*\\?)"?|'([^'\n]*)'?|[{}[\],:=]|[^\s"'{}[\],:=]+/gm;
+  for (
+    let token = tokens.exec(text);
+    token !== null;
+    token = tokens.exec(text)
+  ) {
     const raw = token[0];
+    // A line inside a multiline value can look like a new assignment.
+    if (raw === '"""' || raw === "'''") {
+      const from = tokens.lastIndex;
+      let end = from;
+      while (end < text.length && !text.startsWith(raw, end)) {
+        if (raw === '"""' && text[end] === "\\" && end + 1 < text.length) end++;
+        end++;
+      }
+      if (end > from) parts.push([from, end]);
+      tokens.lastIndex = end + raw.length;
+      field = "";
+      continue;
+    }
     if (raw.startsWith("[mcp_servers.")) {
       table = raw;
       field = "";

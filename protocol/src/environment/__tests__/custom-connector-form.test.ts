@@ -2271,6 +2271,51 @@ describe("text that arrives at once", () => {
     expect(result.form.box).toBe(masked);
   });
 
+  it.each(["-u", "--user"])(
+    "hides the complete %s login in incomplete JSON",
+    (option) => {
+      const text = JSON.stringify({
+        command: "curl",
+        args: [option, "sam:basil", ADDRESS],
+      }).slice(0, -1);
+      const form = paste(openAddForm([]), text);
+      expect(form.box).toBe(
+        '{"command":"curl","args":["••••","•••••","••••••"]',
+      );
+      expect(boxText(form)).toBe(text);
+    },
+  );
+
+  it.each([
+    '[mcp_servers.acme]\ncommand = "node"\n[mcp_servers.acme.env]\nVALUE = ',
+    '[mcp_servers.acme]\nurl = "https://example.org"\n[mcp_servers.acme.http_headers]\nX-Workspace = ',
+    '[mcp_servers.acme]\ncommand = "node"\nargs = [',
+  ])("hides every cut of a multiline TOML value after %s", (prefix) => {
+    for (const quote of ['"""', "'''"]) {
+      for (const value of [
+        "basil\nrosemary",
+        "\n" + SLASHED_KEY + "\nrosemary",
+      ]) {
+        const open = prefix + quote;
+        const text = open + value + quote + (prefix.endsWith("[") ? "]" : "");
+        const end = open.length + value.length + quote.length;
+        for (let cut = 1; cut <= text.length; cut += 1) {
+          const broken = text.slice(0, cut);
+          const form = paste(openAddForm([]), broken);
+          if (form.target === null) expect(boxText(form)).toBe(broken);
+          if (cut > open.length) {
+            expect(form.target).toBeNull();
+            expect(form.box).toBe(
+              open +
+                "••••" +
+                (cut < end ? "" : broken.slice(end - quote.length)),
+            );
+          }
+        }
+      }
+    }
+  });
+
   // Last column counts cuts that displayed a complete credential on main
   // (acd1c0db). Compare the same inputs, including cuts inside escapes.
   it.each([
