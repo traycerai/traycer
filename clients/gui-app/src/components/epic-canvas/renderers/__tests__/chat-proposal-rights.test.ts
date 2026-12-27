@@ -10,6 +10,7 @@ function rights(
   return {
     chat: OWN,
     hostLetsAct: true,
+    confirmedOwner: true,
     canEditTask: true,
     readOnlyNotice: null,
     ...over,
@@ -34,6 +35,23 @@ describe("chatProposalRights", () => {
   });
 
   it.each([
+    { confirmedOwner: true, canEditTask: true, canEdit: true },
+    { confirmedOwner: false, canEditTask: true, canEdit: false },
+    { confirmedOwner: true, canEditTask: false, canEdit: false },
+  ])(
+    "checks owner ($confirmedOwner) and task editor ($canEditTask) while waiting for the record",
+    ({ confirmedOwner, canEditTask, canEdit }) => {
+      expect(
+        chatProposalRights(rights({ chat: null, confirmedOwner, canEditTask })),
+      ).toEqual({
+        canWrite: true,
+        canDismissConnect: canEditTask,
+        canEdit,
+      });
+    },
+  );
+
+  it.each([
     {
       name: "is unlisted, and its computer lets the person only read",
       over: { chat: null, hostLetsAct: false },
@@ -42,10 +60,14 @@ describe("chatProposalRights", () => {
       name: "is unlisted, and read-only here",
       over: { chat: null, readOnlyNotice: "Copy" },
     },
-    { name: "is archived", over: { chat: { ...TEAM, archivedAt: 1 } } },
-    { name: "is moving", over: { chat: { ...TEAM, pendingMove: true } } },
+    { name: "is archived", over: { chat: { ...OWN, archivedAt: 1 } } },
+    { name: "is moving", over: { chat: { ...OWN, pendingMove: true } } },
     { name: "is read-only here", over: { chat: TEAM, readOnlyNotice: "Copy" } },
   ])("takes no message in a chat that $name", ({ over }) => {
-    expect(chatProposalRights(rights(over)).canWrite).toBe(false);
+    expect(chatProposalRights(rights(over))).toEqual({
+      canWrite: false,
+      canEdit: false,
+      canDismissConnect: false,
+    });
   });
 });
