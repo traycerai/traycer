@@ -1,4 +1,3 @@
-import { useThemeRevision } from "@/providers/use-theme-revision";
 import {
   useEffect,
   useEffectEvent,
@@ -23,10 +22,7 @@ import {
   useResolvedTheme,
   type ResolvedTheme,
 } from "@/providers/use-resolved-theme";
-import {
-  buildPatchCacheKey,
-  resolveDiffThemeName,
-} from "@/lib/git/diff-rendering";
+import { buildPatchCacheKey, useDiffThemeName } from "@/lib/git/diff-rendering";
 import { DIFF_PANEL_UNSAFE_CSS } from "@/lib/git/diff-tokens-css";
 import { cn } from "@/lib/utils";
 import { DiffEditProvider } from "@/components/diff/diff-edit-provider";
@@ -169,9 +165,8 @@ export function DiffContentFrame(props: DiffContentFrameProps): ReactNode {
 export function DiffContentPrimitive(
   props: DiffContentPrimitiveProps,
 ): ReactNode {
-  useThemeRevision();
   const { resolvedTheme } = useResolvedTheme();
-  const themeName = resolveDiffThemeName(resolvedTheme);
+  const themeName = useDiffThemeName(resolvedTheme);
   const parsed = useMemo(() => {
     const cacheKey = buildPatchCacheKey(
       props.patch,
