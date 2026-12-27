@@ -243,86 +243,77 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
         // Every narrow bar has it, also one of two rows: a space that depends on
         // the rows would have to be measured, and change the canvas a second
         // time after each change of the tile.
-        className="flex items-end gap-2 py-1.5 @max-[24rem]:flex-wrap @max-[24rem]:items-center @max-[24rem]:gap-1 @max-[24rem]:py-1"
+        className="flow-root pt-1.5 pb-0.5 [reading-flow:source-order] @max-[24rem]:flex @max-[24rem]:flex-wrap @max-[24rem]:gap-1 @max-[24rem]:py-1 @max-[24rem]:[reading-flow:normal]"
       >
-        <ButtonGroup>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="outline"
-            aria-label={transport.playing ? "Pause playback" : "Play timeline"}
-            data-testid="comm-graph-transport-play"
-            disabled={isEmpty}
-            onClick={transport.togglePlay}
-          >
-            {transport.playing ? <PauseIcon /> : <PlayIcon />}
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            aria-label={`Playback speed ${transport.speed}x`}
-            data-testid="comm-graph-transport-speed"
-            className="tabular-nums"
-            onClick={transport.cycleSpeed}
-          >
-            <ReservedText
-              longest={LONGEST_SPEED_TEXT}
-              width={widths.speed}
-              textRef={speedTextRef}
+        <div className="float-left mr-2 mb-1 flex gap-2 @max-[24rem]:m-0 @max-[24rem]:gap-1">
+          <ButtonGroup>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="outline"
+              aria-label={
+                transport.playing ? "Pause playback" : "Play timeline"
+              }
+              data-testid="comm-graph-transport-play"
+              disabled={isEmpty}
+              onClick={transport.togglePlay}
             >
-              {speedText(transport.speed)}
-            </ReservedText>
-          </Button>
-        </ButtonGroup>
-
-        {bar.older === "end" || isEmpty ? null : (
-          <CommGraphEndMark
-            label="Earlier messages"
-            testId="comm-graph-transport-earlier"
-            icon={<ChevronFirstIcon />}
-            onPress={transport.goToFirst}
+              {transport.playing ? <PauseIcon /> : <PlayIcon />}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              aria-label={`Playback speed ${transport.speed}x`}
+              data-testid="comm-graph-transport-speed"
+              className="tabular-nums"
+              onClick={transport.cycleSpeed}
+            >
+              <ReservedText
+                longest={LONGEST_SPEED_TEXT}
+                width={widths.speed}
+                textRef={speedTextRef}
+              >
+                {speedText(transport.speed)}
+              </ReservedText>
+            </Button>
+          </ButtonGroup>
+          {bar.older === "end" || isEmpty ? null : (
+            <CommGraphEndMark
+              label="Earlier messages"
+              testId="comm-graph-transport-earlier"
+              icon={<ChevronFirstIcon />}
+              onPress={transport.goToFirst}
+              onFocusLost={focusTrack}
+            />
+          )}
+        </div>
+        {/*
+          NOTHING HELD: no reading to hold room for. And with nothing captured
+          there is no Live badge either: "Live" next to an empty track reads as a
+          feed that is stuck, when the truth is that there has been nothing to
+          feed. The track itself says so.
+        */}
+        {isEmpty ? null : (
+          <CommGraphEndControls
+            transport={transport}
+            timeRef={timeRef}
+            timeWidth={widths.time}
+            labelRef={labelRef}
+            labelWidth={widths.label}
+            hasLater={bar.newer !== "end"}
             onFocusLost={focusTrack}
           />
         )}
-        {/* The track, and what goes below it where the two do not fit side by side. */}
-        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-2 gap-y-1 @max-[24rem]:contents">
-          <CommGraphTransportTrackArea
-            transport={transport}
-            bar={bar}
-            isLogEmpty={commGraphIsLogEmpty(held)}
-            trackRef={trackRef}
-            onSeekToFraction={seekToFraction}
-            onDragStart={startDrag}
-            onDragEnd={endDrag}
-          />
-          {/*
-            NOTHING HELD: no reading to hold room for. And with nothing captured
-            there is no Live badge either: "Live" next to an empty track reads as
-            a feed that is stuck, when the truth is that there has been nothing to
-            feed. The track itself says so.
-          */}
-          {isEmpty ? null : (
-            <div className="flex items-center gap-2 @max-[24rem]:contents">
-              {bar.newer === "end" ? null : (
-                <CommGraphEndMark
-                  label="Later messages"
-                  testId="comm-graph-transport-later"
-                  icon={<ChevronLastIcon />}
-                  onPress={transport.followLive}
-                  onFocusLost={focusTrack}
-                />
-              )}
-              <CommGraphTimeAndLive
-                transport={transport}
-                timeRef={timeRef}
-                timeWidth={widths.time}
-                labelRef={labelRef}
-                labelWidth={widths.label}
-              />
-            </div>
-          )}
-        </div>
+        <CommGraphTransportTrackArea
+          transport={transport}
+          bar={bar}
+          isLogEmpty={commGraphIsLogEmpty(held)}
+          trackRef={trackRef}
+          onSeekToFraction={seekToFraction}
+          onDragStart={startDrag}
+          onDragEnd={endDrag}
+        />
       </div>
     </div>
   );
@@ -407,7 +398,7 @@ function CommGraphEndMark(props: {
         variant="ghost"
         aria-label={props.label}
         data-testid={props.testId}
-        // 18rem is what both marks need: with them the controls under a track of
+        // 18rem is what both marks need: with them the controls over a track of
         // its own take 17.6rem, measured in Chrome. In less they would need
         // another row, and the bar would change its height as a mark comes and
         // goes.
@@ -421,15 +412,22 @@ function CommGraphEndMark(props: {
 }
 
 /**
- * A BAR TOO NARROW FOR A TRACK TO DRAG ON GIVES IT A ROW OF ITS OWN, above the
- * controls. Under 24rem it always does, whichever controls are there. From there
- * on what stands beside the track depends on the language and the font, 18.1rem
- * in English in the app's own and 23.8rem in French in a monospaced one, measured
- * in Chrome: the controls after it wrap below it where they would leave it less
- * than 6rem.
+ * A BAR TOO NARROW FOR A TRACK TO DRAG ON GIVES IT A ROW OF ITS OWN, across the
+ * whole bar and below the controls. Under 24rem it always does, whichever
+ * controls are there. From there on what stands beside the track depends on the
+ * language and the font, 18.1rem in English in the app's own and 23.8rem in
+ * French in a monospaced one, measured in Chrome. So the controls float to the
+ * two sides there: a box that is a `flow-root` takes the room between floats, or
+ * goes below them all where that is less than its least width.
+ *
+ * FLOATS HAVE TO COME FIRST, so the track is the last of the bar's elements.
+ * `reading-order` keeps it between the controls for the Tab key.
+ *
+ * The room below each row is the row's own margin. A gap would need to know
+ * whether there is a second one.
  */
 const TRACK_BOX =
-  "relative h-6 min-w-24 flex-1 rounded-sm bg-muted/40 @max-[24rem]:order-first @max-[24rem]:min-w-0 @max-[24rem]:basis-full";
+  "relative mb-1 flow-root h-6 min-w-24 rounded-sm bg-muted/40 @max-[24rem]:m-0 @max-[24rem]:min-w-0 @max-[24rem]:basis-full";
 
 interface CommGraphTransportTrackProps {
   readonly transport: CommGraphTransport;
@@ -862,16 +860,20 @@ function CommGraphEmptyTrack(props: {
 }
 
 /**
- * The time and the Live badge, which share what the other controls leave of a
- * row under a track of its own. They stay side by side, and the badge's label is
- * the one thing here that gives way. Where the time does not fit beside the
- * badge's icon either, the two have a row of their own.
+ * The controls at the bar's end: the mark of later messages, the time and the
+ * Live badge. In a narrow bar they share what the other controls leave of the
+ * row. They stay side by side, and the badge's label is the one thing here that
+ * gives way. Where they do not fit with the badge's icon either, they have a row
+ * of their own.
  *
  * Measured by copies of both texts that are always there, so the answer is the
  * same whichever of its two forms the badge has.
  */
-function CommGraphTimeAndLive(props: {
+function CommGraphEndControls(props: {
   readonly transport: CommGraphTransport;
+  /** Whether there are messages after the held ones. */
+  readonly hasLater: boolean;
+  readonly onFocusLost: () => void;
   readonly timeRef: RefObject<HTMLSpanElement | null>;
   /** The width the time keeps, or `null` for its own. */
   readonly timeWidth: number | null;
@@ -880,7 +882,8 @@ function CommGraphTimeAndLive(props: {
   /** The width the label keeps where it has the room, or `null` for its own. */
   readonly labelWidth: number | null;
 }) {
-  const { labelRef, labelWidth, timeRef, timeWidth, transport } = props;
+  const { hasLater, labelRef, labelWidth, onFocusLost } = props;
+  const { timeRef, timeWidth, transport } = props;
   const [hasLabelRoom, setHasLabelRoom] = useState(true);
   const groupRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
@@ -900,19 +903,34 @@ function CommGraphTimeAndLive(props: {
         element.getBoundingClientRect().width;
       const gap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
       const rest = widthOf(button) - widthOf(labelBox);
-      const needed = widthOf(time) + gap + rest + widthOf(label);
-      setHasLabelRoom(widthOf(group) >= needed);
+      // The time, and the mark where there is one and the bar shows it.
+      const before = [...group.children]
+        .filter(
+          (child) => child !== button && child.getClientRects().length > 0,
+        )
+        .reduce((sum, child) => sum + widthOf(child) + gap, 0);
+      setHasLabelRoom(widthOf(group) >= before + rest + widthOf(label));
     };
     read();
     const observer = new ResizeObserver(read);
     for (const element of [group, time, label]) observer.observe(element);
     return () => observer.disconnect();
-  }, [labelRef, timeRef]);
+    // The mark's coming and going changes the room, and no observed size.
+  }, [hasLater, labelRef, timeRef]);
   return (
     <div
       ref={groupRef}
-      className="flex shrink-0 items-center justify-between gap-2 @max-[24rem]:flex-1 @max-[24rem]:gap-1"
+      className="float-right mb-1 ml-2 flex items-center justify-end gap-2 [reading-order:1] @max-[24rem]:m-0 @max-[24rem]:flex-1 @max-[24rem]:gap-1"
     >
+      {!hasLater ? null : (
+        <CommGraphEndMark
+          label="Later messages"
+          testId="comm-graph-transport-later"
+          icon={<ChevronLastIcon />}
+          onPress={transport.followLive}
+          onFocusLost={onFocusLost}
+        />
+      )}
       <CommGraphCursorTime
         cursorMs={transport.cursorMs}
         timeRef={timeRef}
@@ -954,8 +972,8 @@ function CommGraphTimeAndLive(props: {
  * its time is not known yet.
  *
  * BUT IT HOLDS ITS FOOTPRINT WHILE LIVE, which is a different question and one
- * the chip never had to answer. This sits in the bar's flex row beside a track
- * that is `flex-1`, so a readout that mounts on the first seek TAKES
+ * the chip never had to answer. This sits in the bar beside a track that has
+ * what is left of the row, so a readout that mounts on the first seek TAKES
  * ITS WIDTH OUT OF THE TRACK - and the first seek is a pointer-down ON that
  * track. The playhead would land some seventy pixels left of the finger that
  * placed it, every marker would slide with it, and the next `pointermove`
@@ -983,8 +1001,8 @@ function CommGraphCursorTime(props: {
   return (
     <span
       ref={timeRef}
-      // `shrink-0` against a track that is `flex-1`: the readout is a
-      // fixed handful of digits and the track is what should give up width.
+      // The readout is a fixed handful of digits, and the badge's label is what
+      // should give up width.
       className="relative shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
       style={{ width: width ?? undefined }}
     >
