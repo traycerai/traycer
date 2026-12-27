@@ -152,6 +152,55 @@ function partSource(part: OutsidePart, index: Delivery) {
   return part.arrival ?? (samePlace ? target : part.post) ?? target;
 }
 
+function postedQuestion(part: OutsidePart, index: Delivery) {
+  if (part.post?.status !== "posted" || part.answers === undefined) return;
+  const source = partSource(part, index);
+  return source && "messageId" in source ? source : undefined;
+}
+
+// Cut intervals first so a moved answer cannot change the next line's anchor.
+// A skeleton entry alone cannot show the question beside its answer.
+export function groupPostedAnswers(
+  order: readonly (TranscriptListRow | { parts: OutsidePart[] })[],
+  index: Delivery,
+): void {
+  if (!index.posted.size) return;
+  const questions = new Map<
+    OutsideArrival,
+    { line: OutsidePart[]; last: OutsidePart }
+  >();
+  const moves = new Map<OutsidePart, OutsidePart[]>();
+  for (const item of order) {
+    if ("kind" in item) continue;
+    for (const part of item.parts) {
+      const { arrival } = part;
+      if (
+        arrival &&
+        part.row.kind === "hydrated" &&
+        index.posted.has(arrival.messageId)
+      )
+        questions.set(arrival, { line: item.parts, last: part });
+      const question = postedQuestion(part, index);
+      const earlier = question && questions.get(question);
+      if (!earlier) continue;
+      if (earlier.line === item.parts) {
+        earlier.last = part;
+        continue;
+      }
+      // Keep multiple answers in send order, including any already on the line.
+      const replies = moves.get(earlier.last);
+      if (replies) replies.push(part);
+      else moves.set(earlier.last, [earlier.last, part]);
+      moves.set(part, []);
+    }
+  }
+  if (!moves.size) return;
+  for (const item of order) {
+    if ("kind" in item || !item.parts.some((part) => moves.has(part))) continue;
+    item.parts = item.parts.flatMap((part) => moves.get(part) ?? part);
+  }
+}
+
 function conversationFor(
   part: OutsidePart,
   index: Delivery,

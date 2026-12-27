@@ -299,6 +299,44 @@ it("keeps a restored tab's mixed boundaries without fetching earlier turns", () 
   ]);
 });
 
+it("moves an answer-only line only while its question is loaded", () => {
+  const input = inputFor([
+    outsideRow(priya("question", DAY_ONE)),
+    ownerRow("boundary", DAY_ONE + 1),
+    turn("later", DAY_ONE + 2, [posted("answer", DAY_ONE + 2, "question")]),
+  ]);
+  const entry = input.skeleton[0];
+  if (!entry) throw new Error("Missing question");
+  const cold: ActivityInput = {
+    ...input,
+    rows: [
+      {
+        kind: "placeholder",
+        key: entry.rowId,
+        ordinal: 0,
+        entry,
+        provenance: "index",
+      },
+      ...input.rows.slice(1),
+    ],
+  };
+  const project = createActivityProjection();
+  const before = compare(project, cold);
+  const [question, later] = before.lines.values();
+  expect(before.targets.get("answer")?.line).toBe(later.id);
+  const loaded = compare(project, input);
+  expect([...loaded.lines.keys()]).toEqual([question.id]);
+  expect(loaded.targets.get("answer")?.line).toBe(question.id);
+  expect(
+    loaded.lines
+      .get(question.id)
+      ?.conversations[0].parts.map(
+        (part) => part.arrival?.messageId ?? part.post?.blockId,
+      ),
+  ).toEqual(["question", "answer"]);
+  expect(compare(project, cold).targets.get("answer")?.line).toBe(later.id);
+});
+
 it("shows the next day's counts without loading a mixed turn before the previous line", () => {
   const messages = [
     turn("old", DAY_ONE - 3, [
