@@ -1002,12 +1002,12 @@ interface NavigationRestoreRecovery {
   readonly ownedByRequest?: true;
 }
 
-function restoreProjectedPlace(
+function projectedRestoreReplacement(
   identity: ChatTabPersistenceIdentity,
   rowKeys: readonly string[],
   targets: FoldedOutsideRows["targets"],
   window: TranscriptWindow | null,
-): SavedChatTabScrollState {
+): SavedChatTabScrollState | null {
   const saved = peekSavedChatTabState(identity);
   return (
     placeInActivityLine(saved, targets, rowKeys) ??
@@ -1016,8 +1016,7 @@ function restoreProjectedPlace(
       () => restoreChatTabStateForMount(identity, rowKeys),
       rowKeys,
       window,
-    ) ??
-    restoreChatTabState(identity, rowKeys)
+    )
   );
 }
 
@@ -6640,12 +6639,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (!wasSurfaceVisibleRef.current) return true;
 
     const rowKeys = chatRowsRef.current.map((row) => row.key);
-    const saved = restoreProjectedPlace(
+    const replacement = projectedRestoreReplacement(
       identity,
       rowKeys,
       activityTargetsRef.current,
       transcriptWindowRef.current,
     );
+    const saved = replacement ?? restoreChatTabState(identity, rowKeys);
     const retryCancelledPlacement = (): void =>
       resumeRestoreAfterCancellation(recovery);
     const stillOwnsRestore = (): boolean =>
@@ -6684,7 +6684,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         saved.offset,
         {
           reading:
-            neighbor === null &&
+            replacement === null &&
             saved.anchorMessageId ===
               restoreSourceSnapshotRef.current?.anchorMessageId
               ? (saved.readerAnchorReading ?? null)
