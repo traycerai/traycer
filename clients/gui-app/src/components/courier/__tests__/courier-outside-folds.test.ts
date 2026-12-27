@@ -266,7 +266,7 @@ describe("outside activity intervals", () => {
     ]);
   });
 
-  it("limits the opened preview to four conversations and leaves the overflow reachable", () => {
+  it("prioritizes failed and active conversations before the newest ones in a one-place card", () => {
     const arrivals = Array.from({ length: 6 }, (_, index) => {
       const id = `conversation-${String(index + 1)}`;
       const outside = priya(id, DAY_ONE + index);
@@ -280,20 +280,55 @@ describe("outside activity intervals", () => {
       turn(
         "answers",
         DAY_ONE + 10,
-        Array.from({ length: 4 }, (_, index) =>
-          posted(
-            `preview-post-${String(index + 1)}`,
-            DAY_ONE + 10 + index,
-            `conversation-${String(index + 1)}`,
-          ),
-        ),
+        [
+          post("preview-failed", DAY_ONE + 10, "conversation-1", {
+            status: "failed",
+            cause: "no_answer",
+            dismissed: false,
+          }),
+          post("preview-checking", DAY_ONE + 11, "conversation-2", {
+            status: "checking",
+            cause: null,
+            dismissed: false,
+          }),
+          posted("preview-post-3", DAY_ONE + 12, "conversation-3"),
+          posted("preview-post-4", DAY_ONE + 13, "conversation-4"),
+        ],
       ),
     ];
     const line = lines(draw(messages))[0];
     if (!line) throw new Error("expected an activity line");
 
+    const cards = previewConversations(line);
+
     expect(line.conversations).toHaveLength(6);
-    expect(previewConversations(line, new Set())).toHaveLength(4);
+    expect(cards).toHaveLength(1);
+    expect(
+      cards[0]?.rows.map((row) => row.latest.arrival?.messageId),
+    ).toEqual(["conversation-1", "conversation-2", "conversation-6"]);
+  });
+
+  it("shows one newest-first card per place, capped at four", () => {
+    const messages = Array.from({ length: 6 }, (_, index) => {
+      const id = `place-${String(index + 1)}`;
+      return outsideRow(
+        providerMessage(priya(id, DAY_ONE + index), "slack", id, `#${id}`),
+      );
+    });
+    const line = lines(draw(messages))[0];
+    if (!line) throw new Error("expected an activity line");
+
+    const cards = previewConversations(line);
+
+    expect(cards.map((card) => card.group.name)).toEqual([
+      "#place-6",
+      "#place-5",
+      "#place-4",
+      "#place-3",
+    ]);
+    expect(cards.map((card) => card.rows).map((rows) => rows.length)).toEqual([
+      1, 1, 1, 1,
+    ]);
   });
 
   it("groups 300 arrivals across three services and counts 100 confirmed answers", () => {
