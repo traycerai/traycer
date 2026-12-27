@@ -7295,7 +7295,9 @@ function useChatTileSessionViewModel(
   const turnStopBusy = stopPending || composerActiveTurnStatus === "stopping";
   // The chat can already be writable while the first send is waiting
   // for its bot record. A painted Working row alone has no turn to stop.
-  const stopInert = drawsOpening && (!canAct || turnStatus === null);
+  const stopUnavailable = !canAct || connectionAccessVerdict.kind === "pending";
+  const stopInert = drawsOpening && (stopUnavailable || turnStatus === null);
+  const stopDisabled = turnStopBusy || (!drawsOpening && stopUnavailable);
 
   const sessionChatActions = useChatActions(handle);
   const chatActions = useMemo(
@@ -8504,9 +8506,6 @@ function useChatTileSessionViewModel(
     state.connectionStatus !== "open" &&
     (state.fatalClose?.code === "TEAM_MEMBER_REMOVED" ||
       (state.fatalClose === null && state.awaitingComputerAccess));
-
-  const stopDisabled =
-    turnStopBusy || !canAct || connectionAccessVerdict.kind === "pending";
 
   // A retry hides its saved offer while pending. The offer still holds its
   // place until the host accepts the retry or the person withdraws it.

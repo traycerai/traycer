@@ -13627,16 +13627,22 @@ describe("<ChatTile />", () => {
       clientActionId: "cai-test",
       createdAt: 1,
     });
+    chatHarness.installDeferred();
     renderChatTile();
+    await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
+    const callbacks = chatHarness.callbacks();
+    for (const status of ["open", "reconnecting", "open"] as const) {
+      act(() => callbacks.onConnectionStatus(status, null, null, null));
+      const opening = await screen.findByTestId("chat-stop-button");
+      expect(opening.hasAttribute("disabled")).toBe(false);
+      expect(opening.closest("[inert]")).not.toBeNull();
+      fireEvent.click(opening);
+      expect(chatHarness.sent.filter((frame) => frame.kind === "stop")).toEqual(
+        [],
+      );
+    }
 
-    const opening = await screen.findByTestId("chat-stop-button");
-    expect(opening.hasAttribute("disabled")).toBe(false);
-    expect(opening.closest("[inert]")).not.toBeNull();
-    fireEvent.click(opening);
-    expect(chatHarness.sent.filter((frame) => frame.kind === "stop")).toEqual(
-      [],
-    );
-
+    act(() => emitChatSnapshot(callbacks, "owner", [], null));
     await waitForChatTileLoaded();
     act(() => {
       chatHarness.callbacks().onTurnStateChanged({
