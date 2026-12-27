@@ -59,14 +59,16 @@ export interface SlackRow {
 function pageOf(
   pressed: SlackRowPress,
   app: SlackAppState | undefined,
-): string | null {
+): { url: string; kind: "auth" | "service" } | null {
   switch (pressed) {
     case "manage_apps":
-      return MANAGE_APPS_URL;
+      return { url: MANAGE_APPS_URL, kind: "auth" };
     case "install":
-      return app?.state === "install" ? app.url : null;
+      return app?.state === "install" ? { url: app.url, kind: "auth" } : null;
     case "open":
-      return app?.state === "connected" ? app.openUrl : null;
+      return app?.state === "connected"
+        ? { url: app.openUrl, kind: "service" }
+        : null;
     default:
       return null;
   }
@@ -346,9 +348,9 @@ export function useSlackRow(args: {
       pressed !== "rename"
     )
       return;
-    const url = pageOf(pressed, app);
-    if (url !== null) {
-      void openLink(url, "auth", null);
+    const page = pageOf(pressed, app);
+    if (page !== null) {
+      void openLink(page.url, page.kind, null);
       return;
     }
     switch (pressed) {

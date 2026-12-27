@@ -1,17 +1,19 @@
-import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type { PlaceLevel } from "@traycer/protocol/environment/connector-places";
 
-const LOUDEST_FIRST: readonly ListeningLevel[] = [
+const LOUDEST_FIRST: readonly PlaceLevel[] = [
   "everything",
   "replies",
   "mentions",
+  "off",
 ];
 
-/** What a row offers: the service's levels, and always the one it is on. */
+/** What a row offers: the service's levels, and the current listening level. */
 export function levelChoices(
-  offered: readonly ListeningLevel[],
-  current: ListeningLevel,
-): readonly ListeningLevel[] {
+  offered: readonly PlaceLevel[],
+  current: PlaceLevel,
+): readonly PlaceLevel[] {
   return LOUDEST_FIRST.filter(
-    (level) => level === current || offered.includes(level),
+    (level) =>
+      offered.includes(level) || (level !== "off" && level === current),
   );
 }

@@ -4241,6 +4241,74 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     view.unmount();
   });
 
+  it("brings back a chat whose access came back, from the host's upsert alone", async () => {
+    const shared = chatRow({
+      chatId: "chat-shared",
+      ownerUserId: "owner-1",
+      origin: "foreign",
+      visibility: "task",
+      head: { headSha256: "a".repeat(64), throughRecordSeq: 3, publishedAt: 1 },
+    });
+    const headKey = chatRecordKey("owner-1", HOST_ID, "chat-shared");
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: { epoch: "E", revision: 4, touchRevision: 1 },
+      chats: [shared],
+    });
+    const view = renderHook(useBothRecordSyncHooks, {
+      wrapper: fixture.Wrapper,
+    });
+    const state = () => fixture.handle.store.getState();
+    /** Both halves of a frame, as the stream mount applies them. */
+    const push = (delta: ChatRecordDelta, revision: number): void => {
+      state().applyChatRecordDeltas([delta]);
+      state().applyChatRecordRefDeltas([delta], VIEWER_ID);
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision });
+    };
+    await waitForRecordEvent(() => {
+      expect(state().chatRecordHeads).toHaveProperty([headKey]);
+    });
+
+    push(
+      {
+        kind: "remove",
+        epicId: EPIC_ID,
+        chatId: "chat-shared",
+        ownerUserId: shared.ownerUserId,
+        originHostId: shared.originHostId,
+        ownerEpoch: 0,
+        reason: "revoked",
+      },
+      5,
+    );
+    await waitForRecordEvent(() => {
+      expect(state().chatRetractions).toHaveProperty("chat-shared");
+    });
+    expect(state().chatRecordHeads).toEqual({});
+    expect(chatCalls(fixture.messenger)).toHaveLength(1);
+
+    // The host holds the same copy again and says so once on the stream.
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: { epoch: "E", revision: 6, touchRevision: 1 },
+      chats: [shared],
+    });
+    const { docResident: _home, ...streamRow } = shared;
+    push({ kind: "upsert", epicId: EPIC_ID, record: streamRow }, 6);
+
+    await waitForRecordEvent(() => {
+      expect(state().chatRetractions).toEqual({});
+    });
+    expect(state().chatRecordHeads).toHaveProperty([headKey]);
+    expect(state().chatRecordRefs.byKey).toHaveProperty([headKey]);
+    expect(chatCalls(fixture.messenger)).toHaveLength(2);
+    expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
+
+    view.unmount();
+  });
+
   it("a delta carrying a KNOWN home forward costs no snapshot", async () => {
     // The steady state, and the saving this epic exists for. If this
     // re-read, every rename on every chat would cost a full list.

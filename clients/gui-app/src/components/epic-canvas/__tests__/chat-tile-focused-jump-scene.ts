@@ -7,12 +7,7 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import {
-  buildRowSkeleton,
-  transcriptPreviewProjection,
-} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
-import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
   type Message,
@@ -25,6 +20,13 @@ import {
   ITEM_HEIGHT_PX,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  indexOf,
+  pagedSnapshotOf,
+  rangeOf,
+  rowSkeletonOf,
+  type PagedChat,
+} from "@/stores/chats/__tests__/paged-chat-frames";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   type ChatTranscriptJumpTarget,
@@ -332,6 +334,8 @@ export function openedReads(): string[] {
   );
 }
 
+export type { PagedChat } from "@/stores/chats/__tests__/paged-chat-frames";
+
 /** One subscription of a host that pages the transcript. */
 export interface PagedStream {
   readonly callbacks: ChatStreamCallbacks;
@@ -339,44 +343,13 @@ export interface PagedStream {
   readonly rangeRequests: ChatLoadRangeRequest[];
 }
 
-/** What that subscription's index lists. */
-export interface PagedChat {
-  readonly messages: ReadonlyArray<Message>;
-  readonly skeleton: ReadonlyArray<RowSkeletonEntry>;
-  readonly epoch: number;
-  /** Whether it is the Focused index. */
-  readonly focused: boolean;
-}
-
 export function skeletonOf(
   messages: ReadonlyArray<Message>,
 ): ReadonlyArray<RowSkeletonEntry> {
-  return buildRowSkeleton(
-    {
-      messages: [...messages],
-      events: [],
-      activeTurnId: null,
-      chatId: CHAT_ARTIFACT.id,
-    },
-    transcriptPreviewProjection,
-    null,
-  );
+  return rowSkeletonOf(CHAT_ARTIFACT.id, messages);
 }
 
-/** The records the rows are drawn from. */
-function recordsOf(
-  chat: PagedChat,
-  rows: ReadonlyArray<RowSkeletonEntry>,
-): Message[] {
-  return chat.messages.filter((message) =>
-    rows.some((row) =>
-      message.role === "assistant"
-        ? row.rowId === `assistant:${message.turnId}` ||
-          row.rowId.startsWith(`assistant:${message.turnId}:`)
-        : row.rowId === message.messageId,
-    ),
-  );
-}
+const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 
 /** A snapshot and its whole index; rows below `tailFrom` are not held. */
 export function emitPaged(
@@ -391,61 +364,17 @@ export function emitPaged(
       {
         ...callbacks,
         onSnapshot: (frame) => {
-          const {
-            messages: _held,
-            events: _events,
-            ...record
-          } = frame.snapshot.chat;
-          const paged: Parameters<
-            ChatStreamCallbacks["onWindowedSnapshot"]
-          >[0] = {
-            ...frame,
-            snapshot: {
-              ...frame.snapshot,
-              chat: record,
-              backgroundItems: [...backgroundItems],
-              accumulatedFileChangeCount: 0,
-              transcriptEpoch: chat.epoch,
-              rowCount: chat.skeleton.length,
-              indexRevision: chat.skeleton.length,
-              ...(chat.focused
-                ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
-                : {}),
-              tail: {
-                fromOrdinal: tailFrom,
-                messages: recordsOf(chat, chat.skeleton.slice(tailFrom)),
-                events: [],
-              },
-              derived: {
-                latestAssistantUsage: null,
-                pinnedTodo: null,
-                pinnedTaskTodoItems: [],
-                latestForkableAssistantMessageId: null,
-                restorableSetupInterruption: null,
-                interviewAnswerability: [],
-                latestAssistantAuthFailureTurnKey: null,
-                setupCardWindows: [],
-              },
-            },
-          };
-          callbacks.onWindowedSnapshot(paged);
+          const { snapshot, ...paged } = pagedSnapshotOf(frame, chat, tailFrom);
+          callbacks.onWindowedSnapshot({
+            ...paged,
+            snapshot: { ...snapshot, backgroundItems: [...backgroundItems] },
+          });
         },
       },
       "owner",
       [],
     );
-    callbacks.onSkeletonChunk({
-      kind: "skeletonChunk",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId: CHAT_ARTIFACT.id,
-      chunk: {
-        epoch: chat.epoch,
-        fromOrdinal: 0,
-        entries: [...chat.skeleton],
-        isFinal: true,
-      },
-    });
+    callbacks.onSkeletonChunk(indexOf(ADDRESS, chat));
   });
 }
 
@@ -455,25 +384,8 @@ export function answerRange(
   chat: PagedChat,
   request: ChatLoadRangeRequest,
 ): void {
-  const rows = chat.skeleton.slice(request.fromOrdinal, request.toOrdinal + 1);
   act(() => {
-    stream.callbacks.onRange({
-      kind: "range",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId: CHAT_ARTIFACT.id,
-      range: {
-        requestId: request.requestId,
-        epoch: chat.epoch,
-        fromOrdinal: request.fromOrdinal,
-        rowIds: rows.map((row) => row.rowId),
-        messages: recordsOf(chat, rows),
-        events: [],
-        rowContext: {},
-        reachedStart: request.fromOrdinal === 0,
-        reachedEnd: request.toOrdinal >= chat.skeleton.length - 1,
-      },
-    });
+    stream.callbacks.onRange(rangeOf(ADDRESS, chat, request));
   });
 }
 

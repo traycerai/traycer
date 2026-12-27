@@ -27,6 +27,7 @@ import {
 import {
   choose,
   connectorNamed,
+  menuOf,
   standingOf,
 } from "./connector-list-test-support";
 import { hostMcpServer } from "./mcp-skills-test-support";
@@ -354,7 +355,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     await settled(harness);
   });
 
-  it("disables Add to a team while Turn on is in flight", async () => {
+  it("disables More for Teams while Turn on is in flight", async () => {
     const harness = mountTeamsWithAddLink();
     await openConnectors(harness, () => buttonIn("teams", "Turn on teams"));
 
@@ -365,16 +366,18 @@ describe("connector switch guards, ordering, and sibling controls", () => {
       "Turn on teams",
     );
 
-    expect(buttonIn("teams", "Add to a team")).toHaveProperty("disabled", true);
+    expect(
+      buttonIn("teams", "More for teams").getAttribute("aria-disabled"),
+    ).toBe("true");
 
     write.release(null);
-    await waitFor(() =>
-      expect(buttonIn("teams", "Add to a team")).toHaveProperty(
-        "disabled",
-        false,
-      ),
-    );
     await settled(harness);
+    await waitFor(() =>
+      expect(
+        buttonIn("teams", "More for teams").getAttribute("aria-disabled"),
+      ).not.toBe("true"),
+    );
+    expect(menuOf(connectorNamed("teams"))).toContain("Add to a team");
   });
 
   it("keeps tools available and holds server actions while an item save is pending", async () => {
@@ -383,14 +386,14 @@ describe("connector switch guards, ordering, and sibling controls", () => {
 
     choose(connectorNamed(CUSTOM_NAME), "Tools");
     const toolSwitch = await screen.findByRole("switch", {
-      name: `${CUSTOM_NAME} list_issues`,
+      name: `${CUSTOM_NAME} List issues`,
     });
     expect(toolSwitch).toHaveProperty("disabled", false);
     const write = holdNext(harness, `PUT ${ITEMS_PATH}`);
     fireEvent.click(toolSwitch);
     await write.asked();
     expect(
-      screen.getByRole("switch", { name: `${CUSTOM_NAME} list_issues` }),
+      screen.getByRole("switch", { name: `${CUSTOM_NAME} List issues` }),
     ).toHaveProperty("disabled", false);
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     fireEvent.keyDown(moreOf(CUSTOM_NAME), { key: "Enter" });
@@ -412,7 +415,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     expect(
       (
         await screen.findByRole("switch", {
-          name: `${CUSTOM_NAME} list_issues`,
+          name: `${CUSTOM_NAME} List issues`,
         })
       ).getAttribute("aria-checked"),
     ).toBe("false");
@@ -423,10 +426,10 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
     choose(connectorNamed(CUSTOM_NAME), "Tools");
     const first = await screen.findByRole("switch", {
-      name: `${CUSTOM_NAME} list_issues`,
+      name: `${CUSTOM_NAME} List issues`,
     });
     const second = screen.getByRole("switch", {
-      name: `${CUSTOM_NAME} create_issue`,
+      name: `${CUSTOM_NAME} Create issue`,
     });
     const read = holdNext(harness, SERVERS_READ);
     fireEvent.click(first);
@@ -462,7 +465,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
     choose(connectorNamed(CUSTOM_NAME), "Tools");
     const tool = await screen.findByRole("switch", {
-      name: `${CUSTOM_NAME} list_issues`,
+      name: `${CUSTOM_NAME} List issues`,
     });
     choose(connectorNamed(CUSTOM_NAME), "Remove");
     const remove = await screen.findByRole("button", { name: "Remove server" });
@@ -518,7 +521,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
 
     choose(connectorNamed(CUSTOM_NAME), "Tools");
     const toolSwitch = await screen.findByRole("switch", {
-      name: `${CUSTOM_NAME} list_issues`,
+      name: `${CUSTOM_NAME} List issues`,
     });
     expect(toolSwitch).toHaveProperty("disabled", false);
 
@@ -530,7 +533,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     );
 
     expect(
-      screen.getByRole("switch", { name: `${CUSTOM_NAME} list_issues` }),
+      screen.getByRole("switch", { name: `${CUSTOM_NAME} List issues` }),
     ).toHaveProperty("disabled", true);
 
     write.release(null);
@@ -572,13 +575,13 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     const write = holdNext(harness, `PUT ${ITEMS_PATH}`);
     fireEvent.click(
       await screen.findByRole("switch", {
-        name: `${CUSTOM_NAME} list_issues`,
+        name: `${CUSTOM_NAME} List issues`,
       }),
     );
     await write.asked();
     fireEvent.click(
       screen.getByRole("switch", {
-        name: `${CUSTOM_NAME} create_issue`,
+        name: `${CUSTOM_NAME} Create issue`,
       }),
     );
 

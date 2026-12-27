@@ -267,7 +267,7 @@ describe("coming back from GitHub", () => {
 });
 
 describe("connecting in the row", () => {
-  it("shows Waiting for GitHub with Having trouble? and Cancel, enters a return code, and adds the bot", async () => {
+  it("shows Finish connecting in your browser with Having trouble? and Cancel, enters a return code, and adds the bot", async () => {
     world.state.accounts = [];
     const server = githubServer([], { githubRemoved: true });
     const user = userEvent.setup();
@@ -299,7 +299,7 @@ describe("connecting in the row", () => {
     );
 
     await user.click(await addPress());
-    const row = await rowSaying("Waiting for GitHub");
+    const row = await rowSaying("Finish connecting in your browser");
     within(row).getByRole("button", { name: "Having trouble?" });
     within(row).getByRole("button", { name: "Cancel" });
 
@@ -329,7 +329,7 @@ describe("connecting in the row", () => {
     const { wire } = await world.mountConnect(server, {}, {});
 
     await user.click(await addPress());
-    const row = await rowSaying("Waiting for GitHub");
+    const row = await rowSaying("Finish connecting in your browser");
 
     await user.click(within(row).getByRole("button", { name: "Cancel" }));
 
@@ -345,7 +345,7 @@ describe("connecting in the row", () => {
     const user = userEvent.setup();
     const { rerender } = await world.mountConnect(server, {}, {});
     await user.click(await addPress());
-    const row = await rowSaying("Waiting for GitHub");
+    const row = await rowSaying("Finish connecting in your browser");
     const holds = (name: string): boolean =>
       within(row).getByRole("button", { name }).hasAttribute("disabled");
     expect(["Having trouble?", "Cancel"].map(holds)).toEqual([false, false]);
@@ -391,7 +391,7 @@ describe("connecting in the row", () => {
     const cancels = () =>
       wire.attemptCalls().filter(({ operation }) => operation === "cancel");
     await user.click(await addPress());
-    const row = await rowSaying("Waiting for GitHub");
+    const row = await rowSaying("Finish connecting in your browser");
 
     await user.click(within(row).getByRole("button", { name: "Cancel" }));
     const again = await within(row).findByRole("button", {
@@ -449,7 +449,7 @@ describe("connecting in the row", () => {
         failAttempt = false;
         await user.click(tryAgain);
         await waitFor(() => expect(wire.prepares()).toHaveLength(2));
-        await rowSaying("Waiting for GitHub");
+        await rowSaying("Finish connecting in your browser");
       } else {
         expect(
           within(row).queryByRole("button", { name: "Try again" }),
@@ -521,7 +521,7 @@ describe("connecting in the row", () => {
     );
     await user.click(screen.getAllByRole("button", { name: "Reconnect" })[1]);
 
-    await rowSaying("Waiting for GitHub");
+    await rowSaying("Finish connecting in your browser");
     expect(screen.getAllByText("acme-labs · Removed on GitHub")).toHaveLength(
       1,
     );
@@ -544,7 +544,7 @@ describe("connecting in the row", () => {
       screen.getAllByRole("button", { name: "Add to GitHub" })[1],
     );
 
-    const row = await rowSaying("Waiting for GitHub");
+    const row = await rowSaying("Finish connecting in your browser");
     const heldTile = await addPress();
     expect(heldTile.matches(":disabled")).toBe(true);
 
@@ -605,7 +605,7 @@ describe("connecting in the row", () => {
       within(stoppedRow).getByRole("button", { name: "Reconnect" }),
     );
 
-    const row = await rowSaying("Waiting for GitHub");
+    const row = await rowSaying("Finish connecting in your browser");
     const settings = within(row).getByRole("button", {
       name: "GitHub settings",
     });

@@ -19,6 +19,7 @@ import {
   navigateToLayoutRegion,
   navigateToSettingsAnchor,
 } from "@/lib/settings-navigation";
+import type { SettingsSearchEntry } from "@/lib/settings-search/settings-definitions";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 
 /** Scopes the highlight's scroll query to this list. See `moveHighlight`. */
@@ -26,6 +27,7 @@ const RESULTS_SELECTOR = "[data-settings-search-results]";
 
 export interface SettingsSearchProps {
   readonly canReviewMessages?: boolean;
+  readonly connectorEntries?: readonly SettingsSearchEntry[] | null;
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
 }
@@ -60,12 +62,15 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
 
   const results = useMemo(
     () =>
-      searchSettings(query, availability).filter(
+      searchSettings(query, {
+        ...availability,
+        connectorEntries: props.connectorEntries,
+      }).filter(
         (result) =>
           result.entry.section !== "message-review" ||
           props.canReviewMessages === true,
       ),
-    [query, availability, props.canReviewMessages],
+    [query, availability, props.canReviewMessages, props.connectorEntries],
   );
   const active = isSettingsSearchActive(query);
   // Clamped rather than stored-and-corrected: `results` shrinks as the user

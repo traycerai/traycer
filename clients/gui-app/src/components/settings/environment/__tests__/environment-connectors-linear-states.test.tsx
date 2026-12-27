@@ -5,12 +5,16 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readDraftIdFromPath } from "@/lib/routes";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { tabNavigationController } from "@/lib/tab-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   LINEAR_ADMIN_NEEDED,
   LINEAR_ASKED_MINE,
@@ -177,14 +181,14 @@ const CASES: readonly Case[] = [
     linear: LINEAR_CONNECTED,
     viewer: "personal",
     line: NO_BOTS,
-    offers: ["New bot", "Tools", "Disconnect"],
+    offers: ["New bot", "New bot", "Tools", "Disconnect"],
   },
   {
     state: "no bot can be asked",
     linear: LINEAR_CONNECTED,
     viewer: "team",
     line: NO_BOTS,
-    offers: ["New bot", "Tools", ENDS_TEAM],
+    offers: ["New bot", "New bot", "Tools", ENDS_TEAM],
   },
   // Who can't change connectors is offered nothing that writes.
   {
@@ -274,9 +278,30 @@ describe("Open Linear on Linear's row", () => {
 });
 
 describe("New bot on Linear's row", () => {
+  const prefilled: JsonContent = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "Add yourself to Linear, in Acme." }],
+      },
+    ],
+  };
+  const occupied: JsonContent = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "Keep this draft" }],
+      },
+    ],
+  };
+
   afterEach(() => {
     setSystemTabModalApi(null);
     useNewConversationModalOpenStore.getState().close();
+    useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
     useEpicCanvasStore.getState().closeTabsForEpics(["task-open"]);
   });
 
@@ -320,11 +345,30 @@ describe("New bot on Linear's row", () => {
     fireEvent.click(button);
 
     expect(close).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() =>
-      expect(router.state.location.pathname).toBe(
-        tabId === null ? "/" : `/epics/task-open/${tabId}`,
-      ),
-    );
+    if (tabId === null) {
+      await vi.waitFor(() =>
+        expect(readDraftIdFromPath(router.state.location.pathname)).not.toBe(
+          null,
+        ),
+      );
+      const draftId = readDraftIdFromPath(router.state.location.pathname);
+      if (draftId === null)
+        throw new Error("Starting a Linear bot did not open a draft.");
+      const draft = useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === draftId);
+      expect(draft?.content).toEqual(prefilled);
+      expect(draft?.selection).toEqual({
+        from: 1,
+        to: "Add yourself to Linear, in Acme.".length + 1,
+      });
+    } else {
+      await vi.waitFor(() =>
+        expect(router.state.location.pathname).toBe(
+          `/epics/task-open/${tabId}`,
+        ),
+      );
+    }
     expect(useNewConversationModalOpenStore.getState().request).toEqual(
       tabId === null
         ? null
@@ -337,4 +381,76 @@ describe("New bot on Linear's row", () => {
           },
     );
   });
+
+  it.each([
+    { state: "empty", existing: null, expected: prefilled },
+    { state: "occupied", existing: occupied, expected: occupied },
+  ])(
+    "prefills Linear's $state modal without changing its routing",
+    async ({ existing, expected }) => {
+      const close = vi.fn();
+      setSystemTabModalApi({
+        ...systemTabModalApiFixture(() => undefined),
+        close,
+        active: { kind: "settings", section: "mcp-servers" },
+      });
+      const tabId = useEpicCanvasStore
+        .getState()
+        .openEpicTabInBackground("task-open", undefined);
+      useEpicCanvasStore.getState().setActiveTab(tabId);
+      const mounted = prepareLinearPage("team", {
+        state: LINEAR_CONNECTED,
+        ...UNSET,
+      });
+      const router = createRouter({
+        routeTree: createRootRoute({ component: () => mounted.page }),
+        history: createMemoryHistory({ initialEntries: ["/settings"] }),
+      });
+      await router.load();
+      tabNavigationController.setHydrationReady(true, router.navigate, false);
+      render(<RouterProvider router={router} />, {
+        wrapper: mounted.harness.Wrapper,
+      });
+      await rowSays(NO_BOTS);
+      if (existing !== null) {
+        useNewConversationModalStore
+          .getState()
+          .setContent("task-open", existing);
+        expect(
+          useNewConversationModalStore.getState().draftPatchesByEpicId[
+            "task-open"
+          ]?.content,
+        ).toEqual(existing);
+      }
+
+      const button = rowButton(connectorNamed("Linear"), "New bot");
+      if (button === undefined) throw new Error("The row has no New bot.");
+      fireEvent.click(button);
+
+      await waitFor(() =>
+        expect(
+          useNewConversationModalStore.getState().draftPatchesByEpicId[
+            "task-open"
+          ]?.content,
+        ).toEqual(expected),
+      );
+      if (existing === null)
+        expect(
+          useNewConversationModalStore.getState().draftPatchesByEpicId[
+            "task-open"
+          ]?.selection,
+        ).toEqual({
+          from: 1,
+          to: "Add yourself to Linear, in Acme.".length + 1,
+        });
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(useNewConversationModalOpenStore.getState().request).toEqual({
+        epicId: "task-open",
+        tabId,
+        placement: null,
+        parentId: null,
+        hostId: null,
+      });
+    },
+  );
 });

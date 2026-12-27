@@ -248,6 +248,8 @@ export const JIRA_APP_COPY = {
   noBots: "There is no bot you can add.",
   botsFailed: "Couldn't load your bots.",
   connectTools: "Connect tools",
+  /** The same as an answer to `whichBot`. */
+  toolsAlone: "No bot, just let chats use Jira and Confluence",
   ownName: "Give it its own name",
   adding: (bot: string) => `Add ${bot} to Jira`,
   continuing: (bot: string) => `Continue adding ${bot} to Jira`,

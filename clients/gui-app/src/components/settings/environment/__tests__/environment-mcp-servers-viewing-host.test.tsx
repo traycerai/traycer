@@ -149,8 +149,8 @@ describe("The MCP servers page, viewing another host", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
     await press("github", "Tools");
-    const search = await screen.findByRole("switch", { name: "github search" });
-    expect(screen.getByRole("switch", { name: "github open" })).toBeTruthy();
+    const search = await screen.findByRole("switch", { name: "github Search" });
+    expect(screen.getByRole("switch", { name: "github Open" })).toBeTruthy();
     const listsBeforeSave = harness.paramsOf(
       "environment.configuration.mcpServers.list",
     ).length;
@@ -174,16 +174,16 @@ describe("The MCP servers page, viewing another host", () => {
       ).toBeGreaterThan(listsBeforeSave);
       expect(
         screen
-          .getByRole("switch", { name: "github open" })
+          .getByRole("switch", { name: "github Open" })
           .hasAttribute("disabled"),
       ).toBe(false);
     });
     expect(
       screen
-        .getByRole("switch", { name: "github search" })
+        .getByRole("switch", { name: "github Search" })
         .getAttribute("aria-checked"),
     ).toBe("false");
-    await userEvent.click(screen.getByRole("switch", { name: "github open" }));
+    await userEvent.click(screen.getByRole("switch", { name: "github Open" }));
 
     await waitFor(() => {
       expect(sentRevisions).toEqual([4, 5]);

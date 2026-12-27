@@ -460,6 +460,42 @@ describe("task-removal notice, draft toast action, and bell entry", () => {
     },
   );
 
+  it.each([
+    ["refused", LOST_MESSAGE, [BELL_ENTRY_ID]],
+    ["deleted", `Task "${TASK_NAME}" was deleted`, []],
+  ] as const)(
+    "closes every tab of the task and says so once when the opening of its chat names the end first: %s",
+    async (end, message, bell) => {
+      const handle = openTaskOnHost(localEntry.hostId, EPIC_ID, TASK_NAME);
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicAccessCoordinator />
+        </QueryClientProvider>,
+      );
+
+      // Opened while the chat's host still asked for the reason.
+      act(() => {
+        useEpicCanvasStore
+          .getState()
+          .openEpicTabWithId("second-tab", EPIC_ID, TASK_NAME);
+      });
+      expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(2);
+
+      await revokeTask(handle, { aheadTakenBack: end });
+      // The task and its other chat hear of it too.
+      act(() => {
+        handle.store.setState({ accessLost: true });
+      });
+      if (end === "refused") await denyChat("second-chat");
+
+      expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
+        message,
+        PLAIN_TOAST_OPTIONS,
+      );
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(bell);
+    },
+  );
+
   it("gives a later open its own verdict, including a refused link without a loaded task", async () => {
     const first = openTaskOnHost(localEntry.hostId, EPIC_ID, TASK_NAME);
     first.store.setState({ snapshotLoaded: true, permissionRole: "editor" });
