@@ -1221,6 +1221,8 @@ function projectText(
   segment: TextSegment,
   unpostedTexts: ReadonlySet<string>,
 ): ReadonlyArray<MessageSegment> {
+  // A browser shortcut stays at first use, with no reply time of its own.
+  if (segment.browserSession !== undefined) return [segment];
   if (!isRecoveryReply(segment) && !unpostedTexts.has(segment.id)) {
     return [];
   }
