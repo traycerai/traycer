@@ -42,6 +42,13 @@ function notInLinear(
   return `${capitalized(botName)} can’t post in ${place}.`;
 }
 
+/** What holds the posts of a service without channels. The computer calls one it can't find public or a team. */
+const HOME_OF_POSTS: ReadonlyMap<string, string> = new Map([
+  ["github", "repository"],
+  ["gitlab", "project"],
+  ["jira", "project"],
+]);
+
 function notInPlace(
   { provider, place }: ConnectorPostStamp,
   botName: string,
@@ -53,12 +60,10 @@ function notInPlace(
     return `Not in ${placeName(name, kind)}. Add ${botName} there in ${service}.`;
 
   // Without a name, the id itself may be wrong.
-  const noun =
-    provider === "github" && kind === "project"
-      ? "repository"
-      : placeName(name, kind).replace(/^an? /u, "");
+  const home = kind === "issue" ? undefined : HOME_OF_POSTS.get(provider);
+  const noun = home ?? placeName(name, kind).replace(/^an? /u, "");
   const missing = `Couldn’t find that ${noun} in ${service}.`;
-  return kind === "public" || kind === "team"
+  return home === undefined && (kind === "public" || kind === "team")
     ? `${missing} If it’s private, add ${botName} there.`
     : missing;
 }

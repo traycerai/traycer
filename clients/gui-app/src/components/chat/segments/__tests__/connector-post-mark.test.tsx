@@ -372,6 +372,26 @@ describe("ConnectorPostMark", () => {
       line: "Couldn’t find that repository in GitHub.",
     },
     {
+      provider: "github",
+      kind: "public",
+      line: "Couldn’t find that repository in GitHub.",
+    },
+    {
+      provider: "github",
+      kind: "team",
+      line: "Couldn’t find that repository in GitHub.",
+    },
+    {
+      provider: "gitlab",
+      kind: "public",
+      line: "Couldn’t find that project in GitLab.",
+    },
+    {
+      provider: "jira",
+      kind: "team",
+      line: "Couldn’t find that project in Jira.",
+    },
+    {
       provider: "slack",
       kind: "direct",
       line: "Not in a direct message. Add Reviewer there in Slack.",
