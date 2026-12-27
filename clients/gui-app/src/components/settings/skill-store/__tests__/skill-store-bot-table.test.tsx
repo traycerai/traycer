@@ -22,6 +22,7 @@ import {
   tooltipOf,
   traycerSkill,
   unmountSkillsPage,
+  turnable,
 } from "./skill-store-test-support";
 import {
   box,
@@ -263,7 +264,7 @@ describe("a bot's table", () => {
     ).toBeNull();
   });
 
-  it("keeps one of Traycer's in place when it is turned off there, so that the same switch turns it on", async () => {
+  it("asks before turning one of Traycer's off there, where others get it too, and keeps it in place for the same switch to turn on", async () => {
     const shell = shellWithReleaseBot();
     shell.traycerSkills = [traycerSkill({ name: "traycer-review" })];
     const user = mountBesideReleaseBot(shell, "admin");
@@ -274,6 +275,12 @@ describe("a bot's table", () => {
     );
 
     await user.click(onOff);
+    const question = await screen.findByRole("dialog", {
+      name: "Turn off traycer-review?",
+    });
+    await user.click(
+      within(question).getByRole("button", { name: "Turn off" }),
+    );
 
     await waitFor(() => {
       expect(shell.traycerSkills[0].off).not.toBeNull();
@@ -282,6 +289,56 @@ describe("a bot's table", () => {
     expect(
       within(await findListRow("traycer-review")).getByRole("switch"),
     ).toBe(onOff);
+  });
+
+  it("asks before turning off a skill that others get too, and turns one off at once that only the bot gets", async () => {
+    const shell = shellWithReleaseBot();
+    shell.skills = [
+      turnable(
+        skillOn(TEAM_OWNER, "shared", [releaseBot, WHOLE_ENVIRONMENT]),
+        true,
+      ),
+      turnable(skillOn(TEAM_OWNER, "own", [releaseBot]), true),
+    ];
+    const user = mountBesideReleaseBot(shell, "admin");
+    await findListRow("own");
+    await browseReleaseBot(user, "Acme");
+
+    await user.click(within(await findListRow("shared")).getByRole("switch"));
+    const question = await screen.findByRole("dialog", {
+      name: "Turn off shared?",
+    });
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(within(await findListRow("own")).getByRole("switch"));
+
+    await waitFor(() => {
+      expect(shell.writes()).toMatchObject([{ kind: "turn", on: false }]);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("can be filtered and grouped by on or off", async () => {
+    const shell = shellWithReleaseBot();
+    shell.skills = [
+      turnable(skillOn(TEAM_OWNER, "alpha", [releaseBot]), true),
+      turnable(skillOn(TEAM_OWNER, "beta", [releaseBot]), false),
+    ];
+    const user = mountBesideReleaseBot(shell, "admin");
+    await findListRow("beta");
+    await browseReleaseBot(user, "Acme");
+
+    await user.click(box(await openFilter(user), "Off"));
+    await user.keyboard("{Escape}");
+    await showsRows("beta");
+    await user.click(box(await openFilter(user), "Off"));
+    await user.keyboard("{Escape}");
+    await groupBy(user, "On or off");
+
+    await waitFor(() => {
+      expect(heading("On").textContent).toBe("On1");
+    });
+    expect(heading("Off").textContent).toBe("Off1");
   });
 
   it("marks a skill the bot does not use, having a nearer one of its name, and counts it", async () => {

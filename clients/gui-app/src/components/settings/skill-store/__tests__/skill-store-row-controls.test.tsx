@@ -38,6 +38,7 @@ import {
   type ShellAnswer,
   querySelectionBar,
   selectionBar,
+  turnable,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -204,13 +205,12 @@ describe("a skill's controls in its row", () => {
     { kind: "made here", name: "notes" },
     { kind: "imported", name: "checks" },
   ])(
-    "delete one $kind, which has no switch, once asked, and the keyboard goes to the open tab",
+    "delete one $kind once asked, and the keyboard goes to the open tab",
     async ({ name }) => {
       const shell = shellOfEveryKind();
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
       const row = await findListRow(name);
-      expect(within(row).queryByRole("switch")).toBeNull();
       expect(await tooltipOf(binOf(row, name))).toBe("Delete");
 
       await user.click(binOf(row, name));
@@ -232,25 +232,28 @@ describe("a skill's controls in its row", () => {
     },
   );
 
-  it("are off on a followed one, which is always on, and say why, and a press on them does nothing", async () => {
+  it("keep the bin of a followed one off and say why, while its switch turns it off", async () => {
     const shell = shellOfEveryKind();
+    shell.skills = [NOTES, CHECKS, turnable(DEPLOY, true)];
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const row = await findListRow("deploy");
-    const onOff = switchOf(row, "deploy");
 
-    expect(await tooltipOf(onOff)).toBe(
-      "Always on: acme/skills is followed, so agents get all its skills.",
-    );
     expect(await tooltipOf(binOf(row, "deploy"))).toBe(
-      "Comes from acme/skills. Delete it there, or stop following.",
+      "Comes from acme/skills. Turn it off here, or delete it there.",
     );
-    await user.click(onOff);
     await user.click(binOf(row, "deploy"));
-
-    expect(onOff.getAttribute("aria-checked")).toBe("true");
     expect(noDialogIsOpen()).toBe(true);
-    expect(shell.writes()).toEqual([]);
+    await user.click(switchOf(row, "deploy"));
+
+    await waitFor(() => {
+      expect(switchOf(row, "deploy").getAttribute("aria-checked")).toBe(
+        "false",
+      );
+    });
+    expect(shell.writes()).toMatchObject([
+      { kind: "turn", skillId: "deploy", on: false },
+    ]);
   });
 
   it("turn one of Traycer's off, and leave it in the list; its bin is off and says why", async () => {
