@@ -29,9 +29,11 @@ export function MigrationWaitContent(props: {
       </DialogHeader>
       <BeforeNowShapes />
       <DialogFooter className="flex-row flex-wrap items-center justify-end">
-        <p className="mr-auto text-muted-foreground max-sm:basis-full">
-          {props.line}
-        </p>
+        {props.line === null ? null : (
+          <p className="mr-auto text-muted-foreground max-sm:basis-full">
+            {props.line}
+          </p>
+        )}
         {props.children}
       </DialogFooter>
     </>
@@ -53,7 +55,7 @@ export function MigrationProgress(props: {
       aria-label={props.name}
       aria-valuenow={percent ?? undefined}
       aria-valuetext={count === null ? label : `${label} ${count}`}
-      className="relative flex h-8 w-44 shrink-0 items-center justify-center gap-2 overflow-hidden rounded-md bg-foreground/5 px-3 font-medium ring-1 ring-border ring-inset"
+      className="relative flex h-8 w-44 max-w-full items-center justify-center gap-2 overflow-hidden rounded-md bg-foreground/5 px-3 font-medium ring-1 ring-border ring-inset"
     >
       <span
         style={{ width: `${String(filled)}%` }}
