@@ -1,3 +1,4 @@
+import { setupApprovalLabel } from "../setup-approval-label";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   use,
@@ -302,8 +303,9 @@ function Answers(props: {
   ): ReactNode => (
     <OfferedButton
       offer={choice.offer}
-      size="default-touch"
+      size={variant === "outline" ? "two-line" : "default-touch"}
       variant={variant}
+      className="max-w-full whitespace-normal"
       disabled={choice.press === null}
       aria-disabled={answer.sending === null ? undefined : true}
       onClick={() => {
@@ -359,7 +361,7 @@ function Answers(props: {
               })
             : null}
           {body.kind === "ask" && body.always
-            ? button("Always allow", "outline", allow(true))
+            ? button(setupApprovalLabel("webhook"), "outline", allow(true))
             : null}
           {body.kind === "ask"
             ? button("Allow", "default", allow(false))

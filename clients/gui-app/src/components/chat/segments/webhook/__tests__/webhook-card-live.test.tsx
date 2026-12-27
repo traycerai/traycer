@@ -34,6 +34,8 @@ import {
   findButton,
 } from "./webhook-card-live-test-support";
 
+const WEBHOOK_STANDING_LABEL = "Allow this bot to set up future webhooks";
+
 /** The same add, under the id that replaces an ended one. */
 function secondOf<Create extends { readonly write: { bindingId: string } }>(
   create: Create,
@@ -91,7 +93,7 @@ describe("WebhookCardLive, asking", () => {
     const user = userEvent.setup();
     mount({});
 
-    await user.click(await findButton("Always allow"));
+    await user.click(await findButton(WEBHOOK_STANDING_LABEL));
 
     await card("Webhook added", "Alerts");
     expect(writes()[0]).toEqual({
@@ -118,7 +120,7 @@ describe("WebhookCardLive, asking", () => {
     server.failures["webhooks.create"] = { kind: "not_found" };
     mount({});
 
-    await user.click(await findButton("Always allow"));
+    await user.click(await findButton(WEBHOOK_STANDING_LABEL));
     await screen.findByRole("status");
     delete server.failures["webhooks.create"];
     await user.click(await findButton("Try again"));
@@ -138,7 +140,7 @@ describe("WebhookCardLive, asking", () => {
     server.failures["webhooks.create"] = { kind: "not_found" };
     mount({});
 
-    const alwaysAllow = await findButton("Always allow");
+    const alwaysAllow = await findButton(WEBHOOK_STANDING_LABEL);
     const allow = button("Allow");
     act(() => {
       alwaysAllow.click();
@@ -168,7 +170,7 @@ describe("WebhookCardLive, asking", () => {
     const user = userEvent.setup();
     mount({ stamp: stamp({ kind: "no-key" }) });
 
-    expect(maybeButton("Always allow")).toBeNull();
+    expect(maybeButton(WEBHOOK_STANDING_LABEL)).toBeNull();
     await user.click(await findButton("Allow"));
 
     await card("Webhook added", "Alerts");
@@ -219,7 +221,7 @@ describe("WebhookCardLive, asking", () => {
       | { readonly keyKind: "none" };
   }>([
     {
-      press: "Always allow",
+      press: WEBHOOK_STANDING_LABEL,
       kind: "ask",
       chosen: { keyKind: "key", always: true },
     },
@@ -579,7 +581,7 @@ describe("a webhook's card for someone without the connector right", () => {
 
     await screen.findByText("Ask a team admin to change the triggers.");
 
-    for (const name of ["Allow", "Always allow", "Resume", "Try again"])
+    for (const name of ["Allow", WEBHOOK_STANDING_LABEL, "Resume", "Try again"])
       expect(maybeButton(name)).toBeNull();
   });
 
@@ -605,7 +607,7 @@ describe("a webhook's card for someone without the connector right", () => {
       ),
     );
 
-    for (const name of ["Always allow", "Allow"])
+    for (const name of [WEBHOOK_STANDING_LABEL, "Allow"])
       expect(button(name).hasAttribute("disabled")).toBe(true);
     expect(button("Not now").hasAttribute("disabled")).toBe(false);
   });

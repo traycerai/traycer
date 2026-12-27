@@ -1,3 +1,4 @@
+import { setupApprovalLabel } from "./setup-approval-label";
 import type { ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
 import { toast } from "sonner";
@@ -336,15 +337,15 @@ function ChannelActions(props: {
         <Button
           type="button"
           variant="outline"
-          size="sm"
-          className={REQUEST_TARGET}
+          size="two-line"
+          className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
           disabled={locked || add === null}
           onClick={() => {
             always.save();
             add?.();
           }}
         >
-          Always allow
+          {setupApprovalLabel("discord")}
         </Button>
       )}
       <Button

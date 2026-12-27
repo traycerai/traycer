@@ -1173,18 +1173,20 @@ describe("a request to add the bot to a Discord server", () => {
     });
   });
 
-  it("adds the bot and lets it join without asking on Always allow", async () => {
+  it("adds the bot and lets it join without asking on its Discord standing permission", async () => {
     const server = discordServer("known");
     mount(server, asksFor(ACME), CONVERSATION);
-    await waitFor(() => expect(button("Always allow").disabled).toBe(false));
+    await waitFor(() =>
+      expect(button(DISCORD_STANDING_LABEL).disabled).toBe(false),
+    );
     expect(
       screen
         .getAllByRole("button")
         .map(({ textContent }) => textContent)
         .slice(-3),
-    ).toEqual(["Allow", "Always allow", "Not now"]);
+    ).toEqual(["Allow", DISCORD_STANDING_LABEL, "Not now"]);
 
-    fireEvent.click(button("Always allow"));
+    fireEvent.click(button(DISCORD_STANDING_LABEL));
 
     await screen.findByText("Added to Discord");
     expect(server.saves).toEqual([
@@ -1202,13 +1204,15 @@ describe("a request to add the bot to a Discord server", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("adds the bot all the same when Always allow can't be saved", async () => {
+  it("adds the bot all the same when its Discord standing permission can't be saved", async () => {
     const server = discordServer("known");
     server.refuses = true;
     mount(server, asksFor(ACME), CONVERSATION);
-    await waitFor(() => expect(button("Always allow").disabled).toBe(false));
+    await waitFor(() =>
+      expect(button(DISCORD_STANDING_LABEL).disabled).toBe(false),
+    );
 
-    fireEvent.click(button("Always allow"));
+    fireEvent.click(button(DISCORD_STANDING_LABEL));
 
     await screen.findByText("Added to Discord");
     await waitFor(() =>
@@ -1228,24 +1232,28 @@ describe("a request to add the bot to a Discord server", () => {
     expect(server.saves).toEqual([]);
   });
 
-  it("has no Always allow for a bot that may join already", async () => {
+  it("has no Discord standing permission for a bot that may join already", async () => {
     const server = discordServer("known");
     server.allowed = [MAY_JOIN];
     mount(server, asksFor(ACME), CONVERSATION);
 
     await waitFor(() => expect(server.answered).toBe(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: DISCORD_STANDING_LABEL }),
+    ).toBeNull();
     expect(button("Allow")).toBeDefined();
   });
 
-  it("draws no Always allow before it knows whether the bot may join", async () => {
+  it("draws no Discord standing permission before it knows whether the bot may join", async () => {
     const server = discordServer("known");
     server.unread = true;
     mount(server, asksFor(ACME), CONVERSATION);
 
     await waitFor(() => expect(button("Allow").disabled).toBe(false));
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: DISCORD_STANDING_LABEL }),
+    ).toBeNull();
   });
 
   it("tells two servers of one name apart", async () => {
@@ -1401,3 +1409,5 @@ describe("a request for somebody the server lets change nothing", () => {
     ).toEqual([]);
   });
 });
+const DISCORD_STANDING_LABEL =
+  "Allow this bot to set up Discord alerts and join servers";

@@ -1,3 +1,4 @@
+import { setupApprovalLabel } from "./setup-approval-label";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
@@ -873,6 +874,7 @@ function EditableCard(props: EditableProps) {
               ? null
               : {
                   offer: allowLater.offer,
+                  label: setupApprovalLabel(proposal.catalogueId),
                   press: () => approve(allowLater.allow),
                 }
           }
@@ -885,6 +887,7 @@ function EditableCard(props: EditableProps) {
 
 /** Allows this trigger, and the bot's later ones of the service with it. */
 interface AlwaysAnswer {
+  readonly label: string;
   readonly offer: Offer;
   readonly press: () => void;
 }
@@ -915,13 +918,13 @@ function AllowButtons(props: {
       {always === null ? null : (
         <OfferedButton
           offer={offerOfBoth(offer, always.offer)}
-          size="sm"
+          size="two-line"
           variant="outline"
-          className={className}
+          className={cn(className, "max-w-full whitespace-normal")}
           disabled={disabled}
           onClick={always.press}
         >
-          Always allow
+          {always.label}
         </OfferedButton>
       )}
       <OfferedButton
