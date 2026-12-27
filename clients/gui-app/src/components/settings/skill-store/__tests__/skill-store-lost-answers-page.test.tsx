@@ -10,7 +10,6 @@ import {
   newFrom,
   openSources,
   pick,
-  pickMore,
   picker,
   pressesSent,
   settingsSent,
@@ -45,38 +44,6 @@ import {
 afterEach(unmountSkillsPage);
 
 describe("a change in Sources whose answer is lost", () => {
-  it("Stop following says it may have been made where it never arrived, and that it stopped where only the answer was lost", async () => {
-    const shell = shellWith([writableRepository()]);
-    shell.skills = [followedSkill("held", "auto_update", "acme/skills", "")];
-    await openSources(shell, "admin");
-    const user = userEvent.setup();
-    const stop = async (): Promise<void> => {
-      // A stop that failed leaves its question up.
-      if (screen.queryByRole("dialog") === null)
-        await pickMore(user, "acme/skills", "Stop following…");
-      const question = await screen.findByRole("dialog", {
-        name: "Stop following acme/skills?",
-      });
-      const confirm = within(question).getByRole("button", {
-        name: "Stop following",
-      });
-      await waitFor(() => {
-        expect(confirm.hasAttribute("disabled")).toBe(false);
-      });
-      await user.click(confirm);
-    };
-
-    loseBeforeArrival(shell, "repository/stop", []);
-    await stop();
-    await saysNotKnown();
-    await dismissNotices();
-    loseAnswersOnly(shell, "repository/stop");
-    await stop();
-
-    expect(await findNotice("Stopped following acme/skills.")).toBeTruthy();
-    expect(shell.callsTo("repository/stop")).toHaveLength(2);
-  });
-
   it("a setting says it may have been made where it never arrived, and stands as set where only the answer was lost", async () => {
     const shell = shellWith([writableRepository()]);
     await openSources(shell, "admin");

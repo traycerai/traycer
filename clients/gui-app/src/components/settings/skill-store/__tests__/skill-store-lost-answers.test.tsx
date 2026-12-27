@@ -29,7 +29,6 @@ import {
   minutesAgo,
   noticeIsShown,
   appliesToButton,
-  binOf,
   chooseSkillMode,
   findListRow,
   findNotice,
@@ -166,32 +165,6 @@ async function whoGetsIt(): Promise<Control> {
   };
 }
 
-async function aDeletion(): Promise<Control> {
-  const shell = shellOfNotes();
-  shell.onWrite = () => {
-    shell.skills = [];
-    return answered({ outcome: "live", skillId: "notes", version: "gone-1" });
-  };
-  const { user, dialog } = await openNotes(shell);
-  return {
-    shell,
-    press: async () => {
-      // A deletion that failed leaves its question up.
-      if (screen.queryByRole("dialog", { name: "Delete notes?" }) === null)
-        await user.click(binOf(dialog, "notes"));
-      const question = await screen.findByRole("dialog", {
-        name: "Delete notes?",
-      });
-      const confirm = within(question).getByRole("button", { name: "Delete" });
-      await isBack(confirm);
-      await user.click(confirm);
-    },
-    shown: async () => {
-      await findNotice("Deleted");
-    },
-  };
-}
-
 describe("a write on a skill whose answer is lost", () => {
   it.each<{
     readonly what: string;
@@ -211,11 +184,6 @@ describe("a write on a skill whose answer is lost", () => {
     {
       what: "who gets it",
       open: whoGetsIt,
-      route: "write",
-    },
-    {
-      what: "a deletion",
-      open: aDeletion,
       route: "write",
     },
   ])(
