@@ -75,9 +75,6 @@ export function useArtifactRenameDelete(args: {
   const markArtifactSelfDeleted = useEpicCanvasStore(
     (s) => s.markArtifactSelfDeleted,
   );
-  const unmarkArtifactSelfDeleted = useEpicCanvasStore(
-    (s) => s.unmarkArtifactSelfDeleted,
-  );
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
   const renameArtifact = useEpicRenameArtifact(nodeId, true);
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
@@ -236,10 +233,8 @@ export function useArtifactRenameDelete(args: {
       confirmedArtifacts ?? epicHandle.store.getState().artifacts,
       nodeId,
     );
-    selfDeletedIds.forEach((id) => {
-      markArtifactSelfDeleted(id);
-    });
     const handleDeleteSuccess = () => {
+      selfDeletedIds.forEach(markArtifactSelfDeleted);
       changeConfirmDeleteOpen(false);
       const found = findOpenArtifactInTab(tabId, nodeId);
       if (found !== null) {
@@ -256,11 +251,6 @@ export function useArtifactRenameDelete(args: {
         );
       }
     };
-    const handleDeleteError = () => {
-      selfDeletedIds.forEach((id) => {
-        unmarkArtifactSelfDeleted(id);
-      });
-    };
     deleteArtifact.mutate(
       {
         epicId,
@@ -271,7 +261,7 @@ export function useArtifactRenameDelete(args: {
           artifacts: confirmedArtifacts,
         }),
       },
-      { onSuccess: handleDeleteSuccess, onError: handleDeleteError },
+      { onSuccess: handleDeleteSuccess },
     );
   };
 

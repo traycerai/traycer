@@ -1652,3 +1652,55 @@ it("does not hide a child shown under the root by fresh records", async () => {
     rig.handle.dispose();
   }
 });
+
+it.each(["expiry", "late tombstones"] as const)(
+  "keeps a guarded delete visible while its answer is unknown, until %s",
+  async (ending) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const expiry = captureLandedExpiry();
+    const rig = openRig(host, undefined);
+    try {
+      await seed(rig, true, false, false);
+      const deletion = await enqueueAndDispatch(rig, {
+        kind: "delete-artifact",
+        artifactId: rootId,
+        ...captureDeleteConfirmation({
+          taskId: epoch,
+          artifactId: rootId,
+          artifacts: rig.handle.store.getState().artifacts,
+        }),
+      });
+      deletion.answer({ kind: "unknown-outcome", reason: "answer lost" });
+      await rig.handle.flush();
+      const visibleIds = () => rig.handle.store.getState().artifacts.allIds;
+      expect(receipt(rig, deletion.id)).toMatchObject({
+        state: "pending",
+        delivery: "unknown-outcome",
+      });
+      expect(visibleIds()).toEqual([rootId, childId]);
+
+      if (ending === "expiry") {
+        vi.setSystemTime(Date.now() + 30_001);
+        expiry.fire();
+        await rig.handle.flush();
+        expect(visibleIds()).toEqual([rootId, childId]);
+        expect(receipt(rig, deletion.id)?.state).toBe("superseded");
+      } else {
+        await rig.delta(
+          2,
+          [],
+          [
+            deleted(olderArtifact(rootId, null, 2, {})),
+            deleted(olderArtifact(childId, rootId, 2, {})),
+          ],
+        );
+        expect(visibleIds()).toEqual([]);
+        expect(receipt(rig, deletion.id)?.state).toBe("committed");
+      }
+    } finally {
+      rig.handle.dispose();
+      expiry.restore();
+      vi.useRealTimers();
+    }
+  },
+);

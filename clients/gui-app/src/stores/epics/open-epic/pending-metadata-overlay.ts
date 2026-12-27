@@ -125,6 +125,7 @@ export interface PendingArtifactDelete {
   readonly landed: boolean;
   /** Keep a guarded delete visible while its membership check or reply is pending. */
   readonly hideAfterAcknowledgement?: boolean;
+  readonly deleteAcknowledged?: true;
 }
 
 export type PendingMetadataMutation =
@@ -505,7 +506,7 @@ function pendingArtifactRemovals(
         (mutation) =>
           mutation.kind !== "delete" ||
           !mutation.hideAfterAcknowledgement ||
-          mutation.landed,
+          mutation.deleteAcknowledged === true,
       ),
       [],
     );

@@ -41,7 +41,6 @@ import type {
   ReplicaResetCause,
   ReplicaTransitionToken,
   RuntimeEnvironment,
-  RuntimeTimer,
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import {
@@ -263,7 +262,7 @@ export interface EpicReplicaRuntime {
   // ── Local writes ────────────────────────────────────────────────────────
   discardUnsyncedEdits(): void;
   requestFreshSnapshot(hostChanged: boolean): void;
-  refreshArtifactMembership(): void;
+  refreshArtifactMembership(): Promise<boolean>;
   retryMigration(): void;
   /**
    * Ask the status lane's host to run the chat migration again. Pending until
@@ -543,9 +542,8 @@ export function createEpicReplicaRuntime(
   let statusAuthority: string | null = null;
   let recordsAuthority: string | null = null;
   let artifactMembershipNeedsSnapshot = false;
-  let artifactMembershipRefreshFailure = 0;
-  let membershipRefreshTimeout: RuntimeTimer | null = null;
-  const deletesAwaitingMembership = new Set<string>();
+  let membershipRead: PromiseWithResolvers<boolean> | null = null;
+  let membershipRefreshRefused = false;
   let needsRecordsAfterSecurityReset = false;
   let taskReady = false;
   let poolOpenRecordsDenied = false;
@@ -817,7 +815,10 @@ export function createEpicReplicaRuntime(
     createCommandQueue<EpicWriteCommandIntent>({
       environment,
       idFactory: commandIdFactory,
-      accept: () => !disposed && poolReplacementWriteEvidence === null,
+      accept: ({ intent }) =>
+        !disposed &&
+        poolReplacementWriteEvidence === null &&
+        (!membershipRefreshRefused || !isGuardedArtifactDelete(intent)),
       onEnqueued: (command) => {
         const lane = laneAdmissionOf(command.intent);
         if (lane !== null) {
@@ -860,7 +861,6 @@ export function createEpicReplicaRuntime(
       },
       onResolved: (command) => {
         const wentOut = !unsentPoolCommands.has(command.commandId);
-        deletesAwaitingMembership.delete(command.commandId);
         records.overlay.finishWriteSend(command.commandId);
         records.overlay.retire(
           command.commandId,
@@ -893,12 +893,11 @@ export function createEpicReplicaRuntime(
         }
         if (
           artifactMembershipNeedsSnapshot &&
-          command.intent.kind === "delete-artifact" &&
-          command.intent.confirmedWitness !== undefined &&
+          isGuardedArtifactDelete(command.intent) &&
           command.mayHaveRun !== true
         ) {
-          if (!requestArtifactMembership()) return refusedUnsent(command);
-          deletesAwaitingMembership.add(command.commandId);
+          if (startArtifactMembershipRead() === null)
+            return refusedUnsent(command);
           throw new EpicWriteCommandTransportUnavailableError();
         }
         if (!laneModeHolds(command) || !prepareWriteSend(command)) {
@@ -912,15 +911,18 @@ export function createEpicReplicaRuntime(
 
   function finishDeleteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
-    confirmed: boolean,
-  ): void {
+    deleted: boolean | undefined,
+  ): "refused" | "recorded" {
     if (
-      command.intent.kind !== "delete-artifact" ||
-      taskFenced ||
-      transportDetached
-    )
-      return;
-    records.overlay.finishDelete(command.commandId, confirmed);
+      command.intent.kind === "delete-artifact" &&
+      !taskFenced &&
+      !transportDetached
+    ) {
+      records.overlay.finishDelete(command.commandId, deleted === true);
+    }
+    return deleted === false && isGuardedArtifactDelete(command.intent)
+      ? "refused"
+      : "recorded";
   }
 
   const laneOutcomes = createLaneWriteOutcomes({
@@ -1023,7 +1025,13 @@ export function createEpicReplicaRuntime(
       );
       // Before the queue publishes the commit this returns.
       laneOutcomes.applied(command, result.lane);
-      finishDeleteSend(command, result.deleted === true);
+      if (finishDeleteSend(command, result.deleted) === "refused") {
+        return {
+          kind: "superseded",
+          observedAtMs: environment.clock.now(),
+          via: "authoritative-projection",
+        };
+      }
       const predecessor = predecessorSends.get(command.commandId);
       if (predecessor !== undefined && predecessor !== null) {
         predecessor.confirmed = true;
@@ -1769,27 +1777,27 @@ export function createEpicReplicaRuntime(
         records.applyLaneState(slices);
       });
     },
-    onMembershipTransportClosed: () => {
-      const pending = membershipRefreshTimeout;
-      if (pending === null) return;
-      // Let the lane publish its close before removing the head of the queue.
-      environment.scheduler.scheduleMicrotask(() => {
-        if (membershipRefreshTimeout === pending) failArtifactMembership();
-      });
+    onMembershipTransportInterrupted: (terminal) => {
+      // Let the lane report its new status before advancing the queue.
+      environment.scheduler.scheduleMicrotask(() =>
+        interruptArtifactMembership(terminal),
+      );
     },
     onStateLeadSnapshot: (authorityEpoch, resumed, wholeList) => {
       if (taskFenced) return;
       // Carried writes need the full records answer requested above.
       if (resumed && onPool && hasCarriedWritesToSend()) return;
       delivery.batch(() => {
+        membershipRefreshRefused = false;
         const membershipNeedsSnapshot = resumed && wholeList;
         if (artifactMembershipNeedsSnapshot !== membershipNeedsSnapshot) {
           artifactMembershipNeedsSnapshot = membershipNeedsSnapshot;
           delivery.publish({ artifactMembershipNeedsSnapshot });
         }
+        if (!wholeList) interruptArtifactMembership(true);
         if (!resumed) {
-          clearArtifactMembershipRefresh();
           records.publishLaneSnapshotLoaded();
+          if (wholeList) settleArtifactMembershipRead(true);
         }
         recordsAuthority = authorityEpoch;
         if (hasUsedState2Records && !laneArm.requiresMatchedArtifactMode())
@@ -1966,11 +1974,10 @@ export function createEpicReplicaRuntime(
     else if (laneAccessRefused(event) && !notFoundBeforeOpen(event))
       applyControlEvent({ kind: "permission-changed", role: null });
     if (
-      event.status === "closed" &&
       event.ownsControlCycle &&
-      membershipRefreshTimeout !== null
+      (event.status === "closed" || event.status === "reconnecting")
     ) {
-      failArtifactMembership();
+      interruptArtifactMembership(event.status === "closed");
     }
   }
 
@@ -2563,44 +2570,67 @@ export function createEpicReplicaRuntime(
     });
   }
 
-  function clearArtifactMembershipRefresh(): void {
-    membershipRefreshTimeout?.cancel();
-    membershipRefreshTimeout = null;
-    deletesAwaitingMembership.clear();
+  function isGuardedArtifactDelete(intent: EpicWriteCommandIntent): boolean {
+    return (
+      intent.kind === "delete-artifact" && intent.confirmedWitness !== undefined
+    );
   }
 
-  function failArtifactMembership(): void {
-    const stopped = [...deletesAwaitingMembership];
-    clearArtifactMembershipRefresh();
+  function interruptArtifactMembership(terminal: boolean): void {
+    if (
+      membershipRead !== null ||
+      (terminal && artifactMembershipNeedsSnapshot && !membershipRefreshRefused)
+    ) {
+      failArtifactMembership(terminal);
+    }
+  }
+
+  function settleArtifactMembershipRead(applied: boolean): void {
+    const request = membershipRead;
+    membershipRead = null;
+    request?.resolve(applied);
+  }
+
+  function failArtifactMembership(terminal: boolean): void {
+    if (terminal) membershipRefreshRefused = true;
+    settleArtifactMembershipRead(false);
     delivery.batch(() => {
-      artifactMembershipRefreshFailure += 1;
-      delivery.publish({ artifactMembershipRefreshFailure });
       commandQueue.resolveAll(
-        stopped.map((commandId) => ({
-          commandId,
-          resolution: { kind: "abandoned" },
-        })),
+        commandQueue.pending().flatMap((command) =>
+          command.delivery === "queued" &&
+          command.mayHaveRun !== true &&
+          isGuardedArtifactDelete(command.intent)
+            ? [
+                {
+                  commandId: command.commandId,
+                  resolution: { kind: "abandoned" as const },
+                },
+              ]
+            : [],
+        ),
       );
     });
   }
 
-  function requestArtifactMembership(): boolean {
-    if (disposed || transportDetached || taskFenced || laneRefused)
-      return false;
-    const starting = membershipRefreshTimeout === null;
-    if (!laneArm.refreshArtifactMembership(starting)) {
-      if (starting) failArtifactMembership();
-      return !starting;
-    }
-    membershipRefreshTimeout ??= environment.scheduler.schedule(
-      30_000,
-      failArtifactMembership,
-    );
-    return true;
+  function startArtifactMembershipRead(): Promise<boolean> | null {
+    if (membershipRead !== null) return membershipRead.promise;
+    if (!laneArm.refreshArtifactMembership()) return null;
+    membershipRead = Promise.withResolvers<boolean>();
+    return membershipRead.promise;
   }
 
-  function refreshArtifactMembership(): void {
-    if (artifactMembershipNeedsSnapshot) requestArtifactMembership();
+  function refreshArtifactMembership(): Promise<boolean> {
+    if (
+      disposed ||
+      transportDetached ||
+      taskFenced ||
+      laneRefused ||
+      membershipRefreshRefused
+    )
+      return Promise.resolve(false);
+    if (!artifactMembershipNeedsSnapshot)
+      return Promise.resolve(currentArtifactRecordMode?.pair === "state1");
+    return startArtifactMembershipRead() ?? Promise.resolve(false);
   }
 
   /**
@@ -2665,7 +2695,7 @@ export function createEpicReplicaRuntime(
   function detachTransport(): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
-    if (membershipRefreshTimeout !== null) failArtifactMembership();
+    interruptArtifactMembership(true);
     stopRefusalProbe?.();
     tier.cancelCarryWaiters(undefined);
     rooms.cancelTakeoverSeedReads();
@@ -3156,7 +3186,7 @@ export function createEpicReplicaRuntime(
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      clearArtifactMembershipRefresh();
+      settleArtifactMembershipRead(false);
       stopRefusalProbe?.();
       // Transport first, replica second - the closure's order. Nothing may be
       // decoded into a doc that is about to be destroyed, and while the guards

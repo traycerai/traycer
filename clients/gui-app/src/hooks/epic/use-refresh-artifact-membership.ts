@@ -10,6 +10,6 @@ export function useRefreshArtifactMembership(active: boolean): void {
   );
   const refresh = useEpicStore((state) => state.refreshArtifactMembership);
   useEffect(() => {
-    if (active && needsSnapshot) refresh();
+    if (active && needsSnapshot) void refresh();
   }, [active, needsSnapshot, refresh]);
 }

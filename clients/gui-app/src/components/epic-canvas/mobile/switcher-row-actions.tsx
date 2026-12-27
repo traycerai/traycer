@@ -578,9 +578,6 @@ function SwitcherRowActionsBody(
   const markArtifactSelfDeleted = useEpicCanvasStore(
     (s) => s.markArtifactSelfDeleted,
   );
-  const unmarkArtifactSelfDeleted = useEpicCanvasStore(
-    (s) => s.unmarkArtifactSelfDeleted,
-  );
 
   // Deleting/closing an item that is open must also close its canvas tile, or
   // the single mobile tile view would keep rendering a now-dead tile.
@@ -655,9 +652,6 @@ function SwitcherRowActionsBody(
         confirmedArtifacts ?? epicHandle.store.getState().artifacts,
         nodeId,
       );
-      selfDeletedIds.forEach((id) => {
-        markArtifactSelfDeleted(id);
-      });
       deleteArtifact.mutate(
         {
           epicId,
@@ -669,11 +663,9 @@ function SwitcherRowActionsBody(
           }),
         },
         {
-          onSuccess: closeOpenTile,
-          onError: () => {
-            selfDeletedIds.forEach((id) => {
-              unmarkArtifactSelfDeleted(id);
-            });
+          onSuccess: () => {
+            selfDeletedIds.forEach(markArtifactSelfDeleted);
+            closeOpenTile();
           },
         },
       );
@@ -691,7 +683,6 @@ function SwitcherRowActionsBody(
     markArtifactSelfDeleted,
     nodeId,
     mutationHostId,
-    unmarkArtifactSelfDeleted,
   ]);
 
   // Terminal "Close" terminates the PTY immediately (no confirm - desktop

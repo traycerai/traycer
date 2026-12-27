@@ -638,6 +638,17 @@ export function createMetadataOverlayStore(
   }
 
   function finishDelete(commandId: string, confirmed: boolean): void {
+    const entry = pending.get(commandId);
+    if (
+      confirmed &&
+      entry?.kind === "delete" &&
+      entry.hideAfterAcknowledgement
+    ) {
+      const acknowledged = { ...entry, deleteAcknowledged: true as const };
+      if (writeSend?.mutation === entry)
+        writeSend = { ...writeSend, mutation: acknowledged };
+      pending.set(commandId, acknowledged);
+    }
     let project = false;
     for (const [requestId, association] of deleteAssociations) {
       if (association.deleteId !== commandId) continue;

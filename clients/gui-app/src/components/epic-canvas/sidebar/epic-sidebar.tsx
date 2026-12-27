@@ -2012,10 +2012,8 @@ function SidebarBulkDeleteController(props: {
         ? artifactSubtreeIds(deleteArtifactsSnapshot, target.id)
         : [target.id],
     );
-    markedIdsByTarget.forEach((ids) => {
-      ids.forEach((id) => {
-        markArtifactSelfDeleted(id);
-      });
+    targets.forEach((target) => {
+      if (target.kind !== "artifact") markArtifactSelfDeleted(target.id);
     });
     setDeletePending(true);
     const agentHostId = (target: (typeof targets)[number]): string | null =>
@@ -2117,6 +2115,7 @@ function SidebarBulkDeleteController(props: {
               : [],
           ),
         );
+        successfulArtifactSubtreeIds.forEach(markArtifactSelfDeleted);
         pruneRecoveryTiles(
           (tile, epicId) =>
             epicId === props.epicId &&
@@ -2158,12 +2157,12 @@ function SidebarBulkDeleteController(props: {
             "user",
           );
         }
-        targets.forEach((_target, index) => {
-          if (results[index].status === "rejected") {
-            markedIdsByTarget[index].forEach((id) => {
-              unmarkArtifactSelfDeleted(id);
-            });
-          }
+        targets.forEach((target, index) => {
+          if (
+            target.kind !== "artifact" &&
+            results[index].status === "rejected"
+          )
+            unmarkArtifactSelfDeleted(target.id);
         });
         clearSelectedIds(successfulIds);
         if (!hasUnresolvedSelection) {
