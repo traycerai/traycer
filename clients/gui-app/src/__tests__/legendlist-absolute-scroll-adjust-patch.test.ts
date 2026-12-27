@@ -3273,7 +3273,7 @@ recheckReaderAnchor(ctx);`,
       expect(run.reports).toEqual([]);
     });
 
-    it(`${file} leaves an inset adjustment to the ordinary writer without a candidate`, () => {
+    it(`${file} adds the inset at the live offset when no reader candidate owns the view`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const body = [
         "readerAnchorCandidateSurvives",
@@ -3288,6 +3288,7 @@ recheckReaderAnchor(ctx);`,
         const scheduleReaderAnchorRecheck = vi.fn();
         const anchor = { generation: 1, candidates: [{ key }] };
         const state = {
+          props: { horizontal: false },
           didFinishInitialScroll: true,
           indexByKey: new Map([["row", 0]]),
           scroll: 400,
@@ -3309,7 +3310,11 @@ recheckReaderAnchor(ctx);`,
         return { requestAdjust, scheduleReaderAnchorRecheck };
       };
       const absent = run("absent");
-      expect(absent.requestAdjust).toHaveBeenCalledWith(expect.anything(), 50);
+      expect(absent.requestAdjust).toHaveBeenCalledWith(
+        expect.anything(),
+        50,
+        true,
+      );
       expect(absent.scheduleReaderAnchorRecheck).not.toHaveBeenCalled();
       const present = run("row");
       expect(present.requestAdjust).not.toHaveBeenCalled();
