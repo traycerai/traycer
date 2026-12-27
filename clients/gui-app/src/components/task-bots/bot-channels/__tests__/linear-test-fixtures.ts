@@ -194,3 +194,18 @@ export function linearServer({
     onLinearApp: appAction,
   });
 }
+
+/** Linear's name route can be varied without changing the shared connector fake. */
+export function linearNameServer(linear: Linear, name: string | null): Server {
+  const server = linearServer(linear);
+  if (name !== null)
+    server.state.serviceNameByInstall[`linear:${APP_REF.installKey}`] = {
+      name,
+      followsDisplayName: false,
+      version: "linear-name-v1",
+      workspaceLabel: "Acme",
+      maxLength: 48,
+      username: null,
+    };
+  return server;
+}

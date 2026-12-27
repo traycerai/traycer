@@ -14,6 +14,7 @@ import { useBotChatServicesQuery } from "@/hooks/bot-connectors/use-bot-chat-ser
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
 import { linearHandle, linearStatus } from "./linear-row-model";
+import { useServiceNameEditor } from "./service-name-dialog";
 import { LinearTeams } from "./linear-teams";
 import { BotListeningPanel } from "./listening/bot-listening-panel";
 import { useBotListening } from "./listening/use-bot-listening";
@@ -64,6 +65,25 @@ function useLinearHearing({ bot, mentions }: RowProps, live: boolean) {
   };
 }
 
+function editableInstall({
+  app,
+  row,
+  sandboxRemoved,
+}: RowProps): string | null {
+  // Keep the editor bound to this install during a background read retry.
+  // Writes stay disabled until the read succeeds.
+  if (sandboxRemoved || !app.canRename) return null;
+  switch (row.state) {
+    case "connected":
+    case "no_teams":
+    case "name_refused":
+    case "naming":
+      return row.ref?.installKey ?? null;
+    default:
+      return null;
+  }
+}
+
 export function LinearChannelRow(props: RowProps): ReactNode {
   const { bot, row, mentions, disabled, sandboxRemoved } = props;
   const { name } = row;
@@ -72,6 +92,16 @@ export function LinearChannelRow(props: RowProps): ReactNode {
   const hearing = useLinearHearing(props, live);
   const linear = mentions.services.find((entry) => entry.provider === "linear");
   const locked = disabled || sandboxRemoved || !mentions.canEdit;
+  const editor = useServiceNameEditor({
+    bot,
+    provider: "linear",
+    installKey: editableInstall(props),
+    disabled: disabled || props.app.busy || !props.app.allowed("disconnect"),
+    onConnect: props.onConnect,
+    // A lost naming grant can require Approve. Keep the inline error and
+    // draft visible until the person closes the dialog.
+    onFailedClose: () => void props.app.query.refetch(),
+  });
   const listening = useBotListening({
     bot,
     provider: "linear",
@@ -97,7 +127,10 @@ export function LinearChannelRow(props: RowProps): ReactNode {
     <>
       <ServiceRow
         provider="linear"
-        status={linearStatus(row, hearing.teams ?? listening.everythingIn)}
+        status={
+          editor.pending ??
+          linearStatus(row, hearing.teams ?? listening.everythingIn)
+        }
         menu={listening.menu}
       >
         {hearing.retry}
@@ -105,8 +138,10 @@ export function LinearChannelRow(props: RowProps): ReactNode {
           {...props}
           handle={handle}
           offersRemoval={hearing.offersRemoval}
+          nameActions={editor.actions}
         />
       </ServiceRow>
+      {editor.dialog}
       {listening.panel === null ? null : (
         <BotListeningPanel {...listening.panel} />
       )}
@@ -141,6 +176,7 @@ function LinearControls(
   props: RowProps & {
     readonly handle: string | null;
     readonly offersRemoval: boolean;
+    readonly nameActions: readonly ServiceRowAction[];
   },
 ): ReactNode {
   const { handle, disabled, row, app } = props;
@@ -173,6 +209,7 @@ function LinearControls(
       disabled: held,
       onSelect: () => press("cancel"),
     });
+  actions.push(...props.nameActions);
   if (allowed("disconnect"))
     actions.push({
       icon: Trash2,

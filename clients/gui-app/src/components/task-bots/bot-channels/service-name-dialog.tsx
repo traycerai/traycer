@@ -33,6 +33,7 @@ export function useServiceNameEditor(props: {
   readonly installKey: string | null;
   readonly disabled: boolean;
   readonly onConnect: () => void;
+  readonly onFailedClose?: () => void;
 }): ServiceNameEditor {
   const { bot, provider, installKey, disabled, onConnect } = props;
   const edit = useBotServiceName(
@@ -82,7 +83,13 @@ export function useServiceNameEditor(props: {
           initial={opening.targets}
           opener={opening.opener}
           disabled={disabled}
-          onClose={() => setOpening((now) => (now === opening ? null : now))}
+          onClose={() => {
+            setOpening((now) => (now === opening ? null : now));
+            if (save.isError && props.onFailedClose) {
+              save.reset();
+              props.onFailedClose();
+            }
+          }}
           onConnect={onConnect}
         />
       ) : null,

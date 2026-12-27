@@ -11,7 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { linearChannelRule } from "@/components/task-bots/__tests__/bot-rules-test-support";
@@ -48,6 +48,7 @@ import {
   NOT_INSTALLED,
   linearApp,
   linearAppNone,
+  linearNameServer,
   linearServer,
   type Linear,
 } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
@@ -63,6 +64,7 @@ import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { placesPage } from "./bot-places-fixtures";
 import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
+import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
@@ -152,6 +154,205 @@ describe("Linear's row", () => {
         paused: false,
       }),
     );
+  });
+
+  it("offers Change name between Copy and Remove for a connected workspace", async () => {
+    const user = userEvent.setup();
+    const server = linearNameServer(ADDED, "Reviewer");
+    mountReviewer(server, EDITABLE);
+    await screen.findByText(HANDLE);
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(1),
+    );
+
+    openMenu();
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent.trim()),
+    ).toEqual(["Copy @Reviewer", "Change name", "Remove from Linear"]);
+
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Change name" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Name in Linear",
+    });
+    const input = within(dialog).getByRole("textbox", {
+      name: "Name in Linear",
+    });
+    await user.clear(input);
+    await user.type(input, "Triage Assistant");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.update")).toMatchObject([
+        {
+          write: {
+            ...BOT,
+            provider: "linear",
+            installKey: server.state.linearApp.linearApp.ref?.installKey,
+            version: "linear-name-v1",
+            name: "Triage Assistant",
+          },
+        },
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Name in Linear" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("resets the Linear name to follow the bot title", async () => {
+    const server = linearNameServer(ADDED, "Triage Assistant");
+    mountReviewer(server, EDITABLE);
+    await screen.findByText(HANDLE);
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(1),
+    );
+    openMenu();
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("menuitem", { name: "Change name" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Name in Linear",
+    });
+    await userEvent
+      .setup()
+      .click(
+        within(dialog).getByRole("button", { name: "Use the bot’s name" }),
+      );
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.update")).toMatchObject([
+        {
+          write: { provider: "linear", version: "linear-name-v1", name: null },
+        },
+      ]),
+    );
+  });
+
+  it("keeps the full Linear draft on a UTF-16 length refusal", async () => {
+    const user = userEvent.setup();
+    const server = linearNameServer(ADDED, "Reviewer");
+    server.state.serviceNameUpdateFailure = {
+      kind: "service_name_refused",
+      code: "SERVICE_NAME_INVALID",
+    };
+    mountReviewer(server, EDITABLE);
+    await screen.findByText(HANDLE);
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(1),
+    );
+    openMenu();
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change name" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Name in Linear" }),
+    );
+    const input = dialog.getByRole("textbox", { name: "Name in Linear" });
+    const draft = "a".repeat(47) + "😀";
+    fireEvent.change(input, { target: { value: draft } });
+    await user.click(dialog.getByRole("button", { name: "Save" }));
+    expect(
+      await dialog.findByText("Linear allows 48 characters."),
+    ).toBeTruthy();
+    expect(dialog.getByDisplayValue(draft)).toBe(input);
+    expect(opsOf(server, "service-name.update")).toMatchObject([
+      { write: { name: draft } },
+    ]);
+  });
+
+  it("refreshes Linear after closing a failed rename so Approve appears", async () => {
+    const user = userEvent.setup();
+    const server = linearNameServer(ADDED, "Reviewer");
+    server.state.serviceNameUpdateFailure = { kind: "unavailable" };
+    server.state.onServiceNameUpdateFailure = () => {
+      server.state.linearApp = {
+        linearApp: rowWith("needs_approval", "Reviewer", [
+          "approve",
+          "disconnect",
+        ]),
+      };
+    };
+    mountReviewer(server, EDITABLE);
+    await screen.findByText(HANDLE);
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(1),
+    );
+
+    openMenu();
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change name" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Name in Linear",
+    });
+    const input = within(dialog).getByRole("textbox", {
+      name: "Name in Linear",
+    });
+    await user.clear(input);
+    await user.type(input, "Triage Assistant");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).not.toBeNull();
+
+    const readsBeforeClose = opsOf(server, "linear-app.get").length;
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Name in Linear" }),
+      ).toBeNull(),
+    );
+    await screen.findByRole("button", { name: "Approve" });
+    expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(
+      readsBeforeClose,
+    );
+  });
+
+  it("keeps the existing menu when the service name route answers with 404", async () => {
+    const server = linearNameServer(ADDED, null);
+    mountReviewer(server, EDITABLE);
+    await screen.findByText(HANDLE);
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(1),
+    );
+    openMenu();
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu).queryByRole("menuitem", { name: "Change name" }),
+    ).toBeNull();
+    expect(
+      within(menu).getByRole("menuitem", { name: "Remove from Linear" }),
+    ).not.toBeNull();
+  });
+
+  it("removes the name action when a connected workspace needs approval", async () => {
+    const server = linearNameServer(ADDED, "Reviewer");
+    const { runnerHost } = mountReviewer(server, EDITABLE);
+    await sectionLoaded();
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(1),
+    );
+    server.state.linearApp = {
+      linearApp: rowWith("needs_approval", "Reviewer", [
+        "approve",
+        "disconnect",
+      ]),
+    };
+    act(() =>
+      runnerHost.emitSystemResumed({
+        backgroundedForMs: 1000,
+        screenLocked: false,
+      }),
+    );
+    await screen.findByRole("button", { name: "Approve" });
+    openMenu();
+    expect(await screen.findByRole("menu")).not.toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Change name" })).toBeNull();
+    await userEvent.setup().keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Approve" })).not.toBeNull();
   });
 
   it("reads the bot’s Linear app again when Retry is pressed", async () => {
@@ -378,6 +579,71 @@ describe("Linear's row", () => {
         { action: "disconnect" },
       ]),
     );
+  });
+});
+
+describe("Linear app polling after a pinned service name", () => {
+  const renamedOptions = { ...EDITABLE, botName: "Release Bot" };
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+  beforeEach(() => {
+    useBotRenameStore.setState({ renames: new Map() });
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    useBotRenameStore.setState({ renames: new Map() });
+    vi.useRealTimers();
+  });
+
+  it("holds the Linear draft and disables Save while a row read retries", async () => {
+    const server = linearNameServer(ADDED, "Reviewer");
+    const { queryClient } = mountReviewer(server, EDITABLE);
+    // The shared harness normally retries immediately. Hold one retry open.
+    queryClient.setDefaultOptions({
+      queries: {
+        ...queryClient.getDefaultOptions().queries,
+        retryDelay: 1_000,
+      },
+    });
+    await advance(100);
+    openMenu();
+    await advance(50);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Change name" }));
+    await advance(50);
+    const input = screen.getByRole("textbox", { name: "Name in Linear" });
+    fireEvent.change(input, { target: { value: "Still typing" } });
+    const save = () => screen.getByRole("button", { name: "Save" });
+    expect(save().hasAttribute("disabled")).toBe(false);
+    server.state.linearAppFailure = { kind: "unavailable" };
+    await advance(30_000);
+    expect(screen.getByDisplayValue("Still typing")).toBe(input);
+    expect(save().hasAttribute("disabled")).toBe(true);
+    server.state.linearAppFailure = null;
+    await advance(1_100);
+    expect(screen.getByDisplayValue("Still typing")).toBe(input);
+    expect(save().hasAttribute("disabled")).toBe(false);
+  });
+
+  it("stops title polling when a known pinned service name differs", async () => {
+    const server = linearNameServer(ADDED, "Reviewer");
+    mountReviewer(server, renamedOptions);
+    await advance(100);
+    expect(screen.getByText(HANDLE)).not.toBeNull();
+    expect(opsOf(server, "service-name.get")).toHaveLength(1);
+
+    const before = opsOf(server, "linear-app.get").length;
+    act(() => {
+      useBotRenameStore
+        .getState()
+        .note(BOT.taskId, BOT.botChatId, renamedOptions.botName);
+    });
+    await advance(5_000);
+
+    expect(opsOf(server, "linear-app.get")).toHaveLength(before);
   });
 });
 
