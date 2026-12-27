@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useStore } from "zustand";
 import type { QueuedMessageStages } from "@/components/chat/queued-message-stages";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -50,6 +53,39 @@ export function useChatComputerReturn(
   );
 }
 
+/** Only a session already shown in this tile can bridge a loss. */
+export function useRecoveringComputer(hostId: string | null): boolean {
+  const door = useHostDoorState(hostId);
+  const lease = useHostLease(hostId);
+  const listed = useHostDirectoryEntry(hostId) !== null;
+  // Stay with this window's original loss until its row and lease are
+  // both back. Another window may reconnect and restart in the meantime.
+  const [held, setHeld] = useState<{ hostId: string; deadline: number } | null>(
+    null,
+  );
+  const waiting =
+    held?.hostId === hostId && !(listed && lease?.status === "ready");
+  const recovery = useSelectionAuthorityStore(
+    (state) =>
+      state.editorRecoveries.findLast(
+        (entry) =>
+          entry.hostId === hostId &&
+          (!waiting || entry.deadline === held.deadline),
+      )?.deadline ?? null,
+  );
+  const allowed = door === null || !doorStateRefusesForGood(door.kind);
+  if (!waiting && held !== null) setHeld(null);
+  if (
+    !waiting &&
+    allowed &&
+    hostId !== null &&
+    recovery !== null &&
+    !(listed && lease?.status === "ready")
+  )
+    setHeld({ hostId, deadline: recovery });
+  return allowed && recovery !== null;
+}
+
 /** A resting sandbox must keep its Start action, even with a retained lease. */
 export function useComputerLeaseAllowsReturn(
   hostId: string | null,
@@ -57,6 +93,9 @@ export function useComputerLeaseAllowsReturn(
 ): boolean {
   const computer = useHostDirectoryEntry(hostId);
   const lease = useHostLease(hostId);
+  const recovering = useRecoveringComputer(hostId);
+  if (view === "live" && recovering && !isStartedHostEntry(computer))
+    return true;
   return (
     computer !== null &&
     !isStartedHostEntry(computer) &&

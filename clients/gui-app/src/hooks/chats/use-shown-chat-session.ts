@@ -37,6 +37,7 @@ interface NextChatSession {
 interface ShownChatSessionInput {
   readonly chat: TileChat;
   readonly next: NextChatSession;
+  readonly keepOwner: boolean;
   /** A word is being composed in the message box. */
   readonly composing: boolean;
   /** Whether the chat's own host is a sandbox. */
@@ -105,7 +106,7 @@ function useHoldsShown(
   shown: AcquiredChatSessionBinding | null,
 ): boolean {
   const { chat, next } = input;
-  const stands = useSessionStands(chat, shown);
+  const stands = useSessionStands(chat, shown, input.keepOwner);
   // A session lost with no other peer to ask: only a sandbox has a copy
   // elsewhere that comes for sure.
   const comesElsewhere =
@@ -115,12 +116,26 @@ function useHoldsShown(
     shown?.handle !== next.binding?.handle &&
     !state.refused &&
     comesElsewhere;
-  const towardsHost =
-    shown?.servingHostId === POOL_HOST_ID &&
-    next.servingHostId !== POOL_HOST_ID;
+  const towardsHost = returnsFromPool(shown, next);
   const late = useElapsed(may && !towardsHost, NEXT_SESSION_WAIT_MS);
   const comes = towardsHost ? input.hostArrives || state.autoSettles : !late;
+  // A missing directory row prevents a new acquisition. The shown session
+  // already has a lease of its own and can continue to show the same chat.
+  if (holdsOwner(input, stands)) return true;
   return may && (input.composing || (!state.ready && comes));
+}
+
+function holdsOwner(input: ShownChatSessionInput, stands: boolean) {
+  return input.keepOwner && input.next.binding === null && stands;
+}
+
+function returnsFromPool(
+  shown: AcquiredChatSessionBinding | null,
+  next: NextChatSession,
+) {
+  return (
+    shown?.servingHostId === POOL_HOST_ID && next.servingHostId !== POOL_HOST_ID
+  );
 }
 
 /** A word being composed holds a tile's session, but not for good. */
@@ -219,6 +234,7 @@ function leaseShownSession(
 function useSessionStands(
   chat: TileChat,
   shown: AcquiredChatSessionBinding | null,
+  keepOwner: boolean,
 ): boolean {
   const { epicId, hostId } = chat;
   const viewer = useAuthStore((state) => state.profile?.userId ?? null);
@@ -232,7 +248,13 @@ function useSessionStands(
   );
   const handle = shown?.handle ?? null;
   const readable = useSessionFact(handle, hasReadableContent);
-  return registered && readable && handle?.userId === viewer && !newIdentity;
+  // The caller checks whether this owner's transient close can be retried.
+  return (
+    registered &&
+    (readable || keepOwner) &&
+    handle?.userId === viewer &&
+    !newIdentity
+  );
 }
 
 function hasReadableContent(handle: ChatSessionStoreHandle): boolean {
