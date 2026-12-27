@@ -585,9 +585,11 @@ import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/s
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useChatServing } from "@/lib/chats/chat-serving-witness";
+import { createReconnectOwner } from "@/hooks/chats/reconnect-send-owner";
 import {
   CHAT_ACCESS_LOST,
   CHAT_CLOSED,
+  createReconnectSubmitCheck,
   type ParkedEvictedSend,
   pendingRowsWithParked,
   useEvictedChatSend,
@@ -7848,6 +7850,19 @@ function useChatTileSessionViewModel(
     };
   }, [node.id]);
 
+  // A standalone published copy has no local queue but can still wake its sandbox.
+  const tileMaySubmit = props.evictedSend?.maySubmit;
+  const maySubmit = useMemo(
+    () =>
+      tileMaySubmit ??
+      createReconnectSubmitCheck(
+        createReconnectOwner(),
+        currentEpicId,
+        node.id,
+      ),
+    [currentEpicId, tileMaySubmit, node.id],
+  );
+
   const dispatchUserSend = useCallback(
     (
       input: ChatComposerSubmitInput,
@@ -7855,11 +7870,7 @@ function useChatTileSessionViewModel(
     ): boolean => {
       if (!canAct) return false;
       if (profile === null) return false;
-      if (
-        parked === null &&
-        props.evictedSend?.maySubmit(input, profile.userId) === false
-      )
-        return false;
+      if (parked === null && !maySubmit(input, profile.userId)) return false;
       const content = sendableOrTold(input.content, input.files);
       if (content === null) return false;
       const sender: UserMessageSender = {
@@ -7915,6 +7926,7 @@ function useChatTileSessionViewModel(
       canAct,
       chatActions,
       handle.store,
+      maySubmit,
       node.id,
       node.name,
       profile,
@@ -8189,14 +8201,13 @@ function useChatTileSessionViewModel(
     if (tabBlockedRef.current === null) toast(OTHER_TAB_WAITING);
     else tabBlockedRef.current(subscribe);
   }, []);
-  const maySubmit = evictedSend?.maySubmit;
   const maySendToSandbox = useCallback(
     (onTabBlocked: ShowTabBlocked | undefined) =>
       profile !== null &&
-      maySubmit?.(
+      maySubmit(
         { onTabBlocked: onTabBlocked ?? reportTabBlocked },
         profile.userId,
-      ) !== false,
+      ),
     [maySubmit, profile, reportTabBlocked],
   );
   // An upload, a queue edit or a side question can ask only for a wake.

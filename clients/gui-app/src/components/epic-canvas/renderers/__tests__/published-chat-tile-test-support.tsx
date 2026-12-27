@@ -637,10 +637,11 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => {
   };
 });
 
-// The footer's Stop is a mutation behind a runner host this suite does not
+// The footer's actions use a mutation behind a runner host this suite does not
 // mount; its boundary is stubbed and the footer's own text stays real.
+const runSandboxVerb = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
-  useSandboxVerb: () => ({ mutate: () => undefined, isPending: false }),
+  useSandboxVerb: () => ({ mutate: runSandboxVerb, isPending: false }),
 }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-transcript", async (importOriginal) => {
@@ -2375,6 +2376,7 @@ export {
   collaboratorList,
   environments,
   realDirectory,
+  runSandboxVerb,
   runtime,
   sandboxSurface,
   transcriptQueryTestState,
