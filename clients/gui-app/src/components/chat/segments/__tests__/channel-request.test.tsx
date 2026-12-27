@@ -1258,6 +1258,10 @@ describe("a request to add the bot to a Discord server", () => {
     expect(
       screen.queryByRole("button", { name: DISCORD_STANDING_LABEL }),
     ).toBeNull();
+    const reserved = screen.getByText(DISCORD_STANDING_LABEL).closest("button");
+    expect(reserved?.disabled).toBe(true);
+    expect(reserved?.getAttribute("aria-hidden")).toBe("true");
+    expect(reserved?.classList.contains("invisible")).toBe(true);
   });
 
   it("tells two servers of one name apart", async () => {

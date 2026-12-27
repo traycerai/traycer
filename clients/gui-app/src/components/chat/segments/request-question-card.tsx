@@ -789,7 +789,6 @@ function CardActionsRow(props: {
           variant="default"
           className={cn(
             REQUEST_PRIMARY_TARGET,
-            REQUEST_PROPOSAL_TARGET,
             frozen === "sent" && "disabled:opacity-100",
           )}
           disabled={props.disabled || !actions.canSend}
@@ -891,7 +890,10 @@ function FieldControl(props: {
       </span>
     );
   const label = props.showLabel ? (
-    <span data-chat-find-unit={findUnits.label} className="text-foreground/90">
+    <span
+      data-chat-find-unit={findUnits.label}
+      className="wrap-anywhere text-foreground/90"
+    >
       {field.label}
     </span>
   ) : null;
@@ -967,9 +969,6 @@ function FieldControl(props: {
       />
     ) : null;
   if (onChoose !== null) {
-    const described = field.options.some(
-      (option) => option.description !== null,
-    );
     return inBody(
       <>
         <div className="flex flex-wrap items-start gap-2">
@@ -978,19 +977,13 @@ function FieldControl(props: {
             return (
               <div
                 key={option.id}
-                className={cn(
-                  "flex min-w-0 flex-col items-start gap-1",
-                  described && "@max-md:w-full",
-                )}
+                className="flex min-w-0 flex-col items-start gap-1 @max-md:w-full"
               >
                 <Button
                   type="button"
                   variant={picked ? "default" : "outline"}
                   size="route-chip"
-                  className={cn(
-                    REQUEST_PROPOSAL_TARGET,
-                    described && "@max-md:w-full",
-                  )}
+                  className={REQUEST_PROPOSAL_TARGET}
                   disabled={props.disabled}
                   aria-label={option.label}
                   aria-busy={props.sendingChoice === option.id || undefined}
@@ -1001,7 +994,9 @@ function FieldControl(props: {
                   }
                   onClick={() => onChoose(option.id)}
                 >
-                  <span className="wrap-anywhere">{option.label}</span>
+                  <span className="min-w-0 wrap-break-word">
+                    {option.label}
+                  </span>
                   {props.sendingChoice === option.id ? (
                     <AgentSpinningDots
                       className={undefined}
