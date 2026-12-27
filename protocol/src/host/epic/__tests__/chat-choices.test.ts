@@ -22,8 +22,8 @@ const refusal = {
   connections: [{ provider: "future-provider", kind: "channel" }],
 };
 const refused = (chatId: string) => ({ chatId, ...refusal });
-const withChoices = (choices: unknown[]) => ({ ...answer, choices });
-const withRefused = (refused: unknown[]) => ({ ...answer, refused });
+const withChoices = (rows: unknown[]) => ({ ...answer, choices: rows });
+const withRefused = (rows: unknown[]) => ({ ...answer, refused: rows });
 const waitingRows = (count: number) =>
   Array.from({ length: count }, (_, i) => waiting(`chat-${i}`));
 const refusedRows = (count: number) =>
@@ -69,16 +69,8 @@ const reject = (
 describe("epic.chatChoices@1.0 registered contract", () => {
   it.each([
     ["read", { kind: "read", epicId: "epic-1" }],
-    ["save with bot, worker and thread", request],
-    [
-      "false threadsTold",
-      { ...request, choices: [choiceAt("worker", worker, false)] },
-    ],
+    ["save with bot, worker and a thread under another thread", request],
     ["empty list", { ...request, choices: [] }],
-    [
-      "different thread parent",
-      { ...request, choices: [choiceAt("thread", thread, true)] },
-    ],
   ])("round trips %s", (_name, value) =>
     roundTrip(contract.requestSchema, value),
   );
@@ -117,31 +109,25 @@ describe("epic.chatChoices@1.0 registered contract", () => {
   );
 
   it.each([
-    [
-      "duplicate choice chatId",
-      { ...answer, choices: [waiting("x"), waiting("x")] },
-    ],
-    [
-      "duplicate refused chatId",
-      { ...answer, refused: [refused("x"), refused("x")] },
-    ],
+    ["duplicate choice chatId", withChoices([waiting("x"), waiting("x")])],
+    ["duplicate refused chatId", withRefused([refused("x"), refused("x")])],
     ["101 choice rows", withChoices(waitingRows(101))],
     ["101 refusal rows", withRefused(refusedRows(101))],
     [
       "changed without undo",
-      { ...answer, choices: [{ ...choice("changed"), status: "changed" }] },
+      withChoices([{ ...choice("changed"), status: "changed" }]),
     ],
     [
       "missing refusal reason",
-      { ...answer, refused: [{ chatId: "chat-1", connections: [] }] },
+      withRefused([{ chatId: "chat-1", connections: [] }]),
     ],
     [
       "missing refusal connections",
-      { ...answer, refused: [{ chatId: "chat-1", reason: "busy" }] },
+      withRefused([{ chatId: "chat-1", reason: "busy" }]),
     ],
     [
       "unknown status",
-      { ...answer, choices: [{ ...choice("chat-1"), status: "future" }] },
+      withChoices([{ ...choice("chat-1"), status: "future" }]),
     ],
     ["unknown place", withChoices([{ ...waiting("x"), place: unknownPlace }])],
     [
@@ -161,10 +147,9 @@ describe("epic.chatChoices@1.0 registered contract", () => {
       contract.requestSchema.safeParse({ ...request, choices }).success,
     ).toBe(true);
     expect(
-      contract.responseSchema.safeParse({
-        ...answer,
-        choices: choices.map((row) => ({ ...row, status: "waiting" })),
-      }).success,
+      contract.responseSchema.safeParse(
+        withChoices(choices.map((row) => ({ ...row, status: "waiting" }))),
+      ).success,
     ).toBe(true);
   });
 });

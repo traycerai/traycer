@@ -486,7 +486,7 @@ describe("chat choices partial support", () => {
     expect(request.params).toEqual(params);
     const result = {
       kind: "choices",
-      mark: "mark-1",
+      mark: "mark-2",
       open: true,
       choices: [
         {
