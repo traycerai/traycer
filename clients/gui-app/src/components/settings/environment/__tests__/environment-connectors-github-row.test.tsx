@@ -15,6 +15,7 @@ import {
   githubItem,
   json,
   mountGithub,
+  mountGithubReturns,
   newWorld,
   posts,
   renderPage,
@@ -254,6 +255,38 @@ describe("GitHub's own row", () => {
       ]);
     },
   );
+
+  it("keeps Switch user available after unlink while preserving the direct Sign in button", async () => {
+    const world = newWorld([unlinked]);
+    world.signIn = signedInAs("none", null, false);
+    const { harness, wire } = await mountGithubReturns(world, "editor", {});
+    renderPage(harness);
+    const github = await githubItem();
+    await settled(harness);
+
+    expect(
+      within(github).getByRole("button", { name: "Sign in" }),
+    ).toBeTruthy();
+    choose(github, "Use another account");
+    const chooser = await screen.findByRole("dialog", {
+      name: "Choose a GitHub account",
+    });
+    expect(
+      within(chooser).getByRole("button", { name: "Sign in" }),
+    ).toBeTruthy();
+    expect(
+      within(chooser).getByRole("button", { name: "Switch user" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(chooser).getByRole("button", { name: "Switch user" }),
+    );
+
+    await waitFor(() => expect(wire.prepares()).toHaveLength(1));
+    expect(wire.prepares()[0].body.selection).toHaveProperty("github", {
+      trip: "switch",
+    });
+  });
 });
 
 describe("an account connected without a browser", () => {

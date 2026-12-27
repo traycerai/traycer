@@ -1,4 +1,5 @@
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { render } from "@testing-library/react";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -34,6 +35,21 @@ export const OWN_LOOK: ChatAppearance = {
   mark: { kind: "mascot", shape: "cat" },
   color: "#e5484d",
 };
+
+/** How the assistant task's bot that saved no look is drawn. */
+export const PLAIN_LOOK: ChatAppearance = {
+  mark: { kind: "mascot", shape: "blob" },
+  color: "#4fc3c8",
+  eyewear: "none",
+  accessory: "none",
+};
+
+/** Signs `userId` in for the rest of this test. */
+export function signInFor(userId: string): void {
+  const contextMetadata = { userId, username: userId };
+  useAuthStore.setState({ contextMetadata });
+  onTestFinished(() => useAuthStore.setState({ contextMetadata: null }));
+}
 
 export function markChats(
   hostId: string | null,

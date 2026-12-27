@@ -387,6 +387,7 @@ const providerMocks = vi.hoisted(() => {
         setProfileRecordEnabled: SetProfileRecordEnabled;
         chosenSignIn: () => ChosenSignIn;
         getIdentityGeneration: () => number;
+        onVoiceCallStandingChange: () => { dispose: () => void };
         signInCurrent: (chosen: ChosenSignIn) => boolean;
         isIdentityCurrent: (generation: number) => boolean;
         environmentCloud: () => Pick<EnvironmentCloud, "onOriginSignIn">;
@@ -1915,6 +1916,7 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
     auth: {
       setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
       getIdentityGeneration: () => 1,
+      onVoiceCallStandingChange: () => ({ dispose: () => undefined }),
       chosenSignIn: () => ({
         identityGeneration: 1,
         accountGeneration: 0,

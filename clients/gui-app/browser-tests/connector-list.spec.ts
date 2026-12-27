@@ -15,6 +15,11 @@ declare global {
       readonly finish: (id: string, account: string, bots: number) => void;
       readonly connect: (id: string) => void;
       readonly attempts: () => readonly string[];
+      readonly prepares: () => readonly {
+        provider: string;
+        selection: unknown;
+      }[];
+      readonly toastCount: () => number;
       readonly rereadPage: () => Promise<void>;
       readonly hold: (request: string) => void;
       readonly release: () => void;
@@ -714,7 +719,7 @@ test("closing the list GitHub came back with leaves your connectors open", async
 }) => {
   await open(page, "githubTripBeside");
   await buttonIn(page, "github", "More for GitHub").click();
-  await item(page, "Add account").click();
+  await item(page, "Use another account").click();
   await expect(connector(page, "github")).toContainText(
     "Finish connecting in your browser",
   );
@@ -752,7 +757,7 @@ test("an account's windows give focus back to what opened them", async ({
 
   const more = buttonIn(page, "github", "More for GitHub");
   await more.press("Enter");
-  await expect(item(page, "Add account")).toBeFocused();
+  await expect(item(page, "Use another account")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(item(page, "Change repositories")).toBeFocused();
   await page.keyboard.press("ArrowDown");
@@ -761,6 +766,53 @@ test("an account's windows give focus back to what opened them", async ({
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(more).toBeFocused();
+});
+
+test("Switch user stays available in the chooser after GitHub sign-in ends", async ({
+  page,
+}) => {
+  await open(page, "githubEnded");
+  await buttonIn(page, "github", "More for GitHub").click();
+  await item(page, "Use another account").click();
+
+  const chooser = page.getByRole("dialog", { name: "Choose a GitHub account" });
+  await expect(chooser).toBeVisible();
+  await expect(chooser.getByRole("button", { name: "Sign in" })).toBeVisible();
+  await expect(
+    chooser.getByRole("button", { name: "Switch user" }),
+  ).toBeVisible();
+});
+
+test("opening GitHub accounts from the menu stays in the chooser when the linked list is empty", async ({
+  page,
+}) => {
+  await open(page, "githubLinkedEmpty");
+  await buttonIn(page, "github", "More for GitHub").press("Enter");
+  await expect(item(page, "Use another account")).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const chooser = page.getByRole("dialog", { name: "Choose a GitHub account" });
+  await expect(chooser).toBeVisible();
+  const switchUser = chooser.getByRole("button", { name: "Switch user" });
+  await expect(switchUser).toBeVisible();
+  for (let tab = 0; tab < 10; tab += 1) {
+    if (
+      await switchUser.evaluate((button) => button === document.activeElement)
+    )
+      break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(switchUser).toBeFocused();
+  const scrollBody = chooser.locator("div.overflow-y-auto").first();
+  const bodyBox = await boxOf(scrollBody);
+  const focusBox = await boxOf(switchUser);
+  expect(focusBox.y - bodyBox.y).toBeGreaterThanOrEqual(3);
+  expect(
+    bodyBox.y + bodyBox.height - (focusBox.y + focusBox.height),
+  ).toBeGreaterThanOrEqual(3);
+  await expect(
+    chooser.getByRole("button", { name: "Install on another account" }),
+  ).toBeVisible();
 });
 
 test("a row's ⋯ menu works from the keyboard and gets focus back", async ({
@@ -2499,6 +2551,52 @@ for (const after of ["waits", "scrolls"] as const) {
     await nextFrames(page, 4);
     if (after === "waits") await expect(row).toBeInViewport({ ratio: 1 });
     else await expect(row).not.toBeInViewport();
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`Linear offers tools alone before and after sign-in at ${String(width)} px`, async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "linearTools");
+    const linear = connector(page, "linear");
+    await connectByKeyboard(page, "linear", "Linear");
+    const prepares = await page.evaluate(() =>
+      window.__connectorList?.prepares(),
+    );
+    expect(prepares).toMatchObject([
+      {
+        provider: "mcp",
+        selection: {
+          catalogueId: "linear",
+          part: "tools",
+          offer: { events: null },
+        },
+      },
+    ]);
+    expect(prepares?.[0].selection).not.toHaveProperty("continueTo");
+    await page.evaluate(() => {
+      window.__connectorList?.finish("linear", "Acme", 0);
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(linear.getByText("Connected", { exact: true })).toBeVisible();
+    await expect(linear.getByText(/New bot|No bots|Retry|Waiting/)).toHaveCount(
+      0,
+    );
+    await buttonIn(page, "linear", "More for Linear").click();
+    await expect(linear).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("menuitem")).toHaveText([
+      "Tools",
+      "Disconnect for Acme Team",
+    ]);
+    expect(
+      await page.evaluate(() => window.__connectorList?.toastCount()),
+    ).toBe(0);
+    expect(errors).toEqual([]);
   });
 }
 

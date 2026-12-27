@@ -4,6 +4,10 @@ import {
   spinners,
   spinningButtons,
   newWorld,
+  signedInAs,
+  mountGithubReturns,
+  GITHUB_ACCOUNT_PATHS,
+  listAnswer,
   servicesReads,
   environmentARead,
   mountGithub,
@@ -124,6 +128,25 @@ describe("GitHub's accounts in the list", () => {
     await waitFor(() =>
       expect(screen.queryByText("GitHub", { exact: true })).toBeNull(),
     );
+  });
+
+  it("opens the account chooser from Use another account in GitHub's menu", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.signIn = signedInAs("linked", "octocat", false);
+    const { harness } = await mountGithubReturns(world, "editor", {});
+    harness.cloudResponses.set(`GET ${GITHUB_ACCOUNT_PATHS.list}`, () =>
+      listAnswer([]),
+    );
+    renderPage(harness);
+    choose(await githubItem(), "Use another account");
+
+    await screen.findByText("Signed in as octocat");
+    const dialog = screen.getByRole("dialog", {
+      name: "Choose a GitHub account",
+    });
+    expect(
+      within(dialog).getByRole("button", { name: "Switch user" }),
+    ).toBeTruthy();
   });
 });
 
@@ -449,6 +472,21 @@ describe("GitHub beside the tools read", () => {
     },
   );
 
+  it("keeps New bot in GitHub's menu without offering Add a bot for a hand-added server", async () => {
+    const { harness } = legacyHarness({ accounts: [], item: true });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    renderPage(harness);
+
+    const github = await githubItem();
+    await within(github).findByText("Legacy GitHub");
+
+    expect(
+      within(github).queryByRole("button", { name: "Add a bot" }),
+    ).toBeNull();
+    expect(menuOf(github)).toContain("New bot");
+  });
+
   it("gives a viewer no Turn on or Disconnect on a switched-off legacy token server", async () => {
     const off = declaredServer({ ...legacy, item: null });
     const world = newWorld([]);
@@ -675,7 +713,7 @@ describe("initial Connectors loading", () => {
     );
 
     const github = await githubItem();
-    expect(menuOf(github)).toContain("Add account");
+    expect(menuOf(github)).toContain("Use another account");
     expect(accountItem(github, "octo-1")).toBeTruthy();
     expect(
       within(github).queryByText("Couldn't load GitHub accounts. Try again."),
