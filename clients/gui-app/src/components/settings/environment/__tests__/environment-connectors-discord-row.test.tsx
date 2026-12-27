@@ -439,6 +439,7 @@ function serverRowUnder(): { readonly hold: () => void } {
     onAddJiraBot: vi.fn(),
     environmentId: "env-a",
     rows: { rows: [], read: null },
+    reachProviders: [],
     slack: null,
     disconnectingKey: null,
     onPress: vi.fn(),

@@ -169,6 +169,7 @@ import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   useConfigurationName,
   useKnownConfigurationName,
+  providersUsing,
   useMcpProviders,
 } from "./mcp-servers-model";
 import { dropSecondPress } from "./drop-second-press";
@@ -179,6 +180,8 @@ import {
 } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
+import { reachedServer } from "./connector-reach";
+import { McpToolPolling } from "./connector-tool-reads";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import {
   ownAppsListings,
@@ -1082,7 +1085,7 @@ function EnvironmentMcpServers({
   const serviceViewAllowed = services.isViewAllowed;
   const refetchConnectorServices = services.refetch;
   const query = useConfigurationMcpServersQuery(false);
-  const providers = useMcpProviders();
+  const { providers, known: reachProviders } = useMcpProviders();
   const canEdit = useCanEditConfiguration();
   const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
@@ -1872,6 +1875,7 @@ function EnvironmentMcpServers({
     },
     environmentId,
     rows: combined,
+    reachProviders,
     slack,
     firstBotPicker,
     disconnectingKey: disconnectSlot.key,
@@ -1951,6 +1955,9 @@ function EnvironmentMcpServers({
             }
             providers={providers}
           />
+          <McpToolPolling
+            providers={askedProviders(listings, reachProviders)}
+          />
           <EnvironmentConnectorList
             onSuggest={(suggestion) => {
               setSearch(suggestion);
@@ -1973,6 +1980,17 @@ function EnvironmentMcpServers({
       </McpPage>
       <AskedJiraBot {...askedJiraBot} onConnectTools={pressConnector} />
     </>
+  );
+}
+
+/** The providers some row asks whether its server answers. */
+function askedProviders(
+  listings: readonly ConnectorListing[],
+  providers: readonly ProviderId[],
+): readonly ProviderId[] {
+  const servers = listings.flatMap((listing) => reachedServer(listing) ?? []);
+  return providers.filter((provider) =>
+    servers.some((server) => providersUsing(server, [provider]).length > 0),
   );
 }
 
