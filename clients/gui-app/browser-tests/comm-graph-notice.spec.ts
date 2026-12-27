@@ -5,7 +5,7 @@ import {
   readGraphTile,
   windowErrors,
 } from "./support/comm-graph-tile.ts";
-import { boxOf, fixture, type Box } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames, type Box } from "./support/fixtures.ts";
 import {
   barFaults,
   readBarTexts,
@@ -2137,6 +2137,31 @@ test.describe("the focus on a zoom button as its room goes and comes", () => {
       await expect(more).toHaveCount(0);
       await expect(zoomIn).toBeFocused();
       expect(await errors()).toEqual([]);
+    });
+
+    test(`goes to More in the ${mode} without its tooltip, which a Tab to it shows`, async ({
+      page,
+    }) => {
+      await openPage(page, `mode=${mode}&width=600&height=500&font=16`);
+      const more = page.getByTestId("comm-graph-more");
+      const tooltip = page.getByRole("tooltip").filter({ hasText: "More" });
+      await tabTo(page, page.getByRole("button", { name: /^zoom out$/i }));
+
+      await setTileSize(page, 600, 90);
+      await expect(more).toBeFocused();
+      await nextFrames(page, 10);
+      await expect(tooltip).toHaveCount(0);
+
+      await page.keyboard.press("Shift+Tab");
+      await expect(more).not.toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(more).toBeFocused();
+      await expect(tooltip).toHaveText("More");
+
+      await page.keyboard.press("Enter");
+      await expect(
+        page.getByRole("menuitem", { name: "Zoom in" }),
+      ).toBeVisible();
     });
   }
 
