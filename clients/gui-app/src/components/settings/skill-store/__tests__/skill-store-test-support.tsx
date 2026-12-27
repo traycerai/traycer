@@ -58,7 +58,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 export type SavedByAgent = {
   readonly taskId: string;
   readonly chatId: string;
-  readonly kind: "bot" | "worker" | "agent";
+  /** Left out by a server from before it was sent. */
+  readonly kind?: "bot" | "worker" | "agent";
   readonly botChatId: string | null;
   readonly blockId: string;
   readonly name: string | null;
@@ -142,7 +143,10 @@ export type WaitingChange = {
 };
 
 export type SkillMode =
-  "self_evolving" | "supervised" | "frozen" | "auto_update";
+  | "self_evolving"
+  | "supervised"
+  | "frozen"
+  | "auto_update";
 
 /** The modes an environment can start its new skills on. */
 export type NewSkillsMode = "self_evolving" | "supervised";

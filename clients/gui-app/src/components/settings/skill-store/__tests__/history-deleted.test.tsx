@@ -12,13 +12,16 @@ import {
   RESTORE_NAME,
   SkillStoreShell,
   answered,
+  byAgent,
   byPerson,
   findNotice,
+  historyVersion,
   listedSkill,
   logEntry,
   mountSkillsPage,
   tooltipOf,
   unmountSkillsPage,
+  type HistoryVersion,
   type LogEntry,
 } from "./skill-store-test-support";
 import {
@@ -400,5 +403,77 @@ describe("restoring a deletion older than the 30 days, which History lists only 
       ).toBeNull();
     });
     expect(screen.getByRole("dialog")).toBe(dialog);
+  });
+});
+
+describe("why an opened deletion was made", () => {
+  /** Opens the row of `notes`, deleted by the version `removal` describes. */
+  async function openDeletion(shell: SkillStoreShell): Promise<{
+    readonly user: UserEvent;
+    readonly dialog: HTMLElement;
+  }> {
+    const { user, table } = await openHistoryOf(shell, "admin");
+    const dialog = await openRow(user, rowsOf(table)[0]);
+    await within(dialog).findByText("the steps of notes");
+    return { user, dialog };
+  }
+
+  const agent = byAgent({});
+
+  it.each<{
+    readonly how: string;
+    readonly removal: Partial<HistoryVersion>;
+    readonly why: string | null;
+  }>([
+    {
+      how: "an agent deleted the skill",
+      removal: { by: agent, reason: "Folded into release-notes." },
+      why: "Why: Folded into release-notes.",
+    },
+    {
+      how: "an agent asked to and an admin approved",
+      removal: {
+        by: byPerson("Dana"),
+        reason: "Approved",
+        settled: { took: "request", by: agent, reason: "Nobody uses it." },
+      },
+      why: "Why: Nobody uses it.",
+    },
+    {
+      how: "a person deleted it",
+      removal: { by: byPerson("Dana"), reason: "Deleted" },
+      why: null,
+    },
+  ])("is said over the rest where $how", async ({ removal, why }) => {
+    const shell = shellWithDeleted(["notes"]);
+    shell.histories.set("notes", [
+      // The version that deleted it, after the one it takes away.
+      historyVersion({ ...removal, version: "notes-v1-gone" }),
+      historyVersion({ version: "notes-v1" }),
+    ]);
+
+    const { dialog } = await openDeletion(shell);
+
+    const said = within(dialog).queryByText(/^Why:/);
+    expect(said?.textContent ?? null).toBe(why);
+    if (said !== null)
+      expect(
+        said.compareDocumentPosition(
+          within(dialog).getByText("the steps of notes"),
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+  });
+
+  it("is left out where the skill's history can't be read, and the deletion opens and restores all the same", async () => {
+    const shell = shellWithDeleted(["notes"]);
+    shell.failing.set("history", { kind: "no_response" });
+
+    const { user, dialog } = await openDeletion(shell);
+
+    expect(within(dialog).queryByText(/^Why:/)).toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: RESTORE_NAME }),
+    );
+    expect(await findNotice("Restored")).toBeTruthy();
   });
 });
