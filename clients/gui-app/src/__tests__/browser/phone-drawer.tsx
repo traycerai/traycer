@@ -1,3 +1,4 @@
+import "./task-notices";
 // First: the preference storage module is half of an import cycle with the
 // migrations that read it, and loading it first is what lets the Vite dev
 // server evaluate them in order.

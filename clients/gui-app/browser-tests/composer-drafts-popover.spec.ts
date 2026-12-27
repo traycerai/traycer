@@ -179,3 +179,25 @@ test("a click at the revealed Open opens that draft", async ({ page }) => {
     .toBe("landing-b");
   await expect(page.locator(POPOVER)).toHaveCount(0);
 });
+
+test("narrowing with Drafts open keeps keyboard focus on Undo", async ({
+  page,
+}) => {
+  await openList(page);
+  await hoverRow(page, "landing-a");
+  await page.keyboard.press("d");
+  const undo = page.locator(UNDO);
+  await expect(undo).toBeVisible();
+  await page.keyboard.press("Alt+t");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  await expect(undo).toBeFocused();
+  const original = await undo.evaluateHandle((node) => node);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("dialog", { name: "Drafts" })).toBeVisible();
+  await nextFrames(page, 6);
+  expect(
+    await original.evaluate((node) => node === document.activeElement),
+  ).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(ROW)).toHaveCount(3);
+});

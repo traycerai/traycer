@@ -1,3 +1,4 @@
+import { keepNoticesBelow } from "@/components/ui/notice-clearance";
 import { useLandingHeaderHidden } from "../first-landing-state";
 import { createPortal } from "react-dom";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
@@ -238,6 +239,7 @@ export function TileBarFrame({
     >
       {children}
       <div
+        ref={keepNoticesBelow}
         data-testid={
           !pane ? "mobile-current-tile-bar" : "mobile-tile-pane-header"
         }

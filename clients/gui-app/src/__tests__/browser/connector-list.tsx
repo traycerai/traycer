@@ -1,3 +1,5 @@
+import "./task-notices";
+import { Toaster } from "@/components/ui/sonner";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
@@ -879,7 +881,12 @@ createRoot(root).render(
     signedIn={base.signInFixture()}
     messengerFactory={messengerFactory}
     source={SOURCE}
-    beside={<UnifiedConnectorConnectMount />}
+    beside={
+      <>
+        <UnifiedConnectorConnectMount />
+        {query.has("notices") ? <Toaster /> : null}
+      </>
+    }
     page={settingsPage}
   />,
 );

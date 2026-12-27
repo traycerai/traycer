@@ -1,4 +1,6 @@
 import "./task-notices";
+import { TileBarFrame } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
+import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { signInComposerViewer } from "./composer-viewer";
 import {
   useMemo,
@@ -1438,6 +1440,12 @@ export function Fixture(): ReactElement {
     <LayoutOverrideContext value={TIMESTAMPS_LAYOUT}>
       <CourierSkinContext value={COURIER}>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground">
+          {new URLSearchParams(window.location.search).has("title-row") ? (
+            <>
+              <div className={APP_HEADER_HEIGHT_CLASS} />
+              <TileBarFrame pane={false} content="Travel plans" />
+            </>
+          ) : null}
           <div
             data-testid="probe-run-state"
             data-queue-status={state.queue.status}

@@ -187,7 +187,7 @@ export function Fixture(): ReactNode {
           active
         />
       </div>
-      <Toaster position="bottom-right" />
+      <Toaster />
     </div>
   );
 }

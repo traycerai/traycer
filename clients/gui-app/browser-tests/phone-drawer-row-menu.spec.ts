@@ -208,6 +208,13 @@ async function expectNoticeButtonReachable(
   button: Locator,
 ): Promise<void> {
   await expect(notice).toBeVisible();
+  // The card is visible while it slides in, but only takes presses at rest.
+  await expect(notice).toHaveAttribute("data-mounted", "true");
+  await notice.evaluate(async (card) =>
+    Promise.allSettled(
+      card.getAnimations().map((animation) => animation.finished),
+    ),
+  );
   await expect(button).toBeVisible();
   const state = await button.evaluate((element) => {
     const bounds = element.getBoundingClientRect();

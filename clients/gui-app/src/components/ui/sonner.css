@@ -62,6 +62,22 @@
   pointer-events: auto;
 }
 
+/* Let the press reach the surface underneath, including through buttons
+   with their own pointer-events. Cover the first and last frames as well
+   as moves between positions in a stack. */
+[data-sonner-toaster][data-notice-moving],
+[data-sonner-toast]:is(
+  [data-mounted="false"],
+  [data-notice-moving],
+  [data-removed="true"],
+  [data-swipe-out="true"]
+) {
+  &,
+  & * {
+    pointer-events: none;
+  }
+}
+
 /*
  * Toast descriptions follow the active theme's muted foreground.
  *

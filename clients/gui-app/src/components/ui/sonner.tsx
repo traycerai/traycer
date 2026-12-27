@@ -227,6 +227,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
       );
       let height = 0;
       for (const card of cards) {
+        // A new transition already exists before transitionrun is delivered.
+        syncNoticeMotion(card);
         // Sonner computes both for the open stack even while collapsed.
         const start = Number.parseFloat(
           card.style.getPropertyValue("--offset"),
@@ -250,7 +252,13 @@ const Toaster = ({ ...props }: ToasterProps) => {
     observer.observe(section, {
       childList: true,
       subtree: true,
-      attributeFilter: ["style", "data-visible"],
+      attributeFilter: [
+        "style",
+        "data-visible",
+        "data-mounted",
+        "data-expanded",
+        "data-front",
+      ],
     });
     return () => {
       observer.disconnect();
@@ -274,6 +282,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
         if (event.key === "Escape" && atTop !== preferredTop)
           setFocusedAtTop(null);
       }}
+      onTransitionRunCapture={trackNoticeMotion}
+      onTransitionEndCapture={trackNoticeMotion}
+      onTransitionCancelCapture={trackNoticeMotion}
       onClick={activateNotificationToastSurface}
       onPointerDownCapture={allowErrorToastTextSelection}
     >
@@ -320,6 +331,29 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // the drawer's own task list raises notices with buttons to press (`overMenu`).
   return mobileApp ? createPortal(toaster, document.body) : toaster;
 };
+
+// Sonner slides a card with transform. A cancelled transition may already
+// have a replacement, so check what is moving instead of counting events.
+function syncNoticeMotion(card: HTMLElement): void {
+  if (typeof card.getAnimations !== "function") return;
+  const moving = card
+    .getAnimations()
+    .some(
+      (animation) =>
+        "transitionProperty" in animation &&
+        animation.transitionProperty === "transform",
+    );
+  card.toggleAttribute("data-notice-moving", moving);
+}
+
+function trackNoticeMotion(event: React.TransitionEvent<HTMLDivElement>): void {
+  const card = event.target;
+  if (
+    card instanceof HTMLElement &&
+    card.matches("[data-sonner-toast], [data-sonner-toaster]")
+  )
+    syncNoticeMotion(card);
+}
 
 function allowErrorToastTextSelection(
   event: React.PointerEvent<HTMLDivElement>,

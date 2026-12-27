@@ -1,3 +1,4 @@
+import { keepNoticesBelow } from "@/components/ui/notice-clearance";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { type ReactNode, useEffect, useState } from "react";
 import {
@@ -150,6 +151,7 @@ export function MobileNavDrawer(): ReactNode {
           // the 44px touch floor: the ::after overlay extends the hit area
           // invisibly without growing the rendered button.
           className="relative h-9 w-full shrink-0 justify-center px-4 after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-['']"
+          ref={open ? keepNoticesBelow : undefined}
           data-testid="mobile-nav-new-task"
           onClick={handleNewTask}
         >

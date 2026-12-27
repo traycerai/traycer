@@ -1,5 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  centreOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+} from "./support/fixtures.ts";
 
 async function hoverNotices(page: Page) {
   await page.evaluate(() => window.dispatchEvent(new Event("task-notices")));
@@ -301,4 +307,138 @@ test("hover after narrowing keeps the front notice under the pointer", async ({
   await nextFrames(page, 2);
   await settleNotices(front);
   expect((await boxOf(front)).y).toBeCloseTo(before.y, 0);
+});
+
+test("a sliding notice passes a press through to New bot", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 590 });
+  await page.goto(
+    fixture("connector-settings-dialog") +
+      "?scene=noBots&environment=Studio&notices",
+  );
+  await page
+    .locator('li[data-connector="sentry"]')
+    .getByRole("button", { name: "Add a bot" })
+    .click();
+  const menu = await settledLayer(
+    page,
+    page.getByRole("menu", { name: "Add Sentry to a bot" }),
+  );
+  const item = menu.getByRole("menuitem", { name: "New bot" });
+  const { x, y } = await centreOf(item);
+  // Freeze the real entrance transition where the action crosses the menu.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        function pause(event: TransitionEvent) {
+          const card = event.target;
+          if (
+            event.propertyName !== "transform" ||
+            !(card instanceof HTMLElement) ||
+            !card.matches('[data-sonner-toast][data-front="true"]')
+          )
+            return;
+          const slide = card
+            .getAnimations()
+            .find(
+              (a) =>
+                a instanceof CSSTransition &&
+                a.transitionProperty === "transform",
+            );
+          if (!slide?.effect) return;
+          document.removeEventListener("transitionrun", pause);
+          slide.pause();
+          slide.currentTime = Number(slide.effect.getTiming().duration) / 2;
+          resolve();
+        }
+        document.addEventListener("transitionrun", pause);
+        window.dispatchEvent(new Event("task-notices"));
+      }),
+  );
+  const front = page.locator('[data-sonner-toast][data-front="true"]');
+  const button = await boxOf(front.locator("[data-notification-toast-action]"));
+  expect(x).toBeGreaterThan(button.x);
+  expect(x).toBeLessThan(button.x + button.width);
+  expect(y).toBeGreaterThan(button.y);
+  expect(y).toBeLessThan(button.y + button.height);
+  await page.mouse.click(x, y);
+  await expect(
+    page.getByRole("dialog", { name: "New bot: choose a task" }),
+  ).toBeVisible();
+});
+
+test("stack moves and exits pass through presses while the keyboard can still dismiss a notice", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(fixture("chat-send-follow") + "?notices");
+  await page.waitForFunction(() => window.__followDriver?.ready);
+  await page.evaluate(() => window.__followDriver?.open("idle"));
+  await page.evaluate(() => window.dispatchEvent(new Event("task-notices")));
+  const cards = page.locator('[data-sonner-toast][data-mounted="true"]');
+  await expect(cards).toHaveCount(3);
+  await settleNotices(cards.first());
+  const movement = await page.evaluateHandle(() => {
+    const states = new Set<string>();
+    document.addEventListener("transitionrun", (event) => {
+      const card = event.target;
+      if (
+        event.propertyName !== "transform" ||
+        !(card instanceof HTMLElement) ||
+        !card.matches("[data-sonner-toast]")
+      )
+        return;
+      const button = card.querySelector("[data-notification-toast-action]");
+      if (!button) return;
+      states.add(
+        (card.dataset.removed === "true" ? "exit" : "move") +
+          " " +
+          getComputedStyle(button).pointerEvents,
+      );
+    });
+    return () => Array.from(states).sort();
+  });
+  await page.keyboard.press("Alt+t");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(cards).toHaveCount(2);
+  await settleNotices(cards.first());
+  expect(await movement.evaluate((read) => read())).toEqual([
+    "exit none",
+    "move none",
+  ]);
+  await cards.first().locator("[data-notification-toast-action]").click();
+  await expect(cards).toHaveCount(1);
+});
+
+test("phone notices clear the chat title row and the composer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(fixture("chat-send-follow") + "?notices&title-row");
+  await page.waitForFunction(() => window.__followDriver?.ready);
+  await page.evaluate(() => window.__followDriver?.open("idle"));
+  await page
+    .locator("[contenteditable=true]")
+    .first()
+    .fill("Add a coffee stop.");
+  const cards = await hoverNotices(page);
+  const title = await boxOf(page.getByTestId("mobile-current-tile-bar"));
+  const newest = await boxOf(cards.first());
+  expect(newest.y).toBeGreaterThanOrEqual(title.y + title.height);
+  expect(newest.y + newest.height).toBeLessThanOrEqual(
+    (await boxOf(page.locator("[data-composer-stack]"))).y,
+  );
+});
+
+test("phone notices clear New task in the menu", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(fixture("phone-drawer") + "?history=1&host=1&notices=1");
+  const create = page.getByTestId("mobile-nav-new-task");
+  await expect(create).toBeVisible();
+  const cards = await hoverNotices(page);
+  const button = await boxOf(create);
+  expect((await boxOf(cards.first())).y).toBeGreaterThanOrEqual(
+    button.y + button.height,
+  );
 });

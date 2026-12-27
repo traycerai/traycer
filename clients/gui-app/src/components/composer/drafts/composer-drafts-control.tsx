@@ -418,7 +418,13 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
             event.preventDefault();
             const shouldRestore = restoreEditorFocusRef.current;
             restoreEditorFocusRef.current = false;
-            if (shouldRestore) focusEditor();
+            // Replacing the popover with a drawer must not take focus
+            // from an action the person reached with Alt+T.
+            if (
+              shouldRestore &&
+              !document.activeElement?.closest("[data-sonner-toaster]")
+            )
+              focusEditor();
           }}
         >
           {list}
