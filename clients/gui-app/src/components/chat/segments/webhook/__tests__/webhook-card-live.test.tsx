@@ -17,6 +17,7 @@ import {
   BOT,
   PAUSED,
   RESUME,
+  THREAD,
   TOLD,
   WORKER_ID,
   button,
@@ -84,6 +85,19 @@ describe("WebhookCardLive, asking", () => {
     expect(writes()).toEqual([
       { op: "webhooks.create", write: { ...ADD_WRITE, keyKind: "key" } },
       { ...TOLD, action: "allowed" },
+    ]);
+  });
+
+  it("adds the bot's webhook from its thread and tells the thread's chat", async () => {
+    const user = userEvent.setup();
+    mount({ chat: THREAD });
+
+    await user.click(await findButton("Allow"));
+
+    await card("Webhook added", "Alerts");
+    expect(writes()).toEqual([
+      { op: "webhooks.create", write: { ...ADD_WRITE, keyKind: "key" } },
+      { ...TOLD, chatId: THREAD.botChatId, action: "allowed" },
     ]);
   });
 

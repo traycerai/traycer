@@ -14,6 +14,7 @@ import {
   ADDED,
   BOT,
   HOUR_MS,
+  THREAD,
   WORKER_ID,
   button,
   calls,
@@ -566,16 +567,77 @@ describe("WebhookCardLive, without the list", () => {
     server.holds["webhooks.list"] = hold().held;
     mount({ stamp: stamp({ receiverChatId: WORKER_ID }) });
 
-    expect(screen.getByText("goes to")).toBeTruthy();
+    expect(screen.getByText("Requests go to")).toBeTruthy();
     await user.click(await findButton("Alert watcher"));
 
     expect(state.openedChats).toEqual([WORKER_ID]);
   });
 
+  it("names the bot that gets the requests on a card in its thread", async () => {
+    const user = userEvent.setup();
+    mount({ chat: THREAD });
+
+    await user.click(await findButton("The bot"));
+
+    expect(state.openedChats).toEqual([BOT.botChatId]);
+  });
+
+  it("names no receiver on a card in the thread that gets the requests", async () => {
+    mount({
+      chat: THREAD,
+      stamp: stamp({ receiverChatId: THREAD.botChatId }),
+    });
+    await findButton("Allow");
+
+    expect(screen.queryByText("Requests go to")).toBeNull();
+  });
+
+  it("reads the bot's webhooks for a card in its thread", async () => {
+    mount({ chat: THREAD, stamp: ADDED, webhooks: [ALERTS] });
+    await card("Webhook added", "Alerts");
+
+    expect(
+      calls.flatMap((call) =>
+        "op" in call && call.op === "webhooks.list" ? [call.bot] : [],
+      ),
+    ).toEqual([BOT]);
+  });
+
+  it("offers nothing that opens the settings of a bot the task has no record of", async () => {
+    const user = userEvent.setup();
+    mount({
+      chat: THREAD,
+      recorded: false,
+      stamp: ADDED,
+      webhooks: [ALERTS],
+    });
+
+    await user.click(await findButton("More for Alerts"));
+
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Key", "Pause", "Remove"]);
+  });
+
+  it("names the bot's computer, not its thread's, for requests that wait", async () => {
+    state.computers = { "host-1": "Thread Mac", "bot-host": "Bot Mac" };
+    mount({
+      chat: THREAD,
+      stamp: ADDED,
+      webhooks: [
+        { ...ALERTS, waiting: { count: 3, since: new Date().toISOString() } },
+      ],
+    });
+
+    expect(
+      await screen.findByText(/^3 requests waiting since .* for Bot Mac$/),
+    ).toBeTruthy();
+  });
+
   it("names no receiver when the requests go to the bot", () => {
     mount({ stamp: stamp({ receiverChatId: BOT.botChatId }) });
 
-    expect(screen.queryByText("goes to")).toBeNull();
+    expect(screen.queryByText("Requests go to")).toBeNull();
     expect(screen.queryByText("The bot")).toBeNull();
   });
 });
