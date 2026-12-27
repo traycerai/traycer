@@ -4242,7 +4242,14 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
   });
 
   it("brings back a chat whose access came back, from the host's upsert alone", async () => {
-    const shared = chatRow({ chatId: "chat-shared", docResident: false });
+    const shared = chatRow({
+      chatId: "chat-shared",
+      ownerUserId: "owner-1",
+      origin: "foreign",
+      visibility: "task",
+      head: { headSha256: "a".repeat(64), throughRecordSeq: 3, publishedAt: 1 },
+    });
+    const headKey = chatRecordKey("owner-1", HOST_ID, "chat-shared");
     fixture.chatHandler.impl = () => ({
       kind: "snapshot",
       publicationRedirectRevision: null,
@@ -4253,11 +4260,17 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       wrapper: fixture.Wrapper,
     });
     const state = () => fixture.handle.store.getState();
+    /** Both halves of a frame, as the stream mount applies them. */
+    const push = (delta: ChatRecordDelta, revision: number): void => {
+      state().applyChatRecordDeltas([delta]);
+      state().applyChatRecordRefDeltas([delta], VIEWER_ID);
+      publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision });
+    };
     await waitForRecordEvent(() => {
-      expect(state().chats.allIds).toContain("chat-shared");
+      expect(state().chatRecordHeads).toHaveProperty([headKey]);
     });
 
-    state().applyChatRecordDeltas([
+    push(
       {
         kind: "remove",
         epicId: EPIC_ID,
@@ -4267,11 +4280,12 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
         ownerEpoch: 0,
         reason: "revoked",
       },
-    ]);
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
+      5,
+    );
     await waitForRecordEvent(() => {
       expect(state().chatRetractions).toHaveProperty("chat-shared");
     });
+    expect(state().chatRecordHeads).toEqual({});
     expect(chatCalls(fixture.messenger)).toHaveLength(1);
 
     // The host holds the same copy again and says so once on the stream.
@@ -4282,15 +4296,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       chats: [shared],
     });
     const { docResident: _home, ...streamRow } = shared;
-    state().applyChatRecordDeltas([
-      { kind: "upsert", epicId: EPIC_ID, record: streamRow },
-    ]);
-    publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
+    push({ kind: "upsert", epicId: EPIC_ID, record: streamRow }, 6);
 
     await waitForRecordEvent(() => {
-      expect(state().chats.allIds).toContain("chat-shared");
+      expect(state().chatRetractions).toEqual({});
     });
-    expect(state().chatRetractions).toEqual({});
+    expect(state().chatRecordHeads).toHaveProperty([headKey]);
+    expect(state().chatRecordRefs.byKey).toHaveProperty([headKey]);
     expect(chatCalls(fixture.messenger)).toHaveLength(2);
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
 

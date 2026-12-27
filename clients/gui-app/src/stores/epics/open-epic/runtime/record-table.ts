@@ -728,14 +728,26 @@ export function createRecordTable<TRow, TSlice>(
     return { admitted, heldBack };
   }
 
-  function forgetRetraction(id: string): void {
+  /** Drops a retraction with what it was charged, and says whether one was held. */
+  function releaseRetraction(id: string): boolean {
     const retraction = retractions.get(id);
-    if (retraction === undefined) return;
+    if (retraction === undefined) return false;
     const size = retractionEntrySize(id, retraction);
     retractionRawBytes -= size.rawBytes;
     retractionEstimatedHeapBytes -= size.estimatedHeapBytes;
-    retractions.delete(id);
-    retractionsInForceMoved = true;
+    return retractions.delete(id);
+  }
+
+  function holdRetraction(id: string, retraction: HeldRetraction): void {
+    releaseRetraction(id);
+    const size = retractionEntrySize(id, retraction);
+    retractions.set(id, retraction);
+    retractionRawBytes += size.rawBytes;
+    retractionEstimatedHeapBytes += size.estimatedHeapBytes;
+  }
+
+  function forgetRetraction(id: string): void {
+    if (releaseRetraction(id)) retractionsInForceMoved = true;
   }
 
   /** See {@link RecordTable.retractionsInForce}. */
@@ -1100,8 +1112,15 @@ export function createRecordTable<TRow, TSlice>(
       // Moves the sequence, so a request already in flight stays below it. A
       // redelivered removal counts too: it is the newer word on the row.
       if (retraction.reason === "revoked") ingestSeq += 1;
+      // Lost access says nothing new about a copy that was deleted or moved,
+      // and must not make its removal one a later list can end.
+      const reason =
+        retraction.reason === "revoked" &&
+        previous?.watermark === retraction.watermark
+          ? previous.reason
+          : retraction.reason;
       const applied: HeldRetraction = {
-        reason: retraction.reason,
+        reason,
         watermark: retraction.watermark,
         appliedAtSeq: ingestSeq,
       };
@@ -1109,23 +1128,15 @@ export function createRecordTable<TRow, TSlice>(
       // re-publishing on it would re-project the epic for nothing.
       if (
         previous !== undefined &&
-        previous.reason === retraction.reason &&
+        previous.reason === reason &&
         previous.watermark === retraction.watermark &&
         doomed.length === 0 &&
         !changedPlaneState
       ) {
-        retractions.set(retractionId, applied);
+        holdRetraction(retractionId, applied);
         return null;
       }
-      if (previous !== undefined) {
-        const size = retractionEntrySize(retractionId, previous);
-        retractionRawBytes -= size.rawBytes;
-        retractionEstimatedHeapBytes -= size.estimatedHeapBytes;
-      }
-      const next = retractionEntrySize(retractionId, applied);
-      retractions.set(retractionId, applied);
-      retractionRawBytes += next.rawBytes;
-      retractionEstimatedHeapBytes += next.estimatedHeapBytes;
+      holdRetraction(retractionId, applied);
       for (const key of doomed) dropRow(key);
       return recompute(true);
     },

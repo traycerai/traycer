@@ -753,6 +753,24 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
         handle.dispose();
       },
     );
+
+    it("stays deleted when the same copy's access is taken away too", () => {
+      const { handle, store } = openWithRemoved("deleted");
+      store.getState().applyChatRecordDeltas([removal("revoked")]);
+
+      store
+        .getState()
+        .applyChatRecords(
+          [record({ chatId: "shared" })],
+          store.getState().peekChatIngestSeq(),
+        );
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      expect(store.getState().chatRetractions).toEqual({
+        shared: { "host-1": { "user-a": "deleted" } },
+      });
+      handle.dispose();
+    });
   });
 
   it("is idempotent on a redelivered removal", () => {

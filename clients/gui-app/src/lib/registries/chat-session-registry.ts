@@ -302,6 +302,34 @@ export function evictStaleNotVisibleChatSessions(
   );
 }
 
+/** Opens the chat's sessions at `hostId` again that closed with `code`. */
+function reopenClosedChatSessions(
+  chat: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly hostId: string;
+  },
+  code: string,
+  reopen: (session: ChatSessionState) => void,
+): void {
+  const { epicId, chatId, hostId } = chat;
+  for (const handle of registry.listHandlesForHost(epicId, hostId)) {
+    const session = handle.store.getState();
+    if (handle.chatId !== chatId || session.fatalClose?.code !== code) continue;
+    try {
+      reopen(session);
+    } catch (error) {
+      // The store is back in its closed state, and the tile offers its retry.
+      appLogger.warn("[chat] reopening a closed chat failed", {
+        epicId,
+        chatId,
+        code,
+        error: describeLogErrorSummary(error),
+      });
+    }
+  }
+}
+
 /**
  * Opens the chat's sessions at `hostId` again that an earlier move there
  * closed. Only once the host has taken the new move: before that, it answers
@@ -312,25 +340,28 @@ export function reopenFailedMoveChatSessions(
   chatId: string,
   hostId: string,
 ): void {
-  for (const handle of registry.listHandlesForHost(epicId, hostId)) {
-    const session = handle.store.getState();
-    if (
-      handle.chatId !== chatId ||
-      session.fatalClose?.code !== CHAT_MOVE_FAILED
-    ) {
-      continue;
-    }
-    try {
-      session.retryFromUser();
-    } catch (error) {
-      // The store is back in its closed state, and the tile offers its retry.
-      appLogger.warn("[chat] reopening a moved chat failed", {
-        epicId,
-        chatId,
-        error: describeLogErrorSummary(error),
-      });
-    }
-  }
+  reopenClosedChatSessions(
+    { epicId, chatId, hostId },
+    CHAT_MOVE_FAILED,
+    (session) => session.retryFromUser(),
+  );
+}
+
+/**
+ * Opens the chat's sessions at `hostId` again that closed when this person
+ * lost access to it, once the task lists it for them again. Nobody asked for
+ * it, so this is the automatic retry, and what was typed there stays.
+ */
+export function reopenReturnedChatSessions(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): void {
+  reopenClosedChatSessions(
+    { epicId, chatId, hostId },
+    "CHAT_NOT_VISIBLE",
+    (session) => session.retry(),
+  );
 }
 
 /**

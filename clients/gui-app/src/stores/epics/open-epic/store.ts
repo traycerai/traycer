@@ -76,6 +76,7 @@ import type {
 } from "@traycer/protocol/host/epic/subscribe";
 import type {
   ChatRecordHeadStamp,
+  ChatRecordRemovalReasonV112,
   ChatRecordSummaryV116,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -7383,6 +7384,12 @@ export function createOpenEpicStore(
         storeApi = api;
         const mainThreadRowWatermarks = new Map<string, number>();
         const mainThreadRemovalWatermarks = new Map<string, number>();
+        /**
+         * The removals above that only took access away, each with the refs
+         * counter from before it. The removal's own ref delta advances that
+         * counter, so only a list asked afterwards carries a higher one.
+         */
+        const mainThreadRevocations = new Map<string, number>();
         /** The chats this person's own confirmed deletes named, as the worker's table keeps them. */
         const confirmedDeletedChatKeys = new Set<string>();
         const mainThreadOwnerChatWatermarks = new Map<string, number>();
@@ -7553,6 +7560,32 @@ export function createOpenEpicStore(
               : { chatRecordInitialPermissionModes: modes.result() }),
           };
         };
+        /** Ends each revocation that a list asked after it shows to be over. */
+        const endMainThreadRevocations = (
+          rows: readonly CompatibleChatRecordSummary[],
+          refsIssuedAtSeq: number | null,
+        ): void => {
+          if (mainThreadRevocations.size === 0 || refsIssuedAtSeq === null) {
+            return;
+          }
+          for (const row of rows) {
+            if (row.ownerEpoch === null) continue;
+            const key = chatRecordKey(
+              row.ownerUserId,
+              row.originHostId,
+              row.chatId,
+            );
+            const revokedAfterSeq = mainThreadRevocations.get(key);
+            if (
+              revokedAfterSeq === undefined ||
+              refsIssuedAtSeq <= revokedAfterSeq
+            ) {
+              continue;
+            }
+            mainThreadRevocations.delete(key);
+            mainThreadRemovalWatermarks.delete(key);
+          }
+        };
         const admitMainThreadRemoval = (removal: {
           readonly ownerUserId: string;
           readonly originHostId: string;
@@ -7561,6 +7594,7 @@ export function createOpenEpicStore(
             CompatibleChatRecordSummary["ownerEpoch"],
             null
           >;
+          readonly reason: ChatRecordRemovalReasonV112;
         }): string | null => {
           const key = chatRecordKey(
             removal.ownerUserId,
@@ -7572,6 +7606,12 @@ export function createOpenEpicStore(
           if (removedRank !== undefined && rank < removedRank) return null;
           const heldRank = mainThreadRowWatermarks.get(key);
           if (heldRank !== undefined && rank < heldRank) return null;
+          // Lost access never softens a delete or a move of the same copy.
+          if (removal.reason !== "revoked") {
+            mainThreadRevocations.delete(key);
+          } else if (removedRank !== rank || mainThreadRevocations.has(key)) {
+            mainThreadRevocations.set(key, get().chatRecordRefs.seq);
+          }
           mainThreadRemovalWatermarks.set(key, rank);
           mainThreadRowWatermarks.delete(key);
           const droppedEvicted = mainThreadEvictedByKey.delete(key);
@@ -8120,6 +8160,7 @@ export function createOpenEpicStore(
               refsIssuedAtSeq,
               publicIdStated,
             );
+            endMainThreadRevocations(rows, refsIssuedAtSeq);
             const coverage: string[] = [];
             const evictions: ChatRecordEvictionRow[] = [];
             const metadata = mainThreadRowsPatch(current, rows, (row, key) => {
