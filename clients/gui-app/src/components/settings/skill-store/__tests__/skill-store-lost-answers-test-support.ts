@@ -3,7 +3,10 @@ import type { SkillsRoute } from "@traycer-clients/shared/host-client/skills-req
 import { toast } from "sonner";
 import { expect } from "vitest";
 import { NO_ANSWER } from "./skill-settings-test-support";
-import type { SkillStoreShell } from "./skill-store-test-support";
+import {
+  noticeIsShown,
+  type SkillStoreShell,
+} from "./skill-store-test-support";
 
 /** The first line about a write whose answer was lost, whatever it was. */
 export const NO_REACH = "Couldn't reach Traycer.";
@@ -69,6 +72,25 @@ export async function saysNotKnown(): Promise<void> {
     /Couldn't (add|approve|change|decline|delete|follow|import|open|restore|save|stop|turn|update)/,
   );
   expect(document.body.textContent).not.toContain("Try again");
+}
+
+/**
+ * The store takes the call to `route` and shows it, its answer is lost, and the
+ * page says that it may have been made and nothing of `success`.
+ */
+export async function toldAsUnknown(
+  shell: SkillStoreShell,
+  route: SkillsRoute,
+  success: string,
+  press: () => Promise<void>,
+): Promise<void> {
+  loseAnswersOnly(shell, route);
+
+  await press();
+
+  await saysNotKnown();
+  expect(noticeIsShown(success)).toBe(false);
+  expect(shell.callsTo(route)).toHaveLength(1);
 }
 
 /** Takes every notice off the screen, so that what shows next is of the next press. */

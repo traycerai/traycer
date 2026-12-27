@@ -16,7 +16,6 @@ import {
   SIGNED_IN_USER,
   SkillStoreShell,
   answered,
-  findNotice,
   listedSkill,
   mountSkillsPage,
   noticeIsShown,
@@ -159,24 +158,6 @@ describe("a follow that fails", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
     await user.click(choice(dialog, "Follow"));
     expect(within(dialog).queryByRole("alert")).toBeNull();
-  });
-
-  it("says it follows, and closes, when an answer that was lost had worked", async () => {
-    const shell = shellFinding([scanned("deploy", {})], true);
-    shell.onRepositoryFollow = () => {
-      shell.repositories = [{ follow: {}, skills: [{ skillId: "deploy" }] }];
-      return answered({ added: 1, sourceId: "source-1" });
-    };
-    shell.losing.add("repository/follow");
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await findAcmeSkills(user);
-
-    await user.click(followButton(dialog));
-
-    expect(await findNotice("Following acme/skills.")).toBeTruthy();
-    await followClosed();
-    expect(shell.callsTo("repository/follow")).toHaveLength(1);
   });
 
   it("turns to Import, saying why, for a person who is no longer an admin", async () => {
