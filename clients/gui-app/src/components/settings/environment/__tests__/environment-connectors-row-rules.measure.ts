@@ -26,6 +26,7 @@ import {
 import { screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { menus } from "./environment-connectors-flat-menus";
+import { connectorOffered } from "@traycer/protocol/environment/connector-catalogue";
 
 // The full row-rules sweep: every accepted state of the services read over every
 // server-list state, each page holding one state for all services. Runs nightly
@@ -43,8 +44,15 @@ beforeEach(() => {
 /** How many services the page has a row for, GitHub aside. */
 function servicesDrawn(server: ServerState, variant: SummaryVariant): number {
   const serviceOnly = variant.events === null ? 0 : SERVICE_ONLY.length;
-  if (server.signIn !== null || variant.tools !== null)
-    return CATALOGUE.length + serviceOnly;
+  if (server.signIn !== null) return CATALOGUE.length + serviceOnly;
+  if (variant.tools !== null) {
+    // One that takes only the apps on its own list has no tile to connect it.
+    const shown =
+      variant.tools.status === "disconnected"
+        ? CATALOGUE.filter(({ id }) => connectorOffered(id))
+        : CATALOGUE;
+    return shown.length + serviceOnly;
+  }
   return variant.events === null ? 0 : WITH_BOTS.length + serviceOnly;
 }
 

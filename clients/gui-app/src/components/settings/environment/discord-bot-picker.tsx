@@ -1,39 +1,40 @@
 import type { ReactNode } from "react";
-import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
-import { DiscordChoiceDialog } from "@/components/task-bots/bot-channels/discord/discord-choice-dialog";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { ServiceBotList } from "./service-bot-list";
 import { Button } from "@/components/ui/button";
 import { ConnectorLine } from "./connector-list-row";
 import type { DiscordListing } from "./discord-connection-model";
-import { UsageBotMascot } from "./usage-bot-mascot";
 
-/** "Add a bot to Discord": the environment's bots, and a new one. */
 export function DiscordBotPicker(props: {
   readonly picker: DiscordListing["picker"];
   readonly locked: boolean;
 }): ReactNode {
   const { picker } = props;
   const { bots, retry } = picker;
+  const pick = (next: () => void) => () => {
+    if (!picker.open) return;
+    picker.onOpenChange(false);
+    next();
+  };
   return (
-    <DiscordChoiceDialog
-      open={picker.open}
-      onOpenChange={picker.onOpenChange}
-      returnFocusTo={picker.opener}
-      title="Add a bot to Discord"
-      unread={bots === null ? <BotsUnread retry={retry} /> : null}
-      locked={props.locked}
-      choices={(bots ?? []).map((bot) => ({
-        key: usageBotKey(bot),
-        mark: <UsageBotMascot bot={bot} />,
-        name: bot.title,
-        onPick: () => picker.onPick(bot),
-      }))}
-      other={{
-        name: "New bot",
-        external: false,
-        locked: false,
-        onPick: picker.onNewBot,
-      }}
-    />
+    <Dialog open={picker.open} onOpenChange={picker.onOpenChange}>
+      <DialogContent
+        className="sm:max-w-lg"
+        aria-describedby={undefined}
+        returnFocusTo={picker.opener}
+      >
+        <ServiceBotList
+          service="Discord"
+          notice={bots === null ? <BotsUnread retry={retry} /> : null}
+          bots={(bots ?? []).map((bot) => ({
+            ...bot,
+            disabled: props.locked,
+            onPick: pick(() => picker.onPick(bot)),
+          }))}
+          onNewBot={bots === null ? null : pick(picker.onNewBot)}
+        />
+      </DialogContent>
+    </Dialog>
   );
 }
 

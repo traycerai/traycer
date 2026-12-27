@@ -15,6 +15,7 @@ import {
   useMcpServerItemPut,
   type EnvironmentMcpServer,
 } from "@/hooks/environment/team/use-mcp-servers";
+import { useHandOverAwaitingBoth } from "@/hooks/environment/use-environment-cloud";
 import { toastFromHostError, toastSaveFailure } from "@/lib/host-error-toast";
 import { useHostBinding } from "@/lib/host";
 import {
@@ -48,6 +49,8 @@ interface Save {
   readonly saved: Item;
   readonly desired: McpToolToggles;
   readonly writing: boolean;
+  // Successive presses share the last accepted read even across panel mounts.
+  readonly applied: { latest: Promise<void> | null };
 }
 
 type Saves = ReadonlyMap<string, Save>;
@@ -120,10 +123,17 @@ export function useConnectorToolSaves(
   const auth = useHostBinding()?.auth;
   const serverBusy = useServerWritePending(environmentId, server.serverId);
   const canEdit = row.canEdit && !serverBusy;
-  const origin = useRef<EnvironmentCloud | null>(null);
+  const sending = useRef<Save | null>(null);
+  const handOver = useHandOverAwaitingBoth();
   const put = useMcpServerItemPut({
+    // Start each read on acceptance. Only settle waits, so another press
+    // can send the next revision while the computer is still applying it.
+    handOver: (id) => {
+      const read = handOver(id);
+      if (sending.current) sending.current.applied.latest = read;
+    },
     errorMessage: null,
-    takeOrigin: () => origin.current,
+    takeOrigin: () => sending.current?.origin ?? null,
   });
   const current = (all: Saves): Save | undefined => {
     const save = all.get(key);
@@ -148,10 +158,15 @@ export function useConnectorToolSaves(
       saved: left,
       desired: left.toolToggles,
       writing: false,
+      applied: sent.applied,
     };
     set(settling);
+    const applied = sent.applied.latest;
     await queries.cancelQueries({ queryKey, exact: true, type: "inactive" });
-    await joinActiveConnectorReads(queries, environmentId, viewerId, false);
+    await Promise.all([
+      applied,
+      joinActiveConnectorReads(queries, environmentId, viewerId, false),
+    ]);
     if (saves.getState().get(key) !== settling) return;
     if (origin.onOriginSignIn()) {
       // An inactive list, or a late older answer, may still predate our
@@ -187,7 +202,7 @@ export function useConnectorToolSaves(
     let sent = first;
     while (sent.origin.onOriginSignIn()) {
       const { saved, desired } = sent;
-      origin.current = sent.origin;
+      sending.current = sent;
       const result = await put
         .mutateAsync({
           environmentId,
@@ -264,7 +279,10 @@ export function useConnectorToolSaves(
       previous && preferPending(previous, server.item)
         ? previous.saved
         : server.item;
-    const pressed = previous?.origin ?? auth.environmentCloud();
+    const { origin: pressed, applied } = previous ?? {
+      origin: auth.environmentCloud(),
+      applied: { latest: null },
+    };
     if (!pressed.onOriginSignIn()) return;
     const before = previous?.writing ? previous.desired : saved.toolToggles;
     dismissToolUndo(server.serverId);
@@ -285,6 +303,7 @@ export function useConnectorToolSaves(
       saved,
       desired: edit(before),
       writing: true,
+      applied,
     };
     set(save);
     if (!previous?.writing) void send(save, environmentId);
@@ -293,5 +312,5 @@ export function useConnectorToolSaves(
     pending && server.item && preferPending(pending, server.item)
       ? { ...server, item: { ...pending.saved, toolToggles: pending.desired } }
       : server;
-  return { shown, change, canEdit };
+  return { shown, change, canEdit, saving: pending !== undefined };
 }

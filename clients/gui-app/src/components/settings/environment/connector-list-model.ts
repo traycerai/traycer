@@ -1,8 +1,7 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
+  connectorOffered,
   connectorCatalogueProvider,
   isGithubMcpUrl,
   type ConnectorCatalogueEntry,
@@ -271,7 +270,9 @@ function foldedConnectorEntry(
   if (
     environmentId === null ||
     server.oauthConnected ||
-    !isOAuthCatalogueServer(server, entry)
+    !isOAuthCatalogueServer(server, entry) ||
+    // Its tile is not offered, so an unfinished one keeps a row of its own.
+    !connectorOffered(entry.id)
   ) {
     return null;
   }
@@ -300,13 +301,23 @@ function foldedConnectorEntry(
 export function connectorPageListings(
   environmentId: string | null,
   services: ConnectorServicesResult,
-  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
+  listed: readonly ConfigurationConnectorServer[],
+  disconnecting: EnvironmentConnectorSummary | null,
 ) {
-  const rows = services.data?.connectors ?? [];
-  const { listed, genericServers, githubServers } = githubServerRows(
-    rows,
-    query,
-  );
+  let rows = services.data?.connectors ?? [];
+  if (
+    services.isSuccess &&
+    services.isViewAllowed() &&
+    !services.accessRefused &&
+    disconnecting
+  ) {
+    const index = rows.findIndex(
+      (row) => row.catalogueId === disconnecting.catalogueId,
+    );
+    rows =
+      index < 0 ? [...rows, disconnecting] : rows.with(index, disconnecting);
+  }
+  const { genericServers, githubServers } = githubServerRows(rows, listed);
   const listings = connectorListings({
     servers: genericServers,
     listed,
@@ -320,9 +331,8 @@ export function connectorPageListings(
 
 export function githubServerRows(
   rows: RenderedConnectorRows["rows"],
-  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
+  listed: readonly ConfigurationConnectorServer[],
 ) {
-  const listed = query.isSuccess ? query.data : [];
   const githubService = rows.find((row) => row.catalogueId === "github");
   const githubIds = new Set(
     githubService && "github" in githubService
@@ -754,6 +764,7 @@ export function connectorListings(input: {
         serviceStanding(service, need),
         service,
       );
+      if (standing === "absent" && !connectorOffered(id)) return [];
       return [
         {
           key: id,
