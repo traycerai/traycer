@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
 import { PLAIN_DISPATCH, hostRpcWroteNoRequest } from "../host-rpc";
 import { openTaskPlacement, readTaskCloud } from "../task-placement";
 import { hostRow } from "./task-cloud-test-support";
+import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
 
 const paths = vi.hoisted(() => ({ credentials: "" }));
 const relayFactory = vi.hoisted(() => ({
@@ -153,7 +154,9 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.unstubAllGlobals();
   relayFactory.current = null;
-  await rm(home, { recursive: true, force: true });
+  const dir = home;
+  home = "";
+  await disposeAndRemoveCredentialsDirectory(dir, []);
 });
 
 describe("task placement sign-in rejection before create dispatch", () => {

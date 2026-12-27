@@ -769,6 +769,7 @@ import {
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
   hostFileTransferCloseV10,
+  hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
@@ -1275,6 +1276,7 @@ import {
   epicChangeChatRoleV10,
   epicPreviewChatRoleChangeV10,
 } from "@traycer/protocol/host/epic/chat-role-change";
+import { epicListChatsDuringMigrationV10 } from "@traycer/protocol/host/epic/chats-during-migration";
 import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
@@ -12064,6 +12066,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional and off the released floor: a person's own chats on this computer
+  // while their task's data is migrating (`epic/chats-during-migration.ts`). A
+  // host without it leaves the client with the server's list alone.
+  "epic.listChatsDuringMigration": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicListChatsDuringMigrationV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // One chat image attachment's bytes off the CHAT plane, resolved by the
   // viewer's tab host (its own disk store, else a bearer pass-through to the
   // published cloud blob). Optional for the usual reason - a new method name is
@@ -12818,6 +12836,19 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       versions: {
         0: {
           contract: hostFileTransferReadChunkV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.fileTransfer.digest": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFileTransferDigestV10,
           upgradeFromPreviousVersion: null,
         },
       },

@@ -805,6 +805,9 @@ describe("the bot settings dialog's Triggers section", () => {
     const opening = useBotSettingsDialogStore.getState().target;
     expect(opening?.opening).not.toBe(pressedOn?.opening);
     const dialog = screen.getByRole("dialog");
+    await userEvent
+      .setup()
+      .click(within(dialog).getByRole("tab", { name: /^Profile/u }));
     const name = within(dialog).getByRole("textbox", { name: "Name" });
     expect(name).toHaveProperty("disabled", false);
 

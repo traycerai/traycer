@@ -24,6 +24,8 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
   slackAppRefusalSchema,
   type SlackAppState,
@@ -136,6 +138,10 @@ export interface BotRowProbe {
   readonly answerProjects: (outcome: "listed" | "failed" | null) => void;
   /** Answers the channel writes `settings-slow-writes` holds. */
   readonly releaseWrites: () => void;
+  /** Answers a cached channel query's held refresh. */
+  readonly releaseChannelRefresh: () => void;
+  /** The bot's current channels query fetch count in the fixture cache. */
+  readonly channelRefreshFetching: () => number;
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
@@ -1296,6 +1302,10 @@ const EVENT_DESCRIPTORS = (["github", "linear"] as const).map(
     },
   }),
 );
+const GITHUB_REPOSITORIES = [
+  { key: "repo:1", label: "a-long-organization-name/web" },
+  { key: "repo:2", label: "a-long-organization-name/api" },
+];
 const EVERY_MENTION: ConnectorMentionChoice[] = [
   {
     ...LINEAR_MENTION,
@@ -1375,7 +1385,7 @@ const PEOPLE: SharedTaskCollaborators = {
 
 /** `&settings-triggers=<scene>` gives the bot Sentry or PagerDuty triggers, see their worlds. */
 const SETTINGS_TRIGGERS = PARAMS.get("settings-triggers");
-const TRIGGER_BOT = {
+const BOT_CONNECTOR_KEY = {
   taskId: EPIC_ID,
   botOwnerKey: OWNER_ID,
   botChatId: IDLE_BOT_ID,
@@ -1386,7 +1396,7 @@ const TRIGGER_WORLD =
     : triggerFormWorld({
         scene: SETTINGS_TRIGGERS,
         long: PARAMS.has("settings-triggers-long"),
-        botKey: TRIGGER_BOT,
+        botKey: BOT_CONNECTOR_KEY,
         viewerId: VIEWER_ID,
         authorId: OWNER_ID,
         workerId: SETTINGS_WORKER_ID,
@@ -1395,7 +1405,7 @@ const PAGERDUTY_ANSWER =
   SETTINGS_TRIGGERS?.startsWith("pagerduty") === true
     ? pagerDutyTriggerAnswers({
         scene: SETTINGS_TRIGGERS,
-        botKey: TRIGGER_BOT,
+        botKey: BOT_CONNECTOR_KEY,
         viewerId: VIEWER_ID,
         workerId: SETTINGS_WORKER_ID,
       })
@@ -1406,6 +1416,9 @@ let slackBindings: ConnectorBindingDetails[] =
 /** `&settings-slow-writes` holds each channel write until the probe lets it go. */
 const SETTINGS_SLOW_WRITES = PARAMS.has("settings-slow-writes");
 const heldWrites: Array<() => void> = [];
+const SETTINGS_CACHED_CHANNELS = PARAMS.has("settings-cached-channels");
+const SETTINGS_HELD_CHANNELS = PARAMS.has("settings-held-channels");
+const heldChannelRefreshes: Array<() => void> = [];
 const GITLAB_WORLD =
   SETTINGS_GITLAB === null
     ? null
@@ -1435,6 +1448,8 @@ function connectorMentionAnswer(
       let mentions: ConnectorMentionChoice[] = [];
       if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
       else if (SETTINGS_MENTIONS === "jira") mentions = [JIRA_MENTION];
+      else if (SETTINGS_MENTIONS === "github")
+        mentions = [{ ...LINEAR_MENTION, provider: "github" }];
       if (EVERY_SERVICE) mentions = EVERY_MENTION;
       return {
         kind: "ok",
@@ -1476,6 +1491,25 @@ function connectorMentionAnswer(
 function connectorDescriptorAnswer(
   request: Extract<BotConnectorSettingsRequest, { op: "descriptors.list" }>,
 ): BotConnectorSettingsResult {
+  if (SETTINGS_MENTIONS === "github") {
+    const github = EVERY_DESCRIPTOR[0];
+    const event = EVENT_DESCRIPTORS[0].bindingSchema.triggers[0];
+    const descriptor: ConnectorTriggerDescriptor = {
+      ...github,
+      bindingSchema: {
+        ...github.bindingSchema,
+        scopeKinds: ["repo"],
+        triggers: [
+          ...github.bindingSchema.triggers,
+          { ...event, label: "New issues" },
+        ],
+      },
+    };
+    return {
+      kind: "ok",
+      answer: { op: request.op, descriptors: { providers: [descriptor] } },
+    };
+  }
   if (PARAMS.has("settings-webhooks"))
     return {
       kind: "ok",
@@ -1573,6 +1607,16 @@ function connectorListeningAnswer(
 }
 
 function connectorBindings(): ConnectorBindingDetails[] {
+  if (SETTINGS_MENTIONS === "github")
+    return GITHUB_REPOSITORIES.map(({ key, label }) => ({
+      ...SLACK_BINDINGS[0],
+      id: key,
+      provider: "github",
+      installKey: LINEAR_INSTALL_KEY,
+      scopeKey: key,
+      scopeName: label,
+      triggers: [{ kind: "issue_opened", parameters: {} }],
+    }));
   return SETTINGS_CHANNELS === null ? [] : [...slackBindings, ...JIRA_BINDINGS];
 }
 
@@ -1605,20 +1649,17 @@ function connectorBindingAnswer(
       ];
       return { kind: "ok", answer: { op: request.op, binding: stored } };
     }
-    case "options.list":
+    case "options.list": {
+      const { provider } = request.query;
+      let options = SLACK_CHANNEL_OPTIONS;
+      if (provider === "jira") options = JIRA_PROJECT_OPTIONS;
+      if (provider === "github" && SETTINGS_MENTIONS === "github")
+        options = GITHUB_REPOSITORIES;
       return {
         kind: "ok",
-        answer: {
-          op: request.op,
-          page: {
-            options:
-              request.query.provider === "jira"
-                ? JIRA_PROJECT_OPTIONS
-                : SLACK_CHANNEL_OPTIONS,
-            nextCursor: null,
-          },
-        },
+        answer: { op: request.op, page: { options, nextCursor: null } },
       };
+    }
     default:
       return { kind: "unavailable" };
   }
@@ -1686,6 +1727,14 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
       GITLAB_WORLD?.respond(request) ??
       discord?.answer(request) ??
       connectorAnswer(request);
+    if (
+      (SETTINGS_CACHED_CHANNELS || SETTINGS_HELD_CHANNELS) &&
+      request.op === "channels.list"
+    ) {
+      return new Promise<BotConnectorSettingsResult>((resolve) => {
+        heldChannelRefreshes.push(() => resolve(answer));
+      });
+    }
     if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
       return new Promise((resolve) => {
         heldWrites.push(() => resolve(answer));
@@ -1701,6 +1750,24 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
 }
 
 const CONNECTOR_CLIENT = new FixtureConnectorClient();
+const CHANNELS_QUERY_KEY = botConnectorQueryKeys.channels(
+  {
+    client: CONNECTOR_CLIENT,
+    signIn: { identity: VIEWER_ID, session: 1 },
+  },
+  BOT_CONNECTOR_KEY,
+);
+
+function channelRefreshFetching(): number {
+  return queryClient.isFetching({ queryKey: CHANNELS_QUERY_KEY });
+}
+
+if (SETTINGS_CACHED_CHANNELS) {
+  queryClient.setQueryData<BotChannelsRead>(CHANNELS_QUERY_KEY, {
+    channels: connectorChannels(),
+    mayChange: true,
+  });
+}
 
 // Signed in, so the dialog reads the bot's connector settings and draws its
 // Channels section.
@@ -1864,6 +1931,10 @@ function buildProbe(): BotRowProbe {
     releaseWrites: () => {
       for (const release of heldWrites.splice(0)) release();
     },
+    releaseChannelRefresh: () => {
+      for (const release of heldChannelRefreshes.splice(0)) release();
+    },
+    channelRefreshFetching,
     approveDiscord: (server) => discord?.approve(server),
     renameSurfaceBot: (title) => {
       SESSION.store.setState((state) => {

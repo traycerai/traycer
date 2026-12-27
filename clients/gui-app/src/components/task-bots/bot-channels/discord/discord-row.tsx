@@ -196,7 +196,7 @@ function DiscordRowBelow(
   },
 ): ReactNode {
   const { row } = props;
-  const { button, suggestedName } = row.state;
+  const { button, note, suggestedName } = row.state;
   if (props.code !== null)
     return (
       <ReturnCodeEntry
@@ -222,8 +222,15 @@ function DiscordRowBelow(
     ) : (
       props.buttons
     );
-  return shown === null ? null : (
-    <div className="flex flex-wrap gap-2 empty:hidden">{shown}</div>
+  return (
+    <>
+      {note === null ? null : (
+        <p className="text-ui-xs text-muted-foreground">{note}</p>
+      )}
+      {shown === null ? null : (
+        <div className="flex flex-wrap gap-2 empty:hidden">{shown}</div>
+      )}
+    </>
   );
 }
 
