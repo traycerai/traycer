@@ -57,7 +57,7 @@ import {
 const TAB_DETAILS: Readonly<Record<AppearanceTabId, string>> = {
   look: "Theme, text and motion",
   layout: "Presets and each part of the window",
-  tools: "Terminal, diff viewer, worker office",
+  tools: "Terminal, diff viewer, office",
 };
 
 /**
