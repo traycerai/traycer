@@ -9,6 +9,7 @@ export function BotEditorOverlay(props: {
   readonly leading?: ReactNode;
   readonly title: ReactNode;
   readonly children: ReactNode;
+  readonly onOpenAutoFocus?: (event: Event) => void;
   readonly onClose: () => void;
   readonly wide?: boolean;
 }): ReactNode {
@@ -32,6 +33,7 @@ export function BotEditorOverlay(props: {
     return (
       <Sheet open onOpenChange={change}>
         <SheetContent
+          onOpenAutoFocus={props.onOpenAutoFocus}
           side="bottom"
           // Leaves what it opened over showing above it.
           className="pb-safe-bottom data-[side=bottom]:max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-1.75rem)]"
@@ -46,6 +48,7 @@ export function BotEditorOverlay(props: {
   return (
     <Dialog open onOpenChange={change}>
       <DialogContent
+        onOpenAutoFocus={props.onOpenAutoFocus}
         layout="padded"
         className={cn(props.wide ? "sm:max-w-3xl" : "sm:max-w-md")}
         aria-describedby={undefined}

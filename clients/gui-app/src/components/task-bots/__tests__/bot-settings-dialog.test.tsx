@@ -1,3 +1,9 @@
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import {
+  PLAIN_LOOK,
+  signInFor,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { ReactNode } from "react";
 import {
   afterEach,
@@ -145,7 +151,8 @@ vi.mock("@/hooks/epic/use-task-hosts-view", async (importOriginal) => {
   };
 });
 
-const TASK_ID = "bot-settings-task";
+/** The assistant task of someone only the tests of it sign in. */
+const TASK_ID = assistantTaskIdFor("assistant-viewer");
 const BOT_ID = "bot-settings-bot";
 const OWNER_ID = "bot-settings-owner";
 const SIBLING_ID = "bot-settings-sibling";
@@ -245,6 +252,7 @@ interface Mounted {
   /** Every request the host received, by method, in order. */
   readonly requested: string[];
   readonly renames: string[];
+  readonly appearances: Array<ChatAppearance | null>;
   /** The description of each `epic.setChatDescription` the host received, in order. */
   readonly descriptions: Array<string | null>;
   /** The chat of each `epic.deleteChat` the host received, in order. */
@@ -313,6 +321,7 @@ function holdIn(holds: Map<string, Promise<void>>, chatId: string): () => void {
 
 function mountScenario(scenario: Scenario): Mounted {
   const { mascotWriteLands, chats } = scenario;
+  const appearances: Array<ChatAppearance | null> = [];
   const hostId = HOST_ID;
   const requested: string[] = [];
   const renames: string[] = [];
@@ -351,9 +360,11 @@ function mountScenario(scenario: Scenario): Mounted {
         requested.push("epic.getChatRunSettings");
         return new Promise<never>(() => undefined);
       },
-      "epic.setChatAppearance": record("epic.setChatAppearance", {
-        updated: mascotWriteLands,
-      }),
+      "epic.setChatAppearance": (request) => {
+        requested.push("epic.setChatAppearance");
+        appearances.push(request.appearance);
+        return { updated: mascotWriteLands };
+      },
       "epic.setChatDescription": (request) => {
         requested.push("epic.setChatDescription");
         descriptions.push(request.description);
@@ -475,6 +486,7 @@ function mountScenario(scenario: Scenario): Mounted {
     connectorRequests,
     requested,
     renames,
+    appearances,
     descriptions,
     deletes,
     archives,
@@ -645,6 +657,41 @@ describe("a bot's settings dialog, with no Memory field", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).not.toBeNull();
     expect(mounted.requested).toContain("epic.setChatAppearance");
+  });
+});
+
+describe("the assistant task's bot with no saved look", () => {
+  const press = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+
+  it.each([
+    ["teal after a rename", [], "#4fc3c8"],
+    ["a picked colour", ["Mascot: Blue"], "#6aa7f5"],
+  ])("saves the plain parts with %s", async (_name, picks, color) => {
+    signInFor("assistant-viewer");
+    const mounted = mountDialog({ mascotWriteLands: true });
+    await screen.findByRole("dialog");
+    expect(
+      screen.getAllByRole("button", { name: /^Mascot: /, pressed: true }),
+    ).toEqual([screen.getByRole("button", { name: "Mascot: Teal" })]);
+    picks.forEach(press);
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Release captain" },
+    });
+    press("Save");
+
+    await expectLanded(mounted);
+    expect(mounted.appearances).toMatchObject([{ ...PLAIN_LOOK, color }]);
+  });
+
+  it("has nothing to save after Reset in Customize", async () => {
+    signInFor("assistant-viewer");
+    mountDialog({ mascotWriteLands: true });
+    await screen.findByRole("dialog");
+    ["Mascot: Blue", "Customize", "Reset"].forEach(press);
+
+    const save = screen.getByRole("button", { name: "Save", hidden: true });
+    expect(save.hasAttribute("disabled")).toBe(true);
   });
 });
 
@@ -1089,6 +1136,208 @@ describe("closing a confirmation opened from a bot's row", () => {
       }
     },
   );
+});
+
+describe("deleting a thread with workers", () => {
+  const ownFamily = botFamily({ bot: {}, thread: {} });
+
+  async function openThreadDelete() {
+    const mounted = mountScenario(
+      scenarioOf(ownFamily, {
+        alongside: (
+          <AgentDeleteConfirmDialog
+            nodeId={THREAD_ID}
+            open
+            onOpenChange={() => undefined}
+            title='Delete thread "Changelog thread"?'
+            actionLabel="Delete thread"
+            isPending={false}
+            blockedReason={null}
+            onConfirm={() => undefined}
+          />
+        ),
+      }),
+    );
+    act(() => closeBotSettings());
+    const confirm = await screen.findByRole("dialog", {
+      name: 'Delete thread "Changelog thread"?',
+    });
+    expect(within(confirm).getByText(/the worker "Notes worker"/)).toBeTruthy();
+    return { mounted, confirm };
+  }
+
+  it.each<{ change: string; thread: Partial<ChatProjection> }>([
+    {
+      change: "becomes a bot",
+      thread: { chatKind: "bot", threadOf: undefined, parentId: null },
+    },
+    {
+      change: "moves to another bot",
+      thread: { threadOf: SIBLING_ID, parentId: SIBLING_ID },
+    },
+    { change: "changes owner", thread: NOT_THEIRS },
+    { change: "changes computer", thread: { hostId: "another-computer" } },
+  ])(
+    "stops if the thread $change while its worker is being deleted",
+    async ({ thread }) => {
+      const { mounted, confirm } = await openThreadDelete();
+      const release = mounted.hold(WORKER_ID);
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Delete both" }),
+      );
+      await waitFor(() => expect(mounted.deletes).toEqual([WORKER_ID]));
+      act(() => seedTask(mounted.store, botFamily({ bot: {}, thread }), []));
+      release();
+      expect((await within(confirm).findByRole("alert")).textContent).toContain(
+        "Review the thread and try again.",
+      );
+      expect(mounted.deletes).toEqual([WORKER_ID]);
+    },
+  );
+
+  it("blocks a moving worker until its role settles", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    act(() =>
+      seedTask(
+        mounted.store,
+        ownFamily.map((chat) =>
+          chat.id === WORKER_ID ? { ...chat, pendingMove: true } : chat,
+        ),
+        [],
+      ),
+    );
+    expect(
+      within(confirm).getByText("“Notes worker” is still moving."),
+    ).toBeTruthy();
+    expect(
+      within(confirm).getByTestId("confirm-action").hasAttribute("disabled"),
+    ).toBe(true);
+    expect(within(confirm).queryByRole("checkbox")).toBeNull();
+    act(() => seedTask(mounted.store, ownFamily, []));
+    expect(
+      within(confirm)
+        .getByRole("button", { name: "Delete both" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("allows keeping a worker only after the registry confirms its computer is gone", async () => {
+    signIn(OWNER_ID);
+    const { mounted, confirm } = await openThreadDelete();
+    const remote = "former-computer";
+    const authority = mountTestSelectionAuthority({
+      accountId: OWNER_ID,
+      localHostId: HOST_ID,
+      hosts: [
+        { hostId: HOST_ID, kind: "local", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: [HOST_ID],
+    });
+    act(() => {
+      authority.publishRegistry(null);
+      seedTask(
+        mounted.store,
+        ownFamily.map((chat) =>
+          chat.id === WORKER_ID ? { ...chat, hostId: remote } : chat,
+        ),
+        [],
+      );
+    });
+    const action = () => within(confirm).getByTestId("confirm-action");
+    expect(action().hasAttribute("disabled")).toBe(true);
+    act(() => {
+      authority.publishRegistry([HOST_ID, remote]);
+    });
+    expect(action().hasAttribute("disabled")).toBe(true);
+    expect(within(confirm).queryByRole("checkbox")).toBeNull();
+    act(() => {
+      authority.publishRegistry([HOST_ID]);
+    });
+    expect(
+      within(confirm).getByRole("checkbox").getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(action().textContent).toBe("Delete thread");
+    expect(action().hasAttribute("disabled")).toBe(false);
+    act(() => {
+      authority.publishRegistry([HOST_ID, remote]);
+    });
+    expect(action().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("drops the focused delete action even when the single thread gains its first worker", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    act(() =>
+      seedTask(
+        mounted.store,
+        ownFamily.filter((chat) => chat.id !== WORKER_ID),
+        [],
+      ),
+    );
+    const button = within(confirm).getByRole("button", {
+      name: "Delete thread",
+    });
+    button.focus();
+    act(() => seedTask(mounted.store, ownFamily, []));
+    expect(button.isConnected).toBe(false);
+    expect(mounted.deletes).toEqual([]);
+  });
+
+  it("rejects a stale press if a second worker arrived before the dialog redrew", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    const button = within(confirm).getByRole("button", { name: "Delete both" });
+    act(() => {
+      seedTask(mounted.store, [...ownFamily, newChat(THREAD_ID)], []);
+      fireEvent.click(button);
+    });
+    expect((await within(confirm).findByRole("alert")).textContent).toBe(
+      "The nested agents changed. Review the updated count and try again.",
+    );
+    expect(mounted.deletes).toEqual([]);
+    expect(within(confirm).getByText(/1 thread and 2 workers/)).toBeTruthy();
+    expect(
+      within(confirm).getByRole("button", { name: "Delete all 3" }),
+    ).toBeTruthy();
+  });
+
+  it("restores the unchecked choice if a bot appears under a worker", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    act(() =>
+      seedTask(mounted.store, [...ownFamily, nestedBot(WORKER_ID)], []),
+    );
+    const choice = within(confirm).getByRole("checkbox", {
+      name: "Also delete all 2 nested agents",
+    });
+    expect(choice.getAttribute("aria-checked")).toBe("false");
+    expect(
+      within(confirm).getByRole("button", { name: "Delete thread" }),
+    ).toBeTruthy();
+    expect(mounted.deletes).toEqual([]);
+  });
+
+  it("stops before the thread and shows the new worker when one arrives during deletion", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    const release = mounted.hold(WORKER_ID);
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Delete both" }),
+    );
+    await waitFor(() => expect(mounted.deletes).toEqual([WORKER_ID]));
+    const late = newChat(THREAD_ID);
+    act(() => seedTask(mounted.store, [...ownFamily, late], []));
+    release();
+    expect((await within(confirm).findByRole("alert")).textContent).toContain(
+      "Deleted 1 of 2 agents; stopped at “Changelog thread”",
+    );
+    expect(mounted.deletes).toEqual([WORKER_ID]);
+    act(() =>
+      seedTask(
+        mounted.store,
+        [...ownFamily.filter((chat) => chat.id !== WORKER_ID), late],
+        [],
+      ),
+    );
+    expect(within(confirm).getByText(/the worker "New helper"/)).toBeTruthy();
+    expect(within(confirm).queryByRole("checkbox")).toBeNull();
+  });
 });
 
 describe("a bot's Delete bot", () => {
@@ -1635,8 +1884,6 @@ describe("a bot's Delete bot", () => {
               open
               onOpenChange={() => undefined}
               title='Delete agent "Changelog thread"?'
-              description="It is deleted for good."
-              cascadeSummary={null}
               actionLabel="Delete"
               isPending={false}
               blockedReason={null}

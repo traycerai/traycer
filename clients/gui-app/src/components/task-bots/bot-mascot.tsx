@@ -10,6 +10,7 @@ import {
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { useTaskSpriteSheet } from "@/components/task-bots/use-task-sprite-sheet-source";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useBotAppearance } from "@/lib/task-bots/bot-appearance";
 import {
   chatMascot,
   chatMascotColor,
@@ -20,7 +21,8 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /**
  * A bot's mascot, at tab size unless `size` says otherwise. `appearance`
- * null draws the figure the chat id itself determines. A bot whose look names
+ * null draws the figure the chat id itself determines, or the plain one for
+ * the assistant task's bot. A bot whose look names
  * a sheet icon draws that icon once the sheet's image is held, and the mascot
  * until then or when the sheet has no such cell. `taskId` is the bot's task
  * where the caller knows it; `null` takes the surrounding open task's.
@@ -31,21 +33,24 @@ export function BotMascot(props: {
   readonly taskId: string | null;
   readonly size?: BotMascotSize;
 }): ReactElement {
-  const icon = props.appearance?.sprite ?? null;
+  const sessionTaskId = useMaybeOpenEpicHandle()?.epicId ?? null;
+  const taskId = props.taskId ?? sessionTaskId;
+  const appearance = useBotAppearance(taskId, props.appearance);
+  const icon = appearance?.sprite ?? null;
   if (icon !== null) {
     return (
       <SpriteBotMascot
         chatId={props.chatId}
-        appearance={props.appearance}
+        appearance={appearance}
         icon={icon}
-        taskId={props.taskId}
+        taskId={taskId}
         size={props.size ?? "xs"}
       />
     );
   }
   return (
     <BotMascotFrame
-      mascot={chatMascot(props.chatId, props.appearance)}
+      mascot={chatMascot(props.chatId, appearance)}
       pose={MASCOT_AT_REST}
       size={props.size ?? "xs"}
       sprite={null}
@@ -62,11 +67,7 @@ function SpriteBotMascot(props: {
   readonly taskId: string | null;
   readonly size: BotMascotSize;
 }): ReactElement {
-  const sessionTaskId = useMaybeOpenEpicHandle()?.epicId ?? null;
-  const sheet = useTaskSpriteSheet(
-    props.taskId ?? sessionTaskId,
-    props.icon.sheet,
-  );
+  const sheet = useTaskSpriteSheet(props.taskId, props.icon.sheet);
   const crop =
     sheet === null
       ? null

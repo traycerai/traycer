@@ -5,6 +5,7 @@ import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import { transformWithOxc } from "vite";
+import { compiledReadProblems } from "./vite/compiled-reads";
 import { defineConfig } from "vitest/config";
 import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 
@@ -131,8 +132,9 @@ const MAX_TEST_WORKERS = Math.min(
 // `workspace-file-tile`, `split-slot-chooser`, `resource-monitor-popover`,
 // `sidebar-artwork` and `dock-modes` read the same kind of source and are
 // correct as they stand; their cases hold that once they run compiled.
+// Keep the subscribed render inputs and the guard probe on the same transform.
 const REACT_COMPILER_REGRESSION_FILES =
-  /[/\\](?:composer-prompt-editor|use-traycer-reference-open|use-comment-target-stands|use-epic-index-(?:question|selection-summary|subtree-descendants)|use-workspace-file-list-subscription|shared-stream-subscription|use-header-tabs|use-header-tab-appearance|use-pr-(?:list|detail)-subscription|auth-brand-splash|auth-landing-page|use-auth-splash-cover|relative-time|routing-card|use-environment-members-query|use-git-list-changed-files-subscription|workspace-file-tile|worktrees-enrichment|use-worktree-task-titles|teardown-agent-names|resource-monitor-popover|use-comm-graph-jump|comm-graph-agent-detail-surface|top-level-tab-host|split-slot-chooser|landing-terminal-tile|use-terminal-tile-bootstrap|use-host-terminal-bootstrap|terminal-tile|use-diff-highlight-ready|composer\.source|command-palette|sidebar-artwork|dock-modes|use-host-client-for|use-host-stream-client-for|use-providers-login-ownership|epic-tab-existence-reconciler|chat-routing-menu|tab-appearance-menu|chat-accumulated-changes-panel|chat-pinned-stack|react-compiler-harness-probe|chat-serving-witness|sandbox-tile-state-frame|code-block|use-chat-migration-run|use-sandbox-list-query|use-sandbox-resources-query|use-sandbox-settings-status|pending-sandbox-sends|new-conversation-modal|use-host-scope|deferred-component|deferred-pages|use-artifact-tab-answer|use-index-artifact-content|use-confirmed-artifact-row|use-artifact-pin|use-artifact-card-facts)\.(?:ts|tsx)$/;
+  /[/\\](?:terminal-palette|terminal-theme|terminal-theme-hint|use-pool-tier|secrets-settings-panel|draft-surface-provider|message-bot-button|draft-new-route-components|bot-connector-settings-read|use-fenced-catalog|canvas-comments|canvas-outlines|diff-content-primitive|diff-worker-pool-provider|workspace-file-renderer|composer-prompt-editor|use-traycer-reference-open|use-comment-target-stands|use-epic-index-(?:question|selection-summary|subtree-descendants)|use-workspace-file-list-subscription|shared-stream-subscription|use-header-tabs|use-header-tab-appearance|use-pr-(?:list|detail)-subscription|auth-brand-splash|auth-landing-page|use-auth-splash-cover|relative-time|routing-card|use-environment-members-query|use-git-list-changed-files-subscription|workspace-file-tile|worktrees-enrichment|use-worktree-task-titles|teardown-agent-names|resource-monitor-popover|use-comm-graph-jump|comm-graph-agent-detail-surface|top-level-tab-host|split-slot-chooser|landing-terminal-tile|use-terminal-tile-bootstrap|use-host-terminal-bootstrap|terminal-tile|use-diff-highlight-ready|composer\.source|command-palette|sidebar-artwork|dock-modes|use-host-client-for|use-host-stream-client-for|use-providers-login-ownership|epic-tab-existence-reconciler|chat-routing-menu|tab-appearance-menu|chat-accumulated-changes-panel|chat-pinned-stack|react-compiler-harness-probe|chat-serving-witness|sandbox-tile-state-frame|code-block|use-chat-migration-run|use-sandbox-list-query|use-sandbox-resources-query|use-sandbox-settings-status|pending-sandbox-sends|new-conversation-modal|use-host-scope|deferred-component|deferred-pages|use-artifact-tab-answer|use-index-artifact-content|use-confirmed-artifact-row|use-artifact-pin|use-artifact-card-facts)\.(?:ts|tsx)$/;
 
 // The compiler runs after the JSX transform, and the suite's transform is the
 // development one: `jsxDEV(..., this)` passes `this`, the compiler bails on
@@ -143,18 +145,16 @@ const REACT_COMPILER_REGRESSION_FILES =
 // anything else touches them; the rest of the suite keeps development JSX.
 // `react-compiler-harness.test.tsx` fails if a listed component stops compiling.
 export function compiledAsShipped(files: RegExp[]) {
+  const sources = new Map<string, string>();
   return [
     {
       name: "traycer:shipped-jsx-for-compiled-files",
       enforce: "pre" as const,
       async transform(code: string, id: string) {
         const file = id.split("?")[0];
-        if (
-          !file.endsWith(".tsx") ||
-          !files.some((pattern) => pattern.test(file))
-        ) {
-          return null;
-        }
+        if (!files.some((pattern) => pattern.test(file))) return null;
+        if (file === id) sources.set(id, code);
+        if (!file.endsWith(".tsx")) return null;
         const result = await transformWithOxc(code, file, {
           jsx: { runtime: "automatic", development: false },
         });
@@ -164,6 +164,32 @@ export function compiledAsShipped(files: RegExp[]) {
     babel({ include: files, presets: [reactCompilerPreset()] }).then(
       (plugin) => ({ ...plugin, enforce: "post" as const }),
     ),
+    {
+      name: "traycer:compiled-reads",
+      enforce: "post" as const,
+      transform(code: string, id: string) {
+        if (!files.some((pattern) => pattern.test(id))) return null;
+        const source = sources.get(id) ?? "";
+        sources.delete(id);
+        const problems = compiledReadProblems(id, code, source);
+        if (id.endsWith("/react-compiler-harness-probe.tsx")) {
+          if (
+            problems.length !== 2 ||
+            !problems.includes("StaleHostProbe: discarded useProbeVersion") ||
+            !problems.includes("StaleHostProbe: cached active host")
+          ) {
+            throw new Error("The compiler guard missed its stale render probe");
+          }
+          return null;
+        }
+        if (problems.length) {
+          throw new Error(
+            `Pass the subscribed value into the render calculation in ${id}: ${problems.join(", ")}`,
+          );
+        }
+        return null;
+      },
+    },
   ];
 }
 

@@ -68,6 +68,9 @@ export const MermaidNode = Node.create({
         tag: "pre",
         getAttrs: (node): false | Record<string, string> => {
           if (!(node instanceof HTMLElement)) return false;
+          // Let the code block reader handle partial source selections.
+          if (node.getAttribute("data-pm-slice")?.startsWith("1 1 "))
+            return false;
           const codeEl = node.querySelector("code");
           if (codeEl === null) return false;
           const cls = codeEl.getAttribute("class") ?? "";

@@ -770,6 +770,23 @@ describe("<UserMessageBody /> agent messages", () => {
     });
   });
 
+  it("updates Show more when the same message changes text before a resize notification", () => {
+    const prompt = (content: string) => (
+      <UserMessageBody
+        actions={null}
+        message={{ ...plainUserMessage(content), structuredContent: null }}
+      />
+    );
+    const { rerender } = render(prompt("Short"));
+    withOverflowingContent(() => {
+      rerender(prompt("A much longer replacement."));
+      screen.getByRole("button", { name: "Show more" });
+    });
+
+    rerender(prompt("Short again"));
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
   it("opens a folded prompt for a find match, until Show less closes it", () => {
     const message = plainUserMessage("A very tall prompt.");
     let forceOpen: ForceOpen | null = null;

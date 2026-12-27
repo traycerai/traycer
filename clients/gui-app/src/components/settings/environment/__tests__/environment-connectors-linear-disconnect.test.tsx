@@ -49,7 +49,6 @@ async function ask(
   const mounted = prepareLinearPage(viewer, {
     state: typeof signIn === "string" ? LINEAR_CONNECTED : signIn,
     bots,
-    unnamed: { kind: "none", canChange: true },
   });
   if (signIn === "a pasted key")
     mounted.harness.cloudResponses.set(
@@ -214,7 +213,6 @@ describe("Linear's Disconnect question", () => {
       const mounted = prepareLinearPage("team", {
         state: LINEAR_TEAM_REMOVED,
         bots: SEVERAL,
-        unnamed: { kind: "none", canChange: true },
       });
       const { harness, environmentPath } = mounted;
       const service = linearReported("env-a", LINEAR_TEAM_REMOVED, false);
@@ -319,7 +317,6 @@ async function askWithSecret(viewer: Viewer, { owned, bots }: PastedSecret) {
   const mounted = prepareLinearPage(viewer, {
     state: { ...LINEAR_CONNECTED, status: bots },
     bots: SEVERAL,
-    unnamed: { kind: "none", canChange: true },
   });
   const { environmentPath, harness } = mounted;
   const name = owned ? `${SERVER_PREFIX}TOKEN` : "Linear token";

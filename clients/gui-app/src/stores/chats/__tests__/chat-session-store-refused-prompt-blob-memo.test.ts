@@ -100,6 +100,7 @@ const HASH_ONLY_CONTENT: JsonContent = {
 
 vi.mock("@/lib/composer/landing-image-store", () => ({
   onLandingImagesDeleted: vi.fn(),
+  sessionImageBytes: () => null,
   getImageBytes: (hash: string) =>
     Promise.resolve(hash === SHA256 ? IMAGE_BYTES : undefined),
   startImageRestore: () => ({

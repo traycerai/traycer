@@ -65,8 +65,7 @@ vi.mock("@/stores/auth/auth-store", () => ({
   ),
 }));
 vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
-  subscribeDesktopRestoredRoute: () => () => undefined,
-  desktopRestoredRouteRevision: () => 0,
+  subscribePendingLandingStart: () => () => undefined,
   desktopPendingLandingStartAdmission: () =>
     navigationMock.canStart ? 1 : null,
   noteDesktopStartupNavigation: () => {

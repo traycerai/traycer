@@ -1637,6 +1637,8 @@ function UserMessageDisplayView({
   const held = useHeldSend(message.id);
   const unsent = useUnsentSend(message.id);
   const status = bubbleStatus(message, actions, held, unsent);
+  // A replacement can cross the clamp in the same row. Waiting for
+  // ResizeObserver would paint the new text with the old disclosure.
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -1658,7 +1660,7 @@ function UserMessageDisplayView({
       observer.disconnect();
       fonts?.removeEventListener("loadingdone", check);
     };
-  }, [timesShown, batch]);
+  }, [timesShown, batch, message.content, message.structuredContent]);
 
   const displayContent = useMemo(() => {
     const content = userMessageDisplayContent(message);

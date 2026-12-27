@@ -35,9 +35,6 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => false,
 }));
-vi.mock("@/components/onboarding/getting-started-checklist", () => ({
-  useGettingStartedGuideIsComplete: () => true,
-}));
 vi.mock("@/components/settings/settings-modal-content", async () => {
   const { usePersonalHostScope } =
     await import("@/components/settings/host-scope/use-host-scope");

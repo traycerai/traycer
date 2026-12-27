@@ -122,7 +122,8 @@ copy come from `getting-started-settings.definitions.ts`, like any other
 searchable setting. A person with a migrated task has one more card, "What
 changed in old tasks", which opens an example of the lesson and holds the
 "Don't show for migrated tasks" tick. It is no step, so it is in neither
-number, and it keeps the page in the sidebar when every step is done.
+number. The page stays in the sidebar when every step is done, because it is
+also where the What's new tour is opened again.
 
 The first-task guide draws a nonmodal coachmark: no overlay or focus trap, and
 nested pickers pause it. In a modal it portals inside that modal.
@@ -996,10 +997,12 @@ limits (with its own Refresh usage limits control) share one **Profiles** card
 (matching the host panel), scoped only to the chosen profile. **Profiles & Limits** omits
 the next-run executable line (which lives on **CLI & Args**) and neither it nor the
 provider header renders a separate reporting-host selector or `as reported by` suffix. The picker lists environment profiles first, with the names of the
-computers that use each account as their local sign-in. Other local sign-ins
-appear below. A confirmed signed-out computer shows **Sign in on <computer>**
-when it has no enabled profile covering it. The action starts browser or
-terminal sign-in for that computer. On Personal, **Add a profile** and
+computers that use each account as their local sign-in, and no other local
+sign-in. On Personal and teams alike, **Choose host** opens the computer's own
+**Local sign-in** section: the account's email, plan and usage limits, **Sign in**
+while it is signed out with no enabled profile covering it, and the switch that
+lets agents use it. A chat's **Sign in** still starts that computer's browser or terminal
+sign-in on the Environment view. On Personal, **Add a profile** and
 **Sign in again** run on the computer the page is reading.
 A previously read offline
 computer still shows its last report. The app keeps validated reports in

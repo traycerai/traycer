@@ -832,6 +832,37 @@ describe("a resent message refused for its missing image", () => {
 });
 
 describe("chat session store - hash-only refusal (T5)", () => {
+  it("previews the crop sent on the wire and releases it on chat close", async () => {
+    const { chatPictureScope, withSentPictures } =
+      await import("@/lib/attachments/sent-chat-pictures");
+    const { bytesToBase64 } = await import("@/lib/composer/image-base64");
+    const crop = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 2]);
+    const cropHash = await imageHash(crop);
+    const hash = await seedConfirmedImage();
+    harness = createHarness();
+    emitOwnerSnapshot(harness.callbacks(), []);
+    sendMessageWithContent(
+      harness,
+      contentWithCropAtom(hash, bytesToBase64(crop)),
+      hashOnlyContent(hash),
+    );
+    const source = withSentPictures({
+      scopeKey: chatPictureScope({
+        hostId: HOST_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+      }),
+      fetch: () => Promise.reject(new Error("missing")),
+    });
+    const read = () => source.fetch(cropHash, new AbortController().signal);
+    await expect(read()).resolves.toEqual({
+      bytes: crop,
+      mediaType: "image/png",
+    });
+    harness.handle.dispose();
+    await expect(read()).rejects.toThrow("missing");
+  });
+
   it("a rejected hash-only send invalidates the memo and retries inline exactly once, silently", async () => {
     // Pre-T5: `onActionAck` had no hash-only fork at all, so a
     // `MISSING_ATTACHMENT_BYTES` rejection fell straight to the ordinary
