@@ -454,7 +454,7 @@ function IndexedHtmlTile(props: {
   const latest = answered || gap.continuing;
   const live = useMemo(
     () =>
-      !latest || served === null || capturedAt === null
+      !latest || served === null
         ? null
         : {
             manifest: { files: served.manifest.files, capturedAt },
