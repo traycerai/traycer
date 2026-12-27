@@ -47,7 +47,7 @@ export interface DiscordRow {
   /** A press is on its way, so no other may start. */
   readonly busy: boolean;
   readonly press: (press: DiscordPress) => void;
-  /** Adds the bot under another name than its own. */
+  /** Gives the bot another name in the server than its own. */
   readonly addAs: (name: string) => void;
   /** Resolves once it is over: whether what was to end has ended. */
   readonly leave: () => Promise<boolean>;
@@ -227,6 +227,7 @@ function DiscordRowBelow(
       <NameInDiscord
         key={suggestedName}
         suggested={suggestedName}
+        action={row.state.renames ? "Rename" : "Add"}
         locked={props.locked || row.busy}
         onAdd={row.addAs}
       />
@@ -252,6 +253,7 @@ function DiscordRowBelow(
 /** Another name for a bot whose own a server already has. */
 function NameInDiscord(props: {
   readonly suggested: string;
+  readonly action: "Add" | "Rename";
   readonly locked: boolean;
   readonly onAdd: (name: string) => void;
 }): ReactNode {
@@ -280,7 +282,7 @@ function NameInDiscord(props: {
           onChange={(event) => setName(event.target.value)}
         />
         <Button type="submit" disabled={props.locked || typed === ""}>
-          Add
+          {props.action}
         </Button>
       </div>
     </form>

@@ -28,6 +28,7 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import type { DiscordServersResponse } from "@traycer/protocol/environment/connector-discord-bots";
 import type {
   DeleteChatRequest,
   RenameChatRequest,
@@ -40,7 +41,10 @@ import { useCloudChatDeletions } from "@/lib/chats/cloud-chat-deletions";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
-import { useRecentBotRename } from "@/stores/task-bots/bot-rename-store";
+import {
+  useBotRenameStore,
+  useRecentBotRename,
+} from "@/stores/task-bots/bot-rename-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -73,7 +77,7 @@ import {
   useListedSandboxStatesStore,
 } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { botConnectorQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import {
   recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
@@ -160,6 +164,7 @@ interface RoutingFixture {
    */
   holdDeleteChat: Promise<unknown> | null;
   failDeleteChatId: string | null;
+  failRenameChatId: string | null;
   refusedDeleteId: string | null;
   requestedDeleteChatId: string | null;
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
@@ -243,11 +248,13 @@ function createRoutingFixture(): RoutingFixture {
   const mutable: {
     holdDeleteChat: Promise<unknown> | null;
     failDeleteChatId: string | null;
+    failRenameChatId: string | null;
     refusedDeleteId: string | null;
     requestedDeleteChatId: string | null;
   } = {
     holdDeleteChat: null,
     failDeleteChatId: null,
+    failRenameChatId: null,
     refusedDeleteId: null,
     requestedDeleteChatId: null,
   };
@@ -299,6 +306,9 @@ function createRoutingFixture(): RoutingFixture {
       "epic.renameChat": (request: RenameChatRequest) => {
         const hostId = lastCallHost(messengerRef.current ?? messenger);
         renameChatCalls.push({ hostId, params: request });
+        if (request.chatId === mutable.failRenameChatId) {
+          throw new Error("chat rename failed");
+        }
         const target =
           hostId === REMOTE.hostId
             ? remoteRecords.find((row) => row.chatId === request.chatId)
@@ -425,6 +435,12 @@ function createRoutingFixture(): RoutingFixture {
     set failDeleteChatId(value: string | null) {
       mutable.failDeleteChatId = value;
     },
+    get failRenameChatId() {
+      return mutable.failRenameChatId;
+    },
+    set failRenameChatId(value: string | null) {
+      mutable.failRenameChatId = value;
+    },
     get refusedDeleteId() {
       return mutable.refusedDeleteId;
     },
@@ -467,12 +483,54 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  useBotRenameStore.setState({ renames: new Map(), namedSince: new Map() });
   fixture.dispose();
   __resetAgentActivityStoreForTests();
   useSelectionAuthorityStore.getState().reset();
   resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
 });
+
+function discordServersFor(
+  botChatId: string,
+  name: string,
+): DiscordServersResponse {
+  return {
+    environmentId: "env-1",
+    servers: [
+      {
+        serverId: "1",
+        name: "Alpha",
+        state: "connected",
+        install: {
+          installKey: "discord-install",
+          ownershipGeneration: "55555555-5555-4555-8555-555555555555",
+          credentialRevision: 1,
+        },
+        openUrl: "https://discord.com/channels/1",
+        reconnectingSince: null,
+        answersAsTraycer: false,
+        bots: [
+          {
+            taskId: EPIC_ID,
+            botOwnerKey: "bot-owner",
+            botChatId,
+            id: botChatId,
+            title: name,
+            canEdit: true,
+            state: "live",
+            name,
+            refusal: null,
+          },
+        ],
+        botCount: 1,
+      },
+    ],
+    waiting: [],
+    readsAllMessages: true,
+  };
+}
 
 function seedRemoteChat(): void {
   const remoteRow = record({
@@ -618,6 +676,116 @@ async function settleViewerList(): Promise<void> {
 }
 
 describe("useEpicRenameChat routing", () => {
+  it("invalidates only Discord lists that contain the renamed bot", async () => {
+    seedLocalChat();
+    const { result } = renderHook(() => useEpicRenameChat(), {
+      wrapper: fixture.wrapper,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const discordScope = {
+      client: {},
+      signIn: { identity: VIEWER_ID, session: 1 },
+    };
+    const discordQueryKey = botConnectorQueryKeys.discord(discordScope, {
+      taskId: EPIC_ID,
+      botOwnerKey: "bot-owner",
+      botChatId: LOCAL_CHAT_ID,
+    });
+    const otherDiscordQueryKey = botConnectorQueryKeys.discord(discordScope, {
+      taskId: EPIC_ID,
+      botOwnerKey: "bot-owner",
+      botChatId: "other-bot",
+    });
+    fixture.queryClient.setQueryData(
+      discordQueryKey,
+      discordServersFor(LOCAL_CHAT_ID, "Triage Bot"),
+    );
+    fixture.queryClient.setQueryData(
+      otherDiscordQueryKey,
+      discordServersFor("other-bot", "Other Bot"),
+    );
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    expect(
+      fixture.queryClient.getQueryState(otherDiscordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    vi.useFakeTimers();
+    const request = {
+      epicId: EPIC_ID,
+      chatId: LOCAL_CHAT_ID,
+      title: "Renamed locally",
+      hostId: LOCAL.hostId,
+    };
+
+    await act(async () => {
+      await result.current.mutateAsync(request);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_999);
+    });
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(true);
+    expect(
+      fixture.queryClient.getQueryState(otherDiscordQueryKey)?.isInvalidated,
+    ).toBe(false);
+  });
+
+  it("does not start Discord's delayed rereads after a failed rename", async () => {
+    seedLocalChat();
+    fixture.failRenameChatId = LOCAL_CHAT_ID;
+    const { result } = renderHook(() => useEpicRenameChat(), {
+      wrapper: fixture.wrapper,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const discordQueryKey = botConnectorQueryKeys.discord(
+      {
+        client: {},
+        signIn: { identity: VIEWER_ID, session: 1 },
+      },
+      {
+        taskId: EPIC_ID,
+        botOwnerKey: "bot-owner",
+        botChatId: LOCAL_CHAT_ID,
+      },
+    );
+    fixture.queryClient.setQueryData(
+      discordQueryKey,
+      discordServersFor(LOCAL_CHAT_ID, "Triage Bot"),
+    );
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    vi.useFakeTimers();
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({
+          epicId: EPIC_ID,
+          chatId: LOCAL_CHAT_ID,
+          title: "Rejected rename",
+          hostId: LOCAL.hostId,
+        }),
+      ).rejects.toThrow("chat rename failed");
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+  });
+
   it("dispatches a same-host rename through the session client and strips hostId", async () => {
     seedLocalChat();
     const { result } = renderHook(() => useEpicRenameChat(), {
