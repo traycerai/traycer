@@ -38,6 +38,7 @@ import {
 } from "@/components/whats-new/whats-new-words";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
 import {
@@ -480,6 +481,7 @@ function Copy(props: {
   const words = wordsOf(screen, opening, props.setsUp);
   return (
     <section
+      ref={keepNoticesAbove}
       className={cn(
         "whats-new-copy",
         screen === "intro" && "whats-new-copy-big",

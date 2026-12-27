@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { SetupStep } from "@/components/whats-new/building/scene";
 import type { TourSetup } from "@/components/whats-new/tour-setup";
 import { SETUP } from "@/components/whats-new/whats-new-words";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { cn } from "@/lib/utils";
 
 /** The ground floor while this computer is set up: a panel, and its words. */
@@ -29,7 +30,10 @@ export function WhatsNewSetup(props: {
       >
         {setup.panels[step]}
       </div>
-      <section className="whats-new-copy whats-new-copy-floor">
+      <section
+        ref={keepNoticesAbove}
+        className="whats-new-copy whats-new-copy-floor"
+      >
         <div className="whats-new-now">
           <span className="whats-new-label">{words.label}</span>
           <h1 ref={headingRef} tabIndex={-1}>
