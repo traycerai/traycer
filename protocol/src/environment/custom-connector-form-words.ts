@@ -177,7 +177,7 @@ export function signInStatus(
   };
 }
 
-/** Whether a sandbox can send headers to this address. */
+/** Whether a sandbox can send headers to this web address. */
 function takesHeadersInSandbox(address: string): boolean {
   const { protocol, username, password, hash } = new URL(address);
   return (
@@ -185,17 +185,25 @@ function takesHeadersInSandbox(address: string): boolean {
   );
 }
 
-/** A team's key and headers never reach a computer. A sandbox sends
- * headers only to some addresses, but sends the default key to any. */
-function signInReach(form: CustomConnectorForm, team: boolean) {
+/** Whether a sandbox can send this sign-in. It sends headers only to some
+ * addresses, the default key to any, and neither to a server on a computer. */
+function sandboxSends(form: CustomConnectorForm): boolean {
   const { target, signIn } = form;
-  if (signIn !== "key" && signIn !== "none") return "both";
   const hasHeaders = form.headers.length > 0;
-  const computers = !team || (signIn === "none" && !hasHeaders);
-  const sandboxes =
-    target?.kind !== "web" ||
-    !(hasHeaders || (signIn === "key" && savedKeyHeader(form) !== null)) ||
-    takesHeadersInSandbox(target.url);
+  if (target?.kind !== "web" || (signIn !== "key" && !hasHeaders)) return true;
+  if (target.check.kind === "local") return false;
+  return (
+    (!hasHeaders && savedKeyHeader(form) === null) ||
+    takesHeadersInSandbox(target.url)
+  );
+}
+
+/** Where the sign-in works. A team's key and headers never reach a computer. */
+function signInReach(form: CustomConnectorForm, team: boolean) {
+  const { signIn } = form;
+  if (signIn !== "key" && signIn !== "none") return "both";
+  const computers = !team || (signIn === "none" && form.headers.length === 0);
+  const sandboxes = sandboxSends(form);
   if (computers) return sandboxes ? "both" : "computers";
   return sandboxes ? "sandboxes" : "neither";
 }
