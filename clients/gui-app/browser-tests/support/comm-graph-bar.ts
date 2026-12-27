@@ -93,6 +93,7 @@ export async function readTimeAndLive(page: Page): Promise<TimeAndLive> {
       .filter((icon) => icon !== "none");
     return {
       isTimeWhole:
+        time.checkVisibility({ visibilityProperty: true }) &&
         timeBox.width > 0 &&
         seen.width >= timeBox.width - 0.1 &&
         seen.height >= timeBox.height - 1 &&
