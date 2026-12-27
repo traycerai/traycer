@@ -17,6 +17,7 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { TelegramNotice } from "@traycer/protocol/environment/connector-telegram";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import type {
   BotTelegram,
@@ -33,6 +34,7 @@ import { isMobileApp } from "@/lib/mobile-app";
 import { ChannelSwitch, ChannelTitle } from "./channel-row";
 import { BotListeningPanel } from "./listening/bot-listening-panel";
 import { useBotListening } from "./listening/use-bot-listening";
+import { useServiceNameEditor } from "./service-name-dialog";
 import {
   ServiceRow,
   ServiceRowActions,
@@ -150,22 +152,61 @@ interface RowProps {
   readonly leave: (then: () => void) => void;
 }
 
+interface TelegramRowProps extends RowProps {
+  readonly standing: Exclude<TelegramStanding, { readonly kind: "none" }>;
+  readonly press: TelegramCodePress;
+}
+
+function useTelegramName(
+  props: TelegramRowProps,
+  notice: TelegramNotice | null,
+) {
+  const { locked, standing, telegram } = props;
+  const phone = useBotEditorSheet();
+  const editor = useServiceNameEditor({
+    bot: props.bot,
+    provider: "telegram",
+    installKey:
+      standing.kind === "connected" && telegram.canEdit && !props.removalsOnly
+        ? standing.installKey
+        : null,
+    disabled: locked || telegram.busy,
+    onConnect: () => props.leave(() => props.press.press(false)),
+  });
+  const handle = standing.kind === "connected" ? `@${standing.username}` : "";
+  const name = editor.name?.name;
+  const username =
+    name && notice === null && !editor.pending ? (
+      <TelegramUsername handle={handle} phone={phone} />
+    ) : null;
+
+  const status: ServiceRowStatus =
+    editor.pending ??
+    (notice === null
+      ? {
+          text: name ?? handle,
+          tone: "plain",
+          suffix: phone ? null : username,
+        }
+      : noticeStatus(notice));
+  return { editor, handle, name, status, below: phone ? username : null };
+}
+
 /**
  * Telegram's row, from the first press until it is removed. It is one row
  * throughout, so that its status line is heard as it changes.
  */
-export function TelegramRow(
-  props: RowProps & {
-    readonly standing: Exclude<TelegramStanding, { readonly kind: "none" }>;
-    readonly press: TelegramCodePress;
-  },
-): ReactNode {
+export function TelegramRow(props: TelegramRowProps): ReactNode {
   const { locked, standing, telegram } = props;
   const [scan, setScan] = useState<Scan | null>(null);
   // It answers there: neither switched off nor left without its computer.
   const live =
     standing.kind === "connected" && standing.enabled && !props.removalsOnly;
   const notice = live ? noticeFor(telegram) : null;
+  const { editor, handle, name, status, below } = useTelegramName(
+    props,
+    notice,
+  );
   const listening = useBotListening({
     bot: props.bot,
     provider: "telegram",
@@ -202,15 +243,19 @@ export function TelegramRow(
   return (
     <ServiceRow
       provider="telegram"
-      status={
-        notice === null
-          ? { text: `@${standing.username}`, tone: "plain" }
-          : noticeStatus(notice)
+      status={status}
+      below={
+        <>
+          {below}
+          {editor.refusal}
+        </>
       }
       menu={listening.menu}
     >
+      {editor.dialog}
       <ConnectedControls
         {...props}
+        rename={editor.actions}
         connected={standing}
         live={live}
         notice={notice}
@@ -223,14 +268,45 @@ export function TelegramRow(
       {listening.panel === null ? null : (
         <BotListeningPanel
           {...listening.panel}
-          about={{ name: props.botName, handle: `@${standing.username}` }}
+          about={{ name: name ?? props.botName, handle }}
         />
       )}
     </ServiceRow>
   );
 }
 
+function TelegramUsername({
+  handle,
+  phone,
+}: {
+  readonly handle: string;
+  readonly phone: boolean;
+}): ReactNode {
+  const clipboard = useClipboardCopy({
+    resetMs: 0,
+    onSuccess: () => toast.success("Copied"),
+    onError: () => toast.error("Couldn’t copy. Try again."),
+  });
+  return (
+    <span className="flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground sm:text-ui-sm">
+      {phone ? null : <span> · </span>}
+      <span className="min-w-0 wrap-anywhere">{handle}</span>
+      <Button
+        type="button"
+        variant="muted"
+        size={phone ? "icon-sm-touch" : "icon-xs"}
+        className="relative"
+        aria-label={`Copy ${handle}`}
+        onClick={() => clipboard.copy(handle)}
+      >
+        <Copy aria-hidden />
+      </Button>
+    </span>
+  );
+}
+
 interface ConnectedProps extends RowProps {
+  readonly rename: readonly ServiceRowAction[];
   readonly connected: Connected;
   readonly live: boolean;
 }
@@ -344,6 +420,7 @@ function EditorControls(
               clipboard.copy(connected.openLink),
             ),
             ...(live ? [{ ...add, external: true }] : []),
+            ...props.rename,
             {
               ...rowAction(Trash2, "Remove", () => setQuestion("asked")),
               destructive: true,

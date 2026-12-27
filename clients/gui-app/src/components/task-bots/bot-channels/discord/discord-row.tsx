@@ -15,7 +15,12 @@ import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import type { ChannelRowMenu } from "../channel-row";
 import { BotListeningPanel } from "../listening/bot-listening-panel";
 import { useBotListening } from "../listening/use-bot-listening";
-import { ServiceRow, ServiceRowActions } from "../service-row";
+import {
+  ServiceRow,
+  ServiceRowActions,
+  type ServiceRowAction,
+} from "../service-row";
+import { useServiceNameEditor } from "../service-name-dialog";
 import { useCodeEntry } from "../use-slack-row";
 import {
   DISCORD_NAME_LIMIT,
@@ -86,7 +91,7 @@ export function DiscordChannel(
   });
   return (
     <>
-      <DiscordServiceRow {...shown} menu={listening.menu} />
+      <DiscordServiceRow {...shown} bot={bot} menu={listening.menu} />
       {listening.panel === null ? null : (
         <BotListeningPanel {...listening.panel} />
       )}
@@ -96,12 +101,20 @@ export function DiscordChannel(
 
 function DiscordServiceRow(
   props: DiscordRowProps & {
+    readonly bot: ConnectorBotKey;
     /** Opens what the bot listens to there. */
     readonly menu: ChannelRowMenu | null;
   },
 ): ReactNode {
   const { row } = props;
   const { state } = row;
+  const editor = useServiceNameEditor({
+    bot: props.bot,
+    provider: "discord",
+    installKey: state.menu ? (row.hears?.installKey ?? null) : null,
+    disabled: props.locked || row.busy,
+    onConnect: () => row.press("add"),
+  });
   const phone = useBotEditorSheet();
   const code = useCodeEntry(state.attempt);
   const buttons = <DiscordRowButtons {...props} onEnterCode={code.open} />;
@@ -111,12 +124,13 @@ function DiscordServiceRow(
     <ServiceRow
       provider="discord"
       status={
-        phone &&
+        editor.pending ??
+        (phone &&
         state.status.tone === "plain" &&
         state.button?.press === "open" &&
         row.server !== null
           ? { ...state.status, text: row.server }
-          : state.status
+          : state.status)
       }
       menu={props.menu}
       below={
@@ -132,7 +146,8 @@ function DiscordServiceRow(
         {code.view === null ? (
           <>
             {beside ? buttons : null}
-            <DiscordRowEnd {...props} />
+            <DiscordRowEnd {...props} rename={editor.actions} />
+            {editor.dialog}
           </>
         ) : null}
       </div>
@@ -273,7 +288,11 @@ function NameInDiscord(props: {
 }
 
 /** The row's "⋯" and ✕. */
-function DiscordRowEnd(props: DiscordRowProps): ReactNode {
+function DiscordRowEnd(
+  props: DiscordRowProps & {
+    readonly rename: readonly ServiceRowAction[];
+  },
+): ReactNode {
   const { botName, removeLocked, row } = props;
   const { menu, leaves } = row.state;
   const phone = useBotEditorSheet();
@@ -302,6 +321,7 @@ function DiscordRowEnd(props: DiscordRowProps): ReactNode {
               disabled: props.locked || row.busy,
               onSelect: () => row.anotherServer(menuButton()),
             },
+            ...props.rename,
             {
               icon: null,
               label: "Remove from Discord",

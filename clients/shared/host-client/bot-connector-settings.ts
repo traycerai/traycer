@@ -3,6 +3,13 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  connectorServiceNameQuerySchema,
+  connectorServiceNameRefusalSchema,
+  connectorServiceNameResponseReaderSchema,
+  connectorServiceNameUpdateSchema,
+  type ConnectorServiceName,
+} from "@traycer/protocol/environment/connector-service-name";
+import {
   CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY,
   CONNECTOR_FAILED_SERVICES_CAPABILITY,
   CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
@@ -453,6 +460,14 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     bot: connectorBotKeySchema,
   }),
   z.strictObject({
+    op: z.literal("service-name.get"),
+    query: connectorServiceNameQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("service-name.update"),
+    write: connectorServiceNameUpdateSchema,
+  }),
+  z.strictObject({
     op: z.literal("mention-name.get"),
     query: mentionNameTarget,
   }),
@@ -788,6 +803,11 @@ export type BotConnectorSettingsAnswer =
       readonly mention: ConnectorMentionChoice | ConnectorChatMention;
     }
   | {
+      readonly op: "service-name.get";
+      readonly name: ConnectorServiceName | null;
+    }
+  | { readonly op: "service-name.update"; readonly name: ConnectorServiceName }
+  | {
       readonly op: "mention-name.get";
       readonly name: ConnectorMentionNameResponse;
     }
@@ -915,6 +935,13 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "stale" }
   | { readonly kind: "duplicate" }
   | { readonly kind: "mention_taken" }
+  | {
+      readonly kind: "service_name_refused";
+      readonly code: z.infer<typeof connectorServiceNameRefusalSchema>["code"];
+      readonly targetIndex?: number | undefined;
+      readonly retryAfterSeconds?: number | undefined;
+      readonly partial?: true | undefined;
+    }
   | { readonly kind: "binding_limit" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "place_refused"; readonly message: string }
@@ -1376,6 +1403,15 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         path: "mentions",
         query: botQuery(request.bot),
         body: null,
+      };
+    case "service-name.get":
+    case "service-name.update":
+      return {
+        root: "connector-bindings",
+        method: request.op === "service-name.get" ? "GET" : "PUT",
+        path: "service-name",
+        query: request.op === "service-name.get" ? request.query : null,
+        body: request.op === "service-name.update" ? request.write : null,
       };
     case "mention-name.get": {
       const { scopeKey, ...query } = request.query;
@@ -1898,6 +1934,11 @@ function answerOf(
         ? { op: request.op, mention: parsed.data.mention }
         : null;
     }
+    case "service-name.get":
+    case "service-name.update": {
+      const parsed = connectorServiceNameResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, name: parsed.data } : null;
+    }
     case "mention-name.get":
     case "mention-name.update": {
       const parsed = connectorMentionNameResponseSchema.safeParse(body);
@@ -2190,6 +2231,19 @@ function failureOf(
   status: number,
   body: unknown,
 ): BotConnectorSettingsFailure {
+  if (
+    request.op === "service-name.update" &&
+    status !== 401 &&
+    status !== 403
+  ) {
+    const refusal = connectorServiceNameRefusalSchema.safeParse(body);
+    if (refusal.success)
+      return {
+        kind: "service_name_refused",
+        code: refusal.data.code,
+        ...refusal.data.details,
+      };
+  }
   if ((status === 400 || status === 413) && isPictureCall(request)) {
     return { kind: "invalid" };
   }
@@ -2237,6 +2291,8 @@ function notOfferedAnswer(
     return { op: request.op, bots: null };
   if (status !== 404) return null;
   switch (request.op) {
+    case "service-name.get":
+      return { op: request.op, name: null };
     case "slack-app.get":
       return { op: request.op, slackApp: { state: "unavailable" } };
     case "jira-app.get":
