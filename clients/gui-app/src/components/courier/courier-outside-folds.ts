@@ -171,8 +171,7 @@ function addPart(walk: Walk, part: OutsidePart): void {
     walk.order.push(walk.current);
   }
   walk.current.parts.push(part);
-  if (part.arrival)
-    walk.index.arrivals.set(part.arrival.messageId, part.arrival);
+  if (part.arrival) walk.index.arrivals.set(part.arrival.messageId, part);
   if (part.post) recordDelivery(walk.index, part.post);
 }
 
@@ -519,7 +518,7 @@ function drawPreview(
   for (const preview of previews) {
     hold(preview.latest);
     hold(preview.failure);
-    hold(preview.recipient);
+    if (preview.failure?.recipient) hold(preview.failure.recipient);
   }
   // Open threads are independent of the preview limit, including jump targets.
   const threads: Loaded[] = [];
@@ -585,6 +584,21 @@ function sameDelivery(id: string, before: Delivery, now: Delivery): boolean {
   );
 }
 
+function sameAnswerTarget(
+  part: OutsidePart,
+  before: Delivery,
+  now: Delivery,
+): boolean {
+  if (part.answers === undefined) return true;
+  const prior = before.arrivals.get(part.answers);
+  const current = now.arrivals.get(part.answers);
+  if (!shallow(prior?.arrival, current?.arrival)) return false;
+  // The writer comes from the message body, even if its index entry stayed put.
+  if (part.post?.status === "failed" && prior && current)
+    return isTranscriptListRowUnchanged(prior.row, current.row);
+  return true;
+}
+
 function samePart(
   a: OutsidePart,
   b: OutsidePart,
@@ -601,10 +615,7 @@ function samePart(
   if (!shallow(a.post, b.post) || !shallow(a.arrival, b.arrival)) return false;
   if (a.arrival && !sameDelivery(a.arrival.messageId, before, now))
     return false;
-  return (
-    a.answers === undefined ||
-    shallow(before.arrivals.get(a.answers), now.arrivals.get(a.answers))
-  );
+  return sameAnswerTarget(a, before, now);
 }
 
 function reuseInterval(

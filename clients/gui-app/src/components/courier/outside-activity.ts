@@ -17,6 +17,8 @@ export interface OutsidePart {
   readonly post: OutsidePost | null;
   readonly answers: string | undefined;
   readonly send: BotSend | null;
+  /** A failed send can answer a writer on the other side of a line boundary. */
+  readonly recipient?: OutsidePart;
 }
 
 export interface Conversation {
@@ -50,7 +52,7 @@ export interface ActivityLine {
 }
 
 export interface Delivery {
-  readonly arrivals: Map<string, OutsideArrival>;
+  readonly arrivals: Map<string, OutsidePart>;
   readonly posted: Set<string>;
   readonly checking: Set<string>;
   readonly failed: Set<string>;
@@ -125,7 +127,9 @@ function noun(
 
 function partSource(part: OutsidePart, index: Delivery) {
   const target =
-    part.answers === undefined ? undefined : index.arrivals.get(part.answers);
+    part.answers === undefined
+      ? undefined
+      : index.arrivals.get(part.answers)?.arrival;
   const samePlace =
     target &&
     part.post &&
@@ -222,8 +226,14 @@ function countIncidents(
   return known.length >= arrival.count;
 }
 
-function countPost(group: Conversation, part: OutsidePart, index: Delivery) {
+function recordPart(group: Conversation, part: OutsidePart, index: Delivery) {
   const { post } = part;
+  const recipient =
+    post?.status === "failed" && part.answers !== undefined
+      ? index.arrivals.get(part.answers)
+      : undefined;
+  group.parts.push(recipient ? { ...part, recipient } : part);
+  group.at = Math.max(group.at, part.at);
   if (post?.status === "failed") group.failed++;
   if (
     post?.status === "checking" &&
@@ -243,13 +253,11 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
   let knownResolution = true;
   for (const part of parts) {
     const group = conversationFor(part, index, groups);
-    group.parts.push(part);
-    group.at = Math.max(group.at, part.at);
+    recordPart(group, part, index);
     if (group.provider) places.set(group.place, group);
     const { arrival, post } = part;
     if (post?.status === "posted") posted++;
     else postsOnly = false;
-    countPost(group, part, index);
     if (!arrival || counted.has(arrival.messageId)) continue;
     counted.add(arrival.messageId);
     if (arrival.count > 0) kinds.add(arrival.category);
@@ -341,7 +349,6 @@ export interface ActivityPreview {
   readonly group: Conversation;
   readonly latest: OutsidePart;
   readonly failure: OutsidePart | null;
-  readonly recipient: OutsidePart | null;
 }
 
 export interface ActivityCard {
@@ -364,12 +371,7 @@ function previewRow(groups: readonly Conversation[]): ActivityPreview {
   const latest = newest(messages.length ? messages : parts);
   const failed = parts.filter((part) => part.post?.status === "failed");
   const failure = failed.length ? newest(failed) : null;
-  const recipient =
-    failure?.answers === undefined
-      ? null
-      : (arrivals.find((part) => part.arrival?.messageId === failure.answers) ??
-        null);
-  return { group: groups[0], latest, failure, recipient };
+  return { group: groups[0], latest, failure };
 }
 
 function byPriority(a: ActivityPreview, b: ActivityPreview): number {

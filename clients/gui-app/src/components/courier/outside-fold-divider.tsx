@@ -272,7 +272,7 @@ function FailureActions({
 function FailureWords({
   recipient,
 }: {
-  readonly recipient: OutsidePart | null;
+  readonly recipient: OutsidePart | undefined;
 }): ReactNode {
   const sender =
     recipient?.row.kind === "hydrated"
@@ -348,7 +348,7 @@ function PlaceCard({
 }): ReactNode {
   const open = useOpenPlaceActivityTab();
   const { group, counts, rows } = card;
-  const { latest, failure, recipient } = rows[0];
+  const { latest, failure } = rows[0];
   return (
     <div className="relative flex min-w-0 flex-col gap-1.5 rounded-xl border bg-foreground/3 px-3.5 py-3 transition-colors hover:bg-foreground/6">
       <button
@@ -379,7 +379,7 @@ function PlaceCard({
       </button>
       {failure ? (
         <div className="flex min-w-0 items-center gap-2">
-          <FailureWords recipient={recipient} />
+          <FailureWords recipient={failure.recipient} />
           <FailureActions failure={failure} />
         </div>
       ) : null}
@@ -397,7 +397,7 @@ function ConversationCardRow({
   readonly expanded: boolean;
 }): ReactNode {
   const setOpen = useSetActivityGroupOpen();
-  const { latest, group, failure, recipient } = row;
+  const { latest, group, failure } = row;
   return (
     <div className="flex min-w-0 items-center gap-2">
       <button
@@ -407,7 +407,7 @@ function ConversationCardRow({
         className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.75 text-left outline-none hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11"
       >
         {failure ? (
-          <FailureWords recipient={recipient} />
+          <FailureWords recipient={failure.recipient} />
         ) : (
           <>
             <CardMessage part={latest} single />
