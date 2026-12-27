@@ -16,6 +16,7 @@ import {
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/capability-manifest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
@@ -61,7 +62,9 @@ import { createPageQueryClient } from "./page-query-client";
  * Query parameters: `kind=settings|history` (default settings),
  * `section=<SettingsSectionId>`, `theme=dark|light` (default dark), and
  * `phone=1&path=/settings` for the phone page. `window.__settingsModalOnly`
- * appears once the surface has mounted.
+ * appears once the surface has mounted. On the Skills section there is a second
+ * computer, and each provider list and its folders name a few skills, for the
+ * Installed tab and its picker.
  */
 declare global {
   interface Window {
@@ -187,6 +190,35 @@ if (VARIANT.active.section === "providers") {
   );
 }
 
+const claude = providerState("claude-code", null);
+/** A provider that lists the skills in folders, as Installed asks for them. */
+const SKILLS_PROVIDERS = providersListResponseSchema.parse({
+  providers: [
+    {
+      ...claude,
+      nativeCapabilities: {
+        ...claude.nativeCapabilities,
+        skills: {
+          actionScopes: {
+            list: ["global"],
+            add: [],
+            create: [],
+            import: [],
+            remove: [],
+          },
+        },
+      },
+    },
+  ],
+  native: null,
+});
+const SKILL_FOLDERS = ["changelog", "deploy", "release-notes"].map((name) => ({
+  name,
+  description: null,
+  path: `/Users/ada/.claude/skills/${name}`,
+  source: "provider" as const,
+}));
+
 let requestCounter = 0;
 
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -220,7 +252,14 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
-      "providers.list": () => FIXTURE_PROVIDERS,
+      "providers.list": ({ native }) => {
+        if (VARIANT.active.section !== "skills") return FIXTURE_PROVIDERS;
+        if (native === null) return SKILLS_PROVIDERS;
+        return {
+          providers: [],
+          native: { ok: true, kind: "skills", skills: SKILL_FOLDERS },
+        };
+      },
     },
   });
 
@@ -247,7 +286,15 @@ export function Providers(props: { readonly children: ReactNode }): ReactNode {
           messengerFactory={messengerFactory}
           invalidator={null}
           requestId={null}
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          remoteFetcher={() =>
+            Promise.resolve({
+              kind: "hosts",
+              entries:
+                VARIANT.active.section === "skills"
+                  ? [mockRemoteHostEntry]
+                  : [],
+            })
+          }
           fallback={<div data-fixture-runtime-fallback />}
         >
           <LazyMotion features={domAnimation}>

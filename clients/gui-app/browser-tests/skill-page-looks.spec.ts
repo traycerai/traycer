@@ -1,13 +1,14 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { boxOf } from "./support/fixtures.ts";
+import { boxOf, nextFrames } from "./support/fixtures.ts";
 import {
   openSkillsSettings,
   PERSONAL_ENVIRONMENT,
 } from "./support/skills-settings.ts";
 
 // SETTINGS > SKILLS WHERE A WINDOW IS NOT WIDE, IN REAL CHROME: the line over
-// each table, a cell with several places, a long repository name, an opened
+// each table, which stands still as one types, a cell with several places, a
+// long repository name, an opened
 // skill's head and the heads of a stacked table. All of it is layout, which
 // jsdom does not do, so the fixture is the real Settings modal, and the phone's
 // Settings page (`settings-modal-only`), on its real Skills page in a team. The
@@ -136,6 +137,31 @@ const SKILLS = [
   }),
 ];
 
+/** A change of a skill's text in History. */
+function edit(name: string, minutesAgo: number): object {
+  return {
+    id: `${name}-edit`,
+    at: NOW - minutesAgo * MINUTE,
+    by: { person: "Dana", avatarUrl: null, bot: null },
+    lines: [
+      {
+        about: "skill",
+        skillId: name,
+        name,
+        owner: { kind: "team", name: "Acme", environmentId: null },
+        happened: {
+          kind: "changed",
+          before: `${name}-v0`,
+          version: `${name}-v1`,
+          what: "text",
+          places: null,
+          restored: false,
+        },
+      },
+    ],
+  };
+}
+
 async function openSkills(
   page: Page,
   viewport: { readonly width: number; readonly height: number },
@@ -150,7 +176,11 @@ async function openSkills(
       list: { skills: SKILLS, reviewer: true, newSkillsMode: "supervised" },
       "repository/list": { repositories: [] },
       deleted: { skills: [] },
-      log: { readAt: NOW, seenUpTo: NOW, entries: [] },
+      log: {
+        readAt: NOW,
+        seenUpTo: NOW,
+        entries: [edit("format-rules", 5), edit("zeta-gate", 9)],
+      },
       seen: { seenUpTo: NOW },
       history: { versions: [] },
     },
@@ -266,6 +296,98 @@ test("gives the search over each table a line of its own on a phone", async ({
   await page.getByRole("tab", { name: /^Needs approval/ }).click();
   const [changes, ...rest] = needsApprovalTools(page);
   await expectAllBelow(changes, rest);
+});
+
+/** Where each of these starts and ends, from the left of the window. */
+async function edgesOf(
+  controls: readonly Locator[],
+): Promise<readonly (readonly [number, number])[]> {
+  const boxes = await Promise.all(controls.map(boxOf));
+  return boxes.map(({ x, width }) => [x, x + width] as const);
+}
+
+/**
+ * Types `word` into `search` a letter at a time, down to `noMatch`: every
+ * control of the line keeps both its edges, and the count its right one.
+ */
+async function typeWithNothingMoving(line: {
+  readonly search: Locator;
+  readonly controls: readonly Locator[];
+  readonly count: Locator;
+  readonly word: string;
+  readonly noMatch: string;
+}): Promise<void> {
+  const { search, controls, count, word, noMatch } = line;
+  const page = search.page();
+  const all = [search, ...controls];
+  await expect(count).toBeVisible();
+  const edges = await edgesOf(all);
+  const [[, countEnd]] = await edgesOf([count]);
+  for (const letter of word) {
+    await search.press(letter);
+    await nextFrames(page, 2);
+    expect(await edgesOf(all)).toEqual(edges);
+    const [[, end]] = await edgesOf([count]);
+    expect(end).toBeCloseTo(countEnd, 0);
+  }
+  await expect(page.getByText(noMatch, { exact: true })).toBeVisible();
+}
+
+test("moves nothing on the line over a table as one types a search, down to no match", async ({
+  page,
+}) => {
+  await openInWindow(page);
+  const filter = page.getByRole("button", { name: "Filter", exact: true });
+  const groupBy = page.getByRole("button", { name: /^Group by/ });
+  const searchOf = (name: string) => page.getByRole("searchbox", { name });
+
+  await typeWithNothingMoving({
+    search: searchOf("Search skills"),
+    controls: [filter, groupBy, page.getByRole("button", { name: /^Sort by/ })],
+    count: page.getByText(/^(6 skills|\d of 6)$/),
+    word: "rulesq",
+    noMatch: "No skills match.",
+  });
+
+  await page.getByRole("tab", { name: /^Needs approval/ }).click();
+  const reviewAll = page.getByRole("button", {
+    name: "Review all with an agent",
+  });
+  await typeWithNothingMoving({
+    search: searchOf("Search changes"),
+    controls: [filter, groupBy, reviewAll],
+    count: page.getByText(/^(2 skills|\d of 2)$/),
+    word: "zetaq",
+    noMatch: "Nothing matches.",
+  });
+  await expect(reviewAll).toHaveAttribute("aria-disabled", "true");
+
+  await page.getByRole("tab", { name: "History" }).click();
+  const history = searchOf("Search history");
+  const entries = page.getByText(/^(2 entries|\d of 2)$/);
+  await expectOneLine([history, filter, groupBy, entries]);
+  await typeWithNothingMoving({
+    search: history,
+    controls: [filter, groupBy],
+    count: entries,
+    word: "zetaq",
+    noMatch: "Nothing matches.",
+  });
+
+  await page.getByRole("tab", { name: "Installed" }).click();
+  const computer = page
+    .getByRole("tabpanel")
+    .getByRole("button", { name: /Mac Studio/ });
+  const installed = searchOf("Search installed skills");
+  const found = page.getByText(/^(3 skills|\d of 3)$/);
+  await expectOneLine([computer, installed, filter, groupBy, found]);
+  await typeWithNothingMoving({
+    search: installed,
+    controls: [computer, filter, groupBy],
+    count: found,
+    word: "deployq",
+    noMatch: "No skills match.",
+  });
 });
 
 /** The first name is cut with an ellipsis where it has no room, beside the whole of `more`. */
