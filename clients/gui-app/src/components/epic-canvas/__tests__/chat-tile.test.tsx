@@ -249,6 +249,9 @@ const workspaceRpcTestState = vi.hoisted(() => ({
         readonly unread: string[];
       }>)
     | null,
+  answerEnvironmentStatus: null as
+    | (() => Promise<EnvironmentStatusResponseV11>)
+    | null,
   settingsWrites: [] as Array<{
     readonly hostId: string;
     readonly chatId: string;
@@ -662,6 +665,11 @@ const MOCK_HOST_CLIENT = {
     _signal: AbortSignal | undefined,
   ) => {
     workspaceRpcTestState.methods.push(method);
+    if (
+      method === "environment.status" &&
+      workspaceRpcTestState.answerEnvironmentStatus
+    )
+      return workspaceRpcTestState.answerEnvironmentStatus();
     return new Promise<never>(() => {});
   },
   createRequesterForHostId: (hostId: string) => ({
@@ -707,7 +715,7 @@ interface NamedChatTileRequester extends Omit<
     method: Method,
     params: RequestOfMethod<HostRpcRegistry, Method>,
     signal: AbortSignal | undefined,
-  ) => Promise<ChatLocateRowResponse>;
+  ) => Promise<ChatLocateRowResponse | EnvironmentStatusResponseV11>;
   readonly getActiveHost: () => HostDirectoryEntry | null;
 }
 
@@ -830,10 +838,12 @@ const taskSandboxTestState = vi.hoisted(
     task: TaskSandboxHost | null;
     sandboxes: SandboxSummary[] | null;
     personalEnvironmentId: string | null;
+    useRealSandboxList: boolean;
   } => ({
     task: null,
     sandboxes: null,
     personalEnvironmentId: null,
+    useRealSandboxList: false,
   }),
 );
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
@@ -846,7 +856,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) => {
       const real = actual.useSandboxList(...args);
       const sandboxes = taskSandboxTestState.sandboxes;
-      return sandboxes === null
+      return sandboxes === null || taskSandboxTestState.useRealSandboxList
         ? real
         : { ...real, data: { sandboxes }, isLoading: false };
     },
@@ -1673,6 +1683,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { epicCollaboratorsQueryKey } from "@/hooks/epics/epic-collaborators-query-key";
 import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
 import { createAppQueryClient } from "@/lib/query-client";
+import { sandboxListReadSentAt } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useChatAccessDenial } from "@/components/epic-canvas/renderers/use-chat-computer-return";
 import {
   ChatTile,
@@ -1809,6 +1820,10 @@ import type {
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  environmentStatusResponseSchemaV11,
+  type EnvironmentStatusResponseV11,
+} from "@traycer/protocol/host/environment-schemas";
+import {
   effectiveChatAccessVerdict,
   unconfirmedSendActionIdsOf,
 } from "@/stores/chats/chat-session-store";
@@ -1871,7 +1886,10 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import { openMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   pendingSendSurfaceKey,
@@ -29422,6 +29440,10 @@ describe("<ChatTile />", () => {
       expect(sendButton().getAttribute("aria-disabled")).toBe("true");
     }
 
+    function sentSeededFrames() {
+      return chatHarness.sent.filter((frame) => frame.kind === "send");
+    }
+
     it("brings Resume back 15 seconds after a start by typing is lost, and Resume asks again", async () => {
       const { runSandboxVerb, asleep } = sandboxWithLostStart("sbx-lost-typed");
       const { queryClient } = await mountOverSandbox(asleep);
@@ -29471,6 +29493,179 @@ describe("<ChatTile />", () => {
 
       await listAnswers(queryClient, boxRow({ state: "awake" }));
       await advanceLegendListTime(5_000);
+    });
+
+    async function startSeededSandboxSend(id: string) {
+      const { runSandboxVerb } = signInWithStartsHeldOpen();
+      recordNegotiatedHostMethods(HOST_ID, ["environment.status"]);
+      onTestFinished(resetNegotiatedManifests);
+      workspaceRpcTestState.answerEnvironmentStatus = () =>
+        Promise.resolve(
+          environmentStatusResponseSchemaV11.parse({
+            principal: { kind: "personal" },
+            reachability: "connected",
+            bindingGeneration: 1,
+            desiredRevision: 1,
+            receivedRevision: 1,
+            appliedRevision: 1,
+            receiptAgeMs: 0,
+            remoteAccess: "on",
+            pendingUploads: [],
+            setup: { stage: "done", state: "done" },
+            items: [],
+          }),
+        );
+      runSandboxVerb.mockResolvedValue({
+        kind: "ok",
+        settled: true,
+        state: "awake",
+      });
+      onTestFinished(() => {
+        workspaceRpcTestState.answerEnvironmentStatus = null;
+        composerProvidersTestState.providers = null;
+      });
+      installResolvedToolbarCatalog();
+      composerProvidersTestState.providers = [signedInTerminalCodex()];
+      const asleep = boxRow({
+        id,
+        state: "suspended",
+        restingSince: 4_000,
+        capacityWaitSupported: true,
+        wakeBudgetMs: 2_390_000,
+      });
+      seedTypedDraft();
+      const { queryClient } = await mountOverSandbox(asleep);
+      render(
+        chatTileProviders(
+          queryClient,
+          <PendingSandboxSendsDriver />,
+          CHAT_ARTIFACT.hostId,
+        ),
+      );
+      expect(chatDraftPlainText()).toBe("pending message");
+      await waitFor(() =>
+        expect(sendButton().getAttribute("aria-disabled")).not.toBe("true"),
+      );
+      fireEvent.click(sendButton());
+      await waitFor(() => {
+        expect(
+          Object.values(usePendingSandboxSendStore.getState().sends),
+        ).toHaveLength(1);
+      });
+      await waitFor(() => expect(runSandboxVerb).toHaveBeenCalledOnce());
+      taskSandboxTestState.useRealSandboxList = true;
+      onTestFinished(() => {
+        taskSandboxTestState.useRealSandboxList = false;
+      });
+      const [pendingBeforeRead] = Object.values(
+        usePendingSandboxSendStore.getState().sends,
+      );
+      expect(pendingBeforeRead).toBeDefined();
+      await advanceLegendListTime(1);
+      await listAnswers(queryClient, {
+        ...asleep,
+        state: "awake",
+        restingSince: null,
+        phase: "ready",
+        guestConfigured: true,
+        frozen: false,
+        lastTransitionAt: asleep.lastTransitionAt + 1,
+      });
+      await advanceLegendListTime(2_000);
+      const sandboxListKey = sandboxQueryKeys.list(
+        poolComposerActionsTestState.auth,
+        "owner-1",
+      );
+      await waitFor(() => {
+        const [pending] = Object.values(
+          usePendingSandboxSendStore.getState().sends,
+        );
+        const initialMessage = pending.dispatch?.input.initialMessage;
+        if (initialMessage === null || initialMessage === undefined)
+          throw new Error("expected the prepared sandbox message");
+        expect(
+          sandboxListReadSentAt(
+            queryClient.getQueryData<SandboxListResponse | null>(
+              sandboxListKey,
+            ),
+          ),
+        ).toBeGreaterThan(pending.createdAt);
+        expect(typeof initialMessage.clientActionId).toBe("string");
+        expect(typeof initialMessage.messageId).toBe("string");
+      });
+      await waitFor(() => {
+        const [pending] = Object.values(
+          usePendingSandboxSendStore.getState().sends,
+        );
+        expect(pending.dispatch?.status).toBe("sending");
+      });
+      const [claimed] = Object.values(
+        usePendingSandboxSendStore.getState().sends,
+      );
+      const claimedMessage = claimed.dispatch?.input.initialMessage;
+      if (claimedMessage === null || claimedMessage === undefined)
+        throw new Error("expected the claimed message");
+      const listedBoundary = claimed.observationRequestedAt;
+      if (listedBoundary === undefined)
+        throw new Error("expected a fresh sandbox observation request");
+      await advanceLegendListTime(1);
+      await listAnswers(queryClient, {
+        ...asleep,
+        state: "awake",
+        restingSince: null,
+        phase: "ready",
+        guestConfigured: true,
+        frozen: false,
+        lastTransitionAt: asleep.lastTransitionAt + 1,
+      });
+      await waitFor(() =>
+        expect(
+          sandboxListReadSentAt(
+            queryClient.getQueryData<SandboxListResponse | null>(
+              sandboxListKey,
+            ),
+          ),
+        ).toBeGreaterThan(listedBoundary),
+      );
+      await waitFor(() =>
+        expect(
+          sentSeededFrames().some(
+            (frame) => frame.clientActionId === claimedMessage.clientActionId,
+          ),
+        ).toBe(true),
+      );
+      const [earlier] = sentSeededFrames().filter(
+        (frame) => frame.clientActionId === claimedMessage.clientActionId,
+      );
+      expect(extractPlainTextFromComposerJSONContent(earlier.content)).toBe(
+        "pending message",
+      );
+      return earlier;
+    }
+
+    it("sends after a sandbox wake send passes 30 seconds without acknowledgement", async () => {
+      const earlier = await startSeededSandboxSend("sbx-seeded-expired");
+      await advanceLegendListTime(30_000);
+      pasteIntoBox("send after the sandbox wakes");
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+        code: "Enter",
+      });
+
+      await waitFor(() => expect(sentSeededFrames()).toHaveLength(2));
+      const [first, later] = sentSeededFrames();
+      expect(first).toBe(earlier);
+      expect(extractPlainTextFromComposerJSONContent(later.content)).toBe(
+        "send after the sandbox wakes",
+      );
+      expect(later.messageId).not.toBe(first.messageId);
+      expect(
+        sentSeededFrames().filter(
+          (frame) => frame.messageId === first.messageId,
+        ),
+      ).toHaveLength(1);
+      expect(screen.getByText("send after the sandbox wakes")).toBeTruthy();
+      expect(chatDraftPlainText()).toBe("");
     });
 
     it("shows a chat opened in mid-wake, with nothing held for it, the same box and line", async () => {
