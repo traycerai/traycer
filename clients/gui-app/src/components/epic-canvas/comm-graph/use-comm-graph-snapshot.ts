@@ -437,7 +437,7 @@ export function useCommGraphComposition(
   );
   const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
   const isComplete = caughtUp && !arm.pending;
-  const isWhole = historyRead && arm.historySettled && !arm.pending;
+  const isWhole = historyRead && arm.historyRead && !arm.pending;
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
     // them only after the cloud relay has accounted for its initial history;

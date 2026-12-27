@@ -56,8 +56,12 @@ export interface EnvironmentArmLaneSpec<State, Frame> {
     envelope: StreamFrameEnvelope,
     session: IStreamSession,
   ) => EnvironmentArmFrame<Frame> | null;
-  /** `startsStream` for the first frame of a stream, a redialed one's too. */
-  readonly reduce: (state: State, frame: Frame, startsStream: boolean) => State;
+  readonly reduce: (state: State, frame: Frame) => State;
+  /**
+   * What is left of the state once its stream is gone, until the next one's
+   * first frame. A stream the host holds through an outage is not gone.
+   */
+  readonly dropped?: (state: State) => State;
 }
 
 interface Lane<State> {
@@ -124,6 +128,7 @@ function openLane<State, Frame>(
       session = null;
       previous?.close();
       if (lane.state === spec.ended) publish(spec.reopenedFromEnd);
+      else drop();
       openSession();
     },
   };
@@ -131,6 +136,9 @@ function openLane<State, Frame>(
     if (state === lane.state) return;
     lane.state = state;
     notify();
+  };
+  const drop = (): void => {
+    if (spec.dropped !== undefined) publish(spec.dropped(lane.state));
   };
   function openSession(): void {
     if (disposed) return;
@@ -147,10 +155,9 @@ function openLane<State, Frame>(
       }
       if (parsed.kind === "pong") return;
       if (parsed.generation < newestGeneration) return;
-      const startsStream = newestGeneration < 0;
       newestGeneration = parsed.generation;
       reopen.resetBackoff();
-      publish(spec.reduce(lane.state, parsed.frame, startsStream));
+      publish(spec.reduce(lane.state, parsed.frame));
     });
     current.onStatusChange((status, reason, _retryCause, continuity) => {
       if (session !== current) return;
@@ -158,6 +165,7 @@ function openLane<State, Frame>(
         if (continuity !== "continued") newestGeneration = -1;
         return;
       }
+      if (continuity !== "held") drop();
       if (
         lane.state === spec.initial &&
         spec.interrupted !== undefined &&
