@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { useHostChoiceRecents } from "@/components/settings/host-scope/host-choice-recents";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -9,10 +9,11 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 /** Which computer's folders the Installed tab lists. */
 export function InstalledComputerPicker(props: {
+  readonly ref: Ref<HTMLDivElement>;
   readonly scope: HostScope;
   readonly hosts: readonly HostScopeOption[];
 }): ReactNode {
-  const { scope, hosts } = props;
+  const { ref, scope, hosts } = props;
   const { recentIds, recordAccepted } = useHostChoiceRecents(
     "settings-installed-skills",
     hosts,
@@ -20,7 +21,7 @@ export function InstalledComputerPicker(props: {
   const { openSettings } = useSystemTabModalActions();
   useRegisteredHostsPollLiveness();
   return (
-    <div className="w-[clamp(11rem,22vw,17rem)] max-w-full">
+    <div ref={ref} className="w-[clamp(11rem,22vw,17rem)] max-w-full">
       <HostSwitcher
         hosts={hosts}
         selected={scope.host}

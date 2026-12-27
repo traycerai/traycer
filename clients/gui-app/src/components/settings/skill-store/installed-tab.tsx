@@ -1,4 +1,10 @@
-import { useMemo, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
@@ -18,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { useGlobalSkillsQueries } from "@/hooks/providers/use-global-skills-queries";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+import { focusOpenTab } from "./focus-open-tab";
 import { InstalledComputerPicker } from "./installed-computer-picker";
 import {
   installedSkills,
@@ -44,17 +51,19 @@ export function InstalledTab(props: {
   const pickedHostId = pick.kind === "local" ? pick.hostId : null;
   const hostId =
     computer?.over === pickedHostId ? computer.hostId : pickedHostId;
-  const scope = useHostScopeFor(
-    useMemo(
-      () => ({
-        scopedHostId: hostId,
-        setScopedHostId: (picked: string | null) => {
-          onComputer({ over: pickedHostId, hostId: picked });
-          return true;
-        },
-        defaultsToFirstHost: true,
-      }),
-      [hostId, onComputer, pickedHostId],
+  const { picker, page, scope } = useFocusOnceBack(
+    useHostScopeFor(
+      useMemo(
+        () => ({
+          scopedHostId: hostId,
+          setScopedHostId: (picked: string | null) => {
+            onComputer({ over: pickedHostId, hostId: picked });
+            return true;
+          },
+          defaultsToFirstHost: true,
+        }),
+        [hostId, onComputer, pickedHostId],
+      ),
     ),
   );
   const { host } = scope;
@@ -68,7 +77,7 @@ export function InstalledTab(props: {
       : scope.listsFailed ||
         hosts.some((other) => other.hostId !== host.hostId);
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <div ref={page} className="flex min-w-0 flex-col gap-4">
       <p className="max-w-[72ch] min-w-0 text-ui-sm text-pretty text-muted-foreground">
         Skills in folders on {computerInLine(host)}. Only agents on it use them.
       </p>
@@ -76,7 +85,9 @@ export function InstalledTab(props: {
           the table goes while another computer is read, and the picker that
           has the keyboard then has to stay. */}
       <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-4">
-        {picks ? <InstalledComputerPicker scope={scope} hosts={hosts} /> : null}
+        {picks ? (
+          <InstalledComputerPicker ref={picker} scope={scope} hosts={hosts} />
+        ) : null}
         <HostScopeGate
           scope={scope}
           skeleton={<Reading />}
@@ -87,6 +98,40 @@ export function InstalledTab(props: {
       </div>
     </div>
   );
+}
+
+/**
+ * `scope`, whose "Back to" goes with the notice it stands in: the keyboard goes
+ * on from the picker then, or from the open tab where one computer is left and
+ * there is nothing to pick.
+ */
+function useFocusOnceBack(scope: HostScope): {
+  readonly picker: RefObject<HTMLDivElement | null>;
+  readonly page: RefObject<HTMLDivElement | null>;
+  readonly scope: HostScope;
+} {
+  const picker = useRef<HTMLDivElement>(null);
+  const page = useRef<HTMLDivElement>(null);
+  const isBack = useRef(false);
+  const { hostId, returnToActive } = scope;
+  useEffect(() => {
+    if (!isBack.current) return;
+    isBack.current = false;
+    const button = picker.current?.querySelector("button") ?? null;
+    if (button === null) focusOpenTab(page.current);
+    else button.focus();
+  }, [hostId]);
+  return {
+    picker,
+    page,
+    scope: {
+      ...scope,
+      returnToActive: () => {
+        isBack.current = true;
+        returnToActive();
+      },
+    },
+  };
 }
 
 function computerInLine(host: HostScopeOption | null): string {
