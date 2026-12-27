@@ -1,6 +1,7 @@
 import {
   expect,
   test,
+  type BrowserContext,
   type ElementHandle,
   type Locator,
   type Page,
@@ -13,6 +14,7 @@ test.setTimeout(90_000);
 declare global {
   interface Window {
     __needYou: {
+      ask: () => string;
       askFromWorker: (chatId: string, requestId: string) => void;
       reply: (text: string) => void;
       settleElsewhere: (requestId: string) => void;
@@ -70,19 +72,28 @@ async function openWindowWithPhoneKeyboard(page: Page): Promise<void> {
 
 async function next(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Next request" }).click();
-  await expect(page.locator(CURRENT)).toHaveCount(1);
   await expect(page.locator(LIST)).toHaveCount(0);
-  await expect
-    .poll(() =>
-      page.locator(CURRENT).evaluate((current) => {
-        const pane = current.closest("[data-chat-pane]");
-        if (pane === null) return false;
-        const card = current.getBoundingClientRect();
-        const chat = pane.getBoundingClientRect();
-        return card.top >= chat.top && card.bottom <= chat.bottom;
-      }),
-    )
-    .toBe(true);
+  await waitForCurrentInPane(page);
+}
+
+async function waitForCurrentInPane(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () => {
+      const current = document.querySelectorAll("[data-current-request]");
+      if (current.length !== 1) return false;
+      const card = current[0];
+      const pane = card.closest("[data-chat-pane]");
+      if (pane === null) return false;
+      const cardBounds = card.getBoundingClientRect();
+      const paneBounds = pane.getBoundingClientRect();
+      return (
+        cardBounds.top >= paneBounds.top &&
+        cardBounds.bottom <= paneBounds.bottom
+      );
+    },
+    undefined,
+    { polling: "raf" },
+  );
 }
 
 type AutomaticJumpInput = "pointerdown" | "keydown" | "blur" | "none";
@@ -265,49 +276,99 @@ async function expectDenialProbeToStay(probe: DenialProbe): Promise<void> {
   expect(Math.abs(box.y - probe.top)).toBeLessThanOrEqual(1);
 }
 
-async function checkReplyStreaming(page: Page, other: boolean): Promise<void> {
-  await openWindow(page, 5, "timed");
-  for (let index = 1; index <= 4; index += 1) await next(page);
-  const chip = page.locator(CHIP);
-  const card = page.locator('[data-block-id="block-question-4"]');
-  await expect(chip.locator("[data-segment-words]")).toHaveText("4 of 5");
-  if (other) {
-    await card.getByRole("button", { name: /Other/ }).click();
-    await card
-      .locator('[contenteditable="true"]')
-      .fill("Use the sample file I attached.");
-  } else {
-    await card.locator("button[aria-label]").first().click();
-  }
-
-  for (let reply = 0; reply < 9; reply += 1) {
-    await page.evaluate(
-      (text) => window.__needYou.reply(text),
-      `A new note arrived while question four was current. ${String(reply)} ` +
-        "The project remains on track and the next check is already underway.",
-    );
-    const geometry = await card.evaluate((node) => {
-      const overlay = document
-        .querySelector("[data-chat-lower-surfaces-overlay]")
-        ?.getBoundingClientRect();
-      if (overlay === undefined) throw new Error("composer overlay is missing");
-      return {
-        cardBottom: node.getBoundingClientRect().bottom,
-        overlayTop: overlay.top,
-      };
-    });
-    expect(geometry.cardBottom).toBeLessThanOrEqual(geometry.overlayTop);
-    await expect(chip.locator("[data-segment-words]")).toHaveText("4 of 5");
-  }
-
-  await card.getByRole("button", { name: "Send answer" }).click();
+async function selectNewQuestionFromList(
+  page: Page,
+  requestId: string,
+): Promise<Locator> {
+  await page.locator(CHIP).locator("[data-segment-words]").click();
+  const row = page.locator(`${LIST} [data-request-row="${requestId}"]`);
+  await row.click();
+  await expect(page.locator(LIST)).toHaveCount(0);
   await expect(page.locator(CURRENT)).toHaveAttribute(
     "data-block-id",
-    "block-question-4",
+    `block-${requestId}`,
   );
-  await expect(
-    page.locator('[data-block-id="block-worker-restore"]'),
-  ).toHaveAttribute("data-current-request", "", { timeout: 2_500 });
+  await waitForCurrentInPane(page);
+  return page.locator(`[data-block-id="block-${requestId}"]`);
+}
+
+async function streamRepliesAndMeasure(
+  page: Page,
+  requestId: string,
+): Promise<void> {
+  const observations = await page.evaluate(async (id) => {
+    const scroller = document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    if (scroller === null) throw new Error("chat scroller is missing");
+
+    const waitForGrowth = (height: number, reply: number): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const deadline = performance.now() + 5_000;
+        const check = (): void => {
+          if (scroller.scrollHeight > height) {
+            resolve();
+          } else if (performance.now() >= deadline) {
+            reject(new Error(`reply ${String(reply + 1)} did not arrive`));
+          } else {
+            requestAnimationFrame(check);
+          }
+        };
+        check();
+      });
+    const twoFrames = (): Promise<void> =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+
+    const measured: Array<{
+      readonly cardTop: number;
+      readonly cardBottom: number;
+      readonly paneTop: number;
+      readonly overlayTop: number;
+      readonly words: string | null;
+    }> = [];
+    for (let reply = 0; reply < 9; reply += 1) {
+      const height = scroller.scrollHeight;
+      window.__needYou.reply(
+        `A new note arrived while this question was current. ${String(reply)} ` +
+          "The project remains on track and the next check is already underway.",
+      );
+      await waitForGrowth(height, reply);
+      await twoFrames();
+      const card = document.querySelector<HTMLElement>(
+        `[data-block-id="block-${id}"]`,
+      );
+      if (card === null)
+        throw new Error(
+          `question card disappeared after reply ${String(reply + 1)}`,
+        );
+      const pane = card.closest<HTMLElement>("[data-chat-pane]");
+      const overlay = document.querySelector<HTMLElement>(
+        "[data-chat-lower-surfaces-overlay]",
+      );
+      const words = document.querySelector(
+        '[data-testid="chat-dock-requests-chip"] [data-segment-words]',
+      );
+      if (pane === null || overlay === null || words === null)
+        throw new Error(`reply ${String(reply + 1)} lost its layout targets`);
+      measured.push({
+        cardTop: card.getBoundingClientRect().top,
+        cardBottom: card.getBoundingClientRect().bottom,
+        paneTop: pane.getBoundingClientRect().top,
+        overlayTop: overlay.getBoundingClientRect().top,
+        words: words.textContent,
+      });
+    }
+    return measured;
+  }, requestId);
+
+  expect(observations).toHaveLength(9);
+  for (const observation of observations) {
+    expect(observation.cardTop).toBeGreaterThanOrEqual(observation.paneTop);
+    expect(observation.cardBottom).toBeLessThanOrEqual(observation.overlayTop);
+    expect(observation.words).toBe("5 of 6");
+  }
 }
 
 async function holdRequestAtTheEnd(
@@ -664,13 +725,6 @@ test.describe("open request stepping on desktop", () => {
     );
   });
 
-  test("keeps the current card in view while replies stream for a picked or typed answer", async ({
-    page,
-  }) => {
-    await checkReplyStreaming(page, false);
-    await checkReplyStreaming(page, true);
-  });
-
   for (const [title, input] of automaticJumpInputs) {
     test(`${title} stops the chat where the automatic jump has it`, async ({
       page,
@@ -793,7 +847,11 @@ test.describe("open request stepping on desktop", () => {
     page,
   }) => {
     await openWindow(page, 23, "timed");
-    for (let index = 1; index <= 23; index += 1) await next(page);
+    await page.getByRole("button", { name: "Previous request" }).click();
+    await expect(page.locator(CURRENT)).toHaveAttribute(
+      "data-block-id",
+      "block-worker-preview",
+    );
     const probe = await beginWorkerDenial(page, "block-worker-preview");
     await page.evaluate(() =>
       window.__needYou.reply(
@@ -805,6 +863,53 @@ test.describe("open request stepping on desktop", () => {
     );
     await expectDenialProbeToStay(probe);
   });
+});
+
+test.describe("reply streaming keeps a newly asked current card visible", () => {
+  test.describe.configure({ mode: "default" });
+
+  let sharedContext: BrowserContext;
+  let sharedPage: Page;
+
+  // Loading is most of the test time, so both share one load; each asks its own question.
+  test.beforeAll(async ({ browser }) => {
+    sharedContext = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      deviceScaleFactor: 1,
+    });
+    sharedPage = await sharedContext.newPage();
+    await openWindow(sharedPage, 5, "timed");
+  });
+
+  test.afterAll(async () => {
+    await sharedContext.close();
+  });
+
+  for (const answer of ["picked", "typed"] as const) {
+    test(`keeps the current card in view while replies stream for a ${answer} answer`, async () => {
+      const requestId = await sharedPage.evaluate(() => window.__needYou.ask());
+      const card = await selectNewQuestionFromList(sharedPage, requestId);
+      if (answer === "typed") {
+        await card.getByRole("button", { name: /Other/ }).click();
+        await card
+          .locator('[contenteditable="true"]')
+          .fill("Use the sample file I attached.");
+      } else {
+        await card.locator("button[aria-label]").first().click();
+      }
+
+      await streamRepliesAndMeasure(sharedPage, requestId);
+
+      await card.getByRole("button", { name: "Send answer" }).click();
+      await expect(sharedPage.locator(CURRENT)).toHaveAttribute(
+        "data-block-id",
+        `block-${requestId}`,
+      );
+      await expect(
+        sharedPage.locator('[data-block-id="block-worker-restore"]'),
+      ).toHaveAttribute("data-current-request", "", { timeout: 2_500 });
+    });
+  }
 });
 
 test.describe("open request stepping on a phone", () => {
@@ -892,7 +997,11 @@ test.describe("open request stepping on a phone", () => {
     page,
   }) => {
     await openWindow(page, 23, "timed");
-    for (let index = 1; index <= 23; index += 1) await next(page);
+    await page.getByRole("button", { name: "Previous request" }).click();
+    await expect(page.locator(CURRENT)).toHaveAttribute(
+      "data-block-id",
+      "block-worker-preview",
+    );
     const probe = await beginWorkerDenial(page, "block-worker-preview");
     await page.evaluate(() =>
       window.__needYou.askFromWorker("test-runner", "worker-earlier"),
