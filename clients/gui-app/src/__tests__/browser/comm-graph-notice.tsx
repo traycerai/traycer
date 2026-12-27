@@ -37,6 +37,7 @@ import {
   openFixtureSession,
 } from "./chat-tree-fixture-session";
 import { createPageQueryClient } from "./page-query-client";
+import { setWideMonoFont } from "./wide-mono-font";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -181,16 +182,7 @@ function messagesOfThePair(): CommGraphEvent[] {
 
 const MESSAGES = query.has("messages") ? messagesOfThePair() : [];
 
-// The app ships no monospaced face, so one of the machine's stands for a wide
-// interface font. The page fails to mount where it has none.
-if (query.get("family") === "mono") {
-  const face = new FontFace(
-    "Wide Mono",
-    'local("Menlo"), local("Menlo-Regular"), local("DejaVu Sans Mono"), local("Liberation Mono"), local("Courier New")',
-  );
-  document.fonts.add(await face.load());
-  useSettingsStore.getState().setUiFontFamily("Wide Mono");
-}
+if (query.get("family") === "mono") await setWideMonoFont();
 
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();

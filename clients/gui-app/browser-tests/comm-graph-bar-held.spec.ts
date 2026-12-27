@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { barFaults, readBarTexts } from "./support/comm-graph-bar.ts";
-import { boxOf, centreOf, fixture } from "./support/fixtures.ts";
+import { boxOf, centreOf, fixture, type Box } from "./support/fixtures.ts";
 
 /** One playback step at the speed the bar starts at. */
 const STEP_MS = 700;
@@ -40,7 +40,12 @@ async function pressOn(page: Page, id: number): Promise<void> {
   await expect(asked(page)).toHaveText(`message ${String(id)}`);
 }
 
-async function markPlaces(page: Page) {
+interface MarkPlace {
+  readonly id: string | null;
+  readonly left: number;
+}
+
+async function markPlaces(page: Page): Promise<MarkPlace[]> {
   return marks(page).evaluateAll((elements) =>
     elements.map((element) => ({
       id: element.getAttribute("data-testid"),
@@ -511,6 +516,39 @@ const textWidth = (page: Page): Promise<number> =>
       return range.getBoundingClientRect().width;
     });
 
+interface TrackLayout {
+  readonly track: Box;
+  readonly marks: ReadonlyArray<MarkPlace>;
+}
+
+/** The track as it is once the bar has measured its texts. */
+async function trackLayout(page: Page): Promise<TrackLayout> {
+  await frames(page);
+  return { track: await boxOf(track(page)), marks: await markPlaces(page) };
+}
+
+/**
+ * An x on both tracks that means another message in each: midway between the
+ * two places of the mark that lies furthest apart in them.
+ */
+function xBetween(one: TrackLayout, other: TrackLayout): number {
+  const left = Math.max(one.track.x, other.track.x);
+  const right = Math.min(
+    one.track.x + one.track.width,
+    other.track.x + other.track.width,
+  );
+  const [furthest] = one.marks
+    .map((mark, index) => ({
+      by: Math.abs(mark.left - other.marks[index].left),
+      x: (mark.left + other.marks[index].left) / 2,
+    }))
+    .slice(1, -1)
+    .filter(({ x }) => x > left && x < right)
+    .sort((a, b) => b.by - a.by);
+  expect(furthest.by, "how far a mark moves").toBeGreaterThan(1);
+  return furthest.x;
+}
+
 /** The boxes of the track, and of the controls and the time beside it. */
 async function boxesBesideTrack(page: Page) {
   return Promise.all(
@@ -529,12 +567,7 @@ async function expectHeldThroughFont(
   page: Page,
   before: BeforeFont,
   point: { readonly x: number; readonly y: number },
-  loaded: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  },
+  loaded: Box,
 ): Promise<void> {
   const letFontIn = await openBeforeFont(page, before);
   // The longest speed there is.
@@ -572,24 +605,14 @@ test.describe("a font that arrives while the track is held", () => {
     }) => {
       const before = { query: "", fallback: family };
       const letFontIn = await openBeforeFont(page, before);
-      const fallback = await markPlaces(page);
+      const fallback = await trackLayout(page);
       const y = (await centreOf(track(page))).y;
       await letFontIn();
-      const loaded = await markPlaces(page);
-      // The mark the font moves furthest, and a point between its two places.
-      const moved = fallback
-        .map((mark, index) => ({
-          by: Math.abs(mark.left - loaded[index].left),
-          x: (mark.left + loaded[index].left) / 2,
-        }))
-        .slice(1, -1)
-        .sort((a, b) => b.by - a.by)[0];
-      expect(moved.by, "how far the font moves a mark").toBeGreaterThan(1);
-      const point = { x: moved.x, y };
+      const loaded = await trackLayout(page);
+      const point = { x: xBetween(fallback, loaded), y };
       await page.mouse.click(point.x, point.y);
       await expect(asked(page)).not.toHaveText("live");
       const inLoaded = await asked(page).innerText();
-      const loadedTrack = await boxOf(track(page));
       const letFontInAgain = await openBeforeFont(page, before);
       await page.mouse.click(point.x, point.y);
       // The same x means another message in each of the two layouts.
@@ -597,7 +620,7 @@ test.describe("a font that arrives while the track is held", () => {
       await expect(asked(page)).not.toHaveText(inLoaded);
       await letFontInAgain();
 
-      await expectHeldThroughFont(page, before, point, loadedTrack);
+      await expectHeldThroughFont(page, before, point, loaded.track);
     });
   }
 
@@ -695,6 +718,70 @@ test.describe("a resize while the track is held", () => {
     }
     await page.mouse.up();
   });
+});
+
+test.describe("a text size set in another window while the track is held", () => {
+  test.use({ viewport: { width: 1000, height: 600 } });
+
+  for (const { locale, width, family } of [
+    { locale: "en-US", width: 800, family: "" },
+    { locale: "en-US", width: 300, family: "" },
+    // The track has a row of its own with 20px text, and none with 16px text.
+    { locale: "fr-CA", width: 410, family: "&family=mono" },
+  ]) {
+    test.describe(() => {
+      test.use({ locale });
+
+      for (const { from, to } of [
+        { from: 16, to: 20 },
+        { from: 20, to: 16 },
+      ]) {
+        test(`lays a ${String(width)}px bar out as ${String(to)}px text does without a drag, from ${String(from)}px in ${locale}`, async ({
+          page,
+        }) => {
+          const query = (font: number) =>
+            `?width=${String(width)}&font=${String(font)}${family}`;
+          await openBar(page, query(from));
+          const before = await trackLayout(page);
+          await openBar(page, query(to));
+          const after = await trackLayout(page);
+          const x = xBetween(before, after);
+          await page.mouse.click(x, (await centreOf(track(page))).y);
+          await expect(asked(page)).not.toHaveText("live");
+          const askedAfter = await asked(page).innerText();
+          const boxesAfter = await boxesBesideTrack(page);
+
+          const otherWindow = await page.context().newPage();
+          await openBar(otherWindow, query(from));
+          await openBar(page, query(from));
+          expect(await trackLayout(page)).toEqual(before);
+          const { y } = await centreOf(track(page));
+          await page.mouse.move(x, y);
+          await page.mouse.down();
+          await expect(asked(page)).not.toHaveText("live");
+          const pressed = await asked(page).innerText();
+          expect(pressed).not.toBe(askedAfter);
+          await feed(page, "Next message arrives");
+          await feed(otherWindow, `Use a ${String(to)}px font`);
+
+          await expect(page.locator("html")).toHaveCSS(
+            "font-size",
+            `${String(to)}px`,
+          );
+          await expect.poll(() => boxesBesideTrack(page)).toEqual(boxesAfter);
+          expect(barFaults(await readBarTexts(page))).toEqual([]);
+          // Still the marks of the messages it was pressed on.
+          expect(await markPlaces(page)).toEqual(after.marks);
+          await expect(asked(page)).toHaveText(pressed);
+          await page.mouse.move(x, y + 1);
+          await expect(asked(page)).toHaveText(askedAfter);
+
+          await page.mouse.up();
+          await expect(marks(page)).toHaveCount(11);
+        });
+      }
+    });
+  }
 });
 
 test.describe("a finger on the track while the mouse holds it", () => {

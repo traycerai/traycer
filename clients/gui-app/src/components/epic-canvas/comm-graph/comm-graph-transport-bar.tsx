@@ -69,6 +69,7 @@ import {
   type CommGraphTransportTrack,
 } from "@/lib/comm-graph/comm-graph-transport";
 import { COMM_GRAPH_PLAYBACK_SPEEDS } from "@/stores/epics/comm-graph-timeline-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   useCommGraphTransport,
   type CommGraphTransport,
@@ -125,13 +126,25 @@ interface CommGraphBar extends CommGraphHeldRows {
   readonly markers: ReadonlyArray<CommGraphTransportMarker>;
 }
 
+/** The widths the texts beside the track keep, in pixels, or `null` for their own. */
+interface CommGraphTextWidths {
+  readonly speed: number | null;
+  readonly time: number | null;
+  readonly label: number | null;
+}
+
+const OWN_WIDTHS: CommGraphTextWidths = {
+  speed: null,
+  time: null,
+  label: null,
+};
+
 /** What a drag keeps from its start to its end. */
 interface CommGraphDrag {
   readonly bar: CommGraphBar;
-  /** The widths of the texts beside the track, in pixels. */
-  readonly speedWidth: number | null;
-  readonly timeWidth: number | null;
-  readonly labelWidth: number | null;
+  readonly widths: CommGraphTextWidths;
+  /** The text size the widths were drawn at. */
+  readonly uiFontSize: number;
 }
 
 function markerTitle(event: CommGraphEvent): string {
@@ -173,8 +186,11 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   // in and let another go, and marks that moved under the pointer would make
   // the place it holds mean another message. So would a track that changed its
   // width. The texts beside it decide that, and keep the widths they were drawn
-  // at when another font arrives.
+  // at when another font arrives. A change of the text size, which can come from
+  // another window, is like one of the tile's size: it lays the bar out anew.
   const [drag, setDrag] = useState<CommGraphDrag | null>(null);
+  const uiFontSize = useSettingsStore((state) => state.uiFontSize);
+  const widths = drag?.uiFontSize === uiFontSize ? drag.widths : OWN_WIDTHS;
   const bar = drag?.bar ?? current;
   const isEmpty = bar.events.length === 0;
   const speedTextRef = useRef<HTMLSpanElement | null>(null);
@@ -183,11 +199,14 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   const startDrag = useCallback(() => {
     setDrag({
       bar: current,
-      speedWidth: drawnWidth(speedTextRef.current),
-      timeWidth: drawnWidth(timeRef.current),
-      labelWidth: drawnWidth(labelRef.current),
+      widths: {
+        speed: drawnWidth(speedTextRef.current),
+        time: drawnWidth(timeRef.current),
+        label: drawnWidth(labelRef.current),
+      },
+      uiFontSize,
     });
-  }, [current]);
+  }, [current, uiFontSize]);
   const endDrag = useCallback(() => setDrag(null), []);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const focusTrack = useCallback(() => trackRef.current?.focus(), []);
@@ -239,7 +258,7 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
           >
             <ReservedText
               longest={LONGEST_SPEED_TEXT}
-              width={drag?.speedWidth ?? null}
+              width={widths.speed}
               textRef={speedTextRef}
             >
               {speedText(transport.speed)}
@@ -285,9 +304,9 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
           <CommGraphTimeAndLive
             transport={transport}
             timeRef={timeRef}
-            timeWidth={drag?.timeWidth ?? null}
+            timeWidth={widths.time}
             labelRef={labelRef}
-            labelWidth={drag?.labelWidth ?? null}
+            labelWidth={widths.label}
           />
         )}
       </div>

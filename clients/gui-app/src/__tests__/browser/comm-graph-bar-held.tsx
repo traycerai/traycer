@@ -10,7 +10,10 @@ import {
 } from "@/lib/comm-graph/held-feed";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { numberedMessages } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { setWideMonoFont } from "./wide-mono-font";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -19,7 +22,9 @@ import "@/index.css";
  * `CommGraphTransportBar` over a held feed of the messages `from` to `to` of a
  * numbered log, drawn at the store's cursor and docked at the bottom, as in its
  * tile. The buttons change the feed as pages and messages do. `?width=` sets the
- * width of the bar in pixels, and `?font=` the interface font size.
+ * width of the bar in pixels, `?font=` the interface font size, and
+ * `?family=mono` a wide interface font. Two buttons set the font size, in the
+ * settings that every window of the app shares.
  */
 
 const EPIC = "comm-graph-bar-held-epic";
@@ -89,6 +94,15 @@ export function CommGraphBarHeldFixture(props: {
         >
           Next message arrives
         </button>
+        {[16, 20].map((size) => (
+          <button
+            key={size}
+            type="button"
+            onClick={() => useSettingsStore.getState().setUiFontSize(size)}
+          >
+            Use a {size}px font
+          </button>
+        ))}
         <output aria-label="Asked for">{asked()}</output>
       </div>
       <div className="fixed bottom-2 left-0" style={{ width: props.width }}>
@@ -100,10 +114,15 @@ export function CommGraphBarHeldFixture(props: {
 
 const query = new URLSearchParams(window.location.search);
 const width = query.get("width");
-const font = query.get("font");
-if (font !== null) document.documentElement.style.fontSize = `${font}px`;
+const font = query.get("font") ?? "16";
+useSettingsStore.getState().setUiFontSize(Number(font));
+// Set before the bar mounts, as the app has it by then.
+document.documentElement.style.fontSize = `${font}px`;
+if (query.get("family") === "mono") await setWideMonoFont();
 const container = document.getElementById("root");
 if (container === null) throw new Error("no #root");
 createRoot(container).render(
-  <CommGraphBarHeldFixture width={width === null ? 800 : Number(width)} />,
+  <ThemeProvider>
+    <CommGraphBarHeldFixture width={width === null ? 800 : Number(width)} />
+  </ThemeProvider>,
 );
