@@ -7743,26 +7743,35 @@ recheckReaderAnchor(ctx);`,
         return { finished, listened, state, timeouts, writes };
       };
 
-      // Already at target (0 px move) for an end-aligned last-item command:
-      // both animated and instant commands finish immediately with no
-      // scrollend listener or 100ms timer.
-      for (const animated of [true, false]) {
-        const arrived = invoke({
-          animated,
-          didContainersLayout: true,
-          isInitialScroll: false,
-          liveOffset: 20178,
-          noScrollingTo: false,
-          targetOffset: 20178,
-        });
-        expect(arrived.finished).toBe(1);
-        expect(arrived.listened).toBe(0);
-        expect(arrived.timeouts).toEqual([]);
-        expect(arrived.writes).toEqual([{ animated: false, x: 0, y: 20178 }]);
-        expect(arrived.state.scroll).toBe(20178);
-        expect(arrived.state.listMoveTo).toBe(20178);
-        expect(arrived.state.listMoveIsClamp).toBe(false);
-      }
+      // Already at target (0 px move) for an animated end-aligned last-item
+      // command: it finishes at once, with no scrollend listener or timer.
+      const arrived = invoke({
+        animated: true,
+        didContainersLayout: true,
+        isInitialScroll: false,
+        liveOffset: 20178,
+        noScrollingTo: false,
+        targetOffset: 20178,
+      });
+      expect(arrived.finished).toBe(1);
+      expect(arrived.listened).toBe(0);
+      expect(arrived.timeouts).toEqual([]);
+      expect(arrived.writes).toEqual([{ animated: false, x: 0, y: 20178 }]);
+      expect(arrived.state.scroll).toBe(20178);
+      expect(arrived.state.listMoveTo).toBe(20178);
+      expect(arrived.state.listMoveIsClamp).toBe(false);
+
+      // The instant one stays held, so it can follow a last row that grows.
+      const instant = invoke({
+        animated: false,
+        didContainersLayout: true,
+        isInitialScroll: false,
+        liveOffset: 20178,
+        noScrollingTo: false,
+        targetOffset: 20178,
+      });
+      expect(instant.finished).toBe(0);
+      expect(instant.timeouts).toEqual([100]);
 
       // Non-end 0 px commands (earlier index or non-end viewPosition) keep
       // their normal completion timing so row-geometry / unread-line settles

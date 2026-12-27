@@ -298,13 +298,13 @@ index ea0348877f..69b14b6fa6 100644
    const top = isHorizontal ? 0 : offset;
 +  const targetNativeOffset = isHorizontal ? left : top;
 +  const liveBefore = scroller.getCurrentScrollOffset ? scroller.getCurrentScrollOffset() : void 0;
-+  // Patched: an end-aligned command whose target is the offset the laid-out
-+  // scroller already holds moves nothing, so the browser fires neither
-+  // `scroll` nor `scrollend`. Finish it in this write, as
-+  // `finishArrivedInitialScroll` does for the initial scroll, instead of
-+  // holding `scrollingTo` open across `listenForScrollEnd` or the 100ms
-+  // fallback.
-+  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
++  // Patched: an animated end-aligned command whose target is the offset the
++  // laid-out scroller already holds moves nothing, so the browser fires neither
++  // `scroll` nor `scrollend`. Finish it in this write instead of holding
++  // `scrollingTo` open across `listenForScrollEnd`. An instant one stays held
++  // for its 100ms: in that time it follows a last row that grows, which an
++  // end command issued while following a streaming reply has to do.
++  const arrivedBeforeWrite = !!animated && !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
 +  const isAnimated = !!animated && !arrivedBeforeWrite;
    scroller.scrollTo({ animated: isAnimated, x: left, y: top });
 +  // Patched: the native write can reach a listener that retires the command
@@ -3901,13 +3901,13 @@ index c96345be15..f16d7370ec 100644
    const top = isHorizontal ? 0 : offset;
 +  const targetNativeOffset = isHorizontal ? left : top;
 +  const liveBefore = scroller.getCurrentScrollOffset ? scroller.getCurrentScrollOffset() : void 0;
-+  // Patched: an end-aligned command whose target is the offset the laid-out
-+  // scroller already holds moves nothing, so the browser fires neither
-+  // `scroll` nor `scrollend`. Finish it in this write, as
-+  // `finishArrivedInitialScroll` does for the initial scroll, instead of
-+  // holding `scrollingTo` open across `listenForScrollEnd` or the 100ms
-+  // fallback.
-+  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
++  // Patched: an animated end-aligned command whose target is the offset the
++  // laid-out scroller already holds moves nothing, so the browser fires neither
++  // `scroll` nor `scrollend`. Finish it in this write instead of holding
++  // `scrollingTo` open across `listenForScrollEnd`. An instant one stays held
++  // for its 100ms: in that time it follows a last row that grows, which an
++  // end command issued while following a streaming reply has to do.
++  const arrivedBeforeWrite = !!animated && !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
 +  const isAnimated = !!animated && !arrivedBeforeWrite;
    scroller.scrollTo({ animated: isAnimated, x: left, y: top });
 +  // Patched: the native write can reach a listener that retires the command
@@ -7785,13 +7785,13 @@ index ea0348877f..5e1affe903 100644
    const top = isHorizontal ? 0 : offset;
 +  const targetNativeOffset = isHorizontal ? left : top;
 +  const liveBefore = scroller.getCurrentScrollOffset ? scroller.getCurrentScrollOffset() : void 0;
-+  // Patched: an end-aligned command whose target is the offset the laid-out
-+  // scroller already holds moves nothing, so the browser fires neither
-+  // `scroll` nor `scrollend`. Finish it in this write, as
-+  // `finishArrivedInitialScroll` does for the initial scroll, instead of
-+  // holding `scrollingTo` open across `listenForScrollEnd` or the 100ms
-+  // fallback.
-+  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
++  // Patched: an animated end-aligned command whose target is the offset the
++  // laid-out scroller already holds moves nothing, so the browser fires neither
++  // `scroll` nor `scrollend`. Finish it in this write instead of holding
++  // `scrollingTo` open across `listenForScrollEnd`. An instant one stays held
++  // for its 100ms: in that time it follows a last row that grows, which an
++  // end command issued while following a streaming reply has to do.
++  const arrivedBeforeWrite = !!animated && !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
 +  const isAnimated = !!animated && !arrivedBeforeWrite;
    scroller.scrollTo({ animated: isAnimated, x: left, y: top });
 +  // Patched: the native write can reach a listener that retires the command
@@ -11725,13 +11725,13 @@ index c96345be15..ddf1dbc80a 100644
    const top = isHorizontal ? 0 : offset;
 +  const targetNativeOffset = isHorizontal ? left : top;
 +  const liveBefore = scroller.getCurrentScrollOffset ? scroller.getCurrentScrollOffset() : void 0;
-+  // Patched: an end-aligned command whose target is the offset the laid-out
-+  // scroller already holds moves nothing, so the browser fires neither
-+  // `scroll` nor `scrollend`. Finish it in this write, as
-+  // `finishArrivedInitialScroll` does for the initial scroll, instead of
-+  // holding `scrollingTo` open across `listenForScrollEnd` or the 100ms
-+  // fallback.
-+  const arrivedBeforeWrite = !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
++  // Patched: an animated end-aligned command whose target is the offset the
++  // laid-out scroller already holds moves nothing, so the browser fires neither
++  // `scroll` nor `scrollend`. Finish it in this write instead of holding
++  // `scrollingTo` open across `listenForScrollEnd`. An instant one stays held
++  // for its 100ms: in that time it follows a last row that grows, which an
++  // end command issued while following a streaming reply has to do.
++  const arrivedBeforeWrite = !!animated && !noScrollingTo && command != null && !command.isInitialScroll && isEndAlignedLastItemTarget(ctx, command) && state.didContainersLayout && typeof liveBefore === "number" && Number.isFinite(liveBefore) && Math.abs(liveBefore - targetNativeOffset) <= SCROLL_END_TARGET_EPSILON;
 +  const isAnimated = !!animated && !arrivedBeforeWrite;
    scroller.scrollTo({ animated: isAnimated, x: left, y: top });
 +  // Patched: the native write can reach a listener that retires the command
