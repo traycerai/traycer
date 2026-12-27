@@ -27,6 +27,10 @@ import {
 } from "@/components/chat/segments/used-reply-next-steps";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
+  type FollowActivity,
+  currentFoldedOrdinal,
+  currentRestoreDestination,
+  restoreDestinationOrdinal,
   currentFollowIndexGapCanBeOmitted,
   currentFollowOmittedOrdinals,
   currentWindowCanProveRow,
@@ -1574,58 +1578,6 @@ function restoreDestinationCanBeProven(
   );
 }
 
-/**
- * The last row the view does not hide, or `-1`. A hidden row after it may have
- * no body to load, so no read can prove it. A row the index has yet to name
- * counts as drawn.
- */
-function restoreDestinationOrdinal(
-  window: TranscriptWindow,
-  hidesIndexedRow: ((entry: RowSkeletonEntry) => boolean) | undefined,
-): number {
-  for (let ordinal = window.rowCount - 1; ordinal >= 0; ordinal -= 1) {
-    const entry = window.skeleton[ordinal];
-    if (entry === undefined || hidesIndexedRow?.(entry) !== true)
-      return ordinal;
-  }
-  return -1;
-}
-
-/** A destination body or an exact current absence must account for the tail. */
-function currentRestoreDestination(
-  window: TranscriptWindow,
-  rows: readonly TranscriptListRow[],
-  hidesIndexedRow: ((entry: RowSkeletonEntry) => boolean) | undefined,
-): boolean {
-  const ordinal = restoreDestinationOrdinal(window, hidesIndexedRow);
-  const entry = window.skeleton[ordinal];
-  if (entry === undefined) return false;
-  const row = {
-    key: entry.rowId,
-    ordinal,
-    model: { id: entry.rowId },
-    hidesIndexedRow,
-  };
-  if (
-    !currentWindowCanProveRow(window, window, row) &&
-    !currentWindowCanProveUnavailable(window, window, row)
-  )
-    return false;
-  const displayed = rows.at(-1);
-  if (displayed === undefined) return false;
-  if (displayed.kind === "hydrated")
-    return currentWindowCanProveRow(window, window, {
-      ...displayed,
-      hidesIndexedRow,
-    });
-  if (displayed.kind === "placeholder" && displayed.provenance === "index")
-    return currentWindowCanProveUnavailable(window, window, {
-      ...displayed,
-      hidesIndexedRow,
-    });
-  return false;
-}
-
 function hasCurrentFollowBaseline(
   state: ChatSessionState | undefined,
   baselineEpoch: number,
@@ -1651,6 +1603,7 @@ function unprovenReactionTail(window: TranscriptWindow): boolean {
 }
 
 function isFollowWindowRowCurrent(input: {
+  readonly folded: FollowActivity;
   readonly state: ChatSessionState;
   readonly window: TranscriptWindow | null;
   readonly row: TranscriptListRow;
@@ -1672,12 +1625,17 @@ function isFollowWindowRowCurrent(input: {
       proven = currentWindowCanProveUnavailable(
         window,
         state.transcriptWindow,
-        { ...row, hidesIndexedRow: view?.hidesIndexedRow },
+        {
+          ...row,
+          folded: input.folded,
+          hidesIndexedRow: view?.hidesIndexedRow,
+        },
       );
       break;
     case "hydrated":
       proven = currentWindowCanProveRow(window, state.transcriptWindow, {
         ...row,
+        folded: input.folded,
         hidesIndexedRow: view?.hidesIndexedRow,
       });
       break;
@@ -3855,6 +3813,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       !transcriptWindow.skeletonComplete,
     openStore: activityGroupOpenStore,
   });
+  const followActivity = useMemo(
+    () => ({ targets: activityTargets, lines: activityLines }),
+    [activityTargets, activityLines],
+  );
   usePublishActivityLines(instanceId, activityLines);
   const foldsActivity = activityView !== undefined;
   const outsideIndex = foldsActivity ? transcriptWindow?.skeleton : undefined;
@@ -4791,6 +4753,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       )
         return false;
       return isFollowWindowRowCurrent({
+        folded: followActivity,
         state,
         window: transcriptWindowRef.current,
         row,
@@ -4798,7 +4761,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         readerId: instanceId,
       });
     },
-    [baselineEpoch, instanceId, readerSession, rowView],
+    [baselineEpoch, instanceId, readerSession, rowView, followActivity],
   );
   const isFollowIndexedGapOmitted = useCallback(
     (ordinal: number): boolean => {
@@ -4813,6 +4776,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         !resolvedRowSliceRef.current.touchesTail
       )
         return false;
+      if (currentFoldedOrdinal(window, ordinal, followActivity)) return true;
       return currentFollowIndexGapCanBeOmitted(
         window,
         ordinal,
@@ -4826,7 +4790,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           state.requestPassiveFollowBodyProof(fromOrdinal, instanceId),
       );
     },
-    [baselineEpoch, instanceId, readerSession, rowView],
+    [baselineEpoch, instanceId, readerSession, rowView, followActivity],
   );
 
   // --- The list's slice of the chat (`transcript-row-slice.ts`) -------------
@@ -9351,6 +9315,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       currentRestoreDestination(
         window,
         chatRowsRef.current,
+        followActivity,
         rowView?.hidesIndexedRow,
       ),
   );

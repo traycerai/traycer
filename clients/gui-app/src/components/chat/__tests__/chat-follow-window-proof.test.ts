@@ -1,3 +1,14 @@
+import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
+import {
+  outsideRow,
+  ownerRow,
+  priya,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import {
+  model,
+  windowOf,
+  span,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -19,6 +30,8 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
+  currentFoldedOrdinal,
+  currentRestoreDestination,
   currentFollowIndexGapCanBeOmitted,
   currentWindowCanProveRow,
   currentWindowCanProveUnavailable,
@@ -569,4 +582,129 @@ describe("current follow window proof", () => {
     };
     expect(currentWindowCanProveRow(provisional, provisional, row)).toBe(false);
   });
+});
+
+it.each([true, false])(
+  "proves a closed activity tail from current sources only (loaded: %s)",
+  (loaded) => {
+    const events = Array.from({ length: 400 }, (_, i) =>
+      outsideRow(priya("event-" + i, i + 2)),
+    );
+    const messages = [ownerRow("person", 1), ...events];
+    const skeleton = buildRowSkeleton(
+      { messages, events: [], activeTurnId: null, chatId: "chat" },
+      () => "",
+      null,
+    );
+    const served = loaded ? messages : messages.slice(0, 1);
+    const window = {
+      ...windowOf({
+        rowCount: messages.length,
+        spans: [
+          span(
+            0,
+            served.map((m) => m.messageId),
+          ),
+        ],
+        skeleton,
+        skeletonComplete: true,
+        invalidated: false,
+      }),
+      skeletonStreamCoveredThrough: messages.length,
+    };
+    const rendered = served.map((m) => ({
+      ...model(m.messageId),
+      role: m.role,
+      createdAt: m.timestamp,
+      ...(m.message.kind === "external" ? { externalMessage: m.message } : {}),
+    }));
+    const rows = transcriptListRows({
+      window,
+      rendered,
+      projected: rendered,
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const folded = foldOutsideActivity({
+      rows,
+      skeleton,
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    const tail = folded.rows.at(-1);
+    if (tail?.kind !== "hydrated" || !tail.activity)
+      throw Error("missing line");
+    expect(tail.activity.line.count).toBe(400);
+    const display = { ...tail, folded };
+    expect(currentWindowCanProveRow(window, window, display)).toBe(true);
+    expect(
+      currentRestoreDestination(window, folded.rows, folded, undefined),
+    ).toBe(true);
+    expect(currentFoldedOrdinal(window, 0, folded)).toBe(false);
+    expect(
+      skeleton
+        .slice(1)
+        .every((_, index) => currentFoldedOrdinal(window, index + 1, folded)),
+    ).toBe(true);
+    const fenced = {
+      ...window,
+      passiveFollowBodyFences: new Map([[20, skeleton[20].rowId]]),
+    };
+    expect(currentFoldedOrdinal(fenced, 20, folded)).toBe(false);
+    for (const stale of [
+      fenced,
+      { ...window, carriedSkeleton: skeleton },
+      { ...window, skeletonStreamCoveredThrough: 400 },
+      { ...window, invalidated: true },
+      loaded
+        ? { ...window, spans: [], staleSpans: window.spans }
+        : { ...window, skeleton: skeleton.map((e) => ({ ...e })) },
+    ]) {
+      expect(currentWindowCanProveRow(stale, stale, display)).toBe(false);
+      expect(
+        currentRestoreDestination(stale, folded.rows, folded, undefined),
+      ).toBe(false);
+    }
+  },
+);
+
+it("allows a live arrival at the end only after the host confirms it", () => {
+  const live = outsideRow(priya("live", 2));
+  if (live.message.kind !== "external") throw Error("expected arrival");
+  const window = { ...freshWindow(), liveMessages: [live] };
+  const row = {
+    ...model(live.messageId),
+    role: live.role,
+    externalMessage: live.message,
+    createdAt: live.timestamp,
+  };
+  const folded = foldOutsideActivity({
+    rows: [
+      {
+        kind: "hydrated",
+        key: live.messageId,
+        model: row,
+        ordinal: null,
+        part: null,
+      },
+    ],
+    skeleton: window.skeleton,
+    turnEvents: new Map(),
+    opened: new Set(),
+  });
+  const tail = folded.rows.at(-1);
+  if (tail?.kind !== "hydrated" || !tail.activity) throw Error("missing line");
+  expect(
+    currentRestoreDestination(window, folded.rows, folded, undefined),
+  ).toBe(true);
+  const provisional = {
+    ...window,
+    snapshotProvisionalMessageIds: [live.messageId],
+  };
+  expect(
+    currentRestoreDestination(provisional, folded.rows, folded, undefined),
+  ).toBe(false);
+  expect(
+    currentRestoreDestination(freshWindow(), folded.rows, folded, undefined),
+  ).toBe(false);
 });

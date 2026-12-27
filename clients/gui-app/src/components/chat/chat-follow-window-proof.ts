@@ -1,4 +1,15 @@
 import {
+  activityLineForRow,
+  activitySourceId,
+} from "@/components/courier/outside-fold-open";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
+import type {
+  ActivityItem,
+  ActivitySource,
+} from "@/components/courier/outside-activity";
+import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import {
+  indexedActivity,
   skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -10,7 +21,11 @@ import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transc
 
 type IndexedRowOmission = (entry: RowSkeletonEntry) => boolean;
 
+export type FollowActivity = Pick<FoldedOutsideRows, "targets" | "lines">;
+
 interface FollowWindowRow {
+  readonly activity?: ActivityItem;
+  readonly folded?: FollowActivity | undefined;
   readonly key: string;
   readonly ordinal: number | null;
   readonly model: { readonly id: string };
@@ -77,9 +92,65 @@ export function hasCurrentUnavailableDeclaration(
   );
 }
 
+function currentActivitySource(
+  window: TranscriptWindow,
+  source: ActivitySource,
+): boolean {
+  const id = activitySourceId(source);
+  if (source.ordinal === null) return currentLiveRow(window, id);
+  const entry = window.skeleton[source.ordinal];
+  if (entry?.rowId !== id) return false;
+  if (source.kind === "hydrated")
+    return freshSpanNamesRow(window, source.ordinal, id);
+  return (
+    source.provenance === "index" &&
+    source.entry === entry &&
+    currentIndexedActivity(window, source.ordinal, entry)
+  );
+}
+
+function currentIndexedActivity(
+  window: TranscriptWindow,
+  ordinal: number,
+  entry: RowSkeletonEntry,
+): boolean {
+  return (
+    indexedActivity(entry) &&
+    !window.untrackedRetainedSiblingRows.has(entry.rowId) &&
+    window.passiveFollowBodyFences.get(ordinal) !== entry.rowId
+  );
+}
+
+// Closed arrivals and work can be drawn from the index. Mixed rows and
+// records from an older host still require their freshly served bodies.
+export function currentFoldedOrdinal(
+  window: TranscriptWindow,
+  ordinal: number,
+  folded: FollowActivity | undefined,
+): boolean {
+  const entry = window.skeleton[ordinal];
+  if (
+    !entry ||
+    !folded?.targets.size ||
+    window.invalidated ||
+    !window.skeletonComplete ||
+    window.skeletonStreamCoveredThrough < window.rowCount ||
+    window.carriedSkeleton.length
+  )
+    return false;
+  const line = activityLineForRow(folded.targets, entry.rowId, undefined);
+  return (
+    line !== undefined &&
+    folded.lines.has(line) &&
+    (currentIndexedActivity(window, ordinal, entry) ||
+      freshSpanNamesRow(window, ordinal, entry.rowId))
+  );
+}
+
 function indexedTailIsAccountedFor(
   window: TranscriptWindow,
   hidesIndexedRow: IndexedRowOmission | undefined,
+  folded: FollowActivity | undefined,
 ): boolean {
   if (window.rowCount === 0) return true;
   const ordinal = window.rowCount - 1;
@@ -88,6 +159,7 @@ function indexedTailIsAccountedFor(
     entry !== undefined &&
     !window.untrackedRetainedSiblingRows.has(entry.rowId) &&
     (hidesIndexedRow?.(entry) === true ||
+      currentFoldedOrdinal(window, ordinal, folded) ||
       freshSpanNamesRow(window, ordinal, entry.rowId) ||
       hasCurrentUnavailableDeclaration(window, ordinal, entry.rowId))
   );
@@ -97,6 +169,7 @@ function windowCanProveTail(
   window: TranscriptWindow,
   currentWindow: TranscriptWindow,
   hidesIndexedRow: IndexedRowOmission | undefined,
+  folded: FollowActivity | undefined,
 ): boolean {
   return (
     window === currentWindow &&
@@ -104,7 +177,7 @@ function windowCanProveTail(
     window.carriedSkeleton.length === 0 &&
     window.skeletonComplete &&
     window.skeletonStreamCoveredThrough >= window.rowCount &&
-    indexedTailIsAccountedFor(window, hidesIndexedRow)
+    indexedTailIsAccountedFor(window, hidesIndexedRow, folded)
   );
 }
 
@@ -150,11 +223,17 @@ export function currentWindowCanProveUnavailable(
   row: {
     readonly key: string;
     readonly ordinal: number;
+    readonly folded?: FollowActivity | undefined;
     readonly hidesIndexedRow?: IndexedRowOmission | undefined;
   },
 ): boolean {
   return (
-    windowCanProveTail(window, currentWindow, row.hidesIndexedRow) &&
+    windowCanProveTail(
+      window,
+      currentWindow,
+      row.hidesIndexedRow,
+      row.folded,
+    ) &&
     window.skeleton[row.ordinal]?.rowId === row.key &&
     hasCurrentUnavailableDeclaration(window, row.ordinal, row.key)
   );
@@ -168,8 +247,19 @@ export function currentWindowCanProveRow(
 ): boolean {
   // Final contiguous coverage proves the skeleton. The revision counter can
   // still be waiting for its first concrete value after a bootstrap.
-  if (!windowCanProveTail(window, currentWindow, row.hidesIndexedRow))
+  if (
+    !windowCanProveTail(window, currentWindow, row.hidesIndexedRow, row.folded)
+  )
     return false;
+  if (row.activity && row.activity.content.kind !== "thread") {
+    const { line } = row.activity;
+    return (
+      row.folded?.lines.get(line.id) === line &&
+      line.conversations.every((group) =>
+        group.parts.every((part) => currentActivitySource(window, part.row)),
+      )
+    );
+  }
   if (row.ordinal === null) {
     return currentLiveRow(window, row.model.id);
   }
@@ -181,4 +271,61 @@ export function currentWindowCanProveRow(
   )
     return false;
   return freshSpanNamesRow(window, ordinal, entry.rowId);
+}
+
+/**
+ * The last row the view does not hide, or `-1`. A hidden row after it may have
+ * no body to load, so no read can prove it. A row the index has yet to name
+ * counts as drawn.
+ */
+export function restoreDestinationOrdinal(
+  window: TranscriptWindow,
+  hidesIndexedRow: ((entry: RowSkeletonEntry) => boolean) | undefined,
+): number {
+  for (let ordinal = window.rowCount - 1; ordinal >= 0; ordinal -= 1) {
+    const entry = window.skeleton[ordinal];
+    if (entry === undefined || hidesIndexedRow?.(entry) !== true)
+      return ordinal;
+  }
+  return -1;
+}
+
+/** A destination body or an exact current absence must account for the tail. */
+export function currentRestoreDestination(
+  window: TranscriptWindow,
+  rows: readonly TranscriptListRow[],
+  folded: FollowActivity,
+  hidesIndexedRow: ((entry: RowSkeletonEntry) => boolean) | undefined,
+): boolean {
+  const ordinal = restoreDestinationOrdinal(window, hidesIndexedRow);
+  const entry = window.skeleton[ordinal];
+  if (entry === undefined) return false;
+  const row = {
+    key: entry.rowId,
+    ordinal,
+    model: { id: entry.rowId },
+    folded,
+    hidesIndexedRow,
+  };
+  if (
+    !currentFoldedOrdinal(window, ordinal, folded) &&
+    !currentWindowCanProveRow(window, window, row) &&
+    !currentWindowCanProveUnavailable(window, window, row)
+  )
+    return false;
+  const displayed = rows.at(-1);
+  if (displayed === undefined) return false;
+  if (displayed.kind === "hydrated")
+    return currentWindowCanProveRow(window, window, {
+      ...displayed,
+      folded,
+      hidesIndexedRow,
+    });
+  if (displayed.kind === "placeholder" && displayed.provenance === "index")
+    return currentWindowCanProveUnavailable(window, window, {
+      ...displayed,
+      folded,
+      hidesIndexedRow,
+    });
+  return false;
 }
