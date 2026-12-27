@@ -128,7 +128,7 @@ describe("deriveCommGraphFeedHealth", () => {
  *
  * The hook never acquires a claim of its own - it only observes - so every
  * case here drives the manager through a separately acquired claim, the same
- * way a mounted `useCommGraphSnapshot` caller would.
+ * way a mounted `useCommGraphComposition` caller would.
  */
 describe("useCommGraphFeedHealth", () => {
   beforeEach(() => {

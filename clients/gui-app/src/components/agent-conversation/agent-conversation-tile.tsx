@@ -190,7 +190,7 @@ function useConversationSource(args: {
   readonly changeSource: Dispatch<ConversationAction>;
 } {
   const { instanceId, sides, sidesKey } = args;
-  const { hostIds } = useCommGraphAgents(false);
+  const { hostIds } = useCommGraphAgents();
   const { relays, awaitsList, noneDialable } = useCommGraphRelays(
     hostIds,
     useEpicSessionHostId(),
@@ -604,7 +604,7 @@ function savedReadingAnchor(node: AgentConversationTileRef): string | null {
  * already shares.
  */
 function FeedConversationBody(props: ConversationBodyProps): ReactNode {
-  const { hostIds } = useCommGraphAgents(false);
+  const { hostIds } = useCommGraphAgents();
   const { history, snapshot } = useCommGraphComposition(
     props.node.epicId,
     hostIds,

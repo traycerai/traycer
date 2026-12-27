@@ -1,7 +1,17 @@
 import { Component, type ReactNode, type RefObject } from "react";
 
+/**
+ * The rows of the list, without a note that stands among them. The reader is
+ * never on a note: rows that come in below it would push away what they read.
+ */
+function rowsOf(list: HTMLElement): ReadonlyArray<Element> {
+  return Array.from(list.children).filter(
+    (child) => !child.hasAttribute("data-comm-graph-list-note"),
+  );
+}
+
 interface CommGraphReaderPlaceProps {
-  /** The scrolling list whose children are the rows. */
+  /** The scrolling list whose children are the rows, and notes. */
   readonly list: RefObject<HTMLDivElement | null>;
   readonly children: ReactNode;
 }
@@ -41,8 +51,8 @@ function sameRowsBefore(
   row: Element,
   rows: ReadonlyArray<Element>,
 ): boolean {
-  const above = Array.from(list.children);
-  above.length = above.indexOf(row);
+  const drawn = rowsOf(list);
+  const above = drawn.slice(0, drawn.indexOf(row));
   return above.every((candidate, index) => candidate === rows[index]);
 }
 
@@ -65,7 +75,7 @@ export class CommGraphReaderPlace extends Component<
   override getSnapshotBeforeUpdate(): ReaderPlace | null {
     const list = this.props.list.current;
     if (list === null) return null;
-    const rows = Array.from(list.children);
+    const rows = rowsOf(list);
     const first = firstInView(list, rows);
     if (first === rows.length) return null;
     return { rows, first, top: topInList(list, rows[first]) };

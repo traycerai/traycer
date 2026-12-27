@@ -7,6 +7,7 @@ import {
   type EnvironmentArmMethod,
   type EnvironmentArmScope,
   type ChatDiscovery,
+  type GraphArmsPending,
 } from "@/hooks/environment/use-environment-arms";
 import { useRoutedStreamClient } from "@/hooks/host/use-pool-tier";
 import { useStreamMethodSupportFor } from "@/lib/host/stream-runtime-context";
@@ -136,6 +137,7 @@ function PoolEnvironmentArmScope(): null {
   const graphPending = isGraphPending({
     viewerId,
     areTeamsRead: environmentData !== undefined,
+    hasListFailed: environments.isError,
     hasTeams,
     teamEnvironments: teams.length,
     scope,
@@ -155,19 +157,21 @@ function PoolEnvironmentArmScope(): null {
  * Whether there may be a graph arm that cannot say so itself yet. Without a team
  * environment there is none, whatever becomes of the pool's connection. With one
  * there is, until the pool says that it serves it; from then on each arm says
- * itself whether it delivers or was refused. A list that could not be read leaves
- * it as unknown which arms there are as one still on its way.
+ * itself whether it delivers or was refused.
  */
 function isGraphPending(known: {
   readonly viewerId: string | null;
   readonly hasTeams: boolean;
   readonly areTeamsRead: boolean;
+  readonly hasListFailed: boolean;
   readonly teamEnvironments: number;
   readonly scope: EnvironmentArmScope | null;
   readonly graph: StreamMethodSupport | null;
-}): boolean {
+}): GraphArmsPending {
   if (known.viewerId === null) return false;
-  if (known.hasTeams && !known.areTeamsRead) return true;
+  if (known.hasTeams && !known.areTeamsRead) {
+    return known.hasListFailed ? "failed" : true;
+  }
   const canOpen = known.scope !== null && known.graph !== "unknown";
   return known.teamEnvironments > 0 && !canOpen;
 }

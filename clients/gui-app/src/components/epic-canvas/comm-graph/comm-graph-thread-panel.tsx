@@ -15,8 +15,13 @@
  */
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphAgentLabel } from "@/lib/comm-graph/comm-graph-labels";
-import type { CommGraphPairRows } from "@/lib/comm-graph/comm-graph-model";
+import type {
+  CommGraphForeignEndOf,
+  CommGraphPairRows,
+} from "@/lib/comm-graph/comm-graph-model";
+import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphThreadPanelProps {
   readonly pair: CommGraphPairRows;
@@ -24,8 +29,9 @@ export interface CommGraphThreadPanelProps {
   readonly endNames: ReadonlyMap<string, string>;
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+  readonly held: CommGraphShownFeed;
   readonly initialHistoryCaughtUp: boolean;
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -35,25 +41,26 @@ export interface CommGraphThreadPanelProps {
   readonly canJumpToCreated: (event: CommGraphEvent) => boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
   /** Opens an agent's tile with no scroll - an anchor-less heading link. */
-  readonly onOpenAgentId: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
   readonly onClose: () => void;
 }
 
 export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
   const {
     agentNames,
-    canOpenAgentForEvent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     endNames,
     epicId,
+    foreignEndOf,
+    held,
     initialHistoryCaughtUp,
     onClose,
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgentId,
+    openerOf,
     pair,
   } = props;
   return (
@@ -72,15 +79,17 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
       initialHistoryCaughtUp={initialHistoryCaughtUp}
       epicId={epicId}
       agentNames={agentNames}
+      foreignEndOf={foreignEndOf}
+      held={held}
       emptyLabel="No messages on this pair yet."
-      canOpenAgentForEvent={canOpenAgentForEvent}
+      olderNote={null}
       canJump={canJump}
       onJump={onJump}
       canJumpToSender={canJumpToSender}
       onJumpToSender={onJumpToSender}
       canJumpToCreated={canJumpToCreated}
       onJumpToCreated={onJumpToCreated}
-      onOpenAgentId={onOpenAgentId}
+      openerOf={openerOf}
       onClose={onClose}
     />
   );
