@@ -13,6 +13,7 @@ import {
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -29,6 +30,7 @@ export {
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -2244,10 +2246,29 @@ function omitChatClientFrameSettingsField(
   }
 }
 
+export function chatSubscribeSupportsSendCheck(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SEND_CHECK_MINOR
+  );
+}
+
 export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
+  // Dropping the journal witness would turn a conditional send into an ordinary one.
+  if (
+    (frame.kind === "checkSend" ||
+      (frame.kind === "send" && frame.retry !== undefined)) &&
+    !chatSubscribeSupportsSendCheck(negotiated)
+  ) {
+    throw new Error(
+      `${frame.kind === "send" ? "send.retry" : "checkSend"} requires chat.subscribe@1.${CHAT_SUBSCRIBE_SEND_CHECK_MINOR} or newer`,
+    );
+  }
   if (
     frame.kind === "resolveWaitingTriggers" ||
     frame.kind === "dismissWaitingTrigger"
@@ -2698,6 +2719,21 @@ export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (!chatSubscribeSupportsSendCheck(negotiated)) {
+    if (frame.kind === "sendStatus") {
+      throw new Error(
+        `sendStatus requires chat.subscribe@1.${CHAT_SUBSCRIBE_SEND_CHECK_MINOR} or newer`,
+      );
+    }
+    if (
+      frame.kind === "snapshot" &&
+      isRecord(frame.snapshot) &&
+      "sendJournal" in frame.snapshot
+    ) {
+      const { sendJournal: _sendJournal, ...snapshot } = frame.snapshot;
+      frame = { ...frame, snapshot };
+    }
+  }
   const projected = projectChatServerFrameBeforeUltracode(
     projectMessageDeliveryFrame(
       projectFeedbackDraftFrame(

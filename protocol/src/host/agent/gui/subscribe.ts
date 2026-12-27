@@ -16,6 +16,7 @@ import {
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -9718,6 +9719,84 @@ export const openChatSnapshotSchema = lazySchema(() =>
     ...environmentSecretsFieldsV170,
   }),
 );
+
+/**
+ * The host omits this witness when it cannot establish coverage. Save it with
+ * the ordinary send before handoff. A later snapshot cannot supply it for an
+ * earlier send. The token is opaque and contains no plaintext identifiers.
+ */
+export const chatSendJournalSchema = lazySchema(() =>
+  z.strictObject({
+    seq: z.number().int().nonnegative(),
+    token: z.string().min(1).max(4096),
+  }),
+);
+export type ChatSendJournal = z.infer<typeof chatSendJournalSchema>;
+
+const sendJournalFields = {
+  sendJournal: lazySchema(() => chatSendJournalSchema.optional()),
+};
+
+/** A top-level clientActionId would make the host record the check as a mutation. */
+export const chatSendTargetSchema = lazySchema(() =>
+  z.strictObject({
+    messageId: z.string().min(1),
+    clientActionId: z.string().min(1),
+  }),
+);
+export type ChatSendTarget = z.infer<typeof chatSendTargetSchema>;
+
+const sendCheckFields = {
+  ...textFrameFields,
+  epicId: lazySchema(() => z.string().min(1)),
+  chatId: lazySchema(() => z.string().min(1)),
+  requestId: lazySchema(() => z.string().min(1)),
+  target: chatSendTargetSchema,
+};
+
+/** A check without the original witness can establish acceptance only. */
+export const chatCheckSendSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("checkSend"),
+    ...sendCheckFields,
+    journal: chatSendJournalSchema.nullable(),
+  }),
+);
+export type ChatCheckSend = z.infer<typeof chatCheckSendSchema>;
+
+/**
+ * Reply only to the requesting subscriber while authorized. Accepted includes
+ * queued sends. Changed means accepted before an edit, cancellation or deletion.
+ * Only uninterrupted coverage and a fence against earlier attempts permit
+ * notAccepted. An unproven negative stays unknown.
+ */
+export const chatSendStatusSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("sendStatus"),
+    ...sendCheckFields,
+    status: z.enum(["accepted", "changed", "notAccepted", "unknown"]),
+  }),
+);
+export type ChatSendStatus = z.infer<typeof chatSendStatusSchema>;
+
+/**
+ * Issue a fresh requestId per check. Retire it on resubscription, authority
+ * or epoch change, editing or withdrawal before matching a parsed reply.
+ */
+export function matchesChatSendCheck(
+  pending: ChatCheckSend | null,
+  reply: ChatSendStatus,
+): boolean {
+  return (
+    pending !== null &&
+    pending.requestId === reply.requestId &&
+    pending.epicId === reply.epicId &&
+    pending.chatId === reply.chatId &&
+    pending.target.messageId === reply.target.messageId &&
+    pending.target.clientActionId === reply.target.clientActionId
+  );
+}
+
 export const chatWindowedSnapshotSchema = lazySchema(() =>
   chatWindowedSnapshotSchemaPreUltracode.extend({
     tail: chatTranscriptWindowSchema,
@@ -9737,6 +9816,7 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     ...environmentSecretsFieldsV170,
     ...focusedIndexFieldsV172,
     ...indexSuffixFields,
+    ...sendJournalFields,
   }),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
@@ -9811,6 +9891,7 @@ export const openChatWindowedSnapshotSchema = lazySchema(() =>
     ...environmentSecretsFieldsV170,
     ...focusedIndexFieldsV172,
     ...indexSuffixFields,
+    ...sendJournalFields,
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -11002,6 +11083,18 @@ const openChatSubscribeWindowedServerFrameSchemaV175 = lazySchema(() =>
   ]),
 );
 
+const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() => {
+  const [snapshot, ...rest] =
+    openChatSubscribeWindowedServerFrameSchemaV175.options;
+  return z.discriminatedUnion("kind", [
+    snapshot.extend({
+      snapshot: snapshot.shape.snapshot.extend(sendJournalFields),
+    }),
+    ...rest,
+    chatSendStatusSchema,
+  ]);
+});
+
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
@@ -11028,6 +11121,7 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     waitingTriggerStatusServerFrameSchema,
     openChatSubscribeOpeningTranscriptServerFrameSchema,
     chatSubscribeOpeningTranscriptStateServerFrameSchema,
+    chatSendStatusSchema,
   ]),
 );
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
@@ -11346,8 +11440,22 @@ const chatSubscribeClientFrameSchemaOptionsV171 = [
   ...afterSendV170,
 ] as const;
 
+/**
+ * One conditional retry keeps the original payload and both IDs. The host
+ * must recheck the original witness and deduplicate late originals under
+ * the same write boundary as admission.
+ */
+const [sendV171, ...afterSendV171] = chatSubscribeClientFrameSchemaOptionsV171;
+const chatSubscribeClientFrameSchemaOptionsV176 = [
+  lazySchema(() =>
+    sendV171.extend({ retry: chatSendJournalSchema.optional() }),
+  ),
+  ...afterSendV171,
+  chatCheckSendSchema,
+] as const;
+
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV171),
+  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV176),
 );
 /** The windowed client union `chat.subscribe@1.54` through `@1.59` ship. */
 export const chatSubscribeWindowedClientFrameSchemaPreHeldRecords = lazySchema(
@@ -11388,9 +11496,16 @@ const chatSubscribeWindowedClientFrameSchemaV170 = lazySchema(() =>
     resnapshotClientFrameSchema,
   ]),
 );
-export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+const chatSubscribeWindowedClientFrameSchemaV171 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeClientFrameSchemaOptionsV171,
+    loadRangeClientFrameSchema,
+    resnapshotClientFrameSchema,
+  ]),
+);
+export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV176,
     loadRangeClientFrameSchema,
     resnapshotClientFrameSchema,
   ]),
@@ -11917,7 +12032,7 @@ export const chatSubscribeV171 = defineStreamRpcContract({
   } as const,
   openRequestSchema: chatSubscribeV170.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV171,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV171,
 });
 
 /**
@@ -11999,6 +12114,18 @@ export const chatSubscribeV175 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeV174.clientFrameSchema,
 });
 
+/** Check a send on the resubscribed chat before offering a conditional retry. */
+export const chatSubscribeV176 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
+  } as const,
+  openRequestSchema: chatSubscribeV175.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV176,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
 const chatSubscribeCommonServerFrameSchemasLive = [
   ...buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchema,
@@ -12044,6 +12171,7 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     waitingTriggerStatusServerFrameSchema,
     chatSubscribeOpeningTranscriptServerFrameSchema,
     chatSubscribeOpeningTranscriptStateServerFrameSchema,
+    chatSendStatusSchema,
     ...chatSubscribeCommonServerFrameSchemasLive,
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
