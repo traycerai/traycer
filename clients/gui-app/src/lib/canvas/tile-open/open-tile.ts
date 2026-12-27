@@ -56,7 +56,7 @@ import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-publish
 import { dedupeStaleMovedChatBeforeOpen } from "@/lib/chats/chat-tab-ownership";
 import { queryClient } from "@/lib/query-client";
 import {
-  addressHeldByOtherOwner,
+  addressHeldByOtherChat,
   openTileHit,
   resolveTileOpen,
 } from "./resolve-tile-open";
@@ -234,7 +234,7 @@ function maybeDedupeStaleMovedChat(
   });
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   // The resolver refuses this open, so it must not take over a copy either.
-  if (canvas !== undefined && addressHeldByOtherOwner(intent, canvas)) return;
+  if (canvas !== undefined && addressHeldByOtherChat(intent, canvas)) return;
   replacePublishedCopyTabs(tabId, intent.node);
 }
 

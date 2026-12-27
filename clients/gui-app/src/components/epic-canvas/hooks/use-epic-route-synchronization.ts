@@ -43,6 +43,7 @@ import {
   useEpicCanvas,
   useEpicCanvasStore,
   type PlacedFocusTarget,
+  fillChatTilePublicId,
 } from "@/stores/epics/canvas/store";
 import { setLandingHeld } from "@/stores/epics/canvas/held-landing-store";
 import { agentOpenTaskServed } from "@/components/chat/agent-artifact-record-hold";
@@ -57,10 +58,13 @@ import {
   type AgentFocusTarget,
 } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
-import type {
-  EpicCanvasState,
-  EpicCanvasTileRef,
-  TileLayoutNode,
+import {
+  isChatTabTileRef,
+  isPublishedChatTileRef,
+  type ChatTabTileRef,
+  type EpicCanvasState,
+  type EpicCanvasTileRef,
+  type TileLayoutNode,
 } from "@/stores/epics/canvas/types";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -99,6 +103,7 @@ import {
 } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import {
   replaceMovedChatTabsInEpic,
+  collectMatchingCloudRows,
   resolveMovedChatOwnerHostId,
   unseenTransferDeltaRefetchKey,
 } from "@/lib/chats/chat-tab-ownership";
@@ -148,6 +153,8 @@ import {
   cloudChatOpensLive,
   makeChatOpenTileRef,
   makeCloudChatOpenTileRef,
+  publicIdOfHeldChat,
+  statedCloudChatPublicId,
 } from "@/lib/chats/chat-open-tile-ref";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { displayTitle } from "@/lib/display-title";
@@ -1609,6 +1616,7 @@ function useReconcileMovedChatTabs(input: {
         useEpicCanvasStore.getState().canvasByTabId[tabId] ?? canvas;
       reconcileMovedChatTabsInCanvas({
         epicId,
+        tabId,
         canvas: latestCanvas,
         epicState,
         viewerUserId,
@@ -1654,8 +1662,52 @@ function recordUnseenTransferRefetchKey(
   return true;
 }
 
+function publicIdForCanvasChat(
+  tile: ChatTabTileRef,
+  input: {
+    readonly epicId: string;
+    readonly epicState: OpenEpicState;
+    readonly viewerUserId: string | null;
+    readonly cloudChats: readonly CloudChatSummary[] | undefined;
+    readonly armChats: readonly CloudChatSummary[];
+  },
+): string | null {
+  const {
+    epicId: taskId,
+    epicState,
+    viewerUserId,
+    cloudChats,
+    armChats,
+  } = input;
+  const copy = isPublishedChatTileRef(tile);
+  const chatId = copy ? tile.chatId : tile.id;
+  const ownerHostId = copy ? tile.ownerHostId : tile.hostId;
+  const ownerUserId = tile.ownerUserId ?? viewerUserId;
+  const fromRecord = publicIdOfHeldChat(
+    { taskId, chatId, ownerHostId, ownerUserId },
+    epicState.chatRecordRefs,
+  );
+  if (fromRecord !== null) return fromRecord;
+  const rows = collectMatchingCloudRows({
+    chatId,
+    tileOwnerUserId: tile.ownerUserId,
+    viewerUserId,
+    cloudChats: cloudChats?.filter((row) => row.ownerHostId === ownerHostId),
+    armChats: armChats.filter((row) => row.ownerHostId === ownerHostId),
+  });
+  let publicId: string | null = null;
+  for (const row of rows) {
+    const rowPublicId = statedCloudChatPublicId(row);
+    if (rowPublicId === null) continue;
+    if (publicId !== null && publicId !== rowPublicId) return null;
+    publicId = rowPublicId;
+  }
+  return publicId;
+}
+
 function reconcileMovedChatTabsInCanvas(input: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly canvas: EpicCanvasState;
   readonly epicState: OpenEpicState;
   readonly viewerUserId: string | null;
@@ -1667,6 +1719,7 @@ function reconcileMovedChatTabsInCanvas(input: {
 }): void {
   const {
     epicId,
+    tabId,
     canvas,
     epicState,
     viewerUserId,
@@ -1680,13 +1733,19 @@ function reconcileMovedChatTabsInCanvas(input: {
   for (const pane of collectPanes(canvas.root)) {
     for (const instanceId of pane.tabInstanceIds) {
       const tile = canvas.tilesByInstanceId[instanceId];
-      if (tile?.type !== "chat") continue;
+      if (tile === undefined || !isChatTabTileRef(tile)) continue;
+      const publicId = tile.publicId ?? publicIdForCanvasChat(tile, input);
+      if (typeof publicId === "string" && typeof tile.publicId !== "string") {
+        fillChatTilePublicId(tabId, tile, publicId);
+      }
+      if (tile.type !== "chat") continue;
       const projectedChat = Object.hasOwn(epicState.chats.byId, tile.id)
         ? epicState.chats.byId[tile.id]
         : null;
       const movedHostId = resolveMovedChatOwnerHostId({
         epicId,
         chatId: tile.id,
+        publicId,
         tileHostId: tile.hostId,
         tileOwnerUserId: tile.ownerUserId,
         viewerUserId,
@@ -1701,6 +1760,7 @@ function reconcileMovedChatTabsInCanvas(input: {
         replaceMovedChatTabsInEpic({
           epicId,
           chatId: tile.id,
+          publicId,
           ownerHostId: movedHostId,
           sourceHostId: tile.hostId,
           ownerUserId: tile.ownerUserId,
@@ -1711,6 +1771,7 @@ function reconcileMovedChatTabsInCanvas(input: {
         const refetchKey = unseenTransferDeltaRefetchKey({
           epicId,
           chatId: tile.id,
+          publicId,
           tileOwnerUserId: tile.ownerUserId,
           viewerUserId,
           chatRecordRefs: epicState.chatRecordRefs.byKey,
@@ -3160,7 +3221,11 @@ function routeOpenIntent(
   tabId: string,
   answer: AgentFocusOpen | null,
 ): TileOpenIntent {
-  const intent = tileIntent(target, { tabId }, "single", "deep_link");
+  const node =
+    target.type === "chat" && typeof answer?.publicId === "string"
+      ? { ...target, publicId: answer.publicId }
+      : target;
+  const intent = tileIntent(node, { tabId }, "single", "deep_link");
   return answer === null
     ? intent
     : { ...intent, addressOwnerUserId: answer.ownerUserId };
@@ -3220,11 +3285,10 @@ function installAnswerExpectation(
   if (answer.joinConnection)
     return checkRouteFocusReuse(address, answer, intent, readListed);
   if (
-    hasUnprovenChatOccupant(
-      useEpicCanvasStore.getState(),
-      address,
-      answer.ownerUserId,
-    )
+    hasUnprovenChatOccupant(useEpicCanvasStore.getState(), address, {
+      ownerUserId: answer.ownerUserId,
+      publicId: answer.publicId,
+    })
   ) {
     return CHAT_OPEN_EXPECTATION_REFUSED;
   }

@@ -130,6 +130,41 @@ describe("useOpenCloudTaskChat", () => {
     expect(selectedInstanceIds(tabId)).toEqual(["pre-head"]);
   });
 
+  it.each([
+    { savedPublicId: "another-public-id", stamped: false },
+    { savedPublicId: null, stamped: true },
+    { savedPublicId: "claimed-public-id", stamped: true },
+  ])(
+    "stamps the saved tile with public ID $savedPublicId only when compatible",
+    ({ savedPublicId, stamped }) => {
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab(TASK_ID, "Task");
+      const instanceId = "saved-before-publication";
+      store.openBotsPaneTileInTab(tabId, {
+        id: "their-bot",
+        instanceId,
+        type: "chat",
+        name: "Their bot",
+        hostId: "their-host",
+        ...(savedPublicId === null ? {} : { publicId: savedPublicId }),
+      });
+      const listed = { ...PUBLISHED_BOT, publicId: "claimed-public-id" };
+
+      pressRow(listed);
+
+      const held = tilesOf(tabId).find(
+        (tile) => tile?.instanceId === instanceId,
+      );
+      expect(held).toBeDefined();
+      expect(held).toMatchObject(
+        stamped
+          ? { ownerUserId: "teammate", publicId: "claimed-public-id" }
+          : { publicId: savedPublicId },
+      );
+      if (!stamped) expect(held).not.toHaveProperty("ownerUserId");
+    },
+  );
+
   it("shows the bot's copy, not the tab another owner holds at its address", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab(TASK_ID, "Task");
@@ -141,6 +176,7 @@ describe("useOpenCloudTaskChat", () => {
       name: "Another owner's",
       hostId: "their-host",
       ownerUserId: "someone-else",
+      publicId: "other-owner-public-id",
     });
 
     pressRow(UNPUBLISHED_BOT);

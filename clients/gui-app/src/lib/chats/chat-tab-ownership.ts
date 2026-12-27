@@ -12,6 +12,7 @@ import {
   recordChatMovedOwner,
 } from "@/lib/chats/chat-live-move-state";
 import { cloudChatViewerIdSnapshot } from "@/lib/chats/cloud-chat-list-cache";
+import { statedCloudChatPublicId } from "@/lib/chats/chat-open-tile-ref";
 import {
   filterDeletedCloudChats,
   useCloudChatDeletions,
@@ -29,6 +30,8 @@ import { dropKeptPicksOnOtherHosts } from "@/stores/composer/kept-picks-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
+  chatIdentityKey,
+  hasConflictingChatPublicIds,
   type EpicArtifactRef,
   type EpicCanvasState,
   type EpicCanvasTileRef,
@@ -137,8 +140,9 @@ function ownerMatchesRecordRef(
   );
 }
 
-function collectMatchingCloudRows(input: {
+export function collectMatchingCloudRows(input: {
   readonly chatId: string;
+  readonly publicId?: string | null | undefined;
   readonly tileOwnerUserId: string | undefined;
   readonly viewerUserId: string | null;
   readonly cloudChats: readonly CloudChatSummary[] | undefined;
@@ -147,12 +151,28 @@ function collectMatchingCloudRows(input: {
   const combined: CloudChatSummary[] = [];
   if (input.cloudChats !== undefined) {
     for (const row of input.cloudChats) {
-      if (row.identity.chatId === input.chatId) combined.push(row);
+      if (
+        row.identity.chatId === input.chatId &&
+        !hasConflictingChatPublicIds(
+          input.publicId,
+          statedCloudChatPublicId(row),
+        )
+      ) {
+        combined.push(row);
+      }
     }
   }
   if (input.armChats !== undefined) {
     for (const row of input.armChats) {
-      if (row.identity.chatId === input.chatId) combined.push(row);
+      if (
+        row.identity.chatId === input.chatId &&
+        !hasConflictingChatPublicIds(
+          input.publicId,
+          statedCloudChatPublicId(row),
+        )
+      ) {
+        combined.push(row);
+      }
     }
   }
   if (combined.length === 0) return combined;
@@ -187,6 +207,7 @@ function highestWatermarkRefHost(
   refs: Readonly<Record<string, ChatRecordRef>> | undefined,
   input: {
     readonly chatId: string;
+    readonly publicId?: string | null | undefined;
     readonly tileHostId: string;
     readonly tileOwnerUserId: string | undefined;
     readonly viewerUserId: string | null;
@@ -199,6 +220,7 @@ function highestWatermarkRefHost(
   for (const ref of Object.values(refs)) {
     if (
       ref.chatId !== input.chatId ||
+      hasConflictingChatPublicIds(input.publicId, ref.publicId) ||
       ref.pendingMove ||
       !isConcreteChatHostId(ref.hostId) ||
       !ownerMatchesRecordRef(ref, input.tileOwnerUserId, input.viewerUserId)
@@ -224,6 +246,7 @@ function highestWatermarkRefHost(
 export interface ResolveMovedChatOwnerInput {
   readonly epicId: string;
   readonly chatId: string;
+  readonly publicId?: string | null | undefined;
   readonly tileHostId: string;
   readonly tileOwnerUserId: string | undefined;
   readonly viewerUserId: string | null;
@@ -265,6 +288,7 @@ function resolveAuthoritativeOwnerHost(
   }
   const refHost = highestWatermarkRefHost(input.chatRecordRefs, {
     chatId,
+    publicId: input.publicId,
     tileHostId,
     tileOwnerUserId,
     viewerUserId,
@@ -328,6 +352,7 @@ export function resolveMovedChatOwnerHostId(
 
   const matchingCloudRows = collectMatchingCloudRows({
     chatId,
+    publicId: input.publicId,
     tileOwnerUserId,
     viewerUserId,
     cloudChats: input.cloudChats,
@@ -352,6 +377,7 @@ export function resolveMovedChatOwnerHostId(
 export function unseenTransferDeltaRefetchKey(input: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly publicId?: string | null | undefined;
   readonly tileOwnerUserId: string | undefined;
   readonly viewerUserId: string | null;
   readonly chatRecordRefs: Readonly<Record<string, ChatRecordRef>> | undefined;
@@ -368,6 +394,7 @@ export function unseenTransferDeltaRefetchKey(input: {
   if (chatRecordRefs === undefined || cloudChats === undefined) return null;
   const matchingCloudRows = collectMatchingCloudRows({
     chatId,
+    publicId: input.publicId,
     tileOwnerUserId,
     viewerUserId,
     cloudChats,
@@ -381,6 +408,7 @@ export function unseenTransferDeltaRefetchKey(input: {
   for (const ref of Object.values(chatRecordRefs)) {
     if (
       ref.chatId !== chatId ||
+      hasConflictingChatPublicIds(input.publicId, ref.publicId) ||
       ref.pendingMove ||
       ref.deltaSeq === null ||
       !isConcreteChatHostId(ref.hostId) ||
@@ -545,6 +573,7 @@ export function resolveCurrentChatOwnerHostId(input: {
   readonly queryClient: QueryClient;
   readonly epicId: string;
   readonly chatId: string;
+  readonly publicId?: string | null | undefined;
   readonly staleHostId: string;
   readonly ownerUserId: string | undefined;
 }): string | null {
@@ -567,6 +596,7 @@ export function resolveCurrentChatOwnerHostId(input: {
   return resolveMovedChatOwnerHostId({
     epicId,
     chatId,
+    publicId: input.publicId,
     tileHostId: staleHostId,
     tileOwnerUserId: ownerUserId,
     viewerUserId: viewer.length > 0 ? viewer : null,
@@ -603,6 +633,7 @@ function matchesStaleMovedChatTile(
   tile: EpicCanvasTileRef | undefined,
   args: {
     readonly chatId: string;
+    readonly publicId?: string | null | undefined;
     readonly ownerHostId: string;
     readonly sourceHostId: string | null;
     readonly ownerUserId: string | undefined;
@@ -611,6 +642,7 @@ function matchesStaleMovedChatTile(
   if (
     tile?.type !== "chat" ||
     tile.id !== args.chatId ||
+    hasConflictingChatPublicIds(tile.publicId, args.publicId) ||
     tile.hostId === args.ownerHostId
   ) {
     return false;
@@ -639,6 +671,7 @@ function matchesStaleMovedChatTile(
 export function replaceMovedChatTabsInEpic(args: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly publicId?: string | null | undefined;
   readonly ownerHostId: string;
   readonly sourceHostId: string | null;
   readonly ownerUserId: string | undefined;
@@ -728,6 +761,7 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
       if (
         !matchesStaleMovedChatTile(tile, {
           chatId: node.id,
+          publicId: node.publicId,
           ownerHostId: node.hostId,
           sourceHostId: null,
           ownerUserId: node.ownerUserId,
@@ -736,6 +770,7 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
           queryClient,
           epicId,
           chatId: tile.id,
+          publicId: tile.publicId,
           staleHostId: tile.hostId,
           ownerUserId: tile.ownerUserId ?? node.ownerUserId,
         }) !== node.hostId
@@ -832,7 +867,11 @@ function buildRelocatedCanvasPlan(
     tilesByInstanceId[instanceId] = tile;
     if (tile.type === "chat") {
       keptByBotKey.set(
-        JSON.stringify([tile.id, tile.hostId, tile.ownerUserId ?? null]),
+        JSON.stringify([
+          chatIdentityKey(tile),
+          tile.hostId,
+          tile.ownerUserId ?? null,
+        ]),
         instanceId,
       );
     }
@@ -841,7 +880,7 @@ function buildRelocatedCanvasPlan(
   for (const [oldInstanceId, replacement] of replacements) {
     if (replacement.type !== "chat") continue;
     const key = JSON.stringify([
-      replacement.id,
+      chatIdentityKey(replacement),
       replacement.hostId,
       replacement.ownerUserId ?? null,
     ]);
@@ -995,6 +1034,7 @@ export function relocateMovedChatsInCanvas(
       queryClient,
       epicId,
       chatId: tile.id,
+      publicId: tile.publicId,
       staleHostId: tile.hostId,
       ownerUserId: tile.ownerUserId,
     });

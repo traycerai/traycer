@@ -144,7 +144,7 @@ function hasUnprovenAgentOccupant(agent: ReferencedAgent): boolean {
   return hasUnprovenChatOccupant(
     useEpicCanvasStore.getState(),
     addressOf(agent),
-    agent.identity.ownerUserId,
+    { ownerUserId: agent.identity.ownerUserId, publicId: agent.publicId },
   );
 }
 
@@ -299,6 +299,7 @@ export function useAgentAddressOpen(args: {
           type: "chat",
           name: label,
           hostId: agent.ownerHostId,
+          ...(agent.publicId === null ? {} : { publicId: agent.publicId }),
         },
         target: { epicId: agent.identity.taskId },
         // A chip is a button: there is no double-click on it to promote a

@@ -511,6 +511,7 @@ function resolveRestoredTileNode(
     queryClient,
     epicId,
     chatId: preserved.node.id,
+    publicId: preserved.node.publicId,
     staleHostId: preserved.node.hostId,
     ownerUserId: preserved.node.ownerUserId,
   });

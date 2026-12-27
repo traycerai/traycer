@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 /**
  * What a nested agent row of the Activity view draws beside its status glyph:
  * the mark its chat wears in the open task, and for a prompt row with no agent
@@ -15,6 +16,20 @@ import type { StripAgent } from "../strip-task-agents";
 import type { StripGroupRow, StripTaskGroup } from "../strip-task-group";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import { StripAgentRow } from "../strip-agent-row";
+import {
+  openInBotsPane,
+  taskChatTileRef,
+} from "@/lib/bots-in-tasks/open-task-pane";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
 const openTile = vi.hoisted(() => vi.fn());
@@ -26,16 +41,8 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 vi.mock("../use-needs-you-activation", () => ({
   useNeedsYouActivation: () => vi.fn(),
 }));
-vi.mock("../strip-agent-on-screen", () => ({
-  useAgentOnScreen: () => null,
-}));
-vi.mock("@/components/epic-canvas/sidebar/use-chat-row-open-ref", () => ({
-  useChatRowOpenRef:
-    (args: { readonly nodeId: string; readonly nodeName: string }) => () => ({
-      type: "chat",
-      id: args.nodeId,
-      name: args.nodeName,
-    }),
+vi.mock("@/hooks/agent/use-host-reachability", () => ({
+  useHostReachability: () => ({ status: "reachable" }),
 }));
 
 import { StripAgentGroup } from "../strip-agent-group";
@@ -47,6 +54,9 @@ const OWNER = "owner-1";
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  openTile.mockReset();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
 });
 
 function agent(id: string, title: string): StripAgent {
@@ -139,6 +149,78 @@ describe("an open task's nested agent row", () => {
         .querySelector('svg[data-slot="bot-mascot"]')
         ?.getAttribute("viewBox"),
     ).toBe("0 0 14 14");
+  });
+
+  it("highlights the task-pane chat and focuses that same instance when its public ID differs", () => {
+    const chatId = "bot-a";
+    const publicId = "claimed-bot-a";
+    const hostId = "host-a";
+    warmEpic(EPIC_ID, [chat(chatId, { hostId })]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("expected the open task");
+    handle.store.getState().applyChatRecordRefs(
+      [
+        {
+          chatId,
+          title: chatId,
+          ownerUserId: OWNER,
+          originHostId: hostId,
+          pendingMove: false,
+          runSettingsSummary: null,
+          ownerEpoch: 0,
+          publicId,
+        },
+      ],
+      null,
+      true,
+      useAuthStore.getState().contextMetadata?.userId ?? "",
+    );
+
+    const canvas = useEpicCanvasStore.getState();
+    const tabId = canvas.openEpicTabWithId("tab-1", EPIC_ID, "Task");
+    const item = {
+      kind: "tab",
+      id: tabId,
+      ref: { kind: "epic", id: tabId },
+    } as const;
+    useTabsStore.setState({
+      items: [item],
+      activeItemId: item.id,
+      stripOrder: [item.ref],
+    });
+    openInBotsPane(
+      EPIC_ID,
+      taskChatTileRef({
+        taskId: EPIC_ID,
+        chatId,
+        name: chatId,
+        ownerHostId: hostId,
+        ownerUserId: OWNER,
+        sessionHostId: hostId,
+      }),
+    );
+    const readChatInstances = () =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).flatMap((tile) => (tile?.type === "chat" ? [tile] : []));
+    const [opened] = readChatInstances();
+    expect(opened).toMatchObject({ id: chatId, publicId });
+    openTile.mockImplementation((intent: TileOpenIntent) =>
+      openTileWithNavigation(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance: "user",
+      }),
+    );
+    renderGroup(groupOf(EPIC_ID, [plainRow(agent(chatId, chatId))]));
+
+    const row = screen.getByTestId(`strip-agent-${chatId}`);
+    expect(row.getAttribute("aria-label")).toContain("on screen");
+    fireEvent.click(row);
+    expect(readChatInstances().map((ref) => ref.instanceId)).toEqual([
+      opened.instanceId,
+    ]);
+    expect(row.getAttribute("aria-label")).toContain("on screen");
   });
 
   it("draws no extra mark for a chat the task does not place", () => {

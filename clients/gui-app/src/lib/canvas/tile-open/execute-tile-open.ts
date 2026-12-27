@@ -25,6 +25,7 @@ import {
   type NestedFocusTarget,
 } from "@/lib/epic-nested-focus-route";
 import {
+  fillChatTilePublicId,
   trackOpenedCanvasTile,
   useEpicCanvasStore,
   type CanvasTiles,
@@ -134,6 +135,7 @@ function showInMobileSecondary(
     ) {
       return TILE_AUTHORITY_REFUSED;
     }
+    fillCheckedChatPublicId(args, tabId, existingInstanceId);
     adoptIntentHtmlVersion(args, tabId, existingInstanceId);
     return selectMobileSecondary(plan, args, existingInstanceId, undefined)
       ? { kind: "focused-existing", instanceId: existingInstanceId }
@@ -242,6 +244,28 @@ function permitExistingFocus(
       instanceId,
     })
   );
+}
+
+/** Record the checked identity only on the instance admitted for focus. */
+function fillCheckedChatPublicId(
+  args: Pick<ExecuteTileOpenArgs, "node" | "addressAuthority">,
+  tabId: string,
+  instanceId: string,
+): void {
+  const { node, addressAuthority } = args;
+  if (
+    addressAuthority === undefined ||
+    node.type !== "chat" ||
+    typeof node.publicId !== "string"
+  )
+    return;
+  const tile =
+    useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+      instanceId
+    ];
+  if (tile?.type === "chat" && typeof tile.publicId !== "string") {
+    fillChatTilePublicId(tabId, tile, node.publicId);
+  }
 }
 
 /** Receives the placement a canvas reducer reported for one open. */
@@ -399,6 +423,7 @@ function applyTileOpen(
         report?.(TILE_AUTHORITY_REFUSED);
         return null;
       }
+      fillCheckedChatPublicId(args, tabId, plan.instanceId);
       adoptIntentHtmlVersion(args, tabId, plan.instanceId);
       const focused = store.prepareSetActiveTileTabFocusTarget(
         tabId,

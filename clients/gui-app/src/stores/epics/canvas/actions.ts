@@ -26,8 +26,10 @@ import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/pl
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-types";
 import { DEFAULT_TERMINAL_TITLE } from "@/lib/terminals/terminal-title";
 import type {
+  ChatIdentity,
   CommGraphTileCamera,
   CommGraphTileViewState,
+  EpicArtifactRef,
   EpicCanvasTileRef,
   EpicCanvasState,
   BrowserSessionTileRef,
@@ -40,6 +42,7 @@ import type {
 import {
   isBlankTileRef,
   isBrowserSessionTileRef,
+  isChatTabTileRef,
   isCommGraphTileRef,
   isGitDiffTileRef,
   isSnapshotDiffTileRef,
@@ -47,6 +50,7 @@ import {
   isHostEpicTerminalRef,
   isPublishedChatTileRef,
   isUnsupportedEpicTerminalRef,
+  sameChat,
 } from "./types";
 import { isNeutralCamera } from "./tile-schema/comm-graph-tile";
 import {
@@ -360,6 +364,27 @@ export interface TileIdentity {
   readonly id: string;
   readonly hostId?: string | null;
   readonly ownerUserId?: string;
+  readonly publicId?: string | null | undefined;
+}
+
+function tileContentMatches(
+  ref: EpicCanvasTileRef,
+  node: TileIdentity,
+): boolean {
+  if (node.type === "chat" || node.type === "published-chat") {
+    if (ref.type !== node.type || !isChatTabTileRef(ref)) return false;
+    // A tagged storage-address open needs a tile already qualified for that owner.
+    if (
+      node.type === "chat" &&
+      typeof node.publicId !== "string" &&
+      typeof ref.publicId !== "string" &&
+      node.ownerUserId !== undefined &&
+      ref.ownerUserId !== node.ownerUserId
+    )
+      return false;
+    return sameChat(ref, node);
+  }
+  return ref.id === node.id || tileContentId(ref) === tileContentId(node);
 }
 
 /** The bound host of a tile kind that has one; null for the rest. */
@@ -400,13 +425,7 @@ export function findPaneTabForRefExcept(
       if (instanceId === exceptInstanceId) continue;
       const ref = state.tilesByInstanceId[instanceId];
       if (ref === undefined) continue;
-      if (
-        (ref.id !== node.id && tileContentId(ref) !== tileContentId(node)) ||
-        tileHostId(ref) !== hostId ||
-        (node.type === "chat" &&
-          node.ownerUserId !== undefined &&
-          (ref.type !== "chat" || ref.ownerUserId !== node.ownerUserId))
-      )
+      if (!tileContentMatches(ref, node) || tileHostId(ref) !== hostId)
         continue;
       return { pane, index, instanceId, ref };
     }
@@ -414,36 +433,68 @@ export function findPaneTabForRefExcept(
   return null;
 }
 
-/**
- * {@link findPaneTabForRef} for an open by address whose owner was verified as
- * `ownerUserId`: a held tile counts only when it is untagged or tagged with
- * that owner. `foreign` is whether a tile at the address is tagged with
- * another owner.
- */
+function canCheckEarlierChatTile(
+  tile: EpicArtifactRef,
+  requested: TileIdentity,
+  checkedOwnerUserId: string | undefined,
+): boolean {
+  return (
+    checkedOwnerUserId !== undefined &&
+    typeof requested.publicId === "string" &&
+    typeof tile.publicId !== "string"
+  );
+}
+
+function matchesCheckedChatOwner(
+  ownerUserId: string | undefined,
+  checkedOwnerUserId: string | undefined,
+): boolean {
+  return (
+    checkedOwnerUserId === undefined ||
+    (ownerUserId ?? checkedOwnerUserId) === checkedOwnerUserId
+  );
+}
+
+/** An address checked by the host can still be held by a different chat. */
 export function findAddressTile(
   state: EpicCanvasState,
   node: TileIdentity,
-  ownerUserId: string,
+  checkedOwnerUserId: string | undefined,
 ): { readonly hit: PaneTabLocation | null; readonly foreign: boolean } {
   let hit: PaneTabLocation | null = null;
+  let legacy: PaneTabLocation | null = null;
   let foreign = false;
-  const hostId = tileHostId(node);
   for (const pane of collectPanes(state.root)) {
     for (let index = 0; index < pane.tabInstanceIds.length; index += 1) {
       const instanceId = pane.tabInstanceIds[index];
       const ref = state.tilesByInstanceId[instanceId];
       if (
-        ref === undefined ||
-        (ref.id !== node.id && tileContentId(ref) !== tileContentId(node)) ||
-        tileHostId(ref) !== hostId
+        ref?.type !== "chat" ||
+        ref.id !== node.id ||
+        ref.hostId !== node.hostId
       )
         continue;
-      const tag = ref.type === "chat" ? ref.ownerUserId : undefined;
-      if (tag !== undefined && tag !== ownerUserId) foreign = true;
-      else hit ??= { pane, index, instanceId, ref };
+      if (!matchesCheckedChatOwner(ref.ownerUserId, checkedOwnerUserId)) {
+        foreign = true;
+        continue;
+      }
+      const location = { pane, index, instanceId, ref };
+      if (sameChat(ref, node)) {
+        hit ??= location;
+      } else if (
+        legacy === null &&
+        canCheckEarlierChatTile(ref, node, checkedOwnerUserId)
+      ) {
+        legacy = location;
+      } else {
+        foreign = true;
+      }
     }
   }
-  return { hit, foreign };
+  return {
+    hit: hit ?? legacy,
+    foreign: foreign || (hit !== null && legacy !== null),
+  };
 }
 
 function activePaneOrFirst(state: EpicCanvasState): TilePane | null {
@@ -1065,16 +1116,17 @@ export function withFixedChatPane(
   node: EpicCanvasTileRef,
   isBot: (chatId: string) => boolean,
 ): EpicCanvasState {
-  const chatId = tileChatId(node);
-  if (chatId === null) return state;
+  if (!isChatTabTileRef(node)) return state;
   const fixed = findFixedPane(state.root);
   if (fixed === null) {
-    return withChatFixedOnLeft(state, node, findTabOfChat(state, chatId));
+    return withChatFixedOnLeft(state, node, findTabOfChat(state, node));
   }
   const [instanceId] = fixed.tabInstanceIds;
   const held = state.tilesByInstanceId[instanceId];
   const heldId = held === undefined ? null : tileChatId(held);
-  return heldId !== null && (heldId === chatId || isBot(heldId))
+  return held !== undefined &&
+    isChatTabTileRef(held) &&
+    (sameChat(held, node) || (heldId !== null && isBot(heldId)))
     ? state
     : replaceTab(state, fixed.id, instanceId, node);
 }
@@ -1084,10 +1136,13 @@ interface ChatTab {
   readonly ref: EpicCanvasTileRef;
 }
 
-function findTabOfChat(state: EpicCanvasState, chatId: string): ChatTab | null {
+function findTabOfChat(
+  state: EpicCanvasState,
+  chat: ChatIdentity,
+): ChatTab | null {
   for (const pane of collectPanes(state.root)) {
     const ref = paneTabRefs(state, pane).find(
-      (tile) => tileChatId(tile) === chatId,
+      (tile) => isChatTabTileRef(tile) && sameChat(tile, chat),
     );
     if (ref !== undefined) return { pane, ref };
   }

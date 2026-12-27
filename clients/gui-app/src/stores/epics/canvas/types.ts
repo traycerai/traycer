@@ -114,10 +114,12 @@ export type TerminalTitleSource = "default" | "manual";
  * `instanceId` is the per-tab identity (a fresh uuid minted when the tab
  * is opened), decoupled from the content `id`. Tab identity - active /
  * preview selection, React keys, DnD, close / move - keys on
- * `instanceId`; dedup and rename stay keyed on the content `id`. Two tabs
- * may share an `id` (same content) while holding distinct `instanceId`s.
+ * `instanceId`. Opening an existing chat compares `publicId ?? id`. Other
+ * artifacts use the content `id`. Multiple tabs can show the same content.
  */
 export interface EpicArtifactRef {
+  /** A chat's stated identity. Older saved refs fall back to the storage id. */
+  readonly publicId?: string | null | undefined;
   /** The published row selected at open time, when the tile can read from the pool. */
   readonly ownerUserId?: string;
   /** The account whose live local chat confirmed ownership of this tile's draft. */
@@ -720,6 +722,7 @@ export interface PublishedChatTileRef {
   readonly hostId: string;
   readonly taskId: string;
   readonly chatId: string;
+  readonly publicId?: string | null | undefined;
   readonly ownerUserId: string;
   /** The host that owns the chat. Row metadata; nothing is bound to it. */
   readonly ownerHostId: string;
@@ -887,6 +890,42 @@ export function isPublishedChatTileRef(
   value: EpicCanvasTileRef,
 ): value is PublishedChatTileRef {
   return value.type === TILE_KIND_PUBLISHED_CHAT;
+}
+
+export type ChatIdentity = {
+  readonly publicId?: string | null | undefined;
+  readonly ownerUserId?: string | null | undefined;
+} & ({ readonly id: string } | { readonly chatId: string });
+
+/** Logical chat identity for tab matching. Backing addresses and readers are chosen separately. */
+export function chatIdentityKey(chat: ChatIdentity): string {
+  return (
+    chat.publicId ?? ("chatId" in chat ? chat.chatId : chat.id)
+  ).toLowerCase();
+}
+
+export function sameChat(left: ChatIdentity, right: ChatIdentity): boolean {
+  if (
+    typeof left.publicId !== "string" &&
+    typeof right.publicId !== "string" &&
+    typeof left.ownerUserId === "string" &&
+    typeof right.ownerUserId === "string" &&
+    left.ownerUserId !== right.ownerUserId
+  ) {
+    return false;
+  }
+  return chatIdentityKey(left) === chatIdentityKey(right);
+}
+
+export function hasConflictingChatPublicIds(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  return (
+    typeof left === "string" &&
+    typeof right === "string" &&
+    left.toLowerCase() !== right.toLowerCase()
+  );
 }
 
 /** A tile that shows a chat, so its tab wears the chat's mark. */

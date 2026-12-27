@@ -12,6 +12,7 @@ import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-op
 import {
   chatOpensPublishedCopy,
   makeChatOpenTileRef,
+  publicIdOfHeldChat,
 } from "@/lib/chats/chat-open-tile-ref";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { displayTitle } from "@/lib/display-title";
@@ -24,7 +25,9 @@ import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import {
+  isChatTabTileRef,
   isPublishedChatTileRef,
+  sameChat,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 
@@ -35,6 +38,7 @@ export const NEW_THREAD_TITLE = displayTitle("", "thread");
 export interface TaskChatOpen {
   readonly taskId: string;
   readonly chatId: string;
+  readonly publicId?: string | null | undefined;
   readonly name: string;
   /** The chat's owner host, or `null` for a row that names none. */
   readonly ownerHostId: string | null;
@@ -131,7 +135,8 @@ export function openCreatedThread(created: TaskChatOpen): void {
  * live: reachability is a mounted read, and the live tab shows the published
  * copy itself for an owner it cannot reach.
  */
-export function taskChatTileRef(input: TaskChatOpen): EpicCanvasTileRef {
+export function taskChatTileRef(request: TaskChatOpen): EpicCanvasTileRef {
+  const input = withTaskChatPublicId(request);
   return (
     openTabOfChat(input) ??
     makeChatOpenTileRef({
@@ -153,7 +158,7 @@ export function taskChatTileRef(input: TaskChatOpen): EpicCanvasTileRef {
 export function taskChatOpensPublishedCopy(
   input: Omit<TaskChatOpen, "name">,
 ): boolean {
-  const open = openTabOfChat(input);
+  const open = openTabOfChat(withTaskChatPublicId(input));
   if (open !== null) return isPublishedChatTileRef(open);
   return chatOpensPublishedCopy({
     isChat: true,
@@ -176,8 +181,9 @@ export function taskChatOpensPublishedCopy(
  * a tab of another view, and never an instance some canvas already holds.
  */
 export function taskChatDropTileRef(
-  input: TaskChatOpen & { readonly viewTabId: string },
+  request: TaskChatOpen & { readonly viewTabId: string },
 ): EpicCanvasTileRef {
+  const input = withTaskChatPublicId(request);
   const open = openTabOfChatInView(input.viewTabId, input);
   if (open !== null) return { ...open, instanceId: uuidv4() };
   return makeChatOpenTileRef({
@@ -207,7 +213,10 @@ function openTabOfChatInView(
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
     if (
       ref !== undefined &&
-      isTabOfChat(ref, input.chatId, ownerHostId, input.ownerUserId)
+      isChatTabTileRef(ref) &&
+      (isPublishedChatTileRef(ref) ? ref.ownerHostId : ref.hostId) ===
+        ownerHostId &&
+      sameChat(ref, input)
     ) {
       return ref;
     }
@@ -215,34 +224,13 @@ function openTabOfChatInView(
   return null;
 }
 
-/**
- * Whether `ref` is a tab of the chat `chatId` on `ownerHostId`. A tab whose
- * owner is known and differs from a known `ownerUserId` is another person's
- * chat under the same id, never this one.
- */
-function isTabOfChat(
-  ref: EpicCanvasTileRef,
-  chatId: string,
-  ownerHostId: string,
-  ownerUserId: string | null,
-): boolean {
-  if (isPublishedChatTileRef(ref)) {
-    return (
-      ref.chatId === chatId &&
-      ref.ownerHostId === ownerHostId &&
-      knownOwnersAgree(ref.ownerUserId, ownerUserId)
-    );
-  }
-  return (
-    ref.type === "chat" &&
-    ref.id === chatId &&
-    ref.hostId === ownerHostId &&
-    knownOwnersAgree(ref.ownerUserId ?? null, ownerUserId)
-  );
-}
-
-function knownOwnersAgree(left: string | null, right: string | null): boolean {
-  return left === null || right === null || left === right;
+function withTaskChatPublicId<T extends Omit<TaskChatOpen, "name">>(
+  input: T,
+): T & { readonly publicId: string | null } {
+  return {
+    ...input,
+    publicId: input.publicId ?? publicIdOfHeldChat(input, undefined),
+  };
 }
 
 /**

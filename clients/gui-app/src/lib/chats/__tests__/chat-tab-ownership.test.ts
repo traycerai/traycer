@@ -139,6 +139,23 @@ afterEach(() => {
 });
 
 describe("resolveMovedChatOwnerHostId", () => {
+  it("skips conflicting public IDs and still checks the owner", () => {
+    const publicId = "claimed-chat";
+    const conflicting = { ...cloudSays(NEW_HOST), publicId: "other-chat" };
+    const otherOwner = {
+      ...cloudSays("other-host"),
+      identity: { taskId: EPIC_ID, chatId: CHAT_ID, ownerUserId: "env_team" },
+      publicId,
+    };
+    expect(
+      ownerFor(OLD_HOST, {
+        publicId,
+        tileOwnerUserId: VIEWER_ID,
+        cloudChats: [conflicting, otherOwner],
+      }),
+    ).toBeNull();
+  });
+
   it.each(["", UNKNOWN_HOST_PLACEHOLDER, POOL_HOST_ID])(
     "never moves a tab bound to the transitional host %j",
     (tileHostId) => {

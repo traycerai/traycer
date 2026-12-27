@@ -199,10 +199,12 @@ import {
 } from "@/stores/epics/canvas/tile-tree";
 import {
   isChatOpeningTileRef,
+  isChatTabTileRef,
+  isPublishedChatTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
-  isPublishedChatTileRef,
   makeOpenableNodeRef,
+  sameChat,
   type ChatTabTileRef,
   type EdgeDropPosition,
   type EpicCanvasTileRef,
@@ -4958,6 +4960,7 @@ export function tagRecordedChatTile(input: {
   readonly address: ChatPlacementReceipt["address"];
   readonly instanceId: string;
   readonly ownerUserId: string;
+  readonly publicId?: string | null | undefined;
 }): boolean {
   return tagChatTile(input, undefined);
 }
@@ -4967,10 +4970,11 @@ function tagChatTile(
     readonly address: ChatPlacementReceipt["address"];
     readonly instanceId: string;
     readonly ownerUserId: string;
+    readonly publicId?: string | null | undefined;
   },
   authorize: AuthorizeChatPlacement | undefined,
 ): boolean {
-  const { address, instanceId, ownerUserId } = input;
+  const { address, instanceId, ownerUserId, publicId } = input;
   const state = useEpicCanvasStore.getState();
   const tabId = Object.keys(state.canvasByTabId).find(
     (id) =>
@@ -4983,7 +4987,10 @@ function tagChatTile(
     tile.ownerUserId !== undefined ||
     tile.id !== address.chatId ||
     tile.hostId !== address.hostId ||
-    state.tabsById[tabId]?.epicId !== address.epicId
+    state.tabsById[tabId]?.epicId !== address.epicId ||
+    (typeof tile.publicId === "string" &&
+      typeof publicId === "string" &&
+      !sameChat(tile, { chatId: address.chatId, publicId }))
   ) {
     return false;
   }
@@ -4999,12 +5006,49 @@ function tagChatTile(
           tilesByInstanceId: {
             ...canvas.tilesByInstanceId,
             // Learnt before the owner was known, so perhaps another's chat.
-            [instanceId]: { ...held, ownerUserId, chatMark: undefined },
+            [instanceId]: {
+              ...held,
+              ownerUserId,
+              chatMark: undefined,
+              ...(typeof publicId === "string" &&
+              typeof held.publicId !== "string"
+                ? { publicId }
+                : {}),
+            },
           },
         };
       }),
     undefined,
     authorize,
+  );
+}
+
+/** Add the stated chat identity without replacing its canvas instance. */
+export function fillChatTilePublicId(
+  tabId: string,
+  tile: ChatTabTileRef,
+  publicId: string,
+): void {
+  setGuardedCanvasState(
+    (state) =>
+      updateTabCanvas(state, tabId, (canvas) => {
+        const held = canvas.tilesByInstanceId[tile.instanceId];
+        if (
+          held !== tile ||
+          !isChatTabTileRef(held) ||
+          typeof held.publicId === "string"
+        )
+          return canvas;
+        return {
+          ...canvas,
+          tilesByInstanceId: {
+            ...canvas.tilesByInstanceId,
+            [tile.instanceId]: { ...held, publicId },
+          },
+        };
+      }),
+    undefined,
+    undefined,
   );
 }
 

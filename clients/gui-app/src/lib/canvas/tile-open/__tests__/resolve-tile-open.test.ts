@@ -350,10 +350,13 @@ describe("an open by address", () => {
     });
   }
 
-  function byAddress(owner: string | null): TileOpenIntent {
+  function byAddress(
+    owner: string | null,
+    publicId: string | null,
+  ): TileOpenIntent {
     const intent: TileOpenIntent = {
       ...BASE_INTENT,
-      node: { ...CHAT_A, instanceId: "inst-new" },
+      node: { ...CHAT_A_ARTIFACT, instanceId: "inst-new", publicId },
     };
     return owner === null ? intent : { ...intent, addressOwnerUserId: owner };
   }
@@ -367,17 +370,19 @@ describe("an open by address", () => {
     });
   }
 
-  it("is a no-op, never a focus or a new tile, when the held tile is tagged with another owner than the one verified", () => {
+  it("is a no-op, never a focus or a new tile, when the checked chat has another public identity at the held storage address", () => {
     const canvas = holding("owner-a");
 
-    expect(resolveOn(canvas, byAddress("owner-b"))).toEqual({ kind: "noop" });
-    expect(openTileHit(byAddress("owner-b"), canvas)).toBeNull();
+    expect(resolveOn(canvas, byAddress("owner-b", "other-chat"))).toEqual({
+      kind: "noop",
+    });
+    expect(openTileHit(byAddress("owner-b", "other-chat"), canvas)).toBeNull();
   });
 
   it("is a no-op too when the open does not dedupe", () => {
     expect(
       resolveOn(holding("owner-a"), {
-        ...byAddress("owner-b"),
+        ...byAddress("owner-b", "other-chat"),
         dedupe: false,
       }),
     ).toEqual({ kind: "noop" });
@@ -389,27 +394,29 @@ describe("an open by address", () => {
   ])("focuses the held tile when it is %s", (_name, tag) => {
     const canvas = holding(tag);
 
-    expect(resolveOn(canvas, byAddress("owner-b"))).toEqual({
+    expect(resolveOn(canvas, byAddress("owner-b", null))).toEqual({
       kind: "focus-existing",
       tabId: TAB_ID,
       paneId: "p1",
       instanceId: CHAT_A.instanceId,
       promote: false,
     });
-    expect(openTileHit(byAddress("owner-b"), canvas)).toMatchObject({
+    expect(openTileHit(byAddress("owner-b", null), canvas)).toMatchObject({
       instanceId: CHAT_A.instanceId,
     });
   });
 
   it("focuses the held tile whatever its tag when the open names no owner", () => {
-    expect(resolveOn(holding("owner-a"), byAddress(null))).toMatchObject({
+    expect(resolveOn(holding("owner-a"), byAddress(null, null))).toMatchObject({
       kind: "focus-existing",
       instanceId: CHAT_A.instanceId,
     });
   });
 
   it("opens a tile when the pane holds none at the address, whoever it names", () => {
-    expect(resolveOn(SINGLE_PANE_CANVAS, byAddress("owner-b"))).toMatchObject({
+    expect(
+      resolveOn(SINGLE_PANE_CANVAS, byAddress("owner-b", null)),
+    ).toMatchObject({
       kind: "open-in-pane",
     });
   });
