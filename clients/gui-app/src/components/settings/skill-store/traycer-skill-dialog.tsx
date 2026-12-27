@@ -41,6 +41,7 @@ export function TraycerSkillDialog(props: {
       }
       history={null}
       opensOnHistory={false}
+      opensAtReview={false}
       onClose={props.onClose}
     />
   );

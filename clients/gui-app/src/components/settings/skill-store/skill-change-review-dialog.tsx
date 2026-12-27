@@ -2,11 +2,13 @@ import {
   createContext,
   useCallback,
   useContext,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Sparkles, XIcon } from "lucide-react";
 import {
   SKILL_ENTRY_FILE,
@@ -44,9 +46,14 @@ import {
   modeOnceAccepted,
   type NewSkillsMode,
   type SkillMode,
-  type SkillPlace,
+  type SkillVersion,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
+import {
+  appliesToOf,
+  sameAppliesTo,
+  type AppliesTo,
+} from "@/lib/skill-store/skill-applies-to";
 import {
   WHO_GETS_IT,
   NO_OWN_HOST_FOR_AGENT_REVIEW,
@@ -57,10 +64,12 @@ import {
   reviewSelectedWaitingPrompt,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
+import { NewSkillAppliesTo } from "./applies-to-panel";
 import { authorValue } from "./author-value";
 import { changeReviewCompareContext } from "./change-review-context";
 import { ChangeSummary, DecisionNotes } from "./change-summary";
 import {
+  LOCK_TOOLTIP_MEMBER,
   READ_CHANGE_FAILED,
   changeFrom,
   customizedMark,
@@ -678,7 +687,7 @@ function CompetingDiffReview(props: {
         change={props.change}
         writing={props.writing}
         shown={shown}
-        mode={null}
+        gives={NOTHING_CHOSEN}
         onDecided={props.onDecided}
         onClose={props.onClose}
       />
@@ -699,93 +708,28 @@ function CompetingNewSkillReview(props: {
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [mode, setMode] = useState<SkillMode>(() =>
-    modeOnceAccepted(props.skill, props.newSkillsMode),
-  );
-  const version = useSkillVersionQuery(
-    props.environmentId,
-    props.skill.skillId,
-    props.change.version,
-  );
-  const entry =
-    version.data?.files.find((file) => file.path === SKILL_ENTRY_FILE) ?? null;
-  const entryText = useSkillFileTextQuery(
-    props.environmentId,
-    props.skill.skillId,
-    entry === null
-      ? null
-      : { version: props.change.version, sha256: entry.sha256 },
-  );
-  const shown = version.isSuccess && entryText.isSuccess;
-  useReportSettled(
-    props.onReady,
-    version.isPending ||
-      (version.isSuccess && entry !== null && entryText.isPending)
-      ? null
-      : "drawn",
-  );
-  const description =
-    typeof entryText.data === "string"
-      ? parseSkillMarkdown(entryText.data).description
-      : null;
-  const places = version.data?.places ?? [];
+  const review = useNewSkillReview(props);
+  useReportSettled(props.onReady, review.loading ? null : "drawn");
   return (
     <>
       <TabsContent
         value={props.change.version}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto px-4 pb-3">
-          {description === null ? null : (
-            <p className="wrap-anywhere whitespace-pre-wrap">{description}</p>
-          )}
-          <p className="text-muted-foreground wrap-anywhere whitespace-pre-wrap">
-            {whyLine(props.change.reason)}
-          </p>
-          {props.skill.reviewer ? (
-            <DecisionNotes
-              change={props.change}
-              inUseWhereMade={props.skill.mode === "self_evolving"}
-              restores={false}
-              stopsFollowing={false}
-              personal={props.skill.owner.kind === "user"}
-            />
-          ) : null}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
-            {places.length === 0 ? null : (
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className="shrink-0 text-muted-foreground">
-                  {WHO_GETS_IT}
-                </span>
-                <SkillPlaceChip
-                  places={[places[0], ...places.slice(1)]}
-                  owner={props.skill.owner}
-                />
-              </span>
-            )}
-            <span className="flex items-center gap-1.5">
-              <span className="text-muted-foreground">Mode</span>
-              <SkillModeSelect
-                look="boxed"
-                value={mode}
-                options={skillModeOptions(skillSourceOf(props.skill))}
-                disabled={props.writing}
-                memberReadOnly={!props.skill.reviewer}
-                pending={false}
-                paused={null}
-                ariaLabel="Mode"
-                onChange={setMode}
-              />
-            </span>
-          </div>
-        </div>
+        <NewSkillReviewSummary
+          environmentId={props.environmentId}
+          skill={props.skill}
+          change={props.change}
+          review={review}
+        />
         <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
           <SkillFilesTab
             key={props.change.version}
             environmentId={props.environmentId}
             skillId={props.skill.skillId}
-            version={version}
+            version={review.version}
             renderText={null}
+            drafted={[]}
           />
         </div>
       </TabsContent>
@@ -797,8 +741,8 @@ function CompetingNewSkillReview(props: {
         reviewedChanges={props.reviewedChanges}
         change={props.change}
         writing={props.writing}
-        shown={shown}
-        mode={mode}
+        shown={review.shown}
+        gives={review.gives}
         onDecided={props.onDecided}
         onClose={props.onClose}
       />
@@ -815,7 +759,7 @@ function CompetingFooter(props: {
   readonly change: WaitingChange;
   readonly writing: boolean;
   readonly shown: boolean;
-  readonly mode: SkillMode | null;
+  readonly gives: ReviewerChoice;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -874,7 +818,7 @@ function CompetingFooter(props: {
           choose({
             choice: "accept",
             change: props.change,
-            mode: props.mode,
+            ...props.gives,
           })
         }
       >
@@ -968,7 +912,7 @@ function ChangeReview(props: {
           change={props.change}
           replacedBy={replacedBy}
           shown={shown}
-          mode={null}
+          gives={NOTHING_CHOSEN}
           onDecided={props.onDecided}
           onClose={props.onClose}
         />
@@ -1045,38 +989,11 @@ function NewSkillReview(props: {
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const [mode, setMode] = useState<SkillMode>(() =>
-    modeOnceAccepted(props.skill, props.newSkillsMode),
-  );
-  const version = useSkillVersionQuery(
-    props.environmentId,
-    props.skill.skillId,
-    props.change.version,
-  );
-  const entry =
-    version.data?.files.find((file) => file.path === SKILL_ENTRY_FILE) ?? null;
-  const entryText = useSkillFileTextQuery(
-    props.environmentId,
-    props.skill.skillId,
-    entry === null
-      ? null
-      : { version: props.change.version, sha256: entry.sha256 },
-  );
-  // A failed re-read keeps the data read before it, but the files tab shows
-  // the failure in its place. Every version holds a SKILL.md.
-  const shown = version.isSuccess && entryText.isSuccess;
-  const description =
-    typeof entryText.data === "string"
-      ? parseSkillMarkdown(entryText.data).description
-      : null;
+  const review = useNewSkillReview(props);
+  const { loading, shown } = review;
   // Reveal the summary and files together so late metadata cannot resize the
   // preview after it appears.
-  const loading =
-    version.isPending ||
-    (version.isSuccess && entry !== null && entryText.isPending);
   useReportSettled(props.onReady, loading ? null : "drawn");
-  // Empty for a member when none of the places applies in their environment.
-  const places = version.data?.places ?? [];
   return (
     <>
       <p role="status" className="sr-only">
@@ -1090,19 +1007,18 @@ function NewSkillReview(props: {
         ) : (
           <>
             <NewSkillReviewSummary
+              environmentId={props.environmentId}
               skill={props.skill}
               change={props.change}
-              description={description}
-              places={places}
-              mode={mode}
-              onModeChange={setMode}
+              review={review}
             />
             <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
               <SkillFilesTab
                 environmentId={props.environmentId}
                 skillId={props.skill.skillId}
-                version={version}
+                version={review.version}
                 renderText={null}
+                drafted={[]}
               />
             </div>
           </>
@@ -1116,7 +1032,7 @@ function NewSkillReview(props: {
           change={props.change}
           replacedBy={null}
           shown={shown}
-          mode={mode}
+          gives={review.gives}
           onDecided={props.onDecided}
           onClose={props.onClose}
         />
@@ -1127,42 +1043,143 @@ function NewSkillReview(props: {
   );
 }
 
-function NewSkillReviewSummary(props: {
+/** What the review of a new skill has read, and what its reviewer chose. */
+interface NewSkillShown {
+  readonly version: UseQueryResult<SkillVersion>;
+  readonly loading: boolean;
+  /** Its files and its `SKILL.md` are on screen. */
+  readonly shown: boolean;
+  readonly description: string | null;
+  /** Null for a member when none of the places applies in their environment. */
+  readonly appliesTo: AppliesTo | null;
+  readonly onAppliesTo: (appliesTo: AppliesTo) => void;
+  readonly mode: SkillMode;
+  readonly onMode: (mode: SkillMode) => void;
+  readonly gives: ReviewerChoice;
+}
+
+/** What approving a new skill gives it besides its text. */
+type ReviewerChoice = Pick<
+  Extract<SkillSettlement, { readonly choice: "accept" }>,
+  "mode" | "moved"
+>;
+const NOTHING_CHOSEN: ReviewerChoice = { mode: null, moved: null };
+
+function useNewSkillReview(input: {
+  readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
-  readonly description: string | null;
-  readonly places: readonly SkillPlace[];
-  readonly mode: SkillMode;
-  readonly onModeChange: (mode: SkillMode) => void;
+  readonly newSkillsMode: NewSkillsMode;
+}): NewSkillShown {
+  const { environmentId, skill, change } = input;
+  const [mode, setMode] = useState<SkillMode>(() =>
+    modeOnceAccepted(skill, input.newSkillsMode),
+  );
+  // Of the change on screen: another that competes with it can ask for others.
+  const [chosen, setChosen] = useState<{
+    readonly version: string;
+    readonly appliesTo: AppliesTo;
+  } | null>(null);
+  const version = useSkillVersionQuery(
+    environmentId,
+    skill.skillId,
+    change.version,
+  );
+  const { data } = version;
+  const entry =
+    data?.files.find((file) => file.path === SKILL_ENTRY_FILE) ?? null;
+  const entryText = useSkillFileTextQuery(
+    environmentId,
+    skill.skillId,
+    entry === null ? null : { version: change.version, sha256: entry.sha256 },
+  );
+  const picked = chosen?.version === change.version ? chosen.appliesTo : null;
+  return {
+    version,
+    loading:
+      version.isPending ||
+      (version.isSuccess && entry !== null && entryText.isPending),
+    // A failed re-read keeps the data read before it, but the files tab shows
+    // the failure in its place. Every version holds a SKILL.md.
+    shown: version.isSuccess && entryText.isSuccess,
+    description:
+      typeof entryText.data === "string"
+        ? parseSkillMarkdown(entryText.data).description
+        : null,
+    appliesTo: picked ?? askedPlaces(data),
+    onAppliesTo: (appliesTo) =>
+      setChosen({ version: change.version, appliesTo }),
+    mode,
+    onMode: setMode,
+    gives: { mode, moved: movedBy(picked, data) },
+  };
+}
+
+function askedPlaces(version: SkillVersion | undefined): AppliesTo | null {
+  return version === undefined || version.places.length === 0
+    ? null
+    : appliesToOf(version.places);
+}
+
+/** Null too where the reviewer picked what the change asks for anyway. */
+function movedBy(
+  picked: AppliesTo | null,
+  version: SkillVersion | undefined,
+): ReviewerChoice["moved"] {
+  if (picked === null || version === undefined) return null;
+  return sameAppliesTo(picked, appliesToOf(version.places))
+    ? null
+    : { version, appliesTo: picked };
+}
+
+function NewSkillReviewSummary(props: {
+  readonly environmentId: string;
+  readonly skill: ListedSkill;
+  readonly change: WaitingChange;
+  readonly review: NewSkillShown;
 }): ReactNode {
+  const { skill, change, review } = props;
+  const { description, appliesTo } = review;
+  const { owner, reviewer } = skill;
+  const writing = useSkillWriteOnItsWay(skill.skillId);
+  const whoId = useId();
   return (
     <div className="flex max-h-[40%] shrink-0 flex-col gap-1 overflow-y-auto px-4 pb-3">
-      {props.description === null ? null : (
-        <p className="wrap-anywhere whitespace-pre-wrap">{props.description}</p>
+      {description === null ? null : (
+        <p className="wrap-anywhere whitespace-pre-wrap">{description}</p>
       )}
       <p className="text-muted-foreground wrap-anywhere whitespace-pre-wrap">
-        {whyLine(props.change.reason)}
+        {whyLine(change.reason)}
       </p>
       {/* A new self-evolving skill is already in use where it was made, and
           reaches further once accepted. */}
-      {props.skill.reviewer ? (
+      {reviewer ? (
         <DecisionNotes
-          change={props.change}
-          inUseWhereMade={props.skill.mode === "self_evolving"}
+          change={change}
+          inUseWhereMade={skill.mode === "self_evolving"}
           restores={false}
           stopsFollowing={false}
-          personal={props.skill.owner.kind === "user"}
+          personal={owner.kind === "user"}
         />
       ) : null}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2">
-        {props.places.length === 0 ? null : (
+        {appliesTo === null ? null : (
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="shrink-0 text-muted-foreground">
+            <span id={whoId} className="shrink-0 text-muted-foreground">
               {WHO_GETS_IT}
             </span>
-            <SkillPlaceChip
-              places={[props.places[0], ...props.places.slice(1)]}
-              owner={props.skill.owner}
+            <NewSkillAppliesTo
+              environment={{
+                environmentId: owner.environmentId ?? props.environmentId,
+                name: ownerEnvironmentName(owner),
+                personal: owner.kind === "user",
+              }}
+              look="field"
+              labelledBy={whoId}
+              appliesTo={appliesTo}
+              disabled={writing}
+              unavailable={reviewer ? null : LOCK_TOOLTIP_MEMBER}
+              onApply={review.onAppliesTo}
             />
           </span>
         )}
@@ -1170,14 +1187,14 @@ function NewSkillReviewSummary(props: {
           <span className="text-muted-foreground">Mode</span>
           <SkillModeSelect
             look="boxed"
-            value={props.mode}
-            options={skillModeOptions(skillSourceOf(props.skill))}
-            disabled={false}
-            memberReadOnly={!props.skill.reviewer}
+            value={review.mode}
+            options={skillModeOptions(skillSourceOf(skill))}
+            disabled={writing}
+            memberReadOnly={!reviewer}
             pending={false}
             paused={null}
             ariaLabel="Mode"
-            onChange={props.onModeChange}
+            onChange={review.onMode}
           />
         </span>
       </div>
@@ -1211,8 +1228,7 @@ function ReviewerFooter(props: {
   readonly replacedBy: string | null;
   /** The change is on screen: compared and drawn, or for a new skill, read. */
   readonly shown: boolean;
-  /** The setting Accept leaves the skill with; null keeps the one it has. */
-  readonly mode: SkillMode | null;
+  readonly gives: ReviewerChoice;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -1297,7 +1313,7 @@ function ReviewerFooter(props: {
             choose({
               choice: "accept",
               change: props.change,
-              mode: props.mode,
+              ...props.gives,
             })
           }
         >

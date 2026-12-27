@@ -3,6 +3,7 @@ import type {
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
+import { useSkillBulkChange } from "@/hooks/skill-store/use-skill-bulk-change";
 import { needsApproval } from "@/lib/skill-store/skill-store-words";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { RowsNearScreen } from "./rows-near-screen";
@@ -75,12 +76,18 @@ export function SkillTable(props: {
     groupBy === null
       ? null
       : listedGroups(groupedRows(table, rows, groupBy, ticks), groupBy, view);
-  const selection = useSkillTicks(
-    rows,
-    groups === null
-      ? rows
-      : groups.flatMap(({ group, folded }) => (folded ? [] : group.rows)),
-  );
+  const change = useSkillBulkChange(environment.environmentId);
+  const under = (some: readonly ListedGroup[]) =>
+    new Set(some.flatMap(({ group }) => group.rows));
+  const selection = useSkillTicks({
+    // One that somebody gave to others meanwhile can stand under no heading.
+    listed:
+      groups === null ? rows : rows.filter((row) => under(groups).has(row)),
+    unfolded:
+      groups === null
+        ? rows
+        : [...under(groups.filter(({ folded }) => !folded))],
+  });
   const lastGroup = groups?.at(-1);
   const drawn = (
     listed: readonly ListRow[],
@@ -153,7 +160,8 @@ export function SkillTable(props: {
           environment={environment}
           bot={table.bot}
           chosen={selection.chosen}
-          onChanged={selection.keepOnly}
+          change={change}
+          onChanged={selection.untick}
         />
       }
     >

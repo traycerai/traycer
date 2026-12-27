@@ -12,8 +12,8 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   countOf,
-  useSkillBulkChange,
   type SkillBulkChange,
+  type SkillBulkWrite,
 } from "@/hooks/skill-store/use-skill-bulk-change";
 import { useSkillRepositoriesOf } from "@/hooks/skill-store/use-skill-store-reads";
 import {
@@ -52,10 +52,12 @@ export function SkillSelectionActions(props: {
   /** Whose list it is; null for the whole one. */
   readonly bot: BotPlace | null;
   readonly chosen: readonly ListRow[];
-  /** Once any are changed, which ends the selection but for `unchanged`: those asked for that the store did not take, to try again. */
-  readonly onChanged: (unchanged: readonly ListRow[]) => void;
+  /** The table's own, so its answer is taken also when a search has put these buttons away. */
+  readonly change: SkillBulkWrite;
+  /** Once any are changed: those that were ticked for it, but for the ones the store did not take, to try again. */
+  readonly onChanged: (done: readonly ListRow[]) => void;
 }): ReactNode {
-  const { environment, chosen } = props;
+  const { environment, chosen, change } = props;
   const { environmentId } = environment;
   const skills = chosen.flatMap(({ skill }) => (skill === null ? [] : [skill]));
   const repositories = useSkillRepositoriesOf([
@@ -67,9 +69,11 @@ export function SkillSelectionActions(props: {
       ),
     ),
   ]);
-  const change = useSkillBulkChange(environmentId);
   const busy = useSkillAnyWriteOnItsWay();
-  const [asksToDelete, setAsksToDelete] = useState(false);
+  // As they were when Delete was pressed: one edited since is not deleted unseen.
+  const [asksToDelete, setAsksToDelete] = useState<
+    readonly SkillWithCopy[] | null
+  >(null);
   const [asksToTurnOff, setAsksToTurnOff] = useState(false);
   const deletable = skills.filter(canBeDeleted);
   const send = (sent: SkillBulkChange, onAnswer: () => void) => {
@@ -77,9 +81,9 @@ export function SkillSelectionActions(props: {
       onSuccess: ({ done }) => {
         onAnswer();
         if (done.length === 0) return;
-        const asked = new Set(askedOf(sent));
-        for (const id of done) asked.delete(id);
-        props.onChanged(chosen.filter((row) => asked.has(idOf(row))));
+        const undone = new Set(askedOf(sent));
+        for (const id of done) undone.delete(id);
+        props.onChanged(chosen.filter((row) => !undone.has(idOf(row))));
       },
     });
   };
@@ -159,7 +163,7 @@ export function SkillSelectionActions(props: {
           {...unavailableAria(noBin)}
           className="aria-disabled:cursor-default aria-disabled:opacity-50"
           onClick={() => {
-            if (noBin === null && !busy) setAsksToDelete(true);
+            if (noBin === null && !busy) setAsksToDelete(deletable);
           }}
         >
           <Trash2 aria-hidden />
@@ -180,13 +184,13 @@ export function SkillSelectionActions(props: {
           onConfirm={() => turn(false)}
         />
       ) : null}
-      {asksToDelete && deletable.length > 0 ? (
+      {asksToDelete === null ? null : (
         <ConfirmDestructiveDialog
           open
           onOpenChange={(open) => {
-            setAsksToDelete(open);
+            if (!open) setAsksToDelete(null);
           }}
-          {...deletionQuestionOf(environment, deletable)}
+          {...deletionQuestionOf(environment, asksToDelete)}
           cascadeSummary={null}
           actionLabel="Delete"
           isPending={change.isPending}
@@ -195,16 +199,16 @@ export function SkillSelectionActions(props: {
             send(
               {
                 kind: "delete",
-                skills: deletable.flatMap((skill) => {
+                skills: asksToDelete.flatMap((skill) => {
                   const changeable = changeableSkill(skill);
                   return changeable === null ? [] : [changeable];
                 }),
               },
-              () => setAsksToDelete(false),
+              () => setAsksToDelete(null),
             )
           }
         />
-      ) : null}
+      )}
     </>
   );
 }
