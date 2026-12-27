@@ -8,6 +8,7 @@ import {
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
+  CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -85,6 +86,7 @@ import {
   chatSubscribeV172,
   chatSubscribeV173,
   chatSubscribeV174,
+  chatSubscribeV175,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1271,6 +1273,7 @@ import {
   epicChangeChatRoleV10,
   epicPreviewChatRoleChangeV10,
 } from "@traycer/protocol/host/epic/chat-role-change";
+import { epicListChatsDuringMigrationV10 } from "@traycer/protocol/host/epic/chats-during-migration";
 import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
@@ -12062,6 +12065,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional and off the released floor: a person's own chats on this computer
+  // while their task's data is migrating (`epic/chats-during-migration.ts`). A
+  // host without it leaves the client with the server's list alone.
+  "epic.listChatsDuringMigration": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicListChatsDuringMigrationV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // One chat image attachment's bytes off the CHAT plane, resolved by the
   // viewer's tab host (its own disk store, else a bearer pass-through to the
   // published cloud blob). Optional for the usual reason - a new method name is
@@ -18727,7 +18746,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -19047,6 +19066,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.74: a tool call's `connectorPost`, `connectorLine` and `answersEvent`, and an approval's line (stripped below), and a webhook's card (`webhook`; below, the block is left out).
         [CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR]: {
           contract: chatSubscribeV174,
+        },
+        // @1.75: the chat before its first snapshot (`openingTranscript` on the open, and the frame that answers it).
+        [CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR]: {
+          contract: chatSubscribeV175,
         },
       },
     },

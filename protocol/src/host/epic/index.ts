@@ -29,6 +29,7 @@ export * from "./artifact-subscribe";
 export * from "./canvas-subscribe";
 export * from "./lane-unaries";
 export * from "./chat-role-change";
+export * from "./chats-during-migration";
 // The artifact index by coverage, the questions asked of it, and the orders
 // every sorter of it shares.
 export * from "./index-subscribe";

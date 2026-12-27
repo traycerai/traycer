@@ -232,7 +232,9 @@ function isTinted(row: HTMLElement): boolean {
 
 /** A trip to Discord's page that didn't go through. */
 function failedTrip(
-  about: Partial<Pick<ReturnView, "discord" | "discordInstall">>,
+  about: Partial<
+    Pick<ReturnView, "discord" | "discordInstall" | "bots" | "ownReturn">
+  >,
 ): ReturnView {
   return {
     github: false,
@@ -527,6 +529,120 @@ describe("connecting Discord from the list", () => {
       serverId: null,
       waitingId: trip?.waitingId,
     });
+  });
+
+  it("shows only the connected server after a first trip expires with a known empty prior server list", async () => {
+    await mountPage("editor");
+
+    choose(connectorsNamed("Discord")[0], "Connect");
+    await pickBot("Checkout Reviewer");
+    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+    const { trip } = discordPage.starts[0];
+
+    // This live trip knows there were no prior servers, so the newly read
+    // server can satisfy it when Discord's page has expired.
+    discord.join(ACME, 1, {});
+    if (!trip) throw new Error("the Discord trip was not started");
+    discordPage.attempt = {
+      ...failedTrip({ discord: trip }),
+      failure: {
+        code: "connector_state_expired",
+        reason: null,
+        approvalUrl: null,
+      },
+    };
+    act(() => discordPage.starts[0].onEnd("attempt_failed"));
+
+    await rowSaying("Connected · Acme HQ · 1 bot");
+    expect(standings()).toEqual(["Connected · Acme HQ · 1 bot"]);
+  });
+
+  it("keeps its own refusal when the same bot appears on a newly read server", async () => {
+    await mountPage("editor");
+
+    choose(connectorsNamed("Discord")[0], "Connect");
+    await pickBot("Checkout Reviewer");
+    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+    const { trip } = discordPage.starts[0];
+    if (!trip) throw new Error("the Discord trip was not started");
+    discord.join(ACME, 1, {});
+    discordPage.attempt = {
+      ...failedTrip({ discord: trip, ownReturn: true }),
+      failure: {
+        code: "connector_access_denied",
+        reason: null,
+        approvalUrl: null,
+      },
+    };
+    act(() => discordPage.starts[0].onEnd("attempt_failed"));
+
+    await rowSaying("Connected · Acme HQ · 1 bot");
+    expect(standings()).toHaveLength(2);
+    expect(offeredBy(connectorsNamed("Discord")[0])).toContain("Try again");
+  });
+
+  it.each(["restored", "Channels"])(
+    "keeps a failure when an old server has the bot and prior servers are unknown (%s)",
+    async (source) => {
+      const requestedBot = discord.bots.find(
+        ({ title }) => title === "Checkout Reviewer",
+      );
+      if (requestedBot === undefined)
+        throw new Error("Discord has no bot to request");
+      // Neither source records where this bot was answering before the trip.
+      discord.join(ACME, 1, {});
+      discordPage.attempt = {
+        ...failedTrip(
+          source === "restored"
+            ? { bots: [requestedBot] }
+            : {
+                discord: {
+                  bot: requestedBot,
+                  botName: requestedBot.title,
+                  serverId: null,
+                  waitingId: "waiting",
+                },
+              },
+        ),
+        failure: {
+          code: "connector_access_denied",
+          reason: null,
+          approvalUrl: null,
+        },
+      };
+
+      await mountPage("editor");
+
+      await rowSaying("Connected · Acme HQ · 1 bot");
+      expect(standings()).toHaveLength(2);
+      expect(offeredBy(connectorsNamed("Discord")[0])).toContain("Try again");
+      expect(discordPage.starts).toEqual([]);
+    },
+  );
+
+  it("keeps a Discord request for a different bot when another bot's first server connects", async () => {
+    const bot = discord.bots.find(({ title }) => title === "Release Notes");
+    if (!bot) throw new Error("missing Release Notes bot");
+    // The connected server has Checkout Reviewer, while this trip asks for
+    // Release Notes. A first server alone cannot satisfy the named request.
+    discordPage.attempt = {
+      ...failedTrip({
+        discord: {
+          bot,
+          botName: bot.title,
+          serverId: null,
+          waitingId: "waiting",
+          priorServers: new Map(),
+        },
+      }),
+      state: { kind: "waiting", copied: false },
+      failure: null,
+    };
+    discord.join(ACME, 1, {});
+    await mountPage("editor");
+    await rowSaying("Connected · Acme HQ · 1 bot");
+    expect(standings()).toHaveLength(2);
+    expect(offeredBy(connectorsNamed("Discord")[0])).toContain("Cancel");
   });
 
   it("stores the picture of a bot whose task is not open, then adds it", async () => {

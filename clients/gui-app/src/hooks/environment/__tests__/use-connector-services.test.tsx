@@ -2,6 +2,7 @@ import "../../../../__tests__/test-browser-apis";
 import {
   notifyManager,
   QueryClient,
+  QueryObserver,
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -14,8 +15,11 @@ import type {
 } from "@traycer/protocol/environment/connector-installs";
 import {
   captureConnectorServicesContinuation,
+  connectorServicesScopeKey,
+  pollConnectorServices,
   useConnectorServices,
 } from "../use-connector-services";
+import { teamsConnectionKey } from "../use-teams-connection";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { WAITING_ACCOUNT } from "@/components/settings/environment/__tests__/environment-connectors-github-test-support";
 import { githubRow } from "@/components/settings/environment/__tests__/environment-connectors-support";
@@ -807,5 +811,75 @@ describe("useConnectorServices' reread", () => {
     await pressed;
     await heard(() => result.current.reread());
     expect(connectorRequests()).toHaveLength(2);
+  });
+
+  it("does not poll connector services while the document is hidden", async () => {
+    await drawn();
+    const visibility = Object.getOwnPropertyDescriptor(
+      document,
+      "visibilityState",
+    );
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    try {
+      pollConnectorServices(queryClient, ENVIRONMENT_ID, "user-1", null);
+      await act(async () => Promise.resolve());
+      expect(connectorRequests()).toHaveLength(1);
+    } finally {
+      if (visibility === undefined)
+        Reflect.deleteProperty(document, "visibilityState");
+      else Object.defineProperty(document, "visibilityState", visibility);
+    }
+  });
+
+  it("polls only active list queries and the exact Teams key, deduplicating list polls", async () => {
+    const { result } = await drawn();
+    expect(result.current.data).toBeDefined();
+    const teamsKey = teamsConnectionKey(ENVIRONMENT_ID, "user-1");
+    const siblingKey = [
+      ...connectorServicesScopeKey(ENVIRONMENT_ID, "user-1"),
+      "another-connector-read",
+    ];
+    let teamsReads = 0;
+    let siblingReads = 0;
+    const teamsObserver = new QueryObserver(queryClient, {
+      queryKey: teamsKey,
+      queryFn: () => {
+        teamsReads += 1;
+        return { state: "not_connected" as const };
+      },
+      retry: false,
+    });
+    const siblingObserver = new QueryObserver(queryClient, {
+      queryKey: siblingKey,
+      queryFn: () => {
+        siblingReads += 1;
+        return true;
+      },
+      retry: false,
+    });
+    const stopTeams = teamsObserver.subscribe(() => undefined);
+    const stopSibling = siblingObserver.subscribe(() => undefined);
+    await waitFor(() => {
+      expect(teamsReads).toBe(1);
+      expect(siblingReads).toBe(1);
+    });
+    teamsReads = 0;
+    siblingReads = 0;
+
+    pollConnectorServices(queryClient, ENVIRONMENT_ID, "user-1", null);
+    pollConnectorServices(queryClient, ENVIRONMENT_ID, "user-1", null);
+    await waitFor(() => expect(connectorRequests()).toHaveLength(2));
+    expect(teamsReads).toBe(0);
+    expect(siblingReads).toBe(0);
+
+    pollConnectorServices(queryClient, ENVIRONMENT_ID, "user-1", teamsKey);
+    await waitFor(() => expect(teamsReads).toBe(1));
+    expect(connectorRequests()).toHaveLength(2);
+    expect(siblingReads).toBe(0);
+    stopTeams();
+    stopSibling();
   });
 });

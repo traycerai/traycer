@@ -6,7 +6,7 @@ import {
 import { displayTitle } from "@/lib/display-title";
 import {
   useRegisteredEpicLiveAgentIds,
-  useRegisteredEpicLiveAgents,
+  useRegisteredEpicDrawnAgents,
 } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 import { useEpicAgentActivityWithFleetCarry } from "@/stores/agent-activity-store";
@@ -21,7 +21,6 @@ import {
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { UnknownActivityGlyph } from "@/components/notifications/unknown-activity-glyph";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
-import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /**
  * The state line's words: short, since they sit under the task's own title.
@@ -163,7 +162,7 @@ function WarmAgentList(props: { readonly epicId: string }): ReactNode {
     () => working.map(({ agentId }) => ({ epicId: props.epicId, agentId })),
     [working, props.epicId],
   );
-  const agents = useRegisteredEpicLiveAgents(refs);
+  const agents = useRegisteredEpicDrawnAgents(refs);
   if (liveAgentIds === null) return null;
   const named = working.flatMap((entry, index) => {
     const agent = agents[index] ?? null;
@@ -173,6 +172,7 @@ function WarmAgentList(props: { readonly epicId: string }): ReactNode {
           {
             ...entry,
             title: agent.title,
+            titleKind: agent.titleKind,
             hostId: agent.hostId,
             userId: agent.userId,
           },
@@ -215,10 +215,7 @@ function WarmAgentList(props: { readonly epicId: string }): ReactNode {
           />
           {/* Fades at the edge, as the strip's titles do. */}
           <span className="header-tab-title-text min-w-0 flex-1 text-foreground">
-            {displayTitle(
-              agent.title ?? "",
-              chatTitleKindForTask(props.epicId, agent.agentId),
-            )}
+            {displayTitle(agent.title ?? "", agent.titleKind)}
           </span>
         </li>
       ))}

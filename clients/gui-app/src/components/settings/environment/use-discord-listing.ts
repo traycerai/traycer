@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   DiscordBot,
@@ -31,6 +31,7 @@ import { returnActions, type ReturnView } from "./connector-return-broker";
 import type { ConnectorListPage } from "./connector-settled-row";
 import {
   botAnswersIn,
+  discordStandsConnected,
   type DiscordListing,
   type DiscordPickedBot,
   type DiscordShown,
@@ -71,6 +72,7 @@ function discordRefusal(server: DiscordServer, bot: DiscordBot): string {
     failed: null,
     attempt: null,
     askedName: null,
+    newName: null,
   }).status.text;
 }
 
@@ -181,15 +183,49 @@ function useOwnAccount(
   };
 }
 
+function useTripServers(
+  environmentId: string | null,
+  { attempt, clear }: DiscordConnect,
+) {
+  const choosing =
+    attempt !== null &&
+    attempt.discordInstall === null &&
+    (attempt.discord === null || attempt.discord.serverId === null);
+  const query = useDiscordServersQuery(
+    environmentId,
+    choosing && attempt.state.kind === "waiting",
+  );
+  // A failed trip stops polling. Ask once more even when focus never moved.
+  const failedPhase =
+    choosing && attempt.state.kind === "failed" ? attempt.phase : null;
+  const { refetch } = query;
+  useEffect(() => {
+    if (failedPhase !== null) void refetch();
+  }, [failedPhase, refetch]);
+  const arrived =
+    choosing &&
+    !attempt.ownReturn &&
+    !attempt.busy &&
+    !attempt.cancelling &&
+    failedPhase !== null &&
+    arrivedDuringTrip(attempt.discord, query.data?.servers ?? []);
+  useEffect(() => {
+    if (!arrived) return;
+    returnActions(attempt).discordArrived();
+    clear();
+  }, [arrived, attempt, clear]);
+  return { query, arrived };
+}
+
 /** Discord's part of the Connectors list. */
 export function useDiscordListing(
   page: ConnectorListPage,
   services: ConnectorServicesResult,
 ): DiscordShown {
   const { environmentId, onIssue } = page;
-  const query = useDiscordServersQuery(environmentId);
   const discordPage = useDiscordPage(environmentId, services);
   const connect = useDiscordConnect(environmentId, discordPage);
+  const { query, arrived } = useTripServers(environmentId, connect);
   const disconnecting = useDiscordDisconnect(environmentId);
   const [last, setLast] = useState<LastAdd | null>(null);
   /** The last one for a server that the person picks on Discord's page. */
@@ -211,6 +247,11 @@ export function useDiscordListing(
       const { taskId, botOwnerKey, botChatId, title } = bot;
       connect.add({
         bot: { taskId, botOwnerKey, botChatId },
+        priorServers: new Map(
+          servers
+            .filter(discordStandsConnected)
+            .map((entry) => [entry.serverId, answersIn(entry, bot)]),
+        ),
         botName: title,
         listed: bot.appearance ?? null,
         server,
@@ -271,6 +312,7 @@ export function useDiscordListing(
     answered: query.data !== undefined,
     waits: waiting.filter((wait) => wait.for === "admin"),
     ...openWork({
+      arrived,
       connect,
       again,
       servers,
@@ -300,7 +342,28 @@ export function useDiscordListing(
   return { kind: "servers", listing };
 }
 
+/** A live add must finish through its own return. Once it fails, clear
+ * its line only if this particular bot is now answering on a new server. */
+function arrivedDuringTrip(
+  trip: ReturnView["discord"],
+  servers: readonly DiscordServer[],
+) {
+  // Restored trips and Channels presses have no baseline. The bot may
+  // already have answered on this server before the failed request.
+  if (!trip?.priorServers) return false;
+  const { priorServers, bot: chosen } = trip;
+  return servers.some(
+    (server) =>
+      discordStandsConnected(server) &&
+      !priorServers.get(server.serverId) &&
+      server.bots.some(
+        (bot) => usageBotKey(bot) === usageBotKey(chosen) && botAnswersIn(bot),
+      ),
+  );
+}
+
 interface WorkFacts {
+  readonly arrived: boolean;
   readonly connect: DiscordConnect;
   readonly again: DiscordServer | null;
   readonly servers: readonly DiscordServer[];
@@ -321,6 +384,7 @@ function openWork(args: WorkFacts): DiscordWorkShown {
   const cancelFailed =
     work?.kind === "remove" && work.state === "failed" ? work.rowId : null;
   const shown = { adding: null, cancelFailed, failed: null, trip: null };
+  if (args.arrived) return shown;
   const add = work?.kind === "add" ? work : null;
   const serverId = (add?.request.server ?? again)?.serverId ?? null;
   if (attempt !== null)

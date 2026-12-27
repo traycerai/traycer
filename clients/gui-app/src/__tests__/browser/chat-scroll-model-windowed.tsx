@@ -2922,12 +2922,20 @@ function WindowedFixtureBody(): ReactElement {
       // anchor in; `null` once that restore validated or a reader superseded
       // it.
       pendingRestore: () =>
-        pendingHydrationRestore({
-          tileInstanceId: instance.id,
-          epicId: EPIC_ID,
-          chatId: TASK_ID,
-          hostId: params.has("proofSession") ? HOST_ID : null,
-        }),
+        pendingHydrationRestore(
+          chatViewPersistenceIdentity(
+            {
+              tileInstanceId: instance.id,
+              epicId: EPIC_ID,
+              chatId: TASK_ID,
+              hostId:
+                params.has("proofSession") || params.has("passiveFollow")
+                  ? HOST_ID
+                  : null,
+            },
+            view === "bots",
+          ),
+        ),
       // A reading position this tab saved in an earlier renderer session,
       // as durable storage hands it back (the fixture has no signed-in
       // account, so nothing reaches localStorage itself).
@@ -2983,7 +2991,7 @@ function WindowedFixtureBody(): ReactElement {
         };
       },
     });
-  }, [instance.id]);
+  }, [instance.id, view]);
 
   const hidden = hideKind !== "none";
   return (

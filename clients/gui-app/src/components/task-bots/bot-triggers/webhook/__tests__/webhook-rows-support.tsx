@@ -48,7 +48,11 @@ export function openAt(server: Server, opening: BotWebhookOpening): void {
     closeBotSettings();
   });
   act(() => {
-    openBotWebhook(EPIC_ID, BOT_ID, opening, null);
+    openBotWebhook(
+      { taskId: EPIC_ID, botOwnerKey: OWNER_ID, botChatId: BOT_ID },
+      opening,
+      null,
+    );
   });
 }
 

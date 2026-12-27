@@ -832,6 +832,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.hydrateChat": "target-host",
   "epic.listChatPublicationTargets": "target-host",
   "epic.listChatRecords": "addressed-peer",
+  "epic.listChatsDuringMigration": "target-host",
   "epic.listCloudChatPayloads": "target-host",
   // Task chat lists still name their computer. Only the viewer's personal
   // drafts directory can be read on the pool.

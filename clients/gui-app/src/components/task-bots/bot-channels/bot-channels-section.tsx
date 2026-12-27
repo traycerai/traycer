@@ -1185,6 +1185,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
       provider: "slack",
       row: (
         <SlackServiceRow
+          bot={form.bot}
+          connected={
+            form.slackApp.query.data?.state === "connected"
+              ? form.slackApp.query.data
+              : null
+          }
           slack={slack}
           state={slack.state}
           locked={ownAppLocked}

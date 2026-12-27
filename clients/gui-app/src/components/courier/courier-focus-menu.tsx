@@ -1,8 +1,10 @@
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type {
-  CourierFocusMenu,
-  CourierFocusSlot,
+import {
+  beforeAccessMark,
+  courierFocusSlotOf,
+  type CourierFocusMenu,
+  type CourierFocusSlot,
 } from "@/components/courier/use-courier-focus-menu";
 import {
   COURIER_REACTION_EMOJI,
@@ -10,25 +12,6 @@ import {
   type CourierReactionEmoji,
 } from "@/components/courier/courier-reactions";
 import { cn } from "@/lib/utils";
-
-/** The slot of a bubble action, by the name it is given. */
-function slotOf(label: string): CourierFocusSlot {
-  switch (label) {
-    case "Reply":
-      return "reply";
-    case "Create thread":
-    case "Open thread":
-      return "thread";
-    case "Copy text":
-      return "copy";
-    case "Edit":
-      return "edit";
-    case "Message details":
-      return "details";
-    default:
-      return "other";
-  }
-}
 
 const ROW = cn(
   "flex h-11 w-full shrink-0 items-center gap-3 rounded-xl px-3 text-left text-ui-md leading-none text-foreground outline-none select-none",
@@ -57,6 +40,7 @@ export function CourierFocusMenuRow(
       aria-label={label}
       tabIndex={-1}
       data-courier-focus-item=""
+      data-before-access={beforeAccessMark(label)}
       className={cn(ROW, className)}
     >
       {children}
@@ -77,7 +61,7 @@ export function CourierFocusMenuItem(props: {
   readonly icon: ReactNode;
 }): ReactNode {
   const { menu, label, onSelect } = props;
-  const row = menu.rows.get(slotOf(label));
+  const row = menu.rows.get(courierFocusSlotOf(label));
   if (row === undefined) return null;
   return createPortal(
     <CourierFocusMenuRow
