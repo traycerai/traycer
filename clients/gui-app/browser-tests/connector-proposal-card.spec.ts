@@ -179,11 +179,13 @@ async function expectPromptActionsOrder(
   await expect(buttons).toHaveText(["Not now", "Connect"]);
 
   const cardBox = await boxOf(frame);
-  const notNowBox = await boxOf(
-    frame.getByRole("button", { name: "Not now", exact: true }),
-  );
-  const connectBox = await boxOf(
-    frame.getByRole("button", { name: "Connect", exact: true }),
+  const dismiss = frame.getByRole("button", { name: "Not now", exact: true });
+  const connect = frame.getByRole("button", { name: "Connect", exact: true });
+  const notNowBox = await boxOf(dismiss);
+  const connectBox = await boxOf(connect);
+  await expect(connect).toHaveCSS(
+    "border-radius",
+    await dismiss.evaluate((button) => getComputedStyle(button).borderRadius),
   );
 
   const mark = await boxOf(frame.locator("img:visible").first());
@@ -192,7 +194,6 @@ async function expectPromptActionsOrder(
     connectBox.y + connectBox.height / 2,
     0,
   );
-  const dismiss = frame.getByRole("button", { name: "Not now" });
   if (cardBox.width < 448) {
     expect(mark.y + mark.height).toBeLessThanOrEqual(connectBox.y);
     await expect(dismiss).toHaveCSS("opacity", "1");
@@ -292,12 +293,16 @@ for (const theme of THEMES) {
           exact: true,
         });
         await expect(connect).toBeEnabled();
+        const radius = await connect.evaluate(
+          (button) => getComputedStyle(button).borderRadius,
+        );
         await connect.click();
         await expect(
           frame.getByText("Finish connecting in your browser"),
         ).toBeVisible();
         const reopen = frame.getByRole("button", { name: "Reopen" });
         await expect(reopen).toBeEnabled();
+        await expect(reopen).toHaveCSS("border-radius", radius);
         expect((await boxOf(reopen)).height).toBeLessThanOrEqual(45);
         const launches = () =>
           page.evaluate(() => window.__connectorProposalCard?.opened());

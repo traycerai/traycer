@@ -127,7 +127,7 @@ export function TroubleMenu(props: {
         type="button"
         variant={card ? "outline" : "default"}
         {...(card
-          ? { size: "chip", className: CONNECTOR_ACTION }
+          ? { size: "sm", className: CONNECTOR_ACTION }
           : ATTEMPT_LOOKS[props.look])}
         disabled={locked || limited}
         onClick={actions.openAgain}
@@ -147,7 +147,7 @@ export function TroubleMenu(props: {
             variant="outline"
             {...(card
               ? {
-                  size: "icon-round",
+                  size: "icon-sm",
                   className: "@max-md:size-11 pointer-coarse:size-11",
                   "aria-label": COPY.havingTrouble,
                 }

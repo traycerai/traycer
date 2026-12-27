@@ -250,7 +250,7 @@ function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
       {/* As wide for either verb: the read that picks one moves nothing. */}
       <OfferedButton
         offer={connectOffer}
-        size="chip"
+        size="sm"
         className={cn(CONNECTOR_ACTION, "min-w-24 @max-3xs:min-w-0")}
         disabled={props.connectDisabled}
         onClick={(event) => {

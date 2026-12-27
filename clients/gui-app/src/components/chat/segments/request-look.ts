@@ -97,7 +97,7 @@ export const InConnectorCard = createContext(false);
 
 /** A narrow chat gives the actions a row of their own, even on desktop. */
 export const CONNECTOR_ACTION =
-  "min-w-0 max-w-full h-auto min-h-8.5 whitespace-normal break-normal wrap-normal @max-md:min-h-11 pointer-coarse:min-h-11 @max-md:flex-[1_0_auto] @max-3xs:basis-full @max-[8rem]:px-1 @max-[8rem]:flex-wrap";
+  "min-w-0 max-w-full h-auto min-h-7 whitespace-normal break-normal wrap-normal @max-md:min-h-11 pointer-coarse:min-h-11 @max-md:flex-[1_0_auto] @max-3xs:basis-full @max-[8rem]:px-1 @max-[8rem]:flex-wrap";
 
 export const CONNECTOR_DISMISS =
   "min-w-0 max-w-full @max-md:min-h-11 pointer-coarse:min-h-11 @max-3xs:w-full @max-[8rem]:px-1 @max-[8rem]:flex-wrap @md:pointer-fine:opacity-0 @md:pointer-fine:pointer-events-none group-hover/connector:opacity-100 group-hover/connector:pointer-events-auto group-focus-within/connector:opacity-100 group-focus-within/connector:pointer-events-auto";

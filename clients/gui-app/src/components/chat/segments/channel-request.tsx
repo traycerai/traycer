@@ -429,7 +429,7 @@ function AddedRequest(
       url === null ? null : (
         <Button
           type="button"
-          size="chip"
+          size="sm"
           variant="outline"
           className={CONNECTOR_ACTION}
           onClick={(event) => void openLink(url, "service", event)}
@@ -490,7 +490,7 @@ function ChannelActions(props: {
       </Button>
       <Button
         type="button"
-        size="chip"
+        size="sm"
         className={CONNECTOR_ACTION}
         disabled={locked || add === null}
         onClick={() => add?.()}

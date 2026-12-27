@@ -177,7 +177,7 @@ function RepositoryCard(
         {action === null ? null : (
           <Button
             type="button"
-            size="chip"
+            size="sm"
             className={CONNECTOR_ACTION}
             onClick={action.onPress}
           >
