@@ -463,7 +463,10 @@ function detailedScreenOf(
 }
 
 /** Whether no index still on its way can name another row to open at. */
-function opensAtTheNewest({ savedPlace, oldHistory }: ViewOpening): boolean {
+export function opensAtTheNewest({
+  savedPlace,
+  oldHistory,
+}: ViewOpening): boolean {
   return savedPlace?.mode !== "free-scrolling" && oldHistory === null;
 }
 
