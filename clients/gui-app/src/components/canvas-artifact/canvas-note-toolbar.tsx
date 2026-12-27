@@ -134,10 +134,12 @@ export function CanvasNoteToolbar({
   readonly note: CanvasNote;
   readonly visible: boolean;
 }) {
-  if (note.type === "image") return null;
+  // Even a hidden React Flow toolbar follows every pan and scans all nodes
+  // to count the selection. Mount only the toolbars the user can see.
+  if (!visible || note.type === "image") return null;
   const drawing = isInkNote(note);
   return (
-    <NodeToolbar isVisible={visible} position={Position.Top} offset={12}>
+    <NodeToolbar isVisible position={Position.Top} offset={12}>
       <div
         role="toolbar"
         tabIndex={-1}
