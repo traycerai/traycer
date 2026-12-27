@@ -5,9 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
+  ACME_PLACE,
   ENVIRONMENT_ID,
+  PICKER_NAME,
   SkillStoreShell,
   answered,
+  botRow,
+  environmentRow,
   dropFiles,
   findNotice,
   mountSkillsPage,
@@ -21,6 +25,7 @@ import {
   NAME_IN_USE,
   encoder,
   makeFile,
+  pickOnly,
   shownSkill,
   skillMarkdown,
 } from "./add-skill-test-support";
@@ -136,6 +141,32 @@ describe("Add skill while new skills become pull requests", () => {
       expect(shell.writes()).toMatchObject([{ kind: "create" }]);
     },
   );
+
+  it("sends who gets it with the pull request, for when the skill arrives", async () => {
+    const shell = shellRaisingNewSkills();
+    shell.places = [
+      environmentRow(ACME_PLACE),
+      botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+    ];
+    shell.onWrite = () =>
+      answered({ outcome: "raised", repository: "acme/skills", number: 7 });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await giveDeployNotes(user);
+    await pickOnly(user, dialog, PICKER_NAME, ["Release bot"]);
+
+    await user.click(await openPullRequestButton(dialog));
+
+    await findNotice("Pull request #7 opened.");
+    expect(shell.writes()).toMatchObject([
+      {
+        kind: "create",
+        places: [
+          { kind: "bot", taskId: "task-release", chatId: "chat-release" },
+        ],
+      },
+    ]);
+  });
 
   it.each([
     {
