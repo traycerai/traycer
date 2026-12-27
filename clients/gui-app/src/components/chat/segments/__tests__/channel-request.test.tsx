@@ -1435,7 +1435,7 @@ describe("a request to add the bot to a Discord server", () => {
         .getAllByRole("button")
         .map(({ textContent }) => textContent)
         .slice(-3),
-    ).toEqual(["Allow", DISCORD_STANDING_LABEL, "Not now"]);
+    ).toEqual(["Allow", "Not now", DISCORD_STANDING_LABEL]);
 
     fireEvent.click(button(DISCORD_STANDING_LABEL));
 
@@ -1496,6 +1496,10 @@ describe("a request to add the bot to a Discord server", () => {
       screen.queryByRole("button", { name: DISCORD_STANDING_LABEL }),
     ).toBeNull();
     expect(button("Allow")).toBeDefined();
+    const reserved = screen.getByText(DISCORD_STANDING_LABEL).closest("button");
+    expect(reserved?.disabled).toBe(true);
+    expect(reserved?.getAttribute("aria-hidden")).toBe("true");
+    expect(reserved?.classList.contains("invisible")).toBe(true);
   });
 
   it("draws no Discord standing permission before it knows whether the bot may join", async () => {
