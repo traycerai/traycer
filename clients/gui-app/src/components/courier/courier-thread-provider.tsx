@@ -37,7 +37,7 @@ import {
   type OpeningUnread,
 } from "@/components/courier/use-courier-chat";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import { useSampledNow } from "@/lib/relative-time";
+import { useSampledNowWhen } from "@/lib/relative-time";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -162,7 +162,7 @@ export function CourierThreadProvider(props: ThreadProps) {
 function ThreadMarks(props: ThreadProps) {
   const { chatId, closedOver, enabled = true } = props;
   const rows = enabled ? props.rows : NO_ROWS;
-  const now = useSampledNow();
+  const now = useSampledNowWhen(enabled);
   const today = new Date(now).setHours(0, 0, 0, 0);
   const opening = use(Showing);
   const unseen = opening?.interval ?? null;
