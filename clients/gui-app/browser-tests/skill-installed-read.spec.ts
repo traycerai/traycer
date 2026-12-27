@@ -28,17 +28,20 @@ function boxesOf(parts: readonly Locator[]): Promise<Box[]> {
   return Promise.all(parts.map(boxOf));
 }
 
-/** Opens Installed on a computer whose Codex can't be read. */
-async function openInstalled(page: Page): Promise<Locator> {
+/** Opens Installed on a computer whose Codex can't be read: one provider of two, or all there is. */
+async function openInstalled(
+  page: Page,
+  installed: "failing" | "nothing",
+): Promise<Locator> {
   await openSkillsSettings(page, {
-    query: "&installed=failing",
+    query: `&installed=${installed}`,
     environments: [PERSONAL_ENVIRONMENT],
     pick: { kind: "personal" },
     answers: { list: { skills: [], reviewer: true }, deleted: { skills: [] } },
   });
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("tab", { name: /^Installed/ }).click();
-  await expect(dialog.getByText(FAILED)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Retry" })).toBeVisible();
   await nextFrames(page, 2);
   return dialog;
 }
@@ -56,7 +59,7 @@ for (const width of [1600, 1144, 760, 400]) {
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
-    const dialog = await openInstalled(page);
+    const dialog = await openInstalled(page, "failing");
     const parts = bar(dialog);
     const table = dialog.getByRole("table", { name: "Installed skills" });
     const withLine = await boxesOf(parts);
@@ -79,7 +82,7 @@ test("moves nothing while Retry reads again, nor as that fails too", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 400, height: 800 });
-  const dialog = await openInstalled(page);
+  const dialog = await openInstalled(page, "failing");
   const retry = dialog.getByRole("button", { name: "Retry" });
   const parts = [
     ...bar(dialog),
@@ -99,4 +102,19 @@ test("moves nothing while Retry reads again, nor as that fails too", async ({
   await expect(line).toHaveAttribute("aria-busy", "false");
   await nextFrames(page, 2);
   expect(await boxesOf(parts)).toEqual(before);
+});
+
+test("says that nothing could be read at the same place, under the computer's picker", async ({
+  page,
+}) => {
+  const [picker, line] = await openInstalled(page, "failing").then((dialog) =>
+    boxesOf([bar(dialog)[0], dialog.getByText(FAILED)]),
+  );
+  const dialog = await openInstalled(page, "nothing");
+  expect(
+    await boxesOf([
+      bar(dialog)[0],
+      dialog.getByText(/^Couldn't read the skills on /),
+    ]),
+  ).toEqual([picker, { ...line, width: expect.any(Number) }]);
 });
