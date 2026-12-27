@@ -15,6 +15,7 @@ import {
 import { useRowPanel } from "./use-row-panel";
 
 interface BotServicePicking {
+  readonly environmentId: string | null;
   /** Whether the bots it can be added to are open. */
   readonly picking: boolean;
   readonly onPicking: (picking: boolean) => void;
@@ -39,8 +40,7 @@ export function BotServiceTile(
     >
       <BotServicePicker
         service={service}
-        heading="task"
-        align="start"
+        environmentId={props.environmentId}
         open={open}
         onOpenChange={props.onPicking}
         disabled={held || !canEdit}
@@ -91,8 +91,7 @@ export function BotServiceRow(
             {props.canEdit ? (
               <BotServicePicker
                 service={service}
-                heading="service"
-                align="end"
+                environmentId={props.environmentId}
                 open={props.picking}
                 onOpenChange={props.onPicking}
                 disabled={held}
