@@ -309,19 +309,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Back after a light that came on by itself, so that a press meant for the light
-   leads nowhere. As long as `WAY_ON_RETURNS_MS`. */
-.whats-new-go[data-returns] {
-  animation: whats-new-return 2s backwards;
-}
-
-@keyframes whats-new-return {
-  from,
-  80% {
-    opacity: 0;
-  }
-}
-
 .whats-new-go:hover {
   background: #ffe6b0;
 }
