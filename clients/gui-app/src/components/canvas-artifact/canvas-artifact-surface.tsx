@@ -1,3 +1,5 @@
+import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
+import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
 import { useCallback, useContext, useEffect, useMemo } from "react";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -205,6 +207,8 @@ function canvasOpenError(
 function LiveCanvasSurface(props: LiveCanvasProps) {
   const hostId = useEpicSessionHostId();
   const canvas = useRecordsCanvasLayout(props.epicId, props.artifactId);
+  const signIn = useHostNeedsSignIn(hostId);
+  if (canvas === null && signIn) return <DocumentSignInRequired />;
   if (canvas !== null && canvas.failure !== null) {
     const failure = canvasOpenError(canvas.failure.reason, hostId);
     return (

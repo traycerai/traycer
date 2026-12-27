@@ -350,26 +350,15 @@ export function ChatDraftTile(props: TileProps) {
   // The first message this window just sent stays drawn until the tab turns
   // into the chat that has it.
   if (destination === null || (showsSent && destination === draft.chatId)) {
-    return (
-      <>
-        {draft.thread === null && draft.fork === null ? (
-          <NewBotDraftEditor
-            key={draft.id}
-            draft={draft}
-            active={props.isActive}
-          />
-        ) : (
-          <DraftEditor
-            key={draft.id}
-            draft={draft}
-            active={props.isActive}
-            rule={null}
-          />
-        )}
-        {destination === null ? null : (
-          <SentDraftAdoption draft={draft} chatId={destination} />
-        )}
-      </>
+    return draft.thread === null && draft.fork === null ? (
+      <NewBotDraftEditor key={draft.id} draft={draft} active={props.isActive} />
+    ) : (
+      <DraftEditor
+        key={draft.id}
+        draft={draft}
+        active={props.isActive}
+        rule={null}
+      />
     );
   }
   return <ConfirmedDraft draft={draft} chatId={destination} />;
@@ -391,6 +380,18 @@ function UnopenedDraft({
       </>
     );
   return "Opening draft…";
+}
+
+/** Replacing this editor aborts its paste. Let the picture land and the
+ * opening queue take any waiting Enter before moving the box's text. */
+function sentDraftAdoption(
+  draft: ChatDraft,
+  preparingPicture: boolean,
+  sendingFollowUps: number,
+): ReactNode {
+  if (draft.destination === null || preparingPicture || sendingFollowUps > 0)
+    return null;
+  return <SentDraftAdoption draft={draft} chatId={draft.destination} />;
 }
 
 /** Turns a sent draft's tab into its chat, or stops drawing it as sent when it cannot. */
@@ -415,6 +416,14 @@ function useDraftAdoption({
   readonly draft: ChatDraft;
   readonly chatId: string;
 }) {
+  // An image paste may start while adoption reads the saved draft.
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const queryClient = useQueryClient();
   const sessionHostId = useEpicSessionHostId();
   const row = useEpicStore((s) =>
@@ -464,6 +473,7 @@ function useDraftAdoption({
     )
       return;
     void adoptChat({
+      stillMounted: () => mounted.current,
       draft,
       chatId,
       title: row.title,
@@ -674,6 +684,7 @@ function hasDraftTile(draft: ChatDraft): boolean {
 }
 
 interface AdoptChatInput {
+  readonly stillMounted: () => boolean;
   readonly draft: ChatDraft;
   readonly chatId: string;
   readonly title: string;
@@ -691,6 +702,7 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
   if (!hasDraftTile(draft)) return;
   const remaining = await changeChatDraft(draft, (current) => {
     if (
+      !input.stillMounted() ||
       current.destination !== chatId ||
       useAuthStore.getState().profile?.userId !== draft.userId
     )
@@ -2685,18 +2697,16 @@ function DraftEditor(props: {
     dictating: hasPendingDictation(dictation),
     send: submit,
   });
+  const [sendingFollowUps, setSendingFollowUps] = useState(0);
   const sendFromBox = async () => {
-    if (sentTo === null) {
-      if (canSendOpening) submit();
-      return;
-    }
+    if (sentTo === null) return;
     const typed = local.read();
     if (!contentIsSubmittable(typed)) return;
     const content = buildSubmittedChatJSONContent(
       typed,
       pickerStore.getState().knownSlashCommands,
     );
-    const current = captureOpeningPress();
+    const current = captureOpeningPress(null);
     const accepted =
       !held &&
       sendsAsQueueOwner(hostClient, userId) &&
@@ -2762,6 +2772,7 @@ function DraftEditor(props: {
     >
       {prestart.connection}
       <ComposerBody
+        draftId={draft.id}
         pickerStore={pickerStore}
         editorRef={editorRef}
         toolbarStore={toolbarStore}
@@ -2836,7 +2847,14 @@ function DraftEditor(props: {
         hostId={activeHostId}
         terminalLoginSurface={null}
         onSubmit={() => {
-          void sendFromBox();
+          if (!sent) {
+            if (canSendOpening) submit();
+            return;
+          }
+          setSendingFollowUps((count) => count + 1);
+          void sendFromBox().finally(() =>
+            setSendingFollowUps((count) => count - 1),
+          );
         }}
         onDocumentChange={local.onDocumentChange}
         onAuthoredDocumentChange={() => {
@@ -2850,6 +2868,7 @@ function DraftEditor(props: {
   return (
     <DraftBoxScope hostId={activeHostId} newBot={rule !== null}>
       {frame}
+      {sentDraftAdoption(draft, paste.isIngestingImages, sendingFollowUps)}
     </DraftBoxScope>
   );
 }

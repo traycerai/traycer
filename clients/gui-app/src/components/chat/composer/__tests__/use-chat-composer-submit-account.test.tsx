@@ -18,6 +18,7 @@ import { useChatComposerSubmit } from "@/components/chat/composer/use-chat-compo
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { ComposerImageJobs } from "@/lib/composer/composer-image-jobs";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import {
   __resetHostHeldImageHashesForTests,
@@ -159,6 +160,7 @@ function mountComposer(
     readonly activeTurnStatus: "running" | null;
     readonly activeTurn: ChatActiveTurn | null;
     readonly steerCapable: boolean;
+    readonly imageJobs?: ComposerImageJobs;
   },
 ) {
   const binding = surface.binding;
@@ -206,7 +208,9 @@ function mountComposer(
         sendNoticeRef: null,
         workspaceBlocked: false,
         imagesUnsupported: false,
-        attachmentPreparationPending: false,
+        attachmentPreparationPending: options.imageJobs?.pending ?? false,
+        isIngestingImages: options.imageJobs?.pending ?? false,
+        imageJobs: options.imageJobs,
         onSubmitMessage: submit,
         onSideChat: null,
         targetHostId: host.hostId,
@@ -258,6 +262,38 @@ afterEach(() => {
 });
 
 describe("chat composer Send across an account change", () => {
+  it("drops a press made during paste even if the same account signs back in", async () => {
+    const host = createAccountHost({});
+    const editor = watchedEditor();
+    const imageJobs = new ComposerImageJobs();
+    const release = Promise.withResolvers<void>();
+    const job = imageJobs.run(
+      new AbortController().signal,
+      async (_signal, apply) => {
+        await release.promise;
+        apply(() => true);
+      },
+    );
+    const composer = mountComposer(host, editor.handle, {
+      activeTurnStatus: null,
+      activeTurn: null,
+      steerCapable: false,
+      imageJobs,
+    });
+    const activeSignIn = signIn;
+    if (activeSignIn === null) throw new Error("sign-in binding is missing");
+    composer.press("enter");
+    await act(async () => {
+      await activeSignIn.reenter();
+      release.resolve();
+      await job;
+    });
+    composer.view.rerender();
+    expect(surface.resolveImage).not.toHaveBeenCalled();
+    expect(composer.submit).not.toHaveBeenCalled();
+    expect(editor.cleared()).toBe(0);
+  });
+
   it("posts nothing as B, keeps the composer, and the next press goes out as B once", async () => {
     const host = createAccountHost({});
     const editor = watchedEditor();

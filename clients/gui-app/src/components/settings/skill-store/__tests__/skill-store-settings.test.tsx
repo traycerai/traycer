@@ -119,6 +119,31 @@ describe("SO1: under the switch", () => {
     );
   });
 
+  it("shuts the picker's list as somebody else turns the switch off, and saves nothing from it", async () => {
+    const shell = teamShell();
+    const { harness } = await openSources(shell, "admin");
+    const user = userEvent.setup();
+    await user.click(picker(NEW_FROM_AGENTS));
+    expect(screen.getByRole("listbox")).toBeTruthy();
+
+    shell.agentsChangeSkills = false;
+    await act(() => harness.queryClient.invalidateQueries());
+
+    await waitFor(() => {
+      expect(screen.queryByRole("listbox")).toBeNull();
+    });
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(settingsSent(shell)).toEqual([]);
+
+    // Nor is it open again once agents may.
+    shell.agentsChangeSkills = true;
+    await act(() => harness.queryClient.invalidateQueries());
+    await waitFor(() => {
+      expect(picker(NEW_FROM_AGENTS)).toBeTruthy();
+    });
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("has the picker's words behind the switch and not in the table, whose rows are numbered from its titles", async () => {
     await openSources(teamShell(), "admin");
 

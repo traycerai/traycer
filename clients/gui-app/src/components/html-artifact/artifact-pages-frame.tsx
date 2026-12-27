@@ -678,6 +678,7 @@ interface ArtifactPagesFrameProps {
   readonly versionItem?: ReactNode;
   /** The artifact whose reader finds their page again when it is shown again. */
   readonly keepPlaceFor?: string;
+  readonly openingNotice?: ReactNode;
 }
 
 /**
@@ -741,6 +742,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   const [scale, setScale] = useState(opening.scale);
   const scrollRef = useRef(opening.scroll);
   const [ready, setReady] = useState(false);
+  const [wasReady, setWasReady] = useState(false);
   // The page of the document that last proved itself. Back and Home move
   // `currentPath` at once while the page they leave is still loaded, so the
   // comment mode follows this, not the request.
@@ -806,6 +808,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     readAgain,
     retryWaiting,
   });
+  const openingNotice = wasReady ? null : props.openingNotice;
   // An expanded surface fills its panel whatever sizing the inline row asked
   // for - the same substitution the detached copy used to make for itself by
   // passing `height={null}` and `h-full w-full`. It carries the zoom controls
@@ -933,6 +936,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
             onSize={onSize}
             onStatus={(status) => {
               setReady(status === "ready");
+              if (status === "ready") setWasReady(true);
               onStatus(status);
             }}
             onRequestTeardown={noop}
@@ -974,7 +978,9 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
               action="Go home"
               onAct={goHome}
             />
-          ) : null)}
+          ) : (
+            openingNotice
+          ))}
       </div>
     </div>
   );

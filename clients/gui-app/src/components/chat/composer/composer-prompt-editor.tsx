@@ -571,9 +571,11 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const isActiveRef = useRef(isActive);
   useLayoutEffect(() => {
     isActiveRef.current = isActive;
-  }, [isActive]);
-  useEffect(() => {
+    // A picture can already be visible when Enter arrives. Use the submit
+    // gate from that commit even before passive effects have run.
     onSubmitRef.current = onSubmit;
+  }, [isActive, onSubmit]);
+  useEffect(() => {
     onDocumentChangeRef.current = onDocumentChange;
     onAuthoredDocumentChangeRef.current = onAuthoredDocumentChange;
     onUserInputRef.current = onUserInput;

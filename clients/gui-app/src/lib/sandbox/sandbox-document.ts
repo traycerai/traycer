@@ -892,7 +892,7 @@ function bootstrapMain(config: BootstrapConfig): void {
               nonce: config.nonce,
               height: lastHeight,
               url: location.href,
-              waiting: config.artifactPage === "waiting",
+              ...(config.artifactPage === "waiting" ? { waiting: true } : {}),
             },
       );
       if (config.artifactPage === "missing") {
