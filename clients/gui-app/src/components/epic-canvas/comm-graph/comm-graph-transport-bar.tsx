@@ -292,7 +292,9 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
               aria-label={`Playback speed ${transport.speed}x`}
               data-testid="comm-graph-transport-speed"
               ref={speedRef}
-              className="tabular-nums comm-graph-bar-least:hidden"
+              // No wider than the room it counts as. In a page zoomed out its
+              // border is drawn wider than the pixel counted for it.
+              className="max-w-(--bar-speed) tabular-nums comm-graph-bar-least:hidden"
               onClick={transport.cycleSpeed}
             >
               {/* No wider than it counts as, in a font whose × is wide too. */}

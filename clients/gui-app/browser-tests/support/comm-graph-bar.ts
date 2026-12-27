@@ -51,10 +51,14 @@ export async function readBar(page: Page): Promise<BarReading> {
     if (bar === null) throw new Error("no bar");
     const part = (name: string) =>
       bar.querySelector(`[data-testid="comm-graph-transport-${name}"]`);
+    const isVisible = (element: Element) =>
+      element.checkVisibility({ visibilityProperty: true });
     const boxOfPart = (name: string) => {
-      const box = part(name)?.getBoundingClientRect();
+      const element = part(name);
+      if (element === null || !isVisible(element)) return null;
+      const box = element.getBoundingClientRect();
       // What only a screen reader has is a pixel wide.
-      if (box === undefined || box.width <= 1) return null;
+      if (box.width <= 1) return null;
       return { x: box.x, y: box.y, width: box.width, height: box.height };
     };
     const boxes = {
@@ -133,7 +137,7 @@ export async function readBar(page: Page): Promise<BarReading> {
       ) {
         const holder = node.parentElement;
         if (holder === null || !wanted.test(node.textContent ?? "")) continue;
-        if (!holder.checkVisibility({ visibilityProperty: true })) continue;
+        if (!isVisible(holder)) continue;
         const boxes = [...rangeOf(node).getClientRects()];
         const isInside = boxes.every(
           (box) =>
@@ -153,7 +157,7 @@ export async function readBar(page: Page): Promise<BarReading> {
       "cursor-time-minutes",
     ].flatMap((form) => {
       const text = part(form);
-      if (text === null) return [];
+      if (text === null || !isVisible(text)) return [];
       const box = rangeOf(text).getBoundingClientRect();
       const shown = drawnOf(text, [box]);
       return shown === "none" ? [] : [{ text, box, shown }];
@@ -166,7 +170,7 @@ export async function readBar(page: Page): Promise<BarReading> {
     const end = Number.parseFloat(style.paddingRight);
     const button = live.getBoundingClientRect();
     const icons = [...live.querySelectorAll("svg")]
-      .filter((icon) => icon.checkVisibility({ visibilityProperty: true }))
+      .filter(isVisible)
       .map((icon) => drawnOf(icon, [icon.getBoundingClientRect()]))
       .filter((icon) => icon !== "none");
     return {
