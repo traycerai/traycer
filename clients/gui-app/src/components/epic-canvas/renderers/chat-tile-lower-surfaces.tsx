@@ -50,6 +50,11 @@ import {
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 import { CHAT_COMPUTER_RETURN } from "./use-chat-computer-return";
+import {
+  PaneActivationFocusIntentContext,
+  usePaneActivationFocusIntent,
+  type PaneActivationFocusIntent,
+} from "@/components/epic-canvas/pane-activation";
 import { MessageBotButton } from "./message-bot-button";
 import {
   ChatReadOnlyReasonContext,
@@ -1569,7 +1574,7 @@ const ChatComposerRegion = memo(function ChatComposerRegion(props: {
 }): ReactNode {
   const { model, layout } = props;
   const regionRef = useRef<HTMLDivElement>(null);
-  const onLeave = useFocusAcrossClosing(
+  const { onLeave, focusIntent } = useFocusAcrossClosing(
     regionRef,
     model.composer.nodeId,
     model.access.messageInput,
@@ -1577,7 +1582,9 @@ const ChatComposerRegion = memo(function ChatComposerRegion(props: {
   return (
     <div ref={regionRef} className="contents">
       <BoxOrBarLeavesContext value={onLeave}>
-        <ComposerSurface model={model} layout={layout} />
+        <PaneActivationFocusIntentContext value={focusIntent}>
+          <ComposerSurface model={model} layout={layout} />
+        </PaneActivationFocusIntentContext>
       </BoxOrBarLeavesContext>
     </div>
   );
@@ -1589,32 +1596,63 @@ const BoxOrBarLeavesContext = createContext<() => void>(() => undefined);
 /**
  * Takes the focus along when the message box gives way to the bar or comes
  * back in its place: to the box, or to the bar itself rather than one of its
- * buttons, which a key typed for the box would press.
+ * buttons, which a key typed for the box would press. When the chat became a
+ * worker or stopped being one, a focus that is elsewhere stays there: what
+ * comes does not take it by itself.
  */
 function useFocusAcrossClosing(
   regionRef: RefObject<HTMLDivElement | null>,
   chatId: string,
   boxOpen: boolean,
-): () => void {
+): {
+  readonly onLeave: () => void;
+  readonly focusIntent: PaneActivationFocusIntent;
+} {
+  const parentIntent = usePaneActivationFocusIntent();
+  // The bar without another reason is the worker's.
+  const isWorker = useContext(ChatReadOnlyReasonContext) === null && !boxOpen;
   const leftFocusedRef = useRef(false);
-  const boxWasOpenRef = useRef(boxOpen);
+  const beforeRef = useRef({ boxOpen, isWorker });
+  const focusElsewhereRef = useRef<Element | null>(null);
   useLayoutEffect(() => {
-    const leftFocused =
-      leftFocusedRef.current && document.activeElement === document.body;
-    const turned = boxWasOpenRef.current !== boxOpen;
+    const active = document.activeElement;
+    const leftFocused = leftFocusedRef.current && active === document.body;
+    const before = beforeRef.current;
     leftFocusedRef.current = false;
-    boxWasOpenRef.current = boxOpen;
-    if (!leftFocused || !turned) return;
-    if (boxOpen) handComposerFocusTo(chatId);
+    beforeRef.current = { boxOpen, isWorker };
+    if (before.boxOpen === boxOpen) return;
+    focusElsewhereRef.current = null;
+    if (!leftFocused) {
+      if (before.isWorker || isWorker)
+        focusElsewhereRef.current = focusedOutside(regionRef.current);
+    } else if (boxOpen) handComposerFocusTo(chatId);
     else
       regionRef.current
         ?.querySelector<HTMLElement>("[data-read-only-notice]")
         ?.focus();
   });
-  return useCallback(() => {
+  const onLeave = useCallback(() => {
     leftFocusedRef.current =
       regionRef.current?.contains(document.activeElement) === true;
   }, [regionRef]);
+  const focusIntent = useMemo(
+    () => ({
+      mark: parentIntent.mark,
+      shouldYieldAutoFocus: () =>
+        parentIntent.shouldYieldAutoFocus() ||
+        (focusElsewhereRef.current !== null &&
+          focusElsewhereRef.current === document.activeElement),
+    }),
+    [parentIntent],
+  );
+  return { onLeave, focusIntent };
+}
+
+/** What has the focus outside `region`: not the page, nor a pane around it. */
+function focusedOutside(region: Element | null): Element | null {
+  const active = document.activeElement;
+  if (region === null || active === null) return null;
+  return active.contains(region) || region.contains(active) ? null : active;
 }
 
 /**
