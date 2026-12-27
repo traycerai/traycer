@@ -10917,6 +10917,7 @@ function buildChatSessionStore(
         return planned;
       const { transcriptWindow: transcript, heldReadOrdinals } = state;
       if (
+        transcript.focused !== null &&
         transcript.outsideView !== undefined &&
         indexedActivity(transcript.skeleton[planned.fromOrdinal])
       )
@@ -12620,7 +12621,10 @@ function buildChatSessionStore(
         ...page,
         runs: [page],
       }).find((g) => g.fromOrdinal <= at && at < g.toOrdinal);
-      return gap && fitsSingleRangeHint(window, gap.fromOrdinal, gap.toOrdinal)
+      // A Detailed hold can include both an arrival and the work beside it.
+      return gap &&
+        gap.toOrdinal >= range.toOrdinal &&
+        fitsSingleRangeHint(window, gap.fromOrdinal, gap.toOrdinal)
         ? gap
         : range;
     };
@@ -12663,16 +12667,15 @@ function buildChatSessionStore(
     ): OrdinalRange | null => {
       const window = state.transcriptWindow;
       const at = range.fromOrdinal;
-      if (
-        !ordinary ||
-        window.outsideView === undefined ||
-        !indexedActivity(window.skeleton[at]) ||
-        blocking.includes(at)
-      )
-        return range;
+      if (!ordinary || blocking.includes(at)) return range;
       const held = state.heldReadOrdinals.includes(at);
-      if (!held && !visibleTranscriptRange?.runs) return range;
-      const page = held ? activityPage(window, range) : range;
+      const indexed =
+        window.outsideView !== undefined &&
+        indexedActivity(window.skeleton[at]);
+      // Older computers have no activity index. Their tabs already hold
+      // whole runs, but a second tab still has to wait for overlapping reads.
+      if (!held && !(indexed && visibleTranscriptRange?.runs)) return range;
+      const page = held && indexed ? activityPage(window, range) : range;
       return waitForActivityPage(page, window.epoch) ? null : page;
     };
 

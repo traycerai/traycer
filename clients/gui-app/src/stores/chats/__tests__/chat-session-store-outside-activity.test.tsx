@@ -378,23 +378,52 @@ it("keeps the immediate tail read for the previous protocol and a bot's Detailed
   expect(chat.asked()).toEqual([[60, 79]]);
 });
 
-it("keeps the full index readable in Detailed after a folded Focused opening", () => {
-  const chat = coldChat("focused", "bot", current, []);
-  chat.full();
-  chat.chunk(0, 80);
-  expect(holdsFirstScreen(chat.state(), "focused", AT_THE_NEWEST)).toBe(true);
-  expect(chat.asked()).toEqual([]);
-  expect(holdsFirstScreen(chat.state(), "detailed", AT_THE_NEWEST)).toBe(false);
-  chat.state().reportVisibleTranscriptRange({ fromOrdinal: 4, toOrdinal: 7 });
-  expect(chat.asked()).toEqual([[4, 6]]);
+it("shares overlapping 1.75 activity pages when the first tab leaves before its reply", () => {
+  const chat = coldChat("focused", "bot", current - 1, []);
+  chat.live();
   chat.serve();
-  const release = chat.state().holdTranscriptOrdinals([11, 12]);
+  chat.chunk(0, 80);
+  const hold = chat.state().holdTranscriptOrdinals;
+  const first = hold(Array.from({ length: 20 }, (_, i) => 20 + i));
+  const second = hold(Array.from({ length: 20 }, (_, i) => 15 + i));
+  first();
   expect(chat.asked()).toEqual([
-    [4, 6],
-    [11, 12],
+    [60, 79],
+    [20, 39],
   ]);
-  release();
+  chat.serve();
+  expect(chat.asked()).toEqual([
+    [60, 79],
+    [20, 39],
+    [15, 19],
+  ]);
+  second();
+  chat.serve();
+  expect(chat.asked()).toHaveLength(3);
 });
+
+it.each([11, 12])(
+  "keeps the full index readable in Detailed after a folded Focused opening at row %i",
+  (first) => {
+    const chat = coldChat("focused", "bot", current, []);
+    chat.full();
+    chat.chunk(0, 80);
+    expect(holdsFirstScreen(chat.state(), "focused", AT_THE_NEWEST)).toBe(true);
+    expect(chat.asked()).toEqual([]);
+    expect(holdsFirstScreen(chat.state(), "detailed", AT_THE_NEWEST)).toBe(
+      false,
+    );
+    chat.state().reportVisibleTranscriptRange({ fromOrdinal: 4, toOrdinal: 7 });
+    expect(chat.asked()).toEqual([[4, 6]]);
+    chat.serve();
+    const release = chat.state().holdTranscriptOrdinals([first, first + 1]);
+    expect(chat.asked()).toEqual([
+      [4, 6],
+      [first, first + 1],
+    ]);
+    release();
+  },
+);
 
 it("opens at a link to an indexed arrival without asking for its neighbours", () => {
   const chat = coldChat("focused", "bot", current, []);
