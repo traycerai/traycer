@@ -53,7 +53,7 @@ import {
   type AuthState,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { newestIngestFenceIdentity } from "@/stores/epics/open-epic/store";
+import { newestIngestFenceIdentity } from "@/stores/epics/open-epic/ingest-fence-identity";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
