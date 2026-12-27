@@ -779,6 +779,7 @@ export function useChatFindController(
         );
         const reading: ChatFindUnitReading = {
           tileInstanceId: instanceId,
+          outsideBotName: latestRef.current.botName,
           markdownText: markdownTexts.forSearch(
             query,
             latestRef.current.readChipLabels(),
@@ -800,7 +801,6 @@ export function useChatFindController(
           backgroundToolBlockIdsRef.current,
           {
             pieces: latestRef.current.pieces,
-            outsideBotName: latestRef.current.botName,
             hideReasoning: !isThinkingShown(),
             queuePauseReasonProtocolSupported:
               latestRef.current.queuePauseReasonSupport,

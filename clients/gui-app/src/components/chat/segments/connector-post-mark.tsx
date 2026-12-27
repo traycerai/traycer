@@ -9,7 +9,8 @@ import {
 } from "@/components/chat/chat-tile-session-context";
 import {
   canRetryPost,
-  postFailureText,
+  postDeliveryText,
+  postFindUnitId,
   postPlaceName,
   postPlaceNumber,
 } from "@/components/chat/segments/connector-post-words";
@@ -24,11 +25,15 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /** The names of the files a post carried, under its text. */
 export function ConnectorPostFiles(props: {
+  readonly blockId: string;
   readonly files: ReadonlyArray<string>;
 }): ReactNode {
   if (props.files.length === 0) return null;
   return (
-    <p className="m-0 flex min-w-0 items-start gap-1.5 text-ui-sm text-muted-foreground">
+    <p
+      data-chat-find-unit={postFindUnitId(props.blockId, "files")}
+      className="m-0 flex min-w-0 items-start gap-1.5 text-ui-sm text-muted-foreground"
+    >
       <Paperclip className="mt-0.5 size-3.5 shrink-0" aria-hidden />
       <span className="min-w-0 wrap-anywhere">{props.files.join(", ")}</span>
     </p>
@@ -45,14 +50,15 @@ export function ConnectorPostMark(props: {
   readonly post: ConnectorPostStamp;
 }): ReactNode {
   const { blockId, post } = props;
-  const number = postPlaceNumber(post);
+  const unitId = postFindUnitId(blockId, "delivery");
   switch (post.status) {
     case "posted":
-      return <PostedMark post={post} />;
+      return <PostedMark post={post} unitId={unitId} />;
     case "checking":
       return (
         <p
           role="status"
+          data-chat-find-unit={unitId}
           className="m-0 flex min-w-0 items-center gap-2 px-1 py-1 text-ui-sm text-muted-foreground"
         >
           <AgentSpinningDots
@@ -63,7 +69,7 @@ export function ConnectorPostMark(props: {
           <span className="min-w-0 truncate">
             <ConversationWords
               lead={null}
-              text={`Checking that ${postPlaceName(post)}${number === null ? "" : ` ${number}`} got this`}
+              text={postDeliveryText(post, "")}
               tail={null}
             />
           </span>
@@ -76,7 +82,10 @@ export function ConnectorPostMark(props: {
   }
 }
 
-function PostedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
+function PostedMark(props: {
+  readonly post: ConnectorPostStamp;
+  readonly unitId: string;
+}): ReactNode {
   const { provider, url } = props.post;
   const openLink = useOpenLink();
   const words = (
@@ -99,7 +108,10 @@ function PostedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
   );
   if (url === null) {
     return (
-      <p className="m-0 flex min-w-0 items-center gap-2 px-1 py-1 text-ui-sm text-muted-foreground">
+      <p
+        data-chat-find-unit={props.unitId}
+        className="m-0 flex min-w-0 items-center gap-2 px-1 py-1 text-ui-sm text-muted-foreground"
+      >
         {words}
       </p>
     );
@@ -109,6 +121,8 @@ function PostedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
       <Button
         type="button"
         variant="muted"
+        data-chat-find-unit={props.unitId}
+        data-find-include="true"
         size="activity-row"
         onClick={(event) => {
           void openLink(url, "app", event);
@@ -139,8 +153,11 @@ function FailedMark(props: {
     >
       <span className="flex min-w-0 items-start gap-2">
         <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-        <span className="min-w-0 wrap-anywhere">
-          {postFailureText(post, outsideBotName(bot))}
+        <span
+          data-chat-find-unit={postFindUnitId(blockId, "delivery")}
+          className="min-w-0 wrap-anywhere"
+        >
+          {postDeliveryText(post, outsideBotName(bot))}
         </span>
       </span>
       {session === null || !canEdit ? null : (

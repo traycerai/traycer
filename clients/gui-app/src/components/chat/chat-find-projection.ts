@@ -50,6 +50,10 @@ import {
   secretCardFindTexts,
 } from "@/components/chat/segments/request-card-text";
 import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
+import {
+  postDeliveryText,
+  postFindUnitId,
+} from "@/components/chat/segments/connector-post-words";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
 import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -208,6 +212,7 @@ export interface ChatFindUnit {
 
 /** What every unit is read with, whichever card it is in. */
 export interface ChatFindUnitReading {
+  readonly outsideBotName?: string;
   readonly tileInstanceId: string;
   /** The drawn text of a message's Markdown; see `DrawnMarkdownTexts`. */
   readonly markdownText: (markdown: string) => string;
@@ -228,7 +233,6 @@ interface ChatFindRendering extends Omit<
   "tileInstanceId"
 > {
   readonly pieces?: FoldedOutsideRows["pieces"] | undefined;
-  readonly outsideBotName?: string;
   readonly hideReasoning: boolean;
   readonly queuePauseReasonProtocolSupported: boolean | null;
   /**
@@ -261,8 +265,8 @@ const NO_PART_CUTS: readonly string[] = [];
 const NO_UNITS: ReadonlyArray<ChatFindUnit> = [];
 
 /**
- * `messages` are the rows the list DRAWS, projection and all: a row or a
- * segment the view leaves out has nothing on screen to find.
+ * Search the view's original messages before folding. Closed conversations
+ * still have matches, while the previews and counts add none.
  */
 export function buildChatFindRows(
   messages: ReadonlyArray<ChatMessageModel>,
@@ -1454,7 +1458,30 @@ function segmentSearchUnits(
       owningChain: parentChain,
     }),
     segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
+    ...(segment.kind === "text" && segment.connectorPost
+      ? postDetails(segment.id, segment.connectorPost, reading, parentChain)
+      : []),
   ]);
+}
+
+function postDetails(
+  blockId: string,
+  post: NonNullable<ToolSegment["connectorPost"]>,
+  reading: ChatFindUnitReading,
+  owningChain: ReadonlyArray<ChatCollapsibleKey>,
+): ReadonlyArray<ChatFindUnit | null> {
+  return [
+    chatFindUnit({
+      unitId: postFindUnitId(blockId, "files"),
+      text: post.files.join(", "),
+      owningChain,
+    }),
+    chatFindUnit({
+      unitId: postFindUnitId(blockId, "delivery"),
+      text: postDeliveryText(post, reading.outsideBotName ?? "the bot"),
+      owningChain,
+    }),
+  ];
 }
 
 /** A call's own card, or the text of the post it made. */
@@ -1484,6 +1511,15 @@ function toolSearchUnits(
       reading,
       parentChain,
     ),
+    ...(post === undefined
+      ? []
+      : postDetails(segment.id, post, reading, [
+          ...parentChain,
+          deriveInterviewCollapsibleKey(
+            reading.tileInstanceId,
+            chatFindSegmentUnitId(segment.id),
+          ),
+        ])),
   ]);
 }
 

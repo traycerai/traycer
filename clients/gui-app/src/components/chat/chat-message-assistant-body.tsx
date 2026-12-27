@@ -1175,6 +1175,7 @@ function CourierTextBubble({
                     imageContext={segment.assistantImageContext}
                   />
                   <ConnectorPostFiles
+                    blockId={segment.id}
                     files={segment.connectorPost?.files ?? NO_FILES}
                   />
                 </CourierStampedBubble>
@@ -2206,7 +2207,7 @@ function PostedMessage(props: {
         nextStepActions={null}
         imageContext={undefined}
       />
-      <ConnectorPostFiles files={post.files} />
+      <ConnectorPostFiles blockId={props.blockId} files={post.files} />
       <ConnectorPostMark blockId={props.blockId} post={post} />
     </div>
   );
