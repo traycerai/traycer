@@ -298,7 +298,9 @@ function SkillBin(props: {
   // Also in Personal, where nothing is locked on a team's skill.
   const viewer = useKnownTeamViewer(skill.owner.environmentId);
   const reason =
-    locked ?? (skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null);
+    locked ??
+    (viewer ? LOCK_TOOLTIP_VIEWER : null) ??
+    (skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null);
   // The version the person saw when they pressed, which the deletion quotes.
   const [asked, setAsked] = useState<{ readonly base: string } | null>(null);
   const bin = useRef<HTMLButtonElement>(null);
@@ -312,7 +314,6 @@ function SkillBin(props: {
     ownedHere(environment, skill.owner)
       ? null
       : ownerEnvironmentName(skill.owner),
-    viewer,
   );
   return (
     <>

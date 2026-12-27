@@ -28,6 +28,7 @@ import {
   skillStoreQueryKeys,
 } from "@/lib/query-keys";
 import {
+  appliesAfter,
   appliesToReason,
   appliesToWire,
   createPlaces,
@@ -38,7 +39,6 @@ import type { DroppedSkill } from "@/lib/skill-store/skill-drop";
 import { editedFiles } from "@/lib/skill-store/skill-edit";
 import {
   isNewSkill,
-  skillIsCustomized,
   skillName,
   skillSettingFields,
   type ListedSkill,
@@ -65,7 +65,6 @@ import {
   addedOutsideTable,
   sayChangedWhileLooking,
   skillModeLabel,
-  sourceUpdateName,
   whyNotRaised,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
@@ -209,35 +208,26 @@ function useSkillStoreWrite<TVariables>(
       showFailure(error, failure(variables));
     },
     onSettled: async (result) => {
-      const isList = (query: Query): boolean =>
-        isSkillListOf(userId, query.queryKey);
-      await queryClient.cancelQueries({ predicate: isList });
-      if (result?.kind === "written" && result.settles !== null) {
-        const settled = result.settles;
-        changeSkillListsLocally(queryClient, userId, (list) =>
-          withoutSettled(list, skillId, settled),
-        );
-      }
+      const settled = result?.kind === "written" ? result.settles : null;
       const leaves = result?.kind === "written" ? result.leaves : null;
-      // In this environment's list alone: in another's, the same skill can be
-      // on another version and apply elsewhere.
-      if (leaves !== null)
-        queryClient.setQueryData<SkillListAnswer>(
-          skillStoreQueryKeys.list(userId, environmentId),
-          (list) => withSkillLeft(list, skillId, leaves),
-        );
-      const changing = skillStoreQueryKeys.changing(userId, environmentId);
-      const reread = Promise.all([
-        queryClient.invalidateQueries({ queryKey: changing }),
-        queryClient.invalidateQueries({
-          predicate: (query) =>
-            isList(query) && !matchQuery({ queryKey: changing }, query),
-        }),
-      ]);
-      const rounds = skillStoreQueryKeys.reviewRounds(userId);
-      void queryClient
-        .cancelQueries({ queryKey: rounds })
-        .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
+      const { reread } = await changeAndReread(
+        queryClient,
+        userId,
+        environmentId,
+        () => {
+          if (settled !== null)
+            changeSkillListsLocally(queryClient, userId, (list) =>
+              withoutSettled(list, skillId, settled),
+            );
+          // In this environment's list alone: in another's, the same skill can
+          // be on another version and apply elsewhere.
+          if (leaves !== null)
+            queryClient.setQueryData<SkillListAnswer>(
+              skillStoreQueryKeys.list(userId, environmentId),
+              (list) => withSkillLeft(list, skillId, leaves),
+            );
+        },
+      );
       if (leaves === null) await reread;
     },
   });
@@ -249,18 +239,25 @@ function useSkillStoreWrite<TVariables>(
     variables,
     options,
   ) => {
-    if (
-      queryClient.isMutating({
-        mutationKey: skillStoreMutationKeys.onSkill(skillId),
-      }) !== 0 ||
-      queryClient.isMutating({
-        mutationKey: skillStoreMutationKeys.anyBulkWrite(),
-      }) !== 0
-    )
-      return;
-    written.mutate(variables, options);
+    if (!writeOnItsWayOn(queryClient, skillId))
+      written.mutate(variables, options);
   };
   return { ...written, mutate };
+}
+
+/** {@link useSkillWriteOnItsWay}, of the cache at the moment of asking. */
+export function writeOnItsWayOn(
+  queryClient: QueryClient,
+  skillId: string,
+): boolean {
+  return (
+    queryClient.isMutating({
+      mutationKey: skillStoreMutationKeys.onSkill(skillId),
+    }) !== 0 ||
+    queryClient.isMutating({
+      mutationKey: skillStoreMutationKeys.anyBulkWrite(),
+    }) !== 0
+  );
 }
 
 /**
@@ -526,8 +523,16 @@ export type SkillSettlement =
       readonly choice: "accept";
       readonly change: WaitingChange;
       readonly mode: SkillMode | null;
+      /** Who gets it, where that is not as the change asks; null where it is. */
+      readonly moved: MovedNewSkill | null;
     }
   | { readonly choice: "decline" };
+
+/** A new skill whose reviewer gives it to others than it was made for. */
+export interface MovedNewSkill {
+  readonly version: SkillVersion;
+  readonly appliesTo: AppliesTo;
+}
 
 /**
  * Accept or Decline. Either settles every change waiting on the skill: Accept
@@ -553,50 +558,22 @@ export function useSkillSettle(
   );
 }
 
-/**
- * "Take update": accepts a repository's update in one press. It settles all
- * that waits on the skill, as any Accept does, so it is only for a skill whose
- * update is the one thing waiting ({@link updateToTake}).
- */
-export function useSkillTakeUpdate(
-  environmentId: string,
-  skill: ListedSkill,
-): UseMutationResult<SkillWriteResult, Error, WaitingChange> {
-  return useSkillStoreWrite(
-    environmentId,
-    skill.skillId,
-    skillStoreMutationKeys.write(skill.skillId, "settle"),
-    {
-      failure: () => `Couldn't update ${skillName(skill)}.`,
-      prepare: (update: WaitingChange) =>
-        settleWrite(
-          skill,
-          { choice: "accept", change: update, mode: null },
-          "Updated",
-        ),
-    },
-  );
-}
-
-/** The update "Take update" takes, or null where the person has more to look at first: edits made here, or another change waiting. */
-export function updateToTake(skill: ListedSkill): WaitingChange | null {
-  const [change] = skill.waiting;
-  return skill.reviewer &&
-    skill.waiting.length === 1 &&
-    sourceUpdateName(change) !== null &&
-    !skillIsCustomized(skill)
-    ? change
-    : null;
-}
-
 function settleWrite(
   skill: ListedSkill,
   settlement: SkillSettlement,
   notice: string,
 ): SkillWrite {
+  const operation = settleOperation(skill, settlement);
+  const moved = settlement.choice === "accept" ? settlement.moved : null;
   return {
     settles: skill.waiting.map(({ version }) => version),
-    operation: settleOperation(skill, settlement),
+    operation:
+      moved === null
+        ? operation
+        : async (caller) => ({
+            ...operation,
+            result: await movedResult(caller, skill, moved),
+          }),
     notice: (answer) => (answer.outcome === "live" ? notice : null),
   };
 }
@@ -636,6 +613,22 @@ function settledResult(
   if (settlement.choice === "accept")
     return { version: settlement.change.version };
   return skill.shared === null ? { gone: true } : { version: skill.shared };
+}
+
+/** The change's own text, at other places: the store takes a state with new places whole. */
+async function movedResult(
+  caller: SkillStoreCaller,
+  { skillId, owner }: ListedSkill,
+  { version, appliesTo }: MovedNewSkill,
+): Promise<object> {
+  return {
+    gone: false,
+    places: createPlaces(
+      appliesAfter(appliesTo, version.places),
+      owner.environmentId ?? caller.environmentId,
+    ),
+    files: await editedFiles(caller, skillId, version, new Map()),
+  };
 }
 
 export type SkillBulkSettleInput =
@@ -706,7 +699,7 @@ export function useSkillBulkSettle(
             input.choice === "accept"
               ? input.targets.map(({ skill, change, mode }) => ({
                   skill,
-                  settlement: { choice: "accept", change, mode },
+                  settlement: { choice: "accept", change, mode, moved: null },
                 }))
               : input.skills.map((skill) => ({
                   skill,
@@ -776,31 +769,21 @@ export function useSkillBulkSettle(
       );
     },
     onSettled: async (result) => {
-      const isList = (query: Query): boolean =>
-        isSkillListOf(userId, query.queryKey);
-      await queryClient.cancelQueries({ predicate: isList });
-      if (result !== undefined && result.settled.length > 0) {
-        const settledItems = result.settled;
-        changeSkillListsLocally(queryClient, userId, (list) =>
-          settledItems.reduce(
-            (current, item) =>
-              withoutSettled(current, item.skill.skillId, item.versions),
-            list,
-          ),
-        );
-      }
-      const changing = skillStoreQueryKeys.changing(userId, environmentId);
-      const reread = Promise.all([
-        queryClient.invalidateQueries({ queryKey: changing }),
-        queryClient.invalidateQueries({
-          predicate: (query) =>
-            isList(query) && !matchQuery({ queryKey: changing }, query),
-        }),
-      ]);
-      const rounds = skillStoreQueryKeys.reviewRounds(userId);
-      void queryClient
-        .cancelQueries({ queryKey: rounds })
-        .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
+      const { reread } = await changeAndReread(
+        queryClient,
+        userId,
+        environmentId,
+        () => {
+          if (result === undefined || result.settled.length === 0) return;
+          changeSkillListsLocally(queryClient, userId, (list) =>
+            result.settled.reduce(
+              (current, item) =>
+                withoutSettled(current, item.skill.skillId, item.versions),
+              list,
+            ),
+          );
+        },
+      );
       await reread;
     },
   });
@@ -1216,11 +1199,32 @@ export async function rereadSkillLists(
   userId: string | null,
   environmentId: string,
 ): Promise<void> {
+  const { reread } = await changeAndReread(
+    queryClient,
+    userId,
+    environmentId,
+    () => undefined,
+  );
+  await reread;
+}
+
+/**
+ * Puts what a write is known to have left into the lists (`change`), with no
+ * read on its way that could undo it, and starts {@link rereadSkillLists}'s
+ * reading, which the caller may wait for.
+ */
+async function changeAndReread(
+  queryClient: QueryClient,
+  userId: string | null,
+  environmentId: string,
+  change: () => void,
+): Promise<{ readonly reread: Promise<unknown> }> {
   const isList = (query: Query): boolean =>
     isSkillListOf(userId, query.queryKey);
   await queryClient.cancelQueries({ predicate: isList });
+  change();
   const changing = skillStoreQueryKeys.changing(userId, environmentId);
-  await Promise.all([
+  const reread = Promise.all([
     queryClient.invalidateQueries({ queryKey: changing }),
     queryClient.invalidateQueries({
       predicate: (query) =>
@@ -1231,4 +1235,5 @@ export async function rereadSkillLists(
   void queryClient
     .cancelQueries({ queryKey: rounds })
     .then(() => queryClient.invalidateQueries({ queryKey: rounds }));
+  return { reread };
 }

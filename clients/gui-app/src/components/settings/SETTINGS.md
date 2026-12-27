@@ -95,8 +95,6 @@ Two rules for a stacked page:
   is a container, not a group, and a page of them reads as nested boxes with
   small titles. Danger Zone is the exception, because its tone is the point.
   Beta is another, because its heading is what marks the row as unfinished.
-  So are the groups of the Skills page's Sources tab: each heading says where
-  skills come from, and its rows come and go with the repositories.
 - **Detail appears when a setting is being changed.** A long choice is a
   dropdown with a sentence per option (General ▸ When you quit Traycer), not a
   permanent block of radios.
@@ -1444,11 +1442,10 @@ Shared is one table of every skill, Traycer's included, one row each
 (`skill-table.tsx`, its rules in `skill-table-model.ts`). A press on a row opens
 the skill. Its box, mode, switch and bin stand in the row too
 (`skill-setting-picker.tsx`, `skill-switch-and-bin.tsx`), the same as over the
-opened skill; one that does not apply is drawn off and says why on hover. A
-switch stands only where the store can turn a skill on and off: on Traycer's,
-and locked on for a followed repository's. The bin shows while its row is
-hovered or has the keyboard, and not at all where nothing can hover. While rows
-are ticked, a bar at the foot of the view holds what can be done with them
+opened skill; one that is not this person's to press is drawn off and says why
+on hover. No switch is drawn while the server is from before a skill could be
+turned off. The bin shows while its row is hovered or has the keyboard, and not
+at all where nothing can hover. While rows are ticked, a bar at the foot of the view holds what can be done with them
 (`TickableTable`, `skill-selection-actions.tsx`), one write for each skill
 (`use-skill-bulk-change.ts`). A skill that no longer passes the filter once it
 was changed stays in its row until the filter is changed (`use-held-rows.ts`).
@@ -1487,10 +1484,17 @@ else added leads back to the list. Why adding failed stands in the dialog, above
 its buttons, not in a notice.
 
 Needs approval (`skill-store/needs-approval.tsx`) has a row for each skill with
-waiting changes, the longest waiting first, which is also the order a review
-steps through. Accept and Decline come with the first tick; an agent can go
-through what is ticked, or through all that is shown. Its tab says its name and
-how many wait, so the tab itself says neither.
+waiting changes, the longest waiting first. A review opened from it steps
+through the skills as the table showed them (`ReviewSelection.through`).
+Approve and Decline come with the first tick; an agent can go through what is
+ticked, or through all that is shown. Its tab says its name and how many wait,
+so the tab itself says neither. The review of a new skill sets who gets it and
+its mode before it is approved.
+
+An admin edits the text of a skill made here or imported in the opened skill
+(`use-skill-editing.ts`); a followed one has a link to its file on GitHub. What
+was typed is the person's until they save or discard it: a skill that is deleted
+meanwhile stays open for it (`useKeptForText`), as does a file that is.
 
 History (`skill-store/history-tab.tsx`) is one table: a row for each press that
 did something in the last 30 days, newest first, from the store's log
@@ -1505,22 +1509,21 @@ be, and off with its reason for whoever may not. A decision names the admin, and
 whose change it was. `/deleted` is read only for a deleted skill that a chat's
 card opens.
 
-Sources (`skill-store/sources-tab.tsx`) says where skills come from and what a
-new one starts as. What a skill already here does is set on the skill, never
-here.
+Sources (`skill-store/sources-tab.tsx`) is a table with a row for each place
+skills come from, and a sentence there on what happens with its new ones, whose
+words are the controls (`source-row.tsx`). What a skill already here does is set
+on the skill, never here. A row's count opens Shared with that source ticked.
 
-- **Agents**: the switch for the environment's skills, and under it what a skill
-  an agent adds starts as (`new-skills-start.tsx`). The pull request choice and
-  Folder are there only while Traycer may raise pull requests in a followed
-  repository, or new skills already go to one. Off takes the start away, locks
-  GitHub's part (`inert`) and nothing on the other tabs, which say so in one line
-  (`skills-off-note.tsx`).
-- **GitHub** (`repository-sources.tsx`), which says so while there is no
-  repository: a row for each one followed or imported, whose count shows its skills in Shared, and how
-  a skill that a followed one adds starts. **Stop following…** asks what happens
-  to its skills (`stop-following-dialog.tsx`).
-- **Traycer**: how many of Traycer's skills are on, and whether one that a later
-  app brings arrives on.
+- Over the table stands the switch that lets agents add and edit skills. Off,
+  they go on using every skill. A line over the other tabs says so
+  (`skills-off-note.tsx`), and a pause sign stands beside each mode it overrides
+  (`paused-mark.tsx`).
+- **Made here** (`made-here-row.tsx`): what a skill an agent adds starts as. It
+  can be a pull request while Traycer may raise one in a followed repository.
+- **A repository** (`repository-row.tsx`), followed or imported: what a skill that
+  a followed one adds starts as and whom it reaches. **Stop following…** keeps a
+  copy of its skills or deletes them (`stop-following-dialog.tsx`).
+- **Traycer built-in**: whether a skill that a later app brings arrives on.
 
 Only an admin changes any of it; anyone else sees the values, off. A change sends
 only what the person changed, and changes go one after the other: a control stays

@@ -8,7 +8,14 @@ import {
   type SkillVersion,
   type SkillWithCopy,
 } from "@/lib/skill-store/skill-store-answers";
-import { FROZEN_EDIT, FROZEN_SAVE } from "./skill-dialog-words";
+import {
+  FROZEN_EDIT,
+  FROZEN_SAVE,
+  LOCK_TOOLTIP_MEMBER,
+  SKILL_WAS_DELETED,
+  editInRepository,
+  fileWasDeleted,
+} from "./skill-dialog-words";
 
 /** What the person has typed into a skill's files, and what can be done with it. */
 export interface SkillEditing {
@@ -36,65 +43,73 @@ export interface SkillEditing {
 interface OpenFiles {
   /** The shared version when the first of them was opened. */
   readonly since: string;
-  readonly opened: ReadonlyMap<string, string>;
-  readonly drafts: ReadonlyMap<string, string>;
+  readonly files: ReadonlyMap<string, OpenFile>;
+}
+
+interface OpenFile {
+  readonly opened: string;
+  readonly text: string;
 }
 
 /**
  * An admin's editing of a skill's own text; null for anyone else, and for a
  * followed skill, whose text is its repository's. A change from elsewhere takes
- * nothing away that was typed: a skill that is frozen meanwhile only cannot be
- * saved.
+ * nothing away that was typed: whatever becomes of the skill, its text stays
+ * open, and only cannot be saved.
  */
 export function useSkillEditing(
   environmentId: string,
   skill: SkillWithCopy,
   /** The version in use here, once it is read. */
   version: SkillVersion | undefined,
+  /** Somebody deleted the skill while it was open. */
+  deleted: boolean,
 ): SkillEditing | null {
-  const [files, setFiles] = useState<OpenFiles | null>(null);
+  const [open, setOpen] = useState<OpenFiles | null>(null);
   const [returnsTo, setReturnsTo] = useState<string | null>(null);
   const edit = useSkillEdit(environmentId, skill);
   const writing = useSkillWriteOnItsWay(skill.skillId);
   const { shared } = skill;
-  if (!skill.reviewer || skillIsFollowed(skill) || shared === null) return null;
-  const drafts = files?.drafts ?? NOTHING_OPEN;
+  if (open === null && (whyNotHere(skill) !== null || shared === null))
+    return null;
+  const files = open?.files ?? NOTHING_OPEN;
   const typed = new Map(
-    [...drafts].filter(([path, text]) => files?.opened.get(path) !== text),
+    [...files].flatMap(([path, { opened, text }]) =>
+      text === opened ? [] : [[path, text]],
+    ),
   );
-  const frozen = skill.mode === "frozen";
-  const emptied = [...typed.values()].some((text) => text.trim() === "");
+  const change = (path: string, file: OpenFile | null) => {
+    const next = new Map(files);
+    if (file === null) next.delete(path);
+    else next.set(path, file);
+    const since = open?.since ?? shared;
+    setOpen(next.size === 0 || since === null ? null : { since, files: next });
+  };
   return {
-    drafts,
+    drafts: new Map([...files].map(([path, { text }]) => [path, text])),
     unsaved: typed.size > 0,
-    locked: frozen ? FROZEN_EDIT : null,
-    unsavable: whyUnsavable(frozen, emptied),
-    overtaken: files !== null && files.since !== shared,
+    locked: skill.mode === "frozen" ? FROZEN_EDIT : null,
+    unsavable: deleted
+      ? SKILL_WAS_DELETED
+      : (whyNotHere(skill) ?? whyUnsavable(skill, version, typed)),
+    overtaken: open !== null && open.since !== shared,
     saving: edit.isPending,
-    onEdit: (path, text) =>
-      setFiles({
-        since: files?.since ?? shared,
-        opened: new Map(files?.opened).set(path, text),
-        drafts: new Map(drafts).set(path, text),
-      }),
+    onEdit: (path, text) => change(path, { opened: text, text }),
     onType: (path, text) => {
-      if (files !== null)
-        setFiles({ ...files, drafts: new Map(drafts).set(path, text) });
+      const file = files.get(path);
+      if (file !== undefined) change(path, { ...file, text });
     },
     onCancel: (path) => {
-      if (files === null) return;
       setReturnsTo(path);
-      const left = new Map(drafts);
-      left.delete(path);
-      setFiles(left.size === 0 ? null : { ...files, drafts: left });
+      change(path, null);
     },
     onSave: (path) => {
       const end = () => {
-        setFiles(null);
+        setOpen(null);
         setReturnsTo(path);
       };
       if (typed.size === 0) end();
-      else if (version !== undefined && !writing)
+      else if (version !== undefined && shared !== null && !writing)
         edit.mutate(
           { version, texts: typed, base: shared },
           {
@@ -109,9 +124,28 @@ export function useSkillEditing(
   };
 }
 
-const NOTHING_OPEN: ReadonlyMap<string, string> = new Map();
+const NOTHING_OPEN: ReadonlyMap<string, OpenFile> = new Map();
 
-function whyUnsavable(frozen: boolean, emptied: boolean): string | null {
-  if (frozen) return FROZEN_SAVE;
-  return emptied ? "A file can't be empty." : null;
+/** Why the skill's text is not this person's to edit here; null where it is. */
+function whyNotHere(skill: SkillWithCopy): string | null {
+  if (!skill.reviewer) return LOCK_TOOLTIP_MEMBER;
+  return skill.source !== null && skillIsFollowed(skill)
+    ? editInRepository(skill.source)
+    : null;
+}
+
+function whyUnsavable(
+  skill: SkillWithCopy,
+  version: SkillVersion | undefined,
+  typed: ReadonlyMap<string, string>,
+): string | null {
+  if (skill.mode === "frozen") return FROZEN_SAVE;
+  // The save takes the version's files, so it would leave this one out unsaid.
+  const gone = [...typed.keys()].find(
+    (path) => version?.files.every((file) => file.path !== path) ?? false,
+  );
+  if (gone !== undefined) return fileWasDeleted(gone, typed.size > 1);
+  return [...typed.values()].some((text) => text.trim() === "")
+    ? "A file can't be empty."
+    : null;
 }

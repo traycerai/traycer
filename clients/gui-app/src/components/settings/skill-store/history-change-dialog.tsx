@@ -18,7 +18,8 @@ import {
   type HistoryEntry,
   type HistoryItem,
 } from "./history-entries";
-import { Age, DoneBy, OpenPullRequest } from "./history-row";
+import { DoneBy, OpenPullRequest } from "./history-row";
+import { RowAge } from "./row-age";
 import { RestoreAll, RestoreDeleted, type Restorable } from "./restore-skill";
 import { READ_CHANGE_FAILED, type DiffHeadings } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
@@ -81,7 +82,7 @@ export function HistoryChangeDialog(props: {
               <DoneBy author={entry.by} />
               <span aria-hidden>·</span>
               <span className="tabular-nums">
-                <Age at={entry.at} />
+                <RowAge at={entry.at} />
               </span>
             </p>
           </div>
@@ -331,6 +332,7 @@ function WasHere(props: {
       skillId={props.skill.skillId}
       version={version}
       renderText={null}
+      drafted={[]}
     />
   );
   // Alone until it is read: where the skill applied comes with it, and would

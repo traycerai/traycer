@@ -10,7 +10,6 @@ import {
   useSkillBulkSettle,
   type SkillBulkSettleInput,
 } from "@/hooks/skill-store/use-skill-store-writes";
-import { useCompactRelativeTime } from "@/lib/relative-time";
 import {
   skillName,
   type NewSkillsMode,
@@ -24,6 +23,7 @@ import {
   WHO_GETS_IT,
   REVIEW_ATTACHED_PROMPT,
   skillsToReview,
+  waitingAction,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
@@ -37,11 +37,11 @@ import {
   declineTargetsFor,
   partitionWaitingRows,
   pruneSelected,
-  resolveConfirmRows,
   rowWaitingSignature,
   type BulkConfirmState,
 } from "./needs-approval-model";
 import { PlacesCell } from "./places-cell";
+import { RowAge } from "./row-age";
 import { CUSTOMIZED, customizedMark } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { placeValue } from "./skill-table-model";
@@ -53,7 +53,6 @@ import {
   TickableTable,
   type TableColumns,
 } from "./skill-table-parts";
-import { SkillValueMark } from "./skill-value-mark";
 import { TableRowsBody, TableRowsTools } from "./table-rows";
 import {
   A_TO_Z,
@@ -63,7 +62,8 @@ import {
 } from "./table-sort";
 import { TableSortHead } from "./table-sort-head";
 import { unavailableAria } from "./unavailable-aria";
-import { useTableRows, type RowColumn } from "./use-table-rows";
+import { useTableRows, type RowColumn, type TableRows } from "./use-table-rows";
+import { WaitingAuthors } from "./waiting-authors";
 
 const COLUMNS: TableColumns = {
   grid: cn(
@@ -93,7 +93,11 @@ export function NeedsApproval(props: {
   readonly newSkillsMode: NewSkillsMode;
   readonly newSkillsIn: SkillList["newSkillsIn"];
   readonly onSources: () => void;
-  readonly onOpenReview: (row: WaitingRow) => void;
+  /** `through`: the skills as the table shows them, by their ids; null where that is all of them, the longest waiting first. */
+  readonly onOpenReview: (
+    row: WaitingRow,
+    through: readonly string[] | null,
+  ) => void;
 }): ReactNode {
   if (props.rows.length === 0)
     return (
@@ -211,11 +215,30 @@ function sortedWaiting(
   return [...rows].sort((a, b) => direction * word(a).localeCompare(word(b)));
 }
 
+/** The skills of a table that is searched, filtered, sorted or grouped, as they stand in it; null for `rows` as they are. */
+function orderOnScreen(
+  { shown, groups }: TableRows<WaitingRow>,
+  rows: readonly WaitingRow[],
+): readonly string[] | null {
+  const inSight =
+    groups === null
+      ? shown
+      : groups.flatMap(({ folded, rows: under }) => (folded ? [] : under));
+  const order = [...new Set(inSight)];
+  return order.length === rows.length &&
+    order.every((row, at) => row === rows[at])
+    ? null
+    : order.map(({ skill }) => skill.skillId);
+}
+
 function WaitingTable(props: {
   readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly newSkillsMode: NewSkillsMode;
-  readonly onOpenReview: (row: WaitingRow) => void;
+  readonly onOpenReview: (
+    row: WaitingRow,
+    through: readonly string[] | null,
+  ) => void;
 }): ReactNode {
   const { environment, rows } = props;
   const [sort, setSort] = useState(LONGEST_WAITING);
@@ -228,13 +251,15 @@ function WaitingTable(props: {
     opensGroupedBy: null,
   });
   const decides = rows.some(({ skill }) => skill.reviewer);
+  const openReview = (row: WaitingRow) =>
+    props.onOpenReview(row, orderOnScreen(table, rows));
   const settling = useSettling({
     environment,
     all: rows,
     shown: table.shown.filter(({ skill }) => skill.reviewer),
     unfolded: table.unfolded.filter(({ skill }) => skill.reviewer),
     newSkillsMode: props.newSkillsMode,
-    onOpenReview: props.onOpenReview,
+    onOpenReview: openReview,
   });
   const { chosen, busy } = settling;
   const page = useRef<HTMLDivElement>(null);
@@ -354,7 +379,7 @@ function WaitingTable(props: {
               ticked={settling.isTicked(row)}
               busy={busy}
               onTick={() => settling.onTick(row)}
-              onOpen={() => props.onOpenReview(row)}
+              onOpen={() => openReview(row)}
             />
           )}
         />
@@ -410,13 +435,16 @@ function useSettling(input: {
           confirmRowsSignature(confirmState.snapshotRows)));
   if (confirmState !== null && !stillAsked) setConfirmState(null);
   const asked = stillAsked ? confirmState : null;
-  const askedOf = resolveConfirmRows(asked, chosen, busy);
+  const askedOf = busy ? (asked?.snapshotRows ?? []) : chosen;
 
   const send = (sent: SkillBulkSettleInput): void => {
+    const those = new Set(chosen.map(({ skill }) => skill.skillId));
     settle.mutate(sent, {
       onSuccess: (result) => {
         if (result.settled.length > 0 || result.stale > 0) {
-          setTicked(new Map());
+          setTicked(
+            (now) => new Map([...now].filter(([id]) => !those.has(id))),
+          );
           setConfirmState(null);
         }
       },
@@ -610,11 +638,14 @@ function WaitingTableRow(props: {
           role="cell"
           className="shrink-0 @xl/skills:col-start-3 @xl/skills:row-start-1 @xl/skills:min-w-0 @xl/skills:truncate"
         >
-          {changes.length > 1
-            ? `${String(changes.length)} changes`
-            : kindOf(row)}
+          {waitingAction(skill, changes)}
         </span>
-        <AuthorsCell row={row} />
+        <span
+          role="cell"
+          className="flex min-w-0 @xl/skills:col-start-4 @xl/skills:row-start-1"
+        >
+          <WaitingAuthors changes={changes} />
+        </span>
         {places.length === 0 ? (
           <span
             role="cell"
@@ -635,7 +666,7 @@ function WaitingTableRow(props: {
         role="cell"
         className="col-start-3 row-start-1 text-end text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @xl/skills:col-start-6"
       >
-        <Age at={row.latestAt} />
+        <RowAge at={row.latestAt} />
       </span>
     </TableRow>
   );
@@ -657,38 +688,4 @@ function EditedHere(props: { readonly row: WaitingRow }): ReactNode {
       </Badge>
     </TooltipWrapper>
   );
-}
-
-/** Who asked: the first by name, and how many more; all of them on hover. */
-function AuthorsCell(props: { readonly row: WaitingRow }): ReactNode {
-  const { changes } = props.row;
-  const names = changes.map(({ by }) => authorName(by));
-  const { mark } = authorValue(changes[0].by);
-  return (
-    <span
-      role="cell"
-      className="flex min-w-0 @xl/skills:col-start-4 @xl/skills:row-start-1"
-    >
-      <TooltipWrapper
-        label={<span className="whitespace-pre-line">{names.join("\n")}</span>}
-        side="top"
-        sideOffset={undefined}
-        align="start"
-      >
-        <span aria-hidden className="flex min-w-0 items-center gap-1">
-          {mark === null ? null : <SkillValueMark mark={mark} />}
-          <span className="min-w-0 truncate">{names[0]}</span>
-          {names.length > 1 ? (
-            <span className="shrink-0">+{names.length - 1}</span>
-          ) : null}
-        </span>
-      </TooltipWrapper>
-      <span className="sr-only">{names.join(", ")}</span>
-    </span>
-  );
-}
-
-/** Apart from its row, so that each minute draws only the ages again. */
-function Age(props: { readonly at: number }): ReactNode {
-  return useCompactRelativeTime(props.at);
 }

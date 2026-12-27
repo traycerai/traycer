@@ -235,6 +235,16 @@ export function requestAction(
   return change.changes.places && !change.changes.text ? WHO_GETS_IT : "Change";
 }
 
+/** What waits on a skill, as its row says it. */
+export function waitingAction(
+  skill: ListedSkill,
+  changes: readonly [WaitingChange, ...WaitingChange[]],
+): string {
+  return changes.length > 1
+    ? `${String(changes.length)} changes`
+    : requestAction(skill, changes[0]);
+}
+
 /** The bell's line under a waiting change's skill. */
 export function requestLine(skill: ListedSkill, change: WaitingChange): string {
   const { action, from } = requestWords(skill, change);

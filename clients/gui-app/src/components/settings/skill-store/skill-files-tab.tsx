@@ -34,10 +34,15 @@ export function SkillFilesTab(props: {
   readonly version: UseQueryResult<SkillVersion>;
   /** Draws a file's text, null for one that is not text; null to only show it. */
   readonly renderText: RenderText | null;
+  /**
+   * The files the person is typing into, by their paths. They stay as they
+   * are drawn while another version is read, and when it has them no more.
+   */
+  readonly drafted: readonly string[];
 }): ReactNode {
   const [chosenPath, setChosenPath] = useState<string | null>(null);
-  const { version } = props;
-  if (version.isError) {
+  const { version, drafted } = props;
+  if (version.isError && drafted.length === 0) {
     return (
       <div className="px-5 py-4">
         <TeamReadFailed
@@ -47,17 +52,20 @@ export function SkillFilesTab(props: {
       </div>
     );
   }
-  if (version.data === undefined) {
+  if (version.data === undefined && drafted.length === 0) {
     return (
       <div className="px-5 py-4">
         <MutedAgentSpinner />
       </div>
     );
   }
-  const data = version.data;
+  const files = version.data?.files ?? [];
+  const onlyDrafted = drafted
+    .filter((path) => files.every((file) => file.path !== path))
+    .map((path) => ({ path, sha256: null }));
   return (
     <SkillFilePane
-      files={data.files}
+      files={[...files, ...onlyDrafted]}
       chosenPath={chosenPath}
       onChoose={setChosenPath}
       renderFile={(file) => (
@@ -65,8 +73,9 @@ export function SkillFilesTab(props: {
           key={file.path}
           environmentId={props.environmentId}
           skillId={props.skillId}
-          version={data.version}
+          version={version.data?.version ?? null}
           file={file}
+          drafted={drafted.includes(file.path)}
           renderText={props.renderText}
         />
       )}
@@ -183,18 +192,26 @@ function SkillFolderRows<T extends { readonly path: string }>(props: {
 export function SkillFileText(props: {
   readonly environmentId: string;
   readonly skillId: string;
-  readonly version: string;
-  readonly file: SkillVersionFile;
+  /** Null until it is read. */
+  readonly version: string | null;
+  /** `sha256` is null for a file that this version does not have. */
+  readonly file: { readonly path: string; readonly sha256: string | null };
+  readonly drafted: boolean;
   readonly renderText: RenderText | null;
 }): ReactNode {
-  const text = useSkillFileTextQuery(props.environmentId, props.skillId, {
-    version: props.version,
-    sha256: props.file.sha256,
-  });
+  const { version, file } = props;
+  const text = useSkillFileTextQuery(
+    props.environmentId,
+    props.skillId,
+    version === null || file.sha256 === null
+      ? null
+      : { version, sha256: file.sha256 },
+  );
   return (
     <ReadFileText
-      path={props.file.path}
+      path={file.path}
       text={text}
+      drafted={props.drafted}
       renderText={props.renderText}
     />
   );
@@ -208,16 +225,25 @@ function TraycerSkillFileText(props: {
     props.environmentId,
     props.file.sha256,
   );
-  return <ReadFileText path={props.file.path} text={text} renderText={null} />;
+  return (
+    <ReadFileText
+      path={props.file.path}
+      text={text}
+      drafted={false}
+      renderText={null}
+    />
+  );
 }
 
 function ReadFileText(props: {
   readonly path: string;
   readonly text: UseQueryResult<string | null>;
+  /** The text shown is the person's own, so it waits for no read. */
+  readonly drafted: boolean;
   readonly renderText: RenderText | null;
 }): ReactNode {
-  const { text, renderText } = props;
-  if (text.isError) {
+  const { text, drafted, renderText } = props;
+  if (text.isError && !drafted) {
     return (
       <TeamReadFailed
         message={READ_SKILL_FAILED}
@@ -225,11 +251,12 @@ function ReadFileText(props: {
       />
     );
   }
-  if (text.data === undefined) return <MutedAgentSpinner />;
+  if (text.data === undefined && !drafted) return <MutedAgentSpinner />;
+  const read = text.data ?? null;
   return renderText === null ? (
-    <SkillFilePreview path={props.path} text={text.data} />
+    <SkillFilePreview path={props.path} text={read} />
   ) : (
-    renderText(props.path, text.data)
+    renderText(props.path, read)
   );
 }
 
