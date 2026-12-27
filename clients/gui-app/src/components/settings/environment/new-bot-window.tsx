@@ -1,6 +1,7 @@
 import {
   useEffect,
   useEffectEvent,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -9,6 +10,8 @@ import {
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronRight, Plus, Search } from "lucide-react";
+import { TaskPickerTime } from "@/components/epics/task-picker-time";
+import { historyRowTimeMs } from "@/components/home/data/home-page.data";
 import { historyItemDisplayTitle } from "@/components/epics/history-item-title";
 import type { PermissionMode } from "@/components/home/data/landing-options";
 import { PermissionsPicker } from "@/components/home/pickers/permissions-picker";
@@ -310,12 +313,12 @@ function TaskStep(props: {
             return (
               <li key={item.epicId}>
                 <PlaceRow
+                  title={title}
+                  lastActiveAt={historyRowTimeMs(item, "recent")}
                   onPress={() =>
                     onChoose({ kind: "task", taskId: item.epicId, title })
                   }
-                >
-                  <span className="truncate">{title}</span>
-                </PlaceRow>
+                />
               </li>
             );
           })}
@@ -335,13 +338,12 @@ function TaskStep(props: {
         />
         {newTaskHostId === null ? null : (
           <PlaceRow
+            title="New task"
+            lastActiveAt={null}
             onPress={() =>
               onChoose({ kind: "new-task", hostId: newTaskHostId })
             }
-          >
-            <Plus aria-hidden className="size-4 shrink-0" />
-            New task
-          </PlaceRow>
+          />
         )}
       </div>
     </div>
@@ -389,16 +391,26 @@ function TasksNotice(props: {
 }
 
 function PlaceRow(props: {
+  readonly title: string;
+  readonly lastActiveAt: number | null;
   readonly onPress: () => void;
-  readonly children: ReactNode;
 }): ReactNode {
+  const timeId = useId();
   return (
     <button
       type="button"
+      aria-label={props.title}
+      aria-describedby={props.lastActiveAt === null ? undefined : timeId}
       className="flex min-h-11 w-full min-w-0 items-center gap-3 px-3 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-foreground/8"
       onClick={props.onPress}
     >
-      {props.children}
+      {props.lastActiveAt === null ? (
+        <Plus aria-hidden className="size-4 shrink-0" />
+      ) : null}
+      <span className="min-w-0 flex-1 truncate">{props.title}</span>
+      {props.lastActiveAt === null ? null : (
+        <TaskPickerTime id={timeId} at={props.lastActiveAt} />
+      )}
       <ChevronRight
         aria-hidden
         className="ml-auto size-4 shrink-0 text-muted-foreground"
