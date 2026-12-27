@@ -1,3 +1,6 @@
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { canServePersonalNotifications } from "@/lib/notifications/notification-computer";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useEffect, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -239,12 +242,18 @@ function useIndicatorHostAsked({
 }): boolean {
   const servingHostId = useNotificationsServingHostId();
   const targetHostId = hostId ?? servingHostId;
-  const hostAsked =
-    !isMixed ||
-    (targetHostId !== null &&
+  // While the pool is negotiating, the mode can still be local. A chat
+  // may name its computer directly, bypassing the bell's host selection.
+  const explicitHost = useHostDirectoryEntry(
+    !isMixed && readProcessHostRpcTierPlan().pool !== null ? hostId : null,
+  );
+  const hostAsked = isMixed
+    ? targetHostId !== null &&
       targetHostId === servingHostId &&
       !cloudFresh &&
-      !servesDeltaTo(deltaHostIds, targetHostId));
+      !servesDeltaTo(deltaHostIds, targetHostId)
+    : (hostId === null && servingHostId !== null) ||
+      canServePersonalNotifications(explicitHost);
   const queryClient = useQueryClient();
   const unaskedHostId = hostAsked ? null : targetHostId;
   useEffect(() => {

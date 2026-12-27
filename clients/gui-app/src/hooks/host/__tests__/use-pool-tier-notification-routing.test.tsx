@@ -18,7 +18,7 @@ import {
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { mockLocalHostEntry as computer } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
@@ -88,6 +88,10 @@ const auth = {
   revalidateCurrentContext: () => Promise.resolve(null),
 };
 const userId = "routing-user";
+const computer: HostDirectoryEntry = {
+  ...mockLocalHostEntry,
+  owner: { kind: "user", id: userId },
+};
 const cloudFeedMethod = "host.notifications.cloudFeed.subscribe";
 const cloudMarkReadMethod = "host.notifications.cloudFeed.markRead";
 const partitionVersion = { major: 1, minor: 2 };

@@ -76,8 +76,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useAuthService, useHostClient } from "@/lib/host";
-import { useNotificationsServingHostEntry } from "@/hooks/host/use-notifications-serving-host-entry";
-import { useReactiveLocalHostEntry } from "@/hooks/host/use-reactive-local-host-entry";
+import { useNotificationsServingHost } from "@/hooks/host/use-notifications-serving-host-entry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { rereadEndedGithubRequests } from "@/hooks/environment/github-reread";
 import { useNotificationShow } from "@/hooks/notifications/use-notifications";
@@ -251,23 +250,25 @@ function upsertTargetsActiveEntity(
   return notificationEntityMatchesPresence(entity, activeEntity.entity);
 }
 
-function useNotificationsBellComputer(
-  appServingHostId: string | null,
-): HostDirectoryEntry | null {
-  const computerEntry = useNotificationsServingHostEntry();
-  const localEntry = useReactiveLocalHostEntry();
-  return readProcessHostRpcTierPlan().pool === null ||
-    localEntry !== null ||
-    computerEntry?.hostId === appServingHostId
-    ? computerEntry
-    : null;
+function useNotificationsBellComputer() {
+  const appServingHostId = useServingPeerHostId();
+  const computer = useNotificationsServingHost();
+  const servingHostEntry =
+    readProcessHostRpcTierPlan().pool === null ||
+    computer.local ||
+    computer.entry?.hostId === appServingHostId
+      ? computer.entry
+      : null;
+  const bellHostId = servingHostEntry?.hostId ?? null;
+  const cloudOnly =
+    computer.cloudOnly ||
+    (appServingHostId === POOL_HOST_ID && bellHostId === null);
+  return { servingHostEntry, bellHostId, cloudOnly };
 }
 
 function useNotificationsFeedComposition(requestContextUserId: string | null) {
-  const appServingHostId = useServingPeerHostId();
-  const servingHostEntry = useNotificationsBellComputer(appServingHostId);
-  const bellHostId = servingHostEntry?.hostId ?? null;
-  const cloudOnly = appServingHostId === POOL_HOST_ID && bellHostId === null;
+  const { servingHostEntry, bellHostId, cloudOnly } =
+    useNotificationsBellComputer();
   const streamAuth = useStreamAuthRevalidator();
   const streamBinding = useHostStreamClientBindingFor(
     servingHostEntry,
@@ -352,12 +353,9 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
  * users - the local notifications replica is reset so the incoming user
  * does not see the previous user's entries.
  *
- * On a shell that has a local host, notifications always come from that
- * host (the G8 decision) - never from whichever host happens to be active in
- * a composer/tab elsewhere in the app. A shell with no local host at all
- * falls back to the bound host, because otherwise nothing would ever serve
- * it; that choice lives entirely in `useNotificationsServingHostEntry()`,
- * which is also where the reasoning for the fallback's gate lives.
+ * A personal local computer serves the bell regardless of which tab is active.
+ * Relay-only shells use the bound computer. With a pool, a team computer
+ * leaves the bell to the person's cloud feed.
  *
  * The computer's lanes bind through its own transient client. The pool can
  * carry the personal cloud partition when the bell computer cannot serve it
@@ -434,7 +432,7 @@ interface NotificationsSessionBodyProps extends NotificationsSessionProviderProp
   readonly servingStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null;
   /** See `useNotificationFeedModeFor`'s `cloudFeedClient`. */
   readonly cloudFeed: RoutedStreamClient;
-  /** The pool serves the app and no computer serves the notifications. */
+  /** The pool alone serves this person's notifications. */
   readonly cloudOnly: boolean;
   readonly notificationFeedMode: NotificationFeedMode;
   /** The replica tier's feed for this account, painted until a snapshot,
@@ -1389,11 +1387,7 @@ function NotificationsSessionBody(
     ],
   );
 
-  // THE CLOUD-ONLY COMPOSITION: the pool serves the app and no computer serves
-  // this window's notifications, so the account's cloud feed opens alone on
-  // the peer it routes to - no host lane, no host presence fallback, nothing a
-  // computer would answer. With a computer serving, `openForCurrentUser` runs
-  // exactly as before the pool.
+  // With no personal computer serving the bell, open the account feed alone.
   const openCloudOnly = useCallback(
     (settledFeedMode: NotificationFeedMode, cloudAuthorized: boolean): void => {
       const openedAccountId =
