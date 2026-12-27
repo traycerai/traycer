@@ -1,4 +1,5 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { useStore } from "zustand";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -114,6 +115,7 @@ function coldChat(
       callbacks.onWindowedSnapshot(snapshot);
     },
     open: () => emitOpeningText(callbacks, snapshot, []),
+    store: handle.store,
     state: handle.store.getState,
     serve: () => answerLastAsk(stream, chat),
     asked: () =>
@@ -332,5 +334,42 @@ it.each([
     act(chat.serve);
     expect(loaded.current).toBe(true);
     expect(chat.asked()).toEqual([[60, 79], [60, 79]]);
+  },
+);
+
+it.each([
+  { index: "focused", kind: "bot" },
+  { index: "detailed", kind: "agent" },
+] satisfies { index: TranscriptIndex; kind: "bot" | "agent" }[])(
+  "publishes each ordinary $kind index chunk once without redrawing before the tail reply",
+  ({ index, kind }) => {
+    const chat = coldChat(index, kind, current, null);
+    chat.live();
+    const windowRender = vi.fn();
+    const screenRender = vi.fn();
+    renderHook(() => {
+      windowRender();
+      return useStore(chat.store, (state) => state.transcriptWindow);
+    });
+    const loaded = renderHook(() => {
+      screenRender();
+      return useFirstScreenLoaded(chat.store, {
+        index,
+        opening: AT_THE_NEWEST,
+        standing: "current",
+        replaces: false,
+        firstPresentation: true,
+      });
+    }).result;
+    for (let from = 0; from < 80; from += 10) {
+      windowRender.mockClear();
+      screenRender.mockClear();
+      act(() => chat.chunk(from, from + 10));
+      expect(windowRender).toHaveBeenCalledTimes(1);
+      expect(screenRender).not.toHaveBeenCalled();
+    }
+    expect(chat.asked()).toEqual([[60, 79]]);
+    act(chat.serve);
+    expect(loaded.current).toBe(true);
   },
 );

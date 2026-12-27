@@ -355,6 +355,9 @@ function firstScreenOf(
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
   const unknown = notHereYet(chatLoaded);
   if (transcript.rowCount === 0) return chatLoaded ? NOTHING_TO_LOAD : unknown;
+  // A deferred snapshot is waiting for the store's own tail read. The
+  // final index chunk alone cannot give its viewport anything to draw.
+  if (!chatLoaded && transcript.outsideView !== undefined) return unknown;
   const ordinals = openingScreenOrdinals({
     window: transcript,
     index,
