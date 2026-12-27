@@ -44,12 +44,24 @@ const TEXT_SIZES = [15, 16, 20];
 
 type Mode = "office" | "graph";
 type PanelKind = "closed" | "agent" | "message" | "expanded";
+/** What the name of a test says of the panel. */
+const SHOWN: Readonly<Record<PanelKind, string>> = {
+  closed: "with no panel",
+  agent: "with an agent's panel",
+  message: "with the messages' panel",
+  expanded: "with a request open",
+};
 /** Whether a cell has the notice and the bar, at a replay position. */
 type Around = "replay" | "bare";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
 const panel = (page: Page) => page.locator("[data-comm-graph-detail-panel]");
+const edge = (page: Page) => page.locator(".react-flow__edge");
+const agentA = (page: Page, mode: Mode) =>
+  page.getByTestId(
+    `comm-graph-${mode === "office" ? "office-agent" : "node"}-a`,
+  );
 
 /** Opens a panel by key from `opener`, and leaves nothing with the focus. */
 async function openFrom(page: Page, opener: Locator): Promise<void> {
@@ -488,13 +500,6 @@ async function reachFaults(page: Page, cell: Cell): Promise<string[]> {
     faults.push(...(await menuFaults(page, MENU_CONTROLS[mode])));
     if (mode === "office") faults.push(...(await legendFaults(page)));
   }
-  if (kind !== "closed" && size.width === WIDEST) {
-    // Half the tile, and 17.5rem or 280px.
-    const limits = { least: Math.max(280, 17.5 * text), most: WIDEST / 2 };
-    faults.push(
-      ...(await handleFaults(page, limits, () => resize(page, size))),
-    );
-  }
   return faults;
 }
 
@@ -577,6 +582,24 @@ async function load(
   await leave(page);
 }
 
+/** What `read` finds, or that it failed, which is a fault of its cell too. */
+async function faultsOf(read: () => Promise<string[]>): Promise<string[]> {
+  try {
+    return await read();
+  } catch (error) {
+    const said = String(error).split("\n");
+    const which = said.find((line) => line.includes("Locator:")) ?? "";
+    return [`could not be read: ${said[0]} ${which.trim()}`];
+  }
+}
+
+/** The faults of one cell, read once its layout stands still. */
+const readCell = (page: Page, cell: Cell): Promise<string[]> =>
+  faultsOf(async () => {
+    await resize(page, cell.size);
+    return cellFaults(page, cell);
+  });
+
 /** The faults of every cell of one `kind`, by its name. */
 async function walk(
   page: Page,
@@ -586,23 +609,32 @@ async function walk(
 ): Promise<Record<string, string[]>> {
   const faults: Record<string, string[]> = {};
   for (const size of around === "replay" ? SIZES : BARE_SIZES) {
-    let found: string[];
-    // One reading of the layout that stands still. A reading that fails is a
-    // fault of its cell.
-    try {
-      await resize(page, size);
-      found = await cellFaults(page, { mode, text, around, kind, size });
-    } catch (error) {
-      const said = String(error).split("\n");
-      const which = said.find((line) => line.includes("Locator:")) ?? "";
-      found = [`could not be read: ${said[0]} ${which.trim()}`];
-    }
+    const found = await readCell(page, { mode, text, around, kind, size });
     if (found.length === 0) continue;
     const open = kind === "closed" ? "panel closed" : `${kind} panel`;
     const bare = around === "bare" ? ", bare" : "";
     faults[
       `${mode} ${String(size.width)}x${String(size.height)} ${String(text)}px ${family}, ${open}${bare}`
     ] = found;
+  }
+  return faults;
+}
+
+/** The faults of a panel's handle where the tile has room for both, by height. */
+async function walkHandle(
+  page: Page,
+  text: number,
+): Promise<Record<string, string[]>> {
+  // Half the tile, and 17.5rem or 280px.
+  const limits = { least: Math.max(280, 17.5 * text), most: WIDEST / 2 };
+  const faults: Record<string, string[]> = {};
+  for (const height of HEIGHTS) {
+    const settle = () => resize(page, { width: WIDEST, height });
+    const found = await faultsOf(async () => {
+      await settle();
+      return handleFaults(page, limits, settle);
+    });
+    if (found.length > 0) faults[`${String(height)}px high`] = found;
   }
   return faults;
 }
@@ -622,7 +654,7 @@ async function walkSwitch(
     const size = { width: from + side, height };
     const found = [
       ...(await barFaultsAt(page, size, form)),
-      ...(await cellFaults(page, {
+      ...(await readCell(page, {
         mode,
         text,
         around: "replay",
@@ -769,7 +801,7 @@ async function isTimeBelowPlay(page: Page): Promise<boolean> {
 
 /** Opens the panel of the two agents' messages, and the request in it. */
 async function openRequest(page: Page): Promise<void> {
-  await openFrom(page, page.locator(".react-flow__edge"));
+  await openFrom(page, edge(page));
   await page.getByTestId("comm-graph-detail-toggle-host-a-7").focus();
   await page.keyboard.press("Enter");
   await leave(page);
@@ -830,51 +862,81 @@ async function walkTurns(page: Page, setup: Setup): Promise<string[]> {
   return faults;
 }
 
-/** Every panel of one setup in the surroundings of `around`. */
-async function walkPanels(
+/** The panels each canvas can show. */
+const PANELS: Readonly<Record<Mode, ReadonlyArray<PanelKind>>> = {
+  office: ["closed", "agent"],
+  graph: ["closed", "agent", "message", "expanded"],
+};
+
+/** Shows the panel of `kind`, on a page of its own. */
+async function show(
   page: Page,
   setup: Setup,
+  kind: PanelKind,
   around: Around,
+): Promise<void> {
+  const names = kind === "expanded" ? "long-pair" : "pair";
+  await load(page, setup, names, around);
+  if (kind === "expanded") await openRequest(page);
+  if (kind === "agent") await openFrom(page, agentA(page, setup.mode));
+  if (kind === "message") await openFrom(page, edge(page));
+}
+
+/** Every panel of one setup in the column without a notice or a bar. */
+async function walkBare(
+  page: Page,
+  setup: Setup,
 ): Promise<Record<string, string[]>> {
   const { mode } = setup;
   const full = { width: 560, height: 500 };
-  const agent = page.getByTestId(
-    `comm-graph-${mode === "office" ? "office-agent" : "node"}-a`,
-  );
-  await load(page, setup, "pair", around);
-  const closed = await walk(page, setup, "closed", around);
+  await show(page, setup, "closed", "bare");
+  const closed = await walk(page, setup, "closed", "bare");
   await resize(page, full);
-  await openFrom(page, agent);
-  const ofAgent = await walk(page, setup, "agent", around);
+  await openFrom(page, agentA(page, mode));
+  const ofAgent = await walk(page, setup, "agent", "bare");
   if (mode === "office") return { ...closed, ...ofAgent };
 
-  const edge = page.locator(".react-flow__edge");
   await resize(page, full);
   await closePanel(page);
-  await openFrom(page, edge);
-  const ofMessages = await walk(page, setup, "message", around);
-  await load(page, setup, "long-pair", around);
-  await openRequest(page);
-  const ofRequest = await walk(page, setup, "expanded", around);
+  await openFrom(page, edge(page));
+  const ofMessages = await walk(page, setup, "message", "bare");
+  await show(page, setup, "expanded", "bare");
+  const ofRequest = await walk(page, setup, "expanded", "bare");
   return { ...closed, ...ofAgent, ...ofMessages, ...ofRequest };
 }
 
 for (const mode of ["office", "graph"] as const) {
   for (const text of TEXT_SIZES) {
     for (const family of ["default", "mono"] as const) {
-      test(`the ${mode} with ${String(text)}px text in the ${family} font keeps every control whole at every size`, async ({
-        page,
-      }) => {
-        const setup = { mode, text, family };
-        const replay = await walkPanels(page, setup, "replay");
-        await load(page, setup, "pair", "replay");
-        const faults = {
-          ...replay,
-          ...(await walkSwitch(page, setup)),
-          ...(await walkPanels(page, setup, "bare")),
-        };
+      const setup = { mode, text, family };
+      const name = `the ${mode} with ${String(text)}px text in the ${family} font keeps every control whole`;
 
-        expect(faults).toEqual({});
+      for (const kind of PANELS[mode]) {
+        test(`${name} at every size, ${SHOWN[kind]}`, async ({ page }) => {
+          await show(page, setup, kind, "replay");
+
+          expect(await walk(page, setup, kind, "replay")).toEqual({});
+        });
+      }
+
+      for (const kind of PANELS[mode].filter((shown) => shown !== "closed")) {
+        test(`the ${mode} with ${String(text)}px text in the ${family} font resizes to both limits by its handle, ${SHOWN[kind]}`, async ({
+          page,
+        }) => {
+          await show(page, setup, kind, "replay");
+
+          expect(await walkHandle(page, text)).toEqual({});
+        });
+      }
+
+      test(`${name} without a notice or a bar`, async ({ page }) => {
+        expect(await walkBare(page, setup)).toEqual({});
+      });
+
+      test(`${name} where Live gives up its words`, async ({ page }) => {
+        await show(page, setup, "closed", "replay");
+
+        expect(await walkSwitch(page, setup)).toEqual({});
       });
     }
   }
