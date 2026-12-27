@@ -316,6 +316,43 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     });
   });
 
+  it("shows an unsent Remove all while locked and clears the warning on a successful retry", async () => {
+    browserView.forgetLogins.mockRejectedValueOnce(
+      new Error("No open connections"),
+    );
+    renderSection(controller({}), { kind: "sealed" });
+    const remove = screen.getByRole("button", { name: "Remove all…" });
+    fireEvent.click(remove);
+    const warning = await screen.findByText(
+      "Not removed on every computer. Try again.",
+    );
+    expect(refetch).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
+    expect(warning.isConnected).toBe(false);
+  });
+
+  it("keeps rows after a failed Remove all and stays quiet on native cancellation", async () => {
+    browserView.forgetLogins
+      .mockRejectedValueOnce(new Error("One send failed"))
+      .mockResolvedValueOnce(false);
+    renderSection(controller({}), {
+      kind: "sites",
+      sites: [savedSite("example.com", null)],
+    });
+    const manager = within(openManager());
+    const remove = manager.getByRole("button", { name: "Remove all…" });
+    fireEvent.click(remove);
+    const message = "Not removed on every computer. Try again.";
+    expect(await manager.findByText(message)).not.toBeNull();
+    expect(manager.getByText("example.com")).not.toBeNull();
+    fireEvent.click(remove);
+    await waitFor(() => expect(manager.queryByText(message)).toBeNull());
+    expect(manager.queryByText("All website sessions removed.")).toBeNull();
+    expect(manager.getByText("example.com")).not.toBeNull();
+    expect(refetch).not.toHaveBeenCalled();
+  });
+
   it("keeps remote-host attribution in both previews and manager rows", () => {
     hostDirectory.localHostId = "host-here";
     hostDirectory.labels = {

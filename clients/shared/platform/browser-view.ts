@@ -1078,18 +1078,18 @@ export interface BrowserViewBridge {
    * the remembered localStorage origins, and recreate the open primary tiles at
    * their URLs on the empty jar.
    *
-   * Called by Settings alongside the `forgetLogins` frame that shreds each
-   * connected host's slice; there is no host fan-out any more (universal-sign-in
-   * decision 6). The ledger is what reaches a host that was disconnected, and
-   * it is written before a cookie moves so an in-flight observation for a
-   * forgotten site cannot land behind the clear.
-   *
-   * Answers whether the user CONFIRMED. Main raises the native dialog (the
-   * renderer is not a trustworthy place to gate the most destructive action
-   * the browser surface has), so `false` means nothing was touched here and
-   * the caller must not send the host frames either.
+   * Main raises the native confirmation and assigns one request per
+   * connected computer for this account. Only personal computers catch up
+   * through the ledger. Cancellation returns false. An incomplete send
+   * rejects, and a successful send does not acknowledge remote erasure.
    */
   forgetLogins(): Promise<boolean>;
+  /** Offers only this open direct connection for a removal confirmed by main. */
+  registerDirectLoginRemoval(
+    userId: string,
+    hostId: string,
+    send: () => boolean,
+  ): { dispose: () => void };
   /**
    * The person's role on task `epicId` stopped being editable in this window:
    * main closes that task's real tabs here. It touches no other task's tab
