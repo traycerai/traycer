@@ -24,7 +24,7 @@ import type { FoldedOutsideRows } from "@/components/courier/courier-outside-fol
 import {
   activityPartKey,
   activitySourceId,
-  activityTargetKey,
+  activityLineForRow,
 } from "@/components/courier/outside-fold-open";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
@@ -524,20 +524,45 @@ function activityAnchorFor(row: TranscriptListRow | null) {
   };
 }
 
+/** A handoff may name a real event that this view draws inside a closed line.
+ * Keep the event itself when its conversation is already open. */
+function handedActivityLine(
+  saved: SavedChatTabScrollState,
+  targets: FoldedOutsideRows["targets"],
+  keys: readonly string[],
+): string | undefined {
+  const key = saved.anchorMessageId;
+  if (saved.standIns === undefined || !key || keys.includes(key))
+    return undefined;
+  const owner = saved.anchorRowKey ?? key;
+  const part = key.startsWith(owner + "#")
+    ? key.slice(owner.length + 1)
+    : undefined;
+  return activityLineForRow(targets, owner, part);
+}
+
 export function placeInActivityLine(
   saved: SavedChatTabScrollState | null,
   targets: FoldedOutsideRows["targets"],
   keys: readonly string[],
 ): SavedChatTabScrollState | null {
-  const anchor = saved?.activityAnchor;
-  if (!saved || !anchor || saved.mode !== "free-scrolling") return null;
-  const target = targets.get(activityTargetKey(anchor.rowId, anchor.part));
-  if (!target) return null;
-  const cards = target.line + ":cards";
-  const key = anchor.cards && keys.includes(cards) ? cards : target.line;
+  if (saved?.mode !== "free-scrolling" || !targets.size) return null;
+  const anchor = saved.activityAnchor;
+  const line = anchor
+    ? activityLineForRow(targets, anchor.rowId, anchor.part)
+    : handedActivityLine(saved, targets, keys);
+  if (!line) return null;
+  const cards = line + ":cards";
+  const key = anchor?.cards && keys.includes(cards) ? cards : line;
   const index = keys.indexOf(key);
   if (index < 0) return null;
-  return { ...saved, anchorMessageId: key, anchorIndex: index };
+  return {
+    ...saved,
+    anchorMessageId: key,
+    anchorIndex: index,
+    anchorRowKey: undefined,
+    readerAnchorReading: anchor ? saved.readerAnchorReading : undefined,
+  };
 }
 
 export function savedReaderAnchorFields(input: {
@@ -644,8 +669,9 @@ function isAcrossUnheldRows(
  */
 function rowsStandingInAt(
   index: ChatViewRows["index"],
-  at: number,
-): readonly string[] {
+  at: number | undefined,
+): readonly string[] | null {
+  if (at === undefined) return null;
   const nearest = [
     ...index.slice(0, at).reverse(),
     ...index.slice(at + 1),
@@ -674,6 +700,24 @@ function placeInOwnRow(
   };
 }
 
+/** A header and its cards exist only in Focused. Hand Detailed their
+ * source even if its body or its position in the index is still loading. */
+function activitySourcePlace(
+  place: SavedChatTabScrollState,
+  { rowId, part }: NonNullable<SavedChatTabScrollState["activityAnchor"]>,
+  index: ChatViewRows["index"],
+): SavedChatTabScrollState {
+  const ordinal = skeletonOrdinalByRowId(index).get(rowId);
+  return {
+    mode: place.mode,
+    anchorMessageId: part === rowId ? rowId : `${rowId}#${part}`,
+    anchorRowKey: rowId,
+    anchorIndex: ordinal ?? null,
+    offset: place.offset,
+    standIns: rowsStandingInAt(index, ordinal) ?? [],
+  };
+}
+
 /**
  * A place in the view that draws `shown` of its `rows`, for the view that draws
  * `others`: at the block being read or the nearest there. `null` if it names no
@@ -693,12 +737,14 @@ export function placeInOtherView(
   const { anchorMessageId, readerAnchorReading: reading } = place;
   if (anchorMessageId === null)
     return place.mode === "following-end" ? place : null;
+  if (place.activityAnchor)
+    return activitySourcePlace(place, place.activityAnchor, rows.index);
   const owner = place.anchorRowKey ?? anchorMessageId;
   const at = shown.findIndex(({ id }) => id === owner);
   const message = nearestIn(others, shown, at);
   const ordinalOf = skeletonOrdinalByRowId(rows.index);
   const row = ordinalOf.get(owner);
-  const standIns = row === undefined ? null : rowsStandingInAt(rows.index, row);
+  const standIns = rowsStandingInAt(rows.index, row);
   // A message that is not loaded has one name in both views.
   if (
     at === -1 ||

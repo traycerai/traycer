@@ -26,11 +26,13 @@ import {
 import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { activityId } from "@/components/courier/outside-fold-open";
 import { courierLocalDay } from "@/components/courier/courier-transcript-projection";
 import { screenFor } from "@/stores/chats/drawn-screen";
 import { activityArrival } from "./chat-activity-navigation-fixtures";
 import {
+  BOT,
   CUT_AT,
   HOST,
   UNFOLDED,
@@ -50,6 +52,9 @@ import {
 import {
   advanceLegendListTime,
   setLegendListMessageRowHeightOverrides,
+  setLegendListViewportSize,
+  setLegendListScrollContainerScrollHeightOverride,
+  ITEM_HEIGHT_PX,
 } from "./legend-list-test-environment";
 
 vi.mock("@/stores/epics/canvas/tile-instance-liveness", () => ({
@@ -307,6 +312,89 @@ function replacementWindow(
       ),
     ],
   });
+}
+
+for (const width of [390, 1440]) {
+  it.each([
+    { detailed: true, late: false },
+    { detailed: true, late: true },
+    { detailed: false, late: false },
+    { detailed: false, late: true },
+  ])(
+    `keeps the activity at the reading edge on a ${String(width)}px view switch (to Detailed=$detailed, late index=$late)`,
+    async ({ detailed, late }) => {
+      setLegendListViewportSize(width, width === 390 ? 844 : 960);
+      const before = Array.from({ length: 20 }, (_, i) =>
+        userRow(i, "Before", i),
+      );
+      const arrivals = Array.from({ length: 400 }, (_, i) => ({
+        ...activityArrival(i + 20),
+        createdAt: 100,
+      }));
+      const after = Array.from({ length: 40 }, (_, i) =>
+        userRow(i + 420, "After", i + 600),
+      );
+      const rows = [...before, ...arrivals, ...after];
+      setLegendListScrollContainerScrollHeightOverride(
+        rows.length * ITEM_HEIGHT_PX + 120,
+      );
+      const line = activityId(
+        courierLocalDay(arrivals[0].createdAt),
+        before[19].id,
+      );
+      const raw = {
+        ...sceneIdentity(null),
+        tileInstanceId: "instance-fold",
+        chatId: BOT,
+      };
+      const focused = sceneIdentity(null);
+      const identity = detailed ? focused : raw;
+      const destination = detailed ? raw : focused;
+      const source = detailed ? line : arrivals[315].id;
+      const key = detailed ? arrivals[0].id : line;
+      const full = replacementWindow(rows, true);
+      setCourierDetailedView(BOT, !detailed);
+      saveChatTabState({
+        identity,
+        mode: "free-scrolling",
+        anchorMessageId: source,
+        anchorIndex: detailed ? 20 : 335,
+        offset: 0,
+      });
+      const chat = mount({
+        ...scene(null, rows),
+        courierSkin: detailed,
+        transcriptWindow: full,
+      });
+      await letTheRestoreRun();
+      const top = (id: string) => {
+        const el = scroller().querySelector(
+          `[data-row-key="${CSS.escape(id)}"]`,
+        );
+        if (!el) throw new Error(`Missing reading row ${id}`);
+        return (
+          el.getBoundingClientRect().top -
+          scroller().getBoundingClientRect().top
+        );
+      };
+      expect(Math.abs(top(source))).toBeLessThanOrEqual(2);
+      act(() => setCourierDetailedView(BOT, detailed));
+      const initial = late ? before : rows;
+      chat.update({
+        courierSkin: !detailed,
+        messages: initial,
+        transcriptWindow: late ? replacementWindow(initial, false) : full,
+      });
+      await letTheRestoreRun();
+      if (late) {
+        chat.update({ messages: rows, transcriptWindow: full });
+        await letTheRestoreRun();
+      }
+      expect(Math.abs(top(key))).toBeLessThanOrEqual(2);
+      expect(pendingHydrationRestore(destination)).toBeNull();
+      expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+    },
+  );
 }
 
 it.each([

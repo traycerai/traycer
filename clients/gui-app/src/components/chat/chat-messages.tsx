@@ -1053,7 +1053,7 @@ function hydrationAnchor(
   { rows, targets }: Pick<FoldedOutsideRows, "rows" | "targets">,
 ): string | null {
   if (waiting) return null;
-  if (!pending || !saved?.activityAnchor) return pending;
+  if (!pending || !targets.size || !saved) return pending;
   return (
     placeInActivityLine(
       saved,
