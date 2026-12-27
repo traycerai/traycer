@@ -206,6 +206,28 @@ describe("the list of the skills attached to a message", () => {
     ).toBeTruthy();
   });
 
+  it("shows the skill's files under what a change of who gets it alone says", async () => {
+    const files = { "SKILL.md": "Sort them by hand.\n" };
+    const shell = shellFor(REVIEW);
+    shell.addVersion("triage-v1", files, {});
+    shell.addVersion("triage-w1", files, {
+      places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
+    });
+    await mountBoxOn(shell, withAttached(REVIEW), false);
+    const user = userEvent.setup();
+    const list = await openList(user);
+    await within(list).findByText("Scribe, Linter");
+
+    await user.click(toggleOf(list, "triage"));
+
+    const row = rowOf(list, "triage");
+    expect(
+      await within(row).findByText("Moves it from All of Acme to Only Scribe."),
+    ).toBeTruthy();
+    expect(await within(row).findByText("Sort them by hand.")).toBeTruthy();
+    expect(within(row).queryByTestId("diff-patch")).toBeNull();
+  });
+
   it("says that a change can't be read, with Retry, and keeps the rows and what is sent where the list can't be read", async () => {
     const shell = shellFor(REVIEW);
     shell.addVersion("triage-v1", { "SKILL.md": "old triage\n" }, {});

@@ -182,6 +182,20 @@ describe("a skill's controls in its row", () => {
     ]);
   });
 
+  it("open it for a press beside its mode, in the mode's own cell", async () => {
+    mountSkillsPage(shellOfEveryKind(), "team", "admin");
+    const user = userEvent.setup();
+    const row = await findListRow("notes");
+    const cell = labeledModeSelectOf(row, "Mode of notes").closest(
+      "[role=cell]",
+    );
+    if (cell === null) throw new Error("the mode stands in a cell");
+
+    await user.click(cell);
+
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+  });
+
   it("ask before Auto-update replaces the edits made here, and Cancel gives the keyboard back to the mode", async () => {
     const shell = shellOfEveryKind();
     mountSkillsPage(shell, "team", "admin");
