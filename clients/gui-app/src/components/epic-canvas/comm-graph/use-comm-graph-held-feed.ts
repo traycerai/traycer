@@ -36,6 +36,7 @@ export function useCommGraphHeldFeed(
     hosts,
     state,
     onlyArms,
+    isMissingArms,
     asked,
     retry,
     readDetails,
@@ -89,6 +90,7 @@ export function useCommGraphHeldFeed(
       position,
       ...range,
       state,
+      isMissingArms,
       opened: window !== null || onlyArms,
       lastArrival,
       hosts,
@@ -99,6 +101,7 @@ export function useCommGraphHeldFeed(
     [
       attachments,
       hosts,
+      isMissingArms,
       lastArrival,
       onlyArms,
       position,

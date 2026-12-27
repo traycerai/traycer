@@ -47,6 +47,8 @@ export interface EnvironmentArmGraph {
    * leaves what they brought.
    */
   readonly pending: boolean;
+  /** `pending`, and nobody is asking: the read that was to tell has failed. */
+  readonly failed: boolean;
   /**
    * The newest live message of each arm that has had one: neither its history
    * nor what a redial made up for.

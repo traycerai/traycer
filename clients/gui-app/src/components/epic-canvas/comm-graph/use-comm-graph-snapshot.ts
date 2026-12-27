@@ -32,6 +32,7 @@ import {
   type CommGraphCloudPorts,
   type CommGraphCloudSubscriptionManager,
   type CommGraphCloudWindow,
+  type PublishedGraph,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type { CommGraphDetailsReader } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
@@ -298,6 +299,7 @@ export interface CommGraphComposition {
   readonly window: CommGraphCloudWindow | null;
   readonly arms: ReadonlyArray<StretchRow>;
   readonly onlyArms: boolean;
+  readonly isMissingArms: boolean;
   readonly asked: CommGraphTimeCursor | null;
   readonly lastArrival: CommGraphEvent | null;
   readonly hosts: ReadonlyArray<CommGraphHostState>;
@@ -456,20 +458,18 @@ export function useCommGraphComposition(
     settled,
   });
 
-  const noRelay = !awaitsList && relays.hostIds.length === 0;
-  const unavailable = !cloudAuthorized || noRelay;
-  const { exhausted } = cloud;
-  const onlyArms =
-    window === null &&
-    arm.historyRead &&
-    arms.length > 0 &&
-    (exhausted || unavailable);
-  const state = heldState({
-    settled: (settled && armsSettled && (!beforeFirst || replayed)) || onlyArms,
+  const unavailable =
+    !cloudAuthorized || (!awaitsList && relays.hostIds.length === 0);
+  const { onlyArms, state } = composedHistoryState({
+    cloud,
     unavailable,
-    exhausted,
-    unsupported: cloud.unsupported,
-    away: UNDELIVERABLE_STATUSES.has(cloud.relayStatus),
+    hasArmRows: arms.length > 0,
+    armHistoryRead: arm.historyRead,
+    armHistorySettled: armsSettled,
+    armListFailed: arm.failed,
+    beforeFirst,
+    replayed,
+    settled,
   });
   const retry = useCallback(() => cloudManager.retry(), [cloudManager]);
   const readDetails = useGraphDetailsReader({
@@ -484,6 +484,7 @@ export function useCommGraphComposition(
     window,
     arms,
     onlyArms,
+    isMissingArms: arm.failed,
     asked,
     lastArrival,
     hosts: cloudSnapshot.hosts,
@@ -612,6 +613,38 @@ export function useHeldCommGraphEvents(
     () => getCommGraphCloudSubscriptionManager(cloudTask).getSnapshot().events,
     () => EMPTY_COMM_GRAPH_SNAPSHOT.events,
   );
+}
+
+function composedHistoryState(input: {
+  readonly cloud: PublishedGraph;
+  readonly unavailable: boolean;
+  readonly hasArmRows: boolean;
+  readonly armHistoryRead: boolean;
+  readonly armHistorySettled: boolean;
+  readonly armListFailed: boolean;
+  readonly beforeFirst: boolean;
+  readonly replayed: boolean;
+  readonly settled: boolean;
+}): { onlyArms: boolean; state: CommGraphHeldState } {
+  const { cloud, unavailable } = input;
+  const onlyArms =
+    cloud.window === null &&
+    input.armHistoryRead &&
+    input.hasArmRows &&
+    (cloud.exhausted || unavailable);
+  const armsPermitPlayback =
+    input.armListFailed ||
+    (input.armHistorySettled && (!input.beforeFirst || input.replayed));
+  return {
+    onlyArms,
+    state: heldState({
+      settled: (input.settled && armsPermitPlayback) || onlyArms,
+      unavailable,
+      exhausted: cloud.exhausted,
+      unsupported: cloud.unsupported,
+      away: UNDELIVERABLE_STATUSES.has(cloud.relayStatus),
+    }),
+  };
 }
 
 function heldState(input: {

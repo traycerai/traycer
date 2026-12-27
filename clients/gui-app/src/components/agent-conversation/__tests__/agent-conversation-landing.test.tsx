@@ -173,6 +173,7 @@ vi.mock("@/hooks/environment/use-environment-arms", () => {
     events: [],
     historySettled: true,
     historyRead: true,
+    failed: false,
     arrivals: [],
   };
   return {

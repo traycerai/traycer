@@ -1,5 +1,12 @@
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
-import { use, useEffect, useState, type ReactNode } from "react";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+} from "react";
+import { announceQuestionPageLeaving } from "@/components/chat/chat-timeline-follow-latch";
 import { useQuestionDigits } from "./use-question-digits";
 import { ADVANCE_DELAY_MS } from "./pending-interview/use-interview-card";
 import { Check, Clock, Star } from "lucide-react";
@@ -932,7 +939,15 @@ function FieldControl(props: {
   readonly onChange: (next: FieldDraft) => void;
 }): ReactNode {
   const { field, findUnits, draft, onChange } = props;
-  const pageRef = useQuestionDigits(props.openAt !== null);
+  const open = props.openAt !== null;
+  const pageRef = useQuestionDigits(open);
+  // Each field has its own key. Its last layout still has the old height,
+  // both when the next field replaces it and when the request settles.
+  useLayoutEffect(() => {
+    const page = pageRef.current;
+    if (!open || !page) return;
+    return () => announceQuestionPageLeaving(page);
+  }, [open, pageRef]);
   // The custom-answer field opens for typing only when the person picks it,
   // never because a card with a typed answer scrolled into view.
   const [otherPicked, setOtherPicked] = useState(false);

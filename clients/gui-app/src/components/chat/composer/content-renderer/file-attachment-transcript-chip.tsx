@@ -77,7 +77,7 @@ function ChipContents(props: {
   );
 }
 
-function StaticFileChip(props: {
+export function StaticFileChip(props: {
   readonly fileName: string;
   readonly mediaType: string;
   readonly size: number | null;

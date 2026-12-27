@@ -1,3 +1,4 @@
+import { ImageAttachmentWarning } from "./image-attachment-warning";
 import type { ShowTabBlocked } from "./use-draft-handover";
 import { ChatModelContext } from "@/components/chat/chat-model-label";
 import { useUnconfirmedDraft } from "@/hooks/chats/reconnect-draft-notice";
@@ -1251,7 +1252,6 @@ function ChatComposerImpl(
     draftHasImages,
     selectedModel,
   );
-  const unsupportedImagesMessage = imageAttachmentWarning(imagesUnsupported);
   const tileChatKind = useTileChatTitleKind();
 
   // The side-chat command is offered exactly where it can be honored: stamped
@@ -1826,16 +1826,7 @@ function ChatComposerImpl(
               ) : null}
             </ComposerTileIdProvider>
           </div>
-          {unsupportedImagesMessage === null ? null : (
-            <output
-              aria-live="polite"
-              aria-atomic="true"
-              className="mt-2 text-ui-xs text-destructive"
-              data-testid="composer-image-unsupported-message"
-            >
-              {unsupportedImagesMessage}
-            </output>
-          )}
+          {imagesUnsupported ? <ImageAttachmentWarning /> : null}
         </div>
       </div>
       <SteerSettingsConflictDialog
@@ -2178,11 +2169,6 @@ function imageAttachmentsUnsupported(
   selectedModel: ModelOption | null,
 ): boolean {
   return draftHasImages && selectedModelRejectsImageAttachments(selectedModel);
-}
-
-function imageAttachmentWarning(imagesUnsupported: boolean): string | null {
-  if (!imagesUnsupported) return null;
-  return "Attached images are not supported by the selected model. Remove images or switch models.";
 }
 
 interface CanSubmitDraftArgs {

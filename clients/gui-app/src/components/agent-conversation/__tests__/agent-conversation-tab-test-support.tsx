@@ -27,7 +27,7 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
-import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import {
   __resetCommGraphCloudRegistryForTests,
   getCommGraphCloudSubscriptionManager,
@@ -430,6 +430,7 @@ vi.mock("@/hooks/environment/use-environment-arms", () => ({
     events: armFixture.events,
     historySettled: true,
     historyRead: true,
+    failed: false,
     arrivals: [],
   }),
   useEnvironmentArmChats: () => [],
@@ -939,7 +940,7 @@ beforeEach(() => {
   configureFeed(["host-a"], ["host-a"], "host-a", false);
   useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []);
   __resetCommGraphCloudRegistryForTests();
-  __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+  setPagedGraphOpenerForTests((request) => {
     if (feedConfiguration.openerThrows) throw new Error("relay unavailable");
     openerCalls.calls.push(request);
     const close = vi.fn();
@@ -957,7 +958,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   restoreLegendListTestClock();
-  __setCommGraphCloudSubscriptionOpenerForTests(null);
+  setPagedGraphOpenerForTests(null);
   __resetCommGraphCloudRegistryForTests();
   useAuthStore.getState().setSignedOut();
   __getOpenEpicRegistryForTests().disposeAll();

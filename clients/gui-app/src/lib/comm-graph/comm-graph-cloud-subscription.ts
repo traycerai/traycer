@@ -98,7 +98,7 @@ export interface CommGraphCloudWindow {
   readonly stretch: HeldStretch;
 }
 
-interface PublishedGraph {
+export interface PublishedGraph {
   readonly snapshot: CommGraphSnapshot;
   readonly window: CommGraphCloudWindow | null;
   readonly asked: CommGraphTimeCursor | null;

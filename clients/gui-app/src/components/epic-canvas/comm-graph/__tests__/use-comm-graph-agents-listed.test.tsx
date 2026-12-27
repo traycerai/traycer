@@ -983,6 +983,27 @@ describe("useCommGraphAgents model read", () => {
     expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(HAIKU);
   });
 
+  it("shows the next person who signs in no model answered for the one before", async () => {
+    addHost(
+      HOST_A,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    installBinding();
+    await listRows([listedRow("chat-a", "claude", VIEWER, HOST_A)]);
+    vi.useFakeTimers();
+    const { result } = render(true);
+    await flushModelUpdates();
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBe(OPUS);
+
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: OTHER_USER, username: OTHER_USER },
+      }),
+    );
+
+    expect(nodeOf(result.current.nodes, "chat-a")?.model).toBeNull();
+  });
+
   it("leaves a moved chat's model unknown while its chunk is asked again, and re-asks only that chunk", async () => {
     const count = GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS + 1;
     const { host, request } = holdingHost(HOST_A);
@@ -1012,6 +1033,8 @@ describe("useCommGraphAgents model read", () => {
     const reasked = await request(2);
     expect(reasked.chatIds).toEqual(host.asked[0]);
     expect(nodeOf(result.current.nodes, "chat-000")?.model).toBeNull();
+    // One beside it in the chunk, and one of the other chunk.
+    expect(nodeOf(result.current.nodes, "chat-001")?.model).toBe(OPUS);
     expect(nodeOf(result.current.nodes, "chat-050")?.model).toBe(OPUS);
 
     vi.useFakeTimers();
@@ -1070,7 +1093,7 @@ describe("useCommGraphAgents model read", () => {
     expect(host.asked).toHaveLength(4);
   });
 
-  it("asks for a chat created after the others alone, and keeps their models meanwhile", async () => {
+  it("asks the last chunk alone again for a chat created after the others, and keeps their models meanwhile", async () => {
     const count = GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS + 1;
     const { host, request } = holdingHost(HOST_A);
     installBinding();
@@ -1095,7 +1118,7 @@ describe("useCommGraphAgents model read", () => {
       createdAt: 2,
     });
     const extended = await request(2);
-    expect(extended.chatIds).toEqual(["chat-newest"]);
+    expect(extended.chatIds).toEqual(["chat-050", "chat-newest"]);
     expect(
       result.current.nodes.filter((node) => node.model === OPUS),
     ).toHaveLength(count);
@@ -1377,63 +1400,67 @@ describe("useCommGraphKnownAgents model read of workers", () => {
     expect(new Set(modelsOfStaying())).toEqual(new Set([OPUS]));
 
     rerender(held.events.slice(1));
-    await request(2);
+    await request(3);
 
     expect(new Set(modelsOfStaying())).toEqual(new Set([OPUS]));
-    expect(host.asked.slice(2)).toEqual([workerIds.slice(-1)]);
+    expect(host.asked.slice(2).flat()).toEqual(workerIds.slice(1));
   });
 
-  it("asks no more for a worker that has left the picture, while others stay", async () => {
-    const { host, request } = holdingHost(HOST_A);
-    installBinding();
-    await listRows([
-      listedRow("chat-1", "claude", VIEWER, HOST_A),
-      worker("worker-1", HOST_A),
-    ]);
-    const held = naming(["worker-1"]);
-    const { rerender } = renderKnown(held, []);
-    const listed = await request(0);
-    rerender(held.events);
-    const entered = await request(1);
-    vi.useFakeTimers();
-    answerEach(listed, settingsOf(OPUS, "claude"));
-    answerEach(entered, settingsOf(OPUS, "claude"));
-    await flushModelUpdates();
-    rerender([]);
+  it.each([
+    { harness: "claude", model: HAIKU },
+    { harness: "codex", model: CODEX_MODEL },
+  ] as const)(
+    "asks no more for a worker that has left the picture, and afresh once it is back on $harness, beside one that stays",
+    async ({ harness, model }) => {
+      const { host, request } = holdingHost(HOST_A);
+      installBinding();
+      const chat = listedRow("chat-1", "claude", VIEWER, HOST_A);
+      await listRows([chat, worker("worker-1", HOST_A)]);
+      const held = naming(["worker-1"]);
+      const { rerender, result } = renderKnown(held, held.events);
+      const models = () =>
+        ["chat-1", "worker-1"].map(
+          (id) => nodeOf(result.current.nodes, id)?.model,
+        );
+      const together = await request(0);
+      vi.useFakeTimers();
+      answerEach(together, settingsOf(OPUS, "claude"));
+      await flushModelUpdates();
+      expect(models()).toEqual([OPUS, OPUS]);
 
-    act(() => invalidateChatRunSettings(queryClient, HOST_A));
-    await settle();
+      rerender([]);
+      await flushModelUpdates();
+      answerEach(await request(1), settingsOf(OPUS, "claude"));
+      await flushModelUpdates();
+      act(() => invalidateChatRunSettings(queryClient, HOST_A));
+      await flushModelUpdates();
+      answerEach(await request(2), settingsOf(OPUS, "claude"));
+      await flushModelUpdates();
+      expect(host.asked.slice(1)).toEqual([["chat-1"], ["chat-1"]]);
 
-    expect(host.asked).toEqual([["chat-1"], ["worker-1"], ["chat-1"]]);
-  });
-
-  it("asks again for a worker that comes back into the picture on another harness", async () => {
-    const { host, request } = holdingHost(HOST_A);
-    installBinding();
-    await listRows([worker("worker-1", HOST_A)]);
-    const held = naming(["worker-1"]);
-    const { rerender, result } = renderKnown(held, held.events);
-    const model = () => nodeOf(result.current.nodes, "worker-1")?.model;
-    const first = await request(0);
-    vi.useFakeTimers();
-    answerEach(first, settingsOf(OPUS, "claude"));
-    await flushModelUpdates();
-    vi.useRealTimers();
-    expect(model()).toBe(OPUS);
-
-    rerender([]);
-    const moved = { ...worker("worker-1", HOST_A), revision: 2 };
-    await listRows([{ ...moved, runSettingsSummary: "codex" }]);
-    rerender(held.events);
-
-    const returned = await request(1);
-    expect(model()).toBeNull();
-    vi.useFakeTimers();
-    answerEach(returned, settingsOf(CODEX_MODEL, "codex"));
-    await flushModelUpdates();
-    expect(model()).toBe(CODEX_MODEL);
-    expect(host.asked).toEqual([["worker-1"], ["worker-1"]]);
-  });
+      vi.useRealTimers();
+      await listRows([
+        chat,
+        {
+          ...worker("worker-1", HOST_A),
+          revision: 2,
+          runSettingsSummary: harness,
+        },
+      ]);
+      rerender(held.events);
+      const returned = await request(3);
+      expect(returned.chatIds).toEqual(["chat-1", "worker-1"]);
+      expect(models()).toEqual([OPUS, null]);
+      vi.useFakeTimers();
+      returned.answer([
+        { chatId: "chat-1", settings: settingsOf(OPUS, "claude") },
+        { chatId: "worker-1", settings: settingsOf(model, harness) },
+      ]);
+      await flushModelUpdates();
+      expect(models()).toEqual([OPUS, model]);
+      expect(host.asked).toHaveLength(4);
+    },
+  );
 
   it("reads no message of the whole history again when the chat list alone changes", async () => {
     addHost(

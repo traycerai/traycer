@@ -45,7 +45,7 @@ interface PoolEdge {
         }>;
       }
     | undefined;
-  /** The last read of the environments brought none. */
+  /** The last read of the environments brought none, and no other has begun. */
   readonly listFailed: boolean;
 }
 
@@ -114,6 +114,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
       );
       return {
         data: environments,
+        isError: listFailed,
         isFetching: environments === undefined && !listFailed,
       };
     },
@@ -193,7 +194,7 @@ function openApp(mountFirst: boolean) {
     const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
     const { asOfEvents } = useCommGraphPictureRows(held);
     useCommGraphPlayback(EPIC, held);
-    const { pending, historyRead } = useEnvironmentArmGraphEvents(EPIC);
+    const { pending, failed, historyRead } = useEnvironmentArmGraphEvents(EPIC);
     publish({
       positionId:
         held.position === null ? undefined : asOfEvents.at(-1)?.eventId,
@@ -204,9 +205,12 @@ function openApp(mountFirst: boolean) {
         held.older === "end" &&
         held.newer === "end" &&
         historyRead &&
-        !pending,
+        (!pending || failed),
       isComplete: held.state === "ready",
-      history: held.state,
+      history:
+        held.state === "ready" && held.isMissingArms === true
+          ? "unavailable"
+          : held.state,
     });
     return <CommGraphNotice epicId={EPIC} held={held} />;
   }
@@ -711,14 +715,54 @@ describe("a position held on a team environment's message", () => {
       expect(notice()).toBe("");
     });
 
-    it("are said to be loading while the list of environments fails", async () => {
-      change({ client: new PoolArmClient(), listFailed: true });
-
+    it("cannot be loaded once the list of environments has failed, and are loading again with its next read", async () => {
+      const client = new PoolArmClient();
+      change({ client, support: "supported" });
       const app = openApp(true);
+      const notice = () => screen.getByRole("status").textContent;
+      change({ listFailed: true });
+      expect(notice()).toBe("Loading messages");
+
       await catchUpCloud();
 
-      expect(app.eventIds).toEqual([CLOUD_ROW.eventId]);
+      expect(app).toMatchObject({
+        eventIds: [CLOUD_ROW.eventId],
+        history: "unavailable",
+      });
+      expect(notice()).toBe("Messages can't be loaded right now.");
+
+      change({ listFailed: false });
       expect(app.history).toBe("loading");
+      expect(notice()).toBe("Loading messages");
+
+      change({ environments: TEAM_ENVIRONMENTS });
+      bringTeamRow(client);
+      expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
+      expect(notice()).toBe("");
+    });
+
+    it("hold play up while the list of environments is read, and not once that has failed", async () => {
+      change({ client: new PoolArmClient(), support: "supported" });
+      openApp(true);
+      await catchUpCloud();
+      vi.useFakeTimers();
+      act(() => {
+        const store = useCommGraphTimelineStore.getState();
+        store.setCursor(EPIC, ON_TEAM_ROW);
+        store.setPlaying(EPIC, true);
+      });
+      passTick();
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+
+      change({ listFailed: true });
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+      passTick();
+      expect(cursor()).toEqual(cursorOn(CLOUD_ROW));
+      expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(true);
+
+      passTick();
+      expect(cursor()).toBeNull();
+      expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(false);
     });
   });
 });
