@@ -196,6 +196,52 @@ describe("Linear's row", () => {
     );
   });
 
+  it("refreshes Linear after closing a failed rename so Approve appears", async () => {
+    const user = userEvent.setup();
+    const server = linearNameServer(ADDED, "Reviewer");
+    server.state.serviceNameUpdateFailure = { kind: "unavailable" };
+    server.state.onServiceNameUpdateFailure = () => {
+      server.state.linearApp = {
+        linearApp: rowWith("needs_approval", "Reviewer", [
+          "approve",
+          "disconnect",
+        ]),
+      };
+    };
+    mountReviewer(server, EDITABLE);
+    await screen.findByText(HANDLE);
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(1),
+    );
+
+    openMenu();
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change name" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Name in Linear",
+    });
+    const input = within(dialog).getByRole("textbox", {
+      name: "Name in Linear",
+    });
+    await user.clear(input);
+    await user.type(input, "Triage Assistant");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).not.toBeNull();
+
+    const readsBeforeClose = opsOf(server, "linear-app.get").length;
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Name in Linear" }),
+      ).toBeNull(),
+    );
+    await screen.findByRole("button", { name: "Approve" });
+    expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(
+      readsBeforeClose,
+    );
+  });
+
   it("keeps the existing menu when the service name route answers with 404", async () => {
     const server = linearNameServer(ADDED, null);
     mountReviewer(server, EDITABLE);

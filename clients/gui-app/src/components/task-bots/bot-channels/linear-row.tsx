@@ -96,6 +96,9 @@ export function LinearChannelRow(props: RowProps): ReactNode {
     installKey: editableInstall(props),
     disabled: disabled || props.app.busy,
     onConnect: props.onConnect,
+    // A lost naming grant can require Approve. Keep the inline error and
+    // draft visible until the person closes the dialog.
+    onFailedClose: () => void props.app.query.refetch(),
   });
   const listening = useBotListening({
     bot,
