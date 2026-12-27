@@ -841,6 +841,11 @@ export function desktopWriteAdmission(): PreferenceAdmission | null {
   return observedDesktopAdmission;
 }
 
+/** Ask again without dropping the edits waiting for this account. */
+export function retryDesktopAccountLoad(): void {
+  desktopPreferences?.retryAccountLoad();
+}
+
 export function readDesktopWriteAdmission(): Promise<PreferenceAdmission | null> {
   return desktopBridge?.admission() ?? Promise.resolve(null);
 }
@@ -2507,6 +2512,25 @@ class DesktopPreferences implements PreferenceBackend {
     });
   }
 
+  retryAccountLoad(): void {
+    if (this.accountRetryTimer !== null) {
+      window.clearTimeout(this.accountRetryTimer);
+      this.accountRetryTimer = null;
+    }
+    if (this.loading !== null) {
+      // Retain changes heard during the first read. Its late reply will
+      // fail the same identity check as a reply for a departed account.
+      this.requestAccount({ ...this.loading });
+    } else if (this.owner.admissionId === null) {
+      void this.bridge.admission().then(
+        (admission) => {
+          if (this === desktopPreferences) this.hearAdmission(admission);
+        },
+        () => this.admissionReadFailed(),
+      );
+    } else this.loadIfDue();
+  }
+
   private loadIfDue(): void {
     if (!this.attached) return;
     const target = this.target;
@@ -2522,7 +2546,11 @@ class DesktopPreferences implements PreferenceBackend {
     // they are until the main process's decision is on disk, so a window that
     // stops first leaves a later one the same report.
     const scan = scanAccount(accountId, target.legacyEmail);
-    const load: AccountLoad = { admissionId, accountId, scan, early: [] };
+    this.requestAccount({ admissionId, accountId, scan, early: [] });
+  }
+
+  private requestAccount(load: AccountLoad): void {
+    const { admissionId, accountId, scan } = load;
     this.loading = load;
     this.bridge
       .loadAccount({
