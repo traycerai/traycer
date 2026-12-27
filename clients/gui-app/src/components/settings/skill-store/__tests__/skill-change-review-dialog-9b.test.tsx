@@ -297,7 +297,7 @@ describe("a repository's update to a skill edited here", () => {
     },
   );
 
-  it("opens the next repository update against yours, whichever comparison the last one was on, and cannot take it until it is drawn", async () => {
+  it("opens the next repository update against yours, whichever comparison the last one was on, once it is drawn", async () => {
     const reviewUpdate = {
       ...repositoryUpdate("upstream-v1"),
       at: minutesAgo(60),
@@ -339,26 +339,31 @@ describe("a repository's update to a skill edited here", () => {
       within(review).getByRole("button", { name: "Next change" }),
     );
 
+    // The one before stays on screen until the next is drawn, and neither
+    // can be taken.
+    await waitFor(() =>
+      expect(within(review).getAllByTestId("diff-patch")).toHaveLength(2),
+    );
+    expect(screen.getByRole("dialog", { name: "review-rules" })).toBe(review);
+    expect(diffLines().removed).toEqual(["the repository's wording"]);
+    expect(
+      within(review)
+        .getByRole("button", { name: "Take theirs" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    draw();
+
     const next = await screen.findByRole("dialog", { name: "plan-rules" });
     expect(
       within(next)
         .getByRole("button", { name: "Against yours" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
-    await waitFor(() => {
-      expect(diffLines()).toEqual({
-        removed: ["our plan wording"],
-        added: ["plan-v1 wording"],
-      });
+    expect(diffLines()).toEqual({
+      removed: ["our plan wording"],
+      added: ["plan-v1 wording"],
     });
-    expect(
-      within(next)
-        .getByRole("button", { name: "Take theirs" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-
-    draw();
-
     await waitFor(() => {
       expect(
         within(next)

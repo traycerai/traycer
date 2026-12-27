@@ -750,6 +750,132 @@ describe("the stepper in a review's header", () => {
   });
 });
 
+describe("a step to a change that is not drawn yet", () => {
+  /** alpha's review on screen, with beta's text still being read. */
+  async function withBetaHeld(user: UserEvent): Promise<{
+    readonly shell: SkillStoreShell;
+    readonly review: HTMLElement;
+    readonly release: () => void;
+  }> {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    const release = shell.holdVersion("beta-w");
+    mountSkillsPage(shell, "team", "admin");
+    await openReviewAt(user, 0);
+    const review = await reviewShowing("alpha", "alpha-w");
+    return { shell, review, release };
+  }
+
+  /** Approve and Decline are there to see and take no press. */
+  async function expectNothingDecides(
+    user: UserEvent,
+    review: HTMLElement,
+    shell: SkillStoreShell,
+    writes: number,
+  ): Promise<void> {
+    for (const name of ["Approve", "Decline"] as const) {
+      const button = within(review).getByRole("button", { name });
+      expect(button.hasAttribute("disabled")).toBe(false);
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      await user.click(button);
+    }
+    expect(shell.writes()).toHaveLength(writes);
+  }
+
+  it("keeps the change on screen, with its name, text and place, until the next is drawn, and then changes them all", async () => {
+    const user = userEvent.setup();
+    const { shell, review, release } = await withBetaHeld(user);
+    const next = stepButton(review, "Next change");
+
+    await user.click(next);
+
+    expect(
+      await within(review).findByText("Loading the next change"),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "alpha" })).toBe(review);
+    expect(within(review).getByText("alpha-w")).toBeTruthy();
+    expect(within(review).getByText("1 of 3")).toBeTruthy();
+    expect(document.activeElement).toBe(next);
+    await expectNothingDecides(user, review, shell, 0);
+
+    release();
+
+    await reviewShowing("beta", "beta-w");
+    expect(within(review).getByText("2 of 3")).toBeTruthy();
+    expect(within(review).queryByText("alpha-w")).toBeNull();
+  });
+
+  it("goes on from the coming change on a second press, past one that was not ready", async () => {
+    const user = userEvent.setup();
+    const { review } = await withBetaHeld(user);
+    const next = stepButton(review, "Next change");
+
+    await user.click(next);
+    expect(within(review).getByText("1 of 3")).toBeTruthy();
+    await user.click(next);
+
+    await reviewShowing("gamma", "gamma-w");
+    expect(within(review).getByText("3 of 3")).toBeTruthy();
+  });
+
+  it("waits the same way for the next after a decision", async () => {
+    const user = userEvent.setup();
+    const { shell, review, release } = await withBetaHeld(user);
+
+    await decide(user, review, "Approve");
+
+    await waitFor(() => {
+      expect(needsApprovalNames()).toEqual(["beta", "gamma"]);
+    });
+    expect(
+      await within(review).findByText("Loading the next change"),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "alpha" })).toBe(review);
+    expect(within(review).getByText("alpha-w")).toBeTruthy();
+    await expectNothingDecides(user, review, shell, 1);
+
+    release();
+
+    await reviewShowing("beta", "beta-w");
+    expect(within(review).getByText("1 of 2")).toBeTruthy();
+  });
+
+  it("puts a change that cannot be read in the place of the one before, with Retry", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    shell.failingVersions.set("beta-w", { kind: "no_response" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    const review = await reviewShowing("alpha", "alpha-w");
+
+    await user.click(stepButton(review, "Next change"));
+
+    expect(await screen.findByRole("dialog", { name: "beta" })).toBe(review);
+    expect(
+      await within(review).findByRole("button", { name: "Retry" }),
+    ).toBeTruthy();
+    expect(within(review).getByText("2 of 3")).toBeTruthy();
+    expect(within(review).queryByText("alpha-w")).toBeNull();
+  });
+
+  it("has the changes before and after the one on screen read ahead of a press", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    await openReviewAt(user, 1);
+    await reviewShowing("beta", "beta-w");
+
+    await waitFor(() => {
+      expect(shell.callsTo("version").map(({ body }) => body.version)).toEqual(
+        expect.arrayContaining(["alpha-w", "gamma-w"]),
+      );
+    });
+  });
+});
+
 describe("a review of a new skill", () => {
   it("starts each new skill on how new skills start here, and Accept carries the choice made on that skill", async () => {
     const shell = shellOf(
