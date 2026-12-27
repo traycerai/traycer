@@ -1987,6 +1987,15 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       expect(node.scrollTop).toBeGreaterThan(parked);
     });
 
+    it("corrects before paint when a replacement inserts replies above the same last row", async () => {
+      const messages = makeMessages(ROW_COUNT);
+      const { node, commit } = await mountFollowing(messages);
+      commit(messages, true);
+      const earlier = appendAssistantRows(messages.slice(0, -1), 3, "earlier");
+      commit([...earlier, messages[messages.length - 1]], false);
+      expectAtTrueEnd(node);
+    });
+
     it("a snapshot that lands in a commit which also reshapes the rows is corrected once, in the frame after", async () => {
       const messages = makeMessages(ROW_COUNT);
       const { node, scrollToEnd, commit, onFollowIntentChange } =
