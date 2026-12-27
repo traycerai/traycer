@@ -4786,7 +4786,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                   "flex h-full min-h-0 flex-col",
                   paint.hiddenClass,
                 )}
-                inert={paint.waiting}
+                inert={paint.inert}
                 onPointerDownCapture={clearComposerHighlight}
               >
                 {props.isLiveSession || copyOwnerKnown(tileChatOwner) ? (
@@ -5270,6 +5270,23 @@ function ChatWaitControls({
   );
 }
 
+// Opening text can be withdrawn while the host checks access. Keep the
+// message box with the rows until the chat has its own writable snapshot.
+function usePrewarmedComposer(
+  ownRowsLoaded: boolean,
+  access: ChatLowerAccessState,
+) {
+  const ready =
+    ownRowsLoaded &&
+    access.messageInput &&
+    access.canAct &&
+    !access.isCopy &&
+    !access.isViewer &&
+    !access.accessPending;
+  const [readyAtMount] = useState(ready);
+  return readyAtMount && ready;
+}
+
 function useChatArrival(
   view: {
     readonly handle: ChatSessionStoreHandle;
@@ -5316,25 +5333,20 @@ function useChatArrival(
     transcript: props.transcriptLayoutHandleRef,
   });
   useNotePainted(view.openingFrame, props.tileRef, "in the tile");
-  // A prewarmed chat already has its own message box. Leave it in place
-  // while its rows settle. On restore the controls and rows arrive together.
-  const [prewarmed] = useState(view.transcriptLoaded);
+  const prewarmed = usePrewarmedComposer(view.ownRowsLoaded, access);
   return {
     hasOpeningDock,
     showDock: showChatComposer(runtime) && (opening || view.transcriptLoaded),
     startupForEditor: access.isCopy && !access.parksEvictedSend ? null : tile,
     paint: {
       ...paint,
-      loading:
-        !view.transcriptLoaded || paint.waiting ? (
-          <>
-            <ChatPreparation
-              loaded={view.transcriptLoaded}
-              copy={view.preContent === null}
-            />
-            {paint.waiting ? <ChatWaitControls access={access} /> : null}
-          </>
-        ) : null,
+      inert: paint.waiting && !prewarmed,
+      loading: paint.waiting ? (
+        <>
+          <ChatPreparation delay={prewarmed} copy={view.preContent === null} />
+          <ChatWaitControls access={access} />
+        </>
+      ) : null,
       hiddenClass:
         paint.waiting &&
         (prewarmed
@@ -9649,7 +9661,9 @@ export function ChatSessionMessagesSurface(
   const messagesView = (
     <TranscriptFadeTargetContext value={fadeTarget}>
       <CourierTeamChatContext value={props.teamChat}>
-        {transcript}
+        <div className="contents" inert={use(ChatFirstPaintContext) !== null}>
+          {transcript}
+        </div>
       </CourierTeamChatContext>
     </TranscriptFadeTargetContext>
   );

@@ -75,6 +75,15 @@ import {
   recordNegotiatedHostMethods,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { agentGuiListHarnessesV100 } from "@traycer/protocol/host/agent/gui/contracts";
+import {
+  emitOpeningText,
+  emitOpeningState,
+} from "@/stores/chats/__tests__/opening-text-frames";
+import {
+  rowSkeletonOf,
+  pagedSnapshotOf,
+  indexOf,
+} from "@/stores/chats/__tests__/paged-chat-frames";
 import { PrewarmedChatSession } from "@/components/epic-canvas/__tests__/prewarmed-chat-session";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { Toaster } from "@/components/ui/sonner";
@@ -162,6 +171,7 @@ declare global {
     __restoreChat?: {
       stop: () => void;
       arrive: () => void;
+      question: () => void;
       directory: () => void;
       folders: () => void;
       models: () => void;
@@ -314,7 +324,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
     });
   }
   callbacks.onConnectionStatus("open", null, null, null);
-  callbacks.onSnapshot({
+  const frame: Parameters<ChatStreamCallbacks["onSnapshot"]>[0] = {
     kind: "snapshot",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
@@ -429,7 +439,26 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
       heldUpdates: [],
       portForwards: [],
     },
-  });
+  };
+  deliverSnapshot(callbacks, frame);
+}
+
+function deliverSnapshot(
+  callbacks: ChatStreamCallbacks,
+  frame: Parameters<ChatStreamCallbacks["onSnapshot"]>[0],
+) {
+  const { chatId } = frame;
+  if (chatId === CHAT_ID && options.has("ahead")) {
+    const messages = frame.snapshot.chat.messages;
+    const chat = {
+      messages,
+      skeleton: rowSkeletonOf(chatId, messages),
+      epoch: 1,
+      focused: false,
+    };
+    emitOpeningText(callbacks, pagedSnapshotOf(frame, chat, 0), []);
+    callbacks.onSkeletonChunk(indexOf(frame, chat));
+  } else callbacks.onSnapshot(frame);
 }
 
 useAuthStore.setState({
@@ -468,6 +497,8 @@ __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
         ),
       stop: () => callbacks.onConnectionStatus("closed", null, null, null),
       arrive: () => sendSnapshot(callbacks, chatId),
+      question: () =>
+        emitOpeningState(callbacks, { epicId: EPIC_ID, chatId }, "questioned"),
       directory: () => directory.resolve(),
       folders: () => folders.resolve(),
       models: () => models.resolve(),

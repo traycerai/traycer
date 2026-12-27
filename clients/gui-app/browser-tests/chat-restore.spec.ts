@@ -7,6 +7,7 @@ declare global {
     __restoreChat?: {
       stop: () => void;
       arrive: () => void;
+      question: () => void;
       directory: () => void;
       folders: () => void;
       models: () => void;
@@ -741,7 +742,10 @@ test("the first switch to a prewarmed bot paints no loading line", async ({
           ?.dataset.nodeId,
         previous: !!visible('[data-message-id="other-message"]'),
         loading: !!visible(waits),
-        covered: !!centre?.closest(cover) && !visible("[data-row-key]"),
+        covered:
+          !!visible(cover) &&
+          !!centre?.closest(".bg-canvas") &&
+          !visible("[data-row-key]"),
         message:
           visible('[data-message-id="message-35"]')?.getBoundingClientRect()
             .top ?? null,
@@ -780,4 +784,77 @@ test("the first switch to a prewarmed bot paints no loading line", async ({
     if (index < seen) expect(frame.covered).toBe(true);
     else expect(frame.message).toBe(last?.message);
   }
+});
+
+test("a message sent while the first rows settle goes to the selected bot", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&sibling&long");
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await nextFrames(page, 15);
+  const resume = await holdFrames(page);
+  await page
+    .getByRole("button", { name: "Switch bot" })
+    .evaluate((button: HTMLElement) => button.click());
+  const input = page.getByTestId("composer-editor");
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  await expect(page.getByText("An earlier message")).toBeHidden();
+  await input.click();
+  await page.keyboard.type("New bot only");
+  await expect(input).toHaveText("New bot only");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__restoreChat?.actions()))
+    .toContain("New bot only");
+  const frames = await page.evaluate(() => window.__restoreChat?.actions());
+  expect(JSON.parse(frames ?? "[]")).toEqual([
+    expect.objectContaining({ kind: "send", chatId: "chat-unlabelled-closed" }),
+  ]);
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  await resume.evaluate((play) => play());
+  await expect(page.getByText("An earlier message")).toBeVisible();
+});
+
+test("a restore that receives its snapshot off screen keeps a line until the rows are ready", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&background&long&saved",
+  );
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await nextFrames(page, 8);
+  const resume = await holdFrames(page);
+  await page.evaluate(() => window.__restoreChat?.present());
+  await expect(page.getByText("Loading conversation…")).toBeVisible();
+  await expect(page.getByTestId("composer-editor")).toBeHidden();
+  await resume.evaluate((play) => play());
+  await expect(page.getByText("Earlier request 10")).toBeVisible();
+});
+
+test("a chat questioned during first layout never shows controls for the withdrawn text", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&sibling&long&ahead",
+  );
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await nextFrames(page, 15);
+  const resume = await holdFrames(page);
+  await page
+    .getByRole("button", { name: "Switch bot" })
+    .evaluate((button: HTMLElement) => button.click());
+  const input = page.getByTestId("composer-editor");
+  await expect(page.getByTestId("chat-tile-preparing")).toContainText(
+    "Loading conversation…",
+  );
+  await expect(page.getByText("An earlier message")).toBeAttached();
+  await expect(input).toBeHidden();
+  await page.evaluate(() => window.__restoreChat?.question());
+  await expect(page.getByText("An earlier message")).toHaveCount(0);
+  await resume.evaluate((play) => play());
+  await nextFrames(page, 4);
+  await expect(input).toBeHidden();
 });

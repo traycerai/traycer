@@ -145,22 +145,16 @@ export function FirstChatPane(props: {
   );
 }
 
-interface PreparationProps {
-  readonly loaded: boolean;
+// A hidden tile cannot finish measuring until it is selected. Only count
+// time on screen, and never delay a wait that was already being shown.
+export function ChatPreparation({
+  delay,
+  copy,
+}: {
+  readonly delay: boolean;
   readonly copy: boolean;
-}
-
-// Time only the wait the person sees. A hidden tile can already have its
-// snapshot, but cannot finish measuring the transcript until selected.
-export function ChatPreparation(props: PreparationProps) {
-  return useTileBodyVisible() ? <VisiblePreparation {...props} /> : null;
-}
-
-function VisiblePreparation({ loaded, copy }: PreparationProps) {
-  // If the tile has already shown a connection or loading line, continue it
-  // without a gap. Only a chat that opens straight into layout needs a delay.
-  const [continuing] = useState(!loaded);
-  if (!loaded) return null;
+}) {
+  const visible = useTileBodyVisible();
   const headline = (
     <WaitHeadline>
       {copy ? "Loading a copy of this chat…" : "Loading conversation…"}
@@ -168,11 +162,12 @@ function VisiblePreparation({ loaded, copy }: PreparationProps) {
   );
   return (
     <div
-      className="absolute inset-0 grid place-items-center"
+      className="pointer-events-none absolute inset-0 grid place-items-center"
       data-testid="chat-tile-preparing"
       role="status"
     >
-      {continuing ? headline : <DelayedPending>{headline}</DelayedPending>}
+      {!delay && headline}
+      {delay && visible ? <DelayedPending>{headline}</DelayedPending> : null}
     </div>
   );
 }

@@ -22,7 +22,7 @@ function advance(ms: number) {
   });
 }
 
-const preparing = <ChatPreparation loaded copy={false} />;
+const preparing = <ChatPreparation delay copy={false} />;
 
 it("cancels a brief wait, even after a route showed its own spinner", () => {
   const { rerender } = render(<DelayedRoutePendingScreen />);
@@ -72,8 +72,6 @@ it("counts only uninterrupted time on screen", () => {
 });
 
 it("continues an existing wait as soon as measurement starts", () => {
-  const { rerender } = render(<ChatPreparation loaded={false} copy={false} />);
-  advance(ROUTE_PENDING_MS);
-  rerender(preparing);
+  render(<ChatPreparation delay={false} copy={false} />);
   expect(screen.getByText("Loading conversation…")).toBeTruthy();
 });
