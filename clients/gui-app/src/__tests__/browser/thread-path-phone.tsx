@@ -1,3 +1,5 @@
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -9,7 +11,23 @@ import {
 import { useEffect, useMemo, type ReactNode } from "react";
 import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  choiceField,
+  inputRequest,
+  questionInput,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
+import {
+  selectInterviewDraft,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
+import { useRequestDraftStore } from "@/stores/composer/request-drafts";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -24,7 +42,6 @@ import {
   createRouter,
   RouterContextProvider,
 } from "@tanstack/react-router";
-import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -63,6 +80,8 @@ import {
   createFixtureMessengerFactory,
   fixtureTreeSlice,
 } from "./chat-tree-fixture-session";
+import { QUESTION } from "./chat-interview-fixture";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { bubbleReply } from "./courier-bubble-reply";
 import { ThemeProvider } from "@/providers/theme-provider";
 import "@/lib/theme-applier";
@@ -401,6 +420,74 @@ useAuthStore.setState({
   contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
 });
 
+const draftAddress = { epicId: EPIC_ID, chatId: T_ID };
+const requestId = "release-check";
+if (DESKTOP && PARAMS.has("request")) setCourierDetailedView(EPIC_ID, true);
+function pendingRequest(chatId: string): ChatRequest | null {
+  if (!DESKTOP || chatId !== T_ID) return null;
+  switch (PARAMS.get("request")) {
+    case "answer":
+      return inputRequest(
+        requestId,
+        questionInput("Release check", [
+          choiceField("release", { label: "Who signs off?", pick: null }),
+        ]),
+        {},
+      );
+    case "secret":
+      return {
+        id: requestId,
+        blockId: "block-release-check",
+        kind: "secret",
+        responders: "owner",
+        settlement: null,
+        payload: { name: "FIXTURE_ONLY" },
+      };
+    default:
+      return null;
+  }
+}
+
+function withRequest(
+  message: Chat["messages"][number],
+  request: ChatRequest | null,
+) {
+  if (request && message.role === "assistant") {
+    const timestamp = message.timestamp;
+    const blocks = accumulateEvent(message.blocks, {
+      type: "tool_call.started",
+      blockId: request.blockId,
+      timestamp,
+      toolName:
+        request.kind === "input"
+          ? "mcp__traycer_a2a__traycer_request_input"
+          : "mcp__traycer_a2a__traycer_request_secret",
+      input: {},
+      agentMessageSend: null,
+    });
+    return {
+      ...message,
+      blocks: accumulateEvent(blocks, {
+        type: "request.stamped",
+        blockType: "tool_call",
+        blockId: request.blockId,
+        timestamp,
+        request:
+          request.kind === "input"
+            ? stampOf(requestId, request.payload, null)
+            : {
+                ...stampOf(requestId, null, null),
+                secret: {
+                  name: "FIXTURE_ONLY",
+                  reason: "Test the field lifetime",
+                },
+              },
+      }),
+    };
+  }
+  return message;
+}
+
 function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
   const otherOwner =
     new URLSearchParams(window.location.search).get("snapshotOwner") ===
@@ -413,6 +500,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
     chatId === BOT_ID ? "The release checklist is ready." : reply,
     STARTED_AT + 60_000,
   );
+  const interview =
+    DESKTOP && chatId === T_ID && PARAMS.get("request") === "interview";
+  const request = pendingRequest(chatId);
   callbacks.onConnectionStatus("open", null, null, null);
   callbacks.onSnapshot({
     kind: "snapshot",
@@ -420,7 +510,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
     epicId: EPIC_ID,
     chatId,
     snapshot: {
-      pendingRequests: [],
+      pendingRequests: request ? [request] : [],
       chat: {
         id: chatId,
         parentId: chatId === BOT_ID ? null : BOT_ID,
@@ -442,7 +532,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
         },
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: [message] as Chat["messages"],
+        messages: interview
+          ? [message, QUESTION]
+          : [withRequest(message, request)],
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
@@ -463,7 +555,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
       sendWouldQueue: false,
       activeTurn: null,
       pendingApprovals: [],
-      pendingInterviews: [],
+      pendingInterviews: interview
+        ? [{ blockId: "question-1", requestedAt: 3 }]
+        : [],
       worktreeBinding: { entries: [] },
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -472,6 +566,17 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
       heldUpdates: [],
       portForwards: [],
     },
+  });
+  if (request) seatOpenRequest(chatId, request);
+}
+
+// Model the negotiated request support alongside the live pending request.
+function seatOpenRequest(chatId: string, request: ChatRequest) {
+  const handle = getChatSessionRegistry().peek(EPIC_ID, chatId, HOST_ID);
+  if (!handle) throw new Error("No fixture request session");
+  handle.store.setState({
+    requestsProtocolSupported: true,
+    pendingRequests: [request],
   });
 }
 
@@ -487,6 +592,7 @@ __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
     historyFactProtocolSupported: () => true,
+    requestsProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
@@ -727,10 +833,32 @@ function DesktopPanes() {
           useEpicCanvasStore.getState().canvasByTabId[TAB_ID]
             ?.tilesByInstanceId ?? {},
         ).filter((t) => t?.id === T_ID || t?.id === copy.id).length,
-      hasDraft: () =>
-        JSON.stringify(useComposerDraftStore.getState().drafts).includes(
-          "Please keep these notes",
-        ),
+      hasDraft: (kind) => {
+        if (kind === "interview")
+          return (
+            selectInterviewDraft(
+              useInterviewDraftStore.getState().draftsByAddress,
+              draftAddress,
+              "question-1",
+            )?.answers[0]?.otherText === "Tuesday"
+          );
+        if (kind === "answer") {
+          const { drafts } = useRequestDraftStore.getState();
+          return (
+            Object.hasOwn(drafts, requestId) &&
+            Object.values(drafts[requestId].fields).some(
+              (field) => field.text === "Tuesday",
+            )
+          );
+        }
+        const draft = selectComposerDraft(
+          useComposerDraftStore.getState().drafts,
+          draftAddress,
+        );
+        return JSON.stringify(draft?.content ?? null).includes(
+          kind === "message" ? "Please keep these notes" : "imageAttachment",
+        );
+      },
       deleteHere: async () => {
         await mutateAsync({ epicId: EPIC_ID, chatId: T_ID, hostId: HOST_ID });
       },

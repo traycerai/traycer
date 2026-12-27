@@ -3,14 +3,6 @@ import {
   hasUnsentRequestAnswer,
   useRequestDraftStore,
 } from "@/stores/composer/request-drafts";
-import {
-  hasLocalChatInput,
-  subscribeLocalChatInput,
-} from "@/stores/composer/local-chat-input";
-import {
-  hasDraftAside,
-  subscribeDraftAsideEnd,
-} from "@/lib/factory-dashboard/drafted-requests";
 import { subscribeChatDeletions } from "@/lib/chats/deleted-chat-tabs";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import type { QueryClient } from "@tanstack/react-query";
@@ -72,8 +64,6 @@ function hasWriting(address: ChatDraftAddress): boolean {
       ),
     ) ||
     hasUnsentRequestAnswer(address) ||
-    hasLocalChatInput(address) ||
-    hasDraftAside(address, (content) => !isEmptyLandingDraftContent(content)) ||
     hasHeldComposerWriting(address)
   );
 }
@@ -348,8 +338,6 @@ export function observeDeletedChatTiles({
     useComposerDraftStore.subscribe(draftChanged),
     useInterviewDraftStore.subscribe(draftChanged),
     useRequestDraftStore.subscribe(draftChanged),
-    subscribeLocalChatInput(draftChanged),
-    subscribeDraftAsideEnd(draftChanged),
     subscribeHeldComposerDrafts(draftChanged),
     composingChatTiles.subscribe(draftChanged),
   ];

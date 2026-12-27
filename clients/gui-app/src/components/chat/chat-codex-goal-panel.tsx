@@ -1,4 +1,3 @@
-import { useLocalChatInput } from "@/stores/composer/local-chat-input";
 import { ChevronDown, Target } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type {
@@ -91,7 +90,6 @@ export function ChatCodexGoalPanel(props: {
     editable && canAct && (attached || open),
   );
   const busy = slot.holder !== null;
-  useLocalChatInput(props, saveReady);
 
   const submitEdit = () => {
     if (!saveReady) return;

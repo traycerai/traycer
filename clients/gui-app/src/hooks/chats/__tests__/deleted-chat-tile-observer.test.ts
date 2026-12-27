@@ -1,7 +1,3 @@
-import {
-  setDraftAside,
-  endDraftAside,
-} from "@/lib/factory-dashboard/drafted-requests";
 import { updateRequestDraft } from "@/components/chat/segments/use-request-session";
 import { heldComposerDraftKeyPrefix } from "@/lib/persist";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -296,26 +292,6 @@ it("rechecks an idle tab when another window removes its held writing", async ()
   } finally {
     localStorage.removeItem(key);
   }
-});
-
-it("keeps the original draft under an emptied queue edit", async () => {
-  const content = {
-    type: "doc",
-    content: [
-      { type: "paragraph", content: [{ type: "text", text: "original" }] },
-    ],
-  };
-  initial.openTileInTab(tabId, tile);
-  setDraftAside("editor", { address, content });
-  try {
-    retract(ownerUserId, hostId);
-    observe();
-    expect(present(tile.instanceId)).toBe(true);
-  } finally {
-    endDraftAside("editor");
-  }
-  await Promise.resolve();
-  expect(present(tile.instanceId)).toBe(false);
 });
 
 it("ignores an owner reply after revocation and never asks for an untagged chat", async () => {

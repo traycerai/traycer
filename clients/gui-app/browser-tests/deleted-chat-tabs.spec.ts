@@ -1,6 +1,6 @@
 import type {} from "../src/__tests__/browser/deleted-thread-probe.ts";
 import { test, expect, type Page } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 test.use({ viewport: { width: 1040, height: 620 } });
 async function open(page: Page, query: string) {
   await page.goto(
@@ -63,24 +63,92 @@ for (const reason of ["revoked", "moved", "offline"] as const) {
     expect(await count(page)).toBe(1);
   });
 }
-test("a collaborator's deletion leaves unsent text and the tab intact", async ({
+for (const kind of ["message", "picture", "interview", "answer"] as const) {
+  test(
+    "a deleted thread keeps its tab after the body unmounts with an unsent " +
+      kind,
+    async ({ page }) => {
+      await open(
+        page,
+        kind === "answer" || kind === "interview" ? "&request=" + kind : "",
+      );
+      const body = page.getByTestId("stable-tile-surface-record-t-instance");
+      await expect(body.getByTestId("chat-messages-scroll")).toBeVisible();
+      if (kind === "message" || kind === "picture") {
+        const editor = body
+          .locator("[data-chat-composer] [contenteditable=true]")
+          .first();
+        await editor.click();
+        if (kind === "message") {
+          await page.keyboard.type(
+            "Please keep these notes for the on-call team.",
+          );
+        } else {
+          await editor.evaluate(async (node) => {
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 5;
+            const image = await new Promise<Blob | null>((resolve) =>
+              canvas.toBlob(resolve),
+            );
+            if (!image) throw new Error("Missing test picture");
+            const data = new DataTransfer();
+            data.items.add(
+              new File([image], "screen.png", { type: "image/png" }),
+            );
+            node.dispatchEvent(
+              new ClipboardEvent("paste", {
+                clipboardData: data,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+          });
+        }
+      } else {
+        const other = body.getByRole("button", { name: /^Other/ }).last();
+        await expect(other).toBeVisible();
+        await other.click({ timeout: 5000 });
+        const answer =
+          kind === "answer"
+            ? body
+                .getByTestId("chat-messages-scroll")
+                .locator('[contenteditable="true"]')
+                .last()
+            : body.getByPlaceholder("Type your answer…");
+        await answer.click({ timeout: 5000 });
+        await page.keyboard.type("Tuesday");
+      }
+      const retained = () =>
+        page.evaluate((value) => window.deletedThread?.hasDraft(value), kind);
+      await expect.poll(retained).toBe(true);
+      await page.evaluate(() => window.deletedThread?.remove("deleted"));
+      await expect(page.getByTestId("deleted-node-body")).toBeVisible();
+      await expect(body).toHaveCount(0);
+      await nextFrames(page, 3);
+      expect(await count(page)).toBe(1);
+      expect(await retained()).toBe(true);
+    },
+  );
+}
+
+test("a filled control alone does not hold the deleted tab after unmount", async ({
   page,
 }) => {
-  await open(page, "");
-  const editor = page
-    .locator("[data-chat-composer] [contenteditable=true]")
-    .first();
-  await editor.click();
-  await page.keyboard.type("Please keep these notes for the on-call team.");
-  await expect
-    .poll(() => page.evaluate(() => window.deletedThread?.hasDraft()))
-    .toBe(true);
+  await open(page, "&request=secret");
+  const body = page.getByTestId("stable-tile-surface-record-t-instance");
+  const field = body
+    .getByTestId("chat-messages-scroll")
+    .locator('input[type="password"]');
+  await expect(field).toBeVisible();
+  await field.fill("fixture-only", { timeout: 5000 });
+  await expect(field).toHaveValue("fixture-only");
   await page.evaluate(() => window.deletedThread?.remove("deleted"));
-  await expect(page.getByTestId("deleted-node-body")).toBeVisible();
-  expect(await count(page)).toBe(1);
-  expect(await page.evaluate(() => window.deletedThread?.hasDraft())).toBe(
-    true,
-  );
+  await expect(body).toHaveCount(0);
+  await expect(
+    page.getByText("Release helper", { exact: true }).first(),
+  ).toBeVisible();
+  await nextFrames(page, 3);
+  expect(await count(page)).toBe(0);
 });
 
 test("a restored ordinary thread closes only when its own computer confirms deletion", async ({

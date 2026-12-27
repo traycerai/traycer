@@ -6,7 +6,9 @@ declare global {
       confirmRestore: () => void;
       deleteHere: () => Promise<void>;
       count: () => number;
-      hasDraft: () => boolean;
+      hasDraft: (
+        kind: "message" | "picture" | "interview" | "answer",
+      ) => boolean;
     };
   }
 }
