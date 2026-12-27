@@ -1,3 +1,6 @@
+import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import {
   FileCommentContext,
   useFileCommentScope,
@@ -287,6 +290,7 @@ function ProjectedObjectArtifactTile(props: {
   if (source?.kind === "artifact")
     return (
       <HtmlTileBody
+        readerHostId={hostId}
         node={props.node}
         epicId={props.epicId}
         source={source}
@@ -305,11 +309,22 @@ function projectedFileObject(
   return artifact?.kind === "file" ? (artifact.object ?? null) : null;
 }
 
+function OpeningPageNotice(props: { readonly hostId: string | null }) {
+  const signIn = useHostNeedsSignIn(props.hostId);
+  if (!signIn) return null;
+  return (
+    <div className="absolute inset-0 z-20 bg-background">
+      <DocumentSignInRequired />
+    </div>
+  );
+}
+
 /** A served html artifact, with its versions, links and comments. */
 function HtmlTileBody(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
   readonly source: ArtifactSource;
+  readonly readerHostId: string | null;
   readonly title: string;
   readonly version: HtmlArtifactVersionState;
   /** Where the page is held to be; see `HtmlArtifactLinks`. */
@@ -365,6 +380,7 @@ function HtmlTileBody(props: {
           }
           menuItems={menuItems}
           versionItem={versionItem}
+          openingNotice={<OpeningPageNotice hostId={props.readerHostId} />}
           keepPlaceFor={keepPlaceFor}
         />
       </HtmlArtifactLinks>
@@ -392,6 +408,7 @@ function HtmlTileBody(props: {
         toolbarControls={toolbarControls}
         menuItems={menuItems}
         versionItem={versionItem}
+        openingNotice={<OpeningPageNotice hostId={props.readerHostId} />}
         keepPlaceFor={keepPlaceFor}
         raiseToComment={false}
         commentable
@@ -438,6 +455,8 @@ function IndexedHtmlTile(props: {
   useEpicArtifactBodyLease(node.id);
   const content = useDisplayedIndexArtifactContent(node.id);
   const head = shownHeadOf(content);
+  const sessionHostId = useEpicSessionHostId();
+  const tabHostId = useTabHostId();
   const served = useServedHead(content, head);
   const capturedAt = head?.capturedAt ?? null;
   const answered = showsAnswer(content);
@@ -452,7 +471,7 @@ function IndexedHtmlTile(props: {
   const latest = answered || gap.continuing;
   const live = useMemo(
     () =>
-      !latest || served === null || capturedAt === null
+      !latest || served === null
         ? null
         : {
             manifest: { files: served.manifest.files, capturedAt },
@@ -505,6 +524,7 @@ function IndexedHtmlTile(props: {
     return <IndexedContentAbsent row={row} />;
   return (
     <HtmlTileBody
+      readerHostId={selected === null ? sessionHostId : tabHostId}
       node={node}
       epicId={epicId}
       source={source}
@@ -767,21 +787,28 @@ function ArtifactUnavailable() {
 function IndexedContentAbsent(props: {
   readonly row: EpicIndexPinnedRow | null;
 }) {
+  const signIn = useHostNeedsSignIn(useEpicSessionHostId());
   if (props.row === null)
-    return (
+    return signIn ? (
+      <DocumentSignInRequired />
+    ) : (
       <div role="status" className="p-4 text-muted-foreground">
         Loading…
       </div>
     );
   const { artifact } = props.row;
   return (
-    <div role="status" className="flex min-w-0 flex-col gap-2 p-4">
+    <div className="flex min-w-0 flex-col gap-2 p-4">
       <div className="truncate">
         {artifact.title || EPIC_NODE_LABELS[artifact.kind]}
       </div>
-      <div className="text-sm text-muted-foreground">
-        Its content can't be shown here yet.
-      </div>
+      {signIn ? (
+        <DocumentSignInRequired />
+      ) : (
+        <div role="status" className="text-sm text-muted-foreground">
+          Its content can't be shown here yet.
+        </div>
+      )}
     </div>
   );
 }

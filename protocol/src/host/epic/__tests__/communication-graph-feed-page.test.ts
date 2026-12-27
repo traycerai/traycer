@@ -60,11 +60,7 @@ const event = {
   responseId: "thread-1",
   inReplyTo: null,
   expectReply: true,
-  messageText: "hello",
   noticeReason: null,
-  originKind: "gui_message",
-  originChatId: "chat-a",
-  originRefId: "message-1",
   historicalUpload: false,
   peerEpicId: null,
   peerEnd: null,
@@ -333,19 +329,37 @@ describe("communication graph feed page responses", () => {
         ingestVersion: 6,
         kind: "agent_created",
       },
-      {
-        ...event,
-        eventId: eventId(7),
-        ingestVersion: 7,
-        kind: "host_agent_verb",
-        originKind: "remote_host",
-      },
     ];
     // An `after` page, so it continues from its last row.
-    const everyKind = { ...page, events, next: keyOf(events[3]) };
+    const everyKind = { ...page, events, next: keyOf(events[2]) };
     expect(
       hostCommunicationGraphFeedPageResponseSchemaV10.parse(everyKind),
     ).toEqual(everyKind);
+  });
+
+  it("drops a row's text and origin", () => {
+    const withText = {
+      ...event,
+      messageText: "hello",
+      originKind: "gui_message",
+      originChatId: "chat-a",
+      originRefId: "message-1",
+    };
+    expect(
+      hostCommunicationGraphFeedPageResponseSchemaV10.parse({
+        ...page,
+        events: [withText],
+      }),
+    ).toStrictEqual(page);
+  });
+
+  it("refuses a row for a host agent verb", () => {
+    expect(
+      acceptsResponse({
+        ...page,
+        events: [{ ...event, kind: "host_agent_verb" }],
+      }),
+    ).toBe(false);
   });
 
   it("accepts either end, or neither, as the peer end", () => {

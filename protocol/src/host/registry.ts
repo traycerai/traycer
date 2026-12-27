@@ -1678,13 +1678,16 @@ import {
 } from "@traycer/protocol/host/providers-changed-stream";
 import { cloudRecoveredV10 } from "@traycer/protocol/host/cloud-recovered-stream";
 import {
+  environmentCommunicationGraphReadDetailsV10,
   environmentCommunicationGraphReadPageV10,
+  environmentCommunicationGraphReadPairPageV10,
   epicCommunicationGraphSubscribeV10,
   epicCommunicationGraphSubscribeV11,
   hostCommunicationGraphCloudFeedSubscribeV10,
   hostCommunicationGraphCloudFeedSubscribeV11,
+  hostCommunicationGraphReadDetailsV10,
   hostCommunicationGraphReadPageV10,
-  hostCommunicationGraphReadPairPageV10,
+  hostCommunicationGraphReadPairPageV20,
 } from "@traycer/protocol/host/epic/communication-graph";
 import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
 import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
@@ -11671,11 +11674,25 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // cloud history. Optional (non-floor): a host or pool without it answers
   // `unsupported`, and the conversation view reads the whole feed as before.
   "host.communicationGraph.readPairPage": {
+    2: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostCommunicationGraphReadPairPageV20,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // The same page of a team environment's feed. Only the pool serves it.
+  "environment.communicationGraph.readPairPage": {
     1: {
       latestMinor: 0,
       versions: {
         0: {
-          contract: hostCommunicationGraphReadPairPageV10,
+          contract: environmentCommunicationGraphReadPairPageV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -11705,6 +11722,35 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: environmentCommunicationGraphReadPageV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // The text and origin a page leaves out of its rows. Optional (non-floor), as
+  // the pages are.
+  "host.communicationGraph.readDetails": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostCommunicationGraphReadDetailsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // The same read of a team environment's events. Only the pool serves it.
+  "environment.communicationGraph.readDetails": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentCommunicationGraphReadDetailsV10,
           upgradeFromPreviousVersion: null,
         },
       },

@@ -1,4 +1,5 @@
 import { FirstChatSurface, CalmChatWait } from "../first-chat-wait";
+import { useGuardedComposerFocus } from "./use-guarded-composer-focus";
 import { useFirstChatHidden } from "../first-chat-pending";
 /**
  * The fixed connected overlay plane itself.
@@ -381,6 +382,12 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
     }
   }, [visible]);
 
+  const guarded = heldReadOnly(environment, opening === null, composing);
+  useGuardedComposerFocus(
+    elementRef,
+    visible && !covered && ownsPaneFocus(environment),
+    guarded,
+  );
   const messageBoxOnly = useMessageBoxOnlyGuard(viewTabIdOf(environment));
 
   return (
@@ -388,11 +395,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
       ref={elementRef}
       aria-hidden={!visible || covered}
       data-resting={hiding.resting || undefined}
-      inert={
-        covered ||
-        hiding.unpainted ||
-        heldReadOnly(environment, opening === null, composing)
-      }
+      inert={covered || hiding.unpainted || guarded}
       onFocusCapture={messageBoxOnly.onFocusCapture}
       className={cn(
         "absolute left-0 top-0 overflow-hidden",
@@ -458,6 +461,14 @@ function heldReadOnly(
   composing: boolean,
 ): boolean {
   return undocked && environment?.presentation.readOnly === true && !composing;
+}
+
+function ownsPaneFocus(environment: TileSurfaceEnvironment): boolean {
+  return (
+    environment !== null &&
+    environment.presentation.topLevelFocused &&
+    environment.canvasActivity.canvasPaneActive
+  );
 }
 
 interface HostedTileRecordBodyProps {

@@ -21,6 +21,8 @@ import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
 import { useDraftMirrorForHost } from "@/hooks/drafts/use-draft-mirror-for-host";
+import { draftPlaceKey } from "@/lib/persist/keys";
+import { rememberDraftPlace } from "@/lib/drafts/draft-place-kind";
 import { useDraftPlacePeer } from "@/hooks/drafts/use-draft-place-peer";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
@@ -52,7 +54,7 @@ const [, COMPOSER] = draftKindRigs(COMPUTER);
 
 const app = vi.hoisted(() => ({
   computerClient: null as object | null,
-  poolClient: null as object | null,
+  pool: { client: null as object | null, viewer: "user-1" },
   stream: null as object | null,
   awake: true,
   binding: null as object | null,
@@ -62,7 +64,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   getHostBindingSnapshot: () => app.binding,
 }));
 vi.mock("@/hooks/drafts/use-pool-draft-client", () => ({
-  usePoolDraftClient: () => ({ client: app.poolClient, viewer: "user-1" }),
+  usePoolDraftClient: () => app.pool,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => app.computerClient,
@@ -195,7 +197,7 @@ beforeEach(() => {
     unpin: () => undefined,
   } satisfies HostStreamClientBinding;
   app.computerClient = computer.client;
-  app.poolClient = cloud.client;
+  app.pool.client = cloud.client;
   app.binding = { hostClient: cloud.hostClient };
   app.awake = true;
 });
@@ -273,4 +275,21 @@ describe("a person's computer", () => {
     expect(computer.listings).toBe(1);
     expect(cloud.listings).toEqual([]);
   });
+});
+
+it("follows a newly remembered draft place before ownership is known", async () => {
+  forgetDraftComputers();
+  const peer = renderHook(() => useDraftPlacePeer(COMPUTER, computer.client), {
+    wrapper: draftQueryWrapper(),
+  });
+  await settle();
+  expect(peer.result.current.peerHostId).toBe(COMPUTER);
+  act(() => rememberDraftPlace(COMPUTER, "cloud"));
+  expect(peer.result.current.peerHostId).toBe(POOL_HOST_ID);
+  act(() => {
+    const key = draftPlaceKey("user-1", COMPUTER);
+    window.localStorage.removeItem(key);
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+  });
+  expect(peer.result.current.peerHostId).toBe(COMPUTER);
 });

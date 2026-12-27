@@ -1,3 +1,6 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 /**
  * The real `ObjectArtifactTile` with a canvas on a task read through the
  * index lane: its boards come from the content pin's head, mounted at the
@@ -405,8 +408,38 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     cleanup();
     mocks.layoutStore?.dispose();
     mocks.layoutStore = null;
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
     disposeIndexLaneRig();
     mocks.sessionClient = null;
+  });
+
+  it("offers sign-in while a named canvas has no boards to show", async () => {
+    const computer = localHostCredential(mockLocalHostEntry.hostId);
+    rig.lane.upsert(placement(null, AT_DESIGNS));
+    mountCanvas();
+    await screen.findByText("Its content can't be shown here yet.");
+    computer.report("needs-reauth", false);
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    expect(screen.getByText("board")).toBeTruthy();
+    computer.report("active", false);
+    expect(
+      screen.getByText("Its content can't be shown here yet."),
+    ).toBeTruthy();
+  });
+
+  it("offers sign-in after the boards arrive while the task still owes the layout", async () => {
+    const computer = localHostCredential(mockLocalHostEntry.hostId);
+    mocks.layoutStore?.dispose();
+    mocks.layoutStore = null;
+    rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), AT_DESIGNS));
+    mountCanvas();
+    await screen.findByText("Opening canvas…");
+    computer.report("needs-reauth", false);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    computer.report("active", false);
+    expect(screen.getByText("Opening canvas…")).toBeTruthy();
   });
 
   it("names a canvas whose first answer has no content and draws nothing, then draws its boards from the head the index confirms, read through the session", async () => {

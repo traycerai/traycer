@@ -255,7 +255,7 @@ export interface SettingsState {
   defaultPermissionWasRemoved: boolean;
   preventSleepWhileRunning: boolean;
   /**
-   * Which office view an epic's agent office opens on when nobody has picked
+   * Which office view an epic's office opens on when nobody has picked
    * one for that tile.
    *
    * A DEFAULT, not a setting the tiles follow: a tile that has been given a

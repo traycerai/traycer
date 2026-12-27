@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { launchWaitContinues } from "@/components/host/use-boot-wait";
+import { launchCoverUp } from "@/lib/launch/launch-cover";
 
 /**
  * How long the splash covers the sign-in page, fade included.
@@ -30,8 +32,12 @@ export const AUTH_SPLASH_MS = 2240;
 export function useAuthSplashCover(): boolean {
   // Read once, plainly, at mount. A surface this brief has no reason to track
   // a preference change mid-flight, and reading it here keeps it out of render.
+  // A launch that opens on this page has just played its own logo.
   const [done, setDone] = useState(
-    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    () =>
+      launchCoverUp() ||
+      launchWaitContinues() ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   );
 
   useEffect(() => {

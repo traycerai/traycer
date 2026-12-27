@@ -163,14 +163,14 @@ function render(initial: RenderedMessagesInput) {
 }
 
 describe("a new task's opening rows", () => {
-  it("draws the first message as a sent user row, then the follow-ups waiting in the order they were queued", () => {
+  it("draws the first message as a sent user row, then the local follow-ups as Sending in queue order", () => {
     const { result } = render(inputWith({}));
 
     const userRows = result.current.filter((row) => row.role === "user");
     expect(userRows.map((row) => [row.id, row.statusLabel ?? null])).toEqual([
       ["message-first", null],
-      ["message-follow-1", "Sent"],
-      ["message-follow-2", "Sent"],
+      ["message-follow-1", "Sending"],
+      ["message-follow-2", "Sending"],
     ]);
     expect(userRows[0]?.content).toBe("Fix the build");
   });
@@ -242,9 +242,9 @@ describe("a new task's opening rows", () => {
     };
 
     it.each<[string, PendingUserMessage[], string]>([
-      ["waiting", [], "Sent"],
+      ["before either follow-up has reached the host", [], "Sending"],
       [
-        "with the second still sending",
+        "with the first follow-up pending in the session",
         [
           {
             ...pendingCopy("message-follow-1", "Then list open PRs"),
@@ -270,7 +270,7 @@ describe("a new task's opening rows", () => {
         ).toEqual([
           ["message-first", 2000, null],
           ["message-follow-1", 2001, secondStatus],
-          ["message-follow-2", 2002, "Sent"],
+          ["message-follow-2", 2002, "Sending"],
         ]);
       },
     );
@@ -516,5 +516,61 @@ describe("a new task's opening rows", () => {
         "message-follow-2",
       ]);
     });
+  });
+});
+
+describe("press order during a reconnect", () => {
+  const reconnectOrder = ["a", "removed", "b", "c"];
+  const first = { ...storedMessage("a", "first"), timestamp: 3000 };
+  const second = waitingItem("b", "second");
+  const echo = { ...second, queueItemId: "optimistic-send:action-b" };
+  const third = pendingCopy("c", "third");
+  const other = { ...storedMessage("other", "unrelated"), timestamp: 2000 };
+
+  it("keeps the local queue echo and pending row behind their predecessor without restamping any row", () => {
+    const { result } = render(
+      inputWith({
+        opening: null,
+        reconnectOrder,
+        messages: [other, first],
+        waitingPersonSends: [echo],
+        pendingUserMessages: [third],
+      }),
+    );
+    expect(
+      result.current
+        .filter((row) => row.role === "user")
+        .map((row) => [row.id, row.createdAt]),
+    ).toEqual([
+      ["other", 2000],
+      ["a", 3000],
+      ["b", 1000],
+      ["c", 1000],
+    ]);
+  });
+
+  it("respects host order even while a local copy is still present", () => {
+    for (const host of [
+      { messages: [first], waitingPersonSends: [second] },
+      {
+        messages: [storedMessage("b", "second"), first],
+        waitingPersonSends: [echo],
+      },
+    ]) {
+      const { result } = render(
+        inputWith({
+          opening: null,
+          reconnectOrder,
+          ...host,
+          queuedPromptMessageIds: new Set(["b"]),
+          pendingUserMessages: [pendingCopy("b", "second"), third],
+        }),
+      );
+      expect(
+        result.current
+          .filter((row) => row.role === "user")
+          .map((row) => row.id),
+      ).toEqual(["b", "a", "c"]);
+    }
   });
 });

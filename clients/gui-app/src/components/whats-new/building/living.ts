@@ -8,13 +8,17 @@ import {
   type Surface,
 } from "./pixels";
 import { ROOM_WIDTH, socketAt } from "./rooms";
-import { TOUR_SERVICES, type WhatsNewOpening } from "./scene";
+import {
+  CALL,
+  CALL_ENDS,
+  CALL_STARTS,
+  FLOOR,
+  TOUR_SERVICES,
+  type WhatsNewOpening,
+} from "./scene";
 
 /** How long one service's cable stays plugged in, in seconds. */
 const CALL_SECONDS = 3;
-/** How often the library hands out its skill, in seconds. */
-const LESSON_SECONDS = 5;
-
 /** Where the three sandboxes stand on the roof. */
 export const SANDBOXES = [144, 196, 248] as const;
 
@@ -27,15 +31,14 @@ export const RESIDENTS: ReadonlyArray<readonly Resident[]> = [
     [232, 12, mascotLook("blob", "#63c58e", "sprout", "none")],
     [256, 12, mascotLook("sun", "#ee7fb6", "bow", "none")],
   ],
+  [
+    [222, 0, mascotLook("sun", "#e3ad55", "none", "none")],
+    [252, 0, mascotLook("ghost", "#63c58e", "none", "glasses")],
+  ],
   [[246, 0, mascotLook("capsule", "#6aa7f5", "antennae", "visor")]],
   [
     [196, 0, mascotLook("blob", "#f08a7a", "none", "shades")],
     [250, 0, mascotLook("cat", "#4fc3c8", "flag", "none")],
-  ],
-  [
-    [122, 0, mascotLook("ghost", "#4fc3c8", "none", "glasses")],
-    [186, 0, mascotLook("flame", "#f08a7a", "none", "none")],
-    [250, 0, mascotLook("blob", "#e3ad55", "halo", "none")],
   ],
   [
     [142, 0, mascotLook("sun", "#e3ad55", "horns", "none")],
@@ -46,6 +49,37 @@ export const RESIDENTS: ReadonlyArray<readonly Resident[]> = [
     [SANDBOXES[2], 8, mascotLook("cat", "#ee7fb6", "antenna", "none")],
   ],
 ];
+
+/** Where the bots of the setup stand: across, and above the floor. */
+export const CREW_AT: ReadonlyArray<readonly [x: number, up: number]> = [
+  [208, 12],
+  [232, 12],
+  [256, 12],
+  [86, 0],
+  [62, 0],
+  [38, 0],
+];
+
+export const CREW_ON_THE_BENCH = 3;
+
+/** How many boxes fit beside the bot that brings them in. */
+export const BOXES = 12;
+const BOX_COLORS = ["#c99a5f", "#b98650", "#d6aa70"];
+
+/** The person's earlier work in boxes, each `landed` from 0 to 1. */
+export function drawBoxes(g: Surface, landed: readonly number[]): void {
+  landed.forEach((there, i) => {
+    if (there <= 0) return;
+    const row = Math.floor(i / 5);
+    const x = 14 + (i % 5) * 17 + row * 8;
+    const y = 104 - 12 * (row + 1) - Math.round((1 - there) * 80);
+    fill(g, [x, y, 16, 12], BOX_COLORS[i % BOX_COLORS.length]);
+    fill(g, [x, y, 16, 1], "#ecc98f");
+    fill(g, [x + 15, y, 1, 12], "#7d5532");
+    fill(g, [x, y + 11, 16, 1], "#7d5532");
+    fill(g, [x + 7, y, 3, 5], "#f3e3bd");
+  });
+}
 
 /** A pull request, as the factory's belt carries it. */
 const PULL_REQUEST = [
@@ -59,8 +93,7 @@ const PULL_REQUEST = [
   "###..###",
 ];
 const PULL_REQUEST_COLOR = "#a78bf0";
-const SKILL_COLOR = "#6aa7f5";
-/** Accounts, secrets, skills and connectors, on the environment's wall. */
+/** Accounts, connectors and skills, on the environment's wall. */
 const SETUP_GLYPHS: ReadonlyArray<readonly string[]> = [
   [
     "..####..",
@@ -73,14 +106,14 @@ const SETUP_GLYPHS: ReadonlyArray<readonly string[]> = [
     "########",
   ],
   [
-    ".####...",
-    "##..##..",
-    "##..##..",
-    ".####...",
-    "..##....",
+    "..#..#..",
+    "..#..#..",
+    ".######.",
+    ".######.",
+    ".######.",
     "..####..",
-    "..##....",
-    "..####..",
+    "...##...",
+    "...##...",
   ],
   [
     "........",
@@ -90,16 +123,6 @@ const SETUP_GLYPHS: ReadonlyArray<readonly string[]> = [
     "#..##..#",
     "#..##..#",
     "###..###",
-    "...##...",
-  ],
-  [
-    "..#..#..",
-    "..#..#..",
-    ".######.",
-    ".######.",
-    ".######.",
-    "..####..",
-    "...##...",
     "...##...",
   ],
 ];
@@ -165,26 +188,14 @@ function switchboard(g: Surface, t: number, caller: Caller): void {
   fill(g, [70, 76, 8, 1], "#0d1a1e");
 }
 
-function skillsLeavingTheDesk(g: Surface, t: number): void {
-  const p = easeOut((t % LESSON_SECONDS) / 0.9);
-  for (const [x] of RESIDENTS[3]) {
-    for (let k = 0; k < 24 * p; k++) {
-      if ((k + Math.floor(t * 12)) % 3 === 0) continue;
-      const q = k / 24;
-      fill(
-        g,
-        [70 + (x - 70) * q, 72 - Math.sin(Math.PI * q) * 26, 1, 1],
-        SKILL_COLOR,
-      );
-    }
-  }
-}
-
 function paperEnvironmentWall(g: Surface): void {
   fill(g, [0, 0, ROOM_WIDTH, 98], "#4a3f6e");
   for (let x = 0; x < ROOM_WIDTH; x += 14) fill(g, [x, 0, 1, 74], "#574a80");
   fill(g, [0, 76, ROOM_WIDTH, 22], "#372f54");
 }
+
+/** The middle of each computer on the environment's desks. */
+const COMPUTERS_AT = [118, 177, 245];
 
 function environmentRoom(
   g: Surface,
@@ -195,12 +206,12 @@ function environmentRoom(
   g.drawImage(furniture, 0, 0);
   const color = "#c9b0ff";
   SETUP_GLYPHS.forEach((rows, i) => {
-    const x = 100 + i * 42;
+    const x = COMPUTERS_AT[i] - 12;
     fill(g, [x, 13, 24, 22], "#141c26");
     fill(g, [x, 13, 24, 1], color);
     glyph(g, rows, { x: x + 4, y: 16, scale: 2 }, color);
   });
-  [118, 177, 245].forEach((x, i) => {
+  COMPUTERS_AT.forEach((x, i) => {
     for (let y = 42; y < 58; y += 3) {
       if ((y / 3 + Math.floor(t * 8)) % 3 <= 0.9) continue;
       fill(g, [x, y + (Math.floor(t * 12) % 3), 1, 1], color);
@@ -281,6 +292,67 @@ function codeInMirror(g: Surface, t: number): void {
   });
 }
 
+const CARD_COLORS = ["#e3ad55", "#6aa7f5", "#63c58e"];
+/** How long a card stays on the board before it is done, in seconds. */
+const CARD_SECONDS = 3;
+
+/** Tasks over the hat shelf: one after the other is carried across to done. */
+function taskBoard(g: Surface, t: number): void {
+  fill(g, [32, 24, 72, 50], "#9b6a45");
+  fill(g, [34, 26, 68, 46], "#d8c39a");
+  fill(g, [67, 28, 1, 42], "#9b6a45");
+  const done = Math.floor(t / CARD_SECONDS) % (CARD_COLORS.length + 1);
+  const moved = easeOut((t % CARD_SECONDS) / 0.8);
+  CARD_COLORS.forEach((color, i) => {
+    let across = i < done ? 1 : 0;
+    if (i === done - 1) across = moved;
+    const x = 38 + across * 34;
+    const y = 30 + i * 14;
+    fill(g, [x, y, 26, 11], "#fffdf2");
+    fill(g, [x, y, 26, 2], color);
+    fill(g, [x + 3, y + 5, 14, 1], "#6b7a80");
+    if (across === 1) fill(g, [x + 19, y + 5, 4, 4], "#3fae74");
+    else fill(g, [x + 3, y + 8, 9, 1], "#6b7a80");
+  });
+}
+
+const VOICE_COLORS = { bot: "#ffd98a", you: "#9eebf2" } as const;
+
+const isInCall = (t: number): boolean => t >= CALL_STARTS && t < CALL_ENDS;
+
+/** It rings, is picked up, shows who speaks, and is put down. */
+function telephone(g: Surface, t: number): void {
+  const inCall = isInCall(t);
+  const rings = t > 0 && t < CALL_STARTS && Math.floor(t * 12) % 2 === 1;
+  let up = rings ? 2 : 0;
+  if (inCall) up = Math.round(14 * easeOut((t - CALL_STARTS) / 0.3));
+  fill(g, [118, 50 - up, 64, 6], "#d9685c");
+  fill(g, [118, 50 - up, 64, 1], "#f5a79b");
+  fill(g, [116, 52 - up, 14, 9], "#c4463c");
+  fill(g, [170, 52 - up, 14, 9], "#c4463c");
+  if (!inCall) return;
+  const speaker = CALL.find(
+    ({ how, at, lasts }) => how === "spoken" && t >= at && t < at + lasts,
+  )?.by;
+  const loud = speaker === undefined ? 1 : 9;
+  for (let i = 0; i < 13; i++) {
+    const wave = Math.abs(Math.sin(t * 6 + i * 1.7) * Math.sin(t * 2.3 + i));
+    const high = 2 + Math.round(loud * wave);
+    fill(
+      g,
+      [124 + i * 4, 22 - Math.floor(high / 2), 2, high],
+      VOICE_COLORS[speaker ?? "you"],
+    );
+  }
+}
+
+/** At the ear of the bot that takes the call. */
+function receiverInTheBooth(g: Surface): void {
+  fill(g, [63, 80, 3, 14], "#c4463c");
+  fill(g, [60, 79, 5, 4], "#d9685c");
+  fill(g, [60, 91, 5, 4], "#d9685c");
+}
+
 /** What moves behind the residents of a floor, `t` seconds in. */
 export function drawBehind(
   g: Surface,
@@ -294,12 +366,15 @@ export function drawBehind(
   },
   t: number,
 ): void {
-  if (floor === 0) marquee(g, t);
-  if (floor === 0 && room.opening === "new") codeInMirror(g, t);
-  if (floor === 1) switchboard(g, t, room.caller);
-  if (floor === 3) skillsLeavingTheDesk(g, t);
-  if (floor === 4) environmentRoom(g, room.furniture, t);
-  if (floor === 5) roofLights(g, t, room.lit);
+  if (floor === FLOOR.bots) marquee(g, t);
+  if (floor === FLOOR.bots && room.opening === "new") {
+    taskBoard(g, t);
+    codeInMirror(g, t);
+  }
+  if (floor === FLOOR.calls) telephone(g, t);
+  if (floor === FLOOR.connectors) switchboard(g, t, room.caller);
+  if (floor === FLOOR.environments) environmentRoom(g, room.furniture, t);
+  if (floor === FLOOR.sandboxes) roofLights(g, t, room.lit);
 }
 
 function conveyor(g: Surface, t: number): void {
@@ -339,25 +414,6 @@ function conveyor(g: Surface, t: number): void {
   fill(g, [140, 24, 8, 4], blink ? "#ff7d5c" : "#7a2f22");
 }
 
-function book(
-  g: Surface,
-  place: { readonly x: number; readonly y: number; readonly size: number },
-  color: string,
-): void {
-  const { x, y, size } = place;
-  fill(g, [x - size, y, size, size + 2], color);
-  fill(g, [x + 1, y, size, size + 2], color);
-  fill(g, [x, y - 1, 1, size + 3], "#fff");
-}
-
-function skillBooks(g: Surface, t: number): void {
-  book(g, { x: 62, y: 62 + Math.sin(t * 3), size: 6 }, SKILL_COLOR);
-  if (easeOut((t % LESSON_SECONDS) / 0.9) <= 0.9) return;
-  RESIDENTS[3].forEach(([x], i) => {
-    book(g, { x, y: 74 + Math.sin(t * 3 + i), size: 4 }, SKILL_COLOR);
-  });
-}
-
 function sandboxClouds(g: Surface, t: number): void {
   SANDBOXES.forEach((x, i) => {
     const drift = Math.sin(t * 1.3 + i * 2) > 0 ? 1 : 0;
@@ -374,7 +430,7 @@ function sandboxClouds(g: Surface, t: number): void {
 
 /** What moves in front of the residents of a floor, `t` seconds in. */
 export function drawInFront(g: Surface, floor: number, t: number): void {
-  if (floor === 2) conveyor(g, t);
-  if (floor === 3) skillBooks(g, t);
-  if (floor === 5) sandboxClouds(g, t);
+  if (floor === FLOOR.calls && isInCall(t)) receiverInTheBooth(g);
+  if (floor === FLOOR.factories) conveyor(g, t);
+  if (floor === FLOOR.sandboxes) sandboxClouds(g, t);
 }

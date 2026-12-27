@@ -180,6 +180,15 @@ describe("useWhatsNewClaim", () => {
     },
   );
 
+  it("puts the setup in the tour, which counts as seen only once that is done", async () => {
+    useOnboardingStore.setState({ completedAt: null });
+    claimWhatsNew.mockResolvedValue(answer({ earlierUse: "none" }));
+    const shown = launchWindow();
+    await waitFor(() => expect(shown.at(-1)).toBe("tour"));
+    expect(new Set(shown)).toEqual(new Set(["wait", "tour"]));
+    expect(seen()).toBe(false);
+  });
+
   it("asks nothing and shows the app at once when this install has seen it", () => {
     useFeatureAnnouncementsStore.setState({
       consumed: { "whats-new-2.0": BEFORE },
@@ -316,11 +325,13 @@ describe("useWhatsNewLaunch", () => {
   const launch = (admitted: boolean, busy: boolean): WhatsNewLaunch =>
     renderHook(() => useWhatsNewLaunch({ admitted, busy })).result.current;
 
-  it("waits for the setup, for Settings and for a sign-in", () => {
+  it("waits for Settings and for a sign-in, which the setup needs", () => {
     expect(launch(true, true)).toBe("none");
     expect(launch(false, false)).toBe("none");
     expect(launch(true, false)).toBe("wait");
     useOnboardingStore.setState({ completedAt: null });
+    expect(launch(true, false)).toBe("wait");
+    useAuthStore.getState().setSignedOut();
     expect(launch(true, false)).toBe("none");
   });
 

@@ -193,18 +193,6 @@ const ALLOWED: readonly Allowed[] = [
     closedBy:
       "the What's new tour introduces Settings ▸ Environments, by the name Settings gives it",
   },
-  {
-    file: "gui-app/src/components/whats-new/whats-new-scenes.tsx",
-    text: "In your environment",
-    closedBy:
-      "the What's new tour introduces Settings ▸ Environments, by the name Settings gives it",
-  },
-  {
-    file: "gui-app/src/components/whats-new/whats-new-scenes.tsx",
-    text: "Your environment",
-    closedBy:
-      "the What's new tour introduces Settings ▸ Environments, by the name Settings gives it",
-  },
 ];
 
 interface Hit {

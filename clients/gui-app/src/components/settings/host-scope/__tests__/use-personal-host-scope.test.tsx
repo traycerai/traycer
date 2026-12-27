@@ -35,9 +35,6 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => false,
 }));
-vi.mock("@/components/onboarding/getting-started-checklist", () => ({
-  useGettingStartedGuideIsComplete: () => true,
-}));
 vi.mock("@/components/settings/settings-modal-content", async () => {
   const { usePersonalHostScope } =
     await import("@/components/settings/host-scope/use-host-scope");
@@ -800,7 +797,7 @@ describe("Settings page across a real relay return", () => {
         kernel.sessionEstablished(c, "c-ready", "remote-relay", undefined);
         kernel.sessionLost(b, "b-ready", "remote-relay");
         for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
-          kernel.reportDialRefusal(b, `refusal-${n}`, "remote-relay");
+          kernel.reportDialRefusal(b, `refusal-${n}`, "remote-relay", false);
         clock.advance(90_000);
       });
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(c);

@@ -10,6 +10,9 @@ const ANSWER_LINE = '[role="textbox"], textarea';
  */
 export function focusAnswerOnFramePress(event: MouseEvent<HTMLElement>): void {
   if (event.button !== 0 || !(event.target instanceof Element)) return;
+  // Portalled popups (the mention menu and its filter) bubble React mouse
+  // events through this frame without living inside its DOM.
+  if (!event.currentTarget.contains(event.target)) return;
   if (event.target.closest(ANSWER_LINE) !== null) return;
   const line = event.currentTarget.querySelector(ANSWER_LINE);
   if (

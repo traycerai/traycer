@@ -219,6 +219,7 @@ function rowActions(
       label: COPY.removeFrom,
       external: false,
       destructive: true,
+      asksRemoval: true,
       disabled,
       onSelect: acts.remove,
     },

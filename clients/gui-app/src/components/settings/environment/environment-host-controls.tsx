@@ -419,7 +419,14 @@ export function HostOverrideDropdown(props: {
     normalizedQuery.length === 0
       ? candidateHosts
       : candidateHosts.filter((host) =>
-          hostMatchesSearch(host, normalizedQuery),
+          hostMatchesSearch(
+            {
+              name: host.name,
+              shortId: host.shortId,
+              localLabel: host.isThisComputer ? host.statusLabel : null,
+            },
+            normalizedQuery,
+          ),
         );
 
   const differingHosts = candidateHosts.filter((host) =>

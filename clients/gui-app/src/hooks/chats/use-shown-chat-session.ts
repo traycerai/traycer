@@ -37,6 +37,8 @@ interface NextChatSession {
 interface ShownChatSessionInput {
   readonly chat: TileChat;
   readonly next: NextChatSession;
+  readonly keepOwner: boolean;
+  readonly deferRelay: boolean;
   /** A word is being composed in the message box. */
   readonly composing: boolean;
   /** Whether the chat's own host is a sandbox. */
@@ -105,7 +107,12 @@ function useHoldsShown(
   shown: AcquiredChatSessionBinding | null,
 ): boolean {
   const { chat, next } = input;
-  const stands = useSessionStands(chat, shown);
+  const stands = useSessionStands(
+    chat,
+    shown,
+    input.keepOwner,
+    input.deferRelay,
+  );
   // A session lost with no other peer to ask: only a sandbox has a copy
   // elsewhere that comes for sure.
   const comesElsewhere =
@@ -115,12 +122,47 @@ function useHoldsShown(
     shown?.handle !== next.binding?.handle &&
     !state.refused &&
     comesElsewhere;
-  const towardsHost =
-    shown?.servingHostId === POOL_HOST_ID &&
-    next.servingHostId !== POOL_HOST_ID;
+  const towardsHost = returnsFromPool(shown, next);
   const late = useElapsed(may && !towardsHost, NEXT_SESSION_WAIT_MS);
-  const comes = towardsHost ? input.hostArrives || state.autoSettles : !late;
+  const awaitingCopy = useAwaitingCopy(input, shown);
+  const comes = towardsHost
+    ? input.hostArrives || state.autoSettles
+    : awaitingCopy || !late;
+  // A missing directory row prevents a new acquisition. The shown session
+  // already has a lease of its own and can continue to show the same chat.
+  if (holdsOwner(input, stands)) return true;
   return may && (input.composing || (!state.ready && comes));
+}
+
+function useAwaitingCopy(
+  input: ShownChatSessionInput,
+  shown: AcquiredChatSessionBinding | null,
+) {
+  // The loaded owner's editor may still be in use while the copy is
+  // loading. This lease keeps the transcript mounted, not a send grant.
+  const writer = useSessionFact(
+    shown?.handle ?? null,
+    (handle) => handle.store.getState().subscriberMayAct === true,
+  );
+  return (
+    writer &&
+    !input.onSandbox &&
+    input.next.servingHostId === POOL_HOST_ID &&
+    shown?.servingHostId === input.chat.hostId
+  );
+}
+
+function holdsOwner(input: ShownChatSessionInput, stands: boolean) {
+  return input.keepOwner && input.next.binding === null && stands;
+}
+
+function returnsFromPool(
+  shown: AcquiredChatSessionBinding | null,
+  next: NextChatSession,
+) {
+  return (
+    shown?.servingHostId === POOL_HOST_ID && next.servingHostId !== POOL_HOST_ID
+  );
 }
 
 /** A word being composed holds a tile's session, but not for good. */
@@ -219,10 +261,12 @@ function leaseShownSession(
 function useSessionStands(
   chat: TileChat,
   shown: AcquiredChatSessionBinding | null,
+  keepOwner: boolean,
+  deferRelay: boolean,
 ): boolean {
   const { epicId, hostId } = chat;
   const viewer = useAuthStore((state) => state.profile?.userId ?? null);
-  const newIdentity = useHostChangedIdentity(hostId);
+  const newIdentity = useHostChangedIdentity(deferRelay ? null : hostId);
   const registered = useSyncExternalStore(
     subscribeChatSessionRegistry,
     () =>
@@ -232,7 +276,13 @@ function useSessionStands(
   );
   const handle = shown?.handle ?? null;
   const readable = useSessionFact(handle, hasReadableContent);
-  return registered && readable && handle?.userId === viewer && !newIdentity;
+  // The caller checks whether this owner's transient close can be retried.
+  return (
+    registered &&
+    (readable || keepOwner) &&
+    handle?.userId === viewer &&
+    !newIdentity
+  );
 }
 
 function hasReadableContent(handle: ChatSessionStoreHandle): boolean {
@@ -258,7 +308,7 @@ function useSessionFact(
 }
 
 /** Whether the chat's host came back under another identity in this render. */
-function useHostChangedIdentity(hostId: string): boolean {
+function useHostChangedIdentity(hostId: string | null): boolean {
   const entry = useHostDirectoryEntry(hostId);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const identity = remoteAwareOwnerIdentityKey(entry, userId);

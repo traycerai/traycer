@@ -17,6 +17,7 @@ import {
   type DevicePreferenceOperation,
 } from "@traycer-clients/shared/device-preference-operations";
 import {
+  COMPOSER_DRAFTS_KEY,
   DRAFT_RECORD_KEYS,
   stripDraftKeyOwner,
 } from "@traycer-clients/shared/draft-entry-operations";
@@ -839,6 +840,11 @@ function observeDesktopAdmission(admission: PreferenceAdmission): void {
 
 export function desktopWriteAdmission(): PreferenceAdmission | null {
   return observedDesktopAdmission;
+}
+
+/** Ask again without dropping the edits waiting for this account. */
+export function retryDesktopAccountLoad(): void {
+  desktopPreferences?.retryAccountLoad();
 }
 
 export function readDesktopWriteAdmission(): Promise<PreferenceAdmission | null> {
@@ -2507,6 +2513,25 @@ class DesktopPreferences implements PreferenceBackend {
     });
   }
 
+  retryAccountLoad(): void {
+    if (this.accountRetryTimer !== null) {
+      window.clearTimeout(this.accountRetryTimer);
+      this.accountRetryTimer = null;
+    }
+    if (this.loading !== null) {
+      // Retain changes heard during the first read. Its late reply will
+      // fail the same identity check as a reply for a departed account.
+      this.requestAccount({ ...this.loading });
+    } else if (this.owner.admissionId === null) {
+      void this.bridge.admission().then(
+        (admission) => {
+          if (this === desktopPreferences) this.hearAdmission(admission);
+        },
+        () => this.admissionReadFailed(),
+      );
+    } else this.loadIfDue();
+  }
+
   private loadIfDue(): void {
     if (!this.attached) return;
     const target = this.target;
@@ -2522,7 +2547,11 @@ class DesktopPreferences implements PreferenceBackend {
     // they are until the main process's decision is on disk, so a window that
     // stops first leaves a later one the same report.
     const scan = scanAccount(accountId, target.legacyEmail);
-    const load: AccountLoad = { admissionId, accountId, scan, early: [] };
+    this.requestAccount({ admissionId, accountId, scan, early: [] });
+  }
+
+  private requestAccount(load: AccountLoad): void {
+    const { admissionId, accountId, scan } = load;
     this.loading = load;
     this.bridge
       .loadAccount({
@@ -3026,7 +3055,21 @@ class DesktopPreferences implements PreferenceBackend {
     record: PreferenceRecord,
   ): void {
     const floor = Math.max(copy.revision, this.snapshotRevision);
-    if (record.revision < floor) return;
+    if (record.revision < floor) {
+      // A write reply can overtake the projection of the edit it saved.
+      // As in hold(), keep the request to project, never the older value.
+      if (
+        key === COMPOSER_DRAFTS_KEY &&
+        record.draftProjection === true &&
+        copy.revision > this.snapshotRevision &&
+        copy.heldEdits.size === 0 &&
+        this.copies.get(key) === copy &&
+        sameRecord(copy.value, copy.served)
+      ) {
+        projectDraftRecord(key, () => routedBaselines.get(key)?.rehydrate());
+      }
+      return;
+    }
     if (
       record.revision === floor &&
       !(

@@ -1,3 +1,8 @@
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import {
+  PLAIN_LOOK,
+  signInFor,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -270,6 +275,17 @@ describe("notification display", () => {
         });
       },
     );
+
+    it("sends the assistant task's bot plain", async () => {
+      signInFor("user-1");
+      const epicId = assistantTaskIdFor("user-1");
+      warmEpic(epicId, [chatProjection("chat-1", { chatKind: "bot" })]);
+      const payload = { kind: "chat" as const, epicId, chatId: "chat-1" };
+
+      const request = await shown({ ...streamFailure("chat-1"), payload });
+
+      expect(request.senderMark).toMatchObject({ appearance: PLAIN_LOOK });
+    });
 
     it("sends no mark for an entry about no chat", async () => {
       warmEpic("epic-1", [chatProjection("chat-1", { chatKind: "bot" })]);

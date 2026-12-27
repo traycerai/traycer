@@ -152,7 +152,6 @@ interface ProfileDropdownProps {
    *  Team sections pass `false`. */
   readonly offersSignIns: boolean;
   readonly accountDetails?: ReadonlyMap<string, string>;
-  readonly localSignIns?: ReactNode;
 }
 
 export function ProfileDropdown(props: ProfileDropdownProps) {
@@ -212,7 +211,6 @@ function ProfileDropdownView({
     terminalComputerName,
     offersSignIns,
     accountDetails,
-    localSignIns,
   } = props;
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
@@ -397,7 +395,6 @@ function ProfileDropdownView({
         {picker === null ? (
           <>
             {profiles.map((profile) => renderRow(profile, true, false))}
-            {localSignIns}
             {addProfile !== null ? (
               <>
                 <DropdownMenuSeparator />

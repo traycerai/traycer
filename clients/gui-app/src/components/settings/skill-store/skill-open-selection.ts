@@ -18,7 +18,8 @@ import {
  * What is open over the list. Only which: the entry is looked up in the list
  * each time it is read, one of Traycer's skills by its name. `history`: a skill opened on its History at a
  * version, as a chat's card asks, also once it is under Deleted. `gone`: it
- * left the list without the person acting on it, which the page says once.
+ * left the list without the person acting on it, which the page says once; of
+ * one opened on its History, the page shows its own instead.
  */
 export type OpenOverList =
   | { readonly kind: "traycer-skill"; readonly name: string }
@@ -37,6 +38,11 @@ type ReviewSelection = {
   readonly version: string;
   /** Opened from the skill's own dialog, which it goes back to. */
   readonly fromSkill: boolean;
+  /**
+   * The skills it goes through, in the order of the table it was opened from;
+   * null for all that Needs approval lists.
+   */
+  readonly through: readonly string[] | null;
 };
 
 /** `historyAt`: the version History opens at, null where it was not asked for. */
@@ -72,9 +78,7 @@ export function shownOverList(
 ): ShownOverList | null {
   if (open === null || open.kind === "gone") return null;
   if (open.kind === "traycer-skill") {
-    const traycerSkill = traycerSkills.find(
-      (entry) => entry.name === open.name && entry.off === null,
-    );
+    const traycerSkill = traycerSkills.find(({ name }) => name === open.name);
     return traycerSkill === undefined
       ? null
       : { kind: "traycer-skill", skill: traycerSkill };
@@ -115,7 +119,7 @@ export interface ReviewSteps {
 /** A review's place in Needs approval's skill-row order. */
 export interface ReviewPosition {
   readonly skill: ListedSkill;
-  readonly oldestAt: number;
+  readonly latestAt: number;
 }
 
 /** Builds a {@link ReviewPosition} from the skill's waiting changes, falling back to `fallbackAt` if already settled. */
@@ -123,39 +127,49 @@ export function reviewPositionOf(
   skill: ListedSkill,
   fallbackAt: number,
 ): ReviewPosition {
-  const oldestAt =
+  const latestAt =
     skill.waiting.length === 0
       ? fallbackAt
-      : Math.min(...skill.waiting.map((change) => change.at));
-  return { skill, oldestAt };
+      : Math.max(...skill.waiting.map((change) => change.at));
+  return { skill, latestAt };
 }
 
 /**
- * Where `review` stands among `rows`, found by Needs approval's skill-row order
- * rather than by looking it up, so a skill that has just left the list still
- * has its place: the skill after it takes that place. Null when no other skill
- * waits.
+ * Where `review` stands among those of `rows` it goes `through`, found by their
+ * order rather than by looking it up, so a skill that has just left the list
+ * still has its place: the skill after it takes that place. Null when no other
+ * skill waits.
  */
 export function reviewSteps(
   review: ReviewPosition,
   rows: readonly WaitingRow[],
+  through: ReviewSelection["through"],
 ): ReviewSteps | null {
   const current = rows.find(
     (row) => row.skill.skillId === review.skill.skillId,
   );
   const place =
-    current === undefined ? review : { ...review, oldestAt: current.oldestAt };
-  const others = rows.filter(
+    current === undefined ? review : { ...review, latestAt: current.latestAt };
+  const inOrder =
+    through === null
+      ? rows
+      : through.flatMap((id) => rows.filter((row) => row.skill.skillId === id));
+  const others = inOrder.filter(
     (row) => row.skill.skillId !== review.skill.skillId,
   );
-  const before = others.filter((row) => waitingRowOrder(row, place) < 0);
-  const after = others.filter((row) => waitingRowOrder(row, place) > 0);
+  const fromHere = (row: WaitingRow) =>
+    through === null
+      ? waitingRowOrder(row, place)
+      : through.indexOf(row.skill.skillId) -
+        through.indexOf(review.skill.skillId);
+  const before = others.filter((row) => fromHere(row) < 0);
+  const after = others.filter((row) => fromHere(row) > 0);
   if (before.length + after.length === 0) return null;
   return {
     position: before.length + 1,
     count: before.length + 1 + after.length,
-    previous: reviewOfRow(before.at(-1)),
-    next: reviewOfRow(after.at(0)),
+    previous: reviewOfRow(before.at(-1), through),
+    next: reviewOfRow(after.at(0), through),
   };
 }
 
@@ -166,7 +180,10 @@ export function isListed(
   return rows.some((row) => row.skill.skillId === review.skill.skillId);
 }
 
-function reviewOfRow(row: WaitingRow | undefined): ReviewSelection | null {
+function reviewOfRow(
+  row: WaitingRow | undefined,
+  through: ReviewSelection["through"],
+): ReviewSelection | null {
   return row === undefined
     ? null
     : {
@@ -174,6 +191,7 @@ function reviewOfRow(row: WaitingRow | undefined): ReviewSelection | null {
         skillId: row.skill.skillId,
         version: row.changes[0].version,
         fromSkill: false,
+        through,
       };
 }
 
@@ -239,9 +257,16 @@ function openOfAsk(
     return { kind: "history", skillId, version: opens.version };
   const skill = skills.find((entry) => entry.skillId === skillId);
   if (skill === undefined) return null;
-  if (opens.kind === "skill") return { kind: "skill", skillId };
+  if (opens.kind === "skill")
+    return skill.inUse === null ? null : { kind: "skill", skillId };
   return skill.waiting.some((change) => change.version === opens.version)
-    ? { kind: "review", skillId, version: opens.version, fromSkill: false }
+    ? {
+        kind: "review",
+        skillId,
+        version: opens.version,
+        fromSkill: false,
+        through: null,
+      }
     : null;
 }
 

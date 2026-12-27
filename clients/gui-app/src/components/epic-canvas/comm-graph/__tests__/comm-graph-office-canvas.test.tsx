@@ -67,6 +67,11 @@ vi.mock("@/components/epic-canvas/sidebar/agent-hover-tooltip", () => ({
   AgentHoverTooltip: vi.fn(AGENT_HOVER_TOOLTIP_TRIGGER_ONLY),
 }));
 
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
+import {
+  officeBenchNamedAgentIds,
+  officeBenchOverride,
+} from "@/components/epic-canvas/comm-graph/office/office-bench";
 import {
   act,
   cleanup,
@@ -103,7 +108,7 @@ import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import type { OfficeView } from "@/lib/comm-graph/office/views/office-view";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { BASE_STEP_MS } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import { OFFICE_FRAME_INTERVAL_MS } from "@/components/epic-canvas/comm-graph/office/office-frame-gate";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
@@ -124,6 +129,7 @@ import {
   type OfficeSeat,
   type OfficeCivicTally,
   type OfficeSign,
+  OFFICE_CHARACTER_HEIGHT,
   type OfficeSpriteName,
   type OfficeTileRect,
 } from "@/lib/comm-graph/office/office-types";
@@ -143,8 +149,16 @@ import {
   OFFICE_SIGN_PADDING_X,
   OFFICE_SIGN_PADDING_Y,
   OFFICE_SIREN_FRAME_MS,
+  officeSignCenterX,
   officeSignsToDraw,
+  type OfficeSignToDraw,
 } from "@/lib/comm-graph/office/office-signs";
+import * as OfficeSigns from "@/lib/comm-graph/office/office-signs";
+import {
+  agent as officeMember,
+  HQ,
+  solos,
+} from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
 import type {
   CommGraphTileCamera,
   CommGraphTileViewState,
@@ -332,7 +346,11 @@ function officeElement(
       epicId="epic-1"
       tileInstanceId="comm-graph-instance-1"
       agents={[ORCHESTRATOR, REVIEWER]}
+      epicAgents={overrides.agents ?? [ORCHESTRATOR, REVIEWER]}
+      placedEvents={options.events}
+      asOfEvents={options.events}
       agentIds={visibleIds}
+      position={null}
       events={options.events}
       hosts={[]}
       initialHistoryCaughtUp={false}
@@ -572,16 +590,15 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
     agents,
     visibleAgentIds: visibleIds,
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map(),
     // The component stamps `runtime.getViewport()` at sync time, and jsdom's
     // `getBoundingClientRect()` is all zeros - so a parallel scene fed
-    // anything else would be answering a different question. Nothing
-    // re-plans on viewport, so this only matters for staying identical.
+    // anything else would be answering a different question: how many desks
+    // stand empty follows the viewport.
     viewport: { width: 0, height: 0 },
     pulse: null,
     pulseKey: null,
@@ -625,10 +642,9 @@ function sceneWhereabouts(
     agents,
     visibleAgentIds: ids,
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map(),
     viewport: { width: 0, height: 0 },
@@ -887,6 +903,29 @@ describe("CommGraphOfficeCanvas", () => {
     // stale data.
     expect(screen.queryByTestId("comm-graph-agent-panel")).toBeNull();
     expect(screen.queryByText("Reviewer")).toBeNull();
+  });
+
+  it("lists a panel's messages from the position, drawn or not, and opens whoever they name", () => {
+    const onOpenAgent = vi.fn();
+    render(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
+          agents: [ORCHESTRATOR],
+          epicAgents: [ORCHESTRATOR, REVIEWER],
+          asOfEvents: [REQUEST_EVENT],
+          onOpenAgent,
+        }),
+      ),
+    );
+
+    fireEvent.click(
+      screen.getByTestId(`comm-graph-office-agent-${ORCHESTRATOR.id}`),
+    );
+    const panel = screen.getByTestId("comm-graph-agent-panel");
+    expect(panel.textContent).toContain("take a look");
+    fireEvent.click(within(panel).getByRole("button", { name: /Reviewer/ }));
+
+    expect(onOpenAgent).toHaveBeenCalledWith(REVIEWER);
   });
 
   it("registers a Find adapter that searches the agents on the floor", async () => {
@@ -2460,10 +2499,9 @@ describe("CommGraphOfficeCanvas", () => {
       agents,
       visibleAgentIds: ids,
       statusById,
-      partition: partitionOfficePopulation({
+      partition: shownOfficePopulation({
         agents,
-        statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(statusById),
       }),
       activityById: new Map(),
       viewport: { width: 0, height: 0 },
@@ -3003,12 +3041,7 @@ describe("CommGraphOfficeCanvas", () => {
     expect(onCameraChange).not.toHaveBeenCalled();
   });
 
-  it("closes the pair thread panel once its selected edge drops out of the aggregation after a scrub (Finding 39)", () => {
-    // The pair-arm twin of "closes the detail panel when its agent drops out
-    // of the as-of visible set" above: `selectedEdge` is
-    // resolved from `aggregated`, which is itself filtered by `agentIds`, so
-    // dropping either endpoint from the visible set makes the pair's edge -
-    // and therefore the thread panel - disappear the same way.
+  it("closes the pair thread panel only when the position holds no message of the pair", () => {
     const both = new Set([ORCHESTRATOR.id, REVIEWER.id]);
     const view = render(
       withQueryClient(officeElement(both, STATIC_OFFICE, {})),
@@ -3028,13 +3061,307 @@ describe("CommGraphOfficeCanvas", () => {
 
     expect(screen.getByTestId("comm-graph-thread-panel")).toBeDefined();
 
-    // Scrub REVIEWER off the visible floor: the pair's edge vanishes from
-    // `aggregated`, exactly as an agent node would vanish from `visibleAgents`.
+    // Hiding an end from the floor does not take its messages away.
     view.rerender(
       withQueryClient(officeElement(new Set([ORCHESTRATOR.id]), IN_FLIGHT, {})),
     );
 
+    expect(screen.getByTestId("comm-graph-thread-panel")).toBeDefined();
+
+    // Back before the pair's first message.
+    view.rerender(
+      withQueryClient(officeElement(both, IN_FLIGHT, { asOfEvents: [] })),
+    );
+
     expect(screen.queryByTestId("comm-graph-thread-panel")).toBeNull();
+  });
+
+  it("stands the floor at the position's time and names who is not there from the messages ahead", () => {
+    const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+    render(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
+          placedEvents: [REQUEST_EVENT],
+          position: { timestamp: 5_000, hostId: "host-1", id: 1 },
+        }),
+      ),
+    );
+    setIntersecting(true);
+
+    const input = syncSpy.mock.lastCall?.[0];
+    expect(input?.partition.members.get(ORCHESTRATOR.id)?.named).toBe(false);
+    expect(input?.partition.members.get(REVIEWER.id)?.named).toBe(true);
+    expect(input?.cursorMs).toBe(5_000);
+    expect(input?.clockMs).toBe(5_000);
+  });
+
+  it("does not run the clock of a floor held at a position", () => {
+    const { step } = installCanvas();
+    const now = vi.spyOn(Date, "now").mockReturnValue(60_000);
+    const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+    render(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
+          position: { timestamp: 5_000, hostId: "host-1", id: 1 },
+        }),
+      ),
+    );
+    setIntersecting(true);
+
+    now.mockReturnValue(120_000);
+    step();
+    step();
+
+    expect(syncSpy.mock.lastCall?.[0].clockMs).toBe(5_000);
+  });
+
+  describe("a tile that is resized with nothing else changing", () => {
+    const SMALL = { width: 800, height: 600 };
+    const LARGE = { width: 1200, height: 700 };
+    const HELD = { timestamp: 5_000, hostId: "host-1", id: 1 };
+
+    /** An office at a paused position, drawn at {@link SMALL}. */
+    function pausedOffice() {
+      const { step } = installCanvas();
+      vi.spyOn(Date, "now").mockReturnValue(60_000);
+      render(
+        withQueryClient(
+          officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
+            position: HELD,
+          }),
+        ),
+      );
+      setIntersecting(true);
+      setCanvasSize(SMALL);
+      step();
+      step();
+      const sync = vi.spyOn(OfficeScene.prototype, "sync");
+      const frames = vi.spyOn(OfficeScene.prototype, "frame");
+      const synced = () =>
+        sync.mock.calls.map(([input]) => ({
+          viewport: input.viewport,
+          clockMs: input.clockMs,
+        }));
+      return { step, synced, frames };
+    }
+
+    it("syncs the scene once with the new size on the next frame and draws it, at the cursor's clock", () => {
+      const { step, synced, frames } = pausedOffice();
+
+      setCanvasSize(LARGE);
+      step();
+
+      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
+      expect(frames).toHaveBeenCalled();
+
+      step();
+      step();
+
+      expect(synced()).toHaveLength(1);
+    });
+
+    it("syncs nothing for a hidden tile's 0x0, and the size it comes back with", () => {
+      const { step, synced } = pausedOffice();
+
+      setCanvasSize({ width: 0, height: 0 });
+      step();
+      setCanvasSize({ width: 800, height: 0 });
+      step();
+      setCanvasSize({ width: 0, height: 600 });
+      step();
+
+      expect(synced()).toEqual([]);
+
+      setCanvasSize(LARGE);
+      step();
+
+      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
+    });
+
+    it("draws again once synced where the frame that read the new size had been drawn", () => {
+      const { step, synced, frames } = pausedOffice();
+      const container = screen.getByTestId("comm-graph-office-canvas");
+      vi.spyOn(container, "getBoundingClientRect").mockReturnValue(
+        DOMRect.fromRect(LARGE),
+      );
+      // A new pixel ratio sends no resize event: a frame reads the box itself,
+      // after it has synced.
+      vi.stubGlobal("devicePixelRatio", 2);
+
+      step();
+      expect(synced()).toEqual([]);
+      frames.mockClear();
+      step();
+
+      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
+      expect(frames).toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    {
+      where: "held on the newest row, before the archival",
+      position: { timestamp: REQUEST_EVENT.timestamp, hostId: "host-1", id: 1 },
+      atDesk: true,
+      sheets: 0,
+    },
+    { where: "live", position: null, atDesk: false, sheets: 1 },
+  ])(
+    "seats somebody archived later than the newest row as of the position: $where",
+    ({ position, atDesk, sheets }) => {
+      const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+      const leaver: CommGraphAgentNode = {
+        ...REVIEWER,
+        archived: true,
+        archivedAt: 5_000,
+      };
+      render(
+        withQueryClient(
+          officeElement(
+            new Set([ORCHESTRATOR.id, leaver.id]),
+            { events: [REQUEST_EVENT], pulse: null, pulseKey: null },
+            { agents: [ORCHESTRATOR, leaver], position },
+          ),
+        ),
+      );
+      setIntersecting(true);
+
+      const scene = syncSpy.mock.contexts.at(-1);
+      if (!(scene instanceof OfficeScene)) {
+        throw new Error("the office never synced");
+      }
+      const frame = scene.frame(2, WHOLE_WORLD);
+      expect(
+        frame.hitRegions.some(
+          (region) =>
+            region.agentId === leaver.id &&
+            region.rect.height === OFFICE_CHARACTER_HEIGHT,
+        ),
+      ).toBe(atDesk);
+      expect(
+        frame.props.filter(
+          (drawable) =>
+            drawable.kind === "sprite" && drawable.sprite.name === "dust-sheet",
+        ),
+      ).toHaveLength(sheets);
+    },
+  );
+
+  const PAIR = [ORCHESTRATOR, REVIEWER];
+  const ONE_SHOWN = new Set([ORCHESTRATOR.id]);
+  const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
+  const ONE_EVENT = [REQUEST_EVENT];
+
+  it.each([
+    {
+      changed: "the drawn messages",
+      from: { ids: ONE_SHOWN, events: NO_EVENTS, placed: ONE_EVENT },
+      to: { ids: ONE_SHOWN, events: ONE_EVENT, placed: ONE_EVENT },
+      named: [true, true],
+    },
+    {
+      changed: "the placed messages",
+      from: { ids: ONE_SHOWN, events: NO_EVENTS, placed: NO_EVENTS },
+      to: { ids: ONE_SHOWN, events: NO_EVENTS, placed: ONE_EVENT },
+      named: [false, true],
+    },
+    {
+      changed: "who is shown",
+      from: { ids: ONE_SHOWN, events: NO_EVENTS, placed: ONE_EVENT },
+      to: {
+        ids: new Set(PAIR.map((one) => one.id)),
+        events: NO_EVENTS,
+        placed: ONE_EVENT,
+      },
+      named: [false, false],
+    },
+  ])(
+    "says who is named again when only $changed change",
+    ({ from, to, named }) => {
+      const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+      const at = (step: typeof from) =>
+        withQueryClient(
+          officeElement(step.ids, STATIC_OFFICE, {
+            agents: PAIR,
+            events: step.events,
+            placedEvents: step.placed,
+          }),
+        );
+      const view = render(at(from));
+      setIntersecting(true);
+
+      view.rerender(at(to));
+
+      const members = syncSpy.mock.lastCall?.[0].partition.members;
+      expect(PAIR.map((one) => members?.get(one.id)?.named)).toEqual(named);
+    },
+  );
+
+  it("plans a bench office from the bench's own naming, not the task's messages", () => {
+    const href = window.location.href;
+    window.history.replaceState({}, "", "?officeBench=60");
+    const agents = officeBenchOverride() ?? [];
+    const named = officeBenchNamedAgentIds() ?? new Set<string>();
+    const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+    render(
+      withQueryClient(
+        // Every other one, so the bench's naming is read for those who are
+        // shown and for those who are still to come.
+        officeElement(
+          new Set(agents.filter((_one, at) => at % 2 === 0).map((a) => a.id)),
+          STATIC_OFFICE,
+          { agents },
+        ),
+      ),
+    );
+    setIntersecting(true);
+    window.history.replaceState({}, "", href);
+
+    const members = syncSpy.mock.lastCall?.[0].partition.members;
+    expect(named.size).toBeGreaterThan(0);
+    expect(
+      [...(members?.values() ?? [])]
+        .filter((member) => member.named)
+        .map((member) => member.agentId)
+        .sort(),
+    ).toEqual([...named].sort());
+  });
+
+  it("names and opens an end of the pair that is not on the floor", () => {
+    const onOpenAgent = vi.fn();
+    const both = new Set([ORCHESTRATOR.id, REVIEWER.id]);
+    const view = render(
+      withQueryClient(officeElement(both, STATIC_OFFICE, {})),
+    );
+    setIntersecting(true);
+    view.rerender(withQueryClient(officeElement(both, IN_FLIGHT, {})));
+    const rect = envelopeRect(both);
+    const surface = screen.getByRole("img", {
+      name: "Office view of the communication graph",
+    });
+    const point = {
+      clientX: rect.x + rect.width / 2,
+      clientY: rect.y + rect.height / 2,
+    };
+    fireEvent.pointerDown(surface, { pointerId: 1, ...point });
+    fireEvent.pointerUp(surface, { pointerId: 1, ...point });
+
+    view.rerender(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), IN_FLIGHT, {
+          agents: [ORCHESTRATOR],
+          epicAgents: [ORCHESTRATOR, REVIEWER],
+          onOpenAgent,
+        }),
+      ),
+    );
+
+    const panel = screen.getByTestId("comm-graph-thread-panel");
+    expect(panel.textContent).toContain(REVIEWER.name);
+    fireEvent.click(
+      within(panel).getAllByRole("button", { name: /Reviewer/ })[0],
+    );
+    expect(onOpenAgent).toHaveBeenCalledWith(REVIEWER);
   });
 
   it("pans to an agent found through Find, aimed from the seat book (scene.locate), not a pixel result", async () => {
@@ -4714,7 +5041,11 @@ function officeElementWithView(
       tileInstanceId="comm-graph-instance-renderer"
       agents={agents}
       agentIds={visibleIds}
+      position={null}
       events={[]}
+      epicAgents={agents}
+      placedEvents={[]}
+      asOfEvents={[]}
       hosts={[]}
       initialHistoryCaughtUp={false}
       playing={false}
@@ -5120,6 +5451,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     const view: OfficeView = {
       ...OFFICE_VIEWS.floor,
       plan: () => layout,
+      // The hand-made board is the case's own, not one the Floor letters.
+      redress: (held) => held,
       painter: {
         ...OFFICE_VIEWS.floor.painter,
         projector: () => ({
@@ -5375,10 +5708,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         agents: args.agents,
         visibleAgentIds: args.ids,
         statusById: new Map(),
-        partition: partitionOfficePopulation({
+        partition: shownOfficePopulation({
           agents: args.agents,
-          statusById: new Map(),
-          previous: null,
+          namedAgentIds: busyAgentIds(new Map()),
         }),
         activityById: new Map(),
         viewport: { width: 1200, height: 800 },
@@ -5696,6 +6028,379 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     // same over an identical roster - the unfixed renderer gives both boards
     // the same officeBoardSummary text.
     expect(plateTexts[0]).not.toBe(plateTexts[1]);
+  });
+
+  interface PaintedPlate {
+    readonly text: unknown;
+    /** Where the middle of the text stands, on screen. */
+    readonly x: number;
+    readonly boxWidth: number;
+    /** The backing painted just before the text. */
+    readonly box: ScreenBox | null;
+    /** The arguments after the text and its place. */
+    readonly limit: ReadonlyArray<unknown>;
+  }
+
+  /** Each sign's text with the box painted just before it. */
+  function paintedPlates(): PaintedPlate[] {
+    const plates: PaintedPlate[] = [];
+    let box: ScreenBox | null = null;
+    for (const call of calls) {
+      if (call.method === "roundRect") box = cssBoxOf(call);
+      if (call.method !== "fillText") continue;
+      plates.push({
+        text: call.args[0],
+        x: cssOf(screenPointOf(call)).x,
+        boxWidth: box?.width ?? 0,
+        box,
+        limit: call.args.slice(3),
+      });
+    }
+    return plates;
+  }
+
+  describe("the head's board over the rooms of its storey", () => {
+    const LEADS = ["a", "b", "c"].map((lead, index) =>
+      officeMember(lead, "hq", 20 + index),
+    );
+    const SOLOS = solos("s", 4, 30);
+    const REPORTS = ["a", "b", "c"].map((lead, index) =>
+      officeMember(`${lead}1`, lead, 40 + index),
+    );
+    /** Who is there as the office opens, and after each arrival. */
+    const ARRIVALS = [
+      [HQ, LEADS[0]],
+      [HQ, LEADS[0], ...SOLOS],
+      [HQ, ...LEADS, ...SOLOS, ...REPORTS],
+    ].map((people) => people.map(canvasAgent));
+    /** A message to everybody, so that nobody is away from their desk. */
+    function messagesTo(
+      people: ReadonlyArray<CommGraphAgentNode>,
+    ): ReadonlyArray<CommGraphEvent> {
+      return people.map((person, index) => ({
+        ...REQUEST_EVENT,
+        id: index + 1,
+        senderAgentId: HQ.id,
+        receiverAgentId: person.id,
+      }));
+    }
+    const ZOOMS = [0.7, 1.1, 1.8, 2.6, 4];
+
+    interface PaintedSign {
+      readonly entry: OfficeSignToDraw;
+      /** The backing, on screen, or `null` where the sign was left out. */
+      readonly box: ScreenBox | null;
+    }
+
+    /** Every sign the canvas is given that `keep` lets through, as painted. */
+    function paintSigns(
+      viewId: "building" | "towers",
+      zoom: number,
+      keep: (sign: OfficeSign) => boolean,
+    ): ReadonlyArray<PaintedSign> {
+      cleanup();
+      calls.length = 0;
+      const resolve = OfficeSigns.officeSignsToDraw;
+      const spy = vi
+        .spyOn(OfficeSigns, "officeSignsToDraw")
+        .mockImplementation((args) =>
+          resolve({ ...args, signs: args.signs.filter(keep) }),
+        );
+      const officeOf = (people: ReadonlyArray<CommGraphAgentNode>) => {
+        const events = messagesTo(people);
+        return withQueryClient(
+          cloneElement(
+            officeElementWithView(
+              OFFICE_VIEWS[viewId],
+              new Set(people.map((person) => person.id)),
+              people,
+              { events, placedEvents: events },
+            ),
+            { view: { ...FIXED_CAMERA_VIEW, zoom } },
+          ),
+        );
+      };
+      const [opening, ...arrivals] = ARRIVALS;
+      const screen = render(officeOf(opening));
+      setIntersecting(true);
+      flushRaf(3);
+      for (const people of arrivals) {
+        calls.length = 0;
+        screen.rerender(officeOf(people));
+        flushRaf(3);
+      }
+      const last = spy.mock.results.at(-1);
+      spy.mockRestore();
+      if (last === undefined || last.type !== "return") {
+        throw new Error("expected the canvas to resolve its signs");
+      }
+      const written = paintedPlates();
+      return last.value.map((entry) => {
+        const x =
+          officeSignCenterX(entry) * zoom +
+          FIXED_CAMERA_VIEW.x -
+          entry.shiftLeftPx;
+        const at = written.findIndex(
+          (plate) =>
+            plate.text === entry.text.toUpperCase() &&
+            Math.abs(plate.x - x) < 0.001,
+        );
+        const box = at < 0 ? null : written[at].box;
+        if (at >= 0) written.splice(at, 1);
+        return { entry, box };
+      });
+    }
+
+    const VIEWS = ["building", "towers"] as const;
+
+    function everySign(): boolean {
+      return true;
+    }
+    function isHeadBoard(sign: OfficeSign): boolean {
+      return sign.kind === "hq-board";
+    }
+    function isNotHeadBoard(sign: OfficeSign): boolean {
+      return sign.kind !== "hq-board";
+    }
+
+    function overlap(one: ScreenBox, other: ScreenBox): boolean {
+      return (
+        other.left + other.width - one.left > 0.001 &&
+        one.left + one.width - other.left > 0.001 &&
+        other.top + other.height - one.top > 0.001 &&
+        one.top + one.height - other.top > 0.001
+      );
+    }
+
+    function writtenBoxes(
+      painted: ReadonlyArray<PaintedSign>,
+    ): ReadonlyArray<ScreenBox> {
+      return painted.flatMap(({ box }) => (box === null ? [] : [box]));
+    }
+
+    function headBoardOf(painted: ReadonlyArray<PaintedSign>): ScreenBox {
+      const box = painted.find(({ entry }) => isHeadBoard(entry.sign))?.box;
+      if (box === undefined || box === null) {
+        throw new Error("expected the head's board to be written");
+      }
+      return box;
+    }
+
+    it.each(VIEWS)(
+      "writes every board, every count and the head's board in %s, none over another",
+      (viewId) => {
+        for (const zoom of ZOOMS) {
+          const painted = paintSigns(viewId, zoom, everySign);
+          const owed = painted.filter(
+            ({ entry }) =>
+              entry.sign.kind === "board" ||
+              entry.sign.kind === "hq-board" ||
+              entry.sign.seatedAgentIds !== undefined,
+          );
+          const boxes = writtenBoxes(painted);
+          const covered = boxes.filter((box, index) =>
+            boxes.slice(index + 1).some((other) => overlap(box, other)),
+          );
+
+          expect(
+            owed
+              .filter(({ box }) => box === null)
+              .map(({ entry }) => entry.text),
+            `left out at ${zoom}`,
+          ).toEqual([]);
+          expect(covered, `overlapping at ${zoom}`).toEqual([]);
+          // Not vacuous: each kind of sign that is owed is in this office.
+          expect(new Set(owed.map(({ entry }) => entry.sign.kind))).toEqual(
+            new Set(["plate", "board", "hq-board"]),
+          );
+        }
+      },
+    );
+
+    it.each([
+      { viewId: "building", covered: [true, false] },
+      { viewId: "towers", covered: [true] },
+    ] as const)(
+      "raises the head's board only where a room's sign is under it, in $viewId",
+      ({ viewId, covered }) => {
+        const seen = ZOOMS.map((zoom) => {
+          const own = headBoardOf(paintSigns(viewId, zoom, isHeadBoard));
+          const painted = paintSigns(viewId, zoom, everySign);
+          const drawn = headBoardOf(painted);
+          const under = writtenBoxes(
+            painted.filter(({ entry }) => isNotHeadBoard(entry.sign)),
+          ).some((box) => overlap(box, own));
+          return {
+            zoom,
+            under,
+            raised: own.top - drawn.top > 0.001,
+            aside: drawn.left - own.left,
+          };
+        });
+
+        expect(seen).toEqual(
+          seen.map(({ zoom, under }) => ({
+            zoom,
+            under,
+            raised: under,
+            aside: 0,
+          })),
+        );
+        // Not vacuous: Building has zooms with and without a sign under it.
+        expect(new Set(seen.map(({ under }) => under))).toEqual(
+          new Set(covered),
+        );
+      },
+    );
+
+    it.each(VIEWS)(
+      "leaves the rooms' signs where they stand without a head's board, in %s",
+      (viewId) => {
+        for (const zoom of ZOOMS) {
+          const without = paintSigns(viewId, zoom, isNotHeadBoard);
+          const painted = paintSigns(viewId, zoom, everySign);
+
+          expect(
+            painted
+              .filter(({ entry }) => isNotHeadBoard(entry.sign))
+              .map(({ box }) => box),
+            `at ${zoom}`,
+          ).toEqual(without.map(({ box }) => box));
+        }
+      },
+    );
+  });
+
+  describe("a plate's count and a board wider than its tile", () => {
+    const TEAM_OF_ELEVEN = Array.from(
+      { length: 11 },
+      (_unused, index) => `eleven-${index}`,
+    );
+    const PAIR = ["pair-0", "pair-1"];
+    const HUNDRED = Array.from(
+      { length: 100 },
+      (_unused, index) => `hundred-${index}`,
+    );
+
+    /** A plate over `widthTiles` on its own row, owned by the first of them. */
+    function plateOn(
+      row: number,
+      widthTiles: number,
+      agentIds: ReadonlyArray<string>,
+    ): OfficeSign {
+      return {
+        kind: "plate",
+        tile: { col: 2, row },
+        widthTiles,
+        text: "Ada",
+        ownerAgentId: agentIds[0],
+        hostId: null,
+        agentIds,
+        civicRoomId: null,
+        rungs: "name",
+      };
+    }
+
+    const SIGNS: ReadonlyArray<OfficeSign> = [
+      {
+        ...plateOn(2, 2, TEAM_OF_ELEVEN),
+        seatedAgentIds: TEAM_OF_ELEVEN.slice(1),
+      },
+      { ...plateOn(6, 2, PAIR), seatedAgentIds: PAIR },
+      { ...plateOn(10, 6, PAIR), text: "Eve", ownerAgentId: PAIR[1] },
+      { ...plateOn(14, 3, HUNDRED), boardTiles: 1 },
+      {
+        kind: "board",
+        tile: { col: 5, row: 14 },
+        widthTiles: 1,
+        text: "",
+        ownerAgentId: null,
+        hostId: null,
+        agentIds: HUNDRED,
+        civicRoomId: null,
+      },
+    ];
+
+    function paint(): ReadonlyArray<PaintedPlate> {
+      const layout: OfficeLayout = {
+        view: "floor",
+        cols: 64,
+        rows: 64,
+        desks: new Map(),
+        seats: new Map(),
+        signs: SIGNS,
+        rooms: [],
+        floors: [emptyFloor()],
+        doorTile: { col: 0, row: 0 },
+        lobbyTile: { col: 0, row: 1 },
+        props: [],
+        walkable: allWalkable(64, 64),
+        frozen: null,
+        shiftFromPrevious: null,
+        stable: true,
+      };
+      const everyone = [...TEAM_OF_ELEVEN, ...PAIR, ...HUNDRED];
+      render(
+        withQueryClient(
+          officeElementWithView(
+            { ...OFFICE_VIEWS.floor, plan: () => layout },
+            new Set(everyone),
+            everyone.map((id) => agent(id, id === PAIR[1] ? "Eve" : "Ada")),
+            {},
+          ),
+        ),
+      );
+      setIntersecting(true);
+      flushRaf(3);
+      return paintedPlates();
+    }
+
+    /** Where the middle of a sign's own tiles is on screen, at this camera. */
+    function middleOf(col: number, widthTiles: number): number {
+      return (col + widthTiles / 2) * OFFICE_TILE + FIXED_CAMERA_VIEW.x;
+    }
+
+    /** A plate's face: bold 10px, tracked, with its padding. */
+    function widthOf(text: string): number {
+      return text.length * 6.8 + 8;
+    }
+
+    function platesSaying(text: string): ReadonlyArray<PaintedPlate> {
+      return paint().filter((plate) => plate.text === text);
+    }
+
+    it("narrows a count wider than its desk into a box as wide as the desk", () => {
+      const [plate] = platesSaying("10/11");
+
+      expect(widthOf("10/11")).toBeGreaterThan(2 * OFFICE_TILE);
+      expect(plate.boxWidth).toBeCloseTo(2 * OFFICE_TILE);
+      // One pixel clear on each side.
+      expect(plate.limit).toEqual([2 * OFFICE_TILE - 2]);
+    });
+
+    it("paints a count that fits as wide as its text", () => {
+      const [plate] = platesSaying("2");
+
+      expect(plate.boxWidth).toBeCloseTo(widthOf("2"));
+    });
+
+    it("sets no limit on the letters of a plate that only names", () => {
+      const [plate] = platesSaying("EVE");
+
+      expect(plate.limit).toEqual([]);
+    });
+
+    it("stands a board that needs more than its tile to the left, and the plate beside it with it", () => {
+      const painted = paint();
+      const [board] = painted.filter((plate) => plate.text === "100");
+      const [beside] = painted.filter(
+        (plate) => plate.text === "ADA" && plate.x < board.x,
+      );
+      const half = (widthOf("100") - OFFICE_TILE) / 2;
+
+      expect(board.x).toBeCloseTo(middleOf(5, 1) - half);
+      expect(beside.x).toBeCloseTo(middleOf(2, 3) - half);
+    });
   });
 
   it("letters a civic sign with the scene's live occupancy, not the bare word", () => {
@@ -6337,10 +7042,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         agents,
         visibleAgentIds: ids,
         statusById: probeStatusById,
-        partition: partitionOfficePopulation({
+        partition: shownOfficePopulation({
           agents,
-          statusById: probeStatusById,
-          previous: null,
+          namedAgentIds: busyAgentIds(probeStatusById),
         }),
         activityById: new Map(),
         viewport: { width: 1200, height: 800 },
@@ -7037,10 +7741,9 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       agents,
       visibleAgentIds: new Set(agents.map((person) => person.id)),
       statusById,
-      partition: partitionOfficePopulation({
+      partition: shownOfficePopulation({
         agents,
-        statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(statusById),
       }),
       activityById: new Map(),
       viewport: { width: 1200, height: 800 },
@@ -7295,10 +7998,9 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
         agents,
         visibleAgentIds: new Set(agents.map((person) => person.id)),
         statusById,
-        partition: partitionOfficePopulation({
+        partition: shownOfficePopulation({
           agents,
-          statusById,
-          previous: null,
+          namedAgentIds: busyAgentIds(statusById),
         }),
         activityById: new Map(),
         viewport: { width: 1200, height: 800 },
@@ -7621,19 +8323,21 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
     );
     return MISSION_CONTROL.plan({
       agents,
-      partition: partitionOfficePopulation({
+      partition: shownOfficePopulation({
         agents,
-        statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(statusById),
       }),
       occupancy: new Map(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       activityById: new Map(),
       viewport: {
         width: BOUNDING_RECT_STUB.width,
         height: BOUNDING_RECT_STUB.height,
       },
       previous: null,
+      draft: null,
     });
   }
 

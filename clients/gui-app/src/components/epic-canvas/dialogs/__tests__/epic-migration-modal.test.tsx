@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
+import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
 interface EpicSelectorsMockState {
@@ -19,15 +21,29 @@ const epicSelectorsMockState = vi.hoisted((): EpicSelectorsMockState => ({
   retryMigration: vi.fn(),
 }));
 
+// The migration's Close action uses the same live strip as the tab header.
+installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+
 const navigateMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigateMock,
+  useRouter: () => ({
+    state: {
+      location: {
+        pathname: `/epics/epic-a/${useEpicCanvasStore.getState().activeTabId}`,
+      },
+    },
+  }),
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicMigrationState: () => epicSelectorsMockState.migration,
   useEpicRetryMigration: () => epicSelectorsMockState.retryMigration,
+}));
+
+vi.mock("@/components/migration-lesson/use-migration-lesson-window", () => ({
+  useMigrationLessonWindow: () => null,
 }));
 
 describe("<EpicMigrationModal />", () => {
@@ -42,6 +58,7 @@ describe("<EpicMigrationModal />", () => {
     };
     epicSelectorsMockState.retryMigration = vi.fn();
     navigateMock.mockReset();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
   });
 
@@ -261,10 +278,11 @@ describe("<EpicMigrationModal />", () => {
       chunksTotal: 0,
       failureCode: "TOO_LARGE",
     };
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "Task");
     const tree = () => (
       <div data-testid="epic-pane" className="relative">
         <div data-testid="epic-shell" data-epic-shell-root="true" />
-        <EpicMigrationModal tabId="tab-a" />
+        <EpicMigrationModal tabId={tabId} />
       </div>
     );
     const view = render(tree());

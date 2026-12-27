@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
@@ -63,7 +64,7 @@ export function useTaskReference(
   // The window's client names no host on Traycer cloud, which holds the task
   // record itself.
   const lookupClient = useTaskRecordRequester(hostClient);
-  const hostId = lookupClient.getActiveHostId();
+  const hostId = useRequesterHostId(lookupClient);
   const loss = useTaskLossRegister((state) =>
     taskLossFor(state, userId, hostId, taskId),
   );
