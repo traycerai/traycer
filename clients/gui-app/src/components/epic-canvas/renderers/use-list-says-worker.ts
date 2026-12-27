@@ -1,6 +1,6 @@
 import { useState } from "react";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRoleFact } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
-import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 /**
  * Whether the task's list just made a worker of a chat whose own computer
@@ -9,7 +9,8 @@ import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
  * now. Whichever of the two speaks next has the last word.
  */
 export function useListSaysWorker(
-  listed: ChatTitleKind,
+  /** The kind its row states, `null` for none: a place in the list is no word. */
+  listed: ChatKind | null,
   stated: ChatRoleFact["kind"],
 ): boolean {
   const [seen, setSeen] = useState({ listed, stated, saysWorker: false });

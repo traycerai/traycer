@@ -6089,10 +6089,7 @@ function useChatTileSessionViewModel(
     taskId: currentEpicId,
     enabled: projectedRecord === null,
   });
-  const statedRole = useStore(
-    handle.store,
-    (s) => effectiveChatRole(s).kind,
-  );
+  const statedRole = useStore(handle.store, (s) => effectiveChatRole(s).kind);
   const sessionSaysThread = statedRole === "thread";
   // A chat whose STATED kind is agent takes no person's message, from anyone
   // and switches in place when the record is labelled. A chat of
@@ -6102,7 +6099,10 @@ function useChatTileSessionViewModel(
   const accessVerdict = useStore(drawnSession, effectiveChatAccessVerdict);
   // The box goes with the first word that makes a worker of the chat, also
   // before its computer refuses a message.
-  const listSaysWorker = useListSaysWorker(chatKind, statedRole);
+  const listSaysWorker = useListSaysWorker(
+    projectedRecord?.chatKind ?? null,
+    statedRole,
+  );
   const boxGoesFirst = listSaysWorker && accessVerdict.kind === "allowed";
   const boxVerdict = boxGoesFirst ? WORKER_BOX_VERDICT : accessVerdict;
   const connectionAccessVerdict = useStore(
