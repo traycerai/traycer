@@ -123,9 +123,11 @@ export const nodeUndeliveredSendsFs: UndeliveredSendsFs = {
     const fd = openSync(path, "r+");
     let forcing = false;
     try {
-      if (fstatSync(fd).size < at)
+      const size = fstatSync(fd).size;
+      if (size < at)
         throw new Error("the file is shorter than what was written to it");
-      if (end.kind !== "keep") ftruncateSync(fd, at);
+      // Only a torn tail needs truncation. A normal append is already at EOF.
+      if (end.kind !== "keep" && size > at) ftruncateSync(fd, at);
       const bytes = Buffer.from(data);
       let written = 0;
       while (written < bytes.length)
