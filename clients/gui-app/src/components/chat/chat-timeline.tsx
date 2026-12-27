@@ -460,7 +460,10 @@ export const ChatTimeline = memo(function ChatTimeline({
     [courierSkin, rowIndex],
   );
 
-  const keySequenceChanged = useCommittedKeySequenceChanged(mount, rows);
+  const { keySequenceChanged, retainedTail } = useCommittedRowChange(
+    mount,
+    rows,
+  );
 
   // Set from a row-shape-changing commit until its layout has settled; see
   // the effect that owns it below.
@@ -878,10 +881,10 @@ export const ChatTimeline = memo(function ChatTimeline({
   // sees the flag. A later structural commit restarts the wait; one that
   // changes no key and no kind leaves it running.
   //
-  // A row-shape commit that overlaps a void or replaces its window also opens
-  // the latch's structural hold. An end written while those rows stand at
-  // estimates meets a scrollable size WebKit can revert or clamp. Ordinary
-  // appends must be corrected in their own commit, before the prompt paints.
+  // Hold end writes during a void and while a new tail stands at estimates
+  // that WebKit can revert or clamp. If the same hydrated row still ends the
+  // list, inserting rows above it must be followed before the first paint or
+  // the virtualizer can unmount that row for a frame.
   // The first requested frame runs before this commit paints; the hold closes
   // in the second, after the replacement has rendered.
   const structuralSettleFrameRef = useRef<number | null>(null);
@@ -891,11 +894,9 @@ export const ChatTimeline = memo(function ChatTimeline({
     if (structuralSettleFrameRef.current !== null) {
       cancelAnimationFrame(structuralSettleFrameRef.current);
     }
-    // An ordinary append can be followed before its first paint. Only a
-    // voided window's replacement needs the extra frame: clearing the window
-    // bit in this same commit must not flush into estimated replacement rows.
     const holdForRekey =
-      previousWindowInvalidatedRef.current || isTranscriptWindowInvalidated;
+      isTranscriptWindowInvalidated ||
+      (previousWindowInvalidatedRef.current && !retainedTail);
     if (holdForRekey) followLatch.openStructuralHold();
     structuralCommitUnsettledRef.current = true;
     const readScrollHeight = (): number | null => {
@@ -933,15 +934,14 @@ export const ChatTimeline = memo(function ChatTimeline({
     followLatch,
     isTranscriptWindowInvalidated,
     keySequenceChanged,
+    retainedTail,
     listRef,
     rows,
   ]);
 
   // The voided window holds automatic correction too, from the void until its
-  // index returns. After the structural settle above: a commit that ends the
-  // void and reshapes the rows has opened the structural hold before this
-  // clears the window's, so the correction owed waits for the structural
-  // close. Before the maintain effect below, which this commit's bits gate.
+  // index returns. Open any structural hold above before clearing the window
+  // hold here, so a correction owed for a new tail waits for it to settle.
   useLayoutEffect(() => {
     followLatch.setWindowInvalidated(isTranscriptWindowInvalidated);
     previousWindowInvalidatedRef.current = isTranscriptWindowInvalidated;
@@ -1307,18 +1307,26 @@ const stableRows = new WeakMap<object, StableTranscriptListRowsState>();
 // row reuse, but its insertions must still anchor the next real commit.
 const committedRows = new WeakMap<object, readonly TranscriptListRow[]>();
 
-function useCommittedKeySequenceChanged(
+function useCommittedRowChange(
   mount: object,
   rows: readonly TranscriptListRow[],
-): boolean {
-  const changed = useMemo(
-    () => didTranscriptListKeySequenceChange(committedRows.get(mount), rows),
-    [mount, rows],
-  );
+): { readonly keySequenceChanged: boolean; readonly retainedTail: boolean } {
+  const change = useMemo(() => {
+    const previous = committedRows.get(mount);
+    const last = rows.at(-1);
+    const before = previous?.at(-1);
+    return {
+      keySequenceChanged: didTranscriptListKeySequenceChange(previous, rows),
+      retainedTail:
+        last?.kind === "hydrated" &&
+        before?.kind === "hydrated" &&
+        last.key === before.key,
+    };
+  }, [mount, rows]);
   useLayoutEffect(() => {
     committedRows.set(mount, rows);
   }, [mount, rows]);
-  return changed;
+  return change;
 }
 
 /**
