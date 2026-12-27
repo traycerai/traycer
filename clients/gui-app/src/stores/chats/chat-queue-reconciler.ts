@@ -305,6 +305,10 @@ export interface LostSends {
 
 const NO_LOST_SENDS: LostSends = { resent: [], unsent: [] };
 
+function shouldRetrySpeech(pending: PendingChatAction): boolean {
+  return pending.spoken === true && pending.resent !== true;
+}
+
 /** What two passes over the same frame lost, as one. */
 export function joinLostSends(
   first: LostSends | undefined,
@@ -1331,13 +1335,12 @@ export function reconcileSnapshotChange(
       if (!fromEarlierConnection(pending, input.connectionEpoch)) {
         return next;
       }
-      // The host takes a message id once, so a message it may already have is
-      // safe to send again. Its first loss does that; the next one leaves the
-      // message in the chat as "Not sent". A send with nothing to hand back can
-      // only go this way.
+      // An incomplete snapshot cannot rule out a write already accepted by
+      // the host. Only the person can retry a typed message, under its old id.
+      // Speech retains the call's one automatic retry.
       if (pending.wireContent !== null || pending.restore === null) {
         const lost = next.lostSends ?? NO_LOST_SENDS;
-        if (pending.resent !== true) {
+        if (shouldRetrySpeech(pending)) {
           const resent: PendingChatAction = {
             ...pending,
             resent: true,
