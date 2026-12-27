@@ -104,7 +104,7 @@ async function expectCardLayout(
   const cardBox = await boxOf(frame);
   const columnBox = await boxOf(column);
 
-  expect(cardBox.width, `${scene} max width`).toBeLessThanOrEqual(400.5);
+  expect(cardBox.width, `${scene} max width`).toBeLessThanOrEqual(512.5);
   if (width === 390) {
     expect(
       Math.abs(cardBox.width - columnBox.width),
@@ -169,7 +169,7 @@ async function expectCardLayout(
   }
 }
 
-/** Asserts "Not now" precedes Connect, each filling its row. */
+/** Both actions stay on the same line, below the identity only in narrow chats. */
 async function expectPromptActionsOrder(
   page: Page,
   scene: ProposalScene,
@@ -186,18 +186,29 @@ async function expectPromptActionsOrder(
     frame.getByRole("button", { name: "Connect", exact: true }),
   );
 
-  // The frame is capped at 400 px even in a wide desktop column.
-  expect(notNowBox.y + notNowBox.height).toBeLessThanOrEqual(connectBox.y);
-  expect(notNowBox.x).toBeCloseTo(connectBox.x, 0);
-  expect(notNowBox.width).toBeCloseTo(connectBox.width, 0);
-  const rightInset =
-    cardBox.x + cardBox.width - (connectBox.x + connectBox.width);
-  expect(rightInset, `${scene} right end`).toBeGreaterThanOrEqual(14);
-  expect(rightInset, `${scene} right end`).toBeLessThanOrEqual(18);
-  expect(notNowBox.x - cardBox.x, `${scene} left end`).toBeCloseTo(
-    rightInset,
+  const mark = await boxOf(frame.locator("img:visible").first());
+  expect(notNowBox.x + notNowBox.width).toBeLessThanOrEqual(connectBox.x);
+  expect(notNowBox.y + notNowBox.height / 2).toBeCloseTo(
+    connectBox.y + connectBox.height / 2,
     0,
   );
+  const dismiss = frame.getByRole("button", { name: "Not now" });
+  if (cardBox.width < 448) {
+    expect(mark.y + mark.height).toBeLessThanOrEqual(connectBox.y);
+    await expect(dismiss).toHaveCSS("opacity", "1");
+  } else {
+    expect(mark.y + mark.height / 2).toBeCloseTo(
+      connectBox.y + connectBox.height / 2,
+      0,
+    );
+    await page.mouse.move(0, 0);
+    await expect(dismiss).toHaveCSS("opacity", "0");
+    await frame.hover();
+    await expect(dismiss).toHaveCSS("opacity", "1");
+  }
+  const rightInset =
+    cardBox.x + cardBox.width - (connectBox.x + connectBox.width);
+  expect(rightInset, `${scene} right end`).toBeCloseTo(17, 0);
 }
 
 async function saveShot(
@@ -285,9 +296,14 @@ for (const theme of THEMES) {
         await expect(
           frame.getByText("Finish connecting in your browser"),
         ).toBeVisible();
-        await expect(
-          frame.getByRole("button", { name: "Open the page again" }),
-        ).toBeVisible();
+        const reopen = frame.getByRole("button", { name: "Reopen" });
+        await expect(reopen).toBeEnabled();
+        expect((await boxOf(reopen)).height).toBeLessThanOrEqual(45);
+        const launches = () =>
+          page.evaluate(() => window.__connectorProposalCard?.opened());
+        await expect.poll(launches).toHaveLength(1);
+        await reopen.click();
+        await expect.poll(launches).toHaveLength(2);
         await expectCardLayout(page, viewport.width, "chat-waiting");
         await saveShot(page, "chat-waiting", viewport.width, theme);
 
