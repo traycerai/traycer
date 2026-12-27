@@ -31,12 +31,66 @@ async function boxOf(locator: Locator) {
   return box;
 }
 
-async function openSettings(page: Page, width: number): Promise<void> {
+async function openSettings(
+  page: Page,
+  width: number,
+  desktopMenu: boolean,
+): Promise<void> {
   await page.setViewportSize({ width, height: 800 });
-  await page.goto(fixture("settings-open-as-tab"));
+  await page.goto(
+    `${fixture("settings-open-as-tab")}${desktopMenu ? "?desktopMenu=linux" : ""}`,
+  );
   await page.waitForFunction("window.__settingsOpenAsTab?.ready === true");
   await page.evaluate(() => window.__settingsOpenAsTab?.openSettings());
 }
+
+test("narrow desktop Settings tabs can reach a section and return to the list", async ({
+  page,
+}) => {
+  await openSettings(page, 1280, true);
+  await page.getByTestId("system-tab-modal-promote-settings").click();
+  await expect(page.getByRole("heading", { name: "General" })).toBeVisible();
+  await expect(
+    page.getByTestId("settings-sidebar-item-appearance"),
+  ).toBeVisible();
+  await page.getByTestId("settings-sidebar-item-appearance").click();
+  await expect(page.getByRole("heading", { name: "Appearance" })).toBeVisible();
+  await page.getByTestId("settings-sidebar-item-general").click();
+  await expect(page.getByRole("heading", { name: "General" })).toBeVisible();
+
+  for (const width of [640, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+
+    const settingsLink = page.getByRole("link", {
+      name: "Settings",
+      exact: true,
+    });
+    await expect(settingsLink).toBeVisible();
+    await settingsLink.click();
+    const sectionList = page.locator("[data-settings-sidebar]");
+    const sectionLinks = sectionList.locator(
+      '[data-testid^="settings-sidebar-item-"]',
+    );
+    await expect(
+      page.getByTestId("settings-sidebar-item-appearance"),
+    ).toBeVisible();
+    if (width === 320) {
+      expect(await sectionLinks.count()).toBeGreaterThan(10);
+      const lastSection = sectionLinks.last();
+      await lastSection.scrollIntoViewIfNeeded();
+      await expect(lastSection).toBeInViewport();
+    }
+    await page.getByTestId("settings-sidebar-item-appearance").click();
+    await expect(
+      page.getByRole("heading", { name: "Appearance" }),
+    ).toBeVisible();
+
+    await expect(settingsLink).toBeVisible();
+    await settingsLink.click();
+    await page.getByTestId("settings-sidebar-item-general").click();
+    await expect(page.getByRole("heading", { name: "General" })).toBeVisible();
+  }
+});
 
 async function settingsState(page: Page): Promise<SettingsOpenAsTabState> {
   return page.evaluate(() => {
@@ -50,7 +104,7 @@ async function settingsState(page: Page): Promise<SettingsOpenAsTabState> {
 test("Settings can be promoted to a tab on desktop and closed from the strip", async ({
   page,
 }) => {
-  await openSettings(page, 1280);
+  await openSettings(page, 1280, false);
   const promote = page.getByTestId("system-tab-modal-promote-settings");
   await expect(promote).toBeVisible();
   await promote.click();
@@ -98,7 +152,7 @@ test("Settings can be promoted to a tab on desktop and closed from the strip", a
 test("the open Settings modal becomes a phone sheet without promotion", async ({
   page,
 }) => {
-  await openSettings(page, 1280);
+  await openSettings(page, 1280, false);
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await expect(
@@ -117,7 +171,7 @@ test("the open Settings modal becomes a phone sheet without promotion", async ({
 test("closing Settings from its index route returns to a task without a dialog", async ({
   page,
 }) => {
-  await openSettings(page, 1280);
+  await openSettings(page, 1280, false);
   await page.getByTestId("system-tab-modal-promote-settings").click();
   const row = page.getByTestId("tab-settings-settings");
   await expect(row).toBeVisible();

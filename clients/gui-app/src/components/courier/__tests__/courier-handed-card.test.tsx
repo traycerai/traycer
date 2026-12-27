@@ -1,5 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
 import { cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -90,13 +91,15 @@ function draw(
   const task = __getOpenEpicRegistryForTests().peek(TASK);
   if (task === null) throw new Error("the task is not open");
   const { container } = render(
-    <EpicSessionContext value={task}>
-      <MobileTileOpenTargetContext value={place.mobileTarget}>
-        <TriggerProposalContext value={place.session}>
-          <CourierConnectorLine segmentId="segment-1" line={line} />
-        </TriggerProposalContext>
-      </MobileTileOpenTargetContext>
-    </EpicSessionContext>,
+    <QueryClientProvider client={new QueryClient()}>
+      <EpicSessionContext value={task}>
+        <MobileTileOpenTargetContext value={place.mobileTarget}>
+          <TriggerProposalContext value={place.session}>
+            <CourierConnectorLine segmentId="segment-1" line={line} />
+          </TriggerProposalContext>
+        </MobileTileOpenTargetContext>
+      </EpicSessionContext>
+    </QueryClientProvider>,
   );
   return container.textContent;
 }

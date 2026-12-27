@@ -56,14 +56,6 @@ import "./whats-new.css";
 const LIGHTING_MS = 3_000;
 /** How long a floor is dark for somebody new, whose light needs no press. */
 const DARK_MS = 1_300;
-/** And for somebody upgrading, once they have turned the first light on. */
-const VERSION_1_MS = 3_200;
-/**
- * After a light came on by itself, the way on comes back this much later, with
- * the first of what the floor shows. A press until then was meant for the light.
- * `.whats-new-go[data-returns]` fades it in over the same time.
- */
-const WAY_ON_RETURNS_MS = 2_000;
 
 const ownsArrows = (target: EventTarget | null): boolean =>
   target instanceof Element &&
@@ -106,17 +98,15 @@ export function WhatsNewPage(): ReactNode {
   const [step, setStep] = useState<TourStep>(progress.stop ?? "intro");
   /** -1 off the way up. */
   const at = stops.indexOf(step);
-  /** The light of the floor in view, and whether anybody turned it on. */
-  const [light, setLight] = useState<"off" | "pressed" | "itself">("off");
-  const lamp = light !== "off";
+  /**
+   * The light of the floor in view. Somebody upgrading turns each one on
+   * themselves: only they know when they have read what version 1 did.
+   */
+  const [lamp, setLamp] = useState(false);
   const [own] = useState(() => (opening === "from-v1" ? openChats() : []));
   /** The last screen's bot maker: all of it for somebody new, else on request. */
   const [making, setMaking] = useState(opening === "new");
   const dressed = useRef(false);
-  /** Turned on once by hand, the light comes on by itself on later floors. */
-  const lightsFollow = useRef(false);
-  const lightTimer = useRef(0);
-  const litByItselfAt = useRef(0);
   const rootRef = useRef<HTMLElement | null>(null);
   const floor = floorOf(step);
   /** The floor in view still shows version 1. */
@@ -134,7 +124,9 @@ export function WhatsNewPage(): ReactNode {
   }, [setTourOpen, setDrawn]);
 
   const goTo = (next: TourStep): void => {
-    setLight("off");
+    // The floor in view keeps its light.
+    if (next === step) return;
+    setLamp(false);
     if (next === "end" && at >= 0 && floor !== null && !calm) {
       setStep("lighting");
       return;
@@ -144,18 +136,11 @@ export function WhatsNewPage(): ReactNode {
     }
     setStep(next);
   };
-  const pressLamp = (on: boolean): void => {
-    window.clearTimeout(lightTimer.current);
-    lightsFollow.current = true;
-    setLight(on ? "pressed" : "off");
-  };
   const goOn = (): void => {
     if (inVersion1) {
-      pressLamp(true);
+      setLamp(true);
       return;
     }
-    const litFor = performance.now() - litByItselfAt.current;
-    if (light === "itself" && litFor < WAY_ON_RETURNS_MS) return;
     goTo(at < 0 ? "end" : stops[at + 1]);
   };
   const leave = (): void => {
@@ -170,22 +155,9 @@ export function WhatsNewPage(): ReactNode {
     return () => window.clearTimeout(timer);
   }, [step]);
   useEffect(() => {
-    if (floor === null) return;
-    if (opening === "from-v1" && (calm || !lightsFollow.current)) return;
-    const dark = opening === "new" ? DARK_MS : VERSION_1_MS;
-    lightTimer.current = window.setTimeout(
-      () => {
-        // Somebody new had the way on all along.
-        if (opening === "new") {
-          setLight("pressed");
-          return;
-        }
-        litByItselfAt.current = performance.now();
-        setLight("itself");
-      },
-      calm ? 0 : dark,
-    );
-    return () => window.clearTimeout(lightTimer.current);
+    if (floor === null || opening === "from-v1") return;
+    const timer = window.setTimeout(() => setLamp(true), calm ? 0 : DARK_MS);
+    return () => window.clearTimeout(timer);
   }, [floor, opening, calm]);
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
@@ -243,7 +215,7 @@ export function WhatsNewPage(): ReactNode {
             lamp={lamp}
             bot={bot}
             own={own}
-            onLamp={opening === "from-v1" ? pressLamp : null}
+            onLamp={opening === "from-v1" ? setLamp : null}
           />
         )}
         {screen === "lighting" ? null : (
@@ -285,7 +257,6 @@ export function WhatsNewPage(): ReactNode {
                 opening={opening}
                 step={step}
                 inVersion1={inVersion1}
-                returns={light === "itself"}
                 botName={bot.name}
                 onGo={goOn}
                 onStep={goTo}
@@ -409,8 +380,6 @@ function WayUp(props: {
   readonly opening: WhatsNewOpening;
   readonly step: TourStep;
   readonly inVersion1: boolean;
-  /** The next button is on its way back, after a light nobody pressed. */
-  readonly returns: boolean;
   readonly botName: string;
   readonly onGo: () => void;
   readonly onStep: (step: TourStep) => void;
@@ -422,12 +391,7 @@ function WayUp(props: {
   const aside = floor !== null && !floors.includes(floor);
   return (
     <div className="whats-new-way">
-      <button
-        type="button"
-        className="whats-new-go"
-        data-returns={props.returns ? "" : undefined}
-        onClick={props.onGo}
-      >
+      <button type="button" className="whats-new-go" onClick={props.onGo}>
         {aside
           ? `Back to ${props.botName}`
           : goLabel(step, opening, props.inVersion1)}
