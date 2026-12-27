@@ -116,13 +116,20 @@ async function scrollTo(locator: Locator, top: number): Promise<void> {
 
 async function open(
   page: Page,
-  chats: readonly SeedChat[],
+  chats: readonly SeedChat[] | null,
   width: number,
   height: number,
 ): Promise<void> {
   await page.setViewportSize({ width, height });
   await page.goto(fixture("migration-wait-names"));
   await page.getByRole("dialog").waitFor({ timeout: 40_000 });
+  if (chats === null) {
+    await expect(page.locator("[data-old-row]")).toHaveCount(0);
+    await expect(
+      page.getByRole("dialog").getByRole("heading", { name: "Before" }),
+    ).toBeVisible();
+    return;
+  }
   await answer(page, chats);
   await expect(page.locator("[data-old-row]").first()).toBeVisible();
 }
@@ -138,6 +145,34 @@ async function listFor(page: Page): Promise<Locator> {
 
 function outerFor(list: Locator): Locator {
   return list.locator("xpath=../..");
+}
+
+async function emptyWaitAreas(page: Page): Promise<{
+  readonly outer: Locator;
+  readonly list: Locator;
+}> {
+  const areas = page.getByRole("dialog").locator("div.overflow-y-auto");
+  await expect(areas).toHaveCount(2);
+  return { outer: areas.nth(0), list: areas.nth(1) };
+}
+
+async function scrollGreyShapes(list: Locator, outer: Locator): Promise<void> {
+  const listMax = await list.evaluate(
+    (element) => element.scrollHeight - element.clientHeight,
+  );
+  const outerMax = await outer.evaluate(
+    (element) => element.scrollHeight - element.clientHeight,
+  );
+  expect(listMax).toBeGreaterThan(0);
+  expect(outerMax).toBeGreaterThan(0);
+  await scrollTo(list, Math.min(80, listMax));
+  await scrollTo(outer, outerMax);
+  await expect
+    .poll(() => list.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(0);
+  await expect
+    .poll(() => outer.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(0);
 }
 
 async function firstVisibleRow(
@@ -455,4 +490,111 @@ test("The lesson does not scroll back to a chat that was lit earlier", async ({
   await expect(page.getByRole("heading", { name: "Now" })).toBeVisible();
   await expect(selected).toHaveAttribute("aria-pressed", "true");
   await expectSamePlace(list, outer, initial);
+});
+
+test("A chat lit near the end does not pull the list back", async ({
+  page,
+}) => {
+  const chats = [
+    ...chatsForCount(48),
+    {
+      id: "late",
+      name: "Late chat",
+      parentId: "late-parent",
+      createdAt: 500,
+      archived: false,
+    },
+  ];
+  await open(page, chats, 1440, 900);
+  const list = await listFor(page);
+  const outer = outerFor(list);
+  const listEnd = await list.evaluate(
+    (element) => element.scrollHeight - element.clientHeight,
+  );
+  await scrollTo(list, listEnd);
+  const lateChat = page
+    .getByRole("group", { name: "Before" })
+    .getByRole("button", { name: "Late chat", exact: true });
+  await lateChat.click();
+  await expect(lateChat).toHaveAttribute("aria-pressed", "true");
+  await scrollTo(list, 0);
+  const initial = await firstVisibleRow(list, outer);
+  const initialScrollTop = await list.evaluate((element) => element.scrollTop);
+
+  const parentAndLate = [
+    ...chats,
+    {
+      id: "late-parent",
+      name: "Late parent",
+      parentId: null,
+      createdAt: 490,
+      archived: false,
+    },
+  ];
+  await answer(page, parentAndLate);
+  await expect(
+    page.getByRole("button", { name: "Late parent", exact: true }),
+  ).toHaveCount(2);
+  await expectSamePlace(list, outer, initial);
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(
+    initialScrollTop,
+  );
+});
+
+test("The lesson starts at its first chat after grey shapes were scrolled", async ({
+  page,
+}) => {
+  const chats = chatsForCount(9);
+  await open(page, null, 1024, 480);
+  const { list, outer } = await emptyWaitAreas(page);
+  await scrollGreyShapes(list, outer);
+
+  await showLesson(page, chats);
+  await expect(page.getByRole("heading", { name: "Now" })).toBeVisible();
+  const lessonList = await listFor(page);
+  const lessonOuter = outerFor(lessonList);
+  expect(await lessonList.evaluate((element) => element.scrollTop)).toBe(0);
+  expect(await lessonOuter.evaluate((element) => element.scrollTop)).toBe(0);
+  expect((await firstVisibleRow(lessonList, lessonOuter)).id).toBe("n0");
+});
+
+test("The first names start at the first chat after grey shapes were scrolled", async ({
+  page,
+}) => {
+  await open(page, null, 1024, 480);
+  const { list, outer } = await emptyWaitAreas(page);
+  await scrollGreyShapes(list, outer);
+
+  const chats = chatsForCount(9);
+  await answer(page, chats);
+  await expect(page.locator('[data-old-row="n0"]')).toHaveCount(1);
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(0);
+});
+
+test("The place of the names outlasts an empty answer", async ({ page }) => {
+  const chats = chatsForCount(48);
+  await open(page, chats, 1024, 480);
+  const list = await listFor(page);
+  const outer = outerFor(list);
+  await scrollTo(list, 613);
+  await scrollTo(outer, 60);
+  const initial = await firstVisibleRow(list, outer);
+
+  await answer(page, []);
+  await expect(page.locator("[data-old-row]")).toHaveCount(0);
+  const emptyAreas = await emptyWaitAreas(page);
+  await scrollGreyShapes(emptyAreas.list, emptyAreas.outer);
+
+  await answer(page, chats);
+  await expect(page.locator("[data-old-row]").first()).toBeVisible();
+  await expectSamePlace(list, outer, initial);
+
+  await answer(page, []);
+  await expect(page.locator("[data-old-row]")).toHaveCount(0);
+  await scrollGreyShapes(emptyAreas.list, emptyAreas.outer);
+  await showLesson(page, chats);
+  await expect(page.getByRole("heading", { name: "Now" })).toBeVisible();
+  const lessonList = await listFor(page);
+  const lessonOuter = outerFor(lessonList);
+  await expectSamePlace(lessonList, lessonOuter, initial);
 });

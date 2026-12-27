@@ -149,11 +149,15 @@ function answer(chats: readonly SeedChat[]): void {
     chats: chats.map(cloudRow),
   });
   setAnswer({
-    status: "success",
     error: null,
+    errorUpdateCount: 0,
     data: {
       ...response,
-      askedIn: handle.store.getState().ingestFenceIdentity,
+      lastRead: {
+        chats: response.chats,
+        askedIn: handle.store.getState().ingestFenceIdentity,
+        failuresBefore: 0,
+      },
     },
   });
 }
@@ -175,11 +179,15 @@ const messengerFactory = createFixtureMessengerFactory({
 
 export function Page(): ReactNode {
   const [cloudChats, setCloudChats] = useState<CloudChatListAnswer>({
-    status: "success",
     error: null,
+    errorUpdateCount: 0,
     data: {
       chats: [],
-      askedIn: handle.store.getState().ingestFenceIdentity,
+      lastRead: {
+        chats: [],
+        askedIn: handle.store.getState().ingestFenceIdentity,
+        failuresBefore: 0,
+      },
     },
   });
   useEffect(() => {
