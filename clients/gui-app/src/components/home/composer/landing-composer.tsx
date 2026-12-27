@@ -131,6 +131,7 @@ import {
   catalogSettledFor,
   chipModelName,
   runHistoryOverride,
+  type ComposerToolbarState,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
@@ -504,8 +505,11 @@ function landingRunOwnerIsCurrent(
 }
 
 interface DraftSettingsEdit {
+  readonly hostId: string | null;
+  readonly seed: ChatRunSettings | null;
+  readonly unresolvedBox: symbol | null;
   readonly draftId: string;
-  readonly forked: boolean;
+  readonly fork: "source" | "transferring" | "claimed";
   readonly key: string;
   readonly owner: string;
   readonly lifetime: AccountWriteLifetime;
@@ -515,16 +519,54 @@ interface DraftSettingsEdit {
 // a remount. A restored or mirrored copy has no pending save in this window.
 const draftSettingsEdits = new WeakMap<JsonContent, DraftSettingsEdit>();
 
+function confirmedDraftModel(
+  state: ComposerToolbarState,
+  hostId: string | null,
+) {
+  return (
+    catalogSettledFor(state, hostId) &&
+    state.selectionCatalogConfirmed &&
+    state.values.selection.harnessId === state.selection.harnessId &&
+    !state.pendingSettingsEmit &&
+    state.sandboxRunTarget === null
+  );
+}
+
+function pendingDraftEdit(
+  content: JsonContent,
+  draftId: string | null,
+  key: string | null,
+  owner: string | null | undefined,
+) {
+  const edit = draftSettingsEdits.get(content);
+  return edit &&
+    edit.draftId === draftId &&
+    edit.key === key &&
+    edit.owner === owner &&
+    accountWriteLifetimeCurrent(edit.lifetime)
+    ? edit
+    : null;
+}
+
+function draftSettingsAfterAccount(
+  edit: DraftSettingsEdit,
+  toolbar: ComposerToolbarState,
+): ChatRunSettings | null {
+  if (edit.unresolvedBox || !edit.seed) return buildChatRunSettings(toolbar);
+  if (edit.seed.harnessId !== toolbar.selection.harnessId) return null;
+  return { ...edit.seed, profileId: toolbar.selection.profileId };
+}
+
 function forkWithDraftSettings(sourceId: string): string | null {
   const nextId = forkLandingDraftInPlace(sourceId);
   const row = findLandingDraft(nextId);
   if (row) {
     const edit = draftSettingsEdits.get(row.content);
-    if (edit?.draftId === sourceId && !edit.forked)
+    if (edit?.draftId === sourceId && edit.fork === "source")
       draftSettingsEdits.set(row.content, {
         ...edit,
         draftId: row.id,
-        forked: true,
+        fork: "transferring",
       });
   }
   return nextId;
@@ -533,6 +575,7 @@ function forkWithDraftSettings(sourceId: string): string | null {
 /** Only this window's edit can seed a desktop draft. Opening a replica,
  * the terminal, or a draft in another window never starts a write. */
 function useRememberDraftSettings(input: {
+  readonly settingsSeed: ChatRunSettings | null;
   readonly toolbarStore: ComposerToolbarStore;
   readonly draftId: string | null;
   readonly accountId: string | null | undefined;
@@ -550,12 +593,7 @@ function useRememberDraftSettings(input: {
   const settled = useStore(
     toolbarStore,
     (state) =>
-      catalogSettledFor(state, hostId) &&
-      state.selectionCatalogConfirmed &&
-      state.values.selection.harnessId === state.selection.harnessId &&
-      !state.accountValidationPending &&
-      !state.pendingSettingsEmit &&
-      state.sandboxRunTarget === null,
+      confirmedDraftModel(state, hostId) && !state.accountValidationPending,
   );
   const save = useCallback(
     (pending: DraftSettingsEdit, content: JsonContent) => {
@@ -569,7 +607,10 @@ function useRememberDraftSettings(input: {
       )
         return;
       const toolbar = toolbarStore.getState();
-      if (toolbar.accountChosen || !catalogSettledFor(toolbar, hostId)) return;
+      if (toolbar.accountChosen || !confirmedDraftModel(toolbar, hostId))
+        return;
+      const settings = draftSettingsAfterAccount(pending, toolbar);
+      if (!settings) return;
       const row = findLandingDraft(pending.draftId);
       if (!row || row.closed || (row.runSettingsKey ?? row.id) !== pending.key)
         return;
@@ -578,7 +619,7 @@ function useRememberDraftSettings(input: {
       useComposerRunSettingsStore
         .getState()
         .setLandingDraftRunSelection(pending.key, {
-          settings: buildChatRunSettings(toolbar),
+          settings,
           followsDefault: true,
           onlyIfMissing: true,
         });
@@ -586,10 +627,35 @@ function useRememberDraftSettings(input: {
     [ready, settled, installed, hostId, accountId, toolbarStore],
   );
 
+  // Only an immediate fork may take over an unsettled model. Its layout
+  // effect runs before the old box's passive cleanup. If the person left
+  // instead, nothing claims the edit and the old box discards it.
+  const [box] = useState(() => Symbol());
+  const unresolved = useRef<JsonContent | null>(null);
+  useEffect(
+    () => () => {
+      const held = unresolved.current;
+      if (held && draftSettingsEdits.get(held)?.unresolvedBox === box)
+        draftSettingsEdits.delete(held);
+    },
+    [box],
+  );
+
+  const { content, settingsSeed } = input;
   useLayoutEffect(() => {
-    const edit = draftSettingsEdits.get(input.content);
-    if (edit && edit.draftId === draftId) save(edit, input.content);
-  }, [input.content, draftId, save]);
+    const edit = draftSettingsEdits.get(content);
+    if (!edit || edit.draftId !== draftId) return;
+    if (edit.unresolvedBox && edit.unresolvedBox !== box) {
+      if (edit.fork !== "transferring") return;
+      unresolved.current = content;
+      draftSettingsEdits.set(content, {
+        ...edit,
+        fork: "claimed",
+        unresolvedBox: box,
+      });
+    }
+    save(edit, content);
+  }, [box, content, draftId, save]);
 
   return useCallback(
     (id: string, content: JsonContent) => {
@@ -601,19 +667,26 @@ function useRememberDraftSettings(input: {
         installedAccountPreferences() === null
           ? captureStagedHandoffLifetime()
           : captureAccountWriteLifetime();
-      const pending = {
+      const toolbar = toolbarStore.getState();
+      const confirmed = confirmedDraftModel(toolbar, hostId);
+      const pending: DraftSettingsEdit = {
+        // Freeze the visible choices now. Only the account may arrive later.
+        seed: confirmed ? buildChatRunSettings(toolbar) : settingsSeed,
+        unresolvedBox: confirmed ? null : box,
+        hostId,
         draftId: id,
-        forked: false,
+        fork: "source",
         key: row.runSettingsKey ?? id,
         owner: accountId,
         lifetime,
       };
       // A foreign draft forks and can remount synchronously in noteEdit.
       // Save the displayed selection before losing this toolbar.
+      unresolved.current = confirmed ? null : content;
       draftSettingsEdits.set(content, pending);
       if (landingRowIsForeign(row)) save(pending, content);
     },
-    [accountId, save],
+    [accountId, box, save, toolbarStore, hostId, settingsSeed],
   );
 }
 
@@ -961,6 +1034,7 @@ export function LandingComposer(props: LandingComposerProps) {
 }
 
 interface LandingEditMark {
+  readonly settingsKey: string | null;
   readonly generation: number;
   readonly content: LandingDraftTab["content"] | null;
   readonly settings: LandingDraftTab["settings"] | null;
@@ -975,6 +1049,7 @@ function landingEditMarkOf(
   const draft =
     draftId === null ? undefined : drafts.find((entry) => entry.id === draftId);
   return {
+    settingsKey: draft?.runSettingsKey ?? draftId,
     generation: draft?.generation ?? 0,
     content: draft?.content ?? null,
     settings: draft?.settings ?? null,
@@ -1418,16 +1493,34 @@ function ComputerLandingComposer(
   const { composerSurfaceKey } = props;
   const windowSurfaceKey = useComposerSurfaceHostKey();
   useLandingReturnedSandbox(composerSurfaceKey, draftId, activityEnabled);
-  const settingsSeed = useMemo(
-    () =>
-      unboundSettings ??
-      landingComposerSettingsSeedForDraft(
-        draftId,
-        props.initialSettings,
-        globalLastRunSettings,
-      ),
-    [globalLastRunSettings, draftId, props.initialSettings, unboundSettings],
+  const pendingEdit = pendingDraftEdit(
+    runtimeState.content,
+    draftId,
+    landingEditMark.settingsKey,
+    seedAccountId,
   );
+  const settingsSeed = useMemo(() => {
+    if (unboundSettings) return unboundSettings;
+    if (pendingEdit && !props.initialSettings) {
+      // A different computer supplies its own default account.
+      const { seed } = pendingEdit;
+      return seed && pendingEdit.hostId !== activeHostId
+        ? { ...seed, profileId: null }
+        : seed;
+    }
+    return landingComposerSettingsSeedForDraft(
+      draftId,
+      props.initialSettings,
+      globalLastRunSettings,
+    );
+  }, [
+    activeHostId,
+    draftId,
+    globalLastRunSettings,
+    pendingEdit,
+    props.initialSettings,
+    unboundSettings,
+  ]);
   // A draft's saved profile can outlive that account. Validate the fallback
   // against the placement host once its catalogue is available.
   const ultracodeCarried = useUltracodeCarrierSupported(
@@ -1525,6 +1618,7 @@ function ComputerLandingComposer(
 
   const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
   const rememberOnEdit = useRememberDraftSettings({
+    settingsSeed,
     toolbarStore,
     draftId,
     accountId: seedAccountId,
