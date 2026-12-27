@@ -250,6 +250,7 @@ type Turn = {
   inputs: ReadonlyMap<number, Inputs>;
   stopped: boolean;
   homed: boolean;
+  plainBatch?: boolean;
   finished: boolean;
 };
 
@@ -357,6 +358,31 @@ function finishedInput(
   );
 }
 
+function plainOutsideBatch(
+  starter: string | undefined,
+  blocks: readonly OpenContentBlock[],
+  lookup: Lookup,
+): boolean {
+  function ordinary(id: string) {
+    const row = lookup.messagesById.get(id);
+    return (
+      row?.role === "user" &&
+      row.message.kind === "external" &&
+      !row.message.webhook &&
+      fromOutside(row)
+    );
+  }
+  return (
+    starter !== undefined &&
+    ordinary(starter) &&
+    blocks.every((block) =>
+      block.type === "steer"
+        ? ordinary(block.messageId)
+        : isOutsideProse(block) && !block.answersEvent && !block.externalReply,
+    )
+  );
+}
+
 function turnOf(source: Slice, lookup: Lookup): Turn {
   const events = source.decoratingEventIds
     .map((id) => lookup.eventsById.get(id))
@@ -395,6 +421,7 @@ function turnOf(source: Slice, lookup: Lookup): Turn {
   return {
     inputs,
     finished,
+    plainBatch: plainOutsideBatch(initial.target, blocks, lookup),
     homed: sliceBlockIndicesHomedToCards(plan, blocks).size > 0,
     stopped,
   };
@@ -463,8 +490,14 @@ function workOf(
       if (block.type === "text") {
         if (isOutsideProse(block)) {
           const target = block.answersEvent?.messageId ?? inputs.target;
-          if (source.split || !target || target !== inputs.target) mixed = true;
-          else if (turn.finished) unpostedWords = true;
+          // After a second ordinary input, unstamped words have no single
+          // addressee. Only the first slice can show an unposted draft.
+          if (
+            !turn.plainBatch &&
+            (source.split || !target || target !== inputs.target)
+          )
+            mixed = true;
+          else if (target && turn.finished) unpostedWords = true;
         }
       } else if (focusedWorkDraws(block)) visibleInFocused = true;
       at ??= time;

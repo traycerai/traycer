@@ -51,7 +51,7 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 16;
+export const BOTS_VIEW_RULE_VERSION = 17;
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 

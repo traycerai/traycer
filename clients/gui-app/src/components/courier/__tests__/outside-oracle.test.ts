@@ -656,3 +656,75 @@ it("retracts an unposted draft when another turn posts its answer", () => {
   compare(skeleton, rendered, true, 0);
   compare(skeleton, rendered, false, 0);
 });
+
+it("indexes ten Discord arrivals steered into one turn without loading their text", () => {
+  const store = new RowFoldStore("chat");
+  const start = midnight + 2_000;
+  for (let i = 0; i < 10; i++) {
+    const at = start + i * 1000;
+    const id = "ask-" + i;
+    const arrival = outsideRow({ ...priya(id, at), provider: "discord" });
+    if (arrival.message.kind !== "external")
+      throw new Error("Expected an outside message");
+    const text = words("draft-" + i, at + 500, null);
+    const assistant = turn(
+      "batch",
+      start + 1,
+      i === 0 ? [text] : [steer(id, at), text],
+    );
+    store.apply({
+      upserts: [
+        { ...arrival, message: { ...arrival.message, replyable: false } },
+        { ...assistant, messageId: "response-" + i, timestamp: at + 501 },
+      ],
+      removes: [],
+      events: i === 0 ? [event("turn.started", "batch", id, start + 1)] : [],
+      activeTurnId: "batch",
+    });
+  }
+  store.apply({
+    upserts: [],
+    removes: [],
+    events: [event("turn.completed", "batch", null, start + 10000)],
+    activeTurnId: null,
+  });
+  const input = store.projectionInput();
+  const skeleton = buildRowSkeleton(input, transcriptPreviewProjection, null);
+  expect(store.declines).toEqual([]);
+  expect(store.skeletonSorted()).toEqual(skeleton);
+  const assistant = skeleton.filter((row) => row.role === "assistant");
+  expect(assistant.map((row) => row.outside?.kind)).toEqual(
+    Array(10).fill("work"),
+  );
+  expect(assistant[0].outside).toMatchObject({
+    target: "ask-0",
+    proseOnly: true,
+  });
+  for (const row of assistant.slice(1)) {
+    expect(row.outside).toMatchObject({ workerOnly: true });
+    expect(row.outside).not.toHaveProperty("target");
+  }
+  const rendered = renderHook(() =>
+    useRenderedMessages(
+      renderedInput(input.messages, { events: input.events, activeTurn: null }),
+      DISPLAY,
+    ),
+  ).result.current;
+  const { classes } = focusedRowClasses(
+    projectTranscriptRows(input),
+    input.messages,
+    input.events,
+    null,
+  );
+  const focused = compare(
+    skeleton.map((entry, i) => ({ ...entry, focusedClass: classes[i] })),
+    rendered,
+    true,
+    0,
+  );
+  const worker = compare(skeleton, rendered, false, 0);
+  expect(focused.rows).toHaveLength(1);
+  expect(worker.rows).toHaveLength(1);
+  expect(focused.lines).toHaveLength(1);
+  expect(worker.lines).toHaveLength(1);
+});
