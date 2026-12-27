@@ -3,8 +3,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { boxOf, fixture } from "./support/fixtures.ts";
 
 // The box a row of History opens has one height, so that neither it nor its
-// buttons move from under the pointer as texts are read and files chosen, and
-// nothing in it is drawn in a place it does not keep. The `skill-activity-box`
+// buttons (Close, and a deletion's Restore) move from under the pointer as texts
+// are read and files chosen, and nothing in it is drawn in a place it does not
+// keep. The `skill-history-box`
 // fixture mounts the real `HistoryChangeDialog` and holds every answer until
 // this spec lets it go.
 
@@ -38,12 +39,15 @@ function release(page: Page, key: string): Promise<void> {
   }, key);
 }
 
-/** Where the box is and how large, and where its Close button at the foot is. */
+/** Where the box is and how large, and where its Close and Restore buttons are. */
 async function placesOf(box: Locator) {
-  const close = box
-    .locator('[data-slot="dialog-footer"]')
-    .getByRole("button", { name: "Close" });
-  return { box: await boxOf(box), close: await boxOf(close) };
+  const buttons = await box
+    .getByRole("button", { name: /^(Close|Restore)$/ })
+    .all();
+  return {
+    box: await boxOf(box),
+    buttons: await Promise.all(buttons.map(boxOf)),
+  };
 }
 
 /** Every element in the box, and where it is drawn now. */
@@ -57,11 +61,11 @@ function drawnIn(box: Locator) {
 }
 
 for (const { what, query, window, shown } of CASES) {
-  test(`${what}: the box and its Close button stay where they are as texts are read and files chosen`, async ({
+  test(`${what}: the box and its buttons stay where they are as texts are read and files chosen`, async ({
     page,
   }) => {
     await page.setViewportSize(window);
-    await page.goto(`${fixture("skill-activity-box")}${query}`);
+    await page.goto(`${fixture("skill-history-box")}${query}`);
     const box = page.getByRole("dialog", { name: "release-notes" });
     // The spinner, by the first of its frames.
     const reading = box.locator('[aria-hidden="true"]', { hasText: "⠋" });
@@ -72,6 +76,7 @@ for (const { what, query, window, shown } of CASES) {
       Promise.all(element.getAnimations().map((each) => each.finished)),
     );
     const opened = await placesOf(box);
+    expect(opened.buttons).toHaveLength(query === "" ? 1 : 2);
     const expectUnmoved = async () => {
       expect(await placesOf(box)).toEqual(opened);
     };
