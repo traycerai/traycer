@@ -88,7 +88,11 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
-import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
+  pinProfile,
+  removedEntry,
+} from "@/components/providers/__tests__/profile-pin-fixtures";
 
 import {
   createMessageSessionHarness,
@@ -305,17 +309,17 @@ import {
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { NO_FILES } from "@/lib/composer/message-files";
 
-async function mountWithCodexCatalog(
-  send: Partial<PendingSandboxSend>,
+import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
+import { DEFAULT_ACCOUNT_SETTLE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
+
+function codexCatalogClient(
   listHarnesses: () =>
     | Promise<ListGuiHarnessesResponse>
     | ListGuiHarnessesResponse,
   listProviders: (
     params: RequestOfMethod<HostRpcRegistry, "providers.list">,
   ) => Promise<ProvidersListResponse> | ProvidersListResponse,
-): Promise<MockHostMessenger<HostRpcRegistry>> {
-  seed({ ...SEEDED, send });
-  answerHost(SANDBOX_HOST, CODEX_READY);
+) {
   const invalidationClient = new QueryClient();
   onTestFinished(() => invalidationClient.clear());
   let requestId = 0;
@@ -346,6 +350,24 @@ async function mountWithCodexCatalog(
     }),
   );
   const client = spine.createRequester(endpoint);
+  return { client, messenger };
+}
+
+async function mountWithCodexCatalog(
+  send: Partial<PendingSandboxSend>,
+  listHarnesses: () =>
+    | Promise<ListGuiHarnessesResponse>
+    | ListGuiHarnessesResponse,
+  listProviders: (
+    params: RequestOfMethod<HostRpcRegistry, "providers.list">,
+  ) => Promise<ProvidersListResponse> | ProvidersListResponse,
+): Promise<MockHostMessenger<HostRpcRegistry>> {
+  seed({ ...SEEDED, send });
+  answerHost(SANDBOX_HOST, CODEX_READY);
+  const { client, messenger } = codexCatalogClient(
+    listHarnesses,
+    listProviders,
+  );
   const resolveClient = hostClients.useHostClientForHostId;
   const byHost = vi
     .spyOn(hostClients, "useHostClientForHostId")
@@ -1418,6 +1440,269 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       vi.useRealTimers();
     }
   });
+
+  it("stops refreshing the named account on provider changes after the message wait expires", async () => {
+    vi.useFakeTimers();
+    const queries = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    try {
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "providers.list": { major: 10, minor: 24 },
+      });
+      const pending = codexOnlyAccounts(false, true);
+      const read = vi.fn(() => pending);
+      const { client } = codexCatalogClient(() => codexCatalog(true), read);
+      const { result, unmount } = renderHook(
+        () =>
+          useFirstMessageDefaultProfileId({
+            requestId: SEND_ID,
+            active: true,
+            client,
+            hostId: SANDBOX_HOST,
+            harnessId: "codex",
+            profileId: "work",
+            accountFollowsDefault: true,
+            providers: pending,
+            providerUpdatedAt: Date.now(),
+            harnesses: CODEX_READY.harnesses,
+            catalogUpdatedAt: 0,
+          }),
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={queries}>
+              {children}
+            </QueryClientProvider>
+          ),
+        },
+      );
+      await advanceReadinessClock(100);
+      expect(result.current.waiting).toBe(true);
+      await act(async () => {
+        await queries.invalidateQueries();
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+      await advanceReadinessClock(DEFAULT_ACCOUNT_SETTLE_WAIT_MS - 100);
+      expect(result.current.waiting).toBe(false);
+      await act(async () => {
+        await queries.invalidateQueries();
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+      unmount();
+    } finally {
+      queries.clear();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    "same account",
+    "checking sign-in",
+    "signed out",
+    "later choice",
+    "disabled",
+    "removed",
+  ] as const)(
+    "checks the named folder beside a held full list (%s)",
+    async (choice) => {
+      vi.useFakeTimers();
+      const memory = useComposerHarnessMemoryStore.getState();
+      try {
+        recordNegotiatedHostManifest(SANDBOX_HOST, {
+          "epic.createChat": { major: 1, minor: 2 },
+          "providers.list": { major: 10, minor: 24 },
+        });
+        const full = deferred<ProvidersListResponse>();
+        const named = deferred<ProvidersListResponse>();
+        const checking = choice === "checking sign-in";
+        const pending = codexOnlyAccounts(checking, true);
+        const admitted = { kind: "admitted", bindingVersion: 1 } as const;
+        const first = checking
+          ? {
+              ...pending,
+              providers: pending.providers.map((row) => ({
+                ...row,
+                profiles: row.profiles.map((profile) => ({
+                  ...profile,
+                  presence: admitted,
+                })),
+              })),
+            }
+          : pending;
+        let fullReads = 0;
+        let namedReads = 0;
+        await mountWithCodexCatalog(
+          {
+            accountFollowsDefault: true,
+            settings: { ...PICKED_SETTINGS, profileId: "work" },
+          },
+          () => ({
+            harnesses: [
+              ...CODEX_READY.harnesses,
+              harnessRow("traycer", { enabled: true, available: true }),
+            ],
+          }),
+          (params) => {
+            if ("onlyProvider" in params && params.onlyProvider === "codex") {
+              namedReads += 1;
+              return namedReads === 1 ? first : named.promise;
+            }
+            fullReads += 1;
+            return fullReads === 1 ? first : full.promise;
+          },
+        );
+        await advanceReadinessClock(100);
+        expect(createChatCalls()).toEqual([]);
+        await advanceReadinessClock(2_000);
+        expect(fullReads).toBe(2);
+        if (choice === "later choice")
+          act(() => memory.recordExplicitProfilePick("codex", "other"));
+        const ready: ProvidersListResponse = {
+          ...first,
+          providers: first.providers.map((row) => ({
+            ...row,
+            authPending: false,
+            profiles: [{ ...WORK_PROFILE, presence: admitted }],
+          })),
+        };
+        const other = { ...WORK_PROFILE, profileId: "other" };
+        const alternate = {
+          ...ready,
+          providers: ready.providers.map((row) => ({
+            ...row,
+            profiles: [other],
+          })),
+        };
+        if (choice === "signed out") {
+          named.resolve({
+            ...ready,
+            providers: ready.providers.map((row) => ({
+              ...row,
+              profiles: row.profiles.map((profile) => ({
+                ...profile,
+                auth: { ...profile.auth, status: "unauthenticated" as const },
+              })),
+            })),
+          });
+        } else if (choice === "removed") {
+          named.resolve({
+            ...alternate,
+            removedProfiles: [
+              removedEntry({
+                providerId: "codex",
+                profileId: "work",
+                aliases: [],
+              }),
+            ],
+          });
+        } else if (choice === "disabled") {
+          named.resolve({
+            ...ready,
+            providers: ready.providers.map((row) => ({
+              ...row,
+              profiles: [{ ...WORK_PROFILE, enabled: false }, other],
+            })),
+          });
+        } else {
+          named.resolve(ready);
+        }
+        await advanceReadinessClock(10);
+        if (choice === "same account" || checking) {
+          expect(createChatCalls()).toMatchObject([
+            {
+              issueGuarded: true,
+              input: {
+                settings: { profileId: "work" },
+                initialMessage: { settings: { profileId: "work" } },
+              },
+            },
+          ]);
+        } else {
+          expect(createChatCalls()).toEqual([]);
+        }
+        expect(namedReads).toBe(2);
+        full.resolve(
+          choice === "disabled" || choice === "removed"
+            ? alternate
+            : {
+                ...ready,
+                providers: ready.providers.map((row) => ({
+                  ...row,
+                  profiles: [WORK_PROFILE, other],
+                })),
+              },
+        );
+        await advanceReadinessClock(10);
+        const expected =
+          choice === "same account" || checking || choice === "signed out"
+            ? "work"
+            : "other";
+        expect(createChatCalls()).toMatchObject([
+          {
+            input: {
+              settings: { profileId: expected },
+              initialMessage: { settings: { profileId: expected } },
+            },
+          },
+        ]);
+      } finally {
+        act(() => {
+          useComposerHarnessMemoryStore.setState({
+            lastExplicitProfileByHarness: memory.lastExplicitProfileByHarness,
+          });
+        });
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([0, 100])(
+    "keeps the full list when it answers %i ms after the ready scoped row",
+    async (lag) => {
+      vi.useFakeTimers();
+      try {
+        recordNegotiatedHostManifest(SANDBOX_HOST, {
+          "epic.createChat": { major: 1, minor: 2 },
+          "providers.list": { major: 10, minor: 24 },
+        });
+        const catalog = deferred<ListGuiHarnessesResponse>();
+        const full = deferred<ProvidersListResponse>();
+        const nextFull = deferred<ProvidersListResponse>();
+        let reads = 0;
+        await mountWithCodexCatalog(
+          {
+            accountFollowsDefault: true,
+            settings: { ...PICKED_SETTINGS, profileId: "work" },
+          },
+          () => catalog.promise,
+          (params) => {
+            if ("onlyProvider" in params && params.onlyProvider === "codex")
+              return codexOnlyAccounts(false, false);
+            reads += 1;
+            return reads === 1 ? full.promise : nextFull.promise;
+          },
+        );
+        await advanceReadinessClock(lag);
+        full.resolve(codexOnlyAccounts(false, true));
+        await advanceReadinessClock(100);
+        catalog.resolve({
+          harnesses: [
+            ...CODEX_READY.harnesses,
+            harnessRow("traycer", { enabled: true, available: true }),
+          ],
+        });
+        await advanceReadinessClock(100);
+        expect(createChatCalls()).toEqual([]);
+        await advanceReadinessClock(2_100);
+        expect(createChatCalls()).toMatchObject([
+          { input: { settings: { profileId: "work" } } },
+        ]);
+        nextFull.resolve(codexOnlyAccounts(false, false));
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("uses Codex's filtered provider row without waiting for the full list", async () => {
     vi.useFakeTimers();
