@@ -558,6 +558,7 @@ function MessageForm(props: {
       ) : null}
       <DialogFooter className="flex-row items-center">
         <PermissionsPicker
+          triggerLayout="dialog"
           value={step.permission}
           disabled={sending}
           onChange={step.onPermission}
