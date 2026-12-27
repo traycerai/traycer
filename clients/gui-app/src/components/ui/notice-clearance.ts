@@ -1,3 +1,5 @@
+import type { ToasterAnchor } from "@/components/ui/toaster-anchor";
+
 /**
  * What the app's notices stay above while it is on screen: the buttons at the
  * foot of a window or a list, which a notice in its corner would lie over and
@@ -15,6 +17,18 @@ const NOTICE_FILLS_UP_TO = 600;
 const NOTICE_REACH = 160;
 /** Between what is kept clear and the notice over it. */
 const GAP = 8;
+
+/** From where to where the notices at `anchor` stand across the window; nothing for those at its top. */
+function noticeSpan(anchor: ToasterAnchor): readonly [number, number] {
+  const { innerWidth } = window;
+  if (anchor.startsWith("top")) return [0, 0];
+  if (innerWidth <= NOTICE_FILLS_UP_TO) return [0, innerWidth];
+  const room = innerWidth - NOTICE_WIDTH;
+  if (anchor === "bottom-left")
+    return [NOTICE_EDGE, NOTICE_EDGE + NOTICE_WIDTH];
+  if (anchor === "bottom-center") return [room / 2, room / 2 + NOTICE_WIDTH];
+  return [room - NOTICE_EDGE, innerWidth - NOTICE_EDGE];
+}
 
 /** A ref for what the notices stay above. */
 export function keepNoticesAbove(
@@ -55,15 +69,13 @@ export function subscribeNoticeLift(listener: () => void): () => void {
   };
 }
 
-/** How far from the window's bottom the notices have to stand; null for where they stand anyway. */
-export function noticeLift(): number | null {
-  const left =
-    window.innerWidth <= NOTICE_FILLS_UP_TO
-      ? 0
-      : window.innerWidth - NOTICE_EDGE - NOTICE_WIDTH;
+/** How far from the window's bottom the notices at `anchor` have to stand; null for where they stand anyway. */
+export function noticeLift(anchor: ToasterAnchor): number | null {
+  const [from, to] = noticeSpan(anchor);
   const lifts = [...kept].flatMap((element) => {
-    const { top, right, bottom } = element.getBoundingClientRect();
-    const clear = right <= left || bottom <= window.innerHeight - NOTICE_REACH;
+    const { top, right, bottom, left } = element.getBoundingClientRect();
+    const beside = right <= from || left >= to;
+    const clear = beside || bottom <= window.innerHeight - NOTICE_REACH;
     return clear || bottom <= top
       ? []
       : [Math.round(window.innerHeight - top + GAP)];

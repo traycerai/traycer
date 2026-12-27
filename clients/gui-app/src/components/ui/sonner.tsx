@@ -147,7 +147,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   const mobileApp = isMobileApp();
   const lift = useSyncExternalStore(
     subscribeNoticeLift,
-    noticeLift,
+    () => noticeLift(anchor),
     () => null,
   );
   // The phone app's stand at the top, clear of any foot.
