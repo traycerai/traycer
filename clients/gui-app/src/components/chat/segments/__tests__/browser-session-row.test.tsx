@@ -16,6 +16,14 @@ const mocks = vi.hoisted(() => ({
   openTile: vi.fn<(intent: TileOpenIntent) => void>(),
   sessionsState: null as BrowserSessionsState | null,
   reachability: null as HostReachability | null,
+  ownerKind: "team" as "team" | "user" | null,
+}));
+
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId === HOST_ID
+      ? { owner: mocks.ownerKind === null ? null : { kind: mocks.ownerKind } }
+      : null,
 }));
 
 // The row reads its container through the session handle (an Epic here);
@@ -157,6 +165,7 @@ function isDisabled(element: HTMLElement): boolean {
 describe("<BrowserSessionRow />", () => {
   afterEach(() => {
     cleanup();
+    mocks.ownerKind = "team";
     vi.clearAllMocks();
   });
 
@@ -209,6 +218,45 @@ describe("<BrowserSessionRow />", () => {
     expect(firstOpenIntent().node).toMatchObject({
       tabId: "tab-survivor",
     });
+  });
+
+  it("keeps only the page and computer when the team inventory omits the session", () => {
+    mocks.sessionsState = sessionsState({
+      items: [
+        sessionInfo({ sessionId: "other", tabs: [tab({ tabId: "other" })] }),
+      ],
+    });
+    mocks.reachability = reachability({});
+
+    render(
+      <BrowserSessionRow
+        session={reference({ title: "Checkout" })}
+        findUnitId="find-1"
+      />,
+    );
+
+    expect(screen.getByText(/Checkout/)).not.toBeNull();
+    expect(screen.getByText("My Machine")).not.toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("waits for ownership before showing a missing personal session as closed", () => {
+    mocks.sessionsState = sessionsState({});
+    mocks.reachability = reachability({});
+    mocks.ownerKind = null;
+    const row = () => (
+      <BrowserSessionRow session={reference({})} findUnitId="find-1" />
+    );
+    const { rerender } = render(row());
+    expect(screen.getByText("My Machine")).not.toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+
+    mocks.ownerKind = "user";
+    rerender(row());
+    expect(screen.getByText(/· Closed/)).not.toBeNull();
+    expect(
+      isDisabled(screen.getByRole("button", { name: /open browser/i })),
+    ).toBe(true);
   });
 
   it("disables the row and shows Closed when every tab of the session is gone", () => {

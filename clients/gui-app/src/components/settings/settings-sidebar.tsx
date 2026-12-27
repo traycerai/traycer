@@ -113,7 +113,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
         "flex shrink-0 flex-col gap-1 overflow-y-auto bg-background p-4",
         props.variant === "rail"
           ? "w-[clamp(13rem,20vw,17rem)] border-r border-border/60"
-          : "w-full",
+          : "@container/sections w-full",
       )}
     >
       <SidebarArtwork />
@@ -214,10 +214,12 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
       : section.label;
   const baseClass = cn(
     "inline-flex items-center gap-3 rounded-md px-3 text-ui-sm transition-colors",
-    variant === "mobile-list" ? "py-3" : "py-2",
+    variant === "mobile-list"
+      ? "py-3 @max-xs/sections:gap-2 @max-xs/sections:px-1"
+      : "py-2",
   );
   const badge = (
-    <span className="flex min-w-5 justify-end">
+    <span className="flex min-w-5 justify-end @max-xs/sections:empty:hidden">
       <AnimatePresence initial={false}>
         {badgeModifier === null ? null : (
           <LeaderDigitBadge
@@ -245,7 +247,9 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
       </span>
     ) : (
       <>
-        <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
+        <span className="min-w-0 flex-1 truncate @max-xs/sections:whitespace-normal @max-xs/sections:wrap-anywhere">
+          {displayLabel}
+        </span>
         {section.id === "host" ? <HostsSidebarMeta /> : null}
         {section.id === "skills" ? <SkillsSidebarCount /> : null}
       </>
