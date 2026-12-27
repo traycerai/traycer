@@ -311,7 +311,10 @@ function ChannelHeading(
               </span>
             ) : null}
           </div>
-          <span className="block text-muted-foreground">{name}</span>
+          <span className="block text-muted-foreground">
+            {name}
+            {props.server === null ? null : ` · ${props.server.name}`}
+          </span>
         </>
       )}
     </ConnectorIdentity>

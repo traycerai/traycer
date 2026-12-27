@@ -1167,6 +1167,7 @@ describe("a request to add the bot to a Discord server", () => {
     coolAllEpics();
     mount(server, segment, CONVERSATION);
 
+    expect(screen.getByText("@QA Pebble · Acme Community")).not.toBeNull();
     expect(screen.getByText(words)).not.toBeNull();
     expect(opsOf(server.base, "places.list")).toMatchObject([
       {
@@ -1375,6 +1376,7 @@ describe("a request to add the bot to a Discord server", () => {
     fireEvent.click(button("Allow"));
 
     await screen.findByText("Connected");
+    expect(screen.getByText("@Reviewer · Acme HQ")).not.toBeNull();
     expect(adds(server)).toEqual([
       expect.objectContaining({ botChatId: BOT_ID, serverId: ACME.id }),
     ]);
