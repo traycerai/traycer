@@ -19,7 +19,12 @@ import {
   rangeFrame,
   snapshotFrame,
 } from "./chat-subscribe-frame-fixtures";
-import { skeletonResumeBlockDigest } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
+import {
+  buildSkeletonResumeOffer,
+  SKELETON_RESUME_BLOCK_SIZE,
+  SkeletonResumeMatcher,
+  skeletonResumeBlockDigest,
+} from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 
 const ROW: RowSkeletonEntry = {
   rowId: "user:event-1",
@@ -167,6 +172,47 @@ describe("chat.subscribe outside activity", () => {
       ).toStrictEqual(replyFrames(minor >= 76 ? stamps : {}).slice(0, count));
     },
   );
+});
+
+it("replaces a retained block when worker attribution appears or disappears on reconnect", () => {
+  if (ROW.outside?.kind !== "arrival") throw new Error("expected arrival");
+  const rows = Array.from(
+    { length: SKELETON_RESUME_BLOCK_SIZE },
+    (_, i) =>
+      ({
+        ...ROW,
+        rowId: "user:" + i,
+        outside: undefined,
+      }) satisfies RowSkeletonEntry,
+  );
+  const credited = [
+    {
+      ...ROW,
+      outside: {
+        ...ROW.outside,
+        workerAnswer: { chatId: "jo", sendId: "send" },
+      },
+    },
+    ...rows.slice(1),
+  ];
+  const before = rowSkeletonEntriesForLine(
+    credited,
+    chatSubscribeV176.schemaVersion,
+  );
+  const now = rowSkeletonEntriesForLine(
+    credited,
+    chatSubscribeV177.schemaVersion,
+  );
+  for (const [held, fresh] of [
+    [before, now],
+    [now, before],
+  ] as const) {
+    const offer = buildSkeletonResumeOffer(held, held.length);
+    if (!offer) throw new Error("expected a retained block");
+    const result = new SkeletonResumeMatcher(offer.claim).push(fresh, true);
+    expect(result?.retainedRows).toBe(0);
+    expect(result?.entries).toEqual(fresh);
+  }
 });
 
 it("keeps a worker answer off older indexes, resume digests and message bodies", () => {
