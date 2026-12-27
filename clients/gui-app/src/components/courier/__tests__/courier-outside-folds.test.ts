@@ -471,7 +471,7 @@ describe("outside activity intervals", () => {
     ]);
   });
 
-  it("shows one newest-first card per place, capped at four", () => {
+  it("puts failed and checking places before newer messages", () => {
     const messages = Array.from({ length: 6 }, (_, index) => {
       const id = `place-${String(index + 1)}`;
       const place =
@@ -515,14 +515,71 @@ describe("outside activity intervals", () => {
 
     expect(cards.map((card) => card.group.name)).toEqual([
       "#eng",
+      "#place-2",
       "#place-6",
       "#place-5",
-      "#place-4",
     ]);
     expect(cards.map((card) => card.rows).map((rows) => rows.length)).toEqual([
       1, 1, 1, 1,
     ]);
   });
+
+  it.each([
+    { failed: 0, active: true, order: [1, 5, 4, 3] },
+    { failed: 5, active: false, order: [5, 4, 3, 2] },
+    { failed: 3, active: true, order: [5, 4, 3, 1] },
+  ])(
+    "orders five places with $failed failures and active=$active",
+    ({ failed, active, order }) => {
+      const places = [1, 2, 3, 4, 5].map((n) => ({
+        id: String(n),
+        name: "#" + String(n),
+        kind: "public" as const,
+      }));
+      const messages: Message[] = places.map(({ id, name }, i) => {
+        const row = outsideRow(
+          providerMessage(
+            { ...priya(id, DAY_ONE + i), ended: i !== 0 || !active },
+            "slack",
+            id,
+            name,
+          ),
+        );
+        if (!active || i !== 0 || row.message.kind !== "external") return row;
+        return { ...row, message: { ...row.message, deliveryId: "live" } };
+      });
+      if (failed)
+        messages.push(
+          turn(
+            "answers",
+            DAY_ONE + 10,
+            places.slice(-failed).map((place, i) => {
+              const result = post(
+                "answer-" + place.id,
+                DAY_ONE + 11 + i,
+                place.id,
+                { status: "failed", cause: "no_answer", dismissed: false },
+              );
+              if (!result.connectorPost) throw new Error("Missing post");
+              return {
+                ...result,
+                connectorPost: { ...result.connectorPost, place },
+              };
+            }),
+          ),
+        );
+      const line = lineAt(draw(messages), 0);
+      expect([line.failed, line.active]).toEqual([failed, Number(active)]);
+      const cards = previewConversations(line);
+      expect(cards.map((card) => card.group.name)).toEqual(
+        order.map((n) => "#" + String(n)),
+      );
+      if (active)
+        expect(
+          cards.find((card) => card.group.name === "#1")?.counts,
+        ).toContain("1 in progress");
+    },
+  );
 
   it("keeps the named recipient for a failed answer from the previous day", () => {
     const drawn = draw([

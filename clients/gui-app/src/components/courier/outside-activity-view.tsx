@@ -215,6 +215,9 @@ export function OutsideActivityView(props: {
                   ? "bg-foreground/8 text-foreground"
                   : "text-muted-foreground",
                 choice === "failed" && "text-destructive",
+                choice === "failed" &&
+                  filter === choice &&
+                  "border-destructive/50 bg-destructive/15 hover:bg-destructive/20",
               )}
               onClick={() => {
                 if (filter === choice) return;
@@ -242,10 +245,7 @@ export function OutsideActivityView(props: {
                     const previous = groups[index - 1];
                     const heading =
                       severalPlaces &&
-                      !item.failed &&
-                      (index === 0 ||
-                        previous.failed > 0 ||
-                        previous.place !== item.place);
+                      (index === 0 || previous.place !== item.place);
                     return (
                       <ConversationRow
                         group={item}

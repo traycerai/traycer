@@ -416,11 +416,7 @@ export function previewConversations(line: ActivityLine): ActivityCard[] {
     return [{ group: rows[0].group, counts: [], rows }];
   }
   return Array.from(places.values(), previewRow)
-    .sort(
-      (a, b) =>
-        Number(b.failure !== null) - Number(a.failure !== null) ||
-        b.latest.at - a.latest.at,
-    )
+    .sort(byPriority)
     .slice(0, 4)
     .map((row) => {
       const groups = places.get(row.group.place) ?? [];

@@ -471,3 +471,43 @@ for (const width of [390, 1440]) {
     await expect(toggle).toContainText(answer);
   });
 }
+
+for (const colorScheme of ["dark", "light"] as const) {
+  for (const width of [1440, 390, 240]) {
+    test(`failed delivery at ${String(width)} in ${colorScheme}`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height: width === 1440 ? 960 : 844 });
+      await page.emulateMedia({ colorScheme });
+      await page.goto(fixture("bot-chat-outside") + "?view=activity");
+      const retry = page.getByRole("button", { name: "Try again" });
+      await expect(retry).toBeEnabled();
+      const filter = page.getByRole("button", { name: /Not sent 1/ });
+      const name = "delivery-" + String(width) + "-" + colorScheme;
+      await picture(page, testInfo, name + "-all");
+      const border = () =>
+        filter.evaluate((button) => getComputedStyle(button).borderColor);
+      const normal = await border();
+      await filter.click();
+      await expect(filter).toHaveAttribute("aria-pressed", "true");
+      await retry.click();
+      const text = page.getByText(/Not sent · The app/);
+      await expect(text).toBeVisible();
+      await picture(page, testInfo, name + "-retry");
+      const dismiss = page.getByRole("button", { name: "Dismiss" });
+      const message = await boxOf(text);
+      const cross = await boxOf(dismiss);
+      expect
+        .soft(cross.y + cross.height / 2)
+        .toBeLessThan(message.y + message.height);
+      expect.soft(cross.x).toBeGreaterThanOrEqual(message.x + message.width);
+      expect.soft(await border()).not.toEqual(normal);
+      const channel = await boxOf(page.getByText("#eng", { exact: true }));
+      const sender = await boxOf(
+        page.getByRole("button", { name: /Mia Chen/ }),
+      );
+      expect(channel.y + channel.height).toBeLessThanOrEqual(sender.y);
+      expect(cross.x + cross.width).toBeLessThanOrEqual(width);
+    });
+  }
+}

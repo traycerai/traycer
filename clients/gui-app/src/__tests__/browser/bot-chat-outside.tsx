@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
@@ -17,6 +17,14 @@ import type {
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { useHostBinding } from "@/lib/host";
+import { OutsideActivityView } from "@/components/courier/outside-activity-view";
+import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
+import { outsideTurnEvents } from "@/components/courier/outside-events";
+import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -1135,10 +1143,16 @@ const MESSAGES = transcript();
 const connectorClient = new FixtureConnectorClient();
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
-const messengerFactory = createFixtureMessengerFactory({
-  requestIdPrefix: "bot-chat-outside",
-  extra: {},
-});
+if (VIEW === "activity")
+  runnerHost.setLocalHost({
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/local",
+    version: "2.0.0",
+    pid: 1,
+    systemHostName: "workstation",
+    displayName: "workstation",
+    availability: "available",
+  });
 const SCOPE = {
   epicId: EPIC_ID,
   chatId: CHAT_ID,
@@ -1204,7 +1218,96 @@ function Conversation(): ReactNode {
   );
 }
 
+function failedReply(refused: boolean) {
+  const reply = post(
+    "retry",
+    "Yes, the invite is on its way.",
+    refused
+      ? {
+          status: "failed",
+          cause: "refused",
+          reason: "The app can’t post in this channel.",
+        }
+      : { status: "failed", cause: "no_answer", reason: null },
+  );
+  return { ...reply, answersEvent: { messageId: "message-2" } };
+}
+
+function ActivityTab({ refused }: { readonly refused: boolean }): ReactNode {
+  const binding = useHostBinding();
+  useLayoutEffect(() => {
+    binding?.hostClient.setRequestContext(
+      createRendererContextFixture({ bearerToken: "fixture" }),
+    );
+  }, [binding]);
+  const rendered = [
+    comment(
+      0,
+      { ...said("Omar Farouk", "Why does checkout crash?"), ended: true },
+      "Admin access to",
+    ),
+    outside(2, {
+      ...said("Mia Chen", "Can you invite me to the channel?"),
+      ended: true,
+    }),
+    turn(3, [failedReply(refused)]),
+  ];
+  const { lines } = foldOutsideActivity({
+    rows: transcriptListRows({
+      window: null,
+      rendered,
+      splitLongTurns: false,
+      oldHistory: null,
+    }),
+    turnEvents: outsideTurnEvents(rendered),
+    opened: new Set(),
+    skeleton: [],
+  });
+  const [line] = lines.values();
+  const [node, setNode] = useState(() =>
+    makeOutsideActivityTileRef({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: HOST_ID,
+      ownerUserId: undefined,
+      courier: true,
+      filter: "all",
+      name: line.name,
+      lineId: line.id,
+      day: line.day,
+      place: null,
+    }),
+  );
+  return (
+    <ActivityGroupOpenStoreProvider store={null}>
+      <OutsideActivityView
+        node={node}
+        line={line}
+        onFilter={(filter) => setNode({ ...node, filter })}
+        onDemand={() => () => undefined}
+      />
+    </ActivityGroupOpenStoreProvider>
+  );
+}
+
 export function BotChatOutsideFixture(): ReactNode {
+  const [refused, setRefused] = useState(false);
+  const [messengerFactory] = useState(() =>
+    createFixtureMessengerFactory({
+      requestIdPrefix: "bot-chat-outside",
+      extra: {
+        "chat.connectorPost": ({ action }) => {
+          if (action !== "retry") return { kind: "error", code: "not-post" };
+          const stamp = failedReply(true).connectorPost;
+          if (!stamp) throw new Error("Missing failed post");
+          setRefused(true);
+          return { kind: "post", post: stamp };
+        },
+      },
+    }),
+  );
+  const content =
+    VIEW === "activity" ? <ActivityTab refused={refused} /> : <Conversation />;
   return (
     <FixtureProviders
       queryClient={queryClient}
@@ -1231,7 +1334,7 @@ export function BotChatOutsideFixture(): ReactNode {
                             </TriggerProposalContext>
                           </HostDirectoryReadingContext>
                         ) : (
-                          <Conversation />
+                          content
                         )}
                       </div>
                     </CourierSkinContext>

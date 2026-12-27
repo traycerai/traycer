@@ -240,7 +240,10 @@ function FailedMark(props: {
       // On touch the buttons get finger-sized hit areas, the row's height
       // unchanged.
       data-mobile-shell-touch-scope=""
-      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-1 py-1 text-ui-sm text-destructive"
+      className={cn(
+        "flex min-w-0 items-center gap-x-2 gap-y-1 px-1 py-1 text-ui-sm text-destructive",
+        (!inTab || canRetryPost(post)) && "flex-wrap",
+      )}
     >
       <span className="flex min-w-0 items-start gap-2">
         <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
