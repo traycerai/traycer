@@ -319,6 +319,8 @@ async function typeWithNothingMoving(line: {
   for (const letter of word) {
     await search.press(letter);
     await nextFrames(page, 2);
+    // One that went is said at once, not waited for as a box to measure.
+    for (const control of all) await expect(control).toBeVisible();
     expect(await edgesOf(all)).toEqual(edges);
     const [[, end]] = await edgesOf([count]);
     expect(end).toBeCloseTo(countEnd, 0);
@@ -387,6 +389,7 @@ test("moves nothing on the line over a table as one types a search, down to no m
 async function expectFirstAndMore(row: Locator, more: string): Promise<void> {
   const name = drawnIn(row, FACTORY.name);
   const rest = row.getByText(more, { exact: true });
+  await expect(rest).toBeVisible();
   await expectOneLine([name, rest]);
   expect(await overflowOf(name)).toBeGreaterThan(0);
   await expect(name).toHaveCSS("text-overflow", "ellipsis");
