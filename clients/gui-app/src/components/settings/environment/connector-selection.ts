@@ -119,6 +119,17 @@ export function wantsSharedConnection(
   return !hasBotsInJira(service) || sharedJiraNeedsSignIn(service);
 }
 
+/** Bots are in Jira by themselves, and Connect asks for its tools and nothing else. */
+export function connectsJiraTools(
+  service: EnvironmentConnectorSummary | undefined,
+): boolean {
+  return (
+    service !== undefined &&
+    service.tools !== null &&
+    !wantsSharedConnection(service)
+  );
+}
+
 function hasDirectEvents(service: EnvironmentConnectorSummary): boolean {
   return service.events !== null && !isManagedElsewhere(service.events);
 }
