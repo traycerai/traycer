@@ -293,8 +293,13 @@ function isDiscordChannel(row: ConnectorPlaceLevelRow): boolean {
   );
 }
 
-function firstChannel(page: ConnectorPlacesResponse): string | null {
-  const channel = page.places.find(isDiscordChannel);
+function firstChannel(
+  page: ConnectorPlacesResponse,
+  off: ReadonlySet<string> | null,
+): string | null {
+  const channel = page.places.find(
+    (row) => isDiscordChannel(row) && !off?.has(row.place),
+  );
   return channel === undefined
     ? null
     : `#${channel.name.trim().replace(/^#+/, "")}`;
@@ -303,11 +308,17 @@ function firstChannel(page: ConnectorPlacesResponse): string | null {
 function DefaultDiscordChannel(props: {
   readonly bot: ConnectorBotKey;
   readonly installKey: string;
+  readonly configured: readonly ConnectorPlaceLevelRow[];
 }): ReactNode {
   const read = useDiscordChannelPageQuery(props.bot, props.installKey);
   const page = read.data?.pages[0];
   if (read.isError || !page || page.paused) return ANY_DISCORD_CHANNEL;
-  return firstChannel(page) ?? ANY_DISCORD_CHANNEL;
+  // Opening Channels can refresh "set" while "all" still lists old defaults.
+  const off = new Set<string>();
+  for (const row of props.configured) {
+    if (row.thread === null && row.level === "off") off.add(row.place);
+  }
+  return firstChannel(page, off) ?? ANY_DISCORD_CHANNEL;
 }
 
 function DiscordChannel(props: {
@@ -339,8 +350,12 @@ function DiscordChannel(props: {
   )
     return ANY_DISCORD_CHANNEL;
   return (
-    firstChannel(places.data) ?? (
-      <DefaultDiscordChannel bot={bot} installKey={installKey} />
+    firstChannel(places.data, null) ?? (
+      <DefaultDiscordChannel
+        bot={bot}
+        installKey={installKey}
+        configured={places.data.places}
+      />
     )
   );
 }

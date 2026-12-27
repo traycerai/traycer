@@ -80,6 +80,7 @@ import type { UseCloudChatListArgs } from "@/hooks/chats/use-cloud-chat-queries"
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import { createAppQueryClient } from "@/lib/query-client";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -1249,6 +1250,51 @@ describe("a request to add the bot to a Discord server", () => {
     ]);
     expect(reads[1].cursor).toBeUndefined();
   });
+
+  it.each([
+    { other: "none", extra: [], expected: fallback },
+    {
+      other: "news",
+      extra: [placeRow({ place: "2", name: "news" })],
+      expected: "In #news, write @QA Pebble and your question.",
+    },
+  ])(
+    "skips a cached default after a newer Off setting (other channel: $other)",
+    async ({ extra, expected }) => {
+      const server = discordServer("on");
+      server.base.state.places = placesPage({});
+      server.base.state.allPlaces = {
+        root: placesPage({
+          places: [{ ...general, updatedAt: null }, ...extra],
+        }),
+      };
+      mount(server, proposal("discord", saved, false), CONVERSATION);
+      await screen.findByText(
+        "In #general, write @QA Pebble and your question.",
+      );
+
+      // Opening Channels refreshes only "set". The cached "all" still has #general.
+      const key = botConnectorQueryKeys.places(
+        { client: server, signIn: server.signIn() },
+        { taskId: EPIC_ID, botOwnerKey: VIEWER, botChatId: BOT_ID },
+        {
+          provider: "discord",
+          installKey: "55555555-0000-4000-8000-00000000000a",
+        },
+        "set",
+      );
+      act(() => {
+        queryClient.setQueryData(key, {
+          ...placesPage({}),
+          places: [{ ...general, name: "renamed", level: "off" }],
+        });
+      });
+      await screen.findByText(expected);
+      expect(
+        opsOf(server.base, "places.list").map(({ query }) => query.view),
+      ).toEqual(["set", "all"]);
+    },
+  );
 
   it("drops the channel after a refused refresh", async () => {
     const server = discordServer("on");
