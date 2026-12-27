@@ -82,3 +82,18 @@ test("a collaborator's deletion leaves unsent text and the tab intact", async ({
     true,
   );
 });
+
+test("a restored ordinary thread closes only when its own computer confirms deletion", async ({
+  page,
+}) => {
+  await open(page, "&restore=ordinary");
+  expect(await count(page)).toBe(1);
+  await page.reload();
+  await page.waitForFunction(() => !!window.deletedThread);
+  expect(await count(page)).toBe(1);
+  await page.evaluate(() => window.deletedThread?.confirmRestore());
+  await expect.poll(() => count(page)).toBe(0);
+  await expect(
+    page.getByText("Release helper", { exact: true }).first(),
+  ).toBeVisible();
+});

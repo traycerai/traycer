@@ -1,3 +1,5 @@
+import { useLocalChatInput } from "@/stores/composer/local-chat-input";
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Check, Eye, EyeOff } from "lucide-react";
 import type {
@@ -207,6 +209,7 @@ function OpenSecretCard(props: {
 }): ReactNode {
   const { requestId, secret, session } = props;
   const [value, setValue] = useState("");
+  useLocalChatInput(useChatAttachmentScope(), value.length > 0);
   const [pressed, setPressed] = useState<"save" | "skip" | null>(null);
   const live = session.live;
   const find = useCardFind(requestId);

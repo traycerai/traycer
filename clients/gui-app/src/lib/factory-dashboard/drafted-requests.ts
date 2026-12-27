@@ -115,6 +115,28 @@ interface DraftAside {
   readonly content: JsonContent;
 }
 
+export function hasDraftAside(
+  address: ChatDraftAddress,
+  hasWriting: (content: JsonContent) => boolean,
+): boolean {
+  for (const draft of draftsAside.values()) {
+    if (
+      draft.address.epicId === address.epicId &&
+      draft.address.chatId === address.chatId &&
+      hasWriting(draft.content)
+    )
+      return true;
+  }
+  return false;
+}
+
+export function subscribeDraftAsideEnd(listener: () => void) {
+  asideListeners.add(listener);
+  return () => {
+    asideListeners.delete(listener);
+  };
+}
+
 /** A queue edit has taken the message box; the draft comes back after it. */
 export function setDraftAside(holderId: string, draft: DraftAside): void {
   draftsAside.set(holderId, draft);

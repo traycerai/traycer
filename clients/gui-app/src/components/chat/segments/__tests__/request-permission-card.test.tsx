@@ -1,3 +1,4 @@
+import { hasLocalChatInput } from "@/stores/composer/local-chat-input";
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   act,
@@ -564,6 +565,7 @@ describe("RequestPermissionCard open", () => {
     fireEvent.change(screen.getByLabelText("Tell the agent why (optional)"), {
       target: { value: "  not on prod \n" },
     });
+    expect(hasLocalChatInput(SCOPE)).toBe(true);
     fireEvent.click(press("Deny"));
     expect(decisions()).toEqual([
       expect.objectContaining({ decision: "deny", note: "not on prod" }),

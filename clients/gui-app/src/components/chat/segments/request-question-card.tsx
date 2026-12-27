@@ -1,3 +1,4 @@
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { use, useState, type ReactNode } from "react";
 import { Check, Clock, Star } from "lucide-react";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -149,6 +150,7 @@ function OpenQuestionCard(props: {
 }): ReactNode {
   const { requestId, input, session } = props;
   const { live, draft } = session;
+  const scope = useChatAttachmentScope();
   const [pressed, setPressed] = useState<"send" | "skip" | null>(null);
   const mayAnswer =
     live !== null &&
@@ -183,6 +185,7 @@ function OpenQuestionCard(props: {
       onChange={(fieldId, next) => {
         updateRequestDraft(requestId, (current) => ({
           ...current,
+          address: scope && { epicId: scope.epicId, chatId: scope.chatId },
           fields: { ...current.fields, [fieldId]: next },
         }));
       }}

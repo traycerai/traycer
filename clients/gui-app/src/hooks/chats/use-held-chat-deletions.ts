@@ -1,10 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  type OwnerCheck,
   deletedChatKey,
   deletionSession,
   observeDeletedChatTiles,
 } from "./deleted-chat-tile-observer";
 import {
+  createElement,
   useCallback,
   useEffect,
   useMemo,
@@ -19,6 +21,7 @@ import {
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
@@ -111,12 +114,13 @@ function useSecondListAnswered(store: EpicStore | null): boolean {
  * (`provisional-record-rows.ts`) once the cloud names them deleted. While a
  * chat's own computer is off, no list says so: a list names live chats only.
  *
- * Never asked of the computer a chat lives on. Routed account-wide: the viewer's
- * own serving computer or the server pool answers, and in a build without a
- * cloud address the session's own peer. Asked only while such chats are left
- * after a second list, or once for a tab with a known publication.
+ * The viewer's serving computer or the pool answers the cloud list. In
+ * builds without a cloud address the session's peer answers. Ask only for
+ * chats still held after a second list or a tab with a known publication.
+ * For an unresolved local tab, CheckLocalChat separately asks its own computer.
  */
-export function useHeldChatDeletions(epicId: string): void {
+export function HeldChatDeletions({ epicId }: { readonly epicId: string }) {
+  const [checks, setChecks] = useState<readonly OwnerCheck[]>([]);
   const handle = useMaybeOpenEpicHandle();
   const session = useMemo(() => handle && deletionSession(handle), [handle]);
   const store = handle?.store ?? null;
@@ -167,7 +171,66 @@ export function useHeldChatDeletions(epicId: string): void {
       viewer: viewerUserId,
       client: queryClient,
       deleted,
+      onOwnerChecks: setChecks,
       onDemand: (needed) => setDemand(needed ? session.handle : null),
     });
   }, [session, epicId, viewerUserId, queryClient, deleted]);
+  if (
+    !session ||
+    session.handle.epicId !== epicId ||
+    viewerUserId !== session.handle.userId
+  )
+    return null;
+  return checks.map((check) =>
+    createElement(CheckLocalChat, {
+      key: check.key,
+      check,
+      epicId,
+      viewerUserId,
+    }),
+  );
+}
+
+// A missing row merely prompts a read. Only a positive tombstone from
+// this exact computer can retire a never-published thread. No fork polling.
+function CheckLocalChat({
+  check,
+  epicId,
+  viewerUserId,
+}: {
+  readonly check: OwnerCheck;
+  readonly epicId: string;
+  readonly viewerUserId: string;
+}) {
+  const method = "epic.chatPublicationState";
+  const client = useHostClientForHostId(check.hostId);
+  const ready = useReactiveHostReadiness(client);
+  const supported = useHostMethodSupport(check.hostId, method);
+  const enabled =
+    supported === true &&
+    ready.canExecute &&
+    ready.hostId === check.hostId &&
+    ready.requestContextUserId === viewerUserId;
+  const query = useHostQuery<HostRpcRegistry, typeof method>({
+    client,
+    method,
+    params: { epicId, chatId: check.chatId },
+    cacheKeyIdentity: [viewerUserId, check.key],
+    options: {
+      enabled,
+      poll: false,
+      refetchOnWindowFocus: false,
+      refetchOnMount: "always",
+    },
+  });
+  const deleted =
+    enabled &&
+    query.isSuccess &&
+    query.isFetchedAfterMount &&
+    !query.isFetching &&
+    query.data.definitive === "chat-deleted";
+  useEffect(() => {
+    if (deleted) check.confirm();
+  }, [deleted, check]);
+  return null;
 }

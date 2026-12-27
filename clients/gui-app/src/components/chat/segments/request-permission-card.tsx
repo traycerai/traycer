@@ -1,3 +1,4 @@
+import { useLocalChatInput } from "@/stores/composer/local-chat-input";
 import { browserApproval, type BrowserApproval } from "./browser-approval";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import {
@@ -800,6 +801,7 @@ function PermissionActions(props: {
     "choose",
   );
   const [note, setNote] = useState("");
+  useLocalChatInput(useChatAttachmentScope(), note.trim().length > 0);
   const [pressed, setPressed] = useState<RequestDecision | null>(null);
   const noteId = useId();
   const savesRules = useHostSavesAllowRules();

@@ -1,3 +1,9 @@
+import {
+  setDraftAside,
+  endDraftAside,
+} from "@/lib/factory-dashboard/drafted-requests";
+import { updateRequestDraft } from "@/components/chat/segments/use-request-session";
+import { heldComposerDraftKeyPrefix } from "@/lib/persist";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { QueryClient } from "@tanstack/react-query";
@@ -14,6 +20,7 @@ import {
   storeHeldComposerDraft,
 } from "@/stores/composer/held-composer-draft";
 import {
+  type OwnerCheck,
   deletedChatKey,
   deletionSession,
   observeDeletedChatTiles,
@@ -77,6 +84,7 @@ function observe(...cloudIds: string[]) {
     client,
     deleted: new Set(cloudIds.map((id) => deletedChatKey(id, ownerUserId))),
     onDemand: vi.fn(),
+    onOwnerChecks: vi.fn(),
   });
 }
 const canvas = () => useEpicCanvasStore.getState().canvasByTabId[tabId];
@@ -246,4 +254,96 @@ it("prunes Back history even after the last matching tab was closed", () => {
   observe("cloud");
   expect(payload()).toBeUndefined();
   expect(present(tile.instanceId)).toBe(true);
+});
+
+it("keeps an unsent Other answer through a deletion until the answer is cleared", async () => {
+  const answer = (text: string) =>
+    updateRequestDraft("choose", (current) => ({
+      ...current,
+      address,
+      fields: {
+        choice: { optionIds: [], text, otherSelected: !!text, content: null },
+      },
+    }));
+  initial.openTileInTab(tabId, tile);
+  answer("my own answer");
+  retract(ownerUserId, hostId);
+  observe();
+  expect(present(tile.instanceId)).toBe(true);
+  answer("");
+  await Promise.resolve();
+  expect(present(tile.instanceId)).toBe(false);
+});
+it("rechecks an idle tab when another window removes its held writing", async () => {
+  const key = heldComposerDraftKeyPrefix(viewer, address) + "other-window";
+  const content = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "mine" }] }],
+  };
+  localStorage.setItem(
+    key,
+    JSON.stringify({ content, selection: null, from: content, heldAt: 1 }),
+  );
+  try {
+    initial.openTileInTab(tabId, tile);
+    retract(ownerUserId, hostId);
+    observe();
+    expect(present(tile.instanceId)).toBe(true);
+    localStorage.removeItem(key);
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+    await Promise.resolve();
+    expect(present(tile.instanceId)).toBe(false);
+  } finally {
+    localStorage.removeItem(key);
+  }
+});
+
+it("keeps the original draft under an emptied queue edit", async () => {
+  const content = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "original" }] },
+    ],
+  };
+  initial.openTileInTab(tabId, tile);
+  setDraftAside("editor", { address, content });
+  try {
+    retract(ownerUserId, hostId);
+    observe();
+    expect(present(tile.instanceId)).toBe(true);
+  } finally {
+    endDraftAside("editor");
+  }
+  await Promise.resolve();
+  expect(present(tile.instanceId)).toBe(false);
+});
+
+it("ignores an owner reply after revocation and never asks for an untagged chat", async () => {
+  handle.store.setState({ chatRecordListAuthoritative: true });
+  initial.openTileInTab(tabId, tile);
+  const { ownerUserId: _, ...legacy } = tile;
+  initial.openTileInTab(tabId, {
+    ...legacy,
+    id: "unknown",
+    instanceId: "legacy",
+  });
+  const checks: OwnerCheck[] = [];
+  stop = observeDeletedChatTiles({
+    ...deletionSession(handle),
+    viewer,
+    client,
+    deleted: new Set(),
+    onDemand: vi.fn(),
+    onOwnerChecks: (next) => {
+      checks.push(...next);
+    },
+  });
+  expect(checks.map((check) => check.chatId)).toEqual([chatId]);
+  handle.store.setState({
+    chatRetractions: { [chatId]: { [hostId]: { [ownerUserId]: "revoked" } } },
+  });
+  checks[0].confirm();
+  await Promise.resolve();
+  expect(present(tile.instanceId)).toBe(true);
+  expect(present("legacy")).toBe(true);
 });

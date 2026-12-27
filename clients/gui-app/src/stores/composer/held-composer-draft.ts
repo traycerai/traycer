@@ -24,7 +24,7 @@ import {
 import { storageKeys } from "@/lib/drafts/interview-draft-legacy";
 import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger, describeLogError } from "@/lib/logger";
-import { heldComposerDraftKeyPrefix } from "@/lib/persist";
+import { heldComposerDraftKeyPrefix, persistKey } from "@/lib/persist";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import {
   appliedClearCount,
@@ -218,7 +218,20 @@ export function hasHeldComposerWriting(address: ChatDraftAddress): boolean {
   );
 }
 
-export const subscribeHeldComposerDrafts = subscribe;
+/** A storage event from a sibling window only prompts a reread. Its
+ * payload is never treated as a draft or as evidence of a deletion. */
+export function subscribeHeldComposerDrafts(listener: () => void) {
+  const stop = subscribe(listener);
+  const prefix = persistKey("held-composer-drafts") + ":";
+  const changed = (event: StorageEvent) => {
+    if (event.key === null || event.key.startsWith(prefix)) listener();
+  };
+  window.addEventListener("storage", changed);
+  return () => {
+    window.removeEventListener("storage", changed);
+    stop();
+  };
+}
 
 /** What this window holds for the chat, or `null`. */
 export function heldComposerDraft(

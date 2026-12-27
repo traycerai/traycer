@@ -14,7 +14,7 @@ import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/publ
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
-import { useHeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
+import { HeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
 import { listenForOwnChatDeletions } from "@/hooks/chats/deleted-chat-tile-observer";
 import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { createRoot } from "react-dom/client";
@@ -233,6 +233,7 @@ function pathRows(level: number): ReadonlyArray<ChatProjection> {
 }
 
 const PICKS = PARAMS.get("picks") === "1";
+const ordinary = PARAMS.get("restore") === "ordinary";
 const restoring = DESKTOP && PARAMS.has("restore");
 const saved = restoring ? sessionStorage.getItem("thread-tab") : null;
 const CHAT_ROWS = [
@@ -305,7 +306,9 @@ function restoredThread() {
     if (!ref) throw new Error("Missing saved thread");
     return ref;
   }
-  const ref = { ...copy, instanceId: INSTANCE_IDS[3] };
+  const ref = ordinary
+    ? tile(T_ID, INSTANCE_IDS[3], T_TITLE)
+    : { ...copy, instanceId: INSTANCE_IDS[3] };
   sessionStorage.setItem("thread-tab", JSON.stringify(serializeTileRef(ref)));
   return ref;
 }
@@ -449,7 +452,10 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
         : { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       chatRole: chatId === BOT_ID ? { kind: "bot" } : { kind: "thread" },
       accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
+      publication:
+        ordinary && chatId === T_ID
+          ? { kind: "owed", reason: "not-stored", disposition: "retryable" }
+          : { kind: "published" },
       history: { value: { version: 1, state: "new" }, revision: 1 },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
@@ -470,7 +476,10 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
 }
 
 __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
-  if (chatId === T_ID || (DESKTOP && chatId === BOT_ID))
+  if (
+    (chatId === T_ID && !(ordinary && saved)) ||
+    (DESKTOP && chatId === BOT_ID)
+  )
     setTimeout(() => sendSnapshot(callbacks, chatId), 0);
   return {
     sendAction: () => undefined,
@@ -536,11 +545,13 @@ const localHost = {
   displayName: "This computer",
   availability: "available" as const,
 };
+const ownerAnswer = Promise.withResolvers<void>();
 const cloudAnswer = Promise.withResolvers<{
   deletedChats: { chatId: string; ownerUserId: string }[];
 }>();
 if (DESKTOP)
   recordNegotiatedHostMethods(HOST_ID, [
+    "epic.chatPublicationState",
     "epic.readDeletedChats",
     "epic.resolveCloudChatHead",
     "epic.readCloudChatPart",
@@ -565,7 +576,7 @@ const publication = {
   throughRecordSeq: null,
   isOwnedByViewer: true,
 };
-if (saved) {
+if (saved && !ordinary) {
   // Reproduce a previously read, unpublished copy before the independent
   // readDeletedChats call finishes. Neither answer proves a deletion.
   queryClient.setQueryData(
@@ -587,7 +598,19 @@ if (saved) {
 const fixtureMessengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "thread-path-phone",
   extra: {
-    "epic.readDeletedChats": () => cloudAnswer.promise,
+    "epic.chatPublicationState": async ({ epicId, chatId }) => {
+      if (!ordinary || !saved || epicId !== EPIC_ID || chatId !== T_ID)
+        throw new Error("Unexpected owner check");
+      await ownerAnswer.promise;
+      return {
+        published: false,
+        publishedThroughTs: null,
+        boundaryCovered: null,
+        definitive: "chat-deleted" as const,
+      };
+    },
+    "epic.readDeletedChats": () =>
+      ordinary ? { deletedChats: [] } : cloudAnswer.promise,
     "epic.listCloudChats": () => ({ chats: [] }),
     "epic.chatReplicaRead": () => ({ outcome: { status: "absent" as const } }),
     "epic.listCloudChatPayloads": () => ({
@@ -619,7 +642,14 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();
   useEffect(() => {
     binding?.hostClient.setRequestContext(
-      createRendererContextFixture({ bearerToken: "fixture" }),
+      createRendererContextFixture({
+        bearerToken: "fixture",
+        identity: {
+          userId: OWNER_ID,
+          username: OWNER_ID,
+          providerHandle: null,
+        },
+      }),
     );
   }, [binding]);
   const requester = useMemo(
@@ -688,7 +718,6 @@ createRoot(container).render(
 // Delay the cloud answer until the restored layout has painted.
 function DesktopPanes() {
   const root = useEpicCanvasStore((s) => s.canvasByTabId[TAB_ID]?.root);
-  useHeldChatDeletions(EPIC_ID);
   const { mutateAsync } = useEpicDeleteChat();
   useEffect(() => {
     const stop = listenForOwnChatDeletions();
@@ -729,6 +758,7 @@ function DesktopPanes() {
         }));
       },
       confirmRestore: () => {
+        if (ordinary) return ownerAnswer.resolve();
         cloudAnswer.resolve({
           deletedChats: [{ chatId: T_ID, ownerUserId: OWNER_ID }],
         });
@@ -741,6 +771,7 @@ function DesktopPanes() {
   }, [mutateAsync]);
   return (
     <div className="task-ground-scope canvas-token-scope relative flex h-full w-full">
+      <HeldChatDeletions epicId={EPIC_ID} />
       {root
         ? collectPanes(root).map((pane) => (
             <div

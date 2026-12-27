@@ -1,3 +1,4 @@
+import { hasUnsentRequestAnswer } from "@/stores/composer/request-drafts";
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   act,
@@ -1049,6 +1050,15 @@ describe("RequestQuestionCard typed answers", () => {
     fireEvent.click(press("Other"));
 
     expect(document.activeElement).toBe(theLiveEditor().dom);
+    act(() => {
+      theLiveEditor().editor.commands.setContent(
+        paragraphOf({ type: "text", text: "A different account" }),
+      );
+    });
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
+    expect(hasUnsentRequestAnswer({ ...SCOPE, epicId: "another-task" })).toBe(
+      false,
+    );
   });
 
   it("keeps a typed draft across the card unmounting: back static with the text, and Send carries it", () => {

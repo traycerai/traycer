@@ -1431,7 +1431,7 @@ export function useEpicRouteSynchronization(
   }, [snapshotLoaded, activeArtifactId, handle]);
 
   // Only artifacts can be swept by omission. Chat tabs retire separately on
-  // positive evidence, including on background surfaces (useHeldChatDeletions).
+  // positive evidence, including on background surfaces (HeldChatDeletions).
   const cloudChatsAuthorizeSweep = cloudChatListAuthorizesRecordSweep(
     cloudChats,
     cloudChatsCloudAuthorized,

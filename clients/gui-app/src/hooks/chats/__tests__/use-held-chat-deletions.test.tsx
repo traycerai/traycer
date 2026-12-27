@@ -24,14 +24,17 @@ import {
   readProcessHostRpcTierPlan,
   settleProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  MockHostMessenger,
+  type MockMethodHandler,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
-import { useHeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
+import { HeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -115,6 +118,10 @@ interface Scene {
   /** The chats each list answer from that peer names, the last one repeating. */
   readonly lists: readonly (readonly string[])[];
   readonly deleted: () => ReadDeletedChatsResponse;
+  readonly ownerAnswer?: MockMethodHandler<
+    HostRpcRegistry,
+    "epic.chatPublicationState"
+  >;
 }
 
 let queryClient: QueryClient;
@@ -141,6 +148,9 @@ async function moveTask(
         };
       },
       [METHOD]: scene.deleted,
+      ...(scene.ownerAnswer
+        ? { "epic.chatPublicationState": scene.ownerAnswer }
+        : {}),
     },
   });
   const findHostById = (hostId: string) =>
@@ -158,14 +168,18 @@ async function moveTask(
     },
   });
   spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "tok-1",
+      identity: { userId: VIEWER, username: VIEWER, providerHandle: null },
+    }),
   );
   runtime.client = spine;
   for (const { hostId } of ENTRIES) {
     recordNegotiatedHostMethods(
       hostId,
       scene.servedBy.includes(hostId)
-        ? ["epic.listChatRecords", METHOD]
+        ? ["epic.listChatRecords", METHOD, "epic.chatPublicationState"]
         : ["epic.listChatRecords"],
     );
   }
@@ -205,13 +219,13 @@ async function moveTask(
     renderHook(
       () => {
         useEpicSyncChatRecords(EPIC_ID);
-        useHeldChatDeletions(EPIC_ID);
       },
       {
         wrapper: (props: { readonly children: ReactNode }) => (
           <QueryClientProvider client={queryClient}>
             <EpicSessionHostClientContext.Provider value={sessionClient}>
               <FollowMountedEpicSession epicId={EPIC_ID}>
+                <HeldChatDeletions epicId={EPIC_ID} />
                 {props.children}
               </FollowMountedEpicSession>
             </EpicSessionHostClientContext.Provider>
@@ -306,6 +320,64 @@ describe("in a build without a cloud address", () => {
 describe("in a build with a cloud address", () => {
   beforeEach(() => {
     settleProcessHostRpcTierPlan(poolEntry);
+  });
+
+  it("accepts only chat-deleted from the restored thread’s computer without polling", async () => {
+    const prior = useEpicCanvasStore.getState();
+    const tabId = prior.openEpicTab(EPIC_ID, "Task");
+    const hostId = personalRemoteEntry.hostId;
+    const cases = ["deleted", "superseded", "halted", "unpublished", "failed"];
+    const calls: string[] = [];
+    try {
+      await moveTask([], {
+        peerId: hostId,
+        servedBy: [hostId],
+        lists: [[]],
+        deleted: () => DELETED,
+        ownerAnswer: ({ epicId, chatId }) => {
+          calls.push(epicId + "/" + chatId);
+          if (chatId === "failed") throw new Error("Unavailable");
+          const definitive =
+            new Map<
+              string,
+              "chat-deleted" | "lineage-superseded" | "backup-halted"
+            >([
+              ["deleted", "chat-deleted"],
+              ["superseded", "lineage-superseded"],
+              ["halted", "backup-halted"],
+            ] as const).get(chatId) ?? null;
+          return {
+            published: false,
+            boundaryCovered: null,
+            publishedThroughTs: null,
+            definitive,
+          };
+        },
+      });
+      act(() => {
+        for (const id of cases)
+          prior.openTileInTab(tabId, {
+            id,
+            instanceId: id,
+            type: "chat",
+            name: id,
+            hostId,
+            ownerUserId: VIEWER,
+          });
+      });
+      const tiles = () =>
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId;
+      await waitFor(() => expect(tiles()?.deleted).toBeUndefined());
+      await pass(DELETED_POLL_MS);
+      // The shared client retries one transport failure. No periodic reads.
+      expect(calls.sort()).toEqual(
+        [...cases, "failed"].map((id) => EPIC_ID + "/" + id).sort(),
+      );
+      for (const id of cases.slice(1)) expect(tiles()?.[id]).toBeDefined();
+    } finally {
+      cleanup();
+      useEpicCanvasStore.setState(prior, true);
+    }
   });
 
   it("checks a restored publication once without a held row or a second list and spares another owner", async () => {
