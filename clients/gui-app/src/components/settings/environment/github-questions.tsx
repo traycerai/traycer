@@ -193,13 +193,7 @@ export function GithubConnectWindows(props: {
       />
     );
   if (connection.listOpen)
-    return (
-      <GithubAccountListDialog
-        connection={connection}
-        row={row}
-        scope={scope}
-      />
-    );
+    return <GithubAccountListDialog connection={connection} scope={scope} />;
   return way;
 }
 

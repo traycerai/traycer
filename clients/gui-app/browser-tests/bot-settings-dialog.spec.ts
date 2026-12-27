@@ -6,13 +6,20 @@ import {
   type Page,
 } from "@playwright/test";
 
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+  waitForFiniteAnimations,
+} from "./support/fixtures.ts";
 
 const BOT_ID = "bot-row-idle";
 
 type MentionFixture =
   | false
   | "linear"
+  | "linear-tools"
   | "jira"
   | "jira-taken"
   | "jira-update-taken";
@@ -32,8 +39,11 @@ async function loadFixture(
   settingsMentions: MentionFixture,
 ): Promise<Locator> {
   const service = settingsMentions === "linear" ? "linear" : "jira";
-  const mentionQuery =
-    settingsMentions === false ? "" : `&settings-mentions=${service}`;
+  let mentionQuery = "";
+  if (settingsMentions === "linear-tools")
+    mentionQuery = "&settings-linear-tools";
+  else if (settingsMentions !== false)
+    mentionQuery = `&settings-mentions=${service}`;
   const takenQuery =
     settingsMentions === "jira-taken" ? "&settings-name-taken=1" : "";
   const updateTakenQuery =
@@ -65,8 +75,24 @@ async function openSettings(
   ).toHaveAttribute("aria-selected", "true");
   if (settingsMentions === false)
     await expect(dialog.getByLabel("Name")).toBeVisible();
-  await nextFrames(page, 3);
+  await waitForFiniteAnimations(page);
   return dialog;
+}
+
+async function openEditBot(page: Page, query: string): Promise<Locator> {
+  await page.goto(`${fixture("task-panel-bot-row")}?settings-dialog&${query}`);
+  await page.waitForFunction("window.__botRowProbe?.ready === true");
+  await page
+    .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
+    .getByTestId(`epic-sidebar-more-${BOT_ID}`)
+    .click();
+  await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
+  return settledLayer(
+    page,
+    page.getByRole("dialog").filter({
+      has: page.getByRole("tablist", { name: "Edit bot" }),
+    }),
+  );
 }
 
 async function openDialogWithHeldChannelRead(
@@ -120,7 +146,7 @@ async function openSlackSubmenu(dialog: Locator, page: Page): Promise<Locator> {
   await dialog.getByRole("tab", { name: "Channels" }).click();
   await dialog.getByRole("button", { name: "Slack", exact: true }).click();
   const submenu = page.getByRole("dialog", { name: "Slack" });
-  await expect(submenu).toBeVisible();
+  await settledLayer(page, submenu);
   await expect(submenu).toHaveAttribute("data-channel-submenu", "");
   return submenu;
 }
@@ -284,12 +310,13 @@ for (const viewport of [
       await dialog.getByRole("button", { name: "More for Linear" }).click();
       await expect(
         page.getByRole(viewport.kind === "sheet" ? "button" : "menuitem", {
-          name: "Copy @traycerai Release helper 2",
+          name: "Copy @Release reviewer",
+          exact: true,
         }),
       ).toBeVisible();
-      expect(await page.evaluate(connectorOperationsInPage)).not.toContain(
-        "mention-name.get",
-      );
+      const operations = await page.evaluate(connectorOperationsInPage);
+      expect(operations).toContain("linear-app.get");
+      expect(operations).not.toContain("mention-name.get");
     });
 
     test("loads mention names only when editing from the Jira service submenu", async ({
@@ -555,19 +582,7 @@ test.describe("desktop Slack channel submenu", () => {
   test("opens inside the editor, sends nested Starts on choices as they are made, and keeps the Profile draft", async ({
     page,
   }) => {
-    await page.goto(
-      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack`,
-    );
-    await page.waitForFunction("window.__botRowProbe?.ready === true");
-    const more = page
-      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
-      .getByTestId(`epic-sidebar-more-${BOT_ID}`);
-    await more.click();
-    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-    const editor = page.getByRole("dialog").filter({
-      has: page.getByRole("tablist", { name: "Edit bot" }),
-    });
-    await expect(editor).toBeVisible();
+    const editor = await openEditBot(page, "settings-channels=slack");
     await editor.getByRole("textbox", { name: "Name" }).fill("Release captain");
     await editor.getByRole("tab", { name: "Channels" }).click();
     const slackRow = editor.getByRole("button", { name: "Slack", exact: true });
@@ -663,19 +678,10 @@ test.describe("desktop Slack channel submenu", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(
-      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=one&settings-jira-app=connected&settings-jira-panel=full&settings-jira-triggers=3&settings-mentions=jira`,
+    const editor = await openEditBot(
+      page,
+      "settings-channels=one&settings-jira-app=connected&settings-jira-panel=full&settings-jira-triggers=3&settings-mentions=jira",
     );
-    await page.waitForFunction("window.__botRowProbe?.ready === true");
-    const more = page
-      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
-      .getByTestId(`epic-sidebar-more-${BOT_ID}`);
-    await more.click();
-    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-    const editor = page.getByRole("dialog").filter({
-      has: page.getByRole("tablist", { name: "Edit bot" }),
-    });
-    await expect(editor).toBeVisible();
     await editor.evaluate((element) => {
       if (element instanceof HTMLElement) element.style.left = "70%";
     });
@@ -779,18 +785,7 @@ test.describe("clamped and phone Slack channel submenu", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 768, height: 600 });
-    await page.goto(
-      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack`,
-    );
-    await page.waitForFunction("window.__botRowProbe?.ready === true");
-    const more = page
-      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
-      .getByTestId(`epic-sidebar-more-${BOT_ID}`);
-    await more.click();
-    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-    const editor = page.getByRole("dialog").filter({
-      has: page.getByRole("tablist", { name: "Edit bot" }),
-    });
+    const editor = await openEditBot(page, "settings-channels=slack");
     await editor.getByRole("tab", { name: "Channels" }).click();
     const submenu = await openSlackSubmenu(editor, page);
     await expectInsideEditor(editor, submenu);
@@ -1065,3 +1060,55 @@ test.describe("Local computer channels and triggers", () => {
     await expect(github).toBeVisible();
   });
 });
+
+for (const width of [390, 1440]) {
+  test(`Channels omits tools-only Linear on a server without bot apps at ${String(width)} px`, async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setViewportSize({ width, height: 844 });
+    await page.clock.install();
+    const calls: string[] = [];
+    await page.route("**/api/connector-bindings/**", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.includes("/channels/linear-app")) {
+        calls.push(path);
+        await route.fulfill({ status: 404 });
+        return;
+      }
+      const replies: Readonly<Record<string, unknown>> = {
+        channels: {
+          channels: [{ provider: "slack", state: "not_connected" }],
+          mayChange: true,
+        },
+        descriptors: { providers: [] },
+        mentions: { mentions: [], canEdit: true },
+        "chat-services": { bots: [] },
+      };
+      const key = path.slice("/api/connector-bindings/".length);
+      await route.fulfill({ json: replies[key] });
+    });
+    const dialog = await openSettings(page, "linear-tools");
+    await expect(
+      dialog.getByRole("button", { name: "Add to Slack" }),
+    ).toBeVisible();
+    await page.waitForFunction(
+      "window.__botRowProbe?.readingSettings() === false",
+    );
+    const channels = dialog.getByRole("region", { name: "Channels" });
+    await expect(channels).not.toContainText(/Linear|Retry|Waiting/);
+    await expect(channels.getByRole("button", { name: /Linear/ })).toHaveCount(
+      0,
+    );
+    await expectNoHorizontalOverflow(dialog);
+    await page.clock.fastForward(61_000);
+    await page.waitForFunction(
+      "window.__botRowProbe?.readingSettings() === false",
+    );
+    expect(calls).toEqual(["/api/connector-bindings/channels/linear-app"]);
+    await expect(channels).not.toContainText(/Linear|Retry|Waiting/);
+    expect(await page.evaluate("window.__botRowProbe.toastCount()")).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}

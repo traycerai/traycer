@@ -76,6 +76,64 @@ async function prepareSentDraftQueue(draft: ChatDraft, text: string) {
 }
 
 describe("an edit made while the first Send is out", () => {
+  it("keeps the sent picture only for the confirmed thread, even after another edit", async () => {
+    const r = await rig();
+    const { chatPictureScope, withSentPictures, clearSentPictures } =
+      await import("@/lib/attachments/sent-chat-pictures");
+    const { sha256Hex } = await import("@/lib/composer/landing-image-store");
+    const { bytesToBase64 } = await import("@/lib/composer/image-base64");
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+    const hash = await sha256Hex(bytes);
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "m-1", anchorAt: 3 },
+      },
+      null,
+    );
+    await r.store.editChatDraft(draft, {
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "imageAttachment",
+                attrs: {
+                  id: "one",
+                  fileName: "one.png",
+                  mimeType: "image/png",
+                  b64content: bytesToBase64(bytes),
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, await stored(r, draft), dispatch);
+    await started;
+    const read = (chatId: string) =>
+      withSentPictures({
+        scopeKey: chatPictureScope({ hostId: HOST, epicId: EPIC, chatId }),
+        fetch: () => Promise.reject(new Error("still missing")),
+      }).fetch(hash, new AbortController().signal);
+    await expect(read(draft.chatId)).rejects.toThrow("still missing");
+    await r.store.editChatDraft(await stored(r, draft), {
+      content: doc("the next message"),
+    });
+    answer({ chatId: "existing-thread", resolution: "appended" });
+    await sending;
+    await expect(read(draft.chatId)).rejects.toThrow("still missing");
+    await expect(read("existing-thread")).resolves.toEqual({
+      bytes,
+      mediaType: "image/png",
+    });
+    clearSentPictures();
+  });
+
   it("keeps the queued text on its stable sent draft when an anchored thread redirects", async () => {
     const r = await rig();
     const anchor = await r.store.createChatDraft(

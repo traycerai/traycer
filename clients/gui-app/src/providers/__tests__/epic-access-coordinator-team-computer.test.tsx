@@ -6,14 +6,61 @@
  * Real: the coordinator, the session registry, the host directory and the host
  * client's routing and queueing. Faked: the cloud's answer, the router and `sonner`.
  */
+import {
+  installTabSyncCoordinator,
+  __resetTabSyncCoordinatorForTesting,
+} from "@/lib/tab-sync/tab-sync-coordinator";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
+import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
+import {
+  __setAgentActivityPlaneAnsweringForTests,
+  __resetAgentActivityStoreForTests,
+} from "@/stores/agent-activity-store";
+import {
+  markEpicCreatedThisSession,
+  unmarkEpicCreatedThisSession,
+} from "@/lib/epics/session-created-epics";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
+import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
+import {
+  isEpicParked,
+  __resetEpicParkingForTests,
+} from "@/lib/epics/epic-parking";
+import {
+  defaultTestEpicSessionEnvironment,
+  installTestEpicSessionEnvironment,
+  installTestLaneEpicSessions,
+  openTestEpicTab,
+  serveTestLaneEpicTask,
+} from "@/lib/registries/test-support/epic-session-controller-test-support";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
+import type { LaneSessionDriver } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { TaskContextResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
+  localEntry,
   poolEntry,
   remoteEntry,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -29,7 +76,10 @@ import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  laneStatusSnapshot,
+  silentLaneFactories,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -37,15 +87,15 @@ import type {
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useTabsStore } from "@/stores/tabs/store";
 
+const PERSONAL = "host-personal";
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
 const COMPUTER_ID = "host-a";
-const NOT_SHARED =
-  "This task isn't shared with the team this computer belongs to.";
+
 const LOST = 'You no longer have access to "Synthetic task"';
 const TOAST_OPTIONS = { id: `epic-access:${EPIC_ID}`, cancel: null };
 const TEAM: HostOwnerPrincipal = { kind: "team", id: "team-1", name: "Team" };
-const VIEWER: HostOwnerPrincipal = { kind: "user", id: "user-1" };
+const VIEWER = { kind: "user", id: "user-1" } as const;
 
 const FOUND: TaskContextResult = { status: "found", task: { epic: null } };
 
@@ -53,6 +103,7 @@ const mocks = vi.hoisted(() => ({
   toastInfo: vi.fn(),
   navigate: vi.fn(() => Promise.resolve()),
   binding: { current: null as object | null },
+  personal: { current: null as object | null },
   computer: { current: null as object | null },
 }));
 
@@ -75,7 +126,8 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@traycer-clients/shared/host-client/host-connection-registry")
     >()),
-    readHostDirectoryEntry: () => mocks.computer.current,
+    readHostDirectoryEntry: (id: string) =>
+      id === PERSONAL ? mocks.personal.current : mocks.computer.current,
   }),
 );
 
@@ -90,14 +142,41 @@ function signIn(userId: string): void {
 }
 
 /** Traycer cloud, answering the read of the task with `answer`. */
-function installCloud(answer: () => Promise<TaskContextResult>) {
+function installCloud(
+  answer: () => Promise<TaskContextResult>,
+  refuseFirstList: boolean,
+) {
   const asked = vi.fn();
+  let refuseList = refuseFirstList;
   const hostClient = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     messenger: new MockHostMessenger({
       registry: hostRpcRegistry,
       requestId: () => "team-computer",
       handlers: {
+        "epic.listTaskHosts": () => {
+          if (refuseList) {
+            refuseList = false;
+            throw new HostRpcError({
+              code: "FORBIDDEN",
+              message: "No longer available",
+              requestId: "test",
+              method: "epic.listTaskHosts",
+              fatalDetails: null,
+            });
+          }
+          return Promise.resolve({
+            hosts: [
+              {
+                hostId: PERSONAL,
+                label: null,
+                principal: VIEWER,
+                reach: "same_principal" as const,
+                sandboxEnd: null,
+              },
+            ],
+          });
+        },
         "epic.getTaskContexts": async ({ taskIds }) => {
           asked(taskIds);
           return { tasks: { [EPIC_ID]: await answer() } };
@@ -117,7 +196,7 @@ function installCloud(answer: () => Promise<TaskContextResult>) {
 
 /** Opens the task on the computer owned by `owner`. */
 function openTask(owner: HostOwnerPrincipal): OpenEpicStoreHandle {
-  mocks.computer.current = { ...remoteEntry(COMPUTER_ID, null), owner };
+  mocks.computer.current = { ...localEntry, hostId: COMPUTER_ID, owner };
   const handle = openStoreForTestAtHost(
     {
       epicId: EPIC_ID,
@@ -208,42 +287,660 @@ describe("the notice when a computer closes a task", () => {
     reset();
   });
 
-  it("names the team on a team computer when the person can open the task themselves", async () => {
-    const asked = installCloud(() => Promise.resolve(FOUND));
-    await computerRefuses(TEAM);
-    await waitFor(() =>
-      expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
-        NOT_SHARED,
-        TOAST_OPTIONS,
-      ),
+  async function coldOpen(
+    source: "restored tab" | "History",
+    state:
+      | "ready"
+      | "away"
+      | "missing"
+      | "forbidden"
+      | "departed"
+      | "admitted"
+      | "unknown"
+      | "unverified",
+    answer: () => Promise<TaskContextResult>,
+  ) {
+    const previous = getEpicRuntimeWorkerFactoryOverride();
+    onTestFinished(() => {
+      __setEpicRuntimeWorkerFactoryForTests(previous);
+      __resetEpicParkingForTests();
+      mocks.personal.current = null;
+    });
+    __resetEpicParkingForTests();
+    resetFakeDurableStreamTransports();
+    const sessions: LaneSessionDriver[] = [];
+    const calls: string[] = [];
+    const base = defaultTestEpicSessionEnvironment();
+    installTestEpicSessionEnvironment({
+      ...base,
+      openTransport: (id) => {
+        calls.push(id);
+        return base.openTransport(id);
+      },
+    });
+    installTestLaneEpicSessions(sessions);
+    mocks.computer.current = {
+      ...localEntry,
+      hostId: COMPUTER_ID,
+      owner: TEAM,
+    };
+    mocks.personal.current =
+      state === "missing"
+        ? null
+        : {
+            ...remoteEntry(PERSONAL, null),
+            owner: state === "unverified" ? null : VIEWER,
+          };
+    const authority = mountTestSelectionAuthority({
+      accountId: VIEWER.id,
+      localHostId: COMPUTER_ID,
+      hosts: [
+        {
+          hostId: COMPUTER_ID,
+          kind: "local",
+          teamOwned: true,
+          route: "relay",
+        },
+        {
+          hostId: PERSONAL,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers:
+        state === "away" || state === "missing"
+          ? [COMPUTER_ID]
+          : [COMPUTER_ID, PERSONAL],
+      pool: "ready",
+    });
+    const asked = installCloud(answer, state === "forbidden");
+    installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+    onTestFinished(() => {
+      __resetTabSyncCoordinatorForTesting();
+      __resetTabNavigationControllerForTesting();
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    if (source === "History")
+      openEpicFromList(mocks.navigate, EPIC_ID, "/epics", {
+        title: "Synthetic task",
+        source: "direct_ui",
+      });
+    const tabId =
+      source === "History"
+        ? useEpicCanvasStore.getState().openTabOrder[0]
+        : TAB_ID;
+    expect(tabId).toBeDefined();
+    openTestEpicTab(tabId, EPIC_ID, "Synthetic task");
+    const detach = getEpicSessionController().attachSurface(EPIC_ID, tabId);
+    onTestFinished(() => detach());
+    await waitFor(() => expect(sessions).toHaveLength(1));
+    const registry = __getOpenEpicRegistryForTests();
+    const initial = registry.peek(EPIC_ID);
+    if (initial === null) throw new Error("Missing first session");
+    expect(handleHostIds.get(initial)).toBe(COMPUTER_ID);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicAccessCoordinator />
+      </QueryClientProvider>,
     );
-    expect(asked).toHaveBeenCalledExactlyOnceWith([EPIC_ID]);
-  });
-
-  it.each<[string, () => Promise<TaskContextResult>]>([
-    [
-      "the cloud denies them the task",
-      () => Promise.resolve({ status: "unknown", reason: "denied" }),
-    ],
-    ["the task is gone", () => Promise.resolve({ status: "confirmed-absent" })],
-    ["the cloud does not answer", () => Promise.reject(new Error("offline"))],
-  ])(
-    "says access was lost on a team computer when %s",
-    async (_case, answer) => {
-      const asked = installCloud(answer);
-      await computerRefuses(TEAM);
+    if (state === "departed") mocks.computer.current = null;
+    if (state === "unknown")
+      mocks.computer.current = {
+        ...localEntry,
+        hostId: COMPUTER_ID,
+        owner: null,
+      };
+    if (state === "admitted") {
+      act(() => serveTestLaneEpicTask(sessions[0]));
       await waitFor(() =>
-        expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
-          LOST,
-          TOAST_OPTIONS,
+        expect(initial.store.getState().permissionRole).toBe("editor"),
+      );
+      act(() =>
+        sessions[0].statusCallbacks().onTransition(
+          {
+            kind: "permissionChanged",
+            authorityEpoch: "epoch-1",
+            securityEpoch: 1,
+            permissionRole: null,
+            hasBinaryPayload: false,
+          },
+          true,
         ),
       );
-      expect(asked).toHaveBeenCalled();
+    } else act(() => initial.store.setState({ accessLost: true }));
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    const snapshot = () =>
+      getEpicSessionController().readTabSnapshot(EPIC_ID, tabId);
+    const presentation = () => snapshot().presentation;
+    async function opensPersonal() {
+      await waitFor(() => expect(calls).toEqual([COMPUTER_ID, PERSONAL]));
+      await waitFor(() => expect(sessions).toHaveLength(2));
+      expect(snapshot().handle).toBeNull();
+      expect(presentation().kind).toBe("establishing");
+      act(() => serveTestLaneEpicTask(sessions[1]));
+      await waitFor(() =>
+        expect(registry.peek(EPIC_ID)?.hostId).toBe(PERSONAL),
+      );
+      expect(useEpicCanvasStore.getState().openTabOrder).toContain(tabId);
+      expect(mocks.toastInfo).not.toHaveBeenCalled();
+    }
+    return {
+      sessions,
+      asked,
+      initial,
+      registry,
+      tabId,
+      authority,
+      calls,
+      snapshot,
+      detach,
+      presentation,
+      opensPersonal,
+    };
+  }
+  const found = (): Promise<TaskContextResult> => Promise.resolve(FOUND);
+  it.each(["restored tab", "History"] as const)(
+    "opens a personal task from %s on its own computer after a cold start",
+    async (source) => {
+      const task = await coldOpen(source, "ready", found);
+      await task.opensPersonal();
     },
   );
-
+  it.each(["departed", "unknown"] as const)(
+    "checks access when the refusing row is %s",
+    async (state) => {
+      const task = await coldOpen("History", state, found);
+      await task.opensPersonal();
+    },
+  );
+  it("releases the check when the same session admits the viewer again", async () => {
+    const answer = Promise.withResolvers<TaskContextResult>();
+    const task = await coldOpen(
+      "restored tab",
+      "admitted",
+      () => answer.promise,
+    );
+    act(() => serveTestLaneEpicTask(task.sessions[0]));
+    await waitFor(() =>
+      expect(task.initial.store.getState().accessLost).toBe(false),
+    );
+    await deliver(answer, FOUND);
+    expect(task.presentation().kind).toBe("ready");
+    expect(task.calls).toEqual([COMPUTER_ID]);
+  });
+  it.each(["missing", "away", "unverified"] as const)(
+    "stays on a serving pool when a %s personal computer returns",
+    async (state) => {
+      const task = await coldOpen("History", state, found);
+      await waitFor(() => expect(task.sessions).toHaveLength(2));
+      expect(task.calls).toEqual([COMPUTER_ID, poolEntry.hostId]);
+      expect(task.snapshot().handle).toBeNull();
+      expect(task.presentation().kind).toBe("establishing");
+      act(() => serveTestLaneEpicTask(task.sessions[1]));
+      await waitFor(() =>
+        expect(task.registry.peek(EPIC_ID)?.hostId).toBe(poolEntry.hostId),
+      );
+      mocks.personal.current = {
+        ...remoteEntry(PERSONAL, null),
+        owner: VIEWER,
+      };
+      act(() => {
+        task.authority.connectComputer(PERSONAL);
+      });
+      expect(task.presentation().kind).toBe("ready");
+      expect(task.calls).toEqual([COMPUTER_ID, poolEntry.hostId]);
+      expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+    },
+  );
+  function reportUnserved(session: LaneSessionDriver) {
+    act(() =>
+      session.statusCallbacks().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          details: {
+            code: "EPIC_NOT_FOUND",
+            reason: "Not in cloud",
+            taskUnavailable: "not-in-cloud",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: false,
+          },
+          signInVerdict: null,
+        },
+        null,
+        null,
+      ),
+    );
+  }
+  it("leaves a pool that cannot serve the task as soon as its computer returns", async () => {
+    const task = await coldOpen("restored tab", "missing", found);
+    await waitFor(() => expect(task.sessions).toHaveLength(2));
+    reportUnserved(task.sessions[1]);
+    await waitFor(() =>
+      expect(task.presentation()).toMatchObject({
+        kind: "failed",
+        unserved: "computer",
+        originalHostId: null,
+      }),
+    );
+    mocks.personal.current = { ...remoteEntry(PERSONAL, null), owner: VIEWER };
+    act(() => {
+      task.authority.connectComputer(PERSONAL);
+    });
+    await waitFor(() => expect(task.sessions).toHaveLength(3));
+    act(() => serveTestLaneEpicTask(task.sessions[2]));
+    await waitFor(() =>
+      expect(task.registry.peek(EPIC_ID)?.hostId).toBe(PERSONAL),
+    );
+    expect(task.calls).toEqual([COMPUTER_ID, poolEntry.hostId, PERSONAL]);
+  });
+  it("offers Retry on a slow cloud check and never retries on the team computer", async () => {
+    const answer = Promise.withResolvers<TaskContextResult>();
+    const task = await coldOpen("restored tab", "ready", () => answer.promise);
+    expect(task.presentation().kind).toBe("establishing");
+    expect(task.snapshot().handle).toBeNull();
+    vi.useFakeTimers();
+    act(() => getEpicSessionController().retry(EPIC_ID));
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS),
+    );
+    expect(task.presentation().kind).toBe("failed");
+    expect(task.presentation()).not.toHaveProperty("unserved");
+    act(() => getEpicSessionController().retry(EPIC_ID));
+    expect(task.presentation().kind).toBe("establishing");
+    expect(task.asked).toHaveBeenCalledTimes(1);
+    await deliver(answer, FOUND);
+    await task.opensPersonal();
+  });
+  it.each(["park", "evict", "park until Retry", "park then unserved"] as const)(
+    "starts a fresh check after release during a refusal: %s",
+    async (order) => {
+      onTestFinished(() => __resetAgentActivityStoreForTests());
+      const first = Promise.withResolvers<TaskContextResult>();
+      const later = Promise.withResolvers<TaskContextResult>();
+      const answer = vi
+        .fn(() => later.promise)
+        .mockReturnValueOnce(first.promise);
+      const unserved = order === "park then unserved";
+      const task = await coldOpen(
+        "restored tab",
+        unserved ? "away" : "ready",
+        answer,
+      );
+      vi.useFakeTimers();
+      act(() => {
+        __setAgentActivityPlaneAnsweringForTests();
+        __syncEpicParkingOpenTabsForTests();
+        setEpicSurfaceVisibility(EPIC_ID, task.tabId, true);
+        setEpicSurfaceVisibility(EPIC_ID, task.tabId, false);
+        task.detach();
+      });
+      await act(async () => {
+        if (order === "evict") {
+          expect(task.registry.evictOldestEligibleForByteBudget()).toBe(true);
+        } else {
+          await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS);
+          expect(isEpicParked(EPIC_ID)).toBe(true);
+        }
+      });
+      expect(task.registry.peek(EPIC_ID)).toBeNull();
+      vi.useRealTimers();
+      const controller = getEpicSessionController();
+      act(() => setEpicSurfaceVisibility(EPIC_ID, task.tabId, true));
+      const detach = controller.attachSurface(EPIC_ID, task.tabId);
+      onTestFinished(() => detach());
+      await waitFor(() => expect(task.sessions).toHaveLength(2));
+      const reopened = task.registry.peek(EPIC_ID);
+      if (reopened === null) throw new Error("Missing reopened session");
+      expect(reopened).not.toBe(task.initial);
+      act(() => reopened.store.setState({ accessLost: true }));
+      await deliver(first, { status: "unknown", reason: "denied" });
+      await waitFor(() => expect(task.asked).toHaveBeenCalledTimes(2));
+      expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+      if (order === "park until Retry") {
+        vi.useFakeTimers();
+        act(() => controller.retry(EPIC_ID));
+        await act(async () =>
+          vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS),
+        );
+        expect(task.presentation().kind).toBe("failed");
+        act(() => controller.retry(EPIC_ID));
+      }
+      await deliver(later, FOUND);
+      if (unserved) {
+        await waitFor(() => expect(task.sessions).toHaveLength(3));
+        reportUnserved(task.sessions[2]);
+        await waitFor(() =>
+          expect(task.presentation()).toMatchObject({
+            kind: "failed",
+            unserved: "computer",
+          }),
+        );
+        act(() => {
+          task.authority.connectComputer(PERSONAL);
+        });
+      }
+      const hosts = unserved
+        ? [COMPUTER_ID, COMPUTER_ID, poolEntry.hostId, PERSONAL]
+        : [COMPUTER_ID, COMPUTER_ID, PERSONAL];
+      await waitFor(() => expect(task.sessions).toHaveLength(hosts.length));
+      act(() => serveTestLaneEpicTask(task.sessions[hosts.length - 1]));
+      await waitFor(() =>
+        expect(task.registry.peek(EPIC_ID)?.hostId).toBe(PERSONAL),
+      );
+      expect(task.calls).toEqual(hosts);
+      expect(mocks.toastInfo).not.toHaveBeenCalled();
+    },
+  );
+  it("repoints both tabs once", async () => {
+    const answer = Promise.withResolvers<TaskContextResult>();
+    const task = await coldOpen("restored tab", "ready", () => answer.promise);
+    const second = "tab-two";
+    openTestEpicTab(second, EPIC_ID, "Synthetic task");
+    const controller = getEpicSessionController();
+    const detach = controller.attachSurface(EPIC_ID, second);
+    onTestFinished(() => detach());
+    await deliver(answer, FOUND);
+    await task.opensPersonal();
+    expect(controller.readTabSnapshot(EPIC_ID, second).sessionHostId).toBe(
+      PERSONAL,
+    );
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([
+      TAB_ID,
+      second,
+    ]);
+  });
+  it("keeps the tab when cloud transport fails and opens it after a positive answer", async () => {
+    let available = false;
+    const task = await coldOpen("restored tab", "ready", () =>
+      available ? found() : Promise.reject(new Error("offline")),
+    );
+    expect(task.calls).toEqual([COMPUTER_ID]);
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+    available = true;
+    await waitFor(() => expect(task.asked).toHaveBeenCalledTimes(2), {
+      timeout: 3000,
+    });
+    await task.opensPersonal();
+  });
+  const missingOrDenied = {
+    status: "unknown",
+    reason: "not-found-or-not-permitted",
+  } as const;
+  it.each(["restored tab", "History"] as const)(
+    "retries a refused host list before choosing a computer from %s",
+    async (source) => {
+      const task = await coldOpen(source, "forbidden", found);
+      await waitFor(() => expect(task.asked).toHaveBeenCalledTimes(2), {
+        timeout: 3000,
+      });
+      await task.opensPersonal();
+      expect(task.calls).toEqual([COMPUTER_ID, PERSONAL]);
+    },
+  );
+  it.each(["ready", "away", "forbidden"] as const)(
+    "closes a stale History task during a pending redirect after host lookup (%s)",
+    async (state) => {
+      const first = Promise.withResolvers<TaskContextResult>();
+      const task = await coldOpen(
+        "History",
+        state,
+        vi
+          .fn((): Promise<TaskContextResult> =>
+            Promise.resolve(missingOrDenied),
+          )
+          .mockReturnValueOnce(first.promise),
+      );
+      vi.useFakeTimers();
+      await act(async () => {
+        first.resolve(FOUND);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(task.calls).toEqual(
+        state === "forbidden"
+          ? [COMPUTER_ID]
+          : [COMPUTER_ID, state === "ready" ? PERSONAL : poolEntry.hostId],
+      );
+      expect(task.registry.peek(EPIC_ID)).toBe(task.initial);
+      expect(task.snapshot().handle).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(120_000));
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+      expect(task.asked).toHaveBeenCalledTimes(2);
+      expect(mocks.toastInfo).toHaveBeenCalledWith(LOST, TOAST_OPTIONS);
+    },
+  );
+  it.each(["ready", "away"] as const)(
+    "offers Retry while opening slowly and ignores late answers after delivery (%s)",
+    async (state) => {
+      const first = Promise.withResolvers<TaskContextResult>();
+      const late = Promise.withResolvers<TaskContextResult>();
+      const task = await coldOpen(
+        "History",
+        state,
+        vi
+          .fn(() => late.promise)
+          .mockReturnValueOnce(first.promise)
+          .mockResolvedValueOnce(FOUND),
+      );
+      vi.useFakeTimers();
+      await act(async () => {
+        first.resolve(FOUND);
+        await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 1);
+      });
+      expect(task.snapshot().handle).toBeNull();
+      expect(task.presentation().kind).toBe("failed");
+      expect(task.presentation()).not.toMatchObject({ successorPending: true });
+      expect(task.asked).toHaveBeenCalledTimes(3);
+      expect([...new Set(task.calls)]).toEqual([
+        COMPUTER_ID,
+        state === "ready" ? PERSONAL : poolEntry.hostId,
+      ]);
+      act(() => getEpicSessionController().retry(EPIC_ID));
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+      expect(task.asked).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        serveTestLaneEpicTask(task.sessions[task.sessions.length - 1]);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(task.presentation().kind).toBe("ready");
+      await act(async () => {
+        late.resolve(missingOrDenied);
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(task.asked).toHaveBeenCalledTimes(3);
+      expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+      expect(mocks.toastInfo).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["close", "sign out"] as const)(
+    "stops checking a pending redirect on %s",
+    async (end) => {
+      const first = Promise.withResolvers<TaskContextResult>();
+      const task = await coldOpen("History", "away", () => first.promise);
+      vi.useFakeTimers();
+      await act(async () => {
+        first.resolve(FOUND);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(task.sessions).toHaveLength(2);
+      act(() => {
+        if (end === "sign out") useAuthStore.getState().setSignedOut();
+        else useEpicCanvasStore.setState({ openTabOrder: [] });
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(120_000));
+      expect(task.asked).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("spaces rechecks through an error and stops after closing the tab", async () => {
+    const first = Promise.withResolvers<TaskContextResult>();
+    const calls: number[] = [];
+    const answer = vi.fn((): Promise<TaskContextResult> => {
+      calls.push(Date.now());
+      if (calls.length === 1) return first.promise;
+      if (calls.length === 2) return Promise.reject(new Error("offline"));
+      if (calls.length === 3)
+        return Promise.resolve({ status: "unknown", reason: "server" });
+      return Promise.resolve(missingOrDenied);
+    });
+    const task = await coldOpen("History", "away", answer);
+    vi.useFakeTimers();
+    await act(async () => {
+      first.resolve(FOUND);
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(task.asked).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(4500));
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+    expect(calls).toHaveLength(3);
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(calls).toHaveLength(4);
+    expect(calls[3] - calls[2]).toBeGreaterThan(calls[2] - calls[1]);
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+  });
+  it.each(["restored tab", "History"] as const)(
+    "closes a deleted or inaccessible task opened from %s after a personal cloud answer",
+    async (source) => {
+      const task = await coldOpen(source, "ready", () =>
+        Promise.resolve(missingOrDenied),
+      );
+      await waitFor(() =>
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+      );
+      expect(task.calls).toEqual([COMPUTER_ID]);
+      expect(task.asked).toHaveBeenCalledTimes(1);
+      expect(mocks.toastInfo).toHaveBeenCalledWith(LOST, TOAST_OPTIONS);
+    },
+  );
+  it.each(["transport", "server", "auth", "unexpected-response"] as const)(
+    "keeps the tab and retries an inconclusive %s answer",
+    async (reason) => {
+      const first = Promise.withResolvers<TaskContextResult>();
+      const task = await coldOpen(
+        "restored tab",
+        "ready",
+        vi.fn(found).mockReturnValueOnce(first.promise),
+      );
+      await deliver(first, { status: "unknown", reason });
+      expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+      act(() => getEpicSessionController().retry(EPIC_ID));
+      await task.opensPersonal();
+    },
+  );
+  it.each([missingOrDenied, { status: "confirmed-absent" }] as const)(
+    "keeps a just-created task after a $status answer until the cloud sees the create",
+    async (answer) => {
+      markEpicCreatedThisSession(EPIC_ID, COMPUTER_ID);
+      onTestFinished(() => unmarkEpicCreatedThisSession(EPIC_ID));
+      const task = await coldOpen(
+        "restored tab",
+        "ready",
+        vi.fn(found).mockResolvedValueOnce(answer),
+      );
+      await waitFor(() => expect(task.asked).toHaveBeenCalledTimes(2), {
+        timeout: 3000,
+      });
+      await task.opensPersonal();
+    },
+  );
+  it("closes a real access loss without trying the person's computer", async () => {
+    const task = await coldOpen("History", "ready", () =>
+      Promise.resolve({ status: "unknown", reason: "denied" }),
+    );
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+    );
+    expect(task.calls).toEqual([COMPUTER_ID]);
+    expect(task.asked).toHaveBeenCalledTimes(1);
+    expect(mocks.toastInfo).toHaveBeenCalledWith(LOST, TOAST_OPTIONS);
+  });
+  it.each(["missing", "served"] as const)(
+    "keeps the cloud check through a second refusal before the task arrives (%s)",
+    async (outcome) => {
+      const first = Promise.withResolvers<TaskContextResult>();
+      const task = await coldOpen(
+        "History",
+        "ready",
+        vi
+          .fn((): Promise<TaskContextResult> =>
+            Promise.resolve(outcome === "missing" ? missingOrDenied : FOUND),
+          )
+          .mockReturnValueOnce(first.promise),
+      );
+      vi.useFakeTimers();
+      await act(async () => {
+        first.resolve(FOUND);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      act(() => {
+        const lane = task.sessions[1].statusCallbacks();
+        lane.onConnectionStatus("open", null, null, null);
+        lane.onPairSupport?.(true);
+        lane.onSnapshot(
+          {
+            ...laneStatusSnapshot({
+              authorityEpoch: "epoch-2",
+              permissionRole: null,
+              chatMigrationGeneration: null,
+              deletion: { state: "none" },
+            }),
+            artifactPair: "none",
+          },
+          true,
+        );
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(task.calls).toEqual([COMPUTER_ID, PERSONAL, poolEntry.hostId]);
+      expect(task.asked).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      if (outcome === "served")
+        act(() => serveTestLaneEpicTask(task.sessions[2]));
+      await act(async () => vi.advanceTimersByTimeAsync(125_000));
+      expect(task.asked).toHaveBeenCalledTimes(2);
+      expect(task.calls).toEqual([COMPUTER_ID, PERSONAL, poolEntry.hostId]);
+      if (outcome === "missing") {
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+        expect(mocks.toastInfo).toHaveBeenCalledWith(LOST, TOAST_OPTIONS);
+      } else {
+        expect(task.presentation().kind).toBe("ready");
+        expect(task.registry.peek(EPIC_ID)?.hostId).toBe(poolEntry.hostId);
+        expect(useEpicCanvasStore.getState().openTabOrder).toContain(
+          task.tabId,
+        );
+      }
+    },
+  );
+  it("a later refusal on the personal computer goes only to the pool", async () => {
+    const task = await coldOpen("History", "ready", found);
+    await task.opensPersonal();
+    const personal = task.registry.peek(EPIC_ID);
+    if (personal === null) throw new Error("Missing personal session");
+    act(() => personal.store.setState({ accessLost: true }));
+    await waitFor(() => expect(task.sessions).toHaveLength(3));
+    act(() => serveTestLaneEpicTask(task.sessions[2]));
+    await waitFor(() =>
+      expect(task.registry.peek(EPIC_ID)?.hostId).toBe(poolEntry.hostId),
+    );
+    expect(task.calls).toEqual([COMPUTER_ID, PERSONAL, poolEntry.hostId]);
+    expect(task.asked).toHaveBeenCalledTimes(1);
+  });
+  it("deletion wins over an outstanding personal access check", async () => {
+    const answer = Promise.withResolvers<TaskContextResult>();
+    const task = await coldOpen("restored tab", "ready", () => answer.promise);
+    await closes(task.initial, {
+      epicDeleted: { deletedByTraycerUserId: "", deletedByDisplayName: null },
+    });
+    await deliver(answer, FOUND);
+    expect(task.calls).toEqual([COMPUTER_ID]);
+    expect(mocks.toastInfo).toHaveBeenCalledWith(
+      'Task "Synthetic task" was deleted',
+      TOAST_OPTIONS,
+    );
+  });
   it("says access was lost, without asking, when no team owns the computer", async () => {
-    const asked = installCloud(() => Promise.resolve(FOUND));
+    const asked = installCloud(() => Promise.resolve(FOUND), false);
     await computerRefuses(VIEWER);
     expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
       LOST,
@@ -254,49 +951,10 @@ describe("the notice when a computer closes a task", () => {
 
   it("tells the next account nothing about the last one's task", async () => {
     const answer = Promise.withResolvers<TaskContextResult>();
-    const asked = installCloud(() => answer.promise);
-    await computerRefuses(TEAM);
-    await waitFor(() => expect(asked).toHaveBeenCalled());
+    const task = await coldOpen("History", "ready", () => answer.promise);
     act(() => signIn("user-2"));
     await deliver(answer, FOUND);
+    expect(task.calls).not.toContain(PERSONAL);
     expect(mocks.toastInfo).not.toHaveBeenCalled();
-  });
-
-  it("answers a second refusal only from a question asked after it", async () => {
-    const first = Promise.withResolvers<TaskContextResult>();
-    const second = Promise.withResolvers<TaskContextResult>();
-    const answers = [first.promise, second.promise];
-    const asked = installCloud(
-      () => answers.shift() ?? Promise.reject(new Error("asked too often")),
-    );
-    await computerRefuses(TEAM);
-    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
-    await closes(openTask(TEAM), { accessLost: true });
-
-    await deliver(first, FOUND);
-    expect(asked).toHaveBeenCalledTimes(2);
-    expect(mocks.toastInfo).not.toHaveBeenCalled();
-
-    await deliver(second, { status: "unknown", reason: "denied" });
-    expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
-      LOST,
-      TOAST_OPTIONS,
-    );
-  });
-
-  it("keeps the notice of a deletion when a refusal's answer comes after it", async () => {
-    const answer = Promise.withResolvers<TaskContextResult>();
-    const asked = installCloud(() => answer.promise);
-    await computerRefuses(TEAM);
-    await waitFor(() => expect(asked).toHaveBeenCalled());
-    await closes(openTask(TEAM), {
-      epicDeleted: { deletedByTraycerUserId: "", deletedByDisplayName: null },
-    });
-
-    await deliver(answer, FOUND);
-    expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
-      'Task "Synthetic task" was deleted',
-      TOAST_OPTIONS,
-    );
   });
 });

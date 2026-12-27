@@ -158,16 +158,12 @@ import {
 import { CloudProviderOptionsGroups } from "./cloud-provider-options-groups";
 import { CloudProviderPermissionsSection } from "./cloud-provider-permissions-section";
 import { CloudModelProvidersSection } from "./cloud-model-providers-section";
-import {
-  EnvironmentLocalSignInDialog,
-  EnvironmentLocalSignIns,
-  type EnvironmentAccountDropdown,
-} from "./environment-local-sign-ins";
+import { EnvironmentLocalSignInDialog } from "./environment-local-sign-in-dialog";
 import { EnvironmentProfileLaunchCommand } from "./environment-profile-launch-command";
 import {
   computerProviderState,
+  environmentAccountDetails,
   environmentLocalSignInStatus,
-  environmentProviderAccounts,
   matchedHostProfileForRow,
 } from "./environment-provider-accounts";
 import {
@@ -253,6 +249,8 @@ function restoredProviderTab(
   provider: SharedScope["provider"],
 ): ProviderTabKey | null {
   switch (provider?.segment) {
+    case "sign-in":
+      return "usage";
     case "cli":
       return "general";
     case "env":
@@ -314,6 +312,7 @@ function EnvironmentProviders(
     scope.hosts,
     keyScope,
     personal,
+    null,
   );
   const { hosts: overrideHosts, complete: hostsComplete } =
     useEnvironmentOverrideHostList();
@@ -436,7 +435,7 @@ function EnvironmentProviders(
     answeredRecords.list,
     providerId,
   );
-  const accounts = environmentProviderAccounts(
+  const accountDetails = environmentAccountDetails(
     computers,
     providerId,
     profileRowsById,
@@ -446,24 +445,6 @@ function EnvironmentProviders(
     profileRowsById,
     harness,
   );
-  const requestLocalSignIn = (hostId: string): void =>
-    setSignInRequest({
-      providerId,
-      profileId: AMBIENT_PROFILE_ID_SENTINEL,
-      hostId,
-    });
-  const localSignIns = {
-    rows: accounts.localSignIns,
-    canEdit: canEditSignIns,
-    onSignIn: requestLocalSignIn,
-  };
-  const accountDropdown = {
-    accountDetails: accounts.profileDetails,
-    localSignIns: <EnvironmentLocalSignIns {...localSignIns} inMenu />,
-    standaloneLocalSignIns: (
-      <EnvironmentLocalSignIns {...localSignIns} inMenu={false} />
-    ),
-  };
   const { viewingComputer, viewingHostId, viewingProviderState, hostMenu } =
     useResolvedViewingComputer(computers, scope, providerId);
   const matchedHostProfile = (rowKey: string): ProviderProfile | null =>
@@ -537,7 +518,7 @@ function EnvironmentProviders(
       providerLabel={providerName}
       environmentName={environmentName}
       profiles={profileRows}
-      accounts={accountDropdown}
+      accountDetails={accountDetails}
       focusProfileKey={personalFocusKey}
       onProfileSignIn={resolvePersonalProfileSignIn({
         personal,
@@ -581,7 +562,7 @@ function EnvironmentProviders(
       keyScope={keyScope}
       keyQuery={keyQuery}
       profiles={profiles}
-      accountDropdown={accountDropdown}
+      accountDetails={accountDetails}
       signInRequest={signInRequest}
       onSignInHandled={() => setSignInRequest(null)}
       viewingComputer={viewingComputer}
@@ -1024,6 +1005,8 @@ interface ProviderScopeProps {
 /** The host view's tab for an Environment view tab; null where the host has none. */
 function hostSegmentOfTab(tab: ProviderTabKey): HostProviderSegment | null {
   switch (tab) {
+    case "usage":
+      return "sign-in";
     case "general":
       return "cli";
     case "env":
@@ -1247,7 +1230,7 @@ function EnvironmentProviderTabSection(props: {
   readonly keyScope: CloudProviderKeyScope;
   readonly keyQuery: UseQueryResult<EnvironmentProfileRecords, HostRpcError>;
   readonly profiles: ReactNode;
-  readonly accountDropdown: EnvironmentAccountDropdown;
+  readonly accountDetails: ReadonlyMap<string, string>;
   readonly signInRequest: TeamSignInRequest | null;
   readonly onSignInHandled: () => void;
   readonly viewingComputer: EnvironmentProviderComputer | null;
@@ -1269,7 +1252,7 @@ function EnvironmentProviderTabSection(props: {
           ) : (
             <TeamSyncedProviderProfiles
               providerId={props.providerId}
-              accounts={props.accountDropdown}
+              accountDetails={props.accountDetails}
               signInRequest={
                 props.signInRequest?.providerId === props.providerId &&
                 props.signInRequest.profileId !== AMBIENT_PROFILE_ID_SENTINEL
@@ -1530,9 +1513,8 @@ function ProviderSignInDialogs(props: {
 }
 
 /**
- * Cloud environment provider tabs: drops `mcp`, `plugins`, and `skills`
- * (those live on the environment's Connectors/Skills pages or on individual
- * hosts) and keeps `account`, `usage`, `general`, `env`, `permissions`, and
+ * Cloud environment provider tabs: drops `mcp` and `plugins` (those live on the
+ * environment's Connectors page or on individual hosts) and keeps `account`, `usage`, `general`, `env`, `permissions`, and
  * `modelProviders` in product order with zero host RPC dependency.
  */
 function environmentTabs(input: {

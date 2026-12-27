@@ -48,7 +48,6 @@ import { ProviderProfileAddFlowHost } from "@/components/providers/provider-prof
 import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import { TeamRemovalTileCloser } from "@/providers/team-removal-tile-closer";
 import { ClaimedComputerNotifier } from "@/providers/claimed-computer-notifier";
-import { OnboardingPage } from "@/components/onboarding/onboarding-page";
 import { FirstTaskImportBridge } from "@/components/onboarding/first-task-guide";
 import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
 import { TaskMoveDialogHost } from "@/components/task-move/task-move-dialog";
@@ -104,11 +103,11 @@ export function RootComponent() {
     select: (state) =>
       state.location.pathname.startsWith(GATE_BYPASS_PATH_PREFIX),
   });
-  // A signed-in user who hasn't finished onboarding sees the tour on any route.
-  // Deliberately `signed-in` and not `admitsLocalPlane`: the tour walks through
-  // account-backed setup, so an unverified session has no business starting it
-  // (and a user with no stored credentials at all is `signed-out`, never
-  // `unverified`, so nobody loses their first-run tour to this).
+  // A signed-in user who hasn't finished the setup gets it on any route, in the
+  // tour (`WhatsNewTour`). Deliberately `signed-in` and not `admitsLocalPlane`:
+  // the setup is account-backed, so an unverified session has no business
+  // starting it (and a user with no stored credentials at all is `signed-out`,
+  // never `unverified`, so nobody loses their setup to this).
   const showOnboarding = authStatus === "signed-in" && onboardingDue;
   // Sign-in and the tour render bare, without the app shell. This is the
   // structural half of renderer admission - `RootLandingPage` decides what the
@@ -118,11 +117,12 @@ export function RootComponent() {
   // `admitsLocalPlaneOnShell`).
   const admission = useShellLocalPlaneAdmission();
   const inSetup = showOnboarding || isOnboardingRoute;
-  // After the setup and before the app is first drawn. Settings opens in
-  // front of it: whoever launches there came for that.
+  // Asked before the setup, which is part of the tour for whoever gets both,
+  // and before the app is first drawn. Settings opens in front of it: whoever
+  // launches there came for that.
   const whatsNew = useWhatsNewLaunch({
     admitted: admission.admitted,
-    busy: inSetup || isHostIndependentRoute,
+    busy: isHostIndependentRoute,
   });
   const isStandalone = !admission.admitted || inSetup || whatsNew !== "none";
   useWhatsNewEndsWithApp(!isStandalone);
@@ -350,10 +350,10 @@ export function RootSurface(props: {
 }
 
 /**
- * Which of the standalone bodies this is, in precedence order: the setup (a
- * `signed-in` user, so no refusal can coexist with it), a shell refusal, the
- * What's new tour or the moment before it, and otherwise the route's own body
- * - which for a signed-out user is `RootLandingPage` and its
+ * Which of the standalone bodies this is, in precedence order: a shell refusal
+ * (no `signed-in` user has one, so none can coexist with the setup), the moment
+ * before the What's new tour, the tour or the setup or both, and otherwise the
+ * route's own body - which for a signed-out user is `RootLandingPage` and its
  * `AuthLandingPage`.
  */
 function StandaloneBody(props: {
@@ -361,12 +361,14 @@ function StandaloneBody(props: {
   readonly whatsNew: WhatsNewLaunch;
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
-  if (props.showOnboarding) return <OnboardingPage />;
   if (props.admissionRefusal !== null) {
     return <AuthLandingPage refusal={props.admissionRefusal} />;
   }
-  if (props.whatsNew === "tour") return <WhatsNewTour />;
   if (props.whatsNew === "wait") return <WhatsNewWait />;
+  // One element for both: the setup ends while its tour goes on.
+  if (props.showOnboarding || props.whatsNew === "tour") {
+    return <WhatsNewTour setsUp={props.showOnboarding} />;
+  }
   return <Outlet />;
 }
 
@@ -386,7 +388,7 @@ function WhatsNewOverApp() {
 
 function TourByHand(props: { readonly awaited: boolean }) {
   return useWhatsNewByHand(props.awaited) ? (
-    <WhatsNewTour />
+    <WhatsNewTour setsUp={false} />
   ) : (
     <div className="h-full bg-background" aria-busy />
   );

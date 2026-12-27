@@ -104,6 +104,7 @@ import type {
 import {
   environmentChatsSubscribeV10,
   environmentChatsSubscribeV11,
+  environmentChatsSubscribeV12,
   environmentCommunicationGraphSubscribeV10,
   environmentPlainTerminalsSubscribeV10,
 } from "@traycer/protocol/host/environment/arm-streams";
@@ -824,7 +825,7 @@ import {
   a2aReviewScreeningStatusV10,
 } from "@traycer/protocol/host/a2a-review/contracts";
 import {
-  chatContinueHereV11,
+  chatContinueHereV12,
   chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
@@ -1129,6 +1130,8 @@ import {
   epicListCloudChatsUpgradeV14ToV15,
   epicListCloudChatsV16,
   epicListCloudChatsUpgradeV15ToV16,
+  epicListCloudChatsV17,
+  epicListCloudChatsUpgradeV16ToV17,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
@@ -9289,9 +9292,9 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
-        1: { contract: chatContinueHereV11, upgradeFromPreviousVersion: null },
+        2: { contract: chatContinueHereV12, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
@@ -11628,9 +11631,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // known. @1.5 adds positive evidence of writing without a known time. @1.6
   // adds optional `ownVisibility` per row and `sharingDefault` beside them; a
   // @1.5 peer's answer upgrades with both absent, a server that does not say.
+  // @1.7 states each row's `publicId`; a @1.6 peer's rows upgrade to `null`.
   "epic.listCloudChats": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         3: {
           contract: epicListCloudChatsV13,
@@ -11649,6 +11653,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListCloudChatsV16,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV15ToV16,
           // No `responseGrowthProjectionGated`: zod strips both keys for a 1.5 peer.
+        },
+        7: {
+          contract: epicListCloudChatsV17,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV16ToV17,
+          // No `responseGrowthProjectionGated`: zod strips the key for a 1.6 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -17386,10 +17395,11 @@ export type HostRpcRegistry = typeof hostRpcRegistry;
 const HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION = {
   "environment.chats.subscribe": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: environmentChatsSubscribeV10 },
         1: { contract: environmentChatsSubscribeV11 },
+        2: { contract: environmentChatsSubscribeV12 },
       },
     },
   },

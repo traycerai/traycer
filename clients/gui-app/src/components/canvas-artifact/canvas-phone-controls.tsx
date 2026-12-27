@@ -1,4 +1,9 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useContext,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { MoreHorizontal } from "lucide-react";
 import { ArtifactTileRow } from "@/components/artifacts/artifact-tile-row";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -10,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { CanvasFrameEvents } from "./canvas-frame";
+import { CanvasShareButtonContext } from "./canvas-surface-context";
 import { CanvasZoomItems, type CanvasZoomModel } from "./canvas-toolbar";
 
 /** A canvas's controls on the phone, where it is only viewed. */
@@ -19,10 +25,12 @@ export function CanvasPhoneControls(props: {
   readonly events: CanvasFrameEvents | null;
   readonly zoom: CanvasZoomModel;
 }) {
+  const shareButton = useContext(CanvasShareButtonContext);
   return (
     <ArtifactTileRow label="Canvas controls">
       <div className="flex min-w-0 flex-1">{props.pages}</div>
       {props.events?.renderToolbarControls?.(null)}
+      {shareButton}
       <PhoneMoreMenu container={null}>
         <ZoomLabel zoom={props.zoom} />
         <CanvasZoomItems zoom={props.zoom} />

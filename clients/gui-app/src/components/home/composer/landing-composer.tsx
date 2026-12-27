@@ -10,6 +10,8 @@ import {
   captureStagedHandoffLifetime,
   type AccountWriteLifetime,
   boundAccountPreferences,
+  installedAccountPreferences,
+  subscribeAccountPreferences,
   isPreferenceServed,
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
@@ -50,6 +52,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
@@ -128,6 +131,7 @@ import {
   catalogSettledFor,
   chipModelName,
   runHistoryOverride,
+  type ComposerToolbarState,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
@@ -230,6 +234,7 @@ import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness
 import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
 import {
   ACCOUNTS_LOADING_HINT,
+  accountPrestartHostId,
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
@@ -496,6 +501,192 @@ function landingRunOwnerIsCurrent(
   return (
     accountId === undefined ||
     (boundAccountPreferences()?.accountId ?? null) === accountId
+  );
+}
+
+interface DraftSettingsEdit {
+  readonly hostId: string | null;
+  readonly seed: ChatRunSettings | null;
+  readonly unresolvedBox: symbol | null;
+  readonly draftId: string;
+  readonly fork: "source" | "transferring" | "claimed";
+  readonly key: string;
+  readonly owner: string;
+  readonly lifetime: AccountWriteLifetime;
+}
+
+// The runtime and its in-place fork keep the exact edited document across
+// a remount. A restored or mirrored copy has no pending save in this window.
+const draftSettingsEdits = new WeakMap<JsonContent, DraftSettingsEdit>();
+
+function confirmedDraftModel(
+  state: ComposerToolbarState,
+  hostId: string | null,
+) {
+  return (
+    catalogSettledFor(state, hostId) &&
+    state.selectionCatalogConfirmed &&
+    state.values.selection.harnessId === state.selection.harnessId &&
+    !state.pendingSettingsEmit &&
+    state.sandboxRunTarget === null
+  );
+}
+
+function pendingDraftEdit(
+  content: JsonContent,
+  draftId: string | null,
+  key: string | null,
+  owner: string | null | undefined,
+) {
+  const edit = draftSettingsEdits.get(content);
+  return edit &&
+    edit.draftId === draftId &&
+    edit.key === key &&
+    edit.owner === owner &&
+    accountWriteLifetimeCurrent(edit.lifetime)
+    ? edit
+    : null;
+}
+
+function draftSettingsAfterAccount(
+  edit: DraftSettingsEdit,
+  toolbar: ComposerToolbarState,
+): ChatRunSettings | null {
+  if (edit.unresolvedBox || !edit.seed) return buildChatRunSettings(toolbar);
+  if (edit.seed.harnessId !== toolbar.selection.harnessId) return null;
+  return { ...edit.seed, profileId: toolbar.selection.profileId };
+}
+
+function forkWithDraftSettings(sourceId: string): string | null {
+  const nextId = forkLandingDraftInPlace(sourceId);
+  const row = findLandingDraft(nextId);
+  if (row) {
+    const edit = draftSettingsEdits.get(row.content);
+    if (edit?.draftId === sourceId && edit.fork === "source")
+      draftSettingsEdits.set(row.content, {
+        ...edit,
+        draftId: row.id,
+        fork: "transferring",
+      });
+  }
+  return nextId;
+}
+
+/** Only this window's edit can seed a desktop draft. Opening a replica,
+ * the terminal, or a draft in another window never starts a write. */
+function useRememberDraftSettings(input: {
+  readonly settingsSeed: ChatRunSettings | null;
+  readonly toolbarStore: ComposerToolbarStore;
+  readonly draftId: string | null;
+  readonly accountId: string | null | undefined;
+  readonly hostId: string | null;
+  readonly active: boolean;
+  readonly content: JsonContent;
+  readonly accountReady: boolean;
+}) {
+  const { toolbarStore, draftId, accountId, hostId } = input;
+  const ready = input.active && input.accountReady;
+  const installed = useSyncExternalStore(
+    subscribeAccountPreferences,
+    installedAccountPreferences,
+  );
+  const settled = useStore(
+    toolbarStore,
+    (state) =>
+      confirmedDraftModel(state, hostId) && !state.accountValidationPending,
+  );
+  const save = useCallback(
+    (pending: DraftSettingsEdit, content: JsonContent) => {
+      if (
+        !ready ||
+        !settled ||
+        hostId === null ||
+        pending.owner !== accountId ||
+        installed !== accountId ||
+        !accountWriteLifetimeCurrent(pending.lifetime)
+      )
+        return;
+      const toolbar = toolbarStore.getState();
+      if (toolbar.accountChosen || !confirmedDraftModel(toolbar, hostId))
+        return;
+      const settings = draftSettingsAfterAccount(pending, toolbar);
+      if (!settings) return;
+      const row = findLandingDraft(pending.draftId);
+      if (!row || row.closed || (row.runSettingsKey ?? row.id) !== pending.key)
+        return;
+      if (!landingRunOwnerIsCurrent(accountId)) return;
+      draftSettingsEdits.delete(content);
+      useComposerRunSettingsStore
+        .getState()
+        .setLandingDraftRunSelection(pending.key, {
+          settings,
+          followsDefault: true,
+          onlyIfMissing: true,
+        });
+    },
+    [ready, settled, installed, hostId, accountId, toolbarStore],
+  );
+
+  // Only an immediate fork may take over an unsettled model. Its layout
+  // effect runs before the old box's passive cleanup. If the person left
+  // instead, nothing claims the edit and the old box discards it.
+  const [box] = useState(() => Symbol());
+  const unresolved = useRef<JsonContent | null>(null);
+  useEffect(
+    () => () => {
+      const held = unresolved.current;
+      if (held && draftSettingsEdits.get(held)?.unresolvedBox === box)
+        draftSettingsEdits.delete(held);
+    },
+    [box],
+  );
+
+  const { content, settingsSeed } = input;
+  useLayoutEffect(() => {
+    const edit = draftSettingsEdits.get(content);
+    if (!edit || edit.draftId !== draftId) return;
+    if (edit.unresolvedBox && edit.unresolvedBox !== box) {
+      if (edit.fork !== "transferring") return;
+      unresolved.current = content;
+      draftSettingsEdits.set(content, {
+        ...edit,
+        fork: "claimed",
+        unresolvedBox: box,
+      });
+    }
+    save(edit, content);
+  }, [box, content, draftId, save]);
+
+  return useCallback(
+    (id: string, content: JsonContent) => {
+      if (accountId === undefined || accountId === null) return;
+      const row = findLandingDraft(id);
+      if (!row) return;
+      // An early edit can precede the account's first admission.
+      const lifetime =
+        installedAccountPreferences() === null
+          ? captureStagedHandoffLifetime()
+          : captureAccountWriteLifetime();
+      const toolbar = toolbarStore.getState();
+      const confirmed = confirmedDraftModel(toolbar, hostId);
+      const pending: DraftSettingsEdit = {
+        // Freeze the visible choices now. Only the account may arrive later.
+        seed: confirmed ? buildChatRunSettings(toolbar) : settingsSeed,
+        unresolvedBox: confirmed ? null : box,
+        hostId,
+        draftId: id,
+        fork: "source",
+        key: row.runSettingsKey ?? id,
+        owner: accountId,
+        lifetime,
+      };
+      // A foreign draft forks and can remount synchronously in noteEdit.
+      // Save the displayed selection before losing this toolbar.
+      unresolved.current = confirmed ? null : content;
+      draftSettingsEdits.set(content, pending);
+      if (landingRowIsForeign(row)) save(pending, content);
+    },
+    [accountId, box, save, toolbarStore, hostId, settingsSeed],
   );
 }
 
@@ -843,6 +1034,7 @@ export function LandingComposer(props: LandingComposerProps) {
 }
 
 interface LandingEditMark {
+  readonly settingsKey: string | null;
   readonly generation: number;
   readonly content: LandingDraftTab["content"] | null;
   readonly settings: LandingDraftTab["settings"] | null;
@@ -857,6 +1049,7 @@ function landingEditMarkOf(
   const draft =
     draftId === null ? undefined : drafts.find((entry) => entry.id === draftId);
   return {
+    settingsKey: draft?.runSettingsKey ?? draftId,
     generation: draft?.generation ?? 0,
     content: draft?.content ?? null,
     settings: draft?.settings ?? null,
@@ -1206,7 +1399,7 @@ function ComputerLandingComposer(
   }, [draftId]);
   const forkDraft = useCallback((): void => {
     if (draftId === null) return;
-    forkWithStartPageOpening(draftId, () => forkLandingDraftInPlace(draftId));
+    forkWithStartPageOpening(draftId, () => forkWithDraftSettings(draftId));
   }, [draftId]);
   const { noteEdit } = useDraftAuthorityControl({
     isForeign: isForeignDraft,
@@ -1300,16 +1493,34 @@ function ComputerLandingComposer(
   const { composerSurfaceKey } = props;
   const windowSurfaceKey = useComposerSurfaceHostKey();
   useLandingReturnedSandbox(composerSurfaceKey, draftId, activityEnabled);
-  const settingsSeed = useMemo(
-    () =>
-      unboundSettings ??
-      landingComposerSettingsSeedForDraft(
-        draftId,
-        props.initialSettings,
-        globalLastRunSettings,
-      ),
-    [globalLastRunSettings, draftId, props.initialSettings, unboundSettings],
+  const pendingEdit = pendingDraftEdit(
+    runtimeState.content,
+    draftId,
+    landingEditMark.settingsKey,
+    seedAccountId,
   );
+  const settingsSeed = useMemo(() => {
+    if (unboundSettings) return unboundSettings;
+    if (pendingEdit && !props.initialSettings) {
+      // A different computer supplies its own default account.
+      const { seed } = pendingEdit;
+      return seed && pendingEdit.hostId !== activeHostId
+        ? { ...seed, profileId: null }
+        : seed;
+    }
+    return landingComposerSettingsSeedForDraft(
+      draftId,
+      props.initialSettings,
+      globalLastRunSettings,
+    );
+  }, [
+    activeHostId,
+    draftId,
+    globalLastRunSettings,
+    pendingEdit,
+    props.initialSettings,
+    unboundSettings,
+  ]);
   // A draft's saved profile can outlive that account. Validate the fallback
   // against the placement host once its catalogue is available.
   const ultracodeCarried = useUltracodeCarrierSupported(
@@ -1359,7 +1570,7 @@ function ComputerLandingComposer(
     toolbarStore,
     activityEnabled,
     hostClient,
-    activeHostId,
+    { hostId: activeHostId, waitFrom: "first-list" },
   );
   const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
   const profileId = useStore(toolbarStore, (s) => s.selection.profileId);
@@ -1406,6 +1617,16 @@ function ComputerLandingComposer(
   const mutationsDisabled = isSubmitting;
 
   const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
+  const rememberOnEdit = useRememberDraftSettings({
+    settingsSeed,
+    toolbarStore,
+    draftId,
+    accountId: seedAccountId,
+    hostId: activeHostId,
+    active: activityEnabled,
+    content: runtimeState.content,
+    accountReady: defaultAccountReady,
+  });
   // Its message is out: the page draws the chat it starts, and this composer
   // goes on unseen. The start's own actions and the send run from here.
   const startPage = useStartPageStage({
@@ -1474,7 +1695,7 @@ function ComputerLandingComposer(
   const prestart = useLandingNewChatPrestart({
     // The id the first edit creates the draft under (`ensureBoundDraftId`).
     draftKey: draftId ?? props.pendingCreateId,
-    hostId: resolvedHostId,
+    hostId: accountPrestartHostId(resolvedHostId, defaultAccountReady),
     surfaceKey: composerSurfaceKey,
     hasSubmittableContent,
     closed: landingEditMark.closed === true,
@@ -2050,6 +2271,12 @@ function ComputerLandingComposer(
       if (runtime !== null) {
         if (!runtime.acceptsEdits()) return;
         runtime.setSnapshot(content, selection);
+        if (
+          draftId !== null &&
+          props.initialSettings === null &&
+          contentIsSubmittable(content)
+        )
+          rememberOnEdit(draftId, content);
         if (!runtime.acceptsEdits()) return;
         // After the write, in the same handler: a fork flushes the runtime
         // first, so the copy carries this keystroke, and the old row (never
@@ -2065,11 +2292,19 @@ function ComputerLandingComposer(
         attachmentRoots: imageHashes(content),
       }));
       if (!contentIsSubmittable(content)) return;
-      useLandingDraftStore
-        .getState()
-        .setDraftContent(ensureBoundDraftId(), content, selection);
+      const id = ensureBoundDraftId();
+      rememberOnEdit(id, content);
+      useLandingDraftStore.getState().setDraftContent(id, content, selection);
     },
-    [draftId, ensureBoundDraftId, noteEdit, runtime, unboundRuntime],
+    [
+      draftId,
+      ensureBoundDraftId,
+      noteEdit,
+      props.initialSettings,
+      rememberOnEdit,
+      runtime,
+      unboundRuntime,
+    ],
   );
 
   const notePrestartEdit = prestart.noteEdit;

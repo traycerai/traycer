@@ -38,12 +38,10 @@ async function changeSkills(page: Page, change: SkillsChange): Promise<void> {
 
 /** Whose row the keyboard is in. */
 function skillOfFocusedRow(page: Page): Promise<string | undefined> {
-  return page
-    .locator(":focus")
-    .evaluate(
-      (element) =>
-        /skill-\d+/.exec(element.closest("[role=row]")?.textContent ?? "")?.[0],
-    );
+  return page.evaluate(() => {
+    const row = document.activeElement?.closest("[role=row]");
+    return /skill-\d+/.exec(row?.textContent ?? "")?.[0];
+  });
 }
 
 function scrolledBy(pane: Locator): Promise<number> {
@@ -87,24 +85,38 @@ test("keeps the heading of the rows on screen at the top, far down the list", as
     .toBeCloseTo(0, -1);
 });
 
-test("never leaves the row Shift+Tab goes up to under its group's heading", async ({
-  page,
-}) => {
-  const { table, pane } = await openTable(page, "?group=who");
-  await pane.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-  });
-  await table.getByRole("button", { name: /^skill-299/ }).focus();
+for (const size of ["wide", "narrow"]) {
+  test(`keeps Shift+Tab clear of the group heading in a ${size} pane`, async ({
+    page,
+  }) => {
+    const { table, pane } = await openTable(page, "?group=who");
+    if (size === "narrow") {
+      await pane.evaluate((element) => {
+        element.style.width = "88px";
+      });
+    }
+    const last = table.getByRole("button", { name: /^skill-299/ });
+    // The list revises its height as the narrower rows come into view.
+    await expect
+      .poll(async () => {
+        await pane.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        return last.isVisible();
+      })
+      .toBe(true);
+    await last.focus();
 
-  for (let press = 1; press <= 30; press += 1) {
-    await page.keyboard.press("Shift+Tab");
-    await nextFrames(page, 2);
-    expect(
-      await underItsHeading(page),
-      `press ${String(press)}`,
-    ).toBeLessThanOrEqual(1);
-  }
-});
+    for (let press = 1; press <= 30; press += 1) {
+      await page.keyboard.press("Shift+Tab");
+      await nextFrames(page, 2);
+      expect(
+        await underItsHeading(page),
+        `press ${String(press)}`,
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+}
 
 test("keeps the heading in view when its long group is folded from the middle", async ({
   page,

@@ -13,8 +13,8 @@ import { signGcsReadUrl } from "./gcs-signed-url";
  * build, and a build without the key has no source at all.
  *
  * Only what this file rewrites is checked here. The track definitions pass
- * through unread, because the renderer validates the whole manifest with the
- * schema its development read uses (gui-app `lib/soundtrack/remote-manifest.ts`).
+ * through unread, because the renderer validates the whole manifest in
+ * gui-app `lib/soundtrack/remote-manifest.ts`.
  */
 
 const BUCKET = "traycerai-dev-soundtrack";

@@ -1,4 +1,4 @@
-/* ---------------------------------------------------- act 2: panel layout */
+/* ---------------------------------------------------- the agents step: panel layout */
 
 /* The panel is one grid so the host pill and the status line share a single
    toolbar row while staying in the two components that own them. The act's
@@ -387,30 +387,30 @@
 /* ------------------------------------------- phone: the act around the list */
 
 @media (max-width: 767px) {
-  /* The shell's panel is full-bleed here - no padding, no radius, no glass -
-     so the act owns its own 16pt gutters. The toolbar row insets itself and
-     the list runs edge to edge with its ROWS padded instead, which is what
-     makes the hairlines read as one list rather than as fifteen cards. */
-  .onboarding-panel[data-step="providers"] .onboarding-provider-panel {
+  /* The panel around this has no padding here, so the step owns its 16pt
+     gutters. The toolbar row insets itself and the list runs edge to edge
+     with its ROWS padded instead, which is what makes the hairlines read as
+     one list rather than as fifteen cards. */
+  .whats-new-setup .onboarding-provider-panel {
     grid-template-columns: fit-content(50%) minmax(0, 1fr);
     grid-template-rows: 2.75rem minmax(0, 1fr);
     gap: 0 0.75rem;
   }
-  .onboarding-panel[data-step="providers"] .onboarding-provider-status {
+  .whats-new-setup .onboarding-provider-status {
     padding-inline-end: 1rem;
   }
-  .onboarding-panel[data-step="providers"] .onboarding-provider-status p {
+  .whats-new-setup .onboarding-provider-status p {
     font-size: 0.8125rem;
   }
   /* No padding and no mask: the focus ring the padding protected belongs to a
      card, and the rows draw their own inset ring instead. */
-  .onboarding-panel[data-step="providers"] .onboarding-provider-scroller {
+  .whats-new-setup .onboarding-provider-scroller {
     padding: 0;
     scroll-padding-block: 0;
     -webkit-mask-image: none;
     mask-image: none;
   }
-  .onboarding-panel[data-step="providers"] .onboarding-provider-cards {
+  .whats-new-setup .onboarding-provider-cards {
     display: flex;
     flex-direction: column;
     gap: 0;

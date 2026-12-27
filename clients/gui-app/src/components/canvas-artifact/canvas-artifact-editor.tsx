@@ -6,6 +6,7 @@ import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
 import { resolveCanvasBoardLink } from "./canvas-links";
 import {
   useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -111,6 +112,7 @@ import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { useKeepCommentedSpotInView } from "./use-keep-commented-spot-in-view";
 import { CanvasPhoneControls } from "./canvas-phone-controls";
+import { CanvasShareButtonContext } from "./canvas-surface-context";
 import { finishCanvasTyping } from "./finish-canvas-typing";
 import "@xyflow/react/dist/style.css";
 import { X } from "lucide-react";
@@ -349,6 +351,7 @@ function CanvasFloatingControls(props: {
   readonly canRedo: boolean;
   readonly zoom: CanvasZoomModel;
 }) {
+  const shareButton = useContext(CanvasShareButtonContext);
   return (
     <div className="mb-auto flex min-w-0 items-start justify-between gap-2">
       <div className="min-w-0 [&]:pointer-events-auto">
@@ -368,6 +371,7 @@ function CanvasFloatingControls(props: {
           trailing={
             <>
               {props.events?.renderToolbarControls?.(null)}
+              {shareButton}
               <ArtifactExpandButton />
             </>
           }

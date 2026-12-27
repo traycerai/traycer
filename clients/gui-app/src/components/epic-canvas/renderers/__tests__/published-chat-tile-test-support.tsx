@@ -637,10 +637,11 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => {
   };
 });
 
-// The footer's Stop is a mutation behind a runner host this suite does not
+// The footer's actions use a mutation behind a runner host this suite does not
 // mount; its boundary is stubbed and the footer's own text stays real.
+const runSandboxVerb = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
-  useSandboxVerb: () => ({ mutate: () => undefined, isPending: false }),
+  useSandboxVerb: () => ({ mutate: runSandboxVerb, isPending: false }),
 }));
 
 vi.mock("@/hooks/chats/use-cloud-chat-transcript", async (importOriginal) => {
@@ -857,11 +858,7 @@ export const NODE: PublishedChatTileRef = {
 };
 
 /**
- * The SAME ref shape the canvas builds when this device's own connected host
- * answers `CHAT_NOT_VISIBLE` for one of its chats: the
- * serving host and the owning host are one machine, which is exactly what
- * `hostId === ownerHostId` says. Nothing about it is probed - the copy's
- * footer has to read that off the ref.
+ * The same ref applies during a restart and after CHAT_NOT_VISIBLE.
  */
 export const SAME_HOST_NODE: PublishedChatTileRef = {
   ...NODE,
@@ -1254,7 +1251,9 @@ export function installPublishedChatTileHooks(
           collaborators: collaboratorList.entries,
           collaboratorsAvailable: true,
         }),
-        "epic.listCloudChats": () => ({ chats: cloudChatList.rows }),
+        "epic.listCloudChats": () => ({
+          chats: cloudChatList.rows.map((row) => ({ ...row, publicId: null })),
+        }),
         "epic.listCloudChatPayloads": () => ({
           outcome: { status: "ok", refs: [] },
         }),
@@ -2375,6 +2374,7 @@ export {
   collaboratorList,
   environments,
   realDirectory,
+  runSandboxVerb,
   runtime,
   sandboxSurface,
   transcriptQueryTestState,

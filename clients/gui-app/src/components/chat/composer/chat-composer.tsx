@@ -1,3 +1,7 @@
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
+import type { ShowTabBlocked } from "./use-draft-handover";
+import { useUnconfirmedDraft } from "@/hooks/chats/reconnect-draft-notice";
+import type { DesktopDraftAttempt } from "@/lib/persist/landing-sends-port";
 import { useHoldChatPaint } from "@/components/chat/chat-first-paint";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { recordComposerTransaction } from "@/stores/composer/composer-draft-store";
@@ -26,6 +30,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -43,6 +48,7 @@ import {
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
+import { toast } from "sonner";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -427,6 +433,8 @@ export interface ChatComposerProps {
   readonly topSlot: ReactNode | null;
   /** Why nobody sends from this box now because of its sandbox. */
   readonly sandboxSendRefusal?: string | null;
+  /** Lets transcript actions report a blocked send at this tile's message box. */
+  readonly tabBlockedRef?: RefObject<ShowTabBlocked | null>;
   /** Starts the resting sandbox with no message to hold. */
   readonly onStartSandbox?: ChatSandboxStart["start"];
   /**
@@ -452,6 +460,11 @@ export interface ChatComposerKeptPicks {
 }
 
 export interface ChatComposerSubmitInput {
+  readonly submittedAt?: number;
+  readonly desktopAttempt?: DesktopDraftAttempt;
+  readonly onTabBlocked?: (
+    subscribe: (clear: () => void) => () => void,
+  ) => void;
   readonly content: JsonContent;
   /** The files the chat's computer was given; none for a message to be held. */
   readonly files: SuppliedFiles;
@@ -464,6 +477,10 @@ export interface ChatComposerSubmitInput {
    * that left with the send.
    */
   readonly restore: ChatSendRestore;
+  /** Take the displayed desktop draft only once the reconnect queue admits it. */
+  readonly parkReconnectDraft?: (
+    message: ChatComposerSubmitInput,
+  ) => ChatComposerSubmitInput | null;
   /**
    * True only when the person confirmed ending the running turn in the
    * composer's settings dialog. A queue edit's steer passes it on as its
@@ -735,7 +752,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     toolbarStore,
     focused && input.defaultsSignedOutAccount === true,
     hostClient,
-    input.hostId,
+    { hostId: input.hostId, waitFrom: "first-list" },
   );
   const confirmedSelection = useStore(toolbarStore, (state) =>
     input.defaultsSignedOutAccount === true && state.selectionCatalogConfirmed
@@ -1337,6 +1354,7 @@ function ChatComposerImpl(
     (content: JsonContent, selection: { from: number; to: number }): void => {
       if (openingDraft?.mayEdit() === false) return;
       boxEdits.current += 1;
+      imageJobs?.cancelRemoved(content);
       if (openingDraft?.unsent !== undefined) {
         // This window's slot is all the box has: nothing is stored.
         noteUnsentEdit(content, selection);
@@ -1356,6 +1374,7 @@ function ChatComposerImpl(
       awaitsAccess,
       noteEdit,
       handleDocumentChange,
+      imageJobs,
       openingDraft,
       noteContentImages,
       deferPrestart,
@@ -1393,7 +1412,7 @@ function ChatComposerImpl(
   );
   const { sendNotice, noteKey, repeatsRefusal } =
     useSendNotice(sendDisabledNotice);
-  const { submitDraft, steerConflict, annotationPreparationPending } =
+  const { submitDraft, steerConflict, annotationPreparationPending, handover } =
     useChatComposerSubmit({
       taskId,
       editorReadyTick,
@@ -1433,15 +1452,25 @@ function ChatComposerImpl(
       // of the submit intent a preparation has to re-check before delivering.
       queueEditTargetId: editingQueueItemId,
     });
+  const { clear: clearHandover, onTabBlocked } = handover;
+  useImperativeHandle(props.tabBlockedRef, () => onTabBlocked, [onTabBlocked]);
+  const handleEditorInput = useCallback(
+    (wasEmpty: boolean) => {
+      clearHandover();
+      handleUserInput(wasEmpty);
+    },
+    [clearHandover, handleUserInput],
+  );
   const attachmentPending = composerAttachmentPending(
     pastePending,
     annotationPreparationPending,
   );
-  const { startsSandboxOnly, holdsSend } = useFileSendHold({
+  const { startsSandboxOnly, holdsSend, uploadNoticeDue } = useFileSendHold({
     draftAddress,
     filesHostId: filesHost.hostId,
     box: restingSandbox,
     sendRefused: sandboxSendRefusal !== null,
+    opening: openingDraft !== undefined,
     editsWaitingMessage: editingQueueItemId !== null,
     draftHasPendingFile,
     attachmentPending,
@@ -1525,6 +1554,12 @@ function ChatComposerImpl(
         onStartSandbox?.("send");
         return;
       }
+      if (maySubmit && uploadNoticeDue?.()) {
+        toast.info("Your file is still uploading. Send again when it's done.", {
+          id: `chat-composer-uploading:${taskId}`,
+        });
+        return;
+      }
       submitDraft(source);
       if (maySubmit) setComposerExpanded(false);
     },
@@ -1535,6 +1570,8 @@ function ChatComposerImpl(
       setComposerExpanded,
       startsSandboxOnly,
       submitDraft,
+      taskId,
+      uploadNoticeDue,
     ],
   );
   const handleSubmitFromButton = useCallback((): void => {
@@ -1669,6 +1706,7 @@ function ChatComposerImpl(
           />
           {topSlot}
           <div
+            ref={keepNoticesAbove}
             data-composer-stack=""
             className="relative flex flex-col gap-3"
             onKeyDownCapture={noteKey}
@@ -1722,7 +1760,7 @@ function ChatComposerImpl(
                           onAuthoredDocumentChange={
                             handleAuthoredDocumentChange
                           }
-                          onUserInput={handleUserInput}
+                          onUserInput={handleEditorInput}
                           onSelectionChange={saveEditorSelection}
                           onSubmit={handleSubmitDraft}
                           steerHintActive={steerHintActive}
@@ -1748,7 +1786,7 @@ function ChatComposerImpl(
                           onAttachImages={attachImageFiles}
                           onAttachFiles={attachFiles}
                           canSubmit={canSubmit}
-                          attachmentPending={holdsSend}
+                          attachmentPending={holdsSend || handover.busy}
                           onSubmit={handleSubmitFromButton}
                           activeTurnStatus={activeTurnStatus}
                           stopDisabled={stopDisabled}
@@ -1769,6 +1807,10 @@ function ChatComposerImpl(
                   }
                 />
               </ComposerAttachmentDropZone>
+              <DraftHandoverNotice
+                address={draftAddress}
+                notice={handover.notice}
+              />
               {workspaceControls !== null ? (
                 <div
                   hidden={focusLayout ? shortKeyboard : false}
@@ -2367,5 +2409,21 @@ function useStartupText(input: {
       pendingWords,
       tabHostId,
     ],
+  );
+}
+
+function DraftHandoverNotice({
+  address,
+  notice,
+}: {
+  readonly address: ChatDraftAddress;
+  readonly notice: string | null;
+}): ReactNode {
+  const unconfirmed = useUnconfirmedDraft(address);
+  if (notice === null && !unconfirmed) return null;
+  return (
+    <div role="status" className="px-3 py-1 text-xs text-muted-foreground">
+      {notice ?? "This may already have been sent."}
+    </div>
   );
 }

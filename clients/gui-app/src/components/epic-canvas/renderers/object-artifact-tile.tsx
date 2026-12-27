@@ -7,7 +7,11 @@ import {
 } from "../document-preview/file-comment-context";
 import { FileArtifactViewer } from "./file-artifact-viewer";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
-import { ArtifactShareAction } from "@/components/epic-canvas/artifact-share/artifact-share-action";
+import { CanvasShareButtonContext } from "@/components/canvas-artifact/canvas-surface-context";
+import {
+  ArtifactShareAction,
+  type ArtifactShareAppearance,
+} from "@/components/epic-canvas/artifact-share/artifact-share-action";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -110,9 +114,7 @@ export function ObjectArtifactTile(props: {
   const { node, epicId } = props;
   const indexed = useArtifactIndexDisplaySession() !== null;
   const phone = useIsMobileViewport();
-  if (node.type === "canvas" && indexed)
-    return <IndexedCanvasTile node={node} epicId={epicId} />;
-  if (node.type !== "file" && node.type !== "html")
+  if (node.type !== "file" && node.type !== "html" && node.type !== "canvas")
     return (
       <ProjectedObjectArtifactTile
         node={node}
@@ -120,15 +122,13 @@ export function ObjectArtifactTile(props: {
         shareButton={null}
       />
     );
-  const IndexedTile = node.type === "file" ? IndexedFileTile : IndexedHtmlTile;
-  const Tile = indexed ? IndexedTile : ProjectedObjectArtifactTile;
+  const Tile = indexed ? INDEXED_TILES[node.type] : ProjectedObjectArtifactTile;
   // Outside the viewer, which starts over with each version of a file.
   return (
     <ArtifactShareAction
       epicId={epicId}
       artifactId={node.id}
-      // An HTML artifact's controls sit in the phone's own bar.
-      appearance={phone && node.type === "html" ? "icon" : "text"}
+      appearance={shareAppearance(node.type, phone)}
     >
       {(shareButton) => (
         <Tile node={node} epicId={epicId} shareButton={shareButton} />
@@ -136,6 +136,22 @@ export function ObjectArtifactTile(props: {
     </ArtifactShareAction>
   );
 }
+
+/** A canvas's controls are icons, and an HTML artifact's sit in the phone's own bar. */
+function shareAppearance(
+  kind: keyof typeof INDEXED_TILES,
+  phone: boolean,
+): ArtifactShareAppearance {
+  if (kind === "canvas") return "tool";
+  return kind === "html" && phone ? "icon" : "text";
+}
+
+/** What draws each kind on a task read through the index lane. */
+const INDEXED_TILES = {
+  file: IndexedFileTile,
+  html: IndexedHtmlTile,
+  canvas: IndexedCanvasTile,
+};
 
 /** Reads through the tile's own host, as captured versions are read. */
 function useTabHostReadSpan(epicId: string): ArtifactReadSpan {
@@ -174,11 +190,13 @@ function ProjectedObjectArtifactTile(props: {
   const viewTabId = useEpicViewTabId();
   const canvas = useCanvasPlatform();
   const artifact = useArtifactById(props.node.id);
+  const readSpan = useTabHostReadSpan(props.epicId);
   const version = useEpicHtmlArtifactVersion({
     epicId: props.epicId,
     node: props.node,
     html: artifact?.kind === "html",
     live: projectedHtmlArtifactSelection(artifact),
+    readers: { captured: readSpan, live: readSpan },
   });
   const fileVersion = useEpicFileArtifactVersion({
     epicId: props.epicId,
@@ -200,7 +218,6 @@ function ProjectedObjectArtifactTile(props: {
   // A canvas gets layout and presence from its task subscription.
   useEpicArtifactBodyLease(artifact?.kind === "html" ? artifact.id : null);
   const artifacts = useEpicStore((state) => state.artifacts);
-  const readSpan = useTabHostReadSpan(props.epicId);
   const latest = version.selectedVersion === null;
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     artifacts,
@@ -260,6 +277,7 @@ function ProjectedObjectArtifactTile(props: {
         artifactId={artifact.id}
         title={artifact.title}
         viewOnly={canvas.viewOnly}
+        shareButton={props.shareButton}
       >
         <CanvasArtifactSurface
           epicId={props.epicId}
@@ -454,7 +472,7 @@ function IndexedHtmlTile(props: {
   const latest = answered || gap.continuing;
   const live = useMemo(
     () =>
-      !latest || served === null || capturedAt === null
+      !latest || served === null
         ? null
         : {
             manifest: { files: served.manifest.files, capturedAt },
@@ -462,11 +480,13 @@ function IndexedHtmlTile(props: {
           },
     [latest, served, capturedAt],
   );
+  const tabReadSpan = useTabHostReadSpan(epicId);
   const version = useEpicHtmlArtifactVersion({
     epicId,
     node,
     html: true,
     live,
+    readers: { captured: tabReadSpan, live: served?.readSpan ?? tabReadSpan },
   });
   const selected = version.selectedVersion;
   gap.settle(selected === null);
@@ -476,11 +496,7 @@ function IndexedHtmlTile(props: {
     outsideLookupFor(selected === null, answered),
   );
   const row = rowOf(content);
-  const captured = useCapturedVersion(
-    selected,
-    row,
-    useTabHostReadSpan(epicId),
-  );
+  const captured = useCapturedVersion(selected, row, tabReadSpan);
   const chosen = selected === null ? served : captured;
   const source = useMemo(
     (): ArtifactSource | null =>
@@ -648,6 +664,7 @@ function viewedFile(
 function IndexedCanvasTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const canvas = useCanvasPlatform();
   if (!canvas.draws)
@@ -657,6 +674,7 @@ function IndexedCanvasTile(props: {
       node={props.node}
       epicId={props.epicId}
       viewOnly={canvas.viewOnly}
+      shareButton={props.shareButton}
     />
   );
 }
@@ -684,6 +702,7 @@ function IndexedCanvasContent(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
   readonly viewOnly: boolean;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId, viewOnly } = props;
   const content = useDisplayedIndexArtifactContent(node.id);
@@ -701,6 +720,7 @@ function IndexedCanvasContent(props: {
       artifactId={node.id}
       title={row.artifact.title}
       viewOnly={viewOnly}
+      shareButton={props.shareButton}
     >
       <IndexedCanvasArtifactSurface
         epicId={epicId}
@@ -825,6 +845,7 @@ function CanvasTileSurface({
   artifactId,
   title,
   viewOnly,
+  shareButton,
   children,
 }: {
   readonly epicId: string;
@@ -832,11 +853,17 @@ function CanvasTileSurface({
   readonly artifactId: string;
   readonly title: string;
   readonly viewOnly: boolean;
+  readonly shareButton: ReactNode;
   readonly children: ReactNode;
 }) {
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
-  if (viewTabId === null) return children;
+  const surface = (
+    <CanvasShareButtonContext value={shareButton}>
+      {children}
+    </CanvasShareButtonContext>
+  );
+  if (viewTabId === null) return surface;
   return (
     <CanvasSelectionProvider
       draftOwner={tileId}
@@ -848,7 +875,7 @@ function CanvasTileSurface({
       viewTabId={viewTabId}
       viewOnly={viewOnly}
     >
-      {children}
+      {surface}
     </CanvasSelectionProvider>
   );
 }

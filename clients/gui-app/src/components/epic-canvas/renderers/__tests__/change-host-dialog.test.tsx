@@ -51,6 +51,7 @@ import {
   chatMoveRunnerHost,
   computer,
   ENVIRONMENTS,
+  MOVED_STAY,
   offline,
   PERSONAL_ENVIRONMENT_ID,
   personalBinding,
@@ -307,6 +308,7 @@ const ACCEPTED: ChatContinueHereResponse = {
   kind: "accepted",
   operationId: OPERATION_ID,
   ownerHostId: TARGET_HOST_ID,
+  ...MOVED_STAY,
 };
 
 beforeEach(() => {

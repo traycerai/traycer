@@ -46,6 +46,7 @@ export function lastWords(
     (block) =>
       block.type === "text" &&
       block.providerNotice === null &&
+      block.browserSession === undefined &&
       (block.parentBlockId ?? null) === null &&
       block.text.trim() !== "",
   );

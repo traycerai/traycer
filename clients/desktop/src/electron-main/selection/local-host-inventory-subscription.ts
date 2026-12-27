@@ -25,13 +25,10 @@ import {
  * a device-bound credential it holds anyway, and pushes its answer when it
  * changes.
  *
- * This subscribes to the host's answer and feeds it to the fleet source
- * through the same adoption path a fetch takes. It does NOT replace the poll,
- * and cannot: authn scopes the device credential to the owner's personal
- * hosts, so the host's rows never include a team's hosts. The fleet takes the
- * push as the PERSONAL rows only and keeps the team rows the poll last read
- * (`RegistryScope` in `desktop-selection-ports.ts`); what the push buys is
- * personal rows fresher than the poll's interval.
+ * A personal computer reads its owner's hosts. A team computer reads only
+ * its team's hosts, even on a stream opened for a person. Only the former
+ * can replace the fleet's personal rows. The poll covers the whole account
+ * in either case.
  *
  * ## Coverage is reported, and gates nothing
  *
@@ -250,6 +247,7 @@ export function startLocalHostInventorySubscription(
     // Assigned BEFORE the client is constructed: it subscribes in its own
     // constructor, so a frame can be delivered before the assignment below
     // would have run.
+    const sourceHostId = attachedHostId;
     const token = {};
     currentStreamToken = token;
     /**
@@ -283,7 +281,17 @@ export function startLocalHostInventorySubscription(
               deps.onLegacySnapshot(generationAtOpen);
             return;
           }
-          if (!snapshot.includesSandboxRows) {
+          // An active personal host lists itself. A team inventory (or one
+          // missing the sender) cannot say which personal hosts remain.
+          if (
+            !snapshot.includesSandboxRows ||
+            !snapshot.hosts.some(
+              (row) =>
+                row.hostId === sourceHostId &&
+                row.owner?.kind !== "team" &&
+                row.kind !== "machine",
+            )
+          ) {
             snapshotCoversSubscription = false;
             setPushActive(false);
             return;

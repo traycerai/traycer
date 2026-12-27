@@ -212,10 +212,10 @@ function openChatFindSession(
   }
   const searches: TileFindInput[] = [];
   const unregister = registerChatFindTarget(TAB_ID, chat, searches);
+  useTileFindStore.getState().openForTile(chat.instanceId);
   useTileFindStore.getState().setQuery(chat.instanceId, query);
   useTileFindStore.getState().setReplaceText(chat.instanceId, replaceText);
   useTileFindStore.getState().setReplaceExpanded(chat.instanceId, true);
-  useTileFindStore.getState().openForTile(chat.instanceId);
   useTileFindStore.getState().search(chat.instanceId);
   return { paneId: canvas.activePaneId, searches, unregister };
 }

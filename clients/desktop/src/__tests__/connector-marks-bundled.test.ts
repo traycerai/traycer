@@ -13,8 +13,8 @@ import {
 
 const FALLBACK = '<span data-fallback="true"></span>';
 
-/** The one id that is no service's, so it has no mark of its own to bundle. */
-const WEBHOOK = "webhook";
+/** The ids that are no outside service's, so they have no mark to bundle. */
+const OWN_ICONS: readonly string[] = ["webhook", "traycer"];
 
 function render(id: string): string {
   return renderToStaticMarkup(
@@ -39,22 +39,22 @@ describe("connector marks are bundled under the desktop root", () => {
     ...CONNECTOR_SERVICE_ONLY_CATALOGUE.map((entry) => entry.id),
   ];
 
-  it.each(catalogueIds.filter((id) => id !== WEBHOOK))(
+  it.each(catalogueIds.filter((id) => !OWN_ICONS.includes(id)))(
     "catalogue id %s renders its bundled image",
     (id) => {
       expectImage(id);
     },
   );
 
-  it.each(CONNECTOR_PROVIDER_IDS.filter((id) => id !== WEBHOOK))(
+  it.each(CONNECTOR_PROVIDER_IDS.filter((id) => !OWN_ICONS.includes(id)))(
     "provider id %s renders its bundled image",
     (id) => {
       expectImage(id);
     },
   );
 
-  it("draws the webhook icon at the size asked for, and no letter", () => {
-    const html = render(WEBHOOK);
+  it.each(OWN_ICONS)("draws the %s icon at the size asked for", (id) => {
+    const html = render(id);
 
     expect(html).toMatch(/^<svg[^>]* class="[^"]*size-6[^"]*"/);
     expect(html).not.toContain("data-fallback");

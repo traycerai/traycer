@@ -100,6 +100,7 @@ import {
   useChatTileSessionBinding,
   useExistingChatSessionClosure,
   type ChatSessionClosure,
+  type CopyOwnerRead,
   useChatHostCannotOpen,
   useExistingChatSessionHandle,
   useTileSessionAddress,
@@ -1276,15 +1277,11 @@ const CHAT_SESSION_NOT_VISIBLE_CODE = "CHAT_NOT_VISIBLE";
 const noopBannerAction = (): void => undefined;
 
 /**
- * CONSISTENCY over ref provenance (user ruling, 2026-08-09): a live chat tab
- * whose serving host is unreachable renders what a fresh click on its row
- * renders - the published copy, locked - instead of a dead dial wearing a
- * live tab's face. The ref itself is untouched (bind-for-life protects DATA
- * identity: we never show a different host's chat under this tab); only the
- * SURFACE follows reachability, and it flips back to live the moment the
- * serving host returns. The copy ref uses the captured reading host (or the
- * pool for an index-unavailable fallback), and an owner user id from the
- * projection or cloud row.
+ * A tab may read a published transcript when its computer goes away.
+ * Keep the hosted occurrence for a writer already editing here, even with
+ * an empty box. Its reader can change without moving the editor or giving
+ * the copy permission to send. A fresh read-only copy has no such editor.
+ * The original ref still names the same chat on its own computer.
  *
  * ## Extended for a REACHABLE owner with a confirmed-absent chat
  *
@@ -2668,6 +2665,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   readonly isRemoteDeleted: boolean;
   /** Why the chat is catching up, shown above a substituted copy. */
   readonly catchingUp: ChatCatchingUpReason | null;
+  readonly ownerRead: CopyOwnerRead;
   readonly probePoolCopyOwner: boolean;
   readonly retryUpgradedOwner: (() => void) | null;
   readonly poolProbeHandshake: PoolChatStreamHandshake | null;
@@ -2855,6 +2853,7 @@ function assemblePublishedFallbackResult(input: {
     isRemoteDeleted: input.isRemoteDeleted,
     catchingUp: input.tabServing.catchingUp,
     ...poolCopySurface,
+    ownerRead: identity.ownerRead,
     retryUpgradedOwner: identity.scoped.retryUpgradedOwner,
     ...(poolCopy.identityMismatch
       ? { poolProbeHandshake: null, probePoolCopyOwner: false }
@@ -2876,6 +2875,7 @@ interface FallbackIdentityResult {
   readonly expectedOwner: string | null;
   readonly fatalClose: FatalErrorDetails | null;
   readonly poolIdentityMismatch: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly confirmedAbsent: boolean;
   readonly cloudChatRecord: CloudChatSummary | null;
   readonly cloudChats: {
@@ -2931,7 +2931,7 @@ function useFallbackIdentity(
   });
   const expectedOwner =
     addressEntry?.expected.ownerUserId ?? ownerScope.ownerUserId;
-  const { fatalClose, poolIdentityMismatch } = useTabSessionClosure(
+  const { fatalClose, poolIdentityMismatch, ownerRead } = useTabSessionClosure(
     epicId,
     activeTab,
     addressEntry,
@@ -2990,6 +2990,7 @@ function useFallbackIdentity(
     expectedOwner,
     fatalClose,
     poolIdentityMismatch,
+    ownerRead,
     confirmedAbsent,
     cloudChatRecord,
     cloudChats,
@@ -3307,6 +3308,7 @@ function PublishedFallbackBody(props: {
   readonly sourceListing: CloudChatSummary | null;
   readonly catchingUp: ChatCatchingUpReason | null;
   readonly qualifiedCopy: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly probePoolCopyOwner: boolean;
   readonly retryUpgradedOwner: (() => void) | null;
 }): ReactNode {
@@ -3324,6 +3326,7 @@ function PublishedFallbackBody(props: {
     catchingUp,
     qualifiedCopy,
     probePoolCopyOwner,
+    ownerRead,
     retryUpgradedOwner,
   } = props;
   const recovery = (inBanner: boolean) => (
@@ -3373,7 +3376,12 @@ function PublishedFallbackBody(props: {
           />
         ) : null}
         <QualifiedPublishedCopyContext value={qualifiedCopy}>
-          <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
+          <SubstitutedChatOccurrenceContext
+            value={{
+              instanceId: activeTab.instanceId,
+              ownerRead,
+            }}
+          >
             <EpicNodeTile
               key={poolCopyEpisodeId}
               node={publishedFallbackRef}
@@ -3509,6 +3517,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isRemoteDeleted: projectedRemoteDeleted,
     catchingUp,
     probePoolCopyOwner,
+    ownerRead,
     retryUpgradedOwner,
     poolProbeHandshake,
     poolRecoveryOwner,
@@ -3735,6 +3744,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
           sourceListing={sourceListing}
           catchingUp={catchingUp}
           qualifiedCopy={qualifiedCopy}
+          ownerRead={ownerRead}
           probePoolCopyOwner={probePoolCopyOwner}
           retryUpgradedOwner={retryUpgradedOwner}
         />

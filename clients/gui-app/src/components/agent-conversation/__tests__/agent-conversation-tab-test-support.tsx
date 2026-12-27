@@ -5,6 +5,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   within,
   type RenderResult,
@@ -30,6 +31,7 @@ import {
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
   releaseCommGraphCloudSubscription,
+  useCommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { commGraphFeedsOf } from "@/lib/comm-graph/comm-graph-feed";
@@ -577,7 +579,8 @@ interface SharedFeed {
 }
 
 /**
- * The task's shared feed, holding `events`, until it is released. It is read
+ * The task's shared feed of whoever is signed in, holding `events`, until it is
+ * released. It is read
  * through computer A, whether or not the tab is told of that one.
  */
 export async function claimSharedFeed(
@@ -585,15 +588,16 @@ export async function claimSharedFeed(
 ): Promise<SharedFeed> {
   const opened = deferred<CommGraphCloudSubscriptionRequest>();
   const claim = {};
+  const task = renderHook(() => useCommGraphCloudTask(EPIC_ID)).result.current;
   // As a surface does: made as it renders, observed once it is on screen.
-  getCommGraphCloudSubscriptionManager(EPIC_ID).reconcileRelays({
+  getCommGraphCloudSubscriptionManager(task).reconcileRelays({
     hostIds: ["host-a"],
     readinessKeys: new Map(),
     feeds: commGraphFeedsOf([rowOf("host-a")]),
   });
-  observeCommGraphCloudSubscription(EPIC_ID, claim);
+  observeCommGraphCloudSubscription(task, claim);
   acquireCommGraphCloudSubscription(
-    EPIC_ID,
+    task,
     claim,
     (request) => {
       opened.resolve(request);
@@ -613,8 +617,8 @@ export async function claimSharedFeed(
   return {
     request,
     release: () => {
-      releaseCommGraphCloudObserver(EPIC_ID, claim);
-      releaseCommGraphCloudSubscription(EPIC_ID, claim);
+      releaseCommGraphCloudObserver(task, claim);
+      releaseCommGraphCloudSubscription(task, claim);
     },
   };
 }

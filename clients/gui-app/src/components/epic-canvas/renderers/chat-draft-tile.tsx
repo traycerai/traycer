@@ -123,7 +123,10 @@ import {
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
-import { useSignedOutTerminalDefaultAccount } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import {
+  ACCOUNTS_LOADING_HINT,
+  useSignedOutTerminalDefaultAccount,
+} from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
@@ -1973,11 +1976,11 @@ function useDraftToolbar(input: {
       defaultsSignedOutAccount: defaultsAccount,
     },
   );
-  useSignedOutTerminalDefaultAccount(
+  const defaultAccountReady = useSignedOutTerminalDefaultAccount(
     toolbarStore,
     defaultsAccount && active,
     hostClient,
-    activeHostId,
+    { hostId: activeHostId, waitFrom: "placement" },
   );
   useLayoutEffect(() => {
     if (isTopLevelBot) {
@@ -2004,7 +2007,13 @@ function useDraftToolbar(input: {
     });
     return () => toolbarStore.setState({ onExplicitPick: undefined });
   }, [initial, isTopLevelBot, pickSettings, saveFailed, toolbarStore]);
-  return { toolbarStore, bot, settingsPending, carriedSettingsPending };
+  return {
+    toolbarStore,
+    bot,
+    settingsPending,
+    carriedSettingsPending,
+    defaultAccountReady,
+  };
 }
 
 /** What of the agent shown holds Send, and the reason to say. */
@@ -2013,6 +2022,7 @@ function useShownAgentGate(input: {
   readonly toolbarStore: ComposerToolbarStore;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly settingsPending: boolean;
+  readonly defaultAccountReady: boolean;
   readonly active: boolean;
 }) {
   const { draft, toolbarStore, hostClient, settingsPending, active } = input;
@@ -2022,15 +2032,19 @@ function useShownAgentGate(input: {
   );
   // A message that already went out is sent again as it was.
   const modelsPending = listPending && draft.submission === null;
+  const accountPending =
+    draft.submission === null && !input.defaultAccountReady;
   const packGate = useProviderPackGateForClient(
     hostClient,
     settingsPending ? null : harnessId,
     active,
   );
+  const modelHint = modelsPending ? LOADING_MODELS_HINT : null;
   return {
     modelsPending,
+    accountPending,
     packBlocked: packGate.blocked,
-    hint: packGate.hint ?? (modelsPending ? LOADING_MODELS_HINT : null),
+    hint: packGate.hint ?? (accountPending ? ACCOUNTS_LOADING_HINT : modelHint),
   };
 }
 
@@ -2346,16 +2360,21 @@ function DraftEditor(props: {
     isActive: active,
   });
   const { dictationControl, dictationPreparing } = dictation;
-  const { toolbarStore, bot, settingsPending, carriedSettingsPending } =
-    useDraftToolbar({
-      initial,
-      draft,
-      place,
-      activeHostId,
-      hostClient,
-      active,
-      saveFailed,
-    });
+  const {
+    toolbarStore,
+    bot,
+    settingsPending,
+    carriedSettingsPending,
+    defaultAccountReady,
+  } = useDraftToolbar({
+    initial,
+    draft,
+    place,
+    activeHostId,
+    hostClient,
+    active,
+    saveFailed,
+  });
   const transferRecovery = usePendingTransfer(draft, {
     flush: local.flush,
     readPendingEdit: local.readPendingEdit,
@@ -2366,6 +2385,7 @@ function DraftEditor(props: {
     toolbarStore,
     hostClient,
     settingsPending,
+    defaultAccountReady,
     active,
   });
   useComposerPickerItems({
@@ -2424,6 +2444,7 @@ function DraftEditor(props: {
   useSentBox(draft.id, sent, editorRef, local);
   // What Send would start the chat with is known, and may start it.
   const launchReady = [
+    !agentGate.accountPending,
     !agentGate.modelsPending,
     !carriedSettingsPending,
     !hostHold.held,

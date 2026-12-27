@@ -28,8 +28,8 @@ import {
 } from "@/lib/chats/cloud-chat-deletions";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
 import type {
-  CloudChatSummaryV16,
-  ListCloudChatsResponseV16,
+  CloudChatSummaryV17,
+  ListCloudChatsResponseV17,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useHostQuery } from "@/hooks/host/use-host-query";
@@ -155,10 +155,15 @@ export function useCloudChatList(
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const params = useMemo(() => ({ taskId: args.taskId }), [args.taskId]);
   const deletions = useCloudChatDeletions();
-  const armChats = useEnvironmentArmChats(args.enabled ? args.taskId : "");
+  const armRows = useEnvironmentArmChats(args.enabled ? args.taskId : "");
+  // The arm's rows are read without their public id.
+  const armChats = useMemo(
+    () => armRows.map((chat) => ({ ...chat, publicId: null })),
+    [armRows],
+  );
   const select = useCallback(
-    (data: ListCloudChatsResponseV16): ListCloudChatsResponseV16 => {
-      const united = uniteTaskChats<CloudChatSummaryV16>(data.chats, armChats);
+    (data: ListCloudChatsResponseV17): ListCloudChatsResponseV17 => {
+      const united = uniteTaskChats<CloudChatSummaryV17>(data.chats, armChats);
       const chats = filterDeletedCloudChats(united, deletions);
       return chats === data.chats ? data : { ...data, chats: [...chats] };
     },
@@ -210,7 +215,7 @@ export function useCloudChatList(
       return viewerList;
     }
     const withArm: QueryObserverRefetchErrorResult<
-      ListCloudChatsResponseV16,
+      ListCloudChatsResponseV17,
       HostRpcError
     > = {
       ...viewerList,

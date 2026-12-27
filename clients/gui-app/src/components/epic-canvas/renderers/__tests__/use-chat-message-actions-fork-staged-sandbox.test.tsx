@@ -174,12 +174,33 @@ describe("forkAtAssistantMessage's staged sandbox", () => {
     });
 
     expect(setForkTarget).toHaveBeenCalledWith(
-      expect.objectContaining({ stagedSandbox: null }),
+      expect.objectContaining({
+        stagedSandbox: null,
+        carriesComposerDraft: false,
+      }),
     );
   });
 });
 
 describe("the chat's clone flow, opened from beside its tile", () => {
+  it("carries the draft from the whole-chat Clone button", () => {
+    const setForkTarget =
+      vi.fn<(target: ChatForkDialogTarget | null) => void>();
+    const { result } = renderHook(() =>
+      useChatMessageActions(inputFor(setForkTarget)),
+    );
+    act(() => {
+      result.current.cloneChat();
+    });
+    expect(setForkTarget).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceChatId: "chat-1",
+        assistantMessageId: null,
+        carriesComposerDraft: true,
+      }),
+    );
+  });
+
   it("opens the fork dialog on the whole chat, carrying the draft, while the tile is mounted", () => {
     const setForkTarget =
       vi.fn<(target: ChatForkDialogTarget | null) => void>();

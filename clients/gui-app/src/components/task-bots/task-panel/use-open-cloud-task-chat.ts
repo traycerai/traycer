@@ -41,7 +41,7 @@ export type CloudChatPane = "bots" | "side";
 export function useOpenCloudTaskChat(
   epicId: string,
   mobileTarget: MobileTileOpenTarget | null,
-): (chat: CloudChatSummaryV13, name: string, pane: CloudChatPane) => void {
+): (chat: CloudChatSummaryV13, name: string, pane: CloudChatPane) => string {
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
   const directory = useHostBinding()?.directory ?? null;
   return useCallback(
@@ -68,9 +68,10 @@ export function useOpenCloudTaskChat(
           ? null
           : replaceCopiesOfListedChat(tabId, ref, chat.identity.ownerUserId);
       const opened = keptCopy ?? ref;
-      if (openInMobileTile(epicId, opened, mobileTarget)) return;
+      if (openInMobileTile(epicId, opened, mobileTarget)) return opened.hostId;
       if (pane === "bots") openInBotsPane(epicId, opened);
       else openInSidePane(epicId, opened);
+      return opened.hostId;
     },
     [directory, epicId, mobileTarget, sessionHostId],
   );

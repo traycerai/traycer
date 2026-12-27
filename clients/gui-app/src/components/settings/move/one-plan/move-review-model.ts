@@ -7,14 +7,14 @@ import { harnessLabel } from "@/components/settings/panels/fallback/fallback-har
 
 /**
  * The review as the move dialog draws it, built only from the rows authn
- * returned, in the prototype's section order. A skill or connector that several
+ * returned, in the prototype's section order. A connector that several
  * providers hold a copy of is one entry, so the counts here can be lower than
  * the plan's rows.
  */
 
 export interface MoveReviewName {
   readonly name: string;
-  /** Where a host's own skill or connector is switched off, or that it is the host's own. */
+  /** Where a host's own connector is switched off, or that it is the host's own. */
   readonly detail: string | null;
 }
 
@@ -49,7 +49,7 @@ export type MoveReviewSection =
       readonly rows: readonly MoveReviewReplacedRow[];
     }
   | {
-      readonly kind: "gain" | "same";
+      readonly kind: "lost_skills" | "gain" | "same";
       readonly title: string;
       readonly names: readonly MoveReviewName[];
     }
@@ -137,7 +137,7 @@ const CONNECTORS: CountedKind = {
   many: "connectors",
 };
 const SKILLS: CountedKind = {
-  kinds: ["skill", "machine_skill"],
+  kinds: ["skill"],
   one: "skill",
   many: "skills",
 };
@@ -152,7 +152,6 @@ const MOVES_ORDER: readonly ListEntry[] = [
   VARIABLES,
   SHELL,
   CONNECTORS,
-  SKILLS,
   PROVIDER_VARIABLES,
   MODEL_PROVIDERS,
 ];
@@ -185,12 +184,11 @@ function plainNames(rows: readonly MoveRow[]): readonly MoveReviewName[] {
   return rows.map((row) => ({ name: row.label, detail: null }));
 }
 
-/** The provider holding this row's copy of a host's own skill or connector. */
+/** The provider holding this row's copy of a host's own connector. */
 function copyHolder(row: MoveRow): string | null {
   const copied =
     (row.category === "stay" || row.category === "keep") &&
-    (row.settingKind === "machine_skill" ||
-      row.settingKind === "machine_connector");
+    row.settingKind === "machine_connector";
   return copied ? row.harnessId : null;
 }
 
@@ -272,9 +270,16 @@ function shownCount(groups: readonly MoveReviewGroup[]): number {
   );
 }
 
+/** The moves the review lists; a store of another version may name others. */
+function listedMoves(plan: OnePlanMovePlan): readonly MoveRow[] {
+  return rowsIn(plan, "move").filter((row) =>
+    MOVES_ORDER.some((entry) => entry.kinds.includes(row.settingKind)),
+  );
+}
+
 /** How many moves the review promised, as its subtitle counts them. */
 export function plannedMoveCount(plan: OnePlanMovePlan): number {
-  return rowsIn(plan, "move").length;
+  return listedMoves(plan).length;
 }
 
 function rowsIn(
@@ -307,21 +312,73 @@ interface MoveReviewBase {
   readonly confirmLabel: string;
 }
 
-function buildLocalMoveReview(
+function isSkill(row: MoveRow): boolean {
+  return row.settingKind === "skill";
+}
+
+/**
+ * What the computer loses. Both sides can have a skill of their own by one
+ * name: that name stands once, under what the computer gets ({@link gainNames}).
+ */
+function lossesIn(
   plan: OnePlanMovePlan,
-  hostName: string,
-  base: MoveReviewBase,
-  sections: MoveReviewSection[],
-): MoveReview {
+  category: "replaced" | "depart",
+): readonly MoveRow[] {
+  const got = new Set(
+    rowsIn(plan, "gain")
+      .filter(isSkill)
+      .map((row) => row.label),
+  );
+  return rowsIn(plan, category).filter(
+    (row) => !isSkill(row) || !got.has(row.label),
+  );
+}
+
+function gainNames(
+  plan: OnePlanMovePlan,
+  sourceLabel: string,
+): readonly MoveReviewName[] {
+  const had = new Set(
+    [...rowsIn(plan, "replaced"), ...rowsIn(plan, "depart")]
+      .filter(isSkill)
+      .map((row) => row.label),
+  );
+  return rowsIn(plan, "gain").map((row) => ({
+    name:
+      isSkill(row) && had.has(row.label)
+        ? `${row.label} · instead of ${sourceLabel}'s`
+        : row.label,
+    detail: null,
+  }));
+}
+
+function namesSection(
+  kind: "lost_skills" | "gain" | "same",
+  title: string,
+  names: readonly MoveReviewName[],
+): MoveReviewSection {
+  return { kind, title: `${title} · ${String(names.length)}`, names };
+}
+
+function buildLocalMoveReview(input: {
+  readonly plan: OnePlanMovePlan;
+  readonly hostName: string;
+  readonly gains: readonly MoveReviewName[];
+  readonly base: MoveReviewBase;
+  readonly sections: MoveReviewSection[];
+}): MoveReview {
+  const { plan, hostName, gains, base, sections } = input;
   if (plan.direction === "team_to_local") {
     sections.push({
       kind: "depart",
       heading: CLEARED_ON_DEPARTURE,
-      groups: groupsOf(rowsIn(plan, "depart"), OWN_ORDER),
+      groups: groupsOf(lossesIn(plan, "depart"), OWN_ORDER),
       note: plan.summary.offlineWipePending
         ? clearedWhenOnline(hostName)
         : null,
     });
+    if (gains.length > 0)
+      sections.push(namesSection("gain", "From Personal", gains));
     return { ...base, subtitle: null, sections };
   }
   sections.push({
@@ -380,9 +437,11 @@ function remoteAccessChanged(plan: OnePlanMovePlan, remote: MoveRow): boolean {
 export function buildMoveReview(input: {
   readonly plan: OnePlanMovePlan;
   readonly hostName: string;
+  /** Whose settings and skills the computer uses now: a team's name, or "Personal", also while it is Local. */
+  readonly sourceLabel: string;
   readonly destination: MoveReviewDestination;
 }): MoveReview {
-  const { plan, hostName, destination } = input;
+  const { plan, hostName, sourceLabel, destination } = input;
   const dn = destinationLabel(destination);
   const sections: MoveReviewSection[] = [];
   const remote = rowsIn(plan, "remote_access").at(0);
@@ -399,15 +458,17 @@ export function buildMoveReview(input: {
     confirmLabel: `Move to ${dn}`,
   };
 
+  const gains = gainNames(plan, sourceLabel);
   if (destination.kind === "local") {
-    return buildLocalMoveReview(plan, hostName, base, sections);
+    return buildLocalMoveReview({ plan, hostName, gains, base, sections });
   }
 
-  const replaced = rowsIn(plan, "replaced");
-  const gains = rowsIn(plan, "gain");
+  const losses = lossesIn(plan, "replaced");
+  const lostSkills = losses.filter(isSkill);
+  const replaced = losses.filter((row) => !isSkill(row));
   const stays = groupsOf(rowsIn(plan, "stay"), OWN_ORDER);
   const stayCount = shownCount(stays);
-  const moves = rowsIn(plan, "move");
+  const moves = listedMoves(plan);
   const same = rowsIn(plan, "same").filter(
     (row) => !NOT_LISTED_AS_SAME.has(row.settingKind),
   );
@@ -425,12 +486,16 @@ export function buildMoveReview(input: {
         afterDetail: row.afterDetail,
       })),
     });
+  if (lostSkills.length > 0)
+    sections.push(
+      namesSection(
+        "lost_skills",
+        `Skills not in ${dn}`,
+        plainNames(lostSkills),
+      ),
+    );
   if (gains.length > 0)
-    sections.push({
-      kind: "gain",
-      title: `From ${dn} · ${String(gains.length)}`,
-      names: plainNames(gains),
-    });
+    sections.push(namesSection("gain", `From ${dn}`, gains));
   if (stays.length > 0)
     sections.push({
       kind: "stay",
@@ -446,11 +511,7 @@ export function buildMoveReview(input: {
       note: null,
     });
   if (same.length > 0)
-    sections.push({
-      kind: "same",
-      title: `Already the same · ${String(same.length)}`,
-      names: plainNames(same),
-    });
+    sections.push(namesSection("same", "Already the same", plainNames(same)));
   return {
     ...base,
     subtitle: cloudReviewSubtitle({

@@ -78,6 +78,40 @@ function summary(messages: ReadonlyArray<ChatMessage>): CourierThreadSummary {
   return courierThreadSummary(messages, new Set(), true);
 }
 
+describe("browser cards in thread summaries", () => {
+  const card: ChatMessage = {
+    ...makeMessage(4, "assistant"),
+    completedAt: 100,
+    segments: [
+      {
+        id: "browser",
+        kind: "text",
+        markdown: "Browser · Primary",
+        isStreaming: false,
+        browserSession: {
+          hostId: "studio",
+          sessionId: "trail",
+          tabId: "map",
+          profile: "primary",
+        },
+      },
+    ],
+  };
+
+  it("leaves the person's message count, preview and time intact when the bot only opened a browser", () => {
+    expect(summary([card])).toEqual({
+      count: 0,
+      newest: null,
+      hasHistory: true,
+    });
+    expect(summary([PERSON, card])).toEqual(summary([PERSON]));
+  });
+
+  it("keeps a real reply as the latest message after a browser card", () => {
+    expect(summary([PERSON, BOT, card])).toEqual(summary([PERSON, BOT]));
+  });
+});
+
 describe("courierThreadSummary and a person's reaction", () => {
   it("does not count a reaction", () => {
     expect(summary([PERSON, BOT]).count).toBe(2);

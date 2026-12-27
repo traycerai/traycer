@@ -1,9 +1,15 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+} from "./support/fixtures.ts";
 
 declare global {
   interface Window {
     __connectorList?: {
+      readonly placesReads: () => number;
       readonly answer: (
         operation: string,
         answer: {
@@ -14,6 +20,11 @@ declare global {
       readonly finish: (id: string, account: string, bots: number) => void;
       readonly connect: (id: string) => void;
       readonly attempts: () => readonly string[];
+      readonly prepares: () => readonly {
+        provider: string;
+        selection: unknown;
+      }[];
+      readonly toastCount: () => number;
       readonly rereadPage: () => Promise<void>;
       readonly hold: (request: string) => void;
       readonly release: () => void;
@@ -60,7 +71,7 @@ async function openSettingsDialog(page: Page, scene: string): Promise<void> {
   await page.goto(
     `${fixture("connector-settings-dialog")}?scene=${scene}&environment=Studio`,
   );
-  await expect(page.getByRole("dialog")).toBeVisible();
+  await settledLayer(page, page.getByRole("dialog"));
   await ready(page);
 }
 
@@ -294,13 +305,15 @@ test("Add custom restores keyboard-visible focus for Escape and Cancel only", as
   expect(await keyboardVisible(addCustom)).toBe(true);
 });
 
-test("bots that couldn't be read show as unknown, with nothing to open", async ({
+test("bots that couldn't be read show the count as unavailable, with nothing to open", async ({
   page,
 }) => {
   await open(page, "unreadBots");
 
   await expect(
-    connector(page, "slack").getByText("Unknown", { exact: true }),
+    connector(page, "slack").getByText("Bot count unavailable", {
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(
     connector(page, "slack").getByRole("button", { name: /bots/iu }),
@@ -361,7 +374,7 @@ for (const size of [
     await page.setViewportSize(size);
     await open(page, "githubKnown");
     await buttonIn(page, "github", "Connect GitHub").click();
-    const accounts = page.getByRole("dialog");
+    const accounts = await settledLayer(page, page.getByRole("dialog"));
     await expect(
       accounts.getByRole("button", { name: "Cancel", exact: true }),
     ).toBeInViewport({ ratio: 1 });
@@ -376,7 +389,7 @@ for (const size of [
 
     await open(page, "githubLinked");
     await buttonIn(page, "github", "412 repositories").click();
-    const repositories = page.getByRole("dialog");
+    const repositories = await settledLayer(page, page.getByRole("dialog"));
     const done = repositories.getByRole("button", {
       name: "Done",
       exact: true,
@@ -711,7 +724,7 @@ test("closing the list GitHub came back with leaves your connectors open", async
 }) => {
   await open(page, "githubTripBeside");
   await buttonIn(page, "github", "More for GitHub").click();
-  await item(page, "Add account").click();
+  await item(page, "Use another account").click();
   await expect(connector(page, "github")).toContainText(
     "Finish connecting in your browser",
   );
@@ -749,7 +762,7 @@ test("an account's windows give focus back to what opened them", async ({
 
   const more = buttonIn(page, "github", "More for GitHub");
   await more.press("Enter");
-  await expect(item(page, "Add account")).toBeFocused();
+  await expect(item(page, "Use another account")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(item(page, "Change repositories")).toBeFocused();
   await page.keyboard.press("ArrowDown");
@@ -758,6 +771,55 @@ test("an account's windows give focus back to what opened them", async ({
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(more).toBeFocused();
+});
+
+test("Switch user stays available in the chooser after GitHub sign-in ends", async ({
+  page,
+}) => {
+  await open(page, "githubEnded");
+  await buttonIn(page, "github", "More for GitHub").click();
+  await item(page, "Use another account").click();
+
+  const chooser = page.getByRole("dialog", { name: "Choose a GitHub account" });
+  await expect(chooser).toBeVisible();
+  await expect(chooser.getByRole("button", { name: "Sign in" })).toBeVisible();
+  await expect(
+    chooser.getByRole("button", { name: "Switch user" }),
+  ).toBeVisible();
+});
+
+test("opening GitHub accounts from the menu stays in the chooser when the linked list is empty", async ({
+  page,
+}) => {
+  await open(page, "githubLinkedEmpty");
+  await buttonIn(page, "github", "More for GitHub").press("Enter");
+  await expect(item(page, "Use another account")).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const chooser = await settledLayer(
+    page,
+    page.getByRole("dialog", { name: "Choose a GitHub account" }),
+  );
+  const switchUser = chooser.getByRole("button", { name: "Switch user" });
+  await expect(switchUser).toBeVisible();
+  for (let tab = 0; tab < 10; tab += 1) {
+    if (
+      await switchUser.evaluate((button) => button === document.activeElement)
+    )
+      break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(switchUser).toBeFocused();
+  const scrollBody = chooser.locator("div.overflow-y-auto").first();
+  const bodyBox = await boxOf(scrollBody);
+  const focusBox = await boxOf(switchUser);
+  expect(focusBox.y - bodyBox.y).toBeGreaterThanOrEqual(3);
+  expect(
+    bodyBox.y + bodyBox.height - (focusBox.y + focusBox.height),
+  ).toBeGreaterThanOrEqual(3);
+  await expect(
+    chooser.getByRole("button", { name: "Install on another account" }),
+  ).toBeVisible();
 });
 
 test("a row's ⋯ menu works from the keyboard and gets focus back", async ({
@@ -853,7 +915,7 @@ for (const name of ["Edit", "Disconnect for Acme Team", "Remove"] as const) {
     await more.press("Enter");
     await item(page, name).press("Enter");
     const dialog = page.locator("[role=dialog], [role=alertdialog]");
-    await expect(dialog).toBeVisible();
+    await settledLayer(page, dialog);
     // Behind the dialog, the row ends up out of sight.
     await more.evaluate((button) => {
       const main = button.closest("main");
@@ -1631,7 +1693,7 @@ test("Disconnect keeps its buttons in view, however many bots it names", async (
   await buttonIn(page, "discord", "More for Discord").click();
   await item(page, "Disconnect for Acme Team").click();
 
-  const dialog = page.getByRole("dialog");
+  const dialog = await settledLayer(page, page.getByRole("dialog"));
   const names = dialog.getByRole("listitem");
   await expect(names).toHaveCount(30);
   for (const name of ["Cancel", "Disconnect"]) {
@@ -1716,7 +1778,10 @@ for (const { surface, width, row, search: field } of [
     const botBox = await box(botRow);
     expect(botBox.bottom - edit.bottom).toBeCloseTo(edit.top - botBox.top);
     await buttonIn(page, "pagerduty", "Add a bot").click();
-    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    const picker = await settledLayer(
+      page,
+      page.getByRole("dialog", { name: "Add PagerDuty to a bot" }),
+    );
     const has = picker.getByRole(row, { name: /^Incident triage/u });
     const newBot = picker.getByRole(row, { name: "New bot" });
 
@@ -2327,7 +2392,7 @@ for (const [width, scene, beside] of [
 
 for (const [scene, id, name, beside] of [
   ["slackOnly", "slack", "Slack", "3 bots"],
-  ["unreadBots", "slack", "Slack", "Unknown"],
+  ["unreadBots", "slack", "Slack", "Bot count unavailable"],
   ["one", "notion", "Notion", null],
   ["services", "notion", "Notion", "Differs on Sam's Mac"],
 ] as const) {
@@ -2335,7 +2400,7 @@ for (const [scene, id, name, beside] of [
     page,
   }) => {
     await open(page, scene);
-    // At the app's root size, "Unknown" fits beside Slack even at 320.
+    // At the app's root size, the unavailable count fits beside Slack at 320.
     await page.addStyleTag({ content: "html { font-size: 15px }" });
     const row = connector(page, id);
     const menu = buttonIn(page, id, `More for ${name}`);
@@ -2498,3 +2563,207 @@ for (const after of ["waits", "scrolls"] as const) {
     else await expect(row).not.toBeInViewport();
   });
 }
+
+for (const width of [390, 1440]) {
+  test(`Linear offers tools alone before and after sign-in at ${String(width)} px`, async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "linearTools");
+    const linear = connector(page, "linear");
+    await connectByKeyboard(page, "linear", "Linear");
+    const prepares = await page.evaluate(() =>
+      window.__connectorList?.prepares(),
+    );
+    expect(prepares).toMatchObject([
+      {
+        provider: "mcp",
+        selection: {
+          catalogueId: "linear",
+          part: "tools",
+          offer: { events: null },
+        },
+      },
+    ]);
+    expect(prepares?.[0].selection).not.toHaveProperty("continueTo");
+    await page.evaluate(() => {
+      window.__connectorList?.finish("linear", "Acme", 0);
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(linear.getByText("Connected", { exact: true })).toBeVisible();
+    await expect(linear.getByText(/New bot|No bots|Retry|Waiting/)).toHaveCount(
+      0,
+    );
+    await buttonIn(page, "linear", "More for Linear").click();
+    const menu = await settledLayer(page, page.getByRole("menu"));
+    await expect(linear).toBeInViewport({ ratio: 1 });
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("menuitem")).toHaveText([
+      "Tools",
+      "Disconnect for Acme Team",
+    ]);
+    expect(
+      await page.evaluate(() => window.__connectorList?.toastCount()),
+    ).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const width of [1280, 390]) {
+  test(`Discord pause and resume keep the bot controls usable at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    if (width === 390) await open(page, "discordPause");
+    else await openSettingsDialog(page, "discordPause");
+    const row = connector(page, "discord");
+    await buttonIn(page, "discord", "1 bot").click();
+    const menu = buttonIn(page, "discord", "More for Checkout Reviewer");
+    await menu.click();
+    const action = (name: string) =>
+      item(page, name).or(page.getByRole("button", { name, exact: true }));
+    await expect(action("Pause in Discord")).toBeVisible();
+    await action("Pause in Discord").click();
+    const paused = row.getByText("Paused", { exact: true });
+    const resume = buttonIn(page, "discord", "Resume Checkout Reviewer");
+    const edit = buttonIn(page, "discord", "Edit Checkout Reviewer");
+    await expect(paused).toBeVisible();
+    const title = await boxOf(
+      row.getByText("Checkout Reviewer", { exact: true }),
+    );
+    const status = await boxOf(paused);
+    if (width === 390)
+      expect(status.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
+    for (const button of [resume, edit, menu]) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+      expect(
+        await button.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      ).toBe(true);
+    }
+    await resume.click();
+    await expect(edit).toBeFocused();
+    await menu.click();
+    await expect(action("Remove from Discord")).toBeVisible();
+  });
+}
+
+test("Discord reads places once when an expanded bot leaves and returns to view", async ({
+  page,
+}) => {
+  await open(page, "discordPause");
+  const reads = () =>
+    page.evaluate(() => window.__connectorList?.placesReads());
+  expect(await reads()).toBe(0);
+  await buttonIn(page, "discord", "1 bot").click();
+  const more = buttonIn(page, "discord", "More for Checkout Reviewer");
+  await expect(more).toBeVisible();
+  expect(await reads()).toBe(1);
+  const bot = more.locator("xpath=ancestor::li[1]");
+  await bot.evaluate((element) => {
+    element.style.transform = "translateY(200vh)";
+  });
+  await expect(bot).not.toBeInViewport();
+  await nextFrames(page, 3);
+  await bot.evaluate((element) => {
+    element.style.removeProperty("transform");
+  });
+  await expect(bot).toBeInViewport();
+  await nextFrames(page, 3);
+  expect(await reads()).toBe(1);
+});
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`connector words in a split Settings pane, ${colorScheme}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width: 390, height: 850 });
+    await open(page, "narrowRows&jira=connected&jira-second=none&failJiraList");
+    // Settings occupies half the window when another pane is open.
+    await page.addStyleTag({ content: "#root { width: 50% }" });
+    const jira = connector(page, "atlassian");
+    const slack = connector(page, "slack");
+    const name = jira.locator("[data-connector-name]");
+    const account = slack.locator("[data-connector-status]");
+    await expect(name).toHaveText("Atlassian (Jira, Confluence)");
+    await expect(account).toHaveText("Connected · one-atlas-z8n1l-production");
+    await page.evaluate(() => document.fonts.ready);
+    for (const [row, label] of [
+      [jira, name],
+      [slack, account],
+    ] as const) {
+      await expect(label).toHaveCSS("text-overflow", "ellipsis");
+      const tooltip = page.getByRole("tooltip");
+      const fullText = await label.innerText();
+      await label.hover();
+      await expect(tooltip).toHaveText(fullText);
+      await page.keyboard.press("Escape");
+      await page.mouse.move(0, 0);
+      await expect(tooltip).toHaveCount(0);
+      await row.press("Tab");
+      await expect(label).toBeFocused();
+      await expect(tooltip).toHaveText(fullText);
+      await expect(label).toHaveAccessibleName(fullText);
+      await expect(label).toHaveAccessibleDescription("");
+      await page.keyboard.press("Escape");
+      await expect(tooltip).toHaveCount(0);
+    }
+    await expect(buttonIn(page, "atlassian", "1 bot")).toBeVisible();
+    await expect(slack.getByText("Bot count unavailable")).toBeVisible();
+    for (const width of [390, 640, 1280]) {
+      await page.setViewportSize({ width, height: 850 });
+      for (const row of [jira, slack]) {
+        expect(
+          await row.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBe(0);
+      }
+    }
+    await expect(name).not.toHaveJSProperty("tabIndex", 0);
+    await expect(account).not.toHaveJSProperty("tabIndex", 0);
+  });
+}
+
+test.describe("connector labels on touch screens", () => {
+  test.use({ hasTouch: true });
+
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`shows the whole connector name and account without a tooltip, ${colorScheme}`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize({ width: 390, height: 850 });
+      await open(
+        page,
+        "narrowRows&jira=connected&jira-second=none&failJiraList",
+      );
+      await page.addStyleTag({ content: "#root { width: 50% }" });
+      await page.evaluate(() => document.fonts.ready);
+      const name = connector(page, "atlassian").locator(
+        "[data-connector-name]",
+      );
+      const account = connector(page, "slack").locator(
+        "[data-connector-status]",
+      );
+      await expect(name).toHaveText("Atlassian (Jira, Confluence)");
+      await expect(account).toHaveText(
+        "Connected · one-atlas-z8n1l-production",
+      );
+      for (const width of [390, 640, 1280]) {
+        await page.setViewportSize({ width, height: 850 });
+        for (const label of [name, account]) {
+          await expect(label).toBeVisible();
+          await expect(label).not.toHaveJSProperty("tabIndex", 0);
+          expect(
+            await label.evaluate(
+              (el) =>
+                el.scrollWidth > el.clientWidth ||
+                el.scrollHeight > el.clientHeight,
+            ),
+          ).toBe(false);
+        }
+      }
+    });
+  }
+});

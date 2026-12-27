@@ -10,6 +10,7 @@ import {
   mountGithub,
   mountGithubReturns,
   answerEnvironmentB,
+  settleServicesReads,
   githubItem,
   accountItem,
 } from "./environment-connectors-github-test-support";
@@ -74,7 +75,7 @@ describe("a GitHub start refused after the page unmounted", () => {
     held.resolve(refused());
 
     await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await settleServicesReads(harness);
     const nextRead = Promise.withResolvers<EnvironmentTransportAnswer>();
     harness.cloudResponses.set(
       `GET ${CONNECTOR_SERVICES_PATH}`,
@@ -107,7 +108,7 @@ describe("a GitHub start refused after the page unmounted", () => {
     fireEvent.click(
       within(await githubItem()).getByRole("button", { name: "Dismiss" }),
     );
-    expect(menuOf(await githubItem())).toContain("Add account");
+    expect(menuOf(await githubItem())).toContain("Use another account");
     expect(screen.queryByText(/Couldn't read/u)).toBeNull();
     expect(wire.starts()).toHaveLength(1);
   });
@@ -158,7 +159,7 @@ describe("a GitHub start refused after the page unmounted", () => {
     const github = await githubItem();
     pressConnect(github);
     await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await settleServicesReads(harness);
     return { github };
   }
 
@@ -228,7 +229,7 @@ describe("a GitHub start refused after the page unmounted", () => {
       held.resolve(refused);
 
       await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      await settleServicesReads(harness);
       return {
         harness,
         showPage: () => {

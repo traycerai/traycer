@@ -11,8 +11,8 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type {
-  CloudChatSummaryV16,
-  ListCloudChatsResponseV16,
+  CloudChatSummaryV17,
+  ListCloudChatsResponseV17,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { listedComputer } from "@/components/epic-canvas/renderers/__tests__/listed-clone-wire-test-support";
@@ -109,13 +109,13 @@ export const VIEWER = "owner-1";
 export const COLLEAGUE = "colleague-1";
 export const TEAM = "env_team";
 
-export type CloudChatList = Promise<ListCloudChatsResponseV16>;
+export type CloudChatList = Promise<ListCloudChatsResponseV17>;
 
 /** The list with the chat in it, a new bot's of `ownerUserId` unless `fields` say otherwise. */
 export function listed(
   ownerUserId: string,
-  fields: Partial<CloudChatSummaryV16>,
-): ListCloudChatsResponseV16 {
+  fields: Partial<CloudChatSummaryV17>,
+): ListCloudChatsResponseV17 {
   return {
     chats: [
       {
@@ -128,6 +128,7 @@ export function listed(
         }),
         chatKind: "bot",
         oldHistory: { version: 1, state: "new" },
+        publicId: null,
         ...fields,
       },
     ],

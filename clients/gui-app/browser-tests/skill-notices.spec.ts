@@ -79,6 +79,20 @@ async function expectKeptOff(
     .toBe(false);
 }
 
+/** Below 768 px the notice stands under the header, off `control` from the start. */
+async function expectStaysOff(
+  page: Page,
+  home: Box,
+  control: Locator,
+): Promise<void> {
+  expect(await noticeBox(page)).toEqual(home);
+  expect(overlap(home, await boxOf(control))).toBe(false);
+}
+
+function expectOff(width: number) {
+  return width < 768 ? expectStaysOff : expectKeptOff;
+}
+
 /** By the keyboard, which a notice over the control does not stop. */
 async function press(page: Page, control: Locator, key: string): Promise<void> {
   await control.focus();
@@ -109,6 +123,18 @@ async function openReview(page: Page, waiting: Locator): Promise<Locator> {
   return foot;
 }
 
+async function closeReview(
+  page: Page,
+  waiting: Locator,
+  foot: Locator,
+): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(foot).toHaveCount(0);
+  await expect(
+    waiting.getByRole("button", { name: "bravo", exact: true }),
+  ).toBeFocused();
+}
+
 /** Off the review and the ticks, the notice is where it was. */
 async function expectHomeAgain(
   page: Page,
@@ -120,7 +146,7 @@ async function expectHomeAgain(
   await expect.poll(() => noticeBox(page)).toEqual(home);
 }
 
-for (const width of [1144, 760, 400]) {
+for (const width of [1144, 800, 400]) {
   test(`keeps a notice off the bar of ticked rows and the foot of a review, and lets it back once both are gone, at ${String(width)}`, async ({
     page,
   }) => {
@@ -130,12 +156,11 @@ for (const width of [1144, 760, 400]) {
     const home = await raise(page);
 
     const bar = await tickAlpha(page, waiting);
-    await expectKeptOff(page, home, bar);
+    await expectOff(width)(page, home, bar);
     const foot = await openReview(page, waiting);
-    await expectKeptOff(page, home, foot);
+    await expectOff(width)(page, home, foot);
 
-    await page.keyboard.press("Escape");
-    await expect(foot).toHaveCount(0);
+    await closeReview(page, waiting, foot);
     await expectHomeAgain(page, home, bar);
   });
 }
@@ -151,8 +176,7 @@ test("leaves a notice where it stands beside the review in a wide window, and le
   expect(overlap(home, await boxOf(foot))).toBe(false);
   expect(await noticeBox(page)).toEqual(home);
 
-  await page.keyboard.press("Escape");
-  await expect(foot).toHaveCount(0);
+  await closeReview(page, waiting, foot);
   const bar = await tickAlpha(page, waiting);
   await expectKeptOff(page, home, bar);
   await expectHomeAgain(page, home, bar);
@@ -188,7 +212,7 @@ function pressable(entry: Locator): Promise<boolean> {
   });
 }
 
-for (const width of [760, 400]) {
+for (const width of [800, 400]) {
   test(`keeps a notice off the menu of Set mode, which opens over the bar, and lets it back as the menu closes, at ${String(width)}`, async ({
     page,
   }) => {
@@ -200,8 +224,9 @@ for (const width of [760, 400]) {
     );
     const bar = page.getByTestId("skills-selection-action-bar");
     await expect(bar).toBeVisible();
-    await raise(page);
-    await expect.poll(() => overBar(page, bar)).toBe(true);
+    const raised = await raise(page);
+    if (width < 768) await expectStaysOff(page, raised, bar);
+    else await expect.poll(() => overBar(page, bar)).toBe(true);
     const opener = bar.getByRole("button", { name: "Set mode" });
     // The page can scroll as the button gets the keyboard, and the bar with it.
     await opener.focus();
@@ -218,7 +243,7 @@ for (const width of [760, 400]) {
     );
     expect((await boxOf(menu)).y).toBeLessThan(above.y);
 
-    await expectKeptOff(page, home, menu);
+    await expectOff(width)(page, home, menu);
     const modes = await menu.getByRole("menuitem").all();
     expect(modes.length).toBeGreaterThan(1);
     for (const mode of modes)
@@ -226,7 +251,8 @@ for (const width of [760, 400]) {
 
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
-    await expect.poll(() => overBar(page, bar)).toBe(true);
+    if (width < 768) await expectStaysOff(page, raised, bar);
+    else await expect.poll(() => overBar(page, bar)).toBe(true);
   });
 }
 
@@ -247,6 +273,6 @@ for (const width of [1144, 400]) {
     const foot = dialog.locator("[data-slot=dialog-footer]");
     await expect(foot.getByRole("button", { name: /^Follow/ })).toBeVisible();
 
-    await expectKeptOff(page, home, foot);
+    await expectOff(width)(page, home, foot);
   });
 }

@@ -33,9 +33,7 @@ describe("<HostBootSurface />", () => {
   it("draws only the animated mark, however long the launch takes", () => {
     render(surface("first"));
 
-    expect(screen.getByRole("status").textContent).toBe(
-      "Starting Traycer…traycer",
-    );
+    expect(screen.getByRole("status").textContent).toBe("Starting Traycer…");
     expect(screen.getByTestId("brand-entrance-mark-shimmer")).toBeTruthy();
 
     advance(60_000);

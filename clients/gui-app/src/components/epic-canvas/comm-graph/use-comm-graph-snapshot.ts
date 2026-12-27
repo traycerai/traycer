@@ -37,6 +37,7 @@ import {
   releaseCommGraphCloudSubscription,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
+  useCommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import {
   authorizesCloudCapability,
@@ -278,9 +279,10 @@ export function useCommGraphComposition(
   // Resolving the manager is claim-free and idempotent, so it is safe here:
   // `useSyncExternalStore` needs it during render, and a StrictMode double
   // render must not double-claim.
+  const cloudTask = useCommGraphCloudTask(epicId);
   const cloudManager = useMemo(
-    () => getCommGraphCloudSubscriptionManager(epicId),
-    [epicId],
+    () => getCommGraphCloudSubscriptionManager(cloudTask),
+    [cloudTask],
   );
 
   const { relays, awaitsList } = useCommGraphRelays(hostIds, tabHostId);
@@ -318,24 +320,24 @@ export function useCommGraphComposition(
   // is unavailable. Observer ownership also releases an entry that was never
   // authorized to open a transport at all.
   useEffect(() => {
-    observeCommGraphCloudSubscription(epicId, cloudClaim);
+    observeCommGraphCloudSubscription(cloudTask, cloudClaim);
     return () => {
-      releaseCommGraphCloudObserver(epicId, cloudClaim);
+      releaseCommGraphCloudObserver(cloudTask, cloudClaim);
     };
-  }, [cloudClaim, cloudManager, epicId]);
+  }, [cloudClaim, cloudManager, cloudTask]);
 
   useEffect(() => {
     if (!cloudAuthorized) return;
     acquireCommGraphCloudSubscription(
-      epicId,
+      cloudTask,
       cloudClaim,
       cloudOpener,
       relayHostIdsRef.current,
     );
     return () => {
-      releaseCommGraphCloudSubscription(epicId, cloudClaim);
+      releaseCommGraphCloudSubscription(cloudTask, cloudClaim);
     };
-  }, [cloudAuthorized, cloudClaim, cloudManager, cloudOpener, epicId]);
+  }, [cloudAuthorized, cloudClaim, cloudManager, cloudOpener, cloudTask]);
 
   useEffect(() => {
     cloudManager.setOriginHostIds(hostIds);
@@ -413,20 +415,21 @@ export function useCommGraphComposition(
 export function useHeldCommGraphEvents(
   epicId: string,
 ): ReadonlyArray<CommGraphEvent> {
+  const cloudTask = useCommGraphCloudTask(epicId);
   const [observer] = useState<object>(() => ({}));
   useEffect(() => {
-    observeCommGraphCloudSubscription(epicId, observer);
+    observeCommGraphCloudSubscription(cloudTask, observer);
     return () => {
-      releaseCommGraphCloudObserver(epicId, observer);
+      releaseCommGraphCloudObserver(cloudTask, observer);
     };
-  }, [epicId, observer]);
+  }, [cloudTask, observer]);
   return useSyncExternalStore(
     useCallback(
       (listener) =>
-        getCommGraphCloudSubscriptionManager(epicId).subscribe(listener),
-      [epicId],
+        getCommGraphCloudSubscriptionManager(cloudTask).subscribe(listener),
+      [cloudTask],
     ),
-    () => getCommGraphCloudSubscriptionManager(epicId).getSnapshot().events,
+    () => getCommGraphCloudSubscriptionManager(cloudTask).getSnapshot().events,
     () => EMPTY_COMM_GRAPH_SNAPSHOT.events,
   );
 }

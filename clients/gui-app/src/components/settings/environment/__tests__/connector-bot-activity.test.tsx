@@ -1,4 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
+import {
+  answerPlaces,
+  isPlacesRequest,
+  NO_PLACES,
+  placesPage,
+  type PlacesState,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { useState, type ReactNode } from "react";
 import {
   createMemoryHistory,
@@ -50,6 +57,7 @@ import {
   connectorBots,
   listedBots,
   type ConnectorBots,
+  type ConnectorUse,
 } from "../connector-list-model";
 import {
   EVENTS_INSTALL_KEY,
@@ -98,6 +106,7 @@ type OpenLookup = (
 ) => number | null;
 
 interface ServerReads {
+  readonly places?: Readonly<Record<string, PlacesState>>;
   /** Each bot's triggers, by the bot's chat. */
   readonly bindings: Readonly<
     Record<string, readonly ConnectorBindingDetails[]>
@@ -127,6 +136,14 @@ function botServer(reads: ServerReads) {
     subscribe: () => () => undefined,
     send: (request) => {
       requests.push(request);
+      if (isPlacesRequest(request)) {
+        const provider =
+          request.op === "places.list"
+            ? request.query.provider
+            : request.write.provider;
+        const places = reads.places?.[provider];
+        if (places) return Promise.resolve(answerPlaces(places, request));
+      }
       if (request.op === "bots.list") return reads.bots();
       if (request.op === "bindings.list")
         return Promise.resolve({
@@ -211,7 +228,7 @@ function usedBy(
   bots: readonly ConnectorUsageBot[],
   connectedBy: string | null,
   more: number,
-): ConnectorBots {
+): ConnectorUse {
   return {
     environmentId: "env-a",
     installKey: EVENTS_INSTALL_KEY,
@@ -921,6 +938,43 @@ describe("adding a connector no bot uses to one", () => {
     screen.queryByRole("menu", { name: "Add Sentry to a bot" });
 
   it.each([
+    {
+      bots: [] as const,
+      installKey: "github:one-install",
+      expected: "github:one-install",
+    },
+    { bots: [BOT] as const, installKey: null, expected: null },
+  ])(
+    "offers Add a bot for GitHub with $bots.length existing bots and opens its trigger on the selected bot",
+    async ({ bots, installKey, expected }) => {
+      const githubUsage = {
+        ...usedBy(bots, null, 0),
+        installKey,
+      };
+      await draw(
+        NO_READS,
+        <Row usedBy={githubUsage} catalogueId="github" canEdit />,
+      );
+
+      const add = screen.getByRole("button", { name: "Add a bot" });
+      await userEvent.click(add);
+      const menu = await screen.findByRole("menu", {
+        name: "Add GitHub to a bot",
+      });
+      await userEvent.click(
+        await within(menu).findByRole("menuitem", { name: /Release bot/u }),
+      );
+
+      expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+        taskId: OTHER_BOT.taskId,
+        botChatId: OTHER_BOT.botChatId,
+        initialTab: "triggers",
+        triggersOn: { kind: "new", provider: "github", installKey: expected },
+      });
+    },
+  );
+
+  it.each([
     { when: "while the button is there", before: false },
     { when: "before the button comes", before: true },
   ])(
@@ -1319,4 +1373,190 @@ describe("bots this person may not see", () => {
       ).toEqual(offered);
     },
   );
+});
+
+describe("chat service pause under a connector", () => {
+  const paused = { at: AT, byName: "Ana" };
+  function settings(fields: Parameters<typeof placesPage>[0]): PlacesState {
+    return { ...NO_PLACES, places: placesPage(fields) };
+  }
+  function chat(catalogueId: string, canEdit: boolean): RowProps {
+    return {
+      usedBy: usedBy([{ ...BOT, canEdit }], null, 0),
+      catalogueId,
+      canEdit: false,
+    };
+  }
+
+  it("pauses only this service, keeps Remove last and gives Edit the focus on Resume", async () => {
+    const user = userEvent.setup();
+    const { server } = await draw(
+      {
+        ...NO_READS,
+        places: {
+          discord: settings({ paused: null }),
+          teams: settings({ paused: null }),
+        },
+      },
+      <>
+        <Row {...chat("discord", true)} />
+        <Row {...chat("teams", true)} />
+      </>,
+    );
+    const discord = within(screen.getByRole("region", { name: "discord" }));
+    const teams = within(screen.getByRole("region", { name: "teams" }));
+    expect(server.sent("places.list")).toEqual([]);
+    for (const service of [discord, teams])
+      await user.click(service.getByRole("button", { name: "1 bot" }));
+    const more = await discord.findByRole("button", {
+      name: "More for Build bot",
+    });
+    await user.click(more);
+    const actions = await screen.findAllByRole("menuitem");
+    expect(actions.map((action) => action.textContent)).toEqual([
+      "Pause in Discord",
+      "Remove from Discord",
+    ]);
+    await user.click(actions[0]);
+    await discord.findByText("Paused");
+    expect(teams.queryByText("Paused")).toBeNull();
+    await user.click(more);
+    expect(
+      (await screen.findAllByRole("menuitem")).map(
+        (action) => action.textContent,
+      ),
+    ).toEqual(["Remove from Discord"]);
+    await user.keyboard("{Escape}");
+    await user.click(discord.getByRole("button", { name: "Resume Build bot" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        discord.getByRole("button", { name: "Edit Build bot" }),
+      ),
+    );
+    expect(discord.queryByText("Paused")).toBeNull();
+    expect(server.sent("places.pause")).toEqual(
+      [true, false].map((value) => ({
+        op: "places.pause",
+        write: {
+          taskId: BOT.taskId,
+          botOwnerKey: BOT.botOwnerKey,
+          botChatId: BOT.botChatId,
+          provider: "discord",
+          paused: value,
+        },
+      })),
+    );
+  });
+
+  it.each([
+    ["slack", "slack"],
+    ["github", "github"],
+    ["atlassian", "jira"],
+    ["linear", "linear"],
+    ["telegram", "telegram"],
+    ["teams", "teams"],
+    ["discord", "discord"],
+    ["gitlab", "gitlab"],
+  ])(
+    "shows a paused %s bot to a viewer without write controls",
+    async (catalogueId, provider) => {
+      await openList(
+        { ...NO_READS, places: { [provider]: settings({ paused }) } },
+        chat(catalogueId, false),
+      );
+      await screen.findByText("Paused");
+      const row = within(botRows()[0]);
+      expect(row.queryByRole("button")).toBeNull();
+    },
+  );
+
+  it("offers one Resume when both GitHub and its triggers are paused", async () => {
+    const bot: ConnectorUsageBot = {
+      ...BOT,
+      canEdit: true,
+      paused: true,
+      github: {
+        mentions: [{ name: "Build bot", repositories: ["acme/web"] }],
+        triggers: [
+          {
+            repository: "acme/web",
+            bindingId: "a",
+            events: ["Reviews"],
+            paused: true,
+          },
+        ],
+      },
+    };
+    const { server } = await openList(
+      { ...NO_READS, places: { github: settings({ paused }) } },
+      { ...chat("github", true), usedBy: usedBy([bot], null, 0) },
+    );
+    const row = within(botRows()[0]);
+    await userEvent.click(await row.findByRole("button", { name: /^Resume/u }));
+    await waitFor(() =>
+      expect(row.queryByRole("button", { name: /^Resume/u })).toBeNull(),
+    );
+    expect(row.getByText("web · Reviews · Paused")).toBeDefined();
+    expect(server.sent("places.pause")).toMatchObject([
+      { write: { provider: "github", paused: false } },
+    ]);
+  });
+
+  it("honours the service's own refusal to edit", async () => {
+    await openList(
+      { ...NO_READS, places: { teams: settings({ paused, canEdit: false }) } },
+      chat("teams", true),
+    );
+    await screen.findByText("Paused");
+    expect(within(botRows()[0]).queryByRole("button")).toBeNull();
+  });
+
+  it("keeps Edit alone on a server without the pause field", async () => {
+    const { server } = await openList(
+      { ...NO_READS, places: { teams: settings({}) } },
+      chat("teams", true),
+    );
+    await waitFor(() => expect(server.sent("places.list")).toHaveLength(1));
+    expect(
+      within(botRows()[0])
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Edit"]);
+  });
+
+  it("keeps the original controls if one service's read fails", async () => {
+    const failed = settings({ paused });
+    failed.placesFailure = { kind: "forbidden" };
+    await draw(
+      { ...NO_READS, places: { discord: failed, teams: settings({ paused }) } },
+      <>
+        <Row {...chat("discord", true)} />
+        <Row {...chat("teams", true)} />
+      </>,
+    );
+    const discord = within(screen.getByRole("region", { name: "discord" }));
+    const teams = within(screen.getByRole("region", { name: "teams" }));
+    for (const service of [discord, teams])
+      await userEvent.click(service.getByRole("button", { name: "1 bot" }));
+    await teams.findByText("Paused");
+    expect(discord.getAllByRole("listitem")[0].textContent).toBe(
+      "Build botEdit",
+    );
+  });
+
+  it("keeps Resume and shows the failure beside the bot", async () => {
+    const state = settings({ paused });
+    state.placePauseFailure = { kind: "unavailable" };
+    await openList(
+      { ...NO_READS, places: { teams: state } },
+      chat("teams", true),
+    );
+    const resume = await screen.findByRole("button", {
+      name: "Resume Build bot",
+    });
+    await userEvent.click(resume);
+    await screen.findByText("Couldn't resume it. Try again.");
+    expect(resume.isConnected).toBe(true);
+    expect(screen.getByText("Paused")).toBeDefined();
+  });
 });
