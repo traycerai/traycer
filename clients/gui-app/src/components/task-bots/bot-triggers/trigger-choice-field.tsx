@@ -120,7 +120,7 @@ export function ListedChoiceField(
           label: unsent.fix,
           open: () => void openLink(manageUrl, "account", null),
         };
-  const { shown, entries } = choicesAtPlace({
+  const { near, shown, entries } = choicesAtPlace({
     choices,
     stored: kept,
     storedIds: props.storedIds,
@@ -130,14 +130,17 @@ export function ListedChoiceField(
   const options = [
     ...(shown ?? []).map((option, _index, all): PickManyOption => {
       const blocked = unsent !== null && option.sendsToTraycer === false;
+      const behind = entries.filter((entry) => entry.option === option);
+      // A ticked entry goes before one kept after it was unticked.
+      const entry =
+        behind.find((item) => stored?.includes(item.stored) === true) ??
+        behind.at(0);
       const notes = [
         projectsNote(props.source.provider, choices, option, all),
         blocked ? unsent.note : null,
       ].filter((note) => note !== null);
       return {
-        value:
-          entries.find((entry) => entry.option === option)?.stored ??
-          choices.store(option),
+        value: entry?.stored ?? choices.store(option),
         label: choiceLabel(choices, option),
         detail: null,
         note: notes.length === 0 ? null : notes.join(" · "),
@@ -167,17 +170,18 @@ export function ListedChoiceField(
     )
       ? read.text
       : null;
-  const none =
-    unsent !== null && shown !== null && shown.length > 0
-      ? shown.every((option) => option.sendsToTraycer === false)
-      : false;
+  const none = noneSends(choices, near);
+  // A list that is read again without being asked to stays while it is.
+  const known =
+    read.status === "ready" ||
+    (unsent !== null && list.whole !== null && list.status !== "not_connected");
   return (
     <ChoiceRow label={props.label} labelled={choices.afterEvent === null}>
       <PickManyList
         label={props.label}
         summary={
           stored === null
-            ? anySummary(choices, shown, none)
+            ? anySummary(choices, near, none)
             : pickedSummary(choices, stored, options, unread)
         }
         any={choices.any}
@@ -186,9 +190,7 @@ export function ListedChoiceField(
         search={choices.searchable ? `Search ${choices.plural}` : null}
         // Until the list is read, only what was ticked is known to be in it.
         options={
-          read.status === "ready"
-            ? options
-            : options.filter(({ value }) => kept.includes(value))
+          known ? options : options.filter(({ value }) => kept.includes(value))
         }
         values={stored}
         read={read}
@@ -280,20 +282,32 @@ function tickedLabels(
     .join(", ");
 }
 
+/** Whether the list was read and nothing in it can start the bot. */
+function noneSends(
+  { unsent }: ListedChoices,
+  near: readonly BotTriggerScopeOption[] | null,
+): boolean {
+  return (
+    unsent !== null &&
+    near !== null &&
+    near.every((option) => option.sendsToTraycer === false)
+  );
+}
+
 /** "Any rule", and how many of them can start the bot when not all can. */
 function anySummary(
   { any, unsent }: ListedChoices,
-  shown: readonly BotTriggerScopeOption[] | null,
+  near: readonly BotTriggerScopeOption[] | null,
   none: boolean,
 ): string {
-  if (unsent === null || shown === null) return any;
+  if (unsent === null || near === null) return any;
   if (none) return unsent.none;
   // One choice the service says nothing about leaves the number unknown.
-  if (shown.some((option) => option.sendsToTraycer === undefined)) return any;
-  const sending = shown.filter((option) => option.sendsToTraycer).length;
-  return sending === shown.length
+  if (near.some((option) => option.sendsToTraycer === undefined)) return any;
+  const sending = near.filter((option) => option.sendsToTraycer).length;
+  return sending === near.length
     ? any
-    : `${any} · ${sending} of ${shown.length}`;
+    : `${any} · ${sending} of ${near.length}`;
 }
 
 function listRead(list: BotTriggerScopeOptions, plural: string): PickManyRead {

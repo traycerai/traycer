@@ -2,7 +2,13 @@
  * The filters under a Sentry event: the levels' and the alert rules' menus.
  * Over a fake connector client (`bot-triggers-test-support.tsx`).
  */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -368,6 +374,123 @@ describe("the rules of an alert", () => {
     ).toBeTruthy();
   });
 
+  it("says no rule sends to Traycer where there is no rule at all", async () => {
+    const server = sentryServer([], [alertRow(null)]);
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await editAlert(user);
+    await screen.findByRole("button", {
+      name: "Rule: No rule sends to Traycer",
+    });
+    await openFilter(user, "Rule");
+    await screen.findByRole("menuitem", { name: "Refresh" });
+
+    expect(screen.queryAllByRole("menuitemcheckbox")).toHaveLength(0);
+  });
+
+  it("drops the answer to a read that began before the person came back", async () => {
+    const early = deferred();
+    let reads = 0;
+    const server = createServer({
+      options: PROJECTS,
+      bindings: [alertRow(null)],
+      intercept: answerRules(async () => {
+        reads += 1;
+        if (reads === 2) {
+          await early.promise;
+          return rulesAnswer(NONE_OF_THREE);
+        }
+        return rulesAnswer(reads === 1 ? NONE_OF_THREE : ONE_OF_THREE);
+      }),
+    });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await editAlert(user);
+    await screen.findByRole("button", {
+      name: "Rule: No rule sends to Traycer",
+    });
+    fireEvent.focus(window);
+    await waitFor(() => {
+      expect(reads).toBe(2);
+    });
+
+    fireEvent.focus(window);
+    const summary = { name: "Rule: Any rule · 1 of 3" };
+    await screen.findByRole("button", summary);
+    await act(async () => {
+      early.resolve();
+      await early.promise;
+    });
+
+    expect(screen.getByRole("button", summary)).toBeTruthy();
+  });
+
+  it("keeps the rules in the open list while they are read again on return, also when that fails", async () => {
+    const again = deferred();
+    let held = false;
+    const server = createServer({
+      options: PROJECTS,
+      bindings: [alertRow(null)],
+      intercept: answerRules(async () => {
+        if (!held) return rulesAnswer(ONE_OF_THREE);
+        await again.promise;
+        return { kind: "unavailable" };
+      }),
+    });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await editAlert(user);
+    await openFilter(user, "Rule");
+    await screen.findByRole("menuitem", { name: "Refresh" });
+
+    held = true;
+    fireEvent.focus(window);
+    expect(await screen.findByText("Loading rules")).toBeTruthy();
+    expect(item("Payment failures")).toBeTruthy();
+
+    again.resolve();
+    expect(await screen.findByText("Couldn't load rules")).toBeTruthy();
+    expect(item("Payment failures")).toBeTruthy();
+  });
+
+  it("keeps a ticked rule that takes the name of one unticked before", async () => {
+    let rules = RULES;
+    const server = createServer({
+      options: PROJECTS,
+      bindings: [alertRow(["Checkout error spike"])],
+      intercept: answerRules(() => Promise.resolve(rulesAnswer(rules))),
+    });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await editAlert(user);
+    await openFilter(user, "Rule");
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: "Payment failures" }),
+    );
+    await user.click(item("Checkout error spike"));
+
+    rules = [
+      { key: "7", label: "Checkout error spike", sendsToTraycer: true },
+      { key: "9", label: "Slow checkout", sendsToTraycer: true },
+    ];
+    fireEvent.focus(window);
+    await waitFor(() => {
+      expect(screen.queryByText("Payment failures")).toBeNull();
+    });
+    await user.click(item("Slow checkout"));
+    closeMenu();
+    await user.click(saveButton());
+
+    expect(await sentTriggers(server, "bindings.update")).toStrictEqual([
+      {
+        kind: "alert.triggered",
+        parameters: {
+          rules: ["id:7:Payment failures", "id:9:Slow checkout"],
+        },
+      },
+    ]);
+  });
+
   it("marks a rule that isn't sent to Traycer and won't tick it", async () => {
     const server = sentryServer(ONE_OF_THREE, [alertRow(null)]);
     const user = userEvent.setup();
@@ -514,6 +637,38 @@ describe("the alerts of a trigger's project", () => {
     expect(await listedAs("2 of 4")).toEqual(names);
     await choosePlace(user, "sentry", "Web");
     expect(await listedAs("1 of 2")).toEqual(names.slice(2));
+  });
+
+  it("counts only the project's own alerts beside a ticked one of another project", async () => {
+    const server = sentryServer(
+      [
+        {
+          key: "1",
+          label: "Inbox errors",
+          sendsToTraycer: false,
+          projects: [INBOX],
+        },
+        {
+          key: "4",
+          label: "Web errors",
+          sendsToTraycer: true,
+          projects: [WEB],
+        },
+      ],
+      [onProject("project:123", ["id:4:Web errors"])],
+    );
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await editAlert(user);
+    await openRules(user);
+
+    await user.click(item(/^Web errors/));
+
+    expect(screen.queryByText("Any rule")).toBeNull();
+    closeMenu();
+    expect(
+      screen.getByRole("button", { name: "Rule: No rule sends to Traycer" }),
+    ).toBeTruthy();
   });
 
   it("keeps a ticked alert of another project listed, until it is taken off", async () => {
