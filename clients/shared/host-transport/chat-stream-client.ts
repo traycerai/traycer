@@ -1,3 +1,4 @@
+import { ChatPartDecoder, type ChatPartReader } from "./chat-part-decoder";
 import {
   chatSubscribeFullSnapshotSchemaVersion,
   chatSubscribeServerFrameSchema,
@@ -62,6 +63,7 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
  * these directly into Zustand so raw stream envelopes do not leak into React.
  */
 export interface ChatStreamCallbacks {
+  readonly parts?: ChatPartReader;
   /** Called for each wire subscribe, including retries without a status change. */
   readonly onSubscribeAttempt?: () => void;
   /** Local observation only. The store decides which snapshot was accepted. */
@@ -548,12 +550,15 @@ export class PoolChatHandshakeChanged extends Error {}
 /**
  * Typed wrapper over `WsStreamClient` for a single host-owned GUI chat.
  *
- * Chat frames are text-only, so outbound action methods always send a null
+ * Ordinary chat frames are text-only, so outbound action methods always send a null
  * binary payload. Every action is still modeled as the protocol's concrete
  * client-frame type so callers cannot accidentally send a partial frame.
  */
 export class ChatStreamClient {
   private readonly session: IStreamSession;
+  private readonly parts = new ChatPartDecoder((frame) =>
+    this.session.sendClientFrame(frame, null),
+  );
   private readonly callbacks: ChatStreamCallbacks;
   private readonly epicId: string;
   private readonly chatId: string;
@@ -590,6 +595,7 @@ export class ChatStreamClient {
     const expectation = activeOpenExpectation(options);
     const paramsProvider = (onWireVersion: SchemaVersion | null) => {
       this.callbacks.onSubscribeAttempt?.();
+      const opening = openingTranscriptAsk(onWireVersion, this.callbacks);
       return {
         epicId: options.epicId,
         chatId: options.chatId,
@@ -597,29 +603,46 @@ export class ChatStreamClient {
           ? this.callbacks.readSkeletonResume()
           : null,
         ...focusedIndexAsk(onWireVersion, this.callbacks),
-        ...openingTranscriptAsk(onWireVersion, this.callbacks),
+        ...this.parts.open(
+          onWireVersion,
+          this.callbacks.parts,
+          opening.openingTranscript === true,
+        ),
+        ...opening,
         expected: expectation.expected,
       };
     };
     const { pinned } = expectation;
-    this.session = openChatSubscribeSession(
-      options.wsStreamClient,
-      pinned,
-      paramsProvider,
-    );
+    try {
+      this.session = openChatSubscribeSession(
+        options.wsStreamClient,
+        pinned,
+        paramsProvider,
+      );
+    } catch (error) {
+      this.parts.reset();
+      throw error;
+    }
     options.callbacks.onOpenStream?.(this.session);
     // The serving peer checks the expectation before it sends anything, so a
     // pinned session's first frame is the acceptance.
     let acceptanceReported = !pinned;
-    this.session.onServerFrame((envelope, binaryPayload) => {
+    const checked = () => {
       if (!acceptanceReported) {
         acceptanceReported = true;
         expectation.onChecked();
       }
+    };
+    this.session.onServerFrame((envelope, binaryPayload) => {
+      if (this.closed) return;
+      const route = this.parts.route(envelope, binaryPayload, checked);
+      if (route === "consumed") return;
+      if (route === "legacy") checked();
       this.handleServerFrame(envelope, binaryPayload);
     });
     let awaitingRecoveryOpen = requiredPoolStreamHandshake !== undefined;
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
+      if (status === "closed") this.parts.reset();
       const handshake = this.session.getPoolStreamHandshake?.();
       if (handshake !== null && handshake !== undefined) {
         this.callbacks.onPoolStreamHandshake?.(handshake);
@@ -937,6 +960,7 @@ export class ChatStreamClient {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.parts.reset();
     this.session.close();
   }
 

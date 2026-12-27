@@ -3,6 +3,7 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import {
   chatSubscribeV174,
   chatSubscribeV175,
+  chatSubscribeV176,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -121,6 +122,7 @@ const stateFrame = (state: string) => ({
 
 const SCHEMAS = [
   ["1.75", chatSubscribeV175.serverFrameSchema],
+  ["1.76", chatSubscribeV176.serverFrameSchema],
   ["live open", openChatSubscribeWindowedServerFrameSchema],
   ["live windowed", chatSubscribeWindowedServerFrameSchema],
 ] as const;
@@ -128,7 +130,7 @@ const SCHEMAS = [
 describe("chat.subscribe@1.75", () => {
   it("is the newest line, with 1.74's client frames", () => {
     expect(CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR).toBe(75);
-    expect(line.latestMinor).toBe(75);
+    expect(line.latestMinor).toBe(76);
     expect(line.versions[75].contract).toBe(chatSubscribeV175);
     expect(chatSubscribeV175.clientFrameSchema).toBe(
       chatSubscribeV174.clientFrameSchema,
