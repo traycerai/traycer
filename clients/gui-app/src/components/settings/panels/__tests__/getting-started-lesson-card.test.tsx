@@ -357,6 +357,21 @@ function readKey(
   return entry.queryKey;
 }
 
+function expectReadNotStarted(
+  peers: AccountWidePeers,
+  hostId: string | undefined,
+): void {
+  const queryKey = readKey(peers, "user-a", hostId);
+  const entry = peers.queryClient.getQueryCache().find({
+    queryKey,
+    exact: true,
+  });
+  expect(entry?.state).toMatchObject({
+    status: "pending",
+    fetchStatus: "idle",
+  });
+}
+
 beforeEach(() => {
   harness.viewerUserId = "user-a";
   harness.stepsDone = false;
@@ -486,7 +501,7 @@ describe("Getting started migration lesson card", () => {
     resetNegotiatedManifests();
     resetAccountWidePeerFixture();
     const { peers } = mountScenario(migrated(true), [], true);
-    await waitFor(() => expect(peers.sentMethods()).toEqual([]));
+    expectReadNotStarted(peers, COMPUTER_HOST_ID);
     expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
     expect(screen.getByTestId("guide-complete").textContent).toBe("true");
     exactMethods(peers, []);
@@ -500,7 +515,7 @@ describe("Getting started migration lesson card", () => {
     resetNegotiatedManifests();
     resetAccountWidePeerFixture();
     const { peers } = mountScenario(migrated(true), null, false);
-    await waitFor(() => expect(peers.sentMethods()).toEqual([]));
+    expectReadNotStarted(peers, undefined);
     expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
     expect(screen.getByTestId("guide-complete").textContent).toBe("true");
     exactMethods(peers, []);

@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { setInsets } from "./support/viewport-insets.ts";
 
 async function hitAtCentre(control: Locator): Promise<boolean> {
   const point = await centreOf(control);
@@ -105,4 +106,20 @@ test("the lesson view does not scroll on a tall screen", async ({ page }) => {
     clientHeight: element.clientHeight,
   }));
   expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.clientHeight);
+});
+
+test("the lesson window stays out of the sensor area on a landscape phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto(fixture("migration-lesson-short-screen"));
+  const dialog = page.getByRole("dialog", {
+    name: "What changed in old tasks",
+  });
+  await expect(dialog).toBeVisible();
+  await setInsets(page, { top: 0, left: 47, right: 0 });
+  await nextFrames(page, 3);
+  const bounds = await boxOf(dialog);
+  expect(bounds.x).toBeGreaterThanOrEqual(47);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(844);
 });
