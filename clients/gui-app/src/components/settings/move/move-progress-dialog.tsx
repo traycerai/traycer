@@ -517,6 +517,8 @@ function useKnownTeamLaterBinding(input: {
   const answer = useBindingAnswer(
     active ? query : null,
     active ? spec.subject : null,
+    target.hostId,
+    userId,
   );
   const verdict = resolveLaterTeamBindingVerdict({
     spec,
@@ -690,6 +692,8 @@ function ConfirmPlacement({
   const answer = useBindingAnswer(
     query,
     JSON.stringify([move.acceptanceId, generation]),
+    move.hostId,
+    pending.userId,
   );
   const verdict: PendingPlacementVerdict =
     answer !== null && answer.isCurrent()

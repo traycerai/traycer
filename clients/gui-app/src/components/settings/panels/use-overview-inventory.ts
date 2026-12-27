@@ -28,7 +28,10 @@ import {
   type EnvironmentHostRead,
 } from "@/hooks/environment/use-environment-host-read-query";
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
-import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
+import {
+  hostEnvironmentBindingQueryKey,
+  readsHostBindingsFromPool,
+} from "@/hooks/environment/use-host-environment-bindings-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -63,8 +66,25 @@ export function useInventoryAnswer<Data>(
 export function useBindingAnswer(
   query: Extract<EnvironmentHostRead, { kind: "binding" }>["query"] | null,
   subject: string | null,
+  hostId: string | null,
+  viewerId: string | null,
 ) {
-  return useInventoryEntry(query?.entryHash ?? "", query, subject, "binding");
+  const client = useQueryClient();
+  const hash = query?.entryHash ?? "";
+  const answer = useInventoryEntry(hash, query, subject, "binding");
+  if (answer === null || hostId === null || viewerId === null) return null;
+  return {
+    ...answer,
+    // A new serving computer can take over in layout, before the effect that
+    // accepts a move runs. The old computer's cache entry can still be valid.
+    isCurrent: () => {
+      const queryKey = hostEnvironmentBindingQueryKey(hostId, viewerId);
+      return (
+        answer.isCurrent() &&
+        client.defaultQueryOptions({ queryKey }).queryHash === hash
+      );
+    },
+  };
 }
 
 function useInventoryEntry<Data>(
@@ -495,6 +515,8 @@ export function useOverviewInventoryBinding(
     useBindingAnswer(
       placement.kind === "binding" ? placement.query : null,
       subject,
+      hostId,
+      authority?.viewer ?? null,
     )?.data ?? null;
   const placementRetry = useInventoryRetry(access, placement, subject, binding);
   const waitingForComputer = useLostPlacementWait(

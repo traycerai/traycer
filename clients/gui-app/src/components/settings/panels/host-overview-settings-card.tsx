@@ -798,6 +798,8 @@ function useConfirmedRailBinding(
   const answer = useBindingAnswer(
     placement.kind === "binding" ? placement.query : null,
     subject,
+    hostId,
+    userId,
   );
   if (answer === null || answer.data.hostId !== hostId) return undefined;
   const binding = answer.data;
