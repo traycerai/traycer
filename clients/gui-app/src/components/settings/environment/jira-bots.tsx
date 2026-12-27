@@ -50,7 +50,6 @@ import {
 } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
-import { useConfigurationMcpServersReading } from "@/hooks/environment/team/use-mcp-servers";
 import { chatMascot } from "@/lib/task-bots/mascot-mark";
 import { NewBotLine } from "./add-to-bot-picker";
 import { useConfigurationIsPersonal } from "./configuration-source";
@@ -148,15 +147,12 @@ function AddBotToJiraDialog(props: {
   readonly opener: HTMLElement;
   /** Today's sign-in, for the tools alone. Null where it can't start now. */
   readonly onConnectTools: (() => void) | null;
-  /** The tools are no answer here, as far as the page has read. */
+  /** The tools are no answer here, and no read under way can make them one. */
   readonly onlyBots: boolean;
   readonly onClose: () => void;
 }): ReactNode {
   const { environmentId, opener, onClose } = props;
   const newBot = useNewBotWindow();
-  // The page isn't told when it starts to read its servers again.
-  const readingServers = useConfigurationMcpServersReading();
-  const onlyBots = props.onlyBots && !readingServers;
   const [adding, setAdding] = useState<JiraAppBot | null>(null);
   return (
     <Dialog
@@ -174,7 +170,7 @@ function AddBotToJiraDialog(props: {
           <PickBot
             environmentId={environmentId}
             onConnectTools={props.onConnectTools}
-            onlyBots={onlyBots}
+            onlyBots={props.onlyBots}
             onPicked={setAdding}
             onNewBot={
               newBot === null
