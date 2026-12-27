@@ -1375,9 +1375,7 @@ function finishMovePlan(p: {
     p.rows.filter((r) => r.category === c).length;
   const requiresExecutableWrite = p.operations.some(
     (op) =>
-      (op.op === "put_environment_item" ||
-        op.op === "stage_environment_skill" ||
-        op.op === "put_host_override") &&
+      (op.op === "put_environment_item" || op.op === "put_host_override") &&
       op.requiresExecutableWrite,
   );
   const base = {
@@ -1723,8 +1721,10 @@ function collectSourceSnapshotRows(
       );
     }
   }
-  for (const s of environmentSkillsOf(d))
-    emit("skill", `skill:${s.skillKey}`, null, s.name, "On");
+  // A Local computer goes on using its owner's Personal skills.
+  if (mode === "depart")
+    for (const s of environmentSkillsOf(d))
+      emit("skill", `skill:${s.skillKey}`, null, s.name, "On");
 
   for (const id of activeHarnesses) {
     const hName = harnessName(id);
@@ -1815,9 +1815,9 @@ function collectSourceSnapshotRows(
   return harnesses;
 }
 
-// ── Shared items across harnesses (`connector` & `skill`) ───────────────────
+// ── Shared connectors across harnesses ──────────────────────────────────────
 
-function diffSharedToggleItem<TSource, TDest>(
+function diffSharedConnector<TSource, TDest>(
   ctx: {
     readonly rows: MoveRow[];
     readonly activeDestHarnesses: readonly string[];
@@ -1826,12 +1826,9 @@ function diffSharedToggleItem<TSource, TDest>(
     readonly destLabel: string;
   },
   spec: {
-    readonly idKey: string;
-    readonly keyPrefix: "conn" | "skill";
-    readonly kind: "connector" | "skill";
+    readonly name: string;
     readonly sourceItem: TSource | undefined;
     readonly destItem: TDest | undefined;
-    readonly displayName: string;
     readonly sourceEnabledByHarness: Readonly<Record<string, boolean>>;
     readonly isDestEnabledForHarness: (harnessId: string) => boolean;
     readonly configDiff: ConnectorConfigDiff | null;
@@ -1839,9 +1836,9 @@ function diffSharedToggleItem<TSource, TDest>(
   },
 ): void {
   if (ctx.activeDestHarnesses.length === 0) return;
-  const rowKey = `${spec.keyPrefix}:${spec.idKey}`;
+  const rowKey = `conn:${spec.name}`;
   const keysFor = (ids: readonly string[]): string[] =>
-    ids.map((id) => `${spec.keyPrefix}:${id}::${spec.idKey}`);
+    ids.map((id) => `conn:${id}::${spec.name}`);
   const allKeys = keysFor(ctx.activeDestHarnesses);
   const untoggled = ctx.activeDestHarnesses.filter(
     (id) => !ctx.toggledHarnesses.has(id),
@@ -1851,12 +1848,12 @@ function diffSharedToggleItem<TSource, TDest>(
   if (spec.sourceItem !== undefined && spec.destItem === undefined) {
     if (ctx.isFromLocalToPersonal) {
       const { label, state } = sharedItemDisplay(
-        spec.displayName,
+        spec.name,
         spec.sourceEnabledByHarness,
         ctx.activeDestHarnesses,
       );
       ctx.rows.push({
-        ...makeRow("move", spec.kind, rowKey, null, label, state, state),
+        ...makeRow("move", "connector", rowKey, null, label, state, state),
         keys: allKeys,
       });
       spec.onMove(ctx.activeDestHarnesses);
@@ -1867,15 +1864,7 @@ function diffSharedToggleItem<TSource, TDest>(
       );
       const aft = `Not in ${ctx.destLabel}`;
       ctx.rows.push({
-        ...makeRow(
-          "replaced",
-          spec.kind,
-          rowKey,
-          null,
-          spec.displayName,
-          bef,
-          aft,
-        ),
+        ...makeRow("replaced", "connector", rowKey, null, spec.name, bef, aft),
         keys: keysFor(basis),
       });
     }
@@ -1887,15 +1876,7 @@ function diffSharedToggleItem<TSource, TDest>(
       ctx.activeDestHarnesses,
     );
     ctx.rows.push({
-      ...makeRow(
-        "gain",
-        spec.kind,
-        rowKey,
-        null,
-        spec.displayName,
-        null,
-        after,
-      ),
+      ...makeRow("gain", "connector", rowKey, null, spec.name, null, after),
       keys: allKeys,
     });
     return;
@@ -1904,7 +1885,7 @@ function diffSharedToggleItem<TSource, TDest>(
 
   const perHarness = basis.map((harnessId) => ({
     harnessId,
-    key: `${spec.keyPrefix}:${harnessId}::${spec.idKey}`,
+    key: `conn:${harnessId}::${spec.name}`,
     sOn: Object.hasOwn(spec.sourceEnabledByHarness, harnessId)
       ? (spec.sourceEnabledByHarness[harnessId] ?? true)
       : true,
@@ -1922,10 +1903,10 @@ function diffSharedToggleItem<TSource, TDest>(
     ctx.rows.push({
       ...makeRow(
         "replaced",
-        spec.kind,
+        "connector",
         rowKey,
         null,
-        spec.displayName,
+        spec.name,
         `${sEnablement} · ${spec.configDiff.sourceFacet}`,
         `${dEnablement} · ${spec.configDiff.destFacet}`,
       ),
@@ -1940,7 +1921,7 @@ function diffSharedToggleItem<TSource, TDest>(
       basis,
     );
     ctx.rows.push({
-      ...makeRow("same", spec.kind, rowKey, null, spec.displayName, w, w),
+      ...makeRow("same", "connector", rowKey, null, spec.name, w, w),
       keys: perHarness.map((e) => e.key),
     });
   } else if (
@@ -1950,25 +1931,17 @@ function diffSharedToggleItem<TSource, TDest>(
     const bef = onOff(changed[0]?.sOn ?? true);
     const aft = onOff(changed[0]?.dOn ?? true);
     ctx.rows.push({
-      ...makeRow(
-        "replaced",
-        spec.kind,
-        rowKey,
-        null,
-        spec.displayName,
-        bef,
-        aft,
-      ),
+      ...makeRow("replaced", "connector", rowKey, null, spec.name, bef, aft),
       keys: changed.map((e) => e.key),
     });
   } else {
     for (const e of changed) {
       if (ctx.toggledHarnesses.has(e.harnessId)) continue;
-      const lbl = `${harnessName(e.harnessId)} · ${spec.displayName}`;
+      const lbl = `${harnessName(e.harnessId)} · ${spec.name}`;
       ctx.rows.push(
         makeRow(
           "replaced",
-          spec.kind,
+          "connector",
           e.key,
           e.harnessId,
           lbl,
@@ -2172,7 +2145,7 @@ function planPersonalToLocal(
           mcpServers: [...sourceDeclarative.mcpServers].sort(
             compareMcpServerByName,
           ),
-          skills: [...environmentSkillsOf(sourceDeclarative)],
+          skills: [],
           modelProviders: [...sourceDeclarative.modelProviders].sort(
             compareModelProvider,
           ),
@@ -2782,13 +2755,10 @@ function planToCloudEnvironment(
             destSnapshot.label,
           )
         : null;
-    diffSharedToggleItem(sharedCtx, {
-      idKey: name,
-      keyPrefix: "conn",
-      kind: "connector",
+    diffSharedConnector(sharedCtx, {
+      name,
       sourceItem: sServer,
       destItem: dServer,
-      displayName: name,
       sourceEnabledByHarness: sServer?.enabledByHarness ?? {},
       isDestEnabledForHarness: (id) => !(dServer?.offFor.has(id) ?? false),
       configDiff,
@@ -2821,36 +2791,32 @@ function planToCloudEnvironment(
     });
   }
 
-  const sourceEnvSkills = new Map(
-    environmentSkillsOf(sourceDeclarative).map((e) => [e.skillKey, e]),
+  const sourceSkills = new Map(
+    environmentSkillsOf(sourceDeclarative).map((e) => [e.skillKey, e.name]),
   );
-  for (const skillKey of [
-    ...new Set([...sourceEnvSkills.keys(), ...dest.skills.keys()]),
-  ].sort(compareCodeUnits)) {
-    const sSkill = sourceEnvSkills.get(skillKey);
-    const dSkill = dest.skills.get(skillKey);
-    diffSharedToggleItem(sharedCtx, {
-      idKey: skillKey,
-      keyPrefix: "skill",
-      kind: "skill",
-      sourceItem: sSkill,
-      destItem: dSkill,
-      displayName: dSkill?.name ?? sSkill?.name ?? skillKey,
-      // A skill in use is given to every provider.
-      sourceEnabledByHarness: {},
-      isDestEnabledForHarness: () => true,
-      configDiff: null,
-      onMove: () => {
-        if (sSkill === undefined) return;
-        operations.push({
-          op: "stage_environment_skill",
-          environmentId: destEnvId,
-          skillKey: sSkill.skillKey,
-          name: sSkill.name,
-          requiresExecutableWrite: true,
-        });
-      },
-    });
+  if (activeDestHarnesses.length > 0) {
+    for (const [skillKey, name] of sourceSkills) {
+      if (dest.skills.has(skillKey)) continue;
+      rows.push(
+        makeRow(
+          "replaced",
+          "skill",
+          `skill:${skillKey}`,
+          null,
+          name,
+          "On",
+          `Not in ${destSnapshot.label}`,
+        ),
+      );
+    }
+    for (const { skillKey, name } of [...dest.skills.values()].sort(
+      (left, right) => compareCodeUnits(left.skillKey, right.skillKey),
+    )) {
+      if (sourceSkills.has(skillKey)) continue;
+      rows.push(
+        makeRow("gain", "skill", `skill:${skillKey}`, null, name, null, "On"),
+      );
+    }
   }
 
   if (context.sourceEnvironmentId !== null) {
