@@ -80,6 +80,8 @@ describe("ConnectorPostMark", () => {
     render(<ConnectorPostMark blockId="block-1" post={POSTED} />);
     const button = screen.getByRole("button");
     expect(button.textContent).toBe("Sent to #eng");
+    expect(button.dataset.chatFindUnit).toBe("segment:block-1:delivery");
+    expect(button.dataset.findInclude).toBe("true");
 
     fireEvent.click(button);
 
@@ -397,10 +399,16 @@ describe("ConnectorPostMark", () => {
 describe("ConnectorPostFiles", () => {
   it("names the files a post carried", () => {
     const { container } = render(
-      <ConnectorPostFiles files={["report.pdf", "trace.log"]} />,
+      <ConnectorPostFiles
+        blockId="upload"
+        files={["report.pdf", "trace.log"]}
+      />,
     );
 
-    expect(container.textContent).toBe("report.pdf, trace.log");
+    expect(
+      container.querySelector('[data-chat-find-unit="segment:upload:files"]')
+        ?.textContent,
+    ).toBe("report.pdf, trace.log");
   });
 });
 
