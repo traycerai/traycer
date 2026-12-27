@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import {
   useCommGraphComposition,
-  type CommGraphHistoryState,
+  type CommGraphComposition,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
@@ -19,11 +19,8 @@ export function useCommGraphHeldFeed(
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
 ): CommGraphHeldFeed {
-  const { history, isComplete, isWhole, snapshot } = useCommGraphComposition(
-    epicId,
-    hostIds,
-    tabHostId,
-  );
+  const { history, isComplete, isMissingArms, isWhole, snapshot } =
+    useCommGraphComposition(epicId, hostIds, tabHostId);
   const asked = useCommGraphCursor(epicId);
   const opened = snapshot.initialHistoryCaughtUp || isWhole;
   const first = snapshot.events.at(0);
@@ -41,7 +38,7 @@ export function useCommGraphHeldFeed(
       older: "end",
       newer: "end",
       wholeSnapshot: { isComplete, isWhole },
-      state: heldState(isWhole, history),
+      state: heldState({ history, isMissingArms, isWhole }),
       opened,
       lastArrival: snapshot.lastArrival,
       hosts: snapshot.hosts,
@@ -49,16 +46,20 @@ export function useCommGraphHeldFeed(
       endOf,
       chatOf,
     }),
-    [history, isComplete, isWhole, opened, position, snapshot],
+    [history, isComplete, isMissingArms, isWhole, opened, position, snapshot],
   );
 }
 
 /** Once read to its end the history is held, whatever a new connection reads. */
-function heldState(
-  isWhole: boolean,
-  history: CommGraphHistoryState,
-): CommGraphHeldState {
-  if (isWhole) return "ready";
+function heldState({
+  history,
+  isMissingArms,
+  isWhole,
+}: Pick<
+  CommGraphComposition,
+  "history" | "isMissingArms" | "isWhole"
+>): CommGraphHeldState {
+  if (isWhole) return isMissingArms ? "unavailable" : "ready";
   return history === "unavailable" ? "unavailable" : "loading";
 }
 

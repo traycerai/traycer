@@ -80,7 +80,8 @@ export interface CommGraphHeldFeed {
   readonly newer: "end" | "more";
   /**
    * Of a feed that reads the task's whole history, and brings no cards. It
-   * reads in arrival order, so it may still be filling a gap in the list.
+   * reads in arrival order, so it may still be filling a gap in the list. No
+   * step waits for a part that nobody is asking for, so both leave it out.
    */
   readonly wholeSnapshot?: {
     readonly isComplete: boolean;

@@ -147,7 +147,7 @@ function chatModel(
 ): string | null {
   const answered =
     chat.hostId === null ? undefined : runSettings.get(chat.hostId);
-  const tuple = answered?.get(chat.id) ?? null;
+  const tuple = answered?.get(chat.id)?.settings ?? null;
   if (tuple === null) return null;
   const listedHarnessId = chat.runSettingsSummary ?? chat.listedHarnessId;
   if (listedHarnessId !== undefined && tuple.harnessId !== listedHarnessId) {

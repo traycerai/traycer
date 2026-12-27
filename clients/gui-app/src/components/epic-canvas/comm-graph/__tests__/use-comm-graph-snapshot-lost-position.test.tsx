@@ -56,6 +56,7 @@ const arm = vi.hoisted(() => ({
   historySettled: true,
   historyRead: true,
   pending: false,
+  failed: false,
   events: [] as HostCommunicationGraphCloudFeedEvent[],
   arrivals: [],
 }));
